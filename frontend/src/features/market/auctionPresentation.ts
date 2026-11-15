@@ -1,4 +1,6 @@
 /** Auction observations are dated, automatically captured samples; missing data stays unknown. */
+import { reviewCapturePhase } from "./reviewCaptureWindow";
+
 type AuctionRow = Record<string, any>;
 
 export const auctionNumber = (value: unknown): number | null =>
@@ -122,22 +124,41 @@ export function auctionCaptureState(
             ? "本日竞价已冻结，历史查看只读取这份留存。"
             : "沿用本日原任务；仅来源暂未就绪时可在窗口内有限自动重试，显式暂停、取消或最终失败不自动继续。",
     };
-  if (date !== view.today)
-    return {
-      disabled: true,
-      label: "该日未留存竞价",
-      reason: "没有留存的历史竞价保持空白，不从当前报价补造。",
-    };
+  const phase = reviewCapturePhase(view, date);
+  const unavailableByPhase: Partial<Record<typeof phase, [string, string]>> = {
+    future: ["该日尚未到达", "到该日后按正式交易日历和当日窗口执行。"],
+    non_trading: ["该日休市", "已留存的来源交易日历确认休市，没有竞价快照。"],
+    weekend: ["周末未开放竞价", "可从盘面日期查看最近留存。"],
+    historical: ["该日未留存竞价", "只能查看真实留存的竞价，历史报价不补采。"],
+    expired: [
+      "竞价窗口已过",
+      "本次09:30前未留存竞价，盘中或次日行情无法补回。",
+    ],
+  };
+  const unavailable = unavailableByPhase[phase];
+  if (unavailable) {
+    const [label, reason] = unavailable;
+    return { disabled: true, label, reason };
+  }
   if (auctionAutomaticToday(automation || null) && date === automation?.today)
     return {
       disabled: true,
-      label: "等待服务自动采集",
+      label:
+        phase === "before"
+          ? "尚未到竞价采集时间"
+          : phase === "open"
+            ? "等待服务自动采集"
+            : "等待核验竞价窗口",
       reason:
-        "已开启每日自动竞价，服务在北京时间09:25:30起、09:30前采集系统名单；无需手动提交。",
+        phase === "unverified"
+          ? "服务时间尚未核验。每日自动竞价仅在交易日北京时间09:25:30至09:30前执行。"
+          : view.session_state === "trading"
+            ? "自动计划已开启，服务在北京时间09:25:30至09:30前采集系统名单。"
+            : "自动计划已开启，交易日仍待核验。通过核验后在北京时间09:25:30至09:30前采集。",
     };
   return {
     disabled: true,
-    label: "自动竞价未开启",
+    label: "自动竞价尚未开启",
     reason:
       "请在数据中心开启每日自动竞价；采集时刻固定为北京时间09:25:30，不接受手动采集或手填名单。",
   };

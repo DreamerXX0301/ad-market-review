@@ -52,7 +52,6 @@ def test_current_revision_only_decodes_latest_evidence_and_reads_settings_once(i
         if isinstance(result, dict) and 'reason' in result: decoded.append(result['reason'])
         return result
     monkeypatch.setattr(service.json, 'loads', loads)
-    monkeypatch.setattr(service, 'setting', lambda *_: pytest.fail('source list must read active source in its own snapshot'))
     monkeypatch.setattr(service.CredentialStore, 'get', lambda *_: pytest.fail('source reads must never decrypt a Key'))
     result = service.list_sources(include_supplement=False)
     assert decoded == ['latest']

@@ -70,12 +70,12 @@ const output = await build({
     },
     load(id) {
       if (id === "\0fixture-noon-react") return `import * as React from "react";
-        export const useEffect=React.useEffect; export const useRef=React.useRef; export const lazy=React.lazy; export const Suspense=React.Suspense;
+        export const useEffect=React.useEffect; export const useMemo=React.useMemo; export const useRef=React.useRef; export const lazy=React.lazy; export const Suspense=React.Suspense;
         export const useState=(initial)=>React.useState(initial==='all' ? globalThis.__fixtureNoonBoard || initial : initial==='overview' ? globalThis.__fixtureNoonTab || initial : initial);`;
       if (id === "\0fixture-noon-prefetch") return "export function useHistoricalPrefetch(...args){globalThis.__fixtureNoonPrefetch=args;}";
       if (id !== "\0fixture-noon-api") return;
       return `const fixture=${JSON.stringify(fixture)};
-        export function useApi(path) { return {data:path.endsWith('/notes') ? {revision:0,body:''} : globalThis.__fixtureNoonView || fixture,loading:false,error:null,reload(){}}; }
+        export function useApi(path) { return {data:path?.endsWith('/notes') ? {revision:0,body:''} : path ? globalThis.__fixtureNoonView || fixture : null,loading:false,error:null,reload(){}}; }
         export function usePageActive(){return true;}
         export function api(){throw Error('render must not call API');}
         export const post=api; export function requestKey(){return 'fixture';}`;
@@ -89,14 +89,30 @@ const code = entry.code.replace(/from "([^".][^"]*)"/g,
 const moduleDirectory = await fs.mkdtemp(path.join(tmpdir(), "noon-reading-test-"));
 const modulePath = path.join(moduleDirectory, "component.mjs");
 await fs.writeFile(modulePath, code);
-const { default: NoonReview } = await import(pathToFileURL(modulePath).href);
+const { default: NoonReview, noonStockSamples } = await import(pathToFileURL(modulePath).href);
 const fetchBefore = globalThis.fetch;
 globalThis.fetch = () => { throw Error("reading/navigation rendering must not fetch"); };
 try {
   const prefetchDates = ["2026-10-27", day];
   const props = {date:day,latestDate:day,prefetchDates,onDate(){},onStock(){},chartDate:"2026-10-27"};
   const html = renderToStaticMarkup(createElement(NoonReview, props));
-  assert.deepEqual(globalThis.__fixtureNoonPrefetch, [true, `/market/noon?date=${day}`, day, "fixture-noon-reading", prefetchDates, true]);
+  const binding = {date:day,snapshot_id:"fixture-noon-reading",content_sha256:"a".repeat(64)};
+  const items = [{instrument_id:"600001.SH",change_pct:0,amount:null}];
+  assert.deepEqual(noonStockSamples({...binding,items}, binding), items);
+  assert.deepEqual(noonStockSamples({...binding,items:[]}, binding), []);
+  assert.equal(noonStockSamples({...binding,items,date:"2026-10-27"}, binding), null);
+  assert.equal(noonStockSamples({...binding,items,snapshot_id:"old"}, binding), null);
+  assert.equal(noonStockSamples({...binding,items,content_sha256:"b".repeat(64)}, binding), null);
+  assert.deepEqual(globalThis.__fixtureNoonPrefetch, [true, `/market/noon?date=${day}&view=overview`, day, "fixture-noon-reading", prefetchDates, true]);
+  globalThis.__fixtureNoonView = structuredClone(fixture);
+  globalThis.__fixtureNoonView.view = "overview";
+  globalThis.__fixtureNoonView.snapshot.content_sha256 = binding.content_sha256;
+  delete globalThis.__fixtureNoonView.snapshot.payload.stocks;
+  const overviewHtml = renderToStaticMarkup(createElement(NoonReview, props));
+  assert.match(overviewHtml, /查看此处时读取本次午评的完整股票样本/);
+  assert.match(overviewHtml, /合成热榜股票/);
+  assert.doesNotMatch(overviewHtml, /aria-label="午间成交额前列股票"/);
+  delete globalThis.__fixtureNoonView;
   globalThis.__fixtureNoonTab = "close";
   renderToStaticMarkup(createElement(NoonReview, props));
   assert.equal(globalThis.__fixtureNoonPrefetch[0], false, "closing review does not trigger a full noon prefetch");

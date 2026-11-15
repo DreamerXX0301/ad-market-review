@@ -38,6 +38,12 @@ API中间件在锁定时拒绝所有新的业务GET/写请求并返回409与当�
 
 `GET /data/status` 新增 `sync_operations.increment/supplement`，各含 `completed/reason/task`。主行情按北京时间盘后日期核验已发布终态，盘面补充按行情代际、目标日期及覆盖范围核验成功回执；不存在、失败或partial补充不填成功。`POST /sync/tasks` 与 `/sync/market-supplement` 在重复成功范围返回409与 `detail.message/completed_task_id`，重复同request_key的任务创建仍先幂等读取。扩大补充范围、明确核验计划、离线重验及失败恢复保持原范围。新补充回执存业务SQLite platform_setting并以真实job终态再次核验，不增加schema；旧版完整成功索引可只读识别。文件取证在事务外，创建事务内只读SQLite回执。
 
+`GET /api/v1/data/sync-window` 返回与 `GET /data/status.sync_window` 相同口径的北京时间窗口、可启动状态、原因和安全日期。数据中心打开时每分钟单独刷新该窗口。查询不打开分析行情、不遍历发布目录、不创建任务，继续服从增量业务门禁。
+
+手动或自动盘后增量在接受请求时冻结北京时间安全日期上界 `sync_completion_date`。唯一worker首次处理已接收任务时，即使跨零点且尚无检查点，也在该上界内根据已核验来源日历解析目标交易日。休市日上界回退到该日前最近已核验交易日。已经冻结的检查点仍按原目标读取，未保存上界的旧任务沿用原开始窗口。跨零点可处理原已授权任务，自动计划仍不追建往日任务。显式暂停或取消的任务不会自动继续。
+
+主行情同步的 JSON 与 Parquet 先按冻结请求标识、原采集时点和 SHA 保存在待验收文件中。原子链接禁止覆盖已存在的验收文件。SQLite 验收收据提交后若进程在 checkpoint 更新前中断，继续原任务时先验 SHA 和原请求标识，补写原采集时点后复用响应。曾提交收据但文件或请求证据冲突时，明确报错并保留文件。
+
 新手动初始/增量/补充冻结 `fund_flow_policy=fund-flow-retired-v1` 并逐级传递：不再请求行业资金历史；旧冻结任务不增删范围。资金历史不删除，旧只读API继续兼容。
 
 ## 手动同步新增题材

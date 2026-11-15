@@ -37,7 +37,7 @@ def market_topic_members(date:str|None=None,topic_id:str|None=Query(None,max_len
     return market_service.market_topic_members(date,topic_id=topic_id,source_code=source_code,kind=kind,source_name=source_name)
 
 @router.get('/market/sector-chart')
-def sector_chart(topic_code:str=Query(...,max_length=30),date:str|None=None,period:str=Query('D',pattern='^(D|W|M)$'),encoding:str=Query('rows',pattern='^(rows|columns-v1)$')):
+def sector_chart(topic_code:str=Query(...,max_length=30),date:str|None=None,period:str=Query('D',pattern='^(D|W|M)$'),encoding:str=Query('rows',pattern='^(rows|columns-v1|columns-v2)$')):
     from app.analytics.chart_trendlines import automatic_trendlines
     from app.analytics.chart_price_volume import price_volume_profiles
     from app.services.sector_chart_jobs import chart_view
@@ -128,7 +128,7 @@ def topic_hotspots(limit:int=Query(8,ge=1,le=20)):
     return json_clean(list_hot_topics(limit=limit))
 
 @router.get('/instruments/{instrument_id}/chart')
-def chart(instrument_id:str,period:str='D',as_of:str|None=None,price_basis:str='none',indicator_continuity:str=Query('quotes',pattern='^(quotes|market_sessions)$'),encoding:str=Query('rows',pattern='^(rows|columns-v1)$')):
+def chart(instrument_id:str,period:str='D',as_of:str|None=None,price_basis:str='none',indicator_continuity:str=Query('quotes',pattern='^(quotes|market_sessions)$'),encoding:str=Query('rows',pattern='^(rows|columns-v1|columns-v2)$')):
     from app.analytics.market import canonical
     from app.analytics.chart_trendlines import automatic_trendlines
     from app.analytics.chart_price_volume import price_volume_profiles
@@ -180,6 +180,11 @@ def instrument_detail(instrument_id:str,as_of:str|None=None):
 
 @router.get('/data/status')
 def data_status():return JSONResponse(json_clean(platform_service.data_status()))
+
+@router.get('/data/sync-window')
+def data_sync_window():
+    from app.services.sync_clock import sync_window
+    return sync_window()
 
 @router.get('/data/coverage/check')
 def coverage_check():

@@ -210,6 +210,8 @@ def planned_slots_for_day(connection, day, *, today=None, now=None, rows=None):
 
 
 def read_view(day=None, *, read_context=None):
+    from app.services.review_sessions import retained_session_state
+
     now = now_china()
     today = now.date().isoformat()
     day = day_value(day) if day is not None else today
@@ -227,9 +229,13 @@ def read_view(day=None, *, read_context=None):
         noon_scheduled_at, noon_schedule_source = _noon_schedule(conn, day, today)
         noon_row = read_noon_row(conn, day)
         scheduled_slots = planned_slots_for_day(conn, day, now=now, rows=rows)
+        session_state = retained_session_state(conn, day, captured=any(row['snapshot_id'] for row in rows))
+        recent = conn.execute("""SELECT trade_date FROM market_intraday_capture WHERE trade_date<=?
+            AND trade_date<>? AND snapshot_id IS NOT NULL ORDER BY trade_date DESC LIMIT 1""", (today, day)).fetchone()
     latest = rows[-1] if rows else None
     occupied = slot and any(row['slot'] == slot['key'] for row in rows)
     reason = ('仅在今天的交易观察时段开放采集' if not slot else
+              '已留存的来源交易日历确认当天休市' if session_state == 'non_trading' else
               '本时段已提交采集' if occupied else
               '请先初始化行情并配置扶摇数据源' if not configured else
               '已有任务运行或排队，请等工作进程空闲' if busy else None)
@@ -266,9 +272,12 @@ def read_view(day=None, *, read_context=None):
                 snapshot[key] = [{**row, **sector_comparison_metadata(row, source='fuyao')}
                                  for row in snapshot[key]]
     retained_slots = {row['slot'] for row in rows}
-    return dict(date=day, today=today, state=latest['status'] if latest and latest['status'] in ('queued', 'running')
+    return dict(date=day, today=today, now=now.isoformat(), session_state=session_state,
+                latest_observed_date=recent['trade_date'] if recent else None,
+                state=latest['status'] if latest and latest['status'] in ('queued', 'running')
                 else 'available' if snapshots else latest['status'] if latest else 'not_collected',
-                can_capture=bool(slot and configured and not occupied and not busy), reason=reason,
+                can_capture=bool(slot and configured and not occupied and not busy and session_state != 'non_trading'),
+                reason=reason,
                 latest_job=tasks.task_view(latest['job_id']) if latest else None,
                 noon_scheduled_at=noon_scheduled_at, noon_schedule_source=noon_schedule_source,
                 current_slot=slot, slots=(*scheduled_slots, *(slot for slot in LEGACY_SLOTS if slot['key'] in retained_slots)),

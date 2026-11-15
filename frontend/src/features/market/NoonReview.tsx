@@ -1,6 +1,6 @@
 import NoonStockChange from "./NoonStockChange";
 import MarketSuspensionBadge from "./MarketSuspensionBadge";
-import { lazy, Suspense, useEffect, useRef, useState } from "react";
+import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
 import type { ComponentProps, ReactNode } from "react";
 import {
   CalendarDays,
@@ -28,6 +28,7 @@ import {
   noonClock,
   noonIndexAmountDelta,
   noonLines,
+  noonMissingNotice,
   noonNumber,
   noonPayload,
   noonPreviousText,
@@ -60,6 +61,10 @@ import {
 } from "../../components/noonRunLock";
 import { noonTextParts } from "./noonRichText";
 import { useHistoricalPrefetch } from "./useHistoricalPrefetch";
+import {
+  recentRetainedReviewDate,
+  reviewCaptureTransitionDelay,
+} from "./reviewCaptureWindow";
 import {
   noonEnrichQuotes,
   noonEventLabels,
@@ -509,6 +514,96 @@ function QuoteTable({
     </div>
   );
 }
+
+export function noonStockSamples(
+  data: Row | null,
+  snapshot: Row,
+): Row[] | null {
+  return data?.date === snapshot.date &&
+    data?.snapshot_id === snapshot.snapshot_id &&
+    data?.content_sha256 === snapshot.content_sha256 &&
+    Array.isArray(data?.items)
+    ? noonRows(data.items)
+    : null;
+}
+
+function NoonStockSamples({
+  snapshot,
+  enabled,
+  refreshOverview,
+  table,
+}: {
+  snapshot: Row;
+  enabled: boolean;
+  refreshOverview: () => void;
+  table: (rows: Row[]) => ReactNode;
+}) {
+  const region = useRef<HTMLDivElement>(null);
+  const retried = useRef(false);
+  const [visible, setVisible] = useState(false);
+  const original = snapshot.payload?.stocks;
+  const full = Array.isArray(original);
+  useEffect(() => {
+    if (!enabled || visible || full || !region.current) return;
+    if (typeof IntersectionObserver === "undefined") {
+      setVisible(true);
+      return;
+    }
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((entry) => entry.isIntersecting)) setVisible(true);
+      },
+      { rootMargin: "350px" },
+    );
+    observer.observe(region.current);
+    return () => observer.disconnect();
+  }, [enabled, full, visible]);
+
+  const validBinding =
+    typeof snapshot.date === "string" &&
+    typeof snapshot.snapshot_id === "string" &&
+    typeof snapshot.content_sha256 === "string";
+  const query = validBinding
+    ? new URLSearchParams({
+        date: snapshot.date,
+        snapshot_id: snapshot.snapshot_id,
+        content_sha256: snapshot.content_sha256,
+      })
+    : null;
+  const read = useApi<Row>(
+    enabled && visible && !full && query
+      ? `/market/noon/stock-samples?${query}`
+      : null,
+  );
+  useEffect(() => {
+    if (read.errorStatus !== 409 || retried.current) return;
+    retried.current = true;
+    refreshOverview();
+  }, [read.errorStatus, refreshOverview]);
+  const items = full
+    ? noonRows(original)
+    : noonStockSamples(read.data, snapshot);
+  return (
+    <div ref={region}>
+      {items ? (
+        table(items)
+      ) : !validBinding || read.error || read.data ? (
+        <ErrorBox
+          message={read.error || "报价样本与午评快照身份不一致，请刷新。"}
+          retry={() => {
+            refreshOverview();
+            read.reload();
+          }}
+        />
+      ) : visible ? (
+        <Loading />
+      ) : (
+        <p className="noon-footnote">查看此处时读取本次午评的完整股票样本。</p>
+      )}
+    </div>
+  );
+}
+
 function PoolClassifications({
   value,
   onStock,
@@ -1038,7 +1133,9 @@ export default function NoonReview({
   // A close-tab date change reads only its small API until the original noon is opened.
   const noonReadDate = useRef(date);
   if (tab !== "close") noonReadDate.current = date;
-  const path = `/market/noon${noonReadDate.current ? `?date=${encodeURIComponent(noonReadDate.current)}` : ""}`;
+  const path = noonReadDate.current
+    ? `/market/noon?date=${encodeURIComponent(noonReadDate.current)}&view=overview`
+    : "/market/noon?view=overview";
   const result = useApi<Row>(path);
   const view = result.data?.date === date || !date ? result.data : null;
   const retentionDays = view?.retention?.calendar_days;
@@ -1084,6 +1181,15 @@ export default function NoonReview({
     const interval = window.setInterval(result.reload, 2200);
     return () => window.clearInterval(interval);
   }, [active, view?.state, selected, result.reload]);
+  const clockTransition =
+    view?.state === "not_collected"
+      ? reviewCaptureTransitionDelay(view, selected)
+      : null;
+  useEffect(() => {
+    if (!active || tab === "close" || clockTransition == null) return;
+    const boundary = window.setTimeout(result.reload, clockTransition);
+    return () => window.clearTimeout(boundary);
+  }, [active, tab, clockTransition, result.reload]);
   async function reconcileRun(day: string, key: string, error: any) {
     if (noonRequestRejected(error)) {
       // A 409 can mean another tab already owns today's run. Transfer the
@@ -1093,7 +1199,7 @@ export default function NoonReview({
       const timeout = window.setTimeout(() => controller.abort(), 8000);
       try {
         const checked = await api<Row>(
-          `/market/noon?date=${encodeURIComponent(day)}`,
+          `/market/noon?date=${encodeURIComponent(day)}&view=overview`,
           { signal: controller.signal },
         );
         if (
@@ -1112,7 +1218,7 @@ export default function NoonReview({
       return;
     }
     const checked = await api<Row>(
-      `/market/noon?date=${encodeURIComponent(day)}`,
+      `/market/noon?date=${encodeURIComponent(day)}&view=overview`,
     );
     if (checked.date !== day) return;
     reconcileNoonRun(key, checked);
@@ -1197,7 +1303,7 @@ export default function NoonReview({
       ? (id: string) => onNoonStock(id, snapshot.snapshot_id)
       : undefined;
   const previous = payload?.previous_review || { state: "missing" };
-  const quoteContext = noonQuoteContext(snapshot);
+  const quoteContext = useMemo(() => noonQuoteContext(snapshot), [snapshot]);
   const analysis = payload?.analysis || {};
   const allSources = noonSourceRows(payload?.sources);
   const sources = allSources.filter(
@@ -1221,10 +1327,14 @@ export default function NoonReview({
         )
       : gapRows,
   );
-  const stocks = noonRows(payload?.stocks);
   const recent = Array.isArray(view?.available_dates)
     ? view.available_dates
     : [];
+  const recentDate = recentRetainedReviewDate(recent, selected, view?.today);
+  const missingNoon =
+    view?.state === "not_collected"
+      ? noonMissingNotice(view, selected)
+      : undefined;
   function navigateReading(id: string) {
     const section = noonReadingSection(id);
     if (!section) return;
@@ -1601,14 +1711,26 @@ export default function NoonReview({
         !["queued", "running", "paused"].includes(view.state) && (
           <Panel>
             <Empty
-              title={noonStateText[view.state] || "尚无可展示快照"}
+              title={
+                missingNoon?.label ||
+                noonStateText[view.state] ||
+                "尚无可展示快照"
+              }
               description={
                 view.state === "purged"
                   ? "该日午评正文与专属原件已按当时的保留期限清理。当天名额与清理回执继续保留。"
                   : view.state === "failed" || view.state === "cancelled"
                     ? view.task?.message ||
                       "本日已有采集任务，不能再次新建。没有有效快照的内容保持缺失。"
-                    : "午评只在本交易日11:31至13:00前手动采集；未采集的日期不会被盘后或次日数据补造。"
+                    : missingNoon?.reason ||
+                      "交易日11:31至13:00前开放午评采集，按当日窗口留存。"
+              }
+              action={
+                recentDate && (
+                  <a className="btn" href={`#noon?date=${recentDate}`}>
+                    查看最近留存午评 {recentDate}
+                  </a>
+                )
               }
             />
           </Panel>
@@ -1947,14 +2069,22 @@ export default function NoonReview({
                       title="成交额前列股票"
                       subtitle="午间已核验股票样本；最新价不写入日线收盘"
                     >
-                      <QuoteTable
-                        rows={stocks}
-                        label="午间成交额前列股票"
-                        context={quoteContext}
-                        boardFilter={boardFilter}
-                        defaultSort="amount"
-                        onStock={onStock}
-                        chartDate={chartDate}
+                      <NoonStockSamples
+                        key={`${selected}:${snapshot.snapshot_id}:${snapshot.content_sha256}`}
+                        snapshot={snapshot}
+                        enabled={active && tab !== "close"}
+                        refreshOverview={result.reload}
+                        table={(stocks) => (
+                          <QuoteTable
+                            rows={stocks}
+                            label="午间成交额前列股票"
+                            context={quoteContext}
+                            boardFilter={boardFilter}
+                            defaultSort="amount"
+                            onStock={onStock}
+                            chartDate={chartDate}
+                          />
+                        )}
                       />
                       <p className="noon-footnote">
                         {chartDate

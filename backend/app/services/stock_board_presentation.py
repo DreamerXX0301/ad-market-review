@@ -9,11 +9,12 @@ from decimal import Decimal
 import math
 import re
 
-from app.services.chart_limits import _combine, _evidence
+from app.services.chart_limits import _combine, _evidence, _pattern_dates_match, _pattern_identity_matches, _quarantined
 from app.services.chart_patterns import VERSION as PATTERN_VERSION, attach_chart_patterns, _pool_proofs, _quote
 from app.services.strategy_limits import LimitConditionEvidence, quote_index
 
 VERSION = 'dated-stock-board-presentation-v1'
+HEIGHT_EVIDENCE_VERSION = 'independent-source-height-v1'
 REPEATED_BREAK_THRESHOLD = 3
 LARGE_LOSS_THRESHOLD_PCT = -5
 STOCK = re.compile(r'\d{6}\.(SH|SZ|BJ)')
@@ -51,8 +52,8 @@ def _raw(row, symbol, day):
 def _event_matches(event, symbol, day, quote):
     if not isinstance(event, dict) or not quote: return False
     identity = event.get('instrument_id') or event.get('thscode')
-    if identity != symbol or any(key in event and event[key] != symbol for key in ('instrument_id', 'thscode')): return False
-    if any(key in event and event[key] != day for key in ('date', 'trade_date')): return False
+    if identity != symbol or not _pattern_identity_matches(event,symbol): return False
+    if not _pattern_dates_match(event,day): return False
     prices = [event[key] for key in ('last_price', 'close') if key in event]
     return bool(prices) and all(_number(value) is not None and abs(value-quote['close']) < 1e-7 for value in prices)
 
@@ -100,11 +101,31 @@ def _height(events, symbol, day, quote, confirmed):
                'reason': '收盘涨停或同日来源连板高度未核验'}
     if not confirmed: return unknown
     valid = [event for event in events if _event_matches(event, symbol, day, quote)]
-    values = [_count(event[key]) for event in valid for key in ('continue_day_cnt', 'board_count', 'board_num') if event.get(key) is not None]
-    if not values or any(value is None or value < 1 for value in values) or len(set(values)) != 1: return unknown
-    value = values[0]
+    observations = [{'source': event.get('source'), 'source_path': event.get('source_path'),
+                     'field': key, 'value': _count(event[key])}
+                    for event in valid for key in ('continue_day_cnt', 'board_count', 'board_num')
+                    if event.get(key) is not None]
+    values = {item['value'] for item in observations}
+    positive_values = {value for value in values if value is not None and value >= 1}
+    if len(positive_values)>1:
+        observations.sort(key=lambda item: (item['source'] or '', item['source_path'] or '',
+                                            item['field'], item['value'] if item['value'] is not None else -1))
+        return {**unknown, 'reason': '同日原始收盘匹配的连板高度存在冲突，保持未知',
+                'reason_code': 'source_height_conflict', 'observations': observations}
+    if not positive_values or len(values)!=1: return unknown
+    value = next(iter(positive_values))
     return {'value': value, 'label': '首板' if value == 1 else f'{value}连板', 'state': 'confirmed',
             'source_date': day, 'reason': '同日原始收盘与正成交量核验涨停；高度仅为该日来源连板数，不自动认定龙头'}
+
+
+def source_height_events(proof, symbol, day):
+    """Keep each dated provider row intact for height reconciliation."""
+    if not day or not isinstance(symbol,str): return []
+    return [{**event,'source':source,'source_path':path}
+            for record,by_code,source,path,*_ in proof._records(day,'up')
+            if (_pattern_dates_match(record,day) and record.get('pool_kind') in (None,'limitup')
+                and not _quarantined(record,symbol))
+            for event in by_code.get(symbol[:6],[])]
 
 
 def source_board_events(proof, symbol, day):
@@ -251,15 +272,12 @@ def decorate_board_collections(market, status, day, reference, collections, *, m
     proof = retained_proof(reference, status.get('snapshot_id'))
     if master is None:
         master = {row['instrument_id']: row for row in market.instruments(limit=10000)} if callable(getattr(market, 'instruments', None)) else {}
-    current_events = dated_events(reference, day); past_events = dated_events(reference, previous) if previous else {}
-    event_index = {}
-    for key, entries in (('up', current_events.get('limitup', [])), ('prior', past_events.get('limitup', [])),
-                         ('break', current_events.get('breakpool', []))):
-        event_index[key] = {}
-        for event in entries:
-            identifier = event.get('instrument_id') or event.get('thscode')
-            if isinstance(identifier, str):
-                event_index[key].setdefault(identifier, []).append(event)
+    current_events = dated_events(reference, day)
+    break_index = {}
+    for event in current_events.get('breakpool', []):
+        identifier = event.get('instrument_id') or event.get('thscode')
+        if isinstance(identifier, str):
+            break_index.setdefault(identifier, []).append(event)
 
     generation = status.get('snapshot_id') if market.status().get('snapshot_id') == status.get('snapshot_id') else None
     result = {}
@@ -274,8 +292,9 @@ def decorate_board_collections(market, status, day, reference, collections, *, m
             shape = (pattern_fields(symbol, master.get(symbol, {}), day, generation, calendar, own, row, up, down)
                      if up.get('state') is True or down.get('state') is True else None)
             display = build_board_presentation(row, symbol=symbol, day=day, snapshot_id=generation, calendar=calendar,
-                quotes=own, events=event_index['up'].get(symbol, ()), previous_events=event_index['prior'].get(symbol, ()),
-                break_events=event_index['break'].get(symbol, ()), up=up, previous_up=prior_up, before_previous_up=before_up, down=down, patterns=shape,
+                quotes=own, events=source_height_events(proof,symbol,day),
+                previous_events=source_height_events(proof,symbol,previous),
+                break_events=break_index.get(symbol, ()), up=up, previous_up=prior_up, before_previous_up=before_up, down=down, patterns=shape,
                 board_text_events=source_board_events(proof,symbol,day))
             decorated.append({**row, 'board_presentation': display})
         result[key] = decorated

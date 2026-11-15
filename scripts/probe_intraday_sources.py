@@ -10,6 +10,7 @@
 from __future__ import annotations
 
 import argparse
+from contextlib import closing
 from collections import Counter
 from datetime import date, datetime, time as day_time, timedelta
 from hashlib import sha256
@@ -17,6 +18,7 @@ import json
 import math
 from pathlib import Path
 import re
+from sqlite3 import Error as SQLiteError
 import sys
 import time
 from zoneinfo import ZoneInfo
@@ -25,7 +27,9 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'backend'))
 
 from app.adapters.providers import ProviderClient, ProviderError, provider_connection_scope
-from app.infrastructure.credentials import CredentialStore
+from app.infrastructure.config import sqlite_path
+from app.services.source_service import stored_key
+from backup import connect_sqlite
 
 CHINA = ZoneInfo('Asia/Shanghai')
 SYMBOL = re.compile(r'\d{6}\.(?:SH|SZ|BJ|TI)\Z')
@@ -354,9 +358,14 @@ def main():
     if Path(args.output).expanduser().exists():
         parser.error('--output必须是不存在的新目录')
     try:
-        key = CredentialStore().get(args.source)
-    except ValueError:
-        parser.error('现有凭据无法只读解密，请检查外置主密钥配置')
+        database = sqlite_path()
+        if database.is_file():
+            with closing(connect_sqlite(database, 'ro')) as connection:
+                key = stored_key(connection, args.source)
+        else:
+            key = stored_key(None, args.source)
+    except (SQLiteError, ValueError):
+        parser.error('现有凭据无法只读解密，请检查业务库和外置主密钥配置')
     if not key:
         parser.error('所选来源尚未配置Key')
     probe = Probe(ProviderClient(args.source, key), Path(args.output).expanduser(), target, secret=key)

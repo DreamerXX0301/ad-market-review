@@ -230,6 +230,10 @@ def test_empty_event_pools_have_no_temperature_denominator(noon):
         if row['key'] in ('seal_sample', 'limit_balance'):
             assert row['value'] is None and '分母为零' in row['reason']
 
+    overview = client.get('/api/v1/market/noon', params={'date': DAY, 'view': 'overview'}).json()['snapshot']
+    assert overview['payload']['events'] == snapshot['payload']['events']
+    assert overview['workbench'] == snapshot['workbench']
+
 
 def test_roundtrip_keeps_missing_times_freezes_review_and_never_publishes_daily(noon, monkeypatch):
     _, client, source, _, context, seen, before = noon
@@ -256,6 +260,18 @@ def test_roundtrip_keeps_missing_times_freezes_review_and_never_publishes_daily(
     later = client.get('/api/v1/market/noon', params={'date': DAY}).json()
     assert later['snapshot']['payload'] == payload
     assert later['snapshot']['content_sha256'] == original_content_sha
+    overview = client.get('/api/v1/market/noon', params={'date': DAY, 'view': 'overview'}).json()
+    compact = overview['snapshot']
+    assert overview['view'] == 'overview'
+    assert compact['payload'] == {key: payload[key] for key in service._OVERVIEW_PAYLOAD_FIELDS if key in payload}
+    assert 'stocks' not in compact['payload'] and 'sector_memberships' not in compact['payload']
+    assert compact['workbench'] == later['snapshot']['workbench']
+    assert compact['membership_context']['stock_classifications'] == later['snapshot']['membership_context']['stock_classifications']
+    binding = {'date': DAY, 'snapshot_id': compact['snapshot_id'], 'content_sha256': compact['content_sha256']}
+    detail_path = '/api/v1/market/noon/stock-samples'
+    assert client.get(detail_path, params=binding).json() == {**binding, 'items': payload['stocks']}
+    for mismatch in ({'date': '2026-10-27'}, {'snapshot_id': 'old'}, {'content_sha256': '0' * 64}):
+        assert client.get(detail_path, params={**binding, **mismatch}).status_code == 409
     assert service.execute_capture(job)['snapshot_id'] == result['snapshot_id']
     listed = client.get('/api/v1/market/noon/dates').json()
     assert listed['today'] == DAY and listed['items'][0]['date'] == DAY

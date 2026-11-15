@@ -495,6 +495,16 @@ def change_task(identifier: str, action: str):
 
 def claim_next(owner: str, *, source_check_operation: str | None = None):
     """Claim existing work, optionally restricted to one source-check operation."""
+    # Cheap admission hint only. The existing write transaction still checks
+    # the current lease, queue policy and exact operation before changing state.
+    with connect() as connection:
+        candidate = connection.execute("""WITH running AS (
+            SELECT lease_expires_at_ms FROM job WHERE status='running' LIMIT 1
+        ) SELECT CASE WHEN EXISTS(SELECT 1 FROM running)
+            THEN EXISTS(SELECT 1 FROM running WHERE lease_expires_at_ms < ?)
+            ELSE EXISTS(SELECT 1 FROM job WHERE status='queued') END""", (now_ms(),)).fetchone()[0]
+    if not candidate:
+        return None
     with connect() as connection:
         connection.execute("BEGIN IMMEDIATE")
         running = connection.execute("SELECT * FROM job WHERE status='running' LIMIT 1").fetchone()

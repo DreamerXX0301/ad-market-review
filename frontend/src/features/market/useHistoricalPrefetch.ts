@@ -30,9 +30,11 @@ export function marketPrimaryReadPath(route: string, date: string) {
     case "emotion":
     case "ladder":
       return `/market/${route}?date=${date}&limit=1000`;
-    case "auction":
     case "intraday":
+      return `/market/intraday?date=${date}&view=timeline`;
     case "noon":
+      return `/market/noon?date=${date}&view=overview`;
+    case "auction":
     case "news-events":
     case "indices":
     case "dragon-tiger":

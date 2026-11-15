@@ -113,7 +113,7 @@ export default function AuctionAutomation({
         <div className="auction-automation-status">
           <span>今天 {settings.today}</span>
           <span>
-            下一次{" "}
+            下次候选时间{" "}
             {settings.next_run_at
               ? noonClock(settings.next_run_at)
               : "暂无已核验时间"}

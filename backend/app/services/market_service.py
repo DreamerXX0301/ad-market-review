@@ -99,7 +99,7 @@ def prior_ladder_feedback(market,reference,day,indexed,*,evidence=None):
         row.update(topics=[tag for tag in tags if tag.get('kind')!='industry'],
             industries=[tag for tag in tags if tag.get('kind')=='industry'],topics_state=state,
             topics_observed_date=day,topics_scope=scope)
-    from app.services.stock_board_presentation import decorate_board_collections
+    from app.services.stock_board_presentation import HEIGHT_EVIDENCE_VERSION, decorate_board_collections
     def decorate():
         return decorate_board_collections(market,status,day,reference,{'feedback':list(found.values())})['feedback']
     if evidence is None:
@@ -109,7 +109,7 @@ def prior_ladder_feedback(market,reference,day,indexed,*,evidence=None):
             return {row['instrument_id']:row['board_presentation'] for row in decorate() if 'board_presentation' in row}
         # Today's editable tags are read above on every request. The cached
         # presentation uses only retained event pools and the verified quotes.
-        facts=read_block('emotion-ladder-feedback-facts',day,evidence,presentation_facts,market=market)
+        facts=read_block('emotion-ladder-feedback-facts',day,(evidence,HEIGHT_EVIDENCE_VERSION),presentation_facts,market=market)
         decorated=[{**row,'board_presentation':facts[symbol]} if symbol in facts else row
                    for symbol,row in found.items()]
     def feedback_order(row):
@@ -341,7 +341,8 @@ def market_page(kind, day=None, limit=100, *, query="", page=1, page_size=None, 
         from app.services.market_ladder import read_ladder
         base.update(read_ladder(market, status, day, reference, rows, events, evidence=evidence))
         base['topic_adjustments_enabled'] = topic_adjustments_enabled()
-        base["high_position_feedback"]=[r for r in prior_ladder_feedback(market,reference,day,indexed) if (r.get("previous_board_count") or 0)>=3]
+        base["high_position_feedback"]=[r for r in prior_ladder_feedback(market,reference,day,indexed)
+                                        if (r.get('board_presentation',{}).get('previous_height',{}).get('value') or 0)>=3]
         base['supplement_status']=supplement_status(reference,day,'seal_details')
     elif kind == "abnormal":
         from app.services.market_abnormal import monitor_view

@@ -2,7 +2,8 @@ import assert from "node:assert/strict";
 import fs from "node:fs/promises";
 import ts from "typescript";
 const code = await fs.readFile(new URL("./auctionPresentation.ts", import.meta.url), "utf8");
-const compiled = ts.transpileModule(code, { compilerOptions: { module: ts.ModuleKind.ES2022, target: ts.ScriptTarget.ES2022 } }).outputText;
+const compiled = ts.transpileModule(code, { compilerOptions: { module: ts.ModuleKind.ES2022, target: ts.ScriptTarget.ES2022 } }).outputText
+  .replace('"./reviewCaptureWindow"', JSON.stringify(new URL("./reviewCaptureWindow.ts", import.meta.url).href));
 const { auctionNumber, auctionInitialDate, auctionCodes, auctionPayload, auctionCaptureState, auctionCanAct, auctionShouldPoll, auctionSortRows, auctionFilterFeedbackGroups } = await import("data:text/javascript;base64," + Buffer.from(compiled).toString("base64"));
 const day = "2026-10-29";
 assert.equal(auctionInitialDate("#auction?date=" + day), day);

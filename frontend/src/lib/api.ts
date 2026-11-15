@@ -210,7 +210,7 @@ export function decodeChartColumns(value: any): any {
     throw new Error("图表数据格式不完整，请重新加载");
   };
   if (
-    version !== "chart-bars-columns-v1" ||
+    !["chart-bars-columns-v1", "chart-bars-columns-v2"].includes(version) ||
     !Number.isInteger(count) ||
     count < 0 ||
     count > 100000 ||
@@ -227,7 +227,32 @@ export function decodeChartColumns(value: any): any {
     return invalid();
   const bars: Row[] = Array.from({ length: count }, () => ({}));
   fields.forEach((field: string, index: number) => {
-    const column = columns[index];
+    let column = columns[index];
+    if (version === "chart-bars-columns-v2" && !Array.isArray(column)) {
+      const { values, indices } = column || {};
+      if (
+        !Array.isArray(values) ||
+        values.length > count ||
+        !Array.isArray(indices) ||
+        indices.length !== count ||
+        indices.some(
+          (position: unknown) =>
+            !Number.isInteger(position) ||
+            (position as number) < 0 ||
+            (position as number) >= values.length,
+        )
+      )
+        return invalid();
+      // Consumers may annotate a bar: repeated evidence must remain independent.
+      const serialized = values.map((cell: unknown) =>
+        cell !== null && typeof cell === "object" ? JSON.stringify(cell) : null,
+      );
+      column = indices.map((position: number) =>
+        serialized[position] === null
+          ? values[position]
+          : JSON.parse(serialized[position]),
+      );
+    }
     const absent = Object.hasOwn(missing, field) ? missing[field] : [];
     if (
       !Array.isArray(column) ||
@@ -446,9 +471,10 @@ type HistoricalTarget = {
   day: string;
   kind: HistoricalKind;
   monitorScope?: "historical" | "latest";
+  view?: "timeline" | "overview";
 };
 
-function historicalPath({ day, kind, monitorScope }: HistoricalTarget) {
+function historicalPath({ day, kind, monitorScope, view }: HistoricalTarget) {
   if (kind === "gainers") return firstGainersReadPath(day);
   if (kind === "sectors") return sectorBoardReadPath(day);
   if (kind === "ladder/nodes")
@@ -456,7 +482,7 @@ function historicalPath({ day, kind, monitorScope }: HistoricalTarget) {
   if (kind === "abnormal")
     return `/market/abnormal?monitor_scope=${monitorScope || "historical"}&limit=1000&date=${day}`;
   const limit = ["emotion", "ladder"].includes(kind) ? "&limit=1000" : "";
-  return `/market/${kind}?date=${day}${limit}`;
+  return `/market/${kind}?date=${day}${limit}${view ? `&view=${view}` : ""}`;
 }
 
 function historicalTarget(path: string): HistoricalTarget | null {
@@ -471,7 +497,13 @@ function historicalTarget(path: string): HistoricalTarget | null {
     kind === "abnormal" && parameters.get("monitor_scope") === "latest"
       ? "latest"
       : undefined;
-  const target: HistoricalTarget = { day, kind, monitorScope };
+  const view =
+    kind === "intraday" && parameters.get("view") === "timeline"
+      ? "timeline"
+      : kind === "noon" && parameters.get("view") === "overview"
+        ? "overview"
+        : undefined;
+  const target: HistoricalTarget = { day, kind, monitorScope, view };
   return path === historicalPath(target) ? target : null;
 }
 
@@ -711,8 +743,18 @@ export async function prefetchMarketReads(
     .slice(0, historicalPlans[source.kind].days)
     .filter((day) => /^\d{4}-\d{2}-\d{2}$/.test(day) && day < source.day)
     .map((day) => ({
-      path: historicalPath({ day, kind: source.kind }),
-      target: { day, kind: source.kind },
+      path: historicalPath({
+        day,
+        kind: source.kind,
+        view: source.view,
+        monitorScope: source.monitorScope,
+      }),
+      target: {
+        day,
+        kind: source.kind,
+        view: source.view,
+        monitorScope: source.monitorScope,
+      },
     }));
 
   historicalPrefetchRunning = true;

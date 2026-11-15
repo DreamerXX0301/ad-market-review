@@ -15,10 +15,16 @@ from .period_dates import latest_closed_date,completed_indicator_bars
 from .strategy_trendlines import ZONE_FIELDS
 from app.services.strategy_periods import periods_for,dependencies_for_period
 
-VERSION='restricted-next-open-v6-volume-comparison'
-FORWARD_VERSION='restricted-next-open-v7-local-forward-prices-v1'
+VERSION='restricted-next-open-v8-opening-price'
+FORWARD_VERSION='restricted-next-open-v8-forward-opening-price'
+EXECUTION_MODEL='daily-open-adverse-slippage-v1'
+EVIDENCE_EXCLUSIONS={
+    'identity_missing':'上市日期缺失',
+    'identity_invalid':'上市日期不是有效的标准来源日期',
+    'corporate_action_coverage_unknown':'请求区间内的公司行动覆盖或可比性未核验',
+}
 DEFAULTS={'initial_capital':100000,'max_positions':5,'position_pct':20,'hold_days':10,'stop_loss_pct':8,'take_profit_pct':20,'commission_bps':3,'min_commission':5,'sell_tax_bps':5,'slippage_bps':5,'exit_ma':0}
-WARNINGS=['受限研究样本：当前证券名单、区间内完整报价且无公司行动；存在幸存者与事后样本选择偏差，不是严格无偏的全市场历史回测。','撮合市场范围：仅主板、创业板的当前非 ST 研究样本；科创板、北交所和当前 ST 不参与撮合，不能据此评估策略在这些股票上的表现。','仅未复权原始价格，不模拟未经完整验收的分红送股；历史ST及退市身份覆盖不足，ST 筛选按当前名称识别，不能冒充历史逐日身份。','日收盘产生信号，下一市场交易日开盘尝试成交；止盈止损也按收盘判断，不能推断盘中成交。','费用、滑点为可配置研究参数，非现行法定费率声明；期末持仓估值且不强制平仓。']
+WARNINGS=['受限研究样本：当前证券名单、区间内完整正成交日线且已核验无公司行动；存在幸存者与事后样本选择偏差，不是严格无偏的全市场历史回测。','撮合市场范围：仅主板、创业板的当前非 ST 研究样本；科创板、北交所和当前 ST 不参与撮合，不能据此评估策略在这些股票上的表现。','仅未复权原始价格，不模拟未经完整验收的分红送股；历史ST及退市身份覆盖不足，ST 筛选按当前名称识别，不能冒充历史逐日身份。','收盘信号使用下一市场交易日原始开盘价模拟撮合，按前收的模型限价及配置的不利滑点核对。滑点是研究假设，成交记录不能证明实际成交或排队成功；当日最高、最低、最终成交量不参与开盘撮合。','费用、滑点为可配置研究参数，非现行法定费率声明；止盈止损按收盘判断，期末持仓估值且不强制平仓。']
 UNSUPPORTED={'topic_ids':'缺少历史题材成员版本','limit_up':'缺少完整历史限价身份与涨停证据','prev_limit_up':'昨日涨停条件尚未接入回测的完整历史限价证据，不能按上一条报价或未来来源补算','limit_up_count_1y':'截至昨日近一年涨停次数尚未接入回测的完整滚动历史来源证据，不能用年内次数或未来来源补算','limit_up_1y':'缺少完整一年历史涨停证据','turnover_ratio_pct':'换手率数据未覆盖','trading_age':'跟踪字段不是选股历史特征','tracking_change_pct':'跟踪字段不是选股历史特征','close_below_entry':'选股时尚无事件日价格'}
 UNSUPPORTED.update(trendline_pullback='趋势线回踩首版仅支持选股', trendline_breakout='趋势线突破首版仅支持选股')
 UNSUPPORTED.update({field: '水平区条件当前仅支持个股和板块筛选' for field in ZONE_FIELDS})
@@ -32,6 +38,30 @@ def engine_version(strategy):
 
 def D(v):return Decimal(str(v))
 def cents(v):return D(v).quantize(D('.01'),rounding=ROUND_HALF_UP)
+
+
+def _listing_date(value):
+    if isinstance(value,str):
+        try:
+            parsed=date.fromisoformat(value)
+            if parsed.isoformat()==value:return parsed
+        except ValueError:
+            pass
+    return None
+
+
+def _unknown_listing_reason(value):
+    return 'identity_missing' if value is None or value=='' else 'identity_invalid'
+
+
+def _actions_unknown(rows):
+    return any(row.get('corporate_action_coverage_known') is not True
+               or row.get('corporate_action') is not False for row in rows)
+
+
+def _excluded_evidence_view(symbols_by_reason):
+    return {reason:{'reason':EVIDENCE_EXCLUSIONS[reason],'instrument_ids':sorted(symbols)}
+            for reason,symbols in sorted(symbols_by_reason.items())}
 
 
 def config_checked(payload):
@@ -116,11 +146,7 @@ def availability(market,strategy,exit_ma=0):
     identity_method=getattr(market,'instruments',None)
     if callable(identity_method):
         stocks=[row for row in identity_method(limit=10000) if row.get('kind',row.get('asset_type','stock')) in ('stock','equity','a_share','A')]
-        def has_listing(row):
-            value=row.get('list_date')
-            try:return isinstance(value,str) and date.fromisoformat(value).isoformat()==value
-            except ValueError:return False
-        known=sum(has_listing(row) for row in stocks)
+        known=sum(_listing_date(row.get('list_date')) is not None for row in stocks)
         listing_coverage={'observed_stock_count':len(stocks),'known_listing_date_count':known,
                           'missing_listing_date_count':len(stocks)-known,'complete':bool(stocks and known==len(stocks)),
                           'basis':'来源证券主数据的有效上市日期；不按已观察报价推断交易风控身份'}
@@ -151,7 +177,8 @@ def availability(market,strategy,exit_ma=0):
     valid=[d for d in cal if earliest and d>=earliest]
     if len(valid)<10:reason=reason or '预热后不足10个市场交易日'
     return {'available':not bool(reason),'reason':reason or None,'min_date':earliest,'max_date':cal[-1] if cal else None,'default_start':valid[-60] if len(valid)>=60 else (valid[0] if valid else None),'default_end':cal[-1] if cal else None,'warmup_bars':n,'daily_lookback_sessions':_daily_breakout_lookback(dependencies),'period':period,'trade_rules':rules,'warnings':warnings,'eligible_count':0 if listing_coverage and listing_coverage['observed_stock_count'] and not listing_coverage['known_listing_date_count'] else None,'execution_universe':universe,'listing_date_coverage':listing_coverage,
-            **({'signal_price_basis':'forward','execution_price_basis':'none','engine_version':FORWARD_VERSION} if basis=='forward' else {})}
+            'engine_version':engine_version(strategy),'execution_model':EXECUTION_MODEL,
+            **({'signal_price_basis':'forward','execution_price_basis':'none'} if basis=='forward' else {})}
 
 
 def prepare(market,strategy,start,end,progress=None,exit_ma=0):
@@ -162,7 +189,8 @@ def prepare(market,strategy,start,end,progress=None,exit_ma=0):
         raise ValueError(HISTORICAL_REASON)
     cal=market.calendar();dates=[d for d in cal if start<=d<=end];expected=set(dates)
     master={r['instrument_id']:r for r in market.instruments(limit=10000)}
-    excluded=defaultdict(int);signals=defaultdict(list);quotes=defaultdict(dict);signal_rows=[];eligible=[];unknown=0;evaluated=0
+    excluded=defaultdict(int);evidence_exclusions=defaultdict(list)
+    signals=defaultdict(list);quotes=defaultdict(dict);signal_rows=[];eligible=[];unknown=0;evaluated=0
     ast,rules,dependencies=strategy_predicates(strategy)
     events=history_nodes(dependencies)
     needs_history=bool(events)
@@ -184,22 +212,30 @@ def prepare(market,strategy,start,end,progress=None,exit_ma=0):
     history_start=history_retain_start([dependencies],cal,start) if needs_history else None
     expected_closes={period:{day:latest_closed_date(cal,day,period) for day in dates} for period in other_periods}
     starting_day=date.fromisoformat(start)
+    first_session=cal.index(start)
+    previous_day=cal[first_session-1] if first_session else None
     for i,(symbol,rows) in enumerate(market.iter_histories(end)):
         identity=master.get(symbol,{})
         code=symbol[:6]
         if symbol.endswith('.BJ') or code.startswith(('688','689')):excluded['unsupported_board']+=1;continue
         if 'ST' in identity.get('name','').upper():excluded['current_st']+=1;continue
-        if not identity.get('list_date'):excluded['identity_missing']+=1;continue
-        if (starting_day-date.fromisoformat(identity['list_date'])).days<30:excluded['new_listing']+=1;continue
+        listing=_listing_date(identity.get('list_date'))
+        if listing is None:
+            reason=_unknown_listing_reason(identity.get('list_date'))
+            excluded[reason]+=1;evidence_exclusions[reason].append(symbol);continue
+        if (starting_day-listing).days<30:excluded['new_listing']+=1;continue
         in_range=[r for r in rows if start<=r['date']<=end]
-        if {r['date'] for r in in_range}!=expected:excluded['missing_quotes_in_interval']+=1;continue
-        if any(r.get('corporate_action') for r in in_range):excluded['corporate_action_in_interval']+=1;continue
+        if len(in_range)!=len(expected) or {r['date'] for r in in_range}!=expected:excluded['missing_quotes_in_interval']+=1;continue
+        if any(r.get('corporate_action') is True for r in in_range):excluded['corporate_action_in_interval']+=1;continue
+        if _actions_unknown(in_range):
+            reason='corporate_action_coverage_unknown'
+            excluded[reason]+=1;evidence_exclusions[reason].append(symbol);continue
         if any(r['volume']<=0 or min(r['open'],r['close'],r['high'],r['low'])<=0 for r in in_range):excluded['invalid_or_no_trading']+=1;continue
         eligible.append(symbol)
         prev=None
         for r in rows:
             if r['date']>=start:quotes[r['date']][symbol]=r
-            if r['date']<start:prev=r
+            if r['date']==previous_day:prev=r
         # Store a genuine prior close for the first execution's price-band check.
         if prev:quotes['_previous'][symbol]=prev
         daily_indicators=[]
@@ -273,7 +309,7 @@ def prepare(market,strategy,start,end,progress=None,exit_ma=0):
                 signals[row['date']].append(sig);signal_rows.append(sig)
         if progress and i%300==0:progress('计算策略历史信号',min(55,5+int(50*i/max(total,1))))
     for group in signals.values():group.sort(key=lambda r:r['instrument_id'])
-    quality={'scope':'restricted_research','total_symbols':total,'eligible_symbols':len(eligible),'excluded_symbols':sum(excluded.values()),'exclusions':dict(excluded),'evaluated_observations':evaluated,'unknown_observations':unknown,'exit_unknown_observations':exit_unknown,'matched_signals':len(signal_rows),'universe_selection_uses_interval_coverage':True,'historical_identity_complete':False,'strict_unbiased_backtest':False}
+    quality={'scope':'restricted_research','total_symbols':total,'eligible_symbols':len(eligible),'excluded_symbols':sum(excluded.values()),'exclusions':dict(excluded),'evidence_exclusions':_excluded_evidence_view(evidence_exclusions),'evaluated_observations':evaluated,'unknown_observations':unknown,'exit_unknown_observations':exit_unknown,'matched_signals':len(signal_rows),'universe_selection_uses_interval_coverage':True,'historical_identity_complete':False,'strict_unbiased_backtest':False}
     return quotes,signals,signal_rows,quality
 
 
@@ -317,30 +353,38 @@ def _prepare_forward(market,strategy,start,end,progress=None,exit_ma=0,*,_reuse_
     needs_context_history=not ordinary or needs_history
     history_start=history_retain_start([dependencies],cal,start) if needs_history else None
     starting_day=date.fromisoformat(start)
+    first_session=cal.index(start)
+    previous_day=cal[first_session-1] if first_session else None
     def dated_action(event):
         try:return isinstance(event,dict) and isinstance(event.get('date'),str) and date.fromisoformat(event['date']).isoformat()==event['date']
         except ValueError:return False
-    excluded=defaultdict(int);signals=defaultdict(list);quotes=defaultdict(dict);signal_rows=[]
+    excluded=defaultdict(int);evidence_exclusions=defaultdict(list)
+    signals=defaultdict(list);quotes=defaultdict(dict);signal_rows=[]
     unknown=evaluated=exit_unknown=0;eligible=[];total=status.get('symbols',0)
     for i,(symbol,rows) in enumerate(market.iter_histories(end)):
         identity=master.get(symbol,{});code=symbol[:6]
         if symbol.endswith('.BJ') or code.startswith(('688','689')):excluded['unsupported_board']+=1;continue
         if 'ST' in identity.get('name','').upper():excluded['current_st']+=1;continue
-        if not identity.get('list_date'):excluded['identity_missing']+=1;continue
-        if (starting_day-date.fromisoformat(identity['list_date'])).days<30:excluded['new_listing']+=1;continue
+        listing=_listing_date(identity.get('list_date'))
+        if listing is None:
+            reason=_unknown_listing_reason(identity.get('list_date'))
+            excluded[reason]+=1;evidence_exclusions[reason].append(symbol);continue
+        if (starting_day-listing).days<30:excluded['new_listing']+=1;continue
         in_range=[row for row in rows if start<=row['date']<=end]
         if len(in_range)!=len(expected) or {row['date'] for row in in_range}!=expected:excluded['missing_quotes_in_interval']+=1;continue
-        if any(row.get('corporate_action') for row in in_range):excluded['corporate_action_in_interval']+=1;continue
+        if any(row.get('corporate_action') is True for row in in_range):excluded['corporate_action_in_interval']+=1;continue
         if any(row['volume']<=0 or min(row['open'],row['close'],row['high'],row['low'])<=0 for row in in_range):excluded['invalid_or_no_trading']+=1;continue
         actions=action_map.get(symbol)
-        if source is None or not isinstance(actions,list) or any(not dated_action(event) for event in actions):
-            excluded['corporate_action_coverage_unknown']+=1;continue
+        if (_actions_unknown(in_range) or source is None or not isinstance(actions,list)
+                or any(not dated_action(event) for event in actions)):
+            reason='corporate_action_coverage_unknown'
+            excluded[reason]+=1;evidence_exclusions[reason].append(symbol);continue
         if any(start<=event['date']<=end for event in actions):excluded['corporate_action_in_interval']+=1;continue
         eligible.append(symbol)
         # Copies prevent any signal-specific price/indicator from changing the
         # actual OHLC consumed by the next-open execution and cash accounting.
         for row in in_range:quotes[row['date']][symbol]=dict(row)
-        prior=next((row for row in reversed(rows) if row['date']<start),None)
+        prior=next((row for row in reversed(rows) if row['date']==previous_day),None)
         if prior:quotes['_previous'][symbol]=dict(prior)
         optimized=None
         if _reuse_interval:
@@ -390,7 +434,8 @@ def _prepare_forward(market,strategy,start,end,progress=None,exit_ma=0,*,_reuse_
         if progress and i%300==0:progress('按信号日核验前复权历史信号',min(55,5+int(50*i/max(total,1))))
     for group in signals.values():group.sort(key=lambda row:row['instrument_id'])
     quality={'scope':'restricted_research','total_symbols':total,'eligible_symbols':len(eligible),
-             'excluded_symbols':sum(excluded.values()),'exclusions':dict(excluded),'evaluated_observations':evaluated,
+             'excluded_symbols':sum(excluded.values()),'exclusions':dict(excluded),
+             'evidence_exclusions':_excluded_evidence_view(evidence_exclusions),'evaluated_observations':evaluated,
              'unknown_observations':unknown,'exit_unknown_observations':exit_unknown,'matched_signals':len(signal_rows),
              'universe_selection_uses_interval_coverage':True,'historical_identity_complete':False,
              'strict_unbiased_backtest':False,'signal_price_basis':'forward','execution_price_basis':'none',
@@ -405,20 +450,29 @@ def simulate(calendar,quotes,signals,config,identities=None):
     fees_total=D(0);peak=initial;max_dd=D(0);previous=quotes.get('_previous',{})
     def identity(symbol):return {'instrument_id':symbol,'code':symbol[:6],'name':identities.get(symbol,{}).get('name',symbol)}
     def fee(gross,side):return cents(max(D(config['min_commission']),gross*D(config['commission_bps'])/10000)+(gross*D(config['sell_tax_bps'])/10000 if side=='sell' else 0))
+    def raw_price(row,key):
+        value=row.get(key) if row else None
+        if isinstance(value,(int,float,Decimal)) and not isinstance(value,bool) and isfinite(value) and value>0:
+            return D(value)
+        return None
+
     def attempt(day,symbol,side,qty,reason,signal_date,checks=None):
         nonlocal cash,fees_total
         row=quotes.get(day,{}).get(symbol);old=previous.get(symbol)
         order={**identity(symbol),'order_id':f'order-{len(orders)+1}','date':day,'signal_date':signal_date,'side':side,'quantity':qty,'reason':reason,'status':'rejected','price':None}
         if checks is not None:order['checks']=checks
         orders.append(order)
-        if not row or row['volume']<=0:order['reason']='停牌或缺少成交行情';return None
-        if not old:order['reason']='缺少前收盘，无法核对限价';return None
+        opening=raw_price(row,'open')
+        previous_close=raw_price(old,'close')
+        if opening is None:order['reason']='缺少有效原始开盘价，无法模拟成交';return None
+        if previous_close is None:order['reason']='缺少有效前收盘，无法核对限价';return None
         band=D('.20') if symbol.startswith(('300','301')) else D('.10')
-        upper=cents(D(old['close'])*(1+band));lower=cents(D(old['close'])*(1-band))
-        if side=='buy' and D(row['open'])>=upper:order['reason']='开盘涨停，保守不成交';return None
-        if side=='sell' and D(row['open'])<=lower:order['reason']='开盘跌停，保守不成交';return None
-        price=cents(D(row['open'])*(1+D(config['slippage_bps'])/10000*(1 if side=='buy' else -1)))
-        if price<=0 or price>upper or price<lower or price>D(row['high']) or price<D(row['low']):order['reason']='滑点价格越过当日范围或限价';return None
+        upper=cents(previous_close*(1+band));lower=cents(previous_close*(1-band))
+        if opening>upper or opening<lower:order['reason']='原始开盘价越过模型限价';return None
+        if side=='buy' and opening==upper:order['reason']='开盘涨停，保守不成交';return None
+        if side=='sell' and opening==lower:order['reason']='开盘跌停，保守不成交';return None
+        price=cents(opening*(1+D(config['slippage_bps'])/10000*(1 if side=='buy' else -1)))
+        if price<=0 or price>upper or price<lower:order['reason']='滑点价格越过模型限价';return None
         gross=cents(price*qty);charges=fee(gross,side)
         if side=='buy' and gross+charges>cash:order['reason']='资金不足（含费用）';return None
         if side=='sell' and gross<charges:order['reason']='费用超过卖出金额';return None
@@ -443,10 +497,13 @@ def simulate(calendar,quotes,signals,config,identities=None):
             if len(positions)>=config['max_positions']:
                 orders.append({**identity(symbol),'date':day,'signal_date':prior_day,'side':'buy','status':'rejected','quantity':0,'price':None,'reason':'持仓数量上限'});continue
             row=quotes.get(day,{}).get(symbol)
-            if not row:continue
-            equity=cash+sum(D(quotes.get(day,{}).get(s,previous.get(s,{})).get('open',p['last_close']))*p['quantity'] for s,p in positions.items())
+            opening=raw_price(row,'open')
+            if opening is None:
+                attempt(day,symbol,'buy',0,'策略收盘信号',prior_day,signal.get('checks'))
+                continue
+            equity=cash+sum((raw_price(quotes.get(day,{}).get(s),'open') or D(p['last_close']))*p['quantity'] for s,p in positions.items())
             budget=min(cash,equity*D(config['position_pct'])/100)
-            approx=cents(D(row['open'])*(1+D(config['slippage_bps'])/10000))
+            approx=cents(opening*(1+D(config['slippage_bps'])/10000))
             qty=int(budget/approx/100)*100 if approx>0 else 0
             while qty>0 and cents(approx*qty)+fee(cents(approx*qty),'buy')>budget:qty-=100
             if qty<=0:
@@ -491,11 +548,14 @@ def run_backtest(market,strategy,payload,progress=None):
     if len(dates)<10:raise ValueError('回测至少需要10个市场交易日')
     previous=cal[cal.index(start)-1]
     quotes,signals,signal_rows,quality=prepare(market,strategy,start,end,progress,config['exit_ma'])
-    if not quality['eligible_symbols']:raise ValueError('该区间无满足明确数据约束的研究样本')
+    if not quality['eligible_symbols']:
+        exclusions=quality['exclusions']
+        evidence='，'.join(f'{label} {exclusions[key]} 只' for key,label in EVIDENCE_EXCLUSIONS.items() if key in exclusions)
+        raise ValueError('该区间无满足明确数据约束的研究样本'+('。'+evidence if evidence else ''))
     identities={r['instrument_id']:r for r in market.instruments(limit=10000)}
     if progress:progress('撮合并对账权益',70)
     result=simulate([previous]+dates,quotes,signals,config,identities)
-    result.update(config=config,trade_rules=bounds['trade_rules'],signals=signal_rows,data_quality=quality,start_date=start,end_date=end,warnings=bounds['warnings']+[f"样本共{quality['total_symbols']}只，可用{quality['eligible_symbols']}只，排除{quality['excluded_symbols']}只；逐项原因见data_quality。"],execution_universe=bounds['execution_universe'],engine_version=engine_version(strategy))
+    result.update(config=config,trade_rules=bounds['trade_rules'],signals=signal_rows,data_quality=quality,start_date=start,end_date=end,warnings=bounds['warnings']+[f"样本共{quality['total_symbols']}只，可用{quality['eligible_symbols']}只，排除{quality['excluded_symbols']}只；逐项原因见data_quality。"],execution_universe=bounds['execution_universe'],engine_version=engine_version(strategy),execution_model=EXECUTION_MODEL)
     if strategy.get('price_basis','none')=='forward':
         from app.domain.strategy_prices import VERSION as price_version
         result.update(signal_price_basis='forward',execution_price_basis='none',price_basis_contract=price_version)

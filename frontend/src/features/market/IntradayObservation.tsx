@@ -40,7 +40,74 @@ import IntradayAutomation from "./IntradayAutomation";
 import AuctionHeightReference from "./AuctionHeightReference";
 import { isStructuralLadderTopic } from "./ladderBoardPresentation";
 import { useHistoricalPrefetch } from "./useHistoricalPrefetch";
+import { reviewCapturePhase } from "./reviewCaptureWindow";
 import "./IntradayObservation.css";
+
+export function intradayTimelineSample(view: Row, sample: Row) {
+  if (
+    !Array.isArray(view.rotation_columns) ||
+    !Array.isArray(sample.rotation_rows)
+  )
+    return sample;
+  const { rotation_rows, ...header } = sample;
+  const rotation_sectors = rotation_rows.map((values: unknown[]) =>
+    Object.fromEntries(
+      view.rotation_columns.map((field: string, index: number) => [
+        field,
+        values[index],
+      ]),
+    ),
+  );
+  return { ...header, rotation_sectors };
+}
+
+export function intradayBoundDetail(
+  detail: Row | null | undefined,
+  date: string,
+  sample?: Row,
+) {
+  if (
+    !sample ||
+    (sample.date ?? sample.trade_date) !== date ||
+    detail?.date !== date ||
+    detail.slot !== sample.slot ||
+    detail.snapshot_id !== sample.id ||
+    detail.snapshot?.id !== sample.id ||
+    detail.snapshot?.slot !== sample.slot ||
+    (detail.snapshot?.date ?? detail.snapshot?.trade_date) !== date
+  )
+    return null;
+  return detail;
+}
+
+export function intradayWindowPhase(
+  view: Row | null,
+  date: string,
+  slot?: Row,
+) {
+  const from = slot?.key === "noon" ? "11:31" : slot?.start;
+  const until = slot?.key === "noon" ? "13:00" : slot?.create_until;
+  const stamp = (clock: unknown) =>
+    typeof clock === "string" && /^\d\d:\d\d$/.test(clock)
+      ? `${date}T${clock}:00+08:00`
+      : undefined;
+  return reviewCapturePhase(view, date, {
+    start_at: stamp(from),
+    end_at: stamp(until),
+  });
+}
+
+const emptySlotLabels: Partial<
+  Record<ReturnType<typeof intradayWindowPhase>, string>
+> = {
+  non_trading: "休市",
+  weekend: "周末",
+  before: "未到时段",
+  future: "未到时段",
+  expired: "过窗未留存",
+  open: "时段内",
+  historical: "缺快照",
+};
 
 const activeStatus = (value: unknown) =>
   value === "queued" || value === "running";
@@ -2503,8 +2570,10 @@ export function Rotation({
                   const snapshot = samples.get(slot.key);
                   const canOpen =
                     item &&
-                    (snapshot?.strength_coverage ||
-                      Array.isArray(snapshot?.rotation_sectors) ||
+                    ((snapshot?.rotation_can_open_all ??
+                      (snapshot?.strength_coverage ||
+                        Array.isArray(snapshot?.rotation_sectors))) ||
+                      item.has_stocks ||
                       Array.isArray(item.stocks));
                   const comparison = changes[index].get(board.instrument_id);
                   const changeLine = changesVisible && comparison && (
@@ -3329,7 +3398,7 @@ export default function IntradayObservation({
 }) {
   const active = usePageActive();
   const path = date
-    ? `/market/intraday?date=${encodeURIComponent(date)}`
+    ? `/market/intraday?date=${encodeURIComponent(date)}&view=timeline`
     : null;
   const result = useApi<Row>(path);
   const view = result.data?.date === date ? result.data : null;
@@ -3357,14 +3426,18 @@ export default function IntradayObservation({
     () =>
       new Map<string, Row>(
         [...(view?.snapshots || []), ...(view?.anchors || [])].map(
-          (row: Row) => [row.slot, row],
+          (row: Row) => [
+            row.slot,
+            view ? intradayTimelineSample(view, row) : row,
+          ],
         ),
       ),
     [view],
   );
   const [selected, setSelected] = useState<string | null>(null);
   const [rotationBoard, setRotationBoard] = useState<string>();
-  const pendingDrill = useRef(false);
+  const pendingDrill = useRef<{ date: string; slot: string } | null>(null);
+  const refreshedConflict = useRef<string | null>(null);
   const details = useRef<HTMLDivElement>(null);
   const selectedSlot = intradaySelectedSlot(
     selected,
@@ -3372,11 +3445,23 @@ export default function IntradayObservation({
     samples,
     view?.current_slot?.key,
   );
-  const snapshot = samples.get(selectedSlot);
-  const anchor = anchors.find((row) => row.slot === selectedSlot);
-  const brief = ((view?.briefs || []) as Row[]).find(
-    (row) => row.slot === selectedSlot,
-  );
+  const sample = samples.get(selectedSlot);
+  const timelineRead = view?.view === "timeline";
+  const initialDetail = intradayBoundDetail(view?.initial_slot, date, sample);
+  const slotPath =
+    timelineRead && !initialDetail && typeof sample?.id === "string"
+      ? `/market/intraday/slot?date=${encodeURIComponent(date)}&slot=${encodeURIComponent(selectedSlot)}&snapshot_id=${encodeURIComponent(sample.id)}`
+      : null;
+  const slotRead = useApi<Row>(slotPath);
+  const slotDetail =
+    initialDetail || intradayBoundDetail(slotRead.data, date, sample);
+  const snapshot = timelineRead ? slotDetail?.snapshot : sample;
+  const anchor = anchors.some((row) => row.slot === selectedSlot)
+    ? snapshot
+    : undefined;
+  const brief = timelineRead
+    ? slotDetail?.brief
+    : ((view?.briefs || []) as Row[]).find((row) => row.slot === selectedSlot);
   const historyScope = useMemo(
     () => ({ date, slot: selectedSlot }),
     [date, selectedSlot],
@@ -3410,6 +3495,11 @@ export default function IntradayObservation({
   const reload = result.reload;
   const job = view?.latest_job;
   const running = activeStatus(job?.status) || activeStatus(view?.state);
+  function refresh() {
+    refreshedConflict.current = null;
+    reload();
+    if (slotPath) slotRead.reload();
+  }
   function focusDirection() {
     const target =
       details.current?.querySelector<HTMLElement>(
@@ -3425,19 +3515,39 @@ export default function IntradayObservation({
       return;
     }
     if (!slots.some((item) => item.key === slot)) return;
-    if (selectedSlot === slot && rotationBoard === board) {
+    if (selectedSlot === slot && rotationBoard === board && snapshot) {
       focusDirection();
       return;
     }
-    pendingDrill.current = true;
+    pendingDrill.current = { date, slot };
     setSelected(slot);
     setRotationBoard(board);
   }
+  function selectSlot(slot: string) {
+    pendingDrill.current = null;
+    setSelected(slot);
+    setRotationBoard(undefined);
+  }
   useEffect(() => {
-    if (!pendingDrill.current) return;
-    pendingDrill.current = false;
+    if (
+      !snapshot ||
+      pendingDrill.current?.date !== date ||
+      pendingDrill.current?.slot !== selectedSlot
+    )
+      return;
+    pendingDrill.current = null;
     focusDirection();
-  }, [selectedSlot, rotationBoard]);
+  }, [date, selectedSlot, rotationBoard, snapshot]);
+  useEffect(() => {
+    if (
+      !slotPath ||
+      slotRead.errorStatus !== 409 ||
+      refreshedConflict.current === slotPath
+    )
+      return;
+    refreshedConflict.current = slotPath;
+    reload();
+  }, [slotPath, slotRead.errorStatus, reload]);
   useEffect(() => {
     if (!active || date !== view?.today || closingDate) return;
     const timer = window.setInterval(
@@ -3468,6 +3578,7 @@ export default function IntradayObservation({
         date,
         request_key: lastRequest.current.key,
       });
+      pendingDrill.current = null;
       setSelected(null);
       setRotationBoard(undefined);
       setSubmitted(task.job_id || null);
@@ -3480,13 +3591,24 @@ export default function IntradayObservation({
   }
 
   const summary = snapshot?.summary;
-  const partialNote = partialSnapshotNote(snapshot);
+  const partialNote = partialSnapshotNote(sample);
   const historical = !!today && !!date && date < today;
   const aiStage = aiMarketStage(selectedSlot);
   const selectedWindow = slots.find((slot) => slot.key === selectedSlot);
+  const selectedPhase = intradayWindowPhase(view, date, selectedWindow);
+  const emptyDetailByPhase: Partial<Record<typeof selectedPhase, string>> = {
+    non_trading: "已留存的来源交易日历确认当天休市。",
+    weekend: "周末未开放采集，可查看最近留存的盘中观察。",
+    expired: "该时段提交窗口已过，暂无对应报价。后续时段或收盘行情不能替代。",
+    before:
+      view?.session_state === "trading"
+        ? "该档开放后读取采集结果。"
+        : "该档尚未开放，交易日仍待核验。",
+    future: "日期尚未到达，请查看已留存的观察日。",
+  };
   const selectedLabel =
-    snapshot?.label || snapshot?.slot_label || selectedWindow?.label;
-  const pulse = (anchor || snapshot)?.market_pulse;
+    sample?.label || sample?.slot_label || selectedWindow?.label;
+  const pulse = sample?.market_pulse;
   return (
     <div className="intraday-workbench">
       <section className="panel intraday-header" aria-label="盘中观察">
@@ -3505,8 +3627,8 @@ export default function IntradayObservation({
                 <Clock3 size={13} />
                 <strong>{selectedLabel}</strong>
                 <span>
-                  {snapshot?.collected_end_at
-                    ? `留存 ${clock(snapshot.collected_end_at)}`
+                  {sample?.collected_end_at
+                    ? `留存 ${clock(sample.collected_end_at)}`
                     : selectedWindow?.start}
                 </span>
               </span>
@@ -3528,7 +3650,7 @@ export default function IntradayObservation({
             )}
             <button
               className="btn"
-              onClick={reload}
+              onClick={refresh}
               aria-label="刷新盘中观察状态"
             >
               <RefreshCw size={15} />
@@ -3552,7 +3674,7 @@ export default function IntradayObservation({
         {view?.preview_notice && <Warning>{view.preview_notice}</Warning>}
         {error && <ErrorBox message={error} />}
         {result.error && <ErrorBox message={result.error} retry={reload} />}
-        {!snapshot && view?.reason && (
+        {!sample && view?.reason && (
           <p className="intraday-intro">{view.reason}</p>
         )}
         {job?.error_summary && !running && (
@@ -3567,20 +3689,21 @@ export default function IntradayObservation({
             {slots.map((slot) => {
               const item = samples.get(slot.key);
               const current = view?.current_slot?.key === slot.key;
-              const waitingClose = !item && slot.key === "close" && !historical;
+              const pendingCapture =
+                running && job?.parameters?.slot === slot.key;
+              const phase = intradayWindowPhase(view, date, slot);
               const status = item
                 ? item.quality === "partial"
                   ? "部分留存"
                   : "已留存"
-                : current
-                  ? running
-                    ? "采集中"
-                    : "采集窗口"
-                  : waitingClose
-                    ? "等待发布"
-                    : historical
-                      ? "缺快照"
-                      : "未留存";
+                : pendingCapture
+                  ? "采集中"
+                  : current && phase !== "non_trading"
+                    ? "采集窗口"
+                    : (emptySlotLabels[phase] ??
+                      (slot.key === "close" && !historical
+                        ? "等待发布"
+                        : "未留存"));
               return (
                 <button
                   key={slot.key}
@@ -3589,10 +3712,7 @@ export default function IntradayObservation({
                   data-available={!!item}
                   title={partialSnapshotNote(item) || undefined}
                   aria-pressed={selectedSlot === slot.key}
-                  onClick={() => {
-                    setSelected(slot.key);
-                    setRotationBoard(undefined);
-                  }}
+                  onClick={() => selectSlot(slot.key)}
                 >
                   <time>{slot.start}</time>
                   <span>{item?.label || slot.label}</span>
@@ -3748,7 +3868,14 @@ export default function IntradayObservation({
                 </p>
               </details>
             </>
-          ) : result.loading && !view ? (
+          ) : sample && (slotRead.error || slotRead.data) ? (
+            <ErrorBox
+              message={
+                slotRead.error || "所选时段与返回的快照身份不一致，请刷新。"
+              }
+              retry={refresh}
+            />
+          ) : sample || (result.loading && !view) ? (
             <Loading />
           ) : (
             <Panel>
@@ -3759,12 +3886,13 @@ export default function IntradayObservation({
                     : `${slots.find((slot) => slot.key === selectedSlot)?.start || "所选时点"} 暂无快照`
                 }
                 description={
-                  selectedSlot === "close"
+                  emptyDetailByPhase[selectedPhase] ??
+                  (selectedSlot === "close"
                     ? "收盘行情正式发布后更新全天复盘。"
-                    : `${date} 的这个时点没有留存报价，因此无法显示该时点的个股与板块。`
+                    : `${date} 的这个时点没有留存报价，因此无法显示该时点的个股与板块。`)
                 }
                 action={
-                  samples.size > 0 && (
+                  (samples.size > 0 || view?.latest_observed_date) && (
                     <div className="intraday-expand">
                       {slots
                         .filter((slot) => samples.has(slot.key))
@@ -3773,14 +3901,19 @@ export default function IntradayObservation({
                             type="button"
                             className="btn small"
                             key={slot.key}
-                            onClick={() => {
-                              setSelected(slot.key);
-                              setRotationBoard(undefined);
-                            }}
+                            onClick={() => selectSlot(slot.key)}
                           >
                             查看 {slot.start} {slot.label}
                           </button>
                         ))}
+                      {view?.latest_observed_date && (
+                        <a
+                          className="btn small"
+                          href={`#intraday?date=${view.latest_observed_date}`}
+                        >
+                          查看最近留存盘中观察 {view.latest_observed_date}
+                        </a>
+                      )}
                     </div>
                   )
                 }

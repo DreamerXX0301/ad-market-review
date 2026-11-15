@@ -11,7 +11,6 @@ import sqlite3
 from fastapi import HTTPException
 
 from app.core import connect, digest, dumps, get_market, new_id
-from app.infrastructure.credentials import CredentialStore
 from app.services import task_service as tasks
 from app.services.noon_collection import (CHINA, VERSION, CAPTURE_START, CAPTURE_END, Collector, WindowExpired,
     STOCK_CODE, SECTOR_CODE, NOON_EVENT_POOLS, canonical, finite, in_window, items, paged, trading_days,
@@ -19,6 +18,7 @@ from app.services.noon_collection import (CHINA, VERSION, CAPTURE_START, CAPTURE
 from app.services.noon_analysis import (INDEX_NAMES, board_summary, build_analysis, build_summary,
     normalize_pool, normalize_quotes, sector_members)
 from app.services.noon_retention import WINDOW_DAYS
+from app.services.review_sessions import retained_session_state
 
 RETENTION = {'calendar_days': WINDOW_DAYS, 'automatic': True, 'trigger': 'after_increment',
              'notice': f'保留{WINDOW_DAYS}个自然日，到期随成功盘后增量自动清理，未运行增量时暂留。'}
@@ -56,8 +56,8 @@ def capture_window(day, at=None):
 
 
 def _configured(connection):
-    row = connection.execute('SELECT enabled FROM provider_connection WHERE connection_id=?', ('fuyao',)).fetchone()
-    return bool(row and row['enabled'] and CredentialStore().exists('fuyao'))
+    from app.services.source_service import configured
+    return configured(connection, 'fuyao')
 
 
 def _state(connection, ledger, snapshot=None):
@@ -125,14 +125,19 @@ def _retained_empty_pool(snapshot, payload, key):
     return result
 
 
+def _verified_snapshot_payload(row):
+    encoded = row['payload_json']
+    if sha256(encoded.encode()).hexdigest() != row['content_sha256']:
+        raise HTTPException(409, '午评内容SHA核验失败，原记录保留，请检查存储')
+    return json.loads(encoded)
+
+
 def _snapshot_view(row):
     if row is None:
         return None
     value = dict(row)
-    encoded = value.pop('payload_json')
-    if sha256(encoded.encode()).hexdigest() != value['content_sha256']:
-        raise HTTPException(409, '午评内容SHA核验失败，原记录保留，请检查存储')
-    value['payload'] = json.loads(encoded)
+    value['payload'] = _verified_snapshot_payload(row)
+    value.pop('payload_json')
     from app.services.market_suspensions import suspensions_for_date
     suspensions = suspensions_for_date(value['trade_date'])
     value['stock_suspensions'] = {
@@ -267,7 +272,39 @@ def list_dates():
             'dates': [row['date'] for row in rows], 'total': len(rows)}
 
 
-def read_view(day=None):
+_OVERVIEW_PAYLOAD_FIELDS = ('date', 'summary', 'events', 'previous_review', 'analysis', 'sources',
+                            'gaps', 'quote_as_of', 'indices', 'hot_stocks', 'stock_classifications')
+
+
+def _overview_snapshot(snapshot):
+    if snapshot is None:
+        return None
+    payload = snapshot['payload']
+    membership = snapshot['membership_context']
+    return {
+        **{key: value for key, value in snapshot.items()
+           if key not in ('payload', 'membership_context', 'prior_event_context')},
+        'payload': {key: payload[key] for key in _OVERVIEW_PAYLOAD_FIELDS if key in payload},
+        'membership_context': {'stock_classifications': membership.get('stock_classifications', {})},
+    }
+
+
+def read_stock_samples(day, snapshot_id, content_sha256):
+    day = day_value(day)
+    with connect() as connection:
+        snapshot = connection.execute('''SELECT * FROM market_noon_snapshot
+            WHERE trade_date=? AND snapshot_id=? AND content_sha256=?''',
+            (day, snapshot_id, content_sha256)).fetchone()
+    if snapshot is None:
+        raise HTTPException(409, '午评快照已失效或来源已变化，请刷新午评')
+    payload = _verified_snapshot_payload(snapshot)
+    if payload.get('date') != day:
+        raise HTTPException(409, '午评报价与所选快照日期不一致，请刷新午评')
+    return {'date': day, 'snapshot_id': snapshot_id, 'content_sha256': content_sha256,
+            'items': payload.get('stocks', [])}
+
+
+def read_view(day=None, *, overview=False):
     now = now_china(); day = day_value(day if day is not None else now.date().isoformat())
     window = capture_window(day, now)
     with connect() as connection:
@@ -275,6 +312,7 @@ def read_view(day=None):
         ledger = connection.execute('SELECT * FROM market_noon_capture WHERE trade_date=?', (day,)).fetchone()
         retained = connection.execute('SELECT * FROM market_noon_snapshot WHERE trade_date=?', (day,)).fetchone()
         state = _state(connection, ledger, retained)
+        session_state = retained_session_state(connection, day, captured=retained is not None)
         configured = _configured(connection)
         initialized = tasks.initialization_state(connection)['main_published']
         dates = _dates(connection)
@@ -282,17 +320,24 @@ def read_view(day=None):
     reason = window['reason']
     if ledger:
         reason = '当天已提交过午评采集；失败、取消或到期清理也不释放每日名额'
+    elif session_state == 'non_trading':
+        reason = '已留存的来源交易日历确认当天休市'
     elif not initialized:
         reason = '请先完成行情初始化，午评不代替首次数据接入'
     elif not configured:
         reason = '请先配置并启用扶摇数据源，再手动采集午评'
     window['calendar_verified'] = retained is not None
-    return {'date': day, 'today': now.date().isoformat(), 'now': now.isoformat(),
+    snapshot = _snapshot_view(retained)
+    result = {'date': day, 'today': now.date().isoformat(), 'now': now.isoformat(), 'session_state': session_state,
             'capture_window': window, 'capture_reason': reason,
-            'can_capture': bool(window['allowed'] and not ledger and configured and initialized),
+            'can_capture': bool(window['allowed'] and not ledger and configured and initialized
+                                and session_state != 'non_trading'),
             'locked_for_day': ledger is not None, 'state': state, 'task': task,
-            'snapshot': _snapshot_view(retained), 'available_dates': dates,
+            'snapshot': _overview_snapshot(snapshot) if overview else snapshot, 'available_dates': dates,
             'retention': dict(RETENTION)}
+    if overview:
+        result['view'] = 'overview'
+    return result
 
 
 def create_capture(payload):

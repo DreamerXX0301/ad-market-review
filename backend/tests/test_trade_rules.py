@@ -75,7 +75,9 @@ class TradeMarket(CalendarOnly):
     def instruments(self,limit=10000):return [{'instrument_id':'600000.SH','name':'合成主板','list_date':'2020-01-01'}]
     def status(self):return {'symbols':1}
     def iter_histories(self,end):
-        yield '600000.SH',[{'date':day,'open':10+i*.1,'close':10+i*.1,'high':10.1+i*.1,'low':9.9+i*.1,'volume':10000,'amount':100000,'corporate_action':False} for i,day in enumerate(self.calendar()) if day<=end]
+        yield '600000.SH',[{'date':day,'open':10+i*.1,'close':10+i*.1,'high':10.1+i*.1,'low':9.9+i*.1,
+                           'volume':10000,'amount':100000,'corporate_action':False,
+                           'corporate_action_coverage_known':True} for i,day in enumerate(self.calendar()) if day<=end]
 
 
 def test_entry_is_selection_and_buy_condition_and_exit_does_not_require_selection():

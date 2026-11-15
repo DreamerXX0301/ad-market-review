@@ -7,6 +7,7 @@
 ## HTTP
 
 - `GET /api/v1/market/auction?date=YYYY-MM-DD`：默认北京时间今天。只读 SQLite，返回 `date,today,now,capture_window,can_capture,can_retry,can_resume,capture_reason,locked_for_day,state,task,snapshot,available_dates,preparation,stock_boards,scope`。`state` 为 `not_collected/queued/running/paused/failed/cancelled/available/purged`；`can_capture/can_retry/can_resume`保持false，仅保留兼容字段。未留存时 `snapshot=null`。GET 不创建任务或联网，不打开 worker 活动 DuckDB。
+- `session_state=trading|non_trading|unverified` 反映已留存快照或已通过来源核验的本地交易日历回执；缺失或冲突保持待核验。`now` 和 `capture_window` 用于展示尚未到点和错过窗口。历史缺档保留所选日期，可显式跳转最近留存日。
 - `GET /api/v1/market/auction/dates`：小台账日期与任务状态，用于合并盘面观察日期，不读来源正文或全历史目录。
 - `POST /api/v1/market/auction/jobs`：已拒绝手动创建，返回403且不登记job；通用任务入口也不能绕过。新任务仅由唯一worker的每日调度上下文创建，范围由系统自动冻结，不接受手填名单。
 - 竞价任务的`POST /api/v1/tasks/{id}/retry`及`resume`均返回403且不重排原任务；`pause/cancel`返回409以防误触中断；此前已经停止的记录不手动或自动复活。成功后不重复采集，失败后只允许原有效自动授权按下述not_ready规则重试。

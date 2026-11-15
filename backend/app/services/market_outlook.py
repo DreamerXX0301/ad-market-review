@@ -672,13 +672,21 @@ def _stock(row, day):
            or any(_positive(value) is None or abs(value - row['close']) >= 1e-7 for value in item['observed_prices'])
            for item in positives):
         return None
-    height = _count(row.get('board_count'))
-    height = height if height and height >= 1 else None
+    presentation = row.get('board_presentation')
+    height = None
+    snapshot_id = row.get('snapshot_id')
+    if (isinstance(presentation, dict) and presentation.get('instrument_id') == symbol
+            and presentation.get('date') == day and isinstance(snapshot_id, str) and snapshot_id
+            and presentation.get('snapshot_id') == snapshot_id):
+        height_evidence = presentation.get('height')
+        if (isinstance(height_evidence, dict) and height_evidence.get('state') == 'confirmed'
+                and height_evidence.get('source_date') == day):
+            height = _count(height_evidence.get('value')) or None
     source = list(dict.fromkeys(item.get('source') for item in positives if item.get('source')))
     return {'instrument_id': symbol, 'name': row.get('name') or symbol, 'code': symbol[:6], 'role': '观察候选',
             **({'board_presentation': row['board_presentation']} if isinstance(row.get('board_presentation'), dict) else {}),
             'close': row['close'], 'change_pct': _number(row.get('change_pct')), 'board_count': height,
-            'evidence_date': day, 'reason': '观察日原始收盘和正成交量已核验来源涨停；来源连板数仅作排序，不自动认定龙头。',
+            'evidence_date': day, 'reason': '观察日原始收盘和正成交量已核验来源涨停；已核验连板数仅作排序，不自动认定龙头。',
             'trigger': f"先观察{row['close']:g}（{day}原始收盘参照）的承接，再核对同方向样本同步转强及真实可成交。",
             'invalidations': ['跌回观察日收盘参照下方未能收复，或同方向样本集体转弱。',
                               '一字封板等缺少可成交报价的情形不视为已执行。'],

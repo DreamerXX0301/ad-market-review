@@ -40,14 +40,43 @@ const {
   showIntradayClosingComparison,
   AnchorDetails,
   intradayAnchorGroups,
+  intradayBoundDetail,
   timelineSlots,
   intradaySelectedSlot,
+  intradayTimelineSample,
+  intradayWindowPhase,
   boardChangeThemeDistribution,
 } = await import(
   "data:text/javascript;base64," + Buffer.from(code).toString("base64")
 );
 const render = (snapshot) =>
   renderToStaticMarkup(createElement(IntradaySnapshotFeedback, { snapshot }));
+
+const timelineDate = "2026-11-13";
+const timelineSample = intradayTimelineSample(
+  { rotation_columns: ["instrument_id", "limit_up_count", "member_count", "has_stocks"] },
+  { date: timelineDate, slot: "1330", id: "sample-a", rotation_rows: [["885001.TI", 0, null, false]] },
+);
+assert.equal(timelineSample.rotation_sectors[0].limit_up_count, 0);
+assert.equal(timelineSample.rotation_sectors[0].member_count, null);
+assert.equal(timelineSample.rotation_sectors[0].has_stocks, false);
+const boundSnapshot = { date: timelineDate, slot: "1330", id: "sample-a", stocks: [] };
+const bound = { date: timelineDate, slot: "1330", snapshot_id: "sample-a", snapshot: boundSnapshot };
+assert.equal(intradayBoundDetail(bound, timelineDate, timelineSample), bound);
+assert.equal(intradayBoundDetail({ ...bound, slot: "1400" }, timelineDate, timelineSample), null);
+assert.equal(intradayBoundDetail({ ...bound, snapshot: { ...boundSnapshot, id: "old" } }, timelineDate, timelineSample), null);
+assert.equal(intradayBoundDetail(bound, "2026-11-12", timelineSample), null);
+const window0935 = {key:"0935",start:"09:35",create_until:"09:36"};
+const intradayAt = (time, extra = {}) => ({date:timelineDate,today:timelineDate,
+  now:`${timelineDate}T${time}+08:00`, ...extra});
+assert.equal(intradayWindowPhase(intradayAt("09:34:59"), timelineDate, window0935), "before");
+assert.equal(intradayWindowPhase(intradayAt("09:35:00"), timelineDate, window0935), "open");
+assert.equal(intradayWindowPhase(intradayAt("09:36:00"), timelineDate, window0935), "expired");
+assert.equal(intradayWindowPhase(intradayAt("12:59:59"), timelineDate, {key:"noon",start:"12:05"}), "open");
+assert.equal(intradayWindowPhase(intradayAt("13:00:00"), timelineDate, {key:"noon",start:"12:05"}), "expired");
+assert.equal(intradayWindowPhase(intradayAt("09:35:00", {session_state:"non_trading"}), timelineDate, window0935), "non_trading");
+assert.equal(intradayWindowPhase(intradayAt("09:35:00", {today:"2026-11-16"}), timelineDate, window0935), "historical");
+assert.equal(intradayWindowPhase(intradayAt("09:35:00", {now:"2099-01-01T09:35:00+08:00"}), timelineDate, window0935), "unverified");
 
 const changesMarkup = renderToStaticMarkup(
   createElement(IntradayBoardChanges, {

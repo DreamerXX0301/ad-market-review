@@ -53,6 +53,10 @@ import AuctionAssociationSummary from "./AuctionAssociationSummary";
 import AuctionPageNavigation from "./AuctionPageNavigation";
 import useAuctionCloseRefresh from "./useAuctionCloseRefresh";
 import { useHistoricalPrefetch } from "./useHistoricalPrefetch";
+import {
+  recentRetainedReviewDate,
+  reviewCapturePhase,
+} from "./reviewCaptureWindow";
 import AuctionCloseGroups from "./AuctionCloseGroups";
 import { refreshTaskActivity } from "../../components/taskActivity";
 import "./AuctionReview.css";
@@ -175,6 +179,11 @@ export default function AuctionReview({
   const notify = useToast();
   const view = result.data?.date === date || !date ? result.data : null;
   const selected = date || view?.date || "";
+  const recentDate = recentRetainedReviewDate(
+    view?.available_dates,
+    selected,
+    view?.today,
+  );
   const automaticToday =
     auctionAutomaticToday(automation) && selected === automation?.today;
   const payload = auctionPayload(view, selected);
@@ -397,8 +406,12 @@ export default function AuctionReview({
   );
   const analysis = noonLines(payload?.analysis);
   const previousFocus = auctionPreviousFocus(payload);
+  const phase = reviewCapturePhase(view, selected);
   const preparation =
-    !payload && selected === view?.today && view?.preparation
+    !payload &&
+    selected === view?.today &&
+    view?.preparation &&
+    (phase === "before" || phase === "open" || phase === "unverified")
       ? auctionPreviousFocus({
           date: selected,
           previous_date: view.preparation.date,
@@ -611,26 +624,29 @@ export default function AuctionReview({
             </div>
           </Panel>
         )}
-        {!payload && !["queued", "running"].includes(state) && (
+        {view && !payload && !["queued", "running"].includes(state) && (
           <Panel>
             <Empty
               title={
                 state === "purged"
                   ? "竞价已按保留规则清理"
                   : state === "not_collected"
-                    ? automaticToday
-                      ? "已安排今天的自动竞价"
-                      : "自动竞价尚未开启"
+                    ? control.label
                     : auctionStates[state]
               }
               description={
                 state === "purged"
                   ? "该日竞价正文及内嵌原件已到期清理，只保留日任务台账和清理回执；不重新采集或补造历史竞价。"
                   : state === "not_collected"
-                    ? automaticToday
-                      ? "服务运行时，约09:25:30起在09:30前自动采集。浏览器可以关闭，结果就绪后回来查看；错过窗口不补造。"
-                      : "在数据中心开启自动竞价后，服务仅在交易日09:25:30起采集系统名单。没有留存的历史竞价保持空白。"
+                    ? control.reason
                     : "当前没有可用的竞价正文。仅来源暂未就绪时允许窗口内有限自动重试；显式暂停、取消或最终失败不自动继续。"
+              }
+              action={
+                recentDate && (
+                  <a className="btn" href={`#auction?date=${recentDate}`}>
+                    查看最近留存竞价 {recentDate}
+                  </a>
+                )
               }
             />
           </Panel>

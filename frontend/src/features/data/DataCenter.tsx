@@ -423,6 +423,7 @@ export default function DataCenter({
     return () => window.removeEventListener("hashchange", followLink);
   }, []);
   const task = useApi<Row>(selectedId ? `/tasks/${selectedId}` : null);
+  const syncWindow = useApi<Row>("/data/sync-window");
   const toast = useToast();
   const data = result.data,
     summary = data?.summary || data?.data_summary || {};
@@ -639,7 +640,13 @@ export default function DataCenter({
   const initializationWindow = initializationWindowView(
     data?.initialization_window,
   );
-  const incrementWindow = incrementWindowView(data?.sync_window);
+  const statusWindow = data?.sync_window;
+  const liveWindow = syncWindow.data;
+  const incrementWindow = incrementWindowView(
+    !statusWindow || (liveWindow?.now && liveWindow.now >= statusWindow.now)
+      ? liveWindow
+      : statusWindow,
+  );
   const incrementComplete = data?.sync_operations?.increment;
   const supplementComplete = data?.sync_operations?.supplement;
   const supplementCoverage = supplementCoverageView(data?.public_supplement);
@@ -672,11 +679,11 @@ export default function DataCenter({
     ? sectorProgress.total
     : sectorStatus.catalog;
   useEffect(() => {
-    // Recheck the server clock while this page stays open across 18:00.
+    // Recheck only the server's sync window while this page stays open.
     if (!active) return;
-    const timer = setTimeout(result.reload, 60000);
-    return () => clearTimeout(timer);
-  }, [active, data?.sync_window?.now, result.loading]);
+    const timer = setInterval(syncWindow.reload, 60_000);
+    return () => clearInterval(timer);
+  }, [active, syncWindow.reload]);
   return (
     <IntradayPageNavigation
       className="data-center"

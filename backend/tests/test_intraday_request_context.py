@@ -87,6 +87,53 @@ def test_member_proofs_reused_only_for_same_original_reference_generation_and_da
     assert len(calls) == 4 and row['member_count'] == 1 and row['up_ratio'] == 100
 
 
+def test_timeline_keeps_all_rotation_rows_and_serves_only_bound_slot_detail(monkeypatch):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from app.routers import intraday
+    from app.services import intraday_read_views as reads
+
+    slots = ('0935', '0945', '1000', '1030', '1100', 'noon', '1330', '1400', '1430', 'close')
+    rows = [{'date': DAY, 'slot': key, 'id': 'capture-' + key,
+             'collected_end_at': f'{DAY}T{key[:2]}:{key[2:]}:22+08:00',
+             'rotation_sectors': [{'instrument_id': f'board-{index}', 'name': str(index),
+                                   'kind': 'concept', 'change_pct': 0, 'limit_up_count': count,
+                                   'member_reference_sha256': 'a' * 64, 'unread_by_rotation': {'extra': True}}
+                                  for index, count in enumerate((0, None, 2))],
+             'sectors': [{'details': 'only selected'}],
+             'summary': {'comparison_slot': '1300', 'reason': '部分留存', 'recent_listings': ['detailed']}}
+            for key in slots]
+    full = {'date': DAY, 'snapshots': [row for row in rows if row['slot'].isdigit()],
+            'anchors': [rows[5], rows[-1]], 'briefs': [{'slot': key, 'sections': [key]} for key in slots],
+            'slots': [{'key': row['slot'], 'start': row['collected_end_at'][11:16]}
+                      for row in rows if row['slot'].isdigit()]}
+    monkeypatch.setattr(reads, '_read_components',
+                        lambda day, **_options: ((full if day == DAY else {**full, 'date': day}), {}))
+    monkeypatch.setattr(reads, '_prepare_brief', lambda *_args: None)
+    app = FastAPI()
+    app.include_router(intraday.router)
+    client = TestClient(app)
+    endpoint = '/api/v1/market/intraday'
+    assert client.get(endpoint, params={'date': DAY}).json() == full
+    view = client.get(endpoint, params={'date': DAY, 'view': 'timeline'}).json()
+    assert view['initial_slot']['snapshot'] == rows[-1]
+    assert view['initial_slot']['brief']['sections'] == ['close']
+    assert 'briefs' not in view
+    samples = {row['slot']: row for row in view['snapshots'] + view['anchors']}
+    assert set(samples) == set(slots)
+    for key in slots:
+        assert 'sectors' not in samples[key] and 'recent_listings' not in samples[key]['summary']
+        rows_by_name = [dict(zip(view['rotation_columns'], row)) for row in samples[key]['rotation_rows']]
+        assert [row['instrument_id'] for row in rows_by_name] == ['board-0', 'board-1', 'board-2']
+        assert [row['limit_up_count'] for row in rows_by_name] == [0, None, 2]
+        assert all(row['member_reference_sha256'] == 'a' * 64 for row in rows_by_name)
+    binding = {'date': DAY, 'slot': 'noon', 'snapshot_id': 'capture-noon'}
+    detail = client.get(endpoint + '/slot', params=binding)
+    assert detail.json() == {**binding, 'snapshot': rows[5], 'brief': {'slot': 'noon', 'sections': ['noon']}}
+    for mismatch in ({'date': PRIOR}, {'slot': '1400'}, {'snapshot_id': 'old'}):
+        assert client.get(endpoint + '/slot', params={**binding, **mismatch}).status_code == 409
+
+
 def test_narrative_reuses_same_original_frame_inputs_but_changed_source_time_rechecks(monkeypatch):
     from app.services import intraday_board_changes, intraday_members
 

@@ -1,4 +1,6 @@
 """午评本地只读浏览及显式手动采集入口。"""
+from typing import Literal
+
 from fastapi import APIRouter, Body, Query
 from fastapi.responses import JSONResponse
 
@@ -34,8 +36,15 @@ def close_review_items(date: str, review_id: str | None = None, section: str = '
 
 @router.get('')
 @with_historical_cache
-def view(date: str | None = None):
-    return JSONResponse(json_clean(service.read_view(date)))
+def view(date: str | None = None, view: Literal['full', 'overview'] = 'full'):
+    result = service.read_view(date, overview=True) if view == 'overview' else service.read_view(date)
+    return JSONResponse(json_clean(result))
+
+
+@router.get('/stock-samples')
+def stock_samples(date: str, snapshot_id: str = Query(min_length=1, max_length=128),
+                  content_sha256: str = Query(pattern='^[a-f0-9]{64}$')):
+    return JSONResponse(json_clean(service.read_stock_samples(date, snapshot_id, content_sha256)))
 
 
 @router.post('/jobs')

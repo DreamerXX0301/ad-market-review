@@ -18,7 +18,7 @@ export function useEffect(callback,deps){const i=cursor++,old=cells[i];if(!old||
 `);
 const api = encode(`
 export function usePageActive(){return globalThis.__monitor.active;}
-export function useApi(path){const s=globalThis.__monitor;return{data:path?s.data[path]||null:null,error:path?s.errors[path]||'':'',loading:false,reload(){s.reloads.push(path);},setData(value){if(path)s.data[path]=value;}};}
+export function useApi(path){const s=globalThis.__monitor;(s.readPaths??=[]).push(path);const key=path?.replace(/\\?view=(full|summary)$/,'');let value=path?s.data[key]||null:null;if(value&&path.endsWith('?view=summary')){const {stocks,...rest}=value;value={...rest,view:'summary',stocks_deferred:true};}return{data:value,error:path?s.errors[key]||'':'',loading:false,reload(){s.reloads.push(path);},setData(value){if(path)s.data[key]={...s.data[key],...value};}};}
 export async function api(path,options){const s=globalThis.__monitor;s.calls.push({path,method:options.method,body:JSON.parse(options.body)});if(s.failure)throw new Error(s.failure);return s.response;}
 `);
 const ui = encode(`
@@ -575,7 +575,7 @@ try {
   assert.deepEqual(state.reloads, [revisionPath, eventPath]);
   state.data[revisionPath] = { date: day, revision: "batch-two" };
   result = render();
-  assert.equal(state.reloads.at(-1), "/intraday-monitor");
+  assert.equal(state.reloads.at(-1), "/intraday-monitor?view=summary");
   globalThis.document.visibilityState = "hidden";
   timers.at(-1).callback();
   assert.equal(state.reloads.length, 3, "hidden page does not poll");

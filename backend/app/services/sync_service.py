@@ -7,12 +7,13 @@ import json
 import os
 import shutil
 import re
+from tempfile import TemporaryDirectory
 from math import isfinite
 import duckdb
 import pandas as pd
 
 from app.core import connect,data_dir,raw_dir,get_market,setting,now_ms,new_id,dumps,digest,hash_file,atomic_json
-from app.analytics.market import MarketData,INDEX_NAMES,MEMBERS,date_ms,pool_coverage
+from app.analytics.market import MarketData,INDEX_NAMES,MEMBERS,date_ms,fsync_directory,fsync_file,pool_coverage
 from app.services import source_service
 from app.services.bootstrap import register_market
 from app.services.task_service import TaskPaused,TaskCancelled,finish
@@ -55,10 +56,34 @@ def safe_payload(value):
 class Collector:
     def __init__(self,job_id,adapter,progress=None):
         self.job_id=job_id;self.adapter=adapter;self.progress=progress
-        self.root=raw_dir()/'sync'/job_id;self.root.mkdir(parents=True,exist_ok=True)
+        self.root=raw_dir()/'sync'/job_id
+        if not self.root.exists():
+            self.root.mkdir(parents=True,exist_ok=True)
+            fsync_directory(self.root.parent)
+            fsync_directory(self.root.parent.parent)
         self.state_path=self.root/'checkpoint.json'
         self.state=json.loads(self.state_path.read_text()) if self.state_path.exists() else {'version':1,'files':{}}
         (self.root/'accepted').mkdir(exist_ok=True);(self.root/'raw').mkdir(exist_ok=True)
+
+    def _record_checkpoint(self, name, record):
+        if self.state['files'].get(name) != record:
+            state = {**self.state, 'files': {**self.state['files'], name: record}}
+            atomic_json(self.state_path, state)
+            self.state = state
+
+    def _prepared_files(self, name):
+        root = self.root / 'prepared'
+        return root / (name + '.payload'), root / (name + '.receipt.json')
+
+    def _clear_prepared(self, name):
+        payload, metadata = self._prepared_files(name)
+        metadata.unlink(missing_ok=True)
+        payload.unlink(missing_ok=True)
+
+    def _confirmed_batch(self, name, connection):
+        return connection.execute("""SELECT content_sha256, row_count, fetched_at_ms, diagnostic_json
+            FROM sync_batch WHERE job_id=? AND capability='sync' AND batch_key=? AND status='accepted'""",
+            (self.job_id, name)).fetchone()
 
     def tick(self,stage,pct):
         if self.progress:self.progress(stage,pct)
@@ -66,52 +91,110 @@ class Collector:
         if not row or row[0]=='cancelled':raise TaskCancelled()
         if row[0]=='paused':raise TaskPaused()
 
-    def _existing(self,name,signature):
-        accepted=self.state['files'].get(name)
-        if not accepted:return None
-        path=self.root/'accepted'/name
-        if accepted['signature']!=signature or not path.is_file() or hash_file(path)!=accepted['sha256']:raise ValueError('已确认批次内容或请求依据变化，请手动重试为新任务；不复用损坏缓存')
+    def _existing(self, name, signature):
+        with connect() as connection:
+            receipt = self._confirmed_batch(name, connection)
+        checkpoint = self.state['files'].get(name)
+        if receipt is None:
+            if checkpoint is not None:
+                raise ValueError('已确认批次缺少验收回执，请手动重试为新任务')
+            return self._resume_prepared(name, signature)
+        evidence = json.loads(receipt['diagnostic_json'])
+        path = self.root / 'accepted' / name
+        sha = receipt['content_sha256']
+        if (evidence.get('request_signature') != signature
+                or checkpoint and (checkpoint['signature'], checkpoint['sha256']) != (signature, sha)
+                or not path.is_file() or hash_file(path) != sha):
+            raise ValueError('已确认批次内容或请求依据变化，请手动重试为新任务；不复用损坏缓存')
+        if checkpoint is None:
+            fetched_at = receipt['fetched_at_ms']
+            self._record_checkpoint(name, {
+                'signature': signature, 'sha256': sha, 'rows': receipt['row_count'],
+                'fetched_at_ms': fetched_at, 'observed_at': evidence.get('observed_at')
+                or datetime.fromtimestamp(fetched_at / 1000, CHINA).isoformat(),
+            })
+        self._clear_prepared(name)
         return path
 
-    def _accept(self,name,path,signature,rows=0):
-        sha=hash_file(path)
-        with connect() as c:
-            c.execute('BEGIN IMMEDIATE')
-            old=c.execute("SELECT content_sha256 FROM sync_batch WHERE job_id=? AND batch_key=? AND status='accepted'",(self.job_id,name)).fetchone()
-            if old and old[0]!=sha:raise ValueError('同任务已验收批次hash冲突')
-            if not old:
-                attempt=c.execute('SELECT coalesce(max(attempt_no),0)+1 FROM sync_batch WHERE job_id=? AND batch_key=?',(self.job_id,name)).fetchone()[0]
-                c.execute("INSERT INTO sync_batch(job_id,capability,batch_key,attempt_no,status,fetched_at_ms,row_count,content_sha256,diagnostic_json) VALUES(?,?,?,?,?,?,?,?,?)",(self.job_id,'sync',name,attempt,'accepted',now_ms(),rows,sha,dumps({'request_signature':signature,'bytes':path.stat().st_size})))
-        self.state['files'][name]={'signature':signature,'sha256':sha,'rows':rows,'fetched_at_ms':now_ms(),'observed_at':now_china().isoformat()}
-        atomic_json(self.state_path,self.state)
+    def _resume_prepared(self, name, signature):
+        payload, metadata = self._prepared_files(name)
+        if not metadata.exists():
+            return None
+        record = json.loads(metadata.read_text())
+        if (record['signature'] != signature or not payload.is_file()
+                or hash_file(payload) != record['sha256']):
+            raise ValueError('待验收批次内容或请求依据变化，请手动重试为新任务')
+        return self._accept_prepared(name, payload, record)
+
+    def _accept(self, name, path, signature, rows):
+        payload, metadata = self._prepared_files(name)
+        observed = now_china()
+        record = {'signature': signature, 'sha256': hash_file(path), 'rows': rows,
+                  'fetched_at_ms': int(observed.timestamp() * 1000), 'observed_at': observed.isoformat()}
+        payload.parent.mkdir(parents=True, exist_ok=True)
+        fsync_file(path)
+        os.replace(path, payload)
+        atomic_json(metadata, record)
+        fsync_directory(self.root)
+        return self._accept_prepared(name, payload, record)
+
+    def _accept_prepared(self, name, payload, record):
+        path = self.root / 'accepted' / name
+        try:
+            os.link(payload, path)
+        except FileExistsError:
+            if not path.is_file() or hash_file(path) != record['sha256']:
+                raise ValueError('同任务批次已有不同内容，请手动重试为新任务')
+        fsync_directory(path.parent)
+        evidence = {'request_signature': record['signature'], 'bytes': payload.stat().st_size,
+                    'observed_at': record['observed_at']}
+        with connect() as connection:
+            connection.execute('BEGIN IMMEDIATE')
+            receipt = self._confirmed_batch(name, connection)
+            if receipt:
+                if (receipt['content_sha256'] != record['sha256']
+                        or json.loads(receipt['diagnostic_json']).get('request_signature') != record['signature']):
+                    raise ValueError('同任务已验收批次hash冲突')
+            else:
+                attempt = connection.execute('''SELECT coalesce(max(attempt_no),0)+1 FROM sync_batch
+                    WHERE job_id=? AND capability='sync' AND batch_key=?''', (self.job_id, name)).fetchone()[0]
+                connection.execute('''INSERT INTO sync_batch(job_id,capability,batch_key,attempt_no,status,
+                    fetched_at_ms,row_count,content_sha256,diagnostic_json) VALUES(?,?,?,?,?,?,?,?,?)''',
+                    (self.job_id, 'sync', name, attempt, 'accepted', record['fetched_at_ms'], record['rows'],
+                     record['sha256'], dumps(evidence)))
+        self._record_checkpoint(name, record)
+        self._clear_prepared(name)
+        return path
 
     def request(self,name,path,params=None,pct=10):
         self.tick('同步'+name,pct);signature=digest({'path':path,'params':params or {}})
         cached=self._existing(name,signature)
         if cached:return json.loads(cached.read_text())
         payload=safe_payload(self.adapter.request(path,params or {}))
-        target=self.root/'accepted'/name;atomic_json(target,payload)
         rows=len(payload.get('data',{}).get('item',[])) if isinstance(payload.get('data'),dict) else 0
-        self._accept(name,target,signature,rows)
+        with TemporaryDirectory(dir=self.root, prefix='.batch-') as staging:
+            target = Path(staging) / name
+            atomic_json(target, payload)
+            self._accept(name,target,signature,rows)
         return payload
 
     def download(self,kind,pct=20):
         name=kind+'.parquet';signature=digest({'kind':kind,'provider':'fuyao'})
         self.tick('下载'+kind,pct);cached=self._existing(name,signature)
         if cached:return cached
-        target=self.root/'accepted'/name
         last=-1
         def on_bytes(done,total):
             nonlocal last
             step=min(49,pct+int((25*done/total) if total else 0))
             if step!=last:self.tick('下载'+kind,step);last=step
-        self.adapter.download(kind,target,on_bytes)
-        con=duckdb.connect(':memory:')
-        try:rows=con.execute('SELECT count(*) FROM read_parquet(?)',[str(target)]).fetchone()[0]
-        finally:con.close()
-        if not rows:raise ValueError('下载数据包为空，未确认批次')
-        self._accept(name,target,signature,rows)
-        return target
+        with TemporaryDirectory(dir=self.root, prefix='.batch-') as staging:
+            target = Path(staging) / name
+            self.adapter.download(kind,target,on_bytes)
+            con=duckdb.connect(':memory:')
+            try:rows=con.execute('SELECT count(*) FROM read_parquet(?)',[str(target)]).fetchone()[0]
+            finally:con.close()
+            if not rows:raise ValueError('下载数据包为空，未确认批次')
+            return self._accept(name,target,signature,rows)
 
     def canonical_json(self,name,payload):atomic_json(self.root/'raw'/name,payload)
 
@@ -265,14 +348,19 @@ def execute_sync(job_id,progress=None):
     provider=params.get('source_id') or setting('active_source','fuyao')
     if provider!='fuyao':raise ValueError('当前全市场初始化/增量仅已适配扶摇批量数据；TickFlow可用于个别历史核验，不能冒充全市场快速同步')
     # Recover the frozen plan before credentials/network access. A new increment
-    # starts only after17:00; a paused older-date plan may resume unchanged.
+    # submission starts only after 17:00. An accepted completion bound is safe
+    # to consume later, even if the worker did not yet write its checkpoint.
     collector=Collector(job_id,None,progress)
     plan=collector.state.get('plan')
+    has_accepted_bound=kind=='increment' and 'sync_completion_date' in params
+    accepted_bound=params.get('sync_completion_date') if has_accepted_bound else None
     if plan:
         if plan.get('kind')!=kind:raise ValueError('恢复任务检查点类型与任务不符')
         validate_frozen_target(plan.get('target'),now_china())
         frozen_master_request_params(plan)
         if kind=='initialise' and plan.get('window') is not None:resolve_initial_window({'window':plan['window']})
+    elif has_accepted_bound:
+        validate_frozen_target(accepted_bound,now_china())
     elif kind=='increment':require_new_increment(now_china())
     else:resolve_initial_window(params,for_new_task=True)
     collector.adapter=source_service.client(provider)
@@ -281,7 +369,7 @@ def execute_sync(job_id,progress=None):
     current=get_market();old=current.status()
     if not plan:
         observed_at=now_china()
-        safe=safe_completion_date(observed_at)
+        safe=accepted_bound if has_accepted_bound else safe_completion_date(observed_at)
         completed=[d for d in source_calendar if d<=safe]
         if not completed:raise ValueError('来源未提供可验证的已收盘交易日')
         target=requested or completed[-1]

@@ -14,7 +14,7 @@ from app.services.intraday_monitor_levels import annotate_action_coverage, autom
 from app.services.noon_collection import CHINA
 
 VERSION = 'intraday-core-plan-v1'
-SEED_KEY = 'intraday-core-plan-preview-v1'
+SEED_KEY = 'intraday-core-plan-preview-v2'
 TOPIC_CODE = re.compile(r'\d{6}\.TI\Z')
 LIMIT = 2
 HISTORY_DATES = 60

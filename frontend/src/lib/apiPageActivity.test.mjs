@@ -566,6 +566,26 @@ assert.equal(requests.at(-1).url, "/api/v1" + priorNodePath, "another tab's adju
 await answer(requests.at(-1), { groups: ["manual"] });
 assert.deepEqual(render().data.groups, ["manual"]);
 
+for (const [kind, view] of [["intraday", "timeline"], ["noon", "overview"]]) {
+  const retainedDay = "2026-10-14";
+  const target = `/market/${kind}?date=${retainedDay}&view=${view}`;
+  const receipt = proof("published-1", { [retainedDay]: { auction: null, noon: "noon-proof", intraday: "intraday-proof" } });
+  const warm = prefetchHistoricalReads(`/market/${kind}?date=2026-10-27&view=${view}`, [retainedDay], "snapshot-1", eligible.signal, () => true);
+  await answer(requests.at(-1), receipt);
+  assert.equal(requests.at(-1).url, "/api/v1" + target, "historical prefetch keeps the lightweight view");
+  const body = { date: retainedDay, state: "available", view, can_capture: false,
+    ...(kind === "noon" ? { snapshot: { date: retainedDay, snapshot_id: "noon-proof" } }
+      : { current_slot: null, snapshots: [{ date: retainedDay, id: "intraday-proof" }] }) };
+  requests.at(-1).resolve(new Response(JSON.stringify(body)));
+  await warm;
+  path = target;
+  const count = requests.length;
+  render();
+  await answer(requests.at(-1), receipt);
+  assert.equal(requests.length, count + 1, "activation only rechecks the identity receipt");
+  assert.equal(render().data.view, view);
+}
+
 const blockedQueue = prefetchMarketReads(sourceToday, [indexToday], [recentDay], "snapshot-1", eligible.signal, () => true);
 const beforeBlockedQueue = requests.length;
 await answer(requests.at(-1), { ...nowProof, active_count: 1 });

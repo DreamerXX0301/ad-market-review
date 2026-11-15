@@ -190,6 +190,7 @@
 总览个股榜与收盘快照、近30日榜分页行、行业概念成分股、个股概要、梯队股票行、市场情绪与连板反馈提供 `board_presentation`，版本 `dated-stock-board-presentation-v1`。对象绑定 `instrument_id/date/snapshot_id`；不得跨证券、日期或行情代际复用。原始字段及旧 `pattern_*` 保持原义。
 
 - `height/previous_height={value,label,state,source_date,reason}`：当日/严格前一交易日确认涨停与同日来源正整数连板高度。未知不补首板；前日高度必须明确标为“昨”。
+- 高度逐条对账目标日原始收盘及正成交量，保留各独立来源行。匹配报价的正整数高度不一致时返回 `state=unknown,value=null,reason_code=source_height_conflict,observations=[{source,source_path,field,value}]`。梯队 `board_count/previous_board_count` 只投影已核验高度；确认涨停与高度独立，未知高度仍计入已确认涨停家数并进入未知分组，次日排序不读原合并高度。历史反馈的原始 `previous_board_count` 保持兼容，`previous_height` 决定高位反馈。今日核心未冻结派生预览更新缓存键，已经冻结的计划保持原样。
 - `types[]={code,label,state,source_date,reason}`：独立核验的 `earth_to_sky/one_price_limit_up/one_price_limit_down/limit_down/non_one_price_limit_up/open_count/repeated_break/pullback_reclaim/broken_pool_source/broken_board/rebound_board`。涨跌停使用原始收盘、正成交量与同日来源；炸板来源样本另核验身份、日期和价格。有同日来源炸板池且确认收盘未涨停时标记炸板；仅核实来源匹配时标记炸板来源样本。反包板候选按严格相邻三交易日核验涨停、未涨停、涨停，不代表K线实体完全包住。开板次数缺失不补0，反复开板为来源次数≥3的项目展示阈值，不是标准烂板评级。非一字成交价差不证明充分换手；回踩收回仅指日线最低价低于前收且收盘不低于前收。
 - `volume={state,label,ratio,previous_date,reason}`：严格相邻交易日正成交量比较，`expanded/contracted/flat/unknown` 分别为放量/缩量/平量/未知。原始OHLCV须与当前代际panel相符且公司行动、价格连续性可比，比例不使用成交额替代。
 - `feedback={code,label,state,source_date,cohort_date,reason}`：前日确认涨停样本的当日观察，优先跌停、晋级，然后可比收盘收益≤−5%的大幅回落、回落、正反馈或平盘。未知不当作晋级失败；正反馈不等于资金承接或可成交收益。`limitations[]` 保留各维度的证据限制。
@@ -358,6 +359,9 @@ match接受latest、earliest、any。any仅投影整体result=true时已冻结�
 板块成分单股没有当日可核验报价、且同日有明确全天停牌证据时返回 `trading_status='suspended'` 及 `suspension`（日期范围、证券、来源和链接），当日行情字段保持空。午评和竞价提供同日 `stock_suspensions` 投影，午评成分明细逐行附 `suspension`；源行情快照及 SHA 保持不变。有真实成交的证券不标为停牌。唯一 worker 在已授权的新竞价、午评或盘中快照留存后，同日有界读取一次公开停复牌表并保留原始回执与摘要；旧冻结任务、普通 GET 不联网。来源日期区间、证券代码或全天时间不能核验时继续显示未知。
 
 - `GET /api/v1/market/intraday?date=YYYY-MM-DD`只读本地，返回日期、当前时段及手动采集是否可用、最近任务、小型时段目录和当日已留存榜单。未留存的时段不会取数或回填。
+- 盘中观察返回北京时间 `now`、`session_state=trading|non_trading|unverified` 和 `latest_observed_date`（另一个实际留存盘中快照的最近日期，缺失为 null）。盘中、竞价、午评的日期状态只取已留存快照或原本地扶摇交易日历回执，未覆盖或冲突时为 `unverified`。页面按服务器时间展示提交窗口，跳转最近留存日须由用户点击。
+- 可选 `view=timeline` 保留原控制状态，返回 `rotation_columns`、轻量 `snapshots/anchors`（各档 `rotation_rows` 为同行列数组，保留全板块及相邻档比较证据）和 `initial_slot`。默认选中档随首屏返回；其他档按 `GET /market/intraday/slot?date=…&slot=…&snapshot_id=…` 读取。后者与 `initial_slot` 共用 `{date,slot,snapshot_id,snapshot,brief}`，日期/时段/身份不符返回 409。原默认 full 继续支持旧客户端与 AI。
+- 午评可选 `GET /market/noon?date=…&view=overview` 保留采集状态、来源和工作台，`snapshot.payload` 仅含页面首屏所需字段。滚动到股票样本表时读取 `GET /market/noon/stock-samples?date=…&snapshot_id=…&content_sha256=…`，返回绑定的 `{date,snapshot_id,content_sha256,items}`；日期、身份或正文 SHA 不符返回 409，重新读取概览，不能混用新旧样本。原默认 full 不变。历史预取保留对应 view，不在后台另取完整大响应。
 - `noon_scheduled_at` 是北京时间 `HH:MM` 的午评自动采集计划时刻。有当日计划回执时优先读取回执（`noon_schedule_source=recorded`），否则仅今天且启用时读取配置（`configuration`）。历史没有回执时留空；该字段与实际采集时间、午间收盘时刻独立。
 - `POST /api/v1/market/intraday/jobs`只接受`date`和`request_key`。新建 v7 使用北京时间 09:35、09:45、10:00、10:30、11:00、13:30、14:00、14:30 八个时点。`0935` 为“开盘观察”，`0945` 为“早盘跟踪”，各自创建窗口为 `[09:35,09:36)` 和 `[09:45,09:46)`，采集窗口为 `[09:35,09:38)` 和 `[09:45,09:48)`。原六档仍在第一分钟创建、三分钟内采集。手动与自动共享按日期/slot唯一名额。v6保留含09:35的七档，v5保留原六档，v1–v4仍使用各自原`opening/morning/afternoon/late`长窗口。版本与窗口显式匹配，未知版本拒绝，旧任务按原冻结范围执行。新档只使用本窗口实际采集。已有旧日期仅展示原计划与真实快照。
 - `GET/PUT /api/v1/market/intraday/automation`读写独立开关，PUT 接收`enabled`与`expected_revision`。启用后唯一 worker 在既有自动任务之后检查，使用独立的已核验交易日回执。备份恢复默认关闭该开关。
@@ -392,3 +396,9 @@ match接受latest、earliest、any。any仅投影整体result=true时已冻结�
 盘中观察 v3 追加市场概况、今日封板梯队和接力反馈。四个基准指数一次批量查询，仍取本轮采集区间内的有效报价。市场广度与样本成交额按本轮有效股票统计。封板总数与连板高度各自保留覆盖状态，样本或板数不完整时只显示可核验下界或未知。接力反馈区分严格前一市场交易日已核验收盘涨停队列、同日上一份快照的封板池变化，后者的出池仅表示本轮未见封板记录。比较缺档时不重读其他时点补写旧快照。旧 v1/v2 继续按原冻结取数及读取口径。
 
 盘中观察 v4 增加同日炸板池，最多两页，整轮上限 30 次逻辑请求、35 次实际尝试。涨停与炸板均需核对本轮股票快照价格；同轮同时被两个池确认的股票单列为状态冲突，不重复计数。炸板家数、样本和板块归属按可核验证据展示，出池仅作为同日快照变化。题材标签复用当时已留存且同源的行业、概念成员名单，记录名单日期，标签表示归属。全套快照仍保留 2 MiB 上限和 28 个自然日清理规则。既有 v1–v3 任务继续按冻结口径执行。
+
+## 图表传输编码
+
+个股和板块图表默认 `encoding=rows`；兼容 `columns-v1`，新增可选 `columns-v2`。两种列式结构均为 `bars_columnar={version,count,fields,columns,missing}`，行顺序与原报价一致；`missing[field]` 区分缺字段与明确 null。v2 的版本为 `chart-bars-columns-v2`，每列可继续使用原数组，或 `{values,indices}`：indices 长度等于 count，各项是 values 内有效整数下标。仅对重复 JSON 说明且明显缩短正文的列使用字典。前端恢复全部字段，重复对象逐行独立，校验非法版本、长度或下标后拒绝整份数据。主数据、指标、复权、交易日缺口及来源证明不改；旧 rows/v1 响应不改。
+
+当前前端默认仍请求 `columns-v1`。v2 的本机试验减少解码文本但未证实端到端延迟收益，因此保留为显式可选传输，不能以字节下降宣称图表打开提速。

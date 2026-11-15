@@ -117,7 +117,10 @@ def test_weekly_backtest_signals_copy_daily_state_at_that_week_signal_date():
     base_instruments = market.instruments
     market.instruments = lambda limit=10000: [{**row, 'list_date': '2020-01-01'} for row in base_instruments(limit=limit)]
     market.status = lambda: {'symbols': len(market.data)}
-    market.iter_histories = lambda end: ((symbol, [dict(row) for row in rows if row['date'] <= end]) for symbol, rows in market.data.items())
+    market.iter_histories = lambda end: (
+        (symbol, [{**row, 'corporate_action_coverage_known': True} for row in rows if row['date'] <= end])
+        for symbol, rows in market.data.items()
+    )
     strategy = {'period': 'W', 'definition': rule()}
     _, _, signals, quality = prepare(market, strategy, market.days[65], market.days[90])
     found = next(row for row in signals if row['instrument_id'] == A and row['date'] == market.days[69])

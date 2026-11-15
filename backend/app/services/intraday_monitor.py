@@ -377,7 +377,10 @@ def read_revision():
             connection, at, config, head, latest, _worker_alive(connection, at), scheduler, busy)}
 
 
-def read_view():
+def read_view(view='full'):
+    if view not in ('full', 'summary'):
+        raise HTTPException(422, '不支持的盘中监控视图')
+    detailed = view == 'full'
     at = now_china()
     day = at.date().isoformat()
     with connect() as connection:
@@ -390,17 +393,17 @@ def read_view():
         latest = connection.execute('''SELECT * FROM intraday_monitor_batch WHERE trade_date=?
             ORDER BY slot_key DESC LIMIT 1''', (day,)).fetchone()
         states = {row['instrument_id']: dict(row) for row in connection.execute(
-            'SELECT * FROM intraday_monitor_state WHERE trade_date=?', (day,))}
-        events = _events(connection, day, 100)
+            'SELECT * FROM intraday_monitor_state WHERE trade_date=?', (day,))} if detailed else {}
+        events = _events(connection, day, 100 if detailed else 0)
         alert_counts = {row[0]: row[1] for row in connection.execute(
-            'SELECT instrument_id,count(*) FROM intraday_monitor_event WHERE trade_date=? GROUP BY instrument_id', (day,))}
+            'SELECT instrument_id,count(*) FROM intraday_monitor_event WHERE trade_date=? GROUP BY instrument_id', (day,))} if detailed else {}
         scheduler = _json(connection, STATUS_KEY, {})
         busy = connection.execute("SELECT job_id,kind FROM job WHERE status='running' LIMIT 1").fetchone()
         revision = _view_revision(connection, at, config, head, latest, worker_alive, scheduler, busy)
-    if head:
+    if head and detailed:
         universe = _names(universe, get_market())
     stocks = []
-    for row in universe:
+    for row in universe if detailed else []:
         saved = states.get(row['instrument_id'])
         quote = json.loads(saved['quote_json']) if saved else {}
         levels = json.loads(saved['levels_json']) if saved else []
@@ -437,8 +440,9 @@ def read_view():
              'completed_at_ms', 'requested_count', 'valid_count', 'unknown_count', 'level_unknown_count', 'event_count', 'reason')} if latest else None
     return {'date': day, 'revision': revision, 'chart_as_of': head['business_date'] if head else None, 'settings': config,
             'status': {'state': state, 'reason': reason, 'worker_alive': worker_alive, 'can_enable': allowed},
-            'counts': counts, 'last_batch': batch, 'stocks': _decorate(stocks, head),
-            'events': {**events, 'items': _decorate(events['items'], head)},
+            'counts': counts, 'last_batch': batch,
+            **({'stocks': _decorate(stocks, head)} if detailed else {'view': 'summary', 'stocks_deferred': True}),
+            'events': {**events, 'items': _decorate(events['items'], head) if detailed else []},
             'retention': {'samples_sessions': storage.SAMPLE_SESSIONS, 'events_sessions': storage.EVENT_SESSIONS},
             'notice': '每10分钟采样；单股报价时间未知，采集时间不等于成交时间。盘中观察不等于收盘确认。'}
 

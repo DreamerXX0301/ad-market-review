@@ -192,10 +192,24 @@ def test_event_gaps_conflicts_and_malformed_metadata_stay_unknown_not_zero_or_co
 def watch_stock(symbol, *, price=10, board=1, amount=1000, topics=()):
     return {'instrument_id': symbol, 'name': symbol, 'date': TODAY, 'close': price, 'volume': 100,
             'change_pct': 5, 'board_count': board, 'amount': amount, 'topics': list(topics),
+            'snapshot_id': 'fixture', 'board_presentation': {'instrument_id': symbol, 'date': TODAY,
+                'snapshot_id': 'fixture', 'height': {'state': 'confirmed', 'value': board, 'source_date': TODAY}},
             'limit_up_state': True, 'limit_up_evidence': {'state': True, 'evidence': [
                 {'state': True, 'status': 'confirmed', 'source': 'fixture', 'observed_prices': [price],
                  'pattern_validation': {'source_identity_valid': True, 'source_dates_valid': True,
                                         'instrument_id': symbol, 'trade_date': TODAY}}]}}
+
+
+def test_candidate_sort_never_recovers_conflicted_or_unbound_legacy_board_count():
+    conflicted_symbol, stale_symbol = '600002.SH', '600003.SH'
+    confirmed = watch_stock(A, board=2, amount=100)
+    conflict = watch_stock(conflicted_symbol, board=10)
+    conflict['board_presentation']['height'].update(state='unknown', value=None)
+    stale = watch_stock(stale_symbol, board=8)
+    stale['board_presentation']['snapshot_id'] = 'stale'
+    result = outlook._watchlist({'items': [conflict, stale, confirmed]}, TODAY)['stocks']
+    assert result[0]['instrument_id'] == A and result[0]['board_count'] == 2
+    assert {row['instrument_id']: row['board_count'] for row in result[1:]} == {conflicted_symbol: None, stale_symbol: None}
 
 
 def test_watchlist_is_bounded_ranked_dated_and_never_automatically_labels_leaders(market):

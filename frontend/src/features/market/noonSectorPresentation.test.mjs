@@ -31,7 +31,7 @@ const navCode = ts.transpileModule(navSource, {
     module: ts.ModuleKind.ES2022,
     target: ts.ScriptTarget.ES2022,
   },
-}).outputText;
+}).outputText.replace('"./reviewCaptureWindow"', JSON.stringify(new URL("./reviewCaptureWindow.ts", import.meta.url).href));
 const { noonSectorSelection } = await import(
   "data:text/javascript;base64," + Buffer.from(navCode).toString("base64")
 );

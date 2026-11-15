@@ -168,6 +168,8 @@ def test_arrow_encoding_matches_pandas_without_using_categorical_or_date_map(mon
 class HighMarket:
     def __init__(self):
         self.days=calendar_days(40);self.rows=quotes(self.days)
+        for row in self.rows:
+            row['corporate_action_coverage_known']=True
         self.rows[5]['high']=150
         self.rows[9].update(high=103,close=100.5)
         self.rows[10].update(open=100.4,high=101,close=100.5)

@@ -8,7 +8,8 @@ from test_backtests import creation_context
 
 LEGACY_VERSIONS = ('restricted-next-open-v3-history-events',
                    'restricted-next-open-v4-history-price-path',
-                   'restricted-next-open-v5-event-percent-cross-cycle')
+                   'restricted-next-open-v5-event-percent-cross-cycle',
+                   'restricted-next-open-v6-volume-comparison')
 
 
 def create_legacy(store, payload, monkeypatch, version):
@@ -85,3 +86,23 @@ def test_old_completed_engine_remains_readable_without_execution(creation_contex
     assert saved['engine_version'] == version
     assert saved['stats']['total_return'] == 1.2
     assert store.execute_backtest(old['job_id']) == saved
+
+
+def test_previous_forward_version_cannot_run_with_current_open_model(creation_context, monkeypatch):
+    store, payload = creation_context
+    old_version = 'restricted-next-open-v7-local-forward-prices-v1'
+    original_context = store.context
+    def forward_context(strategy_id):
+        market, strategy, snapshots, generation = original_context(strategy_id)
+        return market, {**strategy, 'price_basis': 'forward'}, snapshots, generation
+    monkeypatch.setattr(store, 'context', forward_context)
+    with monkeypatch.context() as legacy:
+        legacy.setattr(store, 'engine_version', lambda strategy: old_version)
+        old = store.create_backtest(payload)
+    monkeypatch.setattr(store, 'run_backtest', lambda *args, **kwargs: pytest.fail('old forward report must not be recalculated'))
+    with pytest.raises(ValueError, match='手动新建'):
+        store.execute_backtest(old['job_id'])
+    assert store.get_backtest(old['backtest_id'])['engine_version'] == old_version
+    new = store.create_backtest({**payload, 'request_key': 'new-forward-opening'})
+    from app.analytics.backtest_engine import FORWARD_VERSION
+    assert store.get_backtest(new['backtest_id'])['engine_version'] == FORWARD_VERSION

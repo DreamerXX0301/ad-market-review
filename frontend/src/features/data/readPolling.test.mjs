@@ -14,28 +14,63 @@ const ast = ts.createSourceFile(
   ts.ScriptKind.TSX,
 );
 const effects = [];
+let syncWindowPath;
 function visit(node) {
   if (ts.isCallExpression(node) && node.expression.getText(ast) === "useEffect")
-    effects.push(node.arguments[0].getText(ast));
+    effects.push(node.arguments[0]);
+  if (
+    ts.isVariableDeclaration(node) &&
+    node.name.getText(ast) === "syncWindow" &&
+    ts.isCallExpression(node.initializer) &&
+    node.initializer.expression.getText(ast) === "useApi" &&
+    ts.isStringLiteral(node.initializer.arguments[0])
+  )
+    syncWindowPath = node.initializer.arguments[0].text;
   ts.forEachChild(node, visit);
 }
 visit(ast);
-for (const [name, delay] of [
-  ["task", 2000],
-  ["history", 2000],
-  ["result", 60000],
+assert.equal(syncWindowPath, "/data/sync-window");
+
+function timerEffect(name, scheduler) {
+  return effects.find((effect) => {
+    let found = false;
+    function find(node) {
+      if (
+        ts.isCallExpression(node) &&
+        node.expression.getText(ast) === scheduler &&
+        node.arguments[0]?.getText(ast) === `${name}.reload`
+      )
+        found = true;
+      ts.forEachChild(node, find);
+    }
+    find(effect);
+    return found;
+  });
+}
+
+assert.equal(timerEffect("result", "setTimeout"), undefined);
+assert.equal(timerEffect("result", "setInterval"), undefined);
+for (const [name, scheduler, delay] of [
+  ["task", "setTimeout", 2000],
+  ["history", "setTimeout", 2000],
+  ["syncWindow", "setInterval", 60000],
 ]) {
-  const body = effects.find((value) =>
-    value.includes(`setTimeout(${name}.reload, ${delay})`),
-  );
-  assert.ok(body, `${name} polling effect is exercised from the component`);
+  const effect = timerEffect(name, scheduler);
+  assert.ok(effect, `${name} polling effect is exercised from the component`);
   const timers = [],
-    cancelled = [];
+    cancelled = [],
+    reloads = [];
+  const reload = (key) => () => reloads.push(key);
+  const schedule = (kind, fn, ms) => {
+    timers.push({ kind, fn, ms });
+    return timers.length;
+  };
   const scope = {
     active: false,
-    task: { data: { status: "running" }, reload() {} },
-    history: { reload() {} },
-    result: { reload() {} },
+    task: { data: { status: "running" }, reload: reload("task") },
+    history: { reload: reload("history") },
+    result: { reload: reload("result") },
+    syncWindow: { reload: reload("syncWindow") },
     followChain: true,
     chain: { state: "running" },
     publishedStatuses: ["completed"],
@@ -47,17 +82,22 @@ for (const [name, delay] of [
       throw Error("hidden page must not follow a task chain");
     },
     setTimeout(fn, ms) {
-      timers.push({ fn, ms });
-      return timers.length;
+      return schedule("timeout", fn, ms);
     },
     clearTimeout(id) {
-      cancelled.push(id);
+      cancelled.push({ kind: "timeout", id });
+    },
+    setInterval(fn, ms) {
+      return schedule("interval", fn, ms);
+    },
+    clearInterval(id) {
+      cancelled.push({ kind: "interval", id });
     },
   };
   const run = () =>
     Function(
       ...Object.keys(scope),
-      `return (${body})();`,
+      `return (${effect.getText(ast)})();`,
     )(...Object.values(scope));
   assert.equal(run(), undefined);
   assert.equal(
@@ -69,10 +109,12 @@ for (const [name, delay] of [
   const cleanup = run();
   assert.equal(timers.length, 1);
   assert.equal(timers[0].ms, delay);
+  timers[0].fn();
+  assert.deepEqual(reloads, [name]);
   cleanup();
   assert.deepEqual(
     cancelled,
-    [1],
+    [{ kind: timers[0].kind, id: 1 }],
     `${name} removes the pending timer on hide/unmount`,
   );
 }

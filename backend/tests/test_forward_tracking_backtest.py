@@ -58,6 +58,30 @@ def strategy(basis='forward'):
             'definition':{'field':'close','op':'>','right_field':'ma60'}}
 
 
+@pytest.mark.parametrize('basis', ['none', 'forward'])
+@pytest.mark.parametrize('case,reason', [('invalid_listing','identity_invalid'),
+                                       ('missing_listing','identity_missing'),
+                                       ('unknown_action_coverage','corporate_action_coverage_unknown'),
+                                       ('missing_action_flag','corporate_action_coverage_unknown')])
+def test_unknown_security_is_excluded_individually_in_both_price_bases(basis, case, reason):
+    market=ForwardMarket()
+    good, uncertain = '600000.SH', '600001.SH'
+    if case in ('invalid_listing', 'missing_listing'):
+        identities=market.instruments()
+        identities[1]['list_date']='bad-date' if case=='invalid_listing' else None
+        market.instruments=lambda **kwargs: identities
+    elif case=='unknown_action_coverage':
+        market.data[uncertain][120]['corporate_action_coverage_known']=False
+    else:
+        del market.data[uncertain][120]['corporate_action']
+    report=run_backtest(market,strategy(basis),{'start_date':market.days[110],'end_date':market.days[129]})
+    quality=report['data_quality']
+    assert quality['eligible_symbols']==1 and quality['exclusions']=={reason:1}
+    assert quality['evidence_exclusions'][reason]['instrument_ids']==[uncertain]
+    assert quality['evidence_exclusions'][reason]['reason']
+    assert all(row['instrument_id']==good for row in report['signals']+report['fills'])
+
+
 def test_forward_backtest_restores_pre_interval_seed_and_keeps_execution_raw():
     market=ForwardMarket();before=deepcopy(market.data)
     start,end=market.days[130],market.days[149]

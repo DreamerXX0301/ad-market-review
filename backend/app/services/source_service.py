@@ -3,8 +3,10 @@ from __future__ import annotations
 from app.services.supplement_access import supplement_reader
 import datetime as dt
 import json
+import re
+from uuid import uuid4
 from fastapi import HTTPException
-from app.core import connect, dumps, new_id, now_ms, setting, set_setting
+from app.core import connect, dumps, new_id, now_ms
 from app.infrastructure.credentials import CredentialStore
 from app.adapters.providers import ProviderClient, ProviderError, provider_connection_scope
 
@@ -14,6 +16,37 @@ CATALOG = {
     "tickflow-public": {"name": "TickFlow 公共历史", "tier": "免Key免费", "billing_mode":"public_free", "requires_key":False, "sync_supported":False, "configuration_note":"公共免费服务无需Key，直接验证日K与指数查询；本项目未接入它的全市场批量同步。", "description": "无需Key的日周历史查询，适合指数、个股与交叉核验。", "supported": {"daily", "index"}},
     "tickflow": {"name": "TickFlow", "tier": "按账号实际权限", "billing_mode":"account", "requires_key":True, "sync_supported":False, "configuration_note":"免费与付费账号都只需填写自己的Key，不用在此选择套餐。界面逐项显示实际探测结果，不根据账号标签授予权限。", "description": "填写现有账号Key；免费或付费权限都以接口探测为准。", "supported": set(CAPABILITIES)},
 }
+
+
+def _credential_name(identifier, profile):
+    reference = profile['credential_ref'] if profile else None
+    legacy = (None, 'unconfigured:' + identifier, 'encrypted:' + identifier)
+    if reference in legacy:
+        return identifier
+    if isinstance(reference, str) and reference.startswith('encrypted:'):
+        name = reference.removeprefix('encrypted:')
+        if re.fullmatch(re.escape(identifier) + r'-[0-9a-f]{32}', name):
+            return name
+    raise ValueError('数据源凭据引用无法核验，请重新配置该来源')
+
+
+def _profile(connection, identifier):
+    return connection.execute('SELECT enabled, credential_ref FROM provider_connection WHERE connection_id=?',
+                              (identifier,)).fetchone()
+
+
+def configured(connection, identifier):
+    profile = _profile(connection, identifier)
+    return bool(profile and profile['enabled'] and (identifier == 'tickflow-public'
+                or CredentialStore().exists(_credential_name(identifier, profile))))
+
+
+def stored_key(connection, identifier):
+    """Read the exact stored credential without checking the source switch."""
+    if identifier == 'tickflow-public':
+        return None
+    profile = _profile(connection, identifier) if connection is not None else None
+    return CredentialStore().get(_credential_name(identifier, profile))
 
 
 def _latest_probes(connection, revisions):
@@ -67,7 +100,7 @@ def list_sources(*, include_supplement=True):
             evidence=probe['_evidence'] if probe else {}
             reason = evidence.get("reason") if probe else "适配器支持，等待此账号单项核验" if document else "本项目尚未适配此能力，不能由此判断供应商全部权限"
             capabilities.append({"key": key, "name": name, "status": state, "reason": reason, "checked_at":probe['probed_at_ms'] if probe else None, "account_access":probe['account_access'] if probe else None, "sample":evidence.get('sample')})
-        configured = identifier == "tickflow-public" or vault.exists(identifier)
+        configured = identifier == "tickflow-public" or vault.exists(_credential_name(identifier, profile))
         # Pricing labels describe the source, never user-declared permissions.
         # Legacy source-tier settings are preserved but no longer presented as
         # account facts, including incorrectly saved paid labels for Fuyao.
@@ -135,38 +168,71 @@ def _rolling_pool_coverage(doc, calendar, day):
 def configure(identifier, payload):
     if identifier not in CATALOG:
         raise HTTPException(404, "数据源不存在")
+    for field in ('enabled', 'active'):
+        if field in payload and type(payload[field]) is not bool:
+            raise HTTPException(422, f'{field} 须为布尔值')
     key = payload.get("api_key")
-    try:
-        credential_ref = CredentialStore().save(identifier, key) if key and identifier != "tickflow-public" else None
-    except ValueError as error:
-        raise HTTPException(422, str(error)) from None
-    if credential_ref:set_setting('source-credential-revision:'+identifier,new_id('credential'))
-    with connect() as connection:
-        if credential_ref:
-            connection.execute("UPDATE provider_connection SET credential_ref=? WHERE connection_id=?", (credential_ref, identifier))
-        if "enabled" in payload:
-            connection.execute("UPDATE provider_connection SET enabled=? WHERE connection_id=?", (int(bool(payload["enabled"])), identifier))
-    # Older clients may still submit tier. It cannot grant or label account
-    # capabilities, so accept the rest of the configuration without storing it.
-    if payload.get("active", True):
-        set_setting("active_source", identifier)
-    return next(r for r in list_sources(include_supplement=False)["items"] if r["source_id"] == identifier)
+    if identifier != "tickflow-public" and key is not None and not isinstance(key, str):
+        raise HTTPException(422, 'Key格式无效')
+    store = CredentialStore()
+    with store.source_write_lock(identifier):
+        settings = {}
+        credential_ref = None
+        if key and identifier != 'tickflow-public':
+            revision = identifier + '-' + uuid4().hex
+            try:
+                credential_ref = store.save(revision, key, replace=False)
+            except ValueError as error:
+                raise HTTPException(422, str(error)) from None
+            settings['source-credential-revision:' + identifier] = revision
+        if payload.get('active', True):
+            settings['active_source'] = identifier
+        with connect() as connection:
+            connection.execute('BEGIN IMMEDIATE')
+            if credential_ref:
+                connection.execute('UPDATE provider_connection SET credential_ref=? WHERE connection_id=?',
+                                   (credential_ref, identifier))
+            if 'enabled' in payload:
+                connection.execute('UPDATE provider_connection SET enabled=? WHERE connection_id=?',
+                                   (int(payload['enabled']), identifier))
+            connection.executemany('''INSERT INTO platform_setting(key,value_json,updated_at_ms) VALUES(?,?,?)
+                ON CONFLICT(key) DO UPDATE SET value_json=excluded.value_json,updated_at_ms=excluded.updated_at_ms''',
+                [(key, dumps(value), now_ms()) for key, value in settings.items()])
+        # Legacy tier is accepted but cannot grant or label account capabilities.
+        return next(r for r in list_sources(include_supplement=False)["items"] if r["source_id"] == identifier)
 
 
 def client(identifier=None):
-    identifier = identifier or setting("active_source", "fuyao")
-    if identifier not in CATALOG:
-        raise ProviderError("没有可用数据源")
+    adapter, _ = _session(identifier)
+    return adapter
+
+
+def _credential_revision(connection, identifier):
+    row = connection.execute('SELECT value_json FROM platform_setting WHERE key=?',
+                             ('source-credential-revision:' + identifier,)).fetchone()
+    return json.loads(row[0]) if row else 'legacy'
+
+
+def _session(identifier):
     with connect() as connection:
-        profile=connection.execute('SELECT enabled FROM provider_connection WHERE connection_id=?',(identifier,)).fetchone()
-    if profile and not profile[0]:raise ProviderError('此数据源已停用，请先在配置中启用')
-    return ProviderClient(identifier, None if identifier == "tickflow-public" else CredentialStore().get(identifier))
+        connection.execute('BEGIN')
+        if not identifier:
+            row = connection.execute("SELECT value_json FROM platform_setting WHERE key='active_source'").fetchone()
+            identifier = json.loads(row[0]) if row else 'fuyao'
+        if identifier not in CATALOG:
+            raise ProviderError('没有可用数据源')
+        profile = _profile(connection, identifier)
+        if profile and not profile['enabled']:
+            raise ProviderError('此数据源已停用，请先在配置中启用')
+        revision = _credential_revision(connection, identifier)
+        name = _credential_name(identifier, profile)
+    key = None if identifier == 'tickflow-public' else CredentialStore().get(name)
+    return ProviderClient(identifier, key), revision
 
 
 @provider_connection_scope()
 def verify(identifier):
-    revision=setting('source-credential-revision:'+identifier,'legacy')
-    adapter = client(identifier)
+    adapter, revision = _session(identifier)
     if CATALOG[identifier]['requires_key'] and not adapter.key:
         raise HTTPException(422,'请先保存此数据源的Key，再验证实际权限')
     end = int(dt.datetime.now(dt.timezone.utc).timestamp() * 1000)
@@ -191,6 +257,10 @@ def verify(identifier):
             allowed = "denied" if error.status in (401, 403) or error.code in (2001, 2003) else "temporary_error"
             reason, state = str(error), "unknown"
         with connect() as connection:
+            connection.execute('BEGIN IMMEDIATE')
+            profile = _profile(connection, identifier)
+            if not profile or not profile['enabled'] or _credential_revision(connection, identifier) != revision:
+                raise HTTPException(409, '数据源配置已变化，请重新验证')
             sample='下载授权已验证，文件字段与完整性须经同步另验' if capability in ('adjustment','bulk') else '单一标的或成员样本，不代表全市场完整'
             connection.execute("INSERT INTO capability_probe(probe_id,connection_id,capability,document_support,account_access,coverage_state,probed_at_ms,schema_version,evidence_json) VALUES(?,?,?,?,?,?,?,?,?)", (new_id("probe"), identifier, capability, "supported", allowed, state, now_ms(), "provider-v1", dumps({"reason": reason, "endpoint": path, "sample": sample,'credential_revision':revision})))
     return next(r for r in list_sources(include_supplement=False)["items"] if r["source_id"] == identifier)

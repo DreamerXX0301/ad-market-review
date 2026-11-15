@@ -115,6 +115,44 @@ def test_worker_resumes_old_frozen_target_before17_without_advancing_to_today(tr
     assert result['data_status']['data_end'] == '2026-10-19'
 
 
+@pytest.mark.parametrize('hour', [0, 18])
+def test_queued_increment_without_checkpoint_keeps_submission_bound_next_day(transport, monkeypatch, hour):
+    monkeypatch.setattr(sync, 'now_china', lambda: datetime(2026,10,19,12,tzinfo=clock.CHINA))
+    initialized=sync.execute_sync(start_job(window='near-one-year'))
+    assert initialized['data_status']['data_end']=='2026-10-16'
+    job=tasks.create_task('increment', {'source_id':'fuyao', 'sync_completion_date':'2026-10-19'})
+    checkpoint=core.raw_dir()/'sync'/job['job_id']/'checkpoint.json'
+    assert not checkpoint.exists()
+    monkeypatch.setattr(sync, 'now_china', lambda: datetime(2026,10,20,hour,tzinfo=clock.CHINA))
+    assert tasks.claim_next('fixture-worker')['job_id']==job['job_id']
+    result=sync.execute_sync(job['job_id'])
+    assert result['data_status']['data_end']=='2026-10-19'
+    assert sync.Collector(job['job_id'],None).state['plan']['target']=='2026-10-19'
+
+
+def test_legacy_unplanned_increment_keeps_worker_clock_after_17(transport, monkeypatch):
+    sync.execute_sync(start_job())
+    monkeypatch.setattr(sync, 'now_china', lambda: datetime(2026,10,20,18,tzinfo=clock.CHINA))
+    result=sync.execute_sync(start_job('increment'))
+    assert result['data_status']['data_end']=='2026-10-20'
+
+
+@pytest.mark.parametrize('action,status', [('pause','paused'), ('cancel','cancelled')])
+def test_stopped_queued_increment_with_accepted_bound_does_not_resume(isolated, action, status):
+    job=tasks.create_task('increment', {'source_id':'fuyao','sync_completion_date':'2026-10-19'})
+    assert tasks.change_task(job['job_id'],action)['status']==status
+    assert tasks.claim_next('fixture-worker') is None
+
+
+@pytest.mark.parametrize('bound', [None, 'not-a-date', '2026-10-20'])
+def test_invalid_or_not_yet_safe_accepted_bound_stops_before_source(transport, monkeypatch, bound):
+    job=tasks.create_task('increment', {'source_id':'fuyao','sync_completion_date':bound})
+    assert tasks.claim_next('fixture-worker')['job_id']==job['job_id']
+    monkeypatch.setattr(sync.source_service,'client',lambda *_: pytest.fail('unverified task bound cannot touch source'))
+    with pytest.raises(ValueError, match='冻结'):
+        sync.execute_sync(job['job_id'])
+
+
 def test_existing_today_plan_cannot_bypass_guard_before_network(transport, monkeypatch):
     job = start_job('initialise')
     path = core.raw_dir()/'sync'/job/'checkpoint.json';path.parent.mkdir(parents=True,exist_ok=True)

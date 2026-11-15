@@ -15,12 +15,12 @@ from app.services.market_history import resolve_reference
 from app.services.strategy_limits import quote_index
 from app.services.ladder_age import BASIS as AGE_BASIS, quote_age_evidence
 from app.services.chart_patterns import _quote, _regular_board_rate, attach_chart_patterns
-from app.services.stock_board_presentation import build_board_presentation, down_state, pattern_fields, retained_proof, source_board_events
+from app.services.stock_board_presentation import build_board_presentation, down_state, pattern_fields, retained_proof, source_board_events, source_height_events
 from app.services.stock_limit_reference import upper_limit_at_rate
 from app.services.market_mainline_synthesis import ALGORITHM_VERSION as MAINLINE_VERSION, build_system_mainlines
 from app.services.search_matching import phonetic_index
 
-LADDER_VERSION = 'closing-ladder-source-price-conflict-v3'
+LADDER_VERSION = 'closing-ladder-source-height-conflict-v4'
 REGIME_SOURCES = [
     {'board': 'chinext', 'effective_since': '2020-08-24', 'url': 'https://www.szse.cn/aboutus/trends/news/t20200821_580924.html'},
     {'board': 'star', 'effective_since': '2019-07-22', 'url': 'https://www.sse.com.cn/star/media/news/c/c_20190719_4866789.shtml'},
@@ -340,7 +340,7 @@ def build_ladder(market, status, day, reference, rows, current_events, *, includ
         last = _time(event.get('last_limit_time') or event.get('limit_up_time'))
         row = {**current, **patterns.get(symbol, {}), 'snapshot_id': status.get('snapshot_id'),
                 'instrument_id': symbol, 'code': symbol[:6], 'name': current.get('name') or event.get('name') or identity.get('name') or symbol,
-                'date': day, 'board_count': event.get('continue_day_cnt', event.get('board_count', event.get('board_num'))),
+                'date': day,
                 'limit_time': last, 'first_limit_time': first, 'last_limit_time': last,
                 'reason': event.get('limit_up_reason'), 'seal_money': event.get('seal_money'),
                 'break_count': event.get('break_count'), 'turnover_rate': event.get('turnover_ratio_pct', event.get('turnover_rate', current.get('turnover_rate'))),
@@ -360,11 +360,12 @@ def build_ladder(market, status, day, reference, rows, current_events, *, includ
                                                    calendar, own, current, state(symbol, day), downs[symbol])
         row['board_presentation'] = build_board_presentation(
             row, symbol=symbol, day=day, snapshot_id=presentation_snapshot, calendar=calendar,
-            quotes=own, events=[event] if event else [],
-            previous_events=[event_days[previous][symbol]] if symbol in event_days.get(previous, {}) else [],
+            quotes=own, events=source_height_events(proof,symbol,day),
+            previous_events=source_height_events(proof,symbol,previous),
             break_events=current_events.get('breakpool', []), up=state(symbol, day),
             previous_up=state(symbol, previous), before_previous_up=state(symbol, before),
             down=downs[symbol], patterns=presentation_patterns, board_text_events=source_board_events(proof,symbol,day))
+        row['board_count'] = row['board_presentation']['height']['value']
         return row
 
     items = []; unverified = []; rebounds = []; failed = []; twenties = []
@@ -390,7 +391,7 @@ def build_ladder(market, status, day, reference, rows, current_events, *, includ
         if value is not True and not price_conflict: continue
         row = row_for(symbol)
         prior_event = event_days[previous][symbol]
-        row.update(previous_board_count=prior_event.get('continue_day_cnt', prior_event.get('board_count', prior_event.get('board_num'))),
+        row.update(previous_board_count=row['board_presentation']['previous_height']['value'],
                    previous_board_date=previous,
                    previous_limit_time=_time(prior_event.get('last_limit_time') or prior_event.get('limit_up_time')),
                    failed_state=value, previous_limit_up_evidence=state(symbol, previous))

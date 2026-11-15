@@ -84,8 +84,8 @@ const path = marketPrimaryReadPath("market", day);
 const currentPaths = sameDayMarketPaths(new Set(routes), "market", day, () => day);
 assert.deepEqual(currentPaths, [
   "/market/auction?date=2026-11-10",
-  "/market/intraday?date=2026-11-10",
-  "/market/noon?date=2026-11-10",
+  "/market/intraday?date=2026-11-10&view=timeline",
+  "/market/noon?date=2026-11-10&view=overview",
   "/market/news-events?date=2026-11-10",
   "/market/indices?date=2026-11-10",
   "/market/emotion?date=2026-11-10&limit=1000",

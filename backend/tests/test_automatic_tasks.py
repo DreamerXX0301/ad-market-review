@@ -259,6 +259,22 @@ def test_noon_window_missed_does_not_fetch_or_create(scheduled):
     assert service.read_settings()['last_checks']['noon']['state'] == 'missed'
 
 
+def test_restart_after_several_unobserved_sessions_only_submits_the_current_window(scheduled):
+    source, clock = scheduled
+    enable()
+    # The worker did not check Thursday or Friday at all. It returns on Monday.
+    clock[0] = datetime.fromisoformat('2026-11-02T12:20:00+08:00')
+    current = service.AutomaticReviewScheduler().tick()['created']
+    assert len(current) == 1 and len(source.calls) == 1
+    assert [row['target_date'] for row in actual_jobs()] == ['2026-11-02']
+    for day in (DAY, '2026-10-30'):
+        view = noon_service.read_view(day)
+        assert (view['date'], view['state'], view['snapshot'], view['can_capture']) == (
+            day, 'not_collected', None, False)
+        assert view['session_state'] == 'trading'
+    assert len(source.calls) == 1
+
+
 @pytest.mark.parametrize('day', ['2026-10-31', '2026-10-01'])
 def test_official_calendar_not_weekday_guesses_controls_weekends_and_holidays(scheduled, day):
     source, clock = scheduled; enable()
@@ -267,6 +283,9 @@ def test_official_calendar_not_weekday_guesses_controls_weekends_and_holidays(sc
     assert service.AutomaticReviewScheduler().tick()['created'] == []
     assert actual_jobs() == [] and len(source.calls) == 1
     assert service.read_settings()['last_checks']['noon']['state'] == 'not_trading'
+    assert noon_service.read_view(day)['session_state'] == 'non_trading'
+    assert noon_service.read_view(day)['can_capture'] is False
+    assert len(source.calls) == 1
 
 
 def test_calendar_missing_today_is_unknown_not_a_closed_day(scheduled):

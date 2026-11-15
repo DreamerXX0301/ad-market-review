@@ -14,7 +14,7 @@ export const usePageActive=()=>true;export function useApi(path){requests.push(p
 export function api(){throw Error('Rendering never reads outside useApi');}export function post(){throw Error('Page rendering must not submit a source task');}export const requestKey=()=> 'fixture-request';`);
 const uiProbe = encode(`import{jsx,jsxs}from ${JSON.stringify(runtime)};export const useToast=()=>()=>{};
 export const Table=()=>null;export const Modal=({children})=>jsx('div',{children});export const Badge=({children})=>jsx('span',{children});export const Panel=({title,subtitle,children,actions})=>jsxs('section',{children:[jsx('h2',{children:title}),jsx('p',{children:subtitle}),children,actions]});
-export const Empty=({title,description})=>jsxs('div',{className:'empty-state',children:[jsx('h3',{children:title}),jsx('p',{children:description})]});export const ErrorBox=({message})=>jsx('p',{role:'alert',children:message});export const Loading=()=>jsx('p',{children:'读取中'});`);
+export const Empty=({title,description,action})=>jsxs('div',{className:'empty-state',children:[jsx('h3',{children:title}),jsx('p',{children:description}),action]});export const ErrorBox=({message})=>jsx('p',{role:'alert',children:message});export const Loading=()=>jsx('p',{children:'读取中'});`);
 const prefetchProbe = encode("export let last; export function useHistoricalPrefetch(...args){last=args;}");
 const replacements = { react: reactProbe, "../../lib/api": apiProbe, "../../components/UI": uiProbe, "./useHistoricalPrefetch": prefetchProbe };
 const cache = new Map();
@@ -37,7 +37,7 @@ const { setData, requests } = await import(apiProbe), { setStates } = await impo
 const prefetch = await import(prefetchProbe);
 const day='2026-10-29';
 const original={date:'2026-10-28',state:'retained',recorded_at_ms:Date.parse('2026-10-28T20:00:00+08:00'),summary:['原留存氛围'],payload:{atmosphere:{summary:'原留存氛围'}},observations:[{instrument_id:'600001.SH',name:'合成观察甲',mainline:'昨日原线',latest_price:9999,reason:'午间临时缺报不应显示'}],mainlines:[{date:'2026-10-28',instrument_id:'600001.SH',display_mainline:'昨日原线',recorded_at_ms:Date.parse('2026-10-28T19:00:00+08:00'),attributions:[{user_note:'昨日我的原判断',source_reason:'昨日来源转述',source_name:'合成来源'}]}]};
-const view={date:day,today:day,now:day+'T09:00:00+08:00',state:'not_collected',can_capture:false,capture_window:{allowed:false,reason:'请在09:25后手动采集'}};
+const view={date:day,today:day,now:day+'T09:00:00+08:00',state:'not_collected',can_capture:false,capture_window:{allowed:false,reason:'请在09:25后手动采集',start_at:day+'T09:25:30+08:00',end_at:day+'T09:30:00+08:00'}};
 // These legacy one/two-stock fixtures exercise the full association view.
 // Focus-mode folding is covered separately by presentation and browser checks.
 function render(packet,states={},close=null,automatic=null,observedDate=day,topics=null,feedback=null,resonance=null,discovery=null,history=null){setData(packet,close,automatic,topics,feedback,resonance,discovery,history);setStates({auctionScope:"all",...states});return renderToStaticMarkup(createElement(AuctionReview,{date:observedDate,onDate(){},onStock(){},chartDate:'2026-10-28'})).replaceAll(/<!--[^]*?-->/g,'');}
@@ -181,13 +181,24 @@ html=render(view,{},null,automatic);
 assert.match(html,/服务自动竞价：已开启/);
 assert.match(html,/每个交易日|每日自动/);
 assert.match(html,/09:25:30/);
-assert.match(html,/已安排今天的自动竞价/);
-assert.match(html,/浏览器可以关闭/);
+assert.match(html,/尚未到竞价采集时间/);
+assert.match(html,/交易日仍待核验/);
 assert.doesNotMatch(html,/在交易日09:25后手动采集。没有留存/);
 assert.match(html,/服务运行中/);
+html=render({...view,now:day+'T09:25:30+08:00'}, {},null,automatic);
+assert.match(html,/等待服务自动采集/);
+html=render({...view,now:day+'T09:30:00+08:00',preparation:{...original,frozen:false,relation:'last_published_day_pending_calendar_check'},available_dates:[{date:"2026-10-28",state:"available"},{date:"2026-10-27",state:"purged"}]}, {},null,automatic);
+assert.match(html,/竞价窗口已过/);
+assert.match(html,/#auction\?date=2026-10-28/);
+assert.doesNotMatch(html,/等待服务自动采集|已安排今天的自动竞价/);
+assert.doesNotMatch(html,/采集前准备 · 最近已发布日/);
+html=render({...view,now:day+'T09:27:00+08:00',session_state:"non_trading"}, {},null,automatic);
+assert.match(html,/该日休市/);
+assert.doesNotMatch(html,/等待服务自动采集/);
 html=render({...view,date:'2026-10-28'}, {},null,automatic,'2026-10-28');
 assert.match(html,/服务自动竞价：已开启/,'global schedule remains today-scoped on historical view');
 assert.doesNotMatch(html,/已安排今天的自动竞价/,'historical snapshot must not be labeled as today scheduled run');
+assert.match(html,/该日未留存竞价/);
 const topics={version:'auction-topic-summary-v1',date:day,state:'observed',coverage:{requested:2,classified:2,unclassified:0},groups:[{topic_code:'886001.TI',name:'合成题材甲',kind:'concept',source:'fuyao',members_observed_date:'2026-10-21',sample_count:2,valid_count:2,missing_count:0,average_auction_pct:1.5,instrument_ids:['600001.SH','000001.SZ']}]};
 html=render(retained,{},null,null,day,topics);
 assert.match(html,/竞价板块与个股/);

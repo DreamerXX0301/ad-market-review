@@ -1,8 +1,10 @@
 """Intraday snapshot reads, capture requests, and local automation settings."""
+from typing import Literal
+
 from fastapi import APIRouter, Body, Query
 from fastapi.responses import JSONResponse
 
-from app.services import intraday_service
+from app.services import intraday_read_views, intraday_service
 from app.services.pane_read_cache import with_historical_cache
 
 router = APIRouter(prefix='/api/v1/market/intraday', tags=['intraday'])
@@ -10,15 +12,19 @@ router = APIRouter(prefix='/api/v1/market/intraday', tags=['intraday'])
 
 @router.get('')
 @with_historical_cache
-def view(date: str | None = None):
-    from app.services.intraday_brief import read_brief_view
-
-    read_context = {}
-    result = intraday_service.read_view(date, read_context=read_context)
-    result.update(read_brief_view(result['date'], snapshots=result['snapshots'], read_context=read_context))
+def view(date: str | None = None, view: Literal['full', 'timeline'] = 'full'):
+    result = (intraday_read_views.read_timeline(date) if view == 'timeline'
+              else intraday_read_views.read_full(date))
     # Both readers produce JSON primitives from verified stored projections.
     # Avoid FastAPI recursively copying the large tree before encoding it again.
     return JSONResponse(content=result)
+
+
+@router.get('/slot')
+@with_historical_cache
+def slot(date: str, slot: str = Query(min_length=1, max_length=30),
+         snapshot_id: str = Query(min_length=1, max_length=128)):
+    return JSONResponse(content=intraday_read_views.read_slot(date, slot, snapshot_id))
 
 
 @router.post('/jobs')

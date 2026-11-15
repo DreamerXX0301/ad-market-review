@@ -17,6 +17,7 @@
 | 方法/路径 | 行为 |
 | --- | --- |
 | `GET /intraday-monitor` | 今日总览、设置、worker状态、真实范围计数、最近批次、已加载股票与最近100张提醒卡；不取数 |
+| `GET /intraday-monitor?view=summary` | 与完整总览相同的日期、版本、设置、状态、范围计数、最近批次和提醒计数；`stocks_deferred=true`，省略 stocks，events.items 为空。核心、提醒、设置页使用；股票/板况/热点页按 `view=full` 加载。原无参数默认 full 不变，独立 `/summary` 铃铛语义不变 |
 | `GET /intraday-monitor/summary` | 当前服务日期、`server_now_ms/enabled/total/unread_count/items`，最多5条，不扫描股票历史 |
 | `GET /intraday-monitor/revision` | 返回上海日期与总览版本，读取批次和配置摘要。完整总览包含同一版本字段 |
 | `GET /intraday-monitor/board-observations?date=` | 按上海日期读取最近一档已留存盘中观察及必要的上一比较档，返回 `date/snapshot_id/observed_at/source_label/items/notice`。不请求行情或创建提醒 |

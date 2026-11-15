@@ -526,7 +526,11 @@ export default function IntradayMonitor({
   onStock: (id: string, navigation?: StockNavigation) => void;
 }) {
   const active = usePageActive();
-  const overview = useApi<Row>(PATH);
+  const [view, setView] = useState(initialMonitorView);
+  const needsStocks = ["stocks", "boards", "heat"].includes(view);
+  const overview = useApi<Row>(
+    `${PATH}?view=${needsStocks ? "full" : "summary"}`,
+  );
   const data = overview.data;
   const day =
     typeof data?.date === "string" && /^\d{4}-\d{2}-\d{2}$/.test(data.date)
@@ -535,7 +539,6 @@ export default function IntradayMonitor({
   const events = useApi<Row>(
     day ? `${PATH}/events?date=${day}&limit=200` : null,
   );
-  const [view, setView] = useState(initialMonitorView);
   const [coreDate, setCoreDate] = useState("");
   const core = useApi<CorePlanView>(
     active && view === "core"

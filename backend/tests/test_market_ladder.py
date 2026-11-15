@@ -96,6 +96,35 @@ def test_partial_public_pool_can_confirm_positive_but_never_negative(market):
     assert result['main_coverage']['source_pool_complete'] is False
 
 
+@pytest.mark.parametrize('public_key', ['continue_day_cnt', 'board_count'])
+def test_conflicting_original_heights_do_not_change_verified_closing_pool(market, public_key):
+    reference = market.ref['_supplement']
+    reference['annual_pools'][TODAY]['items'][0]['continue_day_cnt'] = 2
+    other_source = {'instrument_id': A, 'date': TODAY, 'close': 10, public_key: 3}
+    reference['public_pools'] = {TODAY: {'date': TODAY, 'items': [other_source], 'source': 'eastmoney-public'}}
+    result = build(market)
+    assert result['items'][-1]['instrument_id'] == A
+    row = result['items'][-1]
+    assert row['limit_up_state'] is True and row['board_count'] is None
+    height = row['board_presentation']['height']
+    assert height['state'] == 'unknown' and height['reason_code'] == 'source_height_conflict'
+    assert {item['source']: item['value'] for item in height['observations']} == {'fixture-source': 2, 'eastmoney-public': 3}
+    assert result['summary'] == {'1板': 2, '高度未知': 1}
+
+
+def test_conflicting_first_board_height_is_unknown_in_overview_feedback(market):
+    from app.services.market_feedback import _first_board_feedback
+    previous = DAYS[-2]
+    event = {'instrument_id': B, 'date': previous, 'close': 10, 'continue_day_cnt': 3}
+    market.ref['_supplement']['public_pools'] = {
+        previous: {'date': previous, 'items': [event], 'source': 'eastmoney-public'}
+    }
+    result = _first_board_feedback(market, market.status(), market.ref, TODAY,
+                                   {row['instrument_id']: row for row in market.rows()}, previous)
+    assert [row['instrument_id'] for row in result['first_board_feedback']] == [OTHER]
+    assert result['first_board_feedback_coverage']['unverified_count'] == 1
+
+
 def test_raw_price_conflict_is_retained_only_in_unverified_candidates(market):
     market.ref['_supplement']['annual_pools'][TODAY]['items'][0]['last_price'] = 99
     result = build(market)

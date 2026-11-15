@@ -33,7 +33,8 @@ const imports = {
   "react/jsx-runtime": jsxProbe,
   "../../components/UI": ui,
   "./noonPresentation": encode("export const noonClock=String;"),
-  "./auctionPresentation": encode(await compile("./auctionPresentation.ts")),
+  "./auctionPresentation": encode((await compile("./auctionPresentation.ts"))
+    .replace('"./reviewCaptureWindow"', JSON.stringify(new URL("./reviewCaptureWindow.ts", import.meta.url).href))),
   "../data/automaticReviewPresentation": encode(
     await compile("../data/automaticReviewPresentation.ts"),
   ),

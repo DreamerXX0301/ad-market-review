@@ -343,6 +343,10 @@ PUT保留完整`noon/after_close={enabled,time}`与可选`expected_revision`；�
 
 撮合仅受限主板/创业板当前非 ST、有效上市日期、区间连续报价且无公司行动样本。收盘信号下一市场日开盘尝试；T+1、限价、费用、滑点、拒单均留记录，期末不强平。未知不成交；不完整上市身份可使回测在创建前不可用，不伪造权益。不是历史全市场无偏或完整复权账户回测。
 
+新建回测冻结 `restricted-next-open-v8-opening-price`（未复权信号）或 `restricted-next-open-v8-forward-opening-price`（前复权信号）。可用性与报告返回 `execution_model=daily-open-adverse-slippage-v1`。开盘撮合使用当日有效未复权开盘价及严格前一市场交易日有效未复权收盘价，按受限标的的模型限价及不利滑点计算模拟成交价。买入开盘涨停、卖出开盘跌停、价格超出模型限价或开盘证据不足时保守拒绝。研究样本仍以事后完整的正成交日线约束范围，开盘撮合不读取当日最高、最低或最终成交量。滑点是模拟假设，日线开盘价与模型成交均不提供竞价排队、实际成交量或盘口证据。
+
+两种信号口径都要求区间每个报价显式确认公司行动覆盖，并排除区间内有已知行动的证券。仅部分上市日期可核验时按证券排除，区分 `identity_missing` 与 `identity_invalid`。未知公司行动覆盖记为 `corporate_action_coverage_unknown`。新报告 `data_quality.evidence_exclusions` 按上述原因返回 `reason/instrument_ids`，同时保留原 `exclusions` 计数。旧冻结任务不以新版算法执行，已有报告照原版本读取。需要新版结果时手动新建。
+
 回测执行保留完整留存历史的预热与连续性检查，按证券消费报价，仅在实际判断日及需要的已闭合周期生成条件摘要。可核验且区间内无公司行动的普通前复权条件复用同一因果计算序列。需要历史事件证据或结构条件的观察日继续读取各自锚定的价格窗口。读取已完成报告时，从同一份文件字节核对 SHA 并解析，所有原账本字段及旧报告格式保持兼容。
 
 精确校验入口见[工作区路由](../backend/app/routers/workspace.py)、[个股条件](../backend/app/domain/conditions.py)和[板块条件](../backend/app/domain/sector_conditions.py)。

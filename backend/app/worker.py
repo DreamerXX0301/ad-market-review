@@ -16,6 +16,7 @@ from app.adapters.providers import ProviderError
 from app.adapters.providers import provider_connection_scope
 
 logger=logging.getLogger('shixu.worker')
+IDLE_HEARTBEAT_SECONDS = 12
 
 
 def _parameters(job):return json.loads(job.get('parameters_json','{}'))
@@ -562,6 +563,7 @@ def run(once=False):
         for signum in (signal.SIGTERM,signal.SIGINT):
             signal.signal(signum,lambda *_:stop.set())
         next_research_cleanup=0
+        next_idle_heartbeat=0
         from app.services.automatic_tasks import AutomaticReviewScheduler
         automatic_scheduler=AutomaticReviewScheduler()
         from app.services.news_scheduler import NewsScheduler, PROTECTED_START, PROTECTED_END
@@ -570,6 +572,9 @@ def run(once=False):
         from app.services.pane_read_cache import recent_pane_warm_steps, prune_historical
         pane_cache = recent_pane_warm_steps() if not once else None
         while not stop.is_set():
+            if time.monotonic() >= next_idle_heartbeat:
+                set_setting('worker_heartbeat', {'owner': owner, 'at_ms': now_ms()})
+                next_idle_heartbeat = time.monotonic() + IDLE_HEARTBEAT_SECONDS
             if time.monotonic()>=next_research_cleanup:
                 try:
                     from app.services.research_service import cleanup_expired
@@ -581,7 +586,6 @@ def run(once=False):
                 except OSError:
                     logger.warning('历史盘面临时缓存清理稍后重试')
                 next_research_cleanup=time.monotonic()+3600
-            set_setting('worker_heartbeat',{'owner':owner,'at_ms':now_ms()})
             from app.services.line_alerts import recover_sync_followups
             from app.services.listing_status import recover_sync_followups as recover_listing_followups
             from app.services.automatic_price_alerts import recover_sync_followups as recover_automatic_price_followups
@@ -656,6 +660,7 @@ def run(once=False):
             finally:
                 heartbeat_stop.set();thread.join(timeout=2)
                 worker_released(job['job_id'])
+                next_idle_heartbeat = 0
             if once:return
 
 

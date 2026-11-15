@@ -1,12 +1,13 @@
 import assert from "node:assert/strict";
 import fs from "node:fs/promises";
 import ts from "typescript";
+import { reviewCaptureTransitionDelay } from "./reviewCaptureWindow.ts";
 const source = await fs.readFile(new URL("./noonPresentation.ts", import.meta.url), "utf8");
 const compiled = ts.transpileModule(source, {
   compilerOptions: { module: ts.ModuleKind.ES2022, target: ts.ScriptTarget.ES2022 },
-}).outputText;
+}).outputText.replace('"./reviewCaptureWindow"', JSON.stringify(new URL("./reviewCaptureWindow.ts", import.meta.url).href));
 const {
-  noonIndexAmountDelta, noonNumber, noonRows, noonLines, noonPayload, noonCaptureState,
+  noonIndexAmountDelta, noonNumber, noonRows, noonLines, noonPayload, noonCaptureState, noonMissingNotice,
   noonShouldPoll, noonCalendarDates, noonClock, noonSortedRows, noonPreviousText, noonChartDate, noonSourceCaption, noonCanResume, noonPreviousFacts, noonInitialDate, noonSectorSelection,
 } = await import("data:text/javascript;base64," + Buffer.from(compiled).toString("base64"));
 const day = "2026-10-28";
@@ -51,6 +52,19 @@ for (const state of ["queued", "running", "paused", "failed", "cancelled", "avai
 }
 assert.equal(noonCaptureState({ ...view, locked_for_day: true }, day).disabled, true);
 assert.equal(noonCaptureState(view, day, true).disabled, true);
+const noonClockWindow = {start_at: day + "T11:31:00+08:00", end_at: day + "T13:00:00+08:00"};
+const noonAt = (time, values = {}) => ({...view, now: day + "T" + time + "+08:00",
+  capture_window: {...view.capture_window, ...noonClockWindow}, ...values});
+assert.match(noonMissingNotice(noonAt("11:30:59"), day).reason, /交易日仍待核验/);
+assert.equal(noonMissingNotice(noonAt("11:31:00", {session_state:"trading"}), day), undefined);
+assert.equal(noonMissingNotice(noonAt("12:59:59", {session_state:"trading"}), day), undefined);
+assert.match(noonMissingNotice(noonAt("13:00:00"), day).label, /窗口已过/);
+assert.match(noonMissingNotice(noonAt("12:30:00", {session_state:"non_trading"}), day).label, /休市/);
+assert.match(noonMissingNotice(noonAt("12:30:00", {today:"2026-11-02"}), day).reason, /历史午间报价不补采/);
+assert.equal(reviewCaptureTransitionDelay(noonAt("11:30:59"), day), 1000);
+assert.equal(reviewCaptureTransitionDelay(noonAt("12:59:59"), day), 1000);
+assert.equal(reviewCaptureTransitionDelay(noonAt("13:00:00"), day), null);
+assert.equal(reviewCaptureTransitionDelay(noonAt("12:00:00", {session_state:"non_trading"}), day), null);
 assert.equal(noonShouldPoll({ ...view, state: "running" }, day), true);
 assert.equal(noonShouldPoll({ ...view, state: "running" }, "2026-10-27"), false);
 assert.equal(noonShouldPoll({ ...view, state: "paused" }, day), false);

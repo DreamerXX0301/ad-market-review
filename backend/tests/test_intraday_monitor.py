@@ -187,6 +187,26 @@ def add_line(env, price, *, symbol=SYMBOL, modes=None, kind='resistance', identi
              json.dumps(modes if modes is not None else ['pressure_close_breakout']), env.market.entry))
 
 
+def test_monitor_summary_matches_full_metadata_without_reading_stock_details(monitored, monkeypatch):
+    env = monitored
+    full = env.client.get(BASE).json()
+    def unexpected(*args, **kwargs):
+        raise AssertionError('summary must not read stock names or decorated metrics')
+    monkeypatch.setattr(service, '_names', unexpected)
+    monkeypatch.setattr(service, '_decorate', unexpected)
+    response = env.client.get(BASE + '?view=summary')
+    assert response.status_code == 200
+    brief = response.json()
+    for key in ('date','revision','chart_as_of','settings','status','counts','last_batch','retention','notice'):
+        assert brief[key] == full[key]
+    assert brief['stocks_deferred'] is True and 'stocks' not in brief
+    assert brief['events']['total'] == full['events']['total']
+    assert brief['events']['unread_count'] == full['events']['unread_count']
+    assert brief['events']['items'] == []
+    assert env.client.get(BASE + '?view=invalid').status_code == 422
+    assert env.source.calls == [] and monitor_jobs() == []
+
+
 def test_default_get_settings_and_refresh_never_collect_or_create_jobs(monitored):
     env = monitored
     before = count('job')

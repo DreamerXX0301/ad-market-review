@@ -29,6 +29,8 @@ def test_json_scalar_fast_path_preserves_canonical_types_and_unknowns():
 def expand(value):
     encoded=value['bars_columnar']; rows=[{} for _ in range(encoded['count'])]
     for field,column in zip(encoded['fields'],encoded['columns']):
+        if isinstance(column,dict):
+            column=[column['values'][index] for index in column['indices']]
         absent=set(encoded['missing'].get(field,[]))
         for i,cell in enumerate(column):
             if i not in absent:rows[i][field]=cell
@@ -55,6 +57,30 @@ def test_chart_http_opt_in_preserves_legacy_rows_and_every_field(detail_client):
     assert 'bars' in legacy.json() and 'bars_columnar' not in legacy.json()
     assert core.dumps(legacy.json())==core.dumps(expand(packed.json()))
     assert client.get(url,params={'encoding':'invalid'}).status_code==422
+
+
+def test_chart_dictionary_transport_is_lossless_and_preserves_legacy_protocol():
+    reason={'known':False,'reason':'上市前窗口不足，不以零填充','source':{'date':DAY,'sha256':'a'*64}}
+    source={'as_of':DAY,'bars':[{'date':f'2026-10-{i%28+1:02d}','close':-0.0 if i==0 else i/3,
+                              'proof':reason,'nullable':None,**({'optional':None} if i%2 else {})}
+                             for i in range(300)],'coverage':{'unknown':None}}
+    packed=chart_payload(source,'columns-v2')
+    assert packed['bars_columnar']['version']=='chart-bars-columns-v2'
+    assert any(isinstance(column,dict) for column in packed['bars_columnar']['columns'])
+    assert core.dumps(expand(packed))==core.dumps(source)
+    assert len(core.dumps(packed)) < len(core.dumps(chart_payload(source,'columns-v1')))*.5
+    assert chart_payload(source,'columns-v1')['bars_columnar']['version']=='chart-bars-columns-v1'
+    assert all(isinstance(column,list) for column in chart_payload(source,'columns-v1')['bars_columnar']['columns'])
+    assert expand(chart_payload({'bars':[]},'columns-v2'))=={'bars':[]}
+
+
+def test_chart_v2_http_matches_legacy_rows(detail_client):
+    market,_,_,client=detail_client
+    url='/api/v1/instruments/'+market.symbol+'/chart'
+    legacy=client.get(url)
+    packed=client.get(url,params={'encoding':'columns-v2'})
+    assert legacy.status_code==packed.status_code==200
+    assert core.dumps(legacy.json())==core.dumps(expand(packed.json()))
 
 
 def test_batch_list_matches_individual_views_and_current_policy(ws, monkeypatch):

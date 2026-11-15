@@ -7,6 +7,9 @@
 前端默认日期及跨页规则见[页面与日期域](frontend-needs.md#页面与日期域)：未主动选择时午评默认服务端今天，基础行情默认最新已发布日；手动历史选择共用并保留，历史提示醒目显示。当日缺失不回退，切日仍须核对响应、快照与正文日期。
 
 - `GET /api/v1/market/noon?date=YYYY-MM-DD`：本地只读。缺省今天。返回`date,today,now,capture_window,can_capture,locked_for_day,state,task,snapshot,available_dates,retention`。`state`为`not_collected/queued/running/paused/failed/cancelled/available/purged`。`task`使用现有任务摘要字段；`snapshot`可空，有值时含`snapshot_id,date,collected_start_at,collected_end_at,recorded_at_ms,quality,content_sha256,payload,membership_context,prior_event_context,workbench`。后三项为独立证据或版本化只读派生展示，不属于原始正文及其SHA。
+- `GET /api/v1/market/noon?date=YYYY-MM-DD&view=overview` 返回相同日期、采集状态、快照身份、挂停证据和完整工作台，附 `view=overview`。正文仅投影页面所用的字段，保留来源、独立事件记录、历史成员归属与名单日期。返回的 `content_sha256` 仍指向完整原始快照。
+- `GET /api/v1/market/noon/stock-samples?date=YYYY-MM-DD&snapshot_id=…&content_sha256=…` 返回匹配的 `{date,snapshot_id,content_sha256,items}`。按同一份已留存原始正文校验日期、快照和 SHA，保留排序所需的完整报价范围；绑定过期或核验失败返回 409。前端在成交额样本区进入可视范围附近时读取，无行情请求。
+- `session_state=trading|non_trading|unverified` 反映已留存快照或已通过来源核验的本地交易日历回执，缺失或冲突保持待核验。页面用 `now` 区分尚未到点和13:00过窗，最近留存日需显式跳转。
 - `POST /api/v1/market/noon/jobs`：只接受`date,request_key`。同一请求重放返回原任务；其他请求在当天已有台账时409。新任务仅允许今天11:31至13:00前；API只核验时间/星期/配置/初始化，精确交易日由worker读取来源日历验证。成功响应为现有task_view（含task_id）。
 - `GET /api/v1/market/noon/dates`：永久小台账日期列表，含state/清理状态，不读正文和原件。供午评页合并盘面观察日期；不扩大策略/回测日期范围。
 - `GET /api/v1/market/noon/{snapshot_id}/stocks/{instrument_id}/quote`：按快照ID与含市场后缀的股票代码读取同一份午评中的单只股票，包括从板块成分股名单进入的股票。核验正文大小、SHA、版本、日期及采集时间，返回`{snapshot_id,trade_date,collected_start_at,collected_end_at,previous_trade_date,quote,reason}`。`previous_trade_date`取自已核验的冻结日历，缺失时为`null`。`quote`包含`instrument_id,price_basis,open,high,low,latest_price,prev_close,volume,amount,change_pct`，价格为未复权人民币，成交量为股、成交额为元、涨幅为百分数。只有同代码唯一且开高低最新价一致的记录可绘制午间临时日K，附属量价字段缺失为`null`；无可核验报价时`quote=null`并给出`reason`。身份不合法返回422，快照未留存或已清理返回404，完整性校验失败返回409。读取复用已保存的午评，无需新表或额外行情采集，临时日K不写入正式行情。

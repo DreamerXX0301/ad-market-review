@@ -137,6 +137,43 @@ assert.deepEqual(
   await chart,
   decodeChartColumns(JSON.parse(JSON.stringify(packed))),
 );
+const dictionary = {
+  bars_columnar: {
+    version: "chart-bars-columns-v2",
+    count: 3,
+    fields: ["close", "proof", "optional", "__proto__"],
+    columns: [
+      [-0, null, 2],
+      { values: [{ source: { known: false } }], indices: [0, 0, 0] },
+      { values: [null], indices: [0, 0, 0] },
+      { values: [{ safe: true }], indices: [0, 0, 0] },
+    ],
+    missing: { optional: [1] },
+  },
+};
+const expanded = decodeChartColumns(dictionary);
+assert(Object.is(expanded.bars[0].close, -0));
+assert.equal(expanded.bars[0].optional, null);
+assert(!Object.hasOwn(expanded.bars[1], "optional"));
+assert.equal(Object.getPrototypeOf(expanded.bars[0]), Object.prototype);
+assert.deepEqual(expanded.bars[0].__proto__, { safe: true });
+expanded.bars[0].proof.source.known = true;
+assert.equal(expanded.bars[1].proof.source.known, false);
+for (const column of [
+  { values: [], indices: [0, 0, 0] },
+  { values: [null], indices: [0, -1, 0] },
+  { values: [null], indices: [0] },
+  { values: [null], indices: [0, 0.5, 0] },
+]) {
+  assert.throws(() =>
+    decodeChartColumns({
+      bars_columnar: {
+        ...dictionary.bars_columnar,
+        columns: [column, ...dictionary.bars_columnar.columns.slice(1)],
+      },
+    }),
+  );
+}
 console.log(
   "Concurrent GETs: shared transport, independent abort/data, mutation/date freshness and lossless chart columns passed",
 );

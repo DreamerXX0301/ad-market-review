@@ -1,4 +1,6 @@
 /** Noon snapshots are dated retained facts; incomplete or missing values stay unknown. */
+import { reviewCapturePhase } from "./reviewCaptureWindow";
+
 type NoonRow = Record<string, any>;
 
 export const noonNumber = (value: unknown): number | null =>
@@ -88,6 +90,39 @@ export const noonStateText: Record<string, string> = {
   purged: "午评已到期清理",
 };
 
+export function noonMissingNotice(view: NoonRow | null, date: string) {
+  const phase = reviewCapturePhase(view, date);
+  const notices: Partial<
+    Record<typeof phase, { label: string; reason: string }>
+  > = {
+    future: {
+      label: "该日尚未到达",
+      reason: "到该日后按正式交易日历和当日窗口执行。",
+    },
+    non_trading: {
+      label: "该日休市",
+      reason: "已留存的来源交易日历确认休市，没有午评快照。",
+    },
+    weekend: { label: "周末未开放午评", reason: "可从盘面日期查看最近留存。" },
+    historical: {
+      label: "该日未留存午评",
+      reason: "只能查看真实留存的午评，历史午间报价不补采。",
+    },
+    expired: {
+      label: "午评窗口已过",
+      reason: "本次13:00前未留存午评，盘后或次日行情无法补回。",
+    },
+    before: {
+      label: "尚未到午评采集时间",
+      reason:
+        view?.session_state === "trading"
+          ? "北京时间11:31至13:00前开放采集。"
+          : "交易日仍待核验，午评采集窗口为北京时间11:31至13:00前。",
+    },
+  };
+  return notices[phase];
+}
+
 export function noonCaptureState(
   view: NoonRow | null,
   date: string,
@@ -119,17 +154,19 @@ export function noonCaptureState(
     view.can_capture === true &&
     view.capture_window?.allowed === true &&
     date === view.today;
+  const missing = noonMissingNotice(view, date);
   return {
-    disabled: !allowed,
+    disabled: !allowed || !!missing,
     label: "手动采集午评",
     reason:
-      typeof view.capture_reason === "string"
+      missing?.reason ??
+      (typeof view.capture_reason === "string"
         ? view.capture_reason
         : typeof view.capture_window?.reason === "string"
           ? view.capture_window.reason
           : allowed
             ? "本交易日11:31至13:00前可手动提交一次。"
-            : "该日期当前不能创建午评采集。",
+            : "该日期当前不能创建午评采集。"),
   };
 }
 

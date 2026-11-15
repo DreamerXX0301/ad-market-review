@@ -51,6 +51,30 @@ def test_open_limit_up_rejected_and_last_day_signal_recorded():
     assert result['orders'][-1]['status']=='not_filled'
 
 
+def test_opening_buy_and_sell_do_not_read_later_daily_market_fields():
+    dates,quotes,signals,config=execution_fixture()
+    symbol='600000.SH'
+    config.update(slippage_bps=5)
+    original=simulate(dates,quotes,signals,config)
+    for day in dates[1:]:
+        quote=quotes[day][symbol]
+        quote.update(high=quote['open'],low=quote['open'],volume=0)
+    changed=simulate(dates,quotes,signals,config)
+    assert changed['orders']==original['orders']
+    assert changed['fills']==original['fills']
+    assert [(row['side'],row['price']) for row in changed['fills']]==[('buy',10.11),('sell',10.29)]
+
+
+def test_missing_open_and_price_beyond_model_limit_are_rejected():
+    dates,quotes,signals,config=execution_fixture()
+    symbol='600000.SH'
+    for opening,message in ((None,'原始开盘价'),(11.01,'模型限价')):
+        quotes[dates[1]][symbol]['open']=opening
+        report=simulate(dates,quotes,signals,config)
+        assert not report['fills']
+        assert message in report['orders'][0]['reason']
+
+
 def test_sell_limit_down_keeps_pending_and_tries_next_day():
     dates,q,s,c=execution_fixture();symbol='600000.SH'
     q[dates[2]][symbol].update(open=9.18,high=9.3,low=9.18,close=9.2)
@@ -163,7 +187,8 @@ def test_mixed_universe_report_preserves_scope_and_excludes_unsupported_matching
         def instruments(self,limit=10000):return [{'instrument_id':symbol,'name':name,'list_date':'2020-01-01'} for symbol,name in [('600000.SH','主板测试'),('688001.SH','科创测试')]]
         def status(self):return {'symbols':2}
         def iter_histories(self,end):
-            bars=[{'date':day,'open':10,'high':10.3,'low':9.8,'close':10.1,'volume':100000,'amount':1010000,'corporate_action':False} for day in self.calendar() if day<=end]
+            bars=[{'date':day,'open':10,'high':10.3,'low':9.8,'close':10.1,'volume':100000,'amount':1010000,
+                   'corporate_action':False,'corporate_action_coverage_known':True} for day in self.calendar() if day<=end]
             for item in self.instruments():yield item['instrument_id'],[dict(row) for row in bars]
     market=MixedMarket();cal=market.calendar()
     strategy={'period':'D','definition':{'all':[{'field':'board','op':'in','value':['main','star']},{'field':'close','op':'>','value':10}]}}

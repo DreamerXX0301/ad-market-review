@@ -9,7 +9,6 @@ import sqlite3
 from fastapi import HTTPException
 
 from app.core import connect, digest, dumps, get_market, new_id
-from app.infrastructure.credentials import CredentialStore
 from app.services import task_service as tasks
 from app.services.auction_collection import (CHINA, VERSION, CAPTURE_START, CAPTURE_END,
     STOCK_CODE, Collector, WindowExpired, canonical, contains_secret, in_window)
@@ -63,8 +62,8 @@ def capture_window(day, at=None):
 
 
 def _configured(connection):
-    row = connection.execute('SELECT enabled FROM provider_connection WHERE connection_id=?', ('fuyao',)).fetchone()
-    return bool(row and row['enabled'] and CredentialStore().exists('fuyao'))
+    from app.services.source_service import configured
+    return configured(connection, 'fuyao')
 
 
 def _dates(connection):
@@ -151,6 +150,8 @@ def auction_stock_suspensions(day, quotes, benchmark):
 
 
 def read_view(day=None):
+    from app.services.review_sessions import retained_session_state
+
     now = now_china()
     day = day_value(day if day is not None else now.date().isoformat())
     window = capture_window(day, now)
@@ -158,6 +159,7 @@ def read_view(day=None):
         connection.execute('BEGIN')
         ledger = connection.execute('SELECT * FROM market_auction_capture WHERE trade_date=?', (day,)).fetchone()
         retained = connection.execute('SELECT * FROM market_auction_snapshot WHERE trade_date=?', (day,)).fetchone()
+        session_state = retained_session_state(connection, day, captured=retained is not None)
         job = connection.execute('SELECT status FROM job WHERE job_id=?', (ledger['job_id'],)).fetchone() if ledger else None
         configured = _configured(connection)
         initialized = tasks.initialization_state(connection)['main_published']
@@ -203,7 +205,7 @@ def read_view(day=None):
             lambda: {item['instrument_id']: _board_fields(item['instrument_id']) for item in quotes},
             live_snapshot=True,
         )
-    return {'date': day, 'today': now.date().isoformat(), 'now': now.isoformat(),
+    return {'date': day, 'today': now.date().isoformat(), 'now': now.isoformat(), 'session_state': session_state,
             'capture_window': window, 'capture_reason': reason,
             'can_capture': False, 'can_retry': False, 'can_resume': False,
             'locked_for_day': ledger is not None, 'state': state,
