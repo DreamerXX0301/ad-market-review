@@ -59,8 +59,83 @@ export function canRestoreModalFocus(
     !!target &&
     target.isConnected &&
     typeof target.focus === "function" &&
-    !target.closest('[inert], [aria-hidden="true"]') &&
+    !target.closest('[hidden], [inert], [aria-hidden="true"], :disabled') &&
     target.getClientRects().length > 0 &&
     (!activeLayer || activeLayer.contains(target))
   );
+}
+
+const tabbableSelector = [
+  "a[href]",
+  "area[href]",
+  "button",
+  "input",
+  "select",
+  "textarea",
+  "iframe",
+  "summary",
+  "[tabindex]",
+  '[contenteditable]:not([contenteditable="false"])',
+  "audio[controls]",
+  "video[controls]",
+].join(",");
+
+function visibleTabStop(node: HTMLElement) {
+  return (
+    node.tabIndex >= 0 &&
+    !node.matches(":disabled") &&
+    canRestoreModalFocus(node) &&
+    getComputedStyle(node).visibility === "visible"
+  );
+}
+
+export function modalContains(
+  root: HTMLElement,
+  layer: string,
+  target: EventTarget | null,
+) {
+  return (
+    target instanceof Element &&
+    (root.contains(target) ||
+      target.closest<HTMLElement>("[data-modal-portal-owner]")?.dataset
+        .modalPortalOwner === layer)
+  );
+}
+
+export function modalTabStops(root: HTMLElement, layer: string): HTMLElement[] {
+  const controls = (container: HTMLElement) =>
+    [...container.querySelectorAll<HTMLElement>(tabbableSelector)].filter(
+      visibleTabStop,
+    );
+  const nodes = controls(root);
+  for (const portal of document.querySelectorAll<HTMLElement>(
+    "[data-modal-portal-owner]",
+  )) {
+    if (portal.dataset.modalPortalOwner !== layer || root.contains(portal))
+      continue;
+    const anchor = nodes.findIndex(
+      (node) => node.id === portal.dataset.modalPortalAnchor,
+    );
+    nodes.splice(
+      anchor < 0 ? nodes.length : anchor + 1,
+      0,
+      ...controls(portal),
+    );
+  }
+  return nodes.filter((node) => {
+    if (
+      !(node instanceof HTMLInputElement) ||
+      node.type !== "radio" ||
+      !node.name
+    )
+      return true;
+    const peers = nodes.filter(
+      (candidate): candidate is HTMLInputElement =>
+        candidate instanceof HTMLInputElement &&
+        candidate.type === "radio" &&
+        candidate.name === node.name &&
+        candidate.form === node.form,
+    );
+    return node === (peers.find((peer) => peer.checked) ?? peers[0]);
+  });
 }

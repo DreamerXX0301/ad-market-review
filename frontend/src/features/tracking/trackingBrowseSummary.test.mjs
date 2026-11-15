@@ -16,7 +16,7 @@ async function helper(path) {
     encode(compile(await fs.readFile(new URL(path, import.meta.url), "utf8")).replace('"../../lib/fuzzySearch"', JSON.stringify(new URL("../../lib/fuzzySearch.ts", import.meta.url).href)))
   );
 }
-const { createStockNavigation, trackingEventBaseline, stepStockSelection } =
+const { createStockNavigation, trackingEventBaseline, trackingEntryEvidence, stepStockSelection } =
   await helper("../../components/stockNavigation.ts");
 const {
   trackingProgress,
@@ -25,6 +25,7 @@ const {
   matchesTrackingText,
 } = await helper("./trackingFilterLogic.ts");
 const { trackingPriceContext } = await helper("./trackingPricePresentation.ts");
+const { trackingBrowseRows } = await helper("./trackingBrowseView.ts");
 const source = await fs.readFile(
   new URL("./Tracking.tsx", import.meta.url),
   "utf8",
@@ -55,33 +56,35 @@ function evaluate(expression, scope) {
 for (const [tab, triggered, status, only] of [
   ["active", false, "tracking", "false"],
   ["active", true, "tracking", "true"],
-  ["history", true, "all", "false"],
-  ["alerts", true, "all", "false"],
+  ["history", true, "history", "false"],
+  ["alerts", true, "history", "false"],
 ]) {
   const query = evaluate(declarations.get("query").getText(ast), {
     tab,
     triggered,
   });
-  assert.equal(query.get("view"), "summary");
+  assert.equal(query.get("view"), "browse");
   assert.equal(query.get("status"), status);
   assert.equal(query.get("triggered_only"), only);
+  const roundPath = evaluate(declarations.get("roundPath").getText(ast), { tab, query });
+  if (tab === "alerts") assert.equal(roundPath, null, "alert tab does not load rounds");
+  else assert.equal(roundPath, `/tracking-rounds?${query}`);
 }
-const count = (events, rounds) =>
+const count = (browseData) =>
   evaluate(declarations.get("alertCount").getText(ast), {
-    eventsResult: { data: events },
-    result: { data: rounds },
+    browseData,
   });
 assert.equal(
-  count(null, { counts: { alerts: 17 } }),
+  count({ counts: { alerts: 17 } }),
   17,
   "non-alert tabs retain the exact total without an event-list GET",
 );
 assert.equal(
-  count({ total: 0 }, { counts: { alerts: 17 } }),
+  count({ counts: { alerts: 0 } }),
   0,
   "a fresh zero is not replaced by a previous list count",
 );
-assert.equal(count(null, null), undefined, "unread totals stay unknown");
+assert.equal(count(null), undefined, "unread totals stay unknown");
 
 // The explicit browse payload keeps all navigation/policy/filter evidence.
 // Omitted blobs are available only from the already existing detail GET.
@@ -212,7 +215,8 @@ function navigate(row) {
     { ...row, round_id: "older-round", entry_price: 8 },
   ];
   const scope = {
-    byRound: new Map([...ordered].map((value) => [value.round_id, value])),
+    navigationId: "round_id",
+    navigationRowsById: new Map(ordered.map((value) => [value.round_id, value])),
     createStockNavigation,
     trackingEventBaseline,
     tab: "active",
@@ -228,13 +232,11 @@ function navigate(row) {
       mode: "observed",
       includeUnknown: true,
     },
-    result: {
-      data: {
-        business_date: "2026-10-27",
-        hot_filter_scope: {
-          source_snapshot_id: "snapshot",
-          topics_revision: "revision",
-        },
+    browseData: {
+      business_date: "2026-10-27",
+      hot_filter_scope: {
+        source_snapshot_id: "snapshot",
+        topics_revision: "revision",
       },
     },
     onStock(id, round, navigation) {
@@ -262,6 +264,56 @@ assert.deepEqual(JSON.parse(after.navigation.scopeKey).hot.scope, {
   source_snapshot_id: "snapshot",
   topics_revision: "revision",
 });
+const lite = { ...summary, entry_basis: { price_basis: "none", signal_price_basis: "forward" } };
+const browseEnvelope = {
+  view: "browse",
+  projection_version: "tracking-browse-v1",
+  items: [lite, { ...lite, round_id: "another", instrument_id: "600003.SH" }],
+  business_date: "2026-10-27",
+  current_topics_observed_date: "2026-10-27",
+  current_topic_catalog: { t: "当前题材" },
+  current_topic_ids_by_instrument: { [lite.instrument_id]: ["t"], "600003.SH": [] },
+};
+const hydrated = trackingBrowseRows(browseEnvelope);
+assert.equal(hydrated.gaps, 0);
+assert.equal(trackingTopicMatch(hydrated.rows[0], ["t"], "all", new Set()), "matched");
+assert.deepEqual(hydrated.rows[1].current_topics, []);
+const incomplete = trackingBrowseRows({
+  ...browseEnvelope,
+  current_topic_ids_by_instrument: { [lite.instrument_id]: ["missing"] },
+});
+assert.equal(incomplete.gaps, 2);
+assert.equal(trackingTopicMatch(incomplete.rows[0], ["t"], "all", new Set(["t"])), "unknown");
+assert.equal(trackingBrowseRows({ ...browseEnvelope, current_topics_observed_date: "2026-10-26" }).invalid, true);
+const lazy = navigate(lite).navigation.items[1];
+assert.equal(lazy.historicalChecks, undefined);
+const evidence = {
+  round_id: lite.round_id,
+  instrument_id: lite.instrument_id,
+  as_of: "2026-10-27",
+  source: "frozen_tracking_entry",
+  entry_business_date: lite.entry_business_date,
+  entry_price: lite.entry_price,
+  price_basis: "none",
+  entry_checks: checks,
+  state: "ready",
+};
+assert.deepEqual(trackingEntryEvidence(evidence, lazy.id, lazy.eventBaseline, evidence.as_of), { checks });
+for (const changed of [
+  { round_id: "previous-round" },
+  { instrument_id: "600002.SH" },
+  { as_of: "2026-10-26" },
+  { entry_business_date: "2026-10-11" },
+  { entry_price: 9 },
+  { price_basis: "forward" },
+]) {
+  const rejected = trackingEntryEvidence({ ...evidence, ...changed }, lazy.id, lazy.eventBaseline, evidence.as_of);
+  assert.deepEqual(rejected.checks, []);
+  assert.ok(rejected.reason);
+}
+assert.deepEqual(trackingEntryEvidence(
+  { ...evidence, state: "unknown", reason: "原冻结检查没有资料" }, lazy.id, lazy.eventBaseline, evidence.as_of,
+), { checks: [], reason: "原冻结检查没有资料" });
 const next = stepStockSelection(
   {
     id: "600001.SH",

@@ -2,6 +2,7 @@ import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import type { CSSProperties } from "react";
 import { createPortal } from "react-dom";
 import { Check, ChevronDown } from "lucide-react";
+import { useModalPortalOwner } from "./modalPortalOwner";
 import "./ChartControls.css";
 
 export type ChartChoice = {
@@ -28,6 +29,7 @@ export function ChartSelect({
   disabled?: boolean;
 }) {
   const id = useId();
+  const modalOwner = useModalPortalOwner();
   const wrapper = useRef<HTMLDivElement>(null);
   const trigger = useRef<HTMLButtonElement>(null);
   const popup = useRef<HTMLDivElement>(null);
@@ -132,7 +134,14 @@ export function ChartSelect({
         close();
     };
     const escape = (event: KeyboardEvent) => {
-      if (event.key === "Escape") {
+      if (
+        event.key === "Escape" &&
+        !event.isComposing &&
+        event.keyCode !== 229 &&
+        event.target instanceof Node &&
+        (wrapper.current?.contains(event.target) ||
+          popup.current?.contains(event.target))
+      ) {
         event.preventDefault();
         event.stopImmediatePropagation();
         close(true);
@@ -166,6 +175,7 @@ export function ChartSelect({
     <div className="chart-choice" ref={wrapper}>
       <button
         ref={trigger}
+        id={id + "-trigger"}
         type="button"
         className={`chart-choice-button${visible ? " open" : ""}`}
         aria-label={label}
@@ -189,6 +199,8 @@ export function ChartSelect({
         createPortal(
           <div
             ref={popup}
+            data-modal-portal-owner={modalOwner}
+            data-modal-portal-anchor={modalOwner && id + "-trigger"}
             id={id}
             role="listbox"
             aria-label={label}

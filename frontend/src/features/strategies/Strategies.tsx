@@ -102,6 +102,7 @@ import StrategyBatchToolbar, {
 import StrategyResultTabs, { StrategyRunNotice } from "./StrategyResultTabs";
 import { strategyCopyDraft } from "./strategyCopy";
 import { stockRunGate } from "./stockRunAvailability";
+import { useTabList } from "../../components/useTabList";
 type StrategiesProps = {
   onStock: (id: string, navigation?: StockNavigation) => void;
   onNavigate: (route: string, context?: Row) => void;
@@ -109,38 +110,42 @@ type StrategiesProps = {
   dataDate?: string;
 };
 export default function Strategies(props: StrategiesProps) {
-  const [target, setTarget] = useState(() =>
+  const [target, setTarget] = useState<"stock" | "sector">(() =>
     readStrategySelection("target") === "sector" ? "sector" : "stock",
   );
   useEffect(() => rememberStrategySelection("target", target), [target]);
+  const tabs = useTabList(target, setTarget);
   return (
     <div className="page-stack">
-      <div className="sector-target-tabs" role="tablist" aria-label="策略目标">
+      <div
+        className="sector-target-tabs"
+        {...tabs.listProps}
+        aria-label="策略目标"
+      >
         <button
-          role="tab"
-          aria-selected={target === "stock"}
+          {...tabs.tabProps("stock")}
           className={target === "stock" ? "active" : ""}
-          onClick={() => setTarget("stock")}
         >
           个股策略
         </button>
         <button
-          role="tab"
-          aria-selected={target === "sector"}
+          {...tabs.tabProps("sector")}
           className={target === "sector" ? "active" : ""}
-          onClick={() => setTarget("sector")}
         >
           行业 / 概念策略
         </button>
       </div>
-      {target === "stock" ? (
-        <StockStrategies {...props} />
-      ) : (
-        <SectorStrategies
-          onNavigate={props.onNavigate}
-          dataDate={props.dataDate}
-        />
-      )}
+      <div {...tabs.panelProps("stock")}>
+        {target === "stock" && <StockStrategies {...props} />}
+      </div>
+      <div {...tabs.panelProps("sector")}>
+        {target === "sector" && (
+          <SectorStrategies
+            onNavigate={props.onNavigate}
+            dataDate={props.dataDate}
+          />
+        )}
+      </div>
     </div>
   );
 }

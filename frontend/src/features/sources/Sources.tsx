@@ -257,13 +257,6 @@ function MarketSources() {
     setRefreshRequested(true);
     result.reload();
   }
-  useEffect(() => {
-    const clearOnLeave = (event: Event) => {
-      if ((event as CustomEvent).detail !== "sources") setEditing(null);
-    };
-    window.addEventListener("workbench-route", clearOnLeave);
-    return () => window.removeEventListener("workbench-route", clearOnLeave);
-  }, []);
   async function verify(source: Row) {
     if (refreshReason || busy) return;
     const id = source.source_id || source.id;

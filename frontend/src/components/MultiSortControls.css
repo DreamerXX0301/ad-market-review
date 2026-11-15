@@ -69,3 +69,19 @@
     width: auto;
   }
 }
+
+@media (max-width: 380px) {
+  .table-multi-sort {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .table-multi-sort-levels > li:not(.table-multi-sort-add) {
+    min-width: 0;
+    flex-wrap: wrap;
+  }
+
+  .table-multi-sort-levels select {
+    flex: 1 0 calc(100% - 24px);
+    min-width: 0;
+  }
+}

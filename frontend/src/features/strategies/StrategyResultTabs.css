@@ -106,3 +106,27 @@
     padding: 8px 12px;
   }
 }
+
+@media (max-width: 380px) {
+  .strategy-result-tabs {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    min-width: 0;
+  }
+
+  .strategy-result-tabs > button {
+    min-width: 0;
+    padding-inline: 3px;
+    gap: 4px;
+    white-space: normal;
+  }
+
+  .strategy-result-tabs > button > svg {
+    display: none;
+  }
+
+  .strategy-result-tabs > button > b {
+    min-width: 0;
+    padding-inline: 3px;
+  }
+}

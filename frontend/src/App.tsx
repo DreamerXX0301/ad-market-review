@@ -79,6 +79,7 @@ const Research = lazyView(() => import("./features/research/Research"));
 const AIHub = lazyView(() => import("./features/ai/AIHub"));
 import { upgradeChatLocation } from "./features/ai/aiNavigation";
 import ReadonlyPreviewBanner from "./components/ReadonlyPreviewBanner";
+import { WorkspacePageVisibility } from "./components/workspacePageVisibility";
 const SectorChartDialog = lazyView(
   () => import("./features/market/SectorChartDialog"),
 );
@@ -762,9 +763,11 @@ export default function App() {
                   <MarketPrefetchContext.Provider
                     value={key === route ? marketPrefetch : null}
                   >
-                    <RetainedPage active={key === route}>
-                      {page(key)}
-                    </RetainedPage>
+                    <WorkspacePageVisibility.Provider value={key === route}>
+                      <RetainedPage active={key === route}>
+                        {page(key)}
+                      </RetainedPage>
+                    </WorkspacePageVisibility.Provider>
                   </MarketPrefetchContext.Provider>
                 </ApiPageActivity.Provider>
               </div>

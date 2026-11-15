@@ -127,10 +127,10 @@ const original = structuredClone(rows);
 const groups = groupTrackingStocks(rows, businessDate);
 const orderedGroups = [groups[2], groups[0], groups[3], groups[1]];
 const expectedB = [b3, b1, b2];
-const byRound = new Map(rows.map((row) => [row.round_id, row]));
 let opened;
 const openStockFromList = evaluate(openStockExpression, {
-  byRound,
+  navigationId: "round_id",
+  navigationRowsById: new Map(rows.map((row) => [row.round_id, row])),
   createStockNavigation,
   trackingEventBaseline,
   tab: "active",
@@ -141,7 +141,7 @@ const openStockFromList = evaluate(openStockExpression, {
   stockQuery: "",
   includeUnknown: false,
   hotFilter: { enabled: false },
-  result: { data: { business_date: businessDate } },
+  browseData: { business_date: businessDate },
   onStock(id, selectedRound, navigation) {
     opened = { id, round: selectedRound, navigation };
   },
@@ -310,7 +310,7 @@ const contaminatedGroups = orderedGroups.map((group) => ({
 const untouchedGroups = structuredClone(contaminatedGroups);
 const parentChartHandler = evaluate(parentChartExpression.getText(ast), {
   createStockNavigation,
-  result: { data: { business_date: businessDate } },
+  browseData: { business_date: businessDate },
   onStock(id, selectedRound, navigation) {
     opened = { id, round: selectedRound, navigation };
   },

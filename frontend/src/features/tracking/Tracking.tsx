@@ -42,6 +42,7 @@ import PolicyScope from "../strategies/PolicyScope";
 import TrackingFilters from "./TrackingFilters";
 import StrategyPicker from "./StrategyPicker";
 import { trackingPriceContext } from "./trackingPricePresentation";
+import { trackingBrowseRows } from "./trackingBrowseView";
 import TrackingTabs from "./TrackingTabs";
 import TrackingStockTable from "./TrackingStockTable";
 import { groupTrackingStocks } from "./trackingStockGroups";
@@ -55,6 +56,7 @@ import {
   trackingEventBaseline,
 } from "../../components/stockNavigation";
 import type { StockNavigation } from "../../components/stockNavigation";
+import { useTabList } from "../../components/useTabList";
 import SectorTracking from "../sector/SectorTracking";
 import type { SectorMemberStockCallback } from "../sector/SectorMembersDialog";
 import "../sector/SectorWorkspace.css";
@@ -80,36 +82,36 @@ export default function Tracking({
     if (initialTargetType)
       setTarget(initialTargetType === "sector" ? "sector" : "stock");
   }, [initialTargetType, initialStrategyId]);
+  const targetTabs = useTabList(target, setTarget);
   return (
     <div className="page-stack">
-      <div className="sector-target-tabs" role="tablist" aria-label="跟踪目标">
+      <div className="sector-target-tabs" {...targetTabs.listProps} aria-label="跟踪目标">
         <button
-          role="tab"
-          aria-selected={target === "stock"}
+          {...targetTabs.tabProps("stock")}
           className={target === "stock" ? "active" : ""}
-          onClick={() => setTarget("stock")}
         >
           个股跟踪池
         </button>
         <button
-          role="tab"
-          aria-selected={target === "sector"}
+          {...targetTabs.tabProps("sector")}
           className={target === "sector" ? "active" : ""}
-          onClick={() => setTarget("sector")}
         >
           行业 / 概念跟踪池
         </button>
       </div>
-      {target === "stock" ? (
-        <StockTracking onStock={onStock} />
-      ) : (
-        <SectorTracking
-          onStock={onMemberStock}
-          initialStrategyId={
-            initialTargetType === "sector" ? initialStrategyId : undefined
-          }
-        />
-      )}
+      <div {...targetTabs.panelProps("stock")}>
+        {target === "stock" && <StockTracking onStock={onStock} />}
+      </div>
+      <div {...targetTabs.panelProps("sector")}>
+        {target === "sector" && (
+          <SectorTracking
+            onStock={onMemberStock}
+            initialStrategyId={
+              initialTargetType === "sector" ? initialStrategyId : undefined
+            }
+          />
+        )}
+      </div>
     </div>
   );
 }
@@ -462,37 +464,36 @@ function StockTracking({
     [busy, setBusy] = useState(""),
     [error, setError] = useState("");
   const query = new URLSearchParams({
-    view: "summary",
-    status: tab === "active" ? "tracking" : "all",
+    view: "browse",
+    status: tab === "active" ? "tracking" : "history",
     triggered_only: String(tab === "active" && triggered),
   });
   if (strategyId) query.set("strategy_id", strategyId);
-  const result = useApi<Row>(`/tracking-rounds?${query}`);
+  const roundPath = tab === "alerts" ? null : `/tracking-rounds?${query}`;
+  const result = useApi<Row>(roundPath);
   const eventsResult = useApi<Row>(
     tab === "alerts"
-      ? `/tracking-events?limit=200${strategyId ? "&strategy_id=" + strategyId : ""}&event_type=alert`
+      ? `/tracking-events?view=browse&limit=200${strategyId ? "&strategy_id=" + encodeURIComponent(strategyId) : ""}&event_type=alert`
       : null,
   );
-  const alertCount = eventsResult.data?.total ?? result.data?.counts?.alerts;
+  const browseResult = tab === "alerts" ? eventsResult : result;
+  const browseData = browseResult.data;
+  const alertCount = browseData?.counts?.alerts;
   const topics = list(topicsResult.data);
   const completeTopics = new Set<string>(
     topics
       .filter((topic) => topic.members_complete === true && !topic.archived)
       .map((topic) => topic.topic_id),
   );
-  const rounds = list(result.data);
-  const byRound = new Map(rounds.map((round) => [round.round_id, round]));
-  let records =
-    tab === "alerts"
-      ? list(eventsResult.data).map((event) => ({
-          ...event,
-          current_topics: byRound.get(event.round_id)?.current_topics,
-          current_topics_observed_date: byRound.get(event.round_id)
-            ?.current_topics_observed_date,
-        }))
-      : tab === "history"
-        ? rounds.filter((round) => round.status !== "tracking")
-        : rounds;
+  const projection = useMemo(() => trackingBrowseRows(browseData), [browseData]);
+  const navigationId = tab === "alerts" ? "event_id" : "round_id";
+  const navigationRowsById = useMemo(
+    () => new Map(projection.rows.map((row) => [row[navigationId], row])),
+    [projection.rows, navigationId],
+  );
+  let records = projection.rows;
+  if (tab !== "alerts")
+    records = records.filter((row) => (row.status === "tracking") === (tab === "active"));
   records = records.filter((row) => matchesTrackingText(row, stockQuery));
   const checked = records.map((row) => ({
     ...row,
@@ -513,12 +514,12 @@ function StockTracking({
   );
   const hotFilter = useHotBrowseFilter(
     topicRows,
-    result.data?.hot_filter_scope,
+    browseData?.hot_filter_scope,
   );
   const rows = hotFilter.rows;
   const stockGroups = useMemo(
-    () => groupTrackingStocks(rows, result.data?.business_date),
-    [rows, result.data?.business_date],
+    () => groupTrackingStocks(rows, browseData?.business_date),
+    [rows, browseData?.business_date],
   );
   const hasFilters = Boolean(
     strategyId ||
@@ -583,11 +584,11 @@ function StockTracking({
       source: "tracking",
       scopeKey: JSON.stringify({
         view: "stocks",
-        businessDate: result.data?.business_date,
+        businessDate: browseData?.business_date,
         ids: chartRows.map((row) => row.instrument_id),
       }),
       label: "跟踪池 · 股票汇总 · 当前筛选",
-      asOf: result.data?.business_date || undefined,
+      asOf: browseData?.business_date || undefined,
     });
     onStock(id, null, navigation);
   };
@@ -597,13 +598,15 @@ function StockTracking({
     clickedRow: Row,
     navigationStrategyId?: string,
   ) => {
-    const round = byRound.get(clickedRow.round_id) || clickedRow;
-    const navigationRows = orderedRows.map((row) => ({
-      ...row,
-      eventBaseline: trackingEventBaseline(byRound.get(row.round_id) || row),
-      historicalChecks: (byRound.get(row.round_id) || row).entry_basis
-        ?.entry_checks,
-    }));
+    const round = navigationRowsById.get(clickedRow[navigationId]) || clickedRow;
+    const navigationRows = orderedRows.map((row) => {
+      const original = navigationRowsById.get(row[navigationId]) || row;
+      return {
+        ...row,
+        eventBaseline: trackingEventBaseline(original),
+        historicalChecks: original.entry_basis?.entry_checks,
+      };
+    });
     const navigation = createStockNavigation(
       navigationRows,
       {
@@ -622,15 +625,15 @@ function StockTracking({
                 config: hotFilter.applied,
                 mode: hotFilter.mode,
                 includeUnknown: hotFilter.includeUnknown,
-                scope: result.data?.hot_filter_scope,
+                scope: browseData?.hot_filter_scope,
               }
             : null,
-          businessDate: result.data?.business_date,
+          businessDate: browseData?.business_date,
         }),
         label: navigationStrategyId
           ? `跟踪池 · ${round.strategy_name || "当前策略"} · 当前匹配股票`
           : `跟踪池 · ${tab === "alerts" ? "触发列表" : tab === "history" ? "结束历史" : "跟踪中"} · 当前筛选 · 已去重股票`,
-        asOf: result.data?.business_date || undefined,
+        asOf: browseData?.business_date || undefined,
       },
       {
         ...clickedRow,
@@ -644,7 +647,7 @@ function StockTracking({
     <div
       className="tracking-topic-cell"
       title={
-        (result.data?.current_topics_scope ||
+        (browseData?.current_topics_scope ||
           "当前业务日有效归属，不是入池时历史归属") +
         (Array.isArray(value) && value.length
           ? "；" +
@@ -660,7 +663,7 @@ function StockTracking({
               <Badge key={topic.topic_id}>{topic.name || topic.topic_id}</Badge>
             ))
         ) : (
-          <span className="muted">暂无已确认归属</span>
+          <span className="muted">{value === undefined ? "归属数据待核验" : "暂无已确认归属"}</span>
         )}
       </div>
       {row._topic_filter_state === "unknown" && (
@@ -908,7 +911,7 @@ function StockTracking({
           value={tab === "active" ? stockGroups.length : rows.length}
           sub={tab === "active" ? `${rows.length} 个匹配跟踪轮次` : undefined}
         />
-        <Stat label="最新业务日" value={result.data?.business_date || "—"} />
+        <Stat label="最新业务日" value={browseData?.business_date || "—"} />
         <Stat label="提醒记录" value={alertCount ?? "—"} />
         <Stat
           label="计时口径"
@@ -932,9 +935,9 @@ function StockTracking({
             value={tab}
             onChange={setTab}
             counts={{
-              active: result.data?.counts?.active,
+              active: browseData?.counts?.active,
               alerts: alertCount,
-              history: result.data?.counts?.history,
+              history: browseData?.counts?.history,
             }}
           />
           {tab === "active" && (
@@ -984,22 +987,27 @@ function StockTracking({
           includeUnknown={includeUnknown}
           onIncludeUnknown={setIncludeUnknown}
           unknownCount={unknownCount}
-          scope={result.data?.current_topics_scope}
+          scope={browseData?.current_topics_scope}
         />
-        <HotBrowseFilter model={hotFilter} onRefreshList={result.reload} />
+        <HotBrowseFilter model={hotFilter} onRefreshList={browseResult.reload} />
         {tab === "active" && (
           <div className="panel-footnote tracking-group-summary" role="status">
             当前筛选：{stockGroups.length} 只股票 / {rows.length} 个跟踪轮次。
             页签按轮次统计；展开仅显示匹配筛选的策略，入池基准、跟踪收益和操作各自独立。
           </div>
         )}
-        {result.loading && result.data && (
+        {browseResult.loading && browseData && (
           <div className="panel-footnote" role="status">
             正在核对最新跟踪数据…
           </div>
         )}
         {topicsResult.error && (
           <ErrorBox message={topicsResult.error} retry={topicsResult.reload} />
+        )}
+        {projection.gaps > 0 && (
+          <div className="panel-footnote" role="status">
+            {projection.gaps} 只股票的当前题材引用未能核验，相关筛选保持待核验。
+          </div>
         )}
         {tab === "alerts" && (
           <div className="panel-footnote tracking-event-scope">
@@ -1012,13 +1020,10 @@ function StockTracking({
             </span>
           </div>
         )}
-        {result.error ? (
-          <ErrorBox message={result.error} retry={result.reload} />
-        ) : (result.loading && !result.data) ||
-          (tab === "alerts" && eventsResult.loading && !eventsResult.data) ? (
+        {browseResult.error || projection.invalid ? (
+          <ErrorBox message={browseResult.error || "跟踪摘要格式不完整，请重新加载"} retry={browseResult.reload} />
+        ) : browseResult.loading && !browseData ? (
           <Loading />
-        ) : tab === "alerts" && eventsResult.error ? (
-          <ErrorBox message={eventsResult.error} retry={eventsResult.reload} />
         ) : tab === "alerts" ? (
           <Table
             key={tab}
@@ -1112,7 +1117,7 @@ function StockTracking({
         ) : tab === "active" && listMode === "stocks" ? (
           <TrackingStockTable
             groups={stockGroups}
-            businessDate={result.data?.business_date}
+            businessDate={browseData?.business_date}
             hasFilters={hasFilters}
             onStockNavigate={openStockFromGroup}
             renderRoundTable={(matchingRounds, orderedGroups) =>

@@ -16,6 +16,7 @@ export function useStockEventBaseline(
   explicit?: ChartEventBaseline,
   navigationHistoricalChecks?: unknown,
   contextKey = "",
+  navigationHistoricalChecksReason?: string,
 ) {
   const scope = `${id}:${asOf || "latest"}:${explicit?.roundId || ""}:${contextKey}`;
   const [selection, setSelection] = useState({
@@ -51,6 +52,7 @@ export function useStockEventBaseline(
     sourceId,
     navigationHistoricalChecks,
     selection.scope === scope && selection.referenceChanged,
+    navigationHistoricalChecksReason,
   );
   return {
     items,

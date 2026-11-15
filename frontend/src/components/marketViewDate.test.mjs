@@ -130,6 +130,9 @@ const replacements = {
   "./components/MarketDatePicker": encode(
     "export const ChartMarketDatesContext={Provider:'chart-market-dates'};",
   ),
+  "./components/workspacePageVisibility": encode(
+    "export const WorkspacePageVisibility={Provider:'workspace-page-visibility'};",
+  ),
   "./lib/api": encode(
     "export const useApi=globalThis.__dateApi;export const ApiPageActivity={Provider:'activity'};",
   ),

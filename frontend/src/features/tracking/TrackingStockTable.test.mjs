@@ -53,12 +53,15 @@ const number = (value, digits = 2) =>
 const percentage = (value) =>
   value == null ? "—" : `${value > 0 ? "+" : ""}${number(value)}%`;
 const StubIcon = () => jsx("span", { "data-icon": true });
+let workspacePageVisible = true;
 const common = {
   _jsx: jsx,
   _jsxs: jsxs,
   _Fragment: React.Fragment,
   Fragment: React.Fragment,
   isHiddenIndicatorField: () => false,
+  useWorkspacePageVisible: () => workspacePageVisible,
+  useWorkspaceTableScroll: () => ({}),
   ...singleSort,
   ...multipleSort,
   label: {},
@@ -100,7 +103,10 @@ function harness(code, name, extra = {}) {
     useMemo(calculate, deps) {
       const index = cursor++;
       const previous = states[index];
-      if (!previous || deps.some((value, i) => !Object.is(value, previous.deps[i])))
+      if (
+        !previous ||
+        deps.some((value, i) => !Object.is(value, previous.deps[i]))
+      )
         states[index] = { value: calculate(), deps };
       return states[index].value;
     },
@@ -214,6 +220,75 @@ assert.equal(
   ).props.children.props.colSpan,
   3,
   "selection column is included in the full-width child row",
+);
+
+const retained = harness(tableCode, "Table");
+const rowKeys = (view) =>
+  walk(view, (node) => node.type === React.Fragment && node.key != null).map(
+    (node) => node.key,
+  );
+const everyRow = { ...props, pageSize: parents.length };
+let beforeSort = retained.render(everyRow);
+const beforeKeys = rowKeys(beforeSort);
+const changeOrder = find(
+  beforeSort,
+  (node) =>
+    node.type === "button" &&
+    node.props["aria-label"] === "按strategy_count升序排列",
+);
+changeOrder.props.onClick();
+assert.deepEqual(
+  rowKeys(retained.render(everyRow)),
+  [...beforeKeys].reverse(),
+  "sorting explicitly keyed records moves their existing row controls",
+);
+const duplicateKeys = rowKeys(
+  retained.render({
+    ...everyRow,
+    rows: [{ ...parents[0] }, { ...parents[0] }, { name: "缺少标识" }],
+  }),
+);
+assert.equal(new Set(duplicateKeys).size, 3);
+assert.ok(duplicateKeys.every((key) => key.startsWith("fallback:")));
+
+const pageTwo = retained.render(props);
+find(pageTwo, (node) => node.props["aria-label"] === "下一页").props.onClick();
+const beforePause = html(retained.render(props));
+assert.match(beforePause, /3–4/);
+workspacePageVisible = false;
+assert.equal(
+  retained.render(props),
+  null,
+  "a plain table releases hidden markup",
+);
+assert.notEqual(
+  table.render(withExpansion),
+  null,
+  "table renderers with expandable child controls stay mounted",
+);
+const nativeDetails = {
+  ...props,
+  columns: [
+    {
+      key: "activity",
+      render: () =>
+        jsx("details", {
+          open: true,
+          children: jsx("summary", { children: "上榜日期或板型明细" }),
+        }),
+    },
+  ],
+};
+assert.match(
+  html(retained.render(nativeDetails)),
+  /<details open="">/,
+  "custom cells retain native board-tag and activity disclosures on hidden pages",
+);
+workspacePageVisible = true;
+assert.equal(
+  html(retained.render(props)),
+  beforePause,
+  "plain table restores the same sorting and page after hiding",
 );
 
 // The grouping component keeps chart navigation separate from expansion and

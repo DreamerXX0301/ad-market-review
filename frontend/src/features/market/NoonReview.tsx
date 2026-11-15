@@ -46,6 +46,10 @@ import NoonReadGuide from "./NoonReadGuide";
 import NoonTemperature from "./NoonTemperature";
 import NoonLadderTopics from "./NoonLadderTopics";
 import CopyStockCode from "../../components/CopyStockCode";
+import {
+  useWorkspacePageVisible,
+  useWorkspaceTableScroll,
+} from "../../components/workspacePageVisibility";
 import AIEntry from "../ai/AIEntry";
 import FloatingScrollControls from "../../components/FloatingScrollControls";
 import NoonBoardFilter, { NoonBoardTag } from "./NoonBoardFilter";
@@ -61,6 +65,7 @@ import {
 } from "../../components/noonRunLock";
 import { noonTextParts } from "./noonRichText";
 import { useHistoricalPrefetch } from "./useHistoricalPrefetch";
+import { useTabList } from "../../components/useTabList";
 import {
   recentRetainedReviewDate,
   reviewCaptureTransitionDelay,
@@ -189,7 +194,14 @@ function QuoteIdentity({
     </>
   );
 }
-function QuoteTags({ row }: { row: Row }) {
+type QuoteDisclosure = Pick<ComponentProps<"details">, "open" | "onToggle">;
+function QuoteTags({
+  row,
+  disclosure,
+}: {
+  row: Row;
+  disclosure?: QuoteDisclosure;
+}) {
   const industries = noonRows(row.industries),
     concepts = noonRows(row.topics);
   const all = [...industries, ...concepts].filter(
@@ -213,7 +225,7 @@ function QuoteTags({ row }: { row: Row }) {
     <div className="noon-membership-tags" aria-label="原采集代际行业与概念归属">
       {shown.map(tag)}
       {all.length > shown.length && (
-        <details className="noon-membership-more">
+        <details className="noon-membership-more" {...disclosure}>
           <summary title="展开全部行业与概念">
             +{all.length - shown.length}
           </summary>
@@ -266,11 +278,33 @@ function QuoteTable({
   defaultSort?: string;
   boardFilter?: NoonBoardFilterValue;
 }) {
-  const enriched = filterRows(noonEnrichQuotes(rows, context), boardFilter);
+  const pageVisible = useWorkspacePageVisible();
+  let display = pageVisible;
+  if (!display) {
+    const identities = rows.map((row) => row.instrument_id || row.topic_code);
+    // Legacy rows without a unique identity cannot restore a disclosure safely.
+    display = identities.some((id) => !id) || new Set(identities).size !== identities.length;
+  }
+  const scroll = useWorkspaceTableScroll(display);
+  const expanded = useRef(new Set<string>());
   const [sort, setSort] = useState<{
     key: string;
     direction: "asc" | "desc";
   } | null>(null);
+  if (!display) return null;
+  const enriched = filterRows(noonEnrichQuotes(rows, context), boardFilter);
+  function disclosure(row: Row, field: string): QuoteDisclosure | undefined {
+    const id = row.instrument_id || row.topic_code;
+    if (!id) return undefined;
+    const key = `${field}:${id}`;
+    return {
+      open: expanded.current.has(key),
+      onToggle(event) {
+        if (event.currentTarget.open) expanded.current.add(key);
+        else expanded.current.delete(key);
+      },
+    };
+  }
   type Column = {
     key: string;
     label: string;
@@ -310,7 +344,7 @@ function QuoteTable({
           .map((tag) => tag.name)
           .filter(Boolean)
           .join("、") || null,
-      cell: (row: Row) => <QuoteTags row={row} />,
+      cell: (row: Row) => <QuoteTags row={row} disclosure={disclosure(row, "tags")} />,
     },
     column(
       "previous_board_count",
@@ -401,7 +435,7 @@ function QuoteTable({
               ? "昨日人工关注"
               : "本次午间来源";
         return (
-          <details className="noon-reason-details">
+          <details className="noon-reason-details" {...disclosure(row, "reason")}>
             <summary>来源原因</summary>
             <span
               title={`${origin} ${row.theme_date || ""}；保留来源原文，不代表已核验归因。`}
@@ -449,7 +483,7 @@ function QuoteTable({
       </p>
     );
   return (
-    <div className="noon-table-wrap">
+    <div className="noon-table-wrap" {...scroll}>
       <table className="noon-table noon-quote-table" aria-label={label}>
         <thead>
           <tr>
@@ -1129,7 +1163,8 @@ export default function NoonReview({
   onCloseSector?: (row: Row, view: "chart" | "members", date: string) => void;
 }) {
   const active = usePageActive();
-  const [tab, setTab] = useState("overview");
+  const [tab, setTab] = useState<"overview" | "previous" | "close">("overview");
+  const tabs = useTabList(tab, setTab);
   // A close-tab date change reads only its small API until the original noon is opened.
   const noonReadDate = useRef(date);
   if (tab !== "close") noonReadDate.current = date;
@@ -1338,7 +1373,7 @@ export default function NoonReview({
   function navigateReading(id: string) {
     const section = noonReadingSection(id);
     if (!section) return;
-    setTab(section.tab);
+    setTab(section.tab === "gaps" ? "overview" : section.tab);
     setReadingSection(id);
     scrollingTo.current = id;
     scrollLockUntil.current = Date.now() + 1400;
@@ -1649,21 +1684,15 @@ export default function NoonReview({
         <ErrorBox message={submitError} retry={result.reload} />
       )}
       {tab !== "close" && result.loading && !view && <Loading />}
-      <div className="noon-tabs" role="tablist" aria-label="午评内容">
-        {[
+      <div className="noon-tabs" {...tabs.listProps} aria-label="午评内容">
+        {([
           ["overview", "午间总览"],
           ["previous", "昨日复盘对照"],
           ["close", "收盘回看"],
-        ].map(([key, label]) => (
+        ] as const).map(([key, label]) => (
           <button
-            type="button"
             key={key}
-            role="tab"
-            aria-selected={tab === key}
-            aria-controls={
-              key === "close" ? "noon-close-content" : "noon-original-content"
-            }
-            onClick={() => setTab(key)}
+            {...tabs.tabProps(key)}
           >
             {label}
           </button>
@@ -1705,10 +1734,9 @@ export default function NoonReview({
           )}
         </section>
       )}
-      {view &&
-        !payload &&
-        tab !== "close" &&
-        !["queued", "running", "paused"].includes(view.state) && (
+      {!payload && (["overview", "previous"] as const).map((name) => (
+        <div key={name} {...tabs.panelProps(name)}>
+        {tab === name && view && !["queued", "running", "paused"].includes(view.state) && (
           <Panel>
             <Empty
               title={
@@ -1735,6 +1763,8 @@ export default function NoonReview({
             />
           </Panel>
         )}
+        </div>
+      ))}
       {payload && (
         <div id="noon-original-content" hidden={tab === "close"}>
           <div className="noon-capture-proof">
@@ -1766,11 +1796,8 @@ export default function NoonReview({
               />
             </aside>
             <div className="noon-reading-content">
-              <div
-                className="noon-indices"
-                id="noon-overview-start"
-                hidden={tab !== "overview"}
-              >
+              <div {...tabs.panelProps("overview")} className="noon-tab-stack">
+              <div className="noon-indices" id="noon-overview-start">
                 {INDICES.map(([id, name]) => {
                   const quote =
                     noonRows(payload.indices).find(
@@ -1828,12 +1855,6 @@ export default function NoonReview({
                   );
                 })}
               </div>
-              <div
-                id="noon-panel-overview"
-                role="region"
-                aria-label="午间总览"
-                hidden={tab !== "overview"}
-              >
                 <div className="noon-main-grid">
                   <div className="noon-column">
                     <Panel
@@ -2184,12 +2205,7 @@ export default function NoonReview({
                   </div>
                 </div>
               </div>
-              <div
-                id="noon-panel-previous"
-                role="region"
-                aria-label="昨日原复盘"
-                hidden={tab !== "previous"}
-              >
+              <div {...tabs.panelProps("previous")}>
                 <section id="noon-review-history" tabIndex={-1}>
                   <PreviousReview
                     previous={previous}
@@ -2362,8 +2378,8 @@ export default function NoonReview({
           </div>
         </div>
       )}
-      {tab === "close" && (
-        <div id="noon-close-content">
+      <div {...tabs.panelProps("close")}>
+        {tab === "close" && (
           <Suspense fallback={<Loading />}>
             <NoonCloseReview
               date={selected}
@@ -2373,8 +2389,8 @@ export default function NoonReview({
               noonEnd={snapshot.collected_end_at}
             />
           </Suspense>
-        </div>
-      )}
+        )}
+      </div>
       {!payload && tab !== "close" && recent.length > 0 && (
         <p className="noon-footnote">
           已有记录日期可从顶部盘面观察日期选择，清理后的日期仍保留状态回执。

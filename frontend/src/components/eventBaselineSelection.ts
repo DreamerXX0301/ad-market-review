@@ -8,9 +8,10 @@ export function resolveStockHistoricalReference(
   sourceId: string | undefined,
   navigationChecks: unknown,
   referenceChanged: boolean,
+  navigationChecksReason?: string,
 ) {
   if (navigationChecks !== undefined && !referenceChanged)
-    return { checks: navigationChecks, reason: undefined };
+    return { checks: navigationChecks, reason: navigationChecksReason };
   const round = rounds.find((item) => item.round_id === sourceId);
   return {
     checks: round?.historical_event_checks,

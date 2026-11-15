@@ -1,6 +1,7 @@
 """tracking application workflows; persistence and side effects live here."""
 from __future__ import annotations
 import hashlib,json,sqlite3
+from datetime import date
 from decimal import Decimal,ROUND_HALF_UP
 from fastapi import HTTPException
 from app.core import connect,get_market,now_ms,new_id
@@ -16,6 +17,45 @@ from app.domain.history_events import HistoryContext, nodes as history_nodes, re
 from app.services.tracking_quotes import tracking_quotes
 from app.services.strategy_periods import add_period_metrics
 from app.services.selection_candidate_storage import candidate_evidence
+
+TRACKING_BROWSE_VERSION = 'tracking-browse-v1'
+CURRENT_TOPICS_SCOPE = '当前业务日有效的本地来源成员与人工修改；不是历史归属，未完整分类的缺席不能判为不属于。'
+_ROUND_COLUMNS = ('round_id', 'strategy_id', 'entry_strategy_version', 'origin_run_id', 'instrument_id',
+                  'entry_business_date', 'entry_price_e8', 'entry_snapshot_id', 'entry_policy_version',
+                  'current_policy_version', 'status', 'end_business_date', 'end_reason', 'created_at_ms')
+
+
+def _entry_basis_columns(keys):
+    return 'json_object(' + ','.join(f"'{key}',json_extract(r.entry_basis_json,'$.{key}')" for key in keys) + ') AS entry_basis_json'
+
+
+_BROWSE_ENTRY_COLUMNS = _entry_basis_columns(('price_basis', 'signal_price_basis', 'entry_high', 'entry_low'))
+_BROWSE_EVENT_ENTRY_COLUMNS = _entry_basis_columns(('price_basis', 'signal_price_basis'))
+
+
+def _counts(connection, strategy_id, *, alerts=False):
+    where = ' WHERE strategy_id=?' if strategy_id else ''
+    params = [strategy_id] if strategy_id else []
+    grouped = rows(connection, 'SELECT status,count(*) AS count FROM tracking_round'+where+' GROUP BY status', params)
+    result = {'active': sum(row['count'] for row in grouped if row['status']=='tracking'),
+              'history': sum(row['count'] for row in grouped if row['status']!='tracking')}
+    if alerts:
+        result['alerts'] = connection.execute("""SELECT count(*) FROM tracking_event e
+          JOIN tracking_round r USING(round_id) JOIN strategy s USING(strategy_id)
+          WHERE e.event_type='alert'"""+(' AND r.strategy_id=?' if strategy_id else ''), params).fetchone()[0]
+    return result
+
+
+def _browse_topics(day, memberships, items):
+    catalog = {}
+    memberships_by_instrument = {}
+    for symbol in dict.fromkeys(row['instrument_id'] for row in items):
+        topics = memberships.get(symbol, [])
+        memberships_by_instrument[symbol] = [item['topic_id'] for item in topics]
+        catalog.update((item['topic_id'], item['name']) for item in topics)
+    return {'view': 'browse', 'projection_version': TRACKING_BROWSE_VERSION,
+            'current_topics_observed_date': day, 'current_topic_catalog': catalog,
+            'current_topic_ids_by_instrument': memberships_by_instrument}
 
 
 def _signal_price_basis(round_, basis=None):
@@ -201,17 +241,18 @@ def _event_view(r, payloads=None, *, summary=False):
     evidence=obj(r.get('evidence_json'),{}) if payloads is None else _browse_payload(r,payloads)
     return {k:v for k,v in r.items() if k!='evidence_json'}|{'evidence':evidence}
 
-def _round_view(c,r,master,calendar,bars,day,with_events=False,current_memberships=None,entry_high=None,entry_low=None,quote=None,market=None,browse=None,entry_basis=None,market_status=None,summary=False):
+def _round_view(c,r,master,calendar,bars,day,with_events=False,current_memberships=None,entry_high=None,entry_low=None,quote=None,market=None,browse=None,entry_basis=None,market_status=None,summary=False,lightweight=False):
     valuation_date=r['end_business_date'] if r['status']!='tracking' else day
     basis=obj(r['entry_basis_json'],{}) if entry_basis is None else entry_basis
     payloads=browse['payloads'] if browse is not None else {}
     ms=quote if quote is not None else metrics_for(bars,valuation_date,calendar);age=_age(calendar,r['entry_business_date'],valuation_date);p=browse['policy'] if browse is not None else _policy_at(c,r,valuation_date)
     saved_review=browse['saved_review'] if browse is not None else c.execute("SELECT * FROM tracking_event WHERE round_id=? AND event_type='review' AND business_date=? ORDER BY recorded_at_ms DESC,rowid DESC LIMIT 1",(r['round_id'],valuation_date)).fetchone()
-    saved=_browse_payload(saved_review,payloads) if saved_review else None
+    forward=_signal_price_basis(r,basis)=='forward'
+    saved=_browse_payload(saved_review,payloads) if saved_review and (not lightweight or forward or r['status']!='tracking') else None
     if r['status']!='tracking' and saved_review:ms=saved.get('metrics',ms)
     price=ms.get('close');normalized,state,reason=_entry_comparison(r,valuation_date,price,market,entry_basis=basis)
     frozen_comparison=None
-    if _signal_price_basis(r,basis)=='forward' and saved_review:
+    if forward and saved_review:
         frozen=obj(saved.get('metrics'),{}) if isinstance(saved.get('metrics'),str) else saved.get('metrics',{})
         status=market_status if market_status is not None else market.status() if market is not None and callable(getattr(market,'status',None)) else {}
         if (isinstance(frozen,dict) and frozen.get('tracking_comparison_anchor')==valuation_date
@@ -226,8 +267,9 @@ def _round_view(c,r,master,calendar,bars,day,with_events=False,current_membershi
     latest=browse['latest'] if browse is not None else c.execute('SELECT * FROM tracking_event WHERE round_id=? ORDER BY business_date DESC,recorded_at_ms DESC,rowid DESC LIMIT 1',(r['round_id'],)).fetchone()
     alerts=browse['alerts'] if browse is not None else rows(c,"SELECT * FROM tracking_event WHERE round_id=? AND event_type='alert' AND business_date=? ORDER BY recorded_at_ms DESC",(r['round_id'],day))
     latest_review=browse['latest_review'] if browse is not None else c.execute("SELECT * FROM tracking_event WHERE round_id=? AND event_type='review' ORDER BY business_date DESC,recorded_at_ms DESC,rowid DESC LIMIT 1",(r['round_id'],)).fetchone()
-    review_payload=_browse_payload(latest_review,payloads) if latest_review else None
-    topics=review_payload.get('topics') if latest_review else None
+    review_payload=(_browse_payload(latest_review,payloads) if latest_review
+                    and (not lightweight or latest_review['business_date']==valuation_date) else None)
+    topics=(review_payload or {}).get('topics') if not lightweight else None
     if topics is None:topics=basis.get('entry_topics',[])
     item={**{k:v for k,v in r.items() if k not in ('entry_basis_json','entry_price_e8')},**code_info(r['instrument_id'],master),'valuation_date':valuation_date,'entry_price':money(r['entry_price_e8']),'entry_basis':basis,'latest_price':price,'today_change_pct':ms.get('change_pct'),'tracking_change_pct':(normalized/money(r['entry_price_e8'])-1)*100 if normalized is not None else None,'comparison_state':state,'comparison_reason':reason,'trading_age':age,'remaining_sessions':max(0,p['duration_sessions']-age) if age is not None else None,'policy':p,'topics':topics,'latest_event':_event_view(dict(latest),payloads,summary=summary) if latest else None,'alerts':[_event_view(a,payloads,summary=summary) for a in alerts]}
     if frozen_comparison is not None:
@@ -241,8 +283,10 @@ def _round_view(c,r,master,calendar,bars,day,with_events=False,current_membershi
     if entry_low is not None:item.update(entry_low=entry_low.get('raw_low'),entry_low_date=entry_low.get('date'),entry_low_state=entry_low.get('state'),entry_low_reason=entry_low.get('reason'),entry_low_basis=entry_low)
     # Current membership is a browsing filter only; frozen entry/review evidence
     # continues to drive historical decisions and is never overwritten by this map.
-    if current_memberships is None:current_memberships=topic_map(c,day)
-    item.update(current_topics=current_memberships.get(r['instrument_id'],[]),current_topics_observed_date=day,topics_snapshot=basis.get('entry_topics',[]),topics_snapshot_date=r['entry_business_date'],reviewed_topics_snapshot_date=latest_review['business_date'] if latest_review else r['entry_business_date'])
+    if not lightweight:
+        if current_memberships is None:current_memberships=topic_map(c,day)
+        item.update(current_topics=current_memberships.get(r['instrument_id'],[]),current_topics_observed_date=day)
+    item.update(topics_snapshot=basis.get('entry_topics',[]),topics_snapshot_date=r['entry_business_date'],reviewed_topics_snapshot_date=latest_review['business_date'] if latest_review else r['entry_business_date'])
     reviewed_policy=review_payload.get('policy_version') if latest_review and latest_review['business_date']==valuation_date else None
     item['policy_review_pending']=r['status']=='tracking' and reviewed_policy!=p['policy_version']
     item['duration_reached']=r['status']=='tracking' and age is not None and age>0 and age>=p['duration_sessions']
@@ -251,21 +295,24 @@ def _round_view(c,r,master,calendar,bars,day,with_events=False,current_membershi
         # Duplicated provenance belongs to the explicit round-detail response.
         item['entry_basis']={key:value for key,value in basis.items() if key not in ('source_lineage','entry_topics','entry_high','entry_low')}
         for key in ('topics','topics_snapshot','entry_high_basis','entry_low_basis'):item.pop(key,None)
+    if lightweight:
+        proof=item.get('tracking_reference_evidence')
+        if isinstance(proof,dict):
+            item['tracking_reference_evidence']={key:proof[key] for key in ('state','reason') if key in proof}
     if with_events:item['events']=[_event_view(x,payloads) for x in (browse['events'] if browse is not None else rows(c,'SELECT * FROM tracking_event WHERE round_id=? ORDER BY business_date,recorded_at_ms,rowid',(r['round_id'],)))]
     return item
 
 def list_tracking(strategy_id=None,status='tracking',triggered_only=False,view='full'):
-    if view not in ('full','summary'):fail('不支持的跟踪列表视图')
+    if view not in ('full','summary','browse'):fail('不支持的跟踪列表视图')
+    lightweight=view=='browse'
+    projection=','.join('r.'+key for key in _ROUND_COLUMNS)+','+_BROWSE_ENTRY_COLUMNS if lightweight else 'r.*'
     with connect() as c:
-        day=current(c);calendar=get_market().calendar();master=identities(day);sql='SELECT r.*,s.name strategy_name FROM tracking_round r JOIN strategy s USING(strategy_id) WHERE 1=1';params=[]
+        day=current(c);calendar=get_market().calendar();master=identities(day);sql='SELECT '+projection+',s.name strategy_name FROM tracking_round r JOIN strategy s USING(strategy_id) WHERE 1=1';params=[]
         if strategy_id:sql+=' AND r.strategy_id=?';params.append(strategy_id)
-        status_counts=rows(c,'SELECT status,count(*) AS count FROM tracking_round'+(' WHERE strategy_id=?' if strategy_id else '')+' GROUP BY status',([strategy_id] if strategy_id else []))
-        counts={'active':sum(row['count'] for row in status_counts if row['status']=='tracking'),'history':sum(row['count'] for row in status_counts if row['status']!='tracking')}
-        if view=='summary':
-            # The alerts tab spans active and ended rounds, independent of the
-            # list's status/trigger filter, exactly like tracking-events.
-            counts['alerts']=c.execute("SELECT count(*) FROM tracking_event e JOIN tracking_round r USING(round_id) JOIN strategy s USING(strategy_id) WHERE e.event_type='alert'"+(' AND r.strategy_id=?' if strategy_id else ''),[strategy_id] if strategy_id else []).fetchone()[0]
-        if status and status!='all':
+        counts=_counts(c,strategy_id,alerts=view!='full')
+        if lightweight and status=='history':
+            sql+=" AND r.status<>'tracking'"
+        elif status and status!='all':
             if status not in ('tracking','expired','condition_ended','manual_removed'):fail('不支持的跟踪状态')
             sql+=' AND r.status=?';params.append(status)
         sql+=' ORDER BY r.created_at_ms DESC';data=rows(c,sql,params);market=get_market();items=[]
@@ -282,10 +329,12 @@ def list_tracking(strategy_id=None,status='tracking',triggered_only=False,view='
         prepared=_browse_inputs(c,data,day)
         for r in data:
             valuation_date=r['end_business_date'] if r['status']!='tracking' else day
-            item=_round_view(c,r,master,calendar,[],day,current_memberships=current_memberships,entry_high=entry_high_for(r,entry_highs),entry_low=entry_low_for(r,entry_lows),quote=quotes[(r['instrument_id'],valuation_date)],market=market,browse=prepared[r['round_id']],entry_basis=bases[id(r)],market_status=market_status,summary=view=='summary')
+            item=_round_view(c,r,master,calendar,[],day,current_memberships=current_memberships,entry_high=entry_high_for(r,entry_highs),entry_low=entry_low_for(r,entry_lows),quote=quotes[(r['instrument_id'],valuation_date)],market=market,browse=prepared[r['round_id']],entry_basis=bases[id(r)],market_status=market_status,summary=view!='full',lightweight=lightweight)
             if not triggered_only or item['alerts']:items.append(item)
     require_scope(hot_scope,market)
-    return {'items':items,'total':len(items),'counts':counts,'business_date':day,'hot_filter_scope':hot_scope,'current_topics_scope':'当前业务日有效的本地来源成员与人工修改；不是历史归属，未完整分类的缺席不能判为不属于。'}|({'view':'summary'} if view=='summary' else {})
+    result={'items':items,'total':len(items),'counts':counts,'business_date':day,'hot_filter_scope':hot_scope,'current_topics_scope':CURRENT_TOPICS_SCOPE}
+    if lightweight:return result|_browse_topics(day,current_memberships,items)
+    return result|({'view':'summary'} if view=='summary' else {})
 
 def get_tracking(tid):
     with connect() as c:
@@ -295,6 +344,32 @@ def get_tracking(tid):
     with connect() as c:
         prepared=_browse_inputs(c,[r],day,with_events=True)
         return _round_view(c,r,master,calendar,[],day,True,entry_high=entry_high_for(r,entry_highs),entry_low=entry_low_for(r,entry_lows),quote=quotes[(r['instrument_id'],valuation_date)],market=market,browse=prepared[r['round_id']])
+
+
+def get_entry_evidence(round_id, as_of=None):
+    if as_of is not None:
+        try:
+            if date.fromisoformat(as_of).isoformat()!=as_of:raise ValueError
+        except (TypeError,ValueError):
+            fail('观察日期应使用YYYY-MM-DD格式')
+    with connect() as connection:
+        current_day=current(connection)
+        row=one(connection,'''SELECT round_id,instrument_id,entry_business_date,entry_price_e8,
+            json_extract(entry_basis_json,'$.price_basis') AS price_basis,
+            json_extract(entry_basis_json,'$.entry_checks') AS checks_json
+            FROM tracking_round WHERE round_id=?''',(round_id,),'跟踪轮次不存在')
+    observed=as_of or current_day
+    checks=obj(row['checks_json'],None)
+    reason=None
+    if not observed or observed>current_day:reason='观察日期晚于已发布行情日'
+    elif row['entry_business_date']>observed:reason='观察日期早于本轮入池日期'
+    elif row['price_basis']!='none':reason='原入池基准未核验为未复权原价'
+    elif not isinstance(checks,(list,dict)):reason='本轮未留存可核验的入池检查'
+    return {'round_id':row['round_id'],'instrument_id':row['instrument_id'],'as_of':observed,
+            'entry_business_date':row['entry_business_date'],'entry_price':money(row['entry_price_e8']),
+            'price_basis':row['price_basis'],'source':'frozen_tracking_entry',
+            'state':'unknown' if reason else 'ready','reason':reason,'entry_checks':None if reason else checks}
+
 
 def change_tracking_policy(tid,payload):
     with connect() as c:
@@ -329,14 +404,23 @@ def release_ignore(sid,ident):
         c.execute('UPDATE tracking_ignore SET active=0,changed_at_ms=? WHERE strategy_id=? AND instrument_id=?',(now_ms(),sid,ident.upper()))
     return {'released':True}
 
-def list_events(strategy_id=None,event_type=None,business_date=None,limit=100):
+def list_events(strategy_id=None,event_type=None,business_date=None,limit=100,view='full'):
+    if view not in ('full','browse'):fail('不支持的跟踪事件视图')
+    lightweight=view=='browse'
+    market=get_market()
     with connect() as c:
-        sql='SELECT e.*,r.instrument_id,r.strategy_id,r.entry_business_date,r.entry_price_e8,r.entry_basis_json,s.name strategy_name FROM tracking_event e JOIN tracking_round r USING(round_id) JOIN strategy s USING(strategy_id) WHERE 1=1';args=[]
+        entry_projection=_BROWSE_EVENT_ENTRY_COLUMNS if lightweight else 'r.entry_basis_json'
+        sql='SELECT e.*,r.instrument_id,r.strategy_id,r.entry_business_date,r.entry_price_e8,'+entry_projection+',s.name strategy_name FROM tracking_event e JOIN tracking_round r USING(round_id) JOIN strategy s USING(strategy_id) WHERE 1=1';args=[]
         for col,value in [('r.strategy_id',strategy_id),('e.event_type',event_type),('e.business_date',business_date)]:
             if value:sql+=' AND '+col+'=?';args.append(value)
         total=c.execute('SELECT count(*) FROM ('+sql+')',args).fetchone()[0]
         sql+=' ORDER BY e.business_date DESC,e.recorded_at_ms DESC,e.event_id DESC LIMIT ?';args.append(min(max(limit,1),1000));day=current(c);data=rows(c,sql,args)
-    market=get_market();calendar=market.calendar();master=identities(day)
+        if lightweight:
+            from app.services.hot_browse import browse_scope, require_scope
+            hot_scope=browse_scope(c,market,expected_day=day)
+            memberships=topic_map(c,day)
+            counts=_counts(c,strategy_id,alerts=True)
+    calendar=market.calendar();master=identities(day)
     # Events may span several business dates, including already ended rounds.
     # Reuse the bounded immutable quote cache in one batch, valuing each event
     # on its exact date rather than the latest price or the round's end date.
@@ -347,7 +431,11 @@ def list_events(strategy_id=None,event_type=None,business_date=None,limit=100):
         event=_event_view({key:value for key,value in row.items() if key not in ('entry_price_e8','entry_basis_json')})
         quote=quotes[(row['instrument_id'],row['business_date'])]
         items.append({**event,**code_info(row['instrument_id'],master),'entry_price':money(row['entry_price_e8']),'entry_basis':obj(row['entry_basis_json'],{}),'valuation_date':row['business_date'],'observed_close':quote.get('close'),'today_change_pct':quote.get('change_pct')})
-    return {'items':items,'total':total,'business_date':day,'quote_scope':'逐条提醒业务日与其前一市场交易日的可比涨幅；不使用最新报价回填。'}
+    result={'items':items,'total':total,'business_date':day,'quote_scope':'逐条提醒业务日与其前一市场交易日的可比涨幅；不使用最新报价回填。'}
+    if lightweight:
+        require_scope(hot_scope,market)
+        result.update(_browse_topics(day,memberships,items),counts=counts,hot_filter_scope=hot_scope,current_topics_scope=CURRENT_TOPICS_SCOPE)
+    return result
 
 def _historical_topics(c,round_row,day,current_day,current_topics):
     if day==current_day:return current_topics.get(round_row['instrument_id'],[])

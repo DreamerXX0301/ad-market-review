@@ -196,6 +196,34 @@ def enable_forward_fixture(market,monkeypatch):
     monkeypatch.setattr(market,'actions_for_instruments',lambda symbols:{symbol:[action(symbol,day) for day in market.action_dates.get(symbol,[])] for symbol in symbols},raising=False)
 
 
+def forward_round_with_browse(client, path):
+    """Check the light list against each independently asserted lifecycle stage."""
+    response=client.get(path)
+    assert response.status_code==200,response.text
+    detail=response.json()
+    response=client.get('/api/v1/tracking-rounds?view=browse&status=all')
+    assert response.status_code==200,response.text
+    payload=response.json()
+    row=next(item for item in payload['items'] if item['round_id']==detail['round_id'])
+    for field in ('instrument_id','entry_business_date','entry_price','status','end_business_date',
+                  'latest_price','today_change_pct','tracking_change_pct',
+                  'comparison_state','comparison_reason','tracking_reference_price',
+                  'tracking_reference_price_basis','tracking_comparison_anchor','tracking_comparison_scope',
+                  'entry_high','entry_low','entry_high_state','entry_low_state','valuation_date',
+                  'policy','remaining_sessions','trading_age','policy_review_pending','duration_reached'):
+        assert row.get(field)==detail.get(field),field
+    for field in ('price_basis','signal_price_basis'):
+        assert row['entry_basis'].get(field)==detail['entry_basis'].get(field),field
+    proof=detail.get('tracking_reference_evidence')
+    if isinstance(proof,dict):
+        assert row['tracking_reference_evidence']=={key:proof[key] for key in ('state','reason') if key in proof}
+    topics=[{'topic_id':key,'name':payload['current_topic_catalog'][key]}
+            for key in payload['current_topic_ids_by_instrument'][row['instrument_id']]]
+    assert topics==detail['current_topics']
+    assert payload['current_topics_observed_date']==detail['current_topics_observed_date']
+    return detail
+
+
 def test_forward_round_freezes_basis_and_never_borrows_yesterday_review(ws,monkeypatch):
     market,client=ws;enable_forward_fixture(market,monkeypatch)
     response=client.post('/api/v1/strategies',json={'name':'前复权跟踪','price_basis':'forward',
@@ -203,7 +231,7 @@ def test_forward_round_freezes_basis_and_never_borrows_yesterday_review(ws,monke
         'policy':{'duration_sessions':30,'exits':[{'field':'close_below_entry','op':'==','value':True}]}})
     assert response.status_code==200,response.text
     saved=response.json();_,round_=add_one(client,saved);path='/api/v1/tracking-rounds/'+round_['round_id']
-    initial=client.get(path).json()
+    initial=forward_round_with_browse(client,path)
     assert initial['entry_basis']['signal_price_basis']=='forward'
     assert initial['entry_basis']['price_basis']=='none' and initial['tracking_change_pct']==0
     symbol=round_['instrument_id'];entry=initial['entry_price'];market.action_dates[symbol]=[market.days[71]]
@@ -214,11 +242,11 @@ def test_forward_round_freezes_basis_and_never_borrows_yesterday_review(ws,monke
     changed=client.patch('/api/v1/strategies/'+saved['strategy_id'],json={'price_basis':'none'})
     assert changed.status_code==200,changed.text
     advance(market,71)
-    pending=client.get(path).json()
+    pending=forward_round_with_browse(client,path)
     assert pending['latest_price']==119 and pending['tracking_change_pct'] is None
     reviewed=client.post('/api/v1/tracking-rounds/review',json={})
     assert reviewed.status_code==200,reviewed.text
-    current=client.get(path).json()
+    current=forward_round_with_browse(client,path)
     assert current['status']=='tracking'
     assert current['tracking_change_pct']==pytest.approx((119/(entry-10)-1)*100)
     assert current['tracking_reference_price']==entry-10
@@ -228,15 +256,16 @@ def test_forward_round_freezes_basis_and_never_borrows_yesterday_review(ws,monke
         'alerts':[{'field':'close','op':'>','right_field':'ma5'}],
         'exits':[{'field':'close_below_entry','op':'==','value':True}]}})
     assert changed.status_code==200,changed.text
-    assert client.get(path).json()['policy_review_pending'] is True
+    assert forward_round_with_browse(client,path)['policy_review_pending'] is True
     reviewed=client.post('/api/v1/tracking-rounds/review',json={})
     assert reviewed.status_code==200 and reviewed.json()['reviewed']==1
     assert reviewed.json()['alerts']==1  # Price evidence never reuses old policy decisions.
+    forward_round_with_browse(client,path)
     monkeypatch.setattr(market,'status',lambda:{'snapshot_id':'new-generation'},raising=False)
-    assert client.get(path).json()['tracking_change_pct'] is None
+    assert forward_round_with_browse(client,path)['tracking_change_pct'] is None
     monkeypatch.setattr(market,'status',lambda:{'snapshot_id':'forward-round-fixture'},raising=False)
     advance(market,72)
-    pending=client.get(path).json()
+    pending=forward_round_with_browse(client,path)
     assert pending['tracking_change_pct'] is None and '当前观察日' in pending['comparison_reason']
 
 
@@ -292,7 +321,7 @@ def test_ended_forward_round_keeps_its_frozen_close_and_comparison_after_new_gen
     reviewed=client.post('/api/v1/tracking-rounds/review',json={})
     assert reviewed.status_code==200,reviewed.text
     if ending=='manual_removed':assert client.post(path+'/remove',json={}).status_code==200
-    before=client.get(path).json()
+    before=forward_round_with_browse(client,path)
     assert before['status']==ending and before['comparison_state']=='verified'
     assert before['tracking_change_pct'] is not None
     # The new generation even revises the old day's raw close. An ended round
@@ -300,7 +329,7 @@ def test_ended_forward_round_keeps_its_frozen_close_and_comparison_after_new_gen
     market.data[symbol][71].update(open=80,high=81,low=79,close=80)
     monkeypatch.setattr(market,'status',lambda:{'snapshot_id':'new-generation'},raising=False)
     advance(market,72)
-    after=client.get(path).json()
+    after=forward_round_with_browse(client,path)
     for field in ('valuation_date','latest_price','tracking_change_pct','comparison_state',
                   'tracking_reference_price','tracking_comparison_anchor','tracking_reference_evidence'):
         assert after[field]==before[field]

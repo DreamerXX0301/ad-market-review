@@ -144,6 +144,7 @@ import type { ChartLineLabel } from "./chartLineLabelLayout";
 import {
   stockNavigationPosition,
   stockPayloadMatches,
+  trackingEntryEvidence,
 } from "./stockNavigation";
 import type { StockChartTool, StockNavigation } from "./stockNavigation";
 import {
@@ -3828,15 +3829,39 @@ export function StockDrawer({
     sourceBaseline && (!asOf || sourceBaseline.date <= asOf)
       ? sourceBaseline
       : undefined;
+  const hasNavigationChecks = !chartDate || chartDate === (openedAsOf || latestMarketDate);
+  const entryRoundId =
+    hasNavigationChecks &&
+    navigation?.source === "tracking" &&
+    position?.current.historicalChecks === undefined
+      ? explicitBaseline?.roundId
+      : undefined;
+  const entryEvidence = useApi<Row>(
+    entryRoundId && asOf
+      ? `/tracking-rounds/${encodeURIComponent(entryRoundId)}/entry-evidence?as_of=${encodeURIComponent(asOf)}`
+      : null,
+  );
+  const exactEntryChecks =
+    entryRoundId && asOf && explicitBaseline
+      ? entryEvidence.data
+        ? trackingEntryEvidence(entryEvidence.data, id, explicitBaseline, asOf)
+        : {
+            checks: [],
+            reason: entryEvidence.error
+              ? "原入池检查暂不可读取"
+              : "正在读取原入池检查",
+          }
+      : undefined;
   const eventReference = useStockEventBaseline(
     id,
     asOf,
     ["stock", "equity", "a_share", "A"].includes(meta.kind || meta.asset_type),
     explicitBaseline,
-    !chartDate || chartDate === (openedAsOf || latestMarketDate)
-      ? position?.current.historicalChecks
+    hasNavigationChecks
+      ? exactEntryChecks?.checks ?? position?.current.historicalChecks
       : undefined,
     position ? navigation?.scopeKey : undefined,
+    exactEntryChecks?.reason,
   );
   useEffect(() => {
     if (!capturedFocusRef.current) {

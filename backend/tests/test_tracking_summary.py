@@ -92,3 +92,72 @@ def test_json_ready_get_routes_do_not_deep_encode_again(ws, monkeypatch):
                  '/strategy-runs', '/strategy-runs/'+run['run_id']+'?decision=matched'):
         response = client.get('/api/v1'+path)
         assert response.status_code == 200 and response.headers['content-type'] == 'application/json'
+
+
+def test_browse_projects_shared_topic_references_and_preserves_full_round_scope(ws):
+    market,client=ws
+    strategy=make_strategy(client)
+    _,first=add_one(client,strategy)
+    _,second=add_one(client,make_strategy(client))
+    assert first['instrument_id']==second['instrument_id']
+    advance(market,71)
+    seed_alert(first,market.days[71],1)
+    seed_alert(second,market.days[71],2)
+    client.post('/api/v1/tracking-rounds/'+second['round_id']+'/remove',json={})
+    topic=client.post('/api/v1/topics',json={'name':'真实映射测试','instrument_ids':[first['instrument_id']]}).json()
+    path='/api/v1/tracking-rounds'
+    fallback=client.get(path+'?status=all&view=summary').json()
+    optimized=client.get(path+'?status=all&view=browse').json()
+    assert optimized['projection_version']=='tracking-browse-v1'
+    assert optimized['total']==fallback['total']==2
+    assert optimized['counts']==fallback['counts']=={'active':1,'history':1,'alerts':2}
+    assert optimized['hot_filter_scope']==fallback['hot_filter_scope']
+    assert optimized['current_topics_observed_date']==fallback['business_date']==market.days[71]
+    assert len(optimized['current_topic_ids_by_instrument'])==1
+    assert optimized['current_topic_catalog'][topic['topic_id']]=='真实映射测试'
+    for original,projected in zip(fallback['items'],optimized['items']):
+        assert [projected[k] for k in ('round_id','policy','entry_price','today_change_pct','tracking_change_pct',
+                                       'latest_event','alerts','entry_high','entry_low','valuation_date',
+                                       'policy_review_pending')]==[original[k] for k in ('round_id','policy','entry_price','today_change_pct',
+                                       'tracking_change_pct','latest_event','alerts','entry_high','entry_low','valuation_date','policy_review_pending')]
+        assert set(projected['entry_basis'])=={'price_basis','signal_price_basis'}
+        assert 'current_topics' not in projected
+        topic_ids=optimized['current_topic_ids_by_instrument'][projected['instrument_id']]
+        assert original['current_topics']==[{'topic_id':key,'name':optimized['current_topic_catalog'][key]} for key in topic_ids]
+    history=client.get(path+'?status=history&view=browse').json()
+    assert [row['round_id'] for row in history['items']]==[second['round_id']]
+    assert history['counts']==optimized['counts']
+    assert client.get(path+'?status=history&view=summary').status_code==422
+    active=client.get(path+'?triggered_only=true&view=browse').json()
+    assert [row['round_id'] for row in active['items']]==[first['round_id']]
+
+
+def test_browse_alerts_and_entry_evidence_are_bound_independently(ws):
+    market,client=ws
+    _,round_=add_one(client,make_strategy(client))
+    advance(market,72)
+    seed_alert(round_,market.days[71],1)
+    topic=client.post('/api/v1/topics',json={'name':'当前关联','instrument_ids':[round_['instrument_id']]}).json()
+    alerts=client.get('/api/v1/tracking-events?event_type=alert&view=browse').json()
+    original=client.get('/api/v1/tracking-events?event_type=alert').json()
+    assert alerts['total']==original['total']==1 and alerts['counts']['alerts']==1
+    optimized=alerts['items'][0]; prior=original['items'][0]
+    assert optimized['valuation_date']==prior['valuation_date']==market.days[71]
+    assert alerts['current_topics_observed_date']==market.days[72]
+    assert optimized['today_change_pct']==prior['today_change_pct']
+    assert optimized['evidence']==prior['evidence']
+    assert alerts['current_topic_catalog'][topic['topic_id']]=='当前关联'
+    assert 'entry_checks' not in optimized['entry_basis']
+    assert 'entry_checks' in prior['entry_basis']
+    path='/api/v1/tracking-rounds/'+round_['round_id']+'/entry-evidence'
+    proof=client.get(path,params={'as_of':market.days[70]}).json()
+    assert proof['state']=='ready' and proof['source']=='frozen_tracking_entry'
+    assert proof['entry_checks']==prior['entry_basis']['entry_checks']
+    assert proof['instrument_id']==prior['instrument_id'] and proof['round_id']==prior['round_id']
+    assert proof['as_of']==proof['entry_business_date']==market.days[70]
+    for day in (market.days[69],market.days[73]):
+        value=client.get(path,params={'as_of':day}).json()
+        assert value['state']=='unknown' and value['as_of']==day and value['entry_checks'] is None
+        assert value['reason']
+    assert client.get(path,params={'as_of':'2026-02-30'}).status_code==422
+    assert client.get('/api/v1/tracking-rounds/not-a-round/entry-evidence').status_code==404

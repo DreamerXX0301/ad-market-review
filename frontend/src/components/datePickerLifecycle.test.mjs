@@ -184,6 +184,10 @@ source = source
     `from ${JSON.stringify(encoded("export const createPortal=(child)=>child;"))}`,
   )
   .replaceAll('from "./marketDate"', `from ${JSON.stringify(helpers)}`)
+  .replaceAll(
+    'from "./modalPortalOwner"',
+    `from ${JSON.stringify(encoded("export const useModalPortalOwner=()=>undefined;"))}`,
+  )
   .replace(/import "\.\/MarketDatePicker.css";/g, "")
   .replaceAll(
     'from "lucide-react"',

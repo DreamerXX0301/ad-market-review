@@ -81,13 +81,15 @@ def strategy_runs(strategy_id:str|None=None,limit:int=Query(50,ge=1,le=200)):ret
 def strategy_run_get(run_id:str,decision:str|None=None):return JSONResponse(strategies.get_run(run_id,decision))
 
 @router.get('/tracking-rounds')
-def tracking_list(strategy_id:str|None=None,status:str='tracking',triggered_only:bool=False,view:str=Query('full',pattern='^(full|summary)$')):return JSONResponse(tracking.list_tracking(strategy_id,status,triggered_only,view))
+def tracking_list(strategy_id:str|None=None,status:str='tracking',triggered_only:bool=False,view:str=Query('full',pattern='^(full|summary|browse)$')):return JSONResponse(tracking.list_tracking(strategy_id,status,triggered_only,view))
 @router.post('/tracking-rounds')
 def tracking_add(payload:dict=Body(...)):return tracking.add_tracking(payload)
 @router.post('/tracking-rounds/review')
 def tracking_review(payload:dict=Body(default={})):return tracking.review_tracking(payload)
 @router.get('/tracking-rounds/{round_id}')
 def tracking_get(round_id:str):return JSONResponse(tracking.get_tracking(round_id))
+@router.get('/tracking-rounds/{round_id}/entry-evidence')
+def tracking_entry_evidence(round_id:str,as_of:str|None=None):return JSONResponse(tracking.get_entry_evidence(round_id,as_of))
 @router.patch('/tracking-rounds/{round_id}/policy')
 def tracking_policy(round_id:str,payload:dict=Body(...)):return tracking.change_tracking_policy(round_id,payload)
 @router.post('/tracking-rounds/{round_id}/remove')
@@ -95,7 +97,9 @@ def tracking_remove(round_id:str,payload:dict=Body(default={})):return tracking.
 @router.delete('/strategies/{strategy_id}/ignores/{instrument_id}')
 def tracking_ignore_release(strategy_id:str,instrument_id:str):return tracking.release_ignore(strategy_id,instrument_id)
 @router.get('/tracking-events')
-def tracking_events(strategy_id:str|None=None,event_type:str|None=None,business_date:str|None=None,limit:int=Query(100,ge=1,le=1000)):return tracking.list_events(strategy_id,event_type,business_date,limit)
+def tracking_events(strategy_id:str|None=None,event_type:str|None=None,business_date:str|None=None,limit:int=Query(100,ge=1,le=1000),view:str=Query('full',pattern='^(full|browse)$')):
+    result=tracking.list_events(strategy_id,event_type,business_date,limit,view)
+    return JSONResponse(result) if view=='browse' else result
 
 @router.get('/sector-strategy-fields')
 def sector_strategy_fields():

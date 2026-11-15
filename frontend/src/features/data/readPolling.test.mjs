@@ -146,9 +146,12 @@ assert.equal(path("active", "one"), null);
 assert.equal(path("history", "one"), null);
 assert.equal(
   path("alerts", "one"),
-  "/tracking-events?limit=200&strategy_id=one&event_type=alert",
+  "/tracking-events?view=browse&limit=200&strategy_id=one&event_type=alert",
 );
-assert.equal(path("alerts", ""), "/tracking-events?limit=200&event_type=alert");
+assert.equal(
+  path("alerts", ""),
+  "/tracking-events?view=browse&limit=200&event_type=alert",
+);
 console.log(
   "data polling and tracking event reads follow the active page and selected tab",
 );

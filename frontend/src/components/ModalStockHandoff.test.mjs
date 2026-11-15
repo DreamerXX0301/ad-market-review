@@ -38,6 +38,7 @@ let cursor = 0,
   focusTarget = null;
 const events = new Map();
 globalThis.HTMLElement = class {};
+globalThis.Element = globalThis.HTMLElement;
 const same = (a, b) =>
   a && b && a.length === b.length && a.every((v, i) => Object.is(v, b[i]));
 function element(name, attrs = {}) {
@@ -55,6 +56,7 @@ function element(name, attrs = {}) {
     getClientRects() {
       return attrs.inert ? [] : [{}];
     },
+    querySelectorAll() { return []; },
     contains(target) {
       return target === this || target?.scope === this;
     },
@@ -128,8 +130,9 @@ globalThis.__modalHandoffHooks = {
     }
   },
 };
-const prelude = `import {createModalLayers,canRestoreModalFocus} from ${JSON.stringify(helpers)};const {useContext,useId,useRef,useState,useEffect}=globalThis.__modalHandoffHooks;const modalLayers=createModalLayers();const ModalParentContext={Provider:()=>null};const X=()=>null;const STOCK_DRAWER_VISIBILITY_EVENT="workbench-stock-drawer-visibility";`;
-const { Modal } = await import(encode(compile(prelude + modal)));
+const prelude = `import {createModalLayers,canRestoreModalFocus,modalContains,modalTabStops} from ${JSON.stringify(helpers)};const {useContext,useId,useRef,useState,useEffect}=globalThis.__modalHandoffHooks;const usePageActive=()=>globalThis.__modalWorkspaceActive;const modalLayers=createModalLayers();const ModalParentContext={Provider:()=>null};const X=()=>null;const STOCK_DRAWER_VISIBILITY_EVENT="workbench-stock-drawer-visibility";export const activeLayer=modalLayers.top;`;
+globalThis.__modalWorkspaceActive = true;
+const { Modal, activeLayer } = await import(encode(compile(prelude + modal)));
 let closeCount = 0;
 const props = {
   title: "划线提醒",
@@ -163,6 +166,17 @@ function render() {
 }
 let backdrop = render();
 assert.notEqual(backdrop.props.style?.display, "none");
+assert.equal(activeLayer(), "reminder-modal");
+globalThis.__modalWorkspaceActive = false;
+backdrop = render();
+assert.equal(activeLayer(), null, "a retained but hidden route cannot own modal keyboard handling");
+assert.equal(backdrop.props.children.props.inert, true);
+opener.focus();
+for (const fn of frames.splice(0)) fn();
+assert.equal(focusTarget, opener, "hiding a route must leave the current page focus alone");
+globalThis.__modalWorkspaceActive = true;
+backdrop = render();
+assert.equal(activeLayer(), "reminder-modal", "returning registers the same retained modal");
 drawer = element("stock drawer");
 for (const fn of events.get("workbench-stock-drawer-visibility"))
   fn({ detail: { open: true } });
@@ -205,6 +219,7 @@ assert.equal(
   "modal cleanup cannot steal focus behind the newly opened stock drawer",
 );
 delete globalThis.__modalHandoffHooks;
+delete globalThis.__modalWorkspaceActive;
 console.log(
   "modal stock handoff: suspended backdrop hidden, returning dialog closes and navigation focus remains inside drawer passed",
 );

@@ -263,6 +263,9 @@
   gap: 16px;
   min-width: 0;
 }
+.noon-tab-stack[hidden] {
+  display: none;
+}
 .noon-column .panel {
   margin: 0;
   min-width: 0;

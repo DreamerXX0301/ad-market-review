@@ -128,10 +128,37 @@ export default function AppShell({
   const menuButton = useRef<HTMLButtonElement>(null);
   const searchButton = useRef<HTMLButtonElement>(null);
   const navigationWasOpen = useRef(false);
+  const routeScroll = useRef(
+    new Map<string, [number, number, number, number]>(),
+  );
   useLayoutEffect(() => {
-    // Routes keep their business state; the document viewport starts at the page header.
-    window.scrollTo(0, 0);
-    mainRef.current?.scrollTo(0, 0);
+    const previous = history.scrollRestoration;
+    history.scrollRestoration = "manual";
+    return () => {
+      history.scrollRestoration = previous;
+    };
+  }, []);
+  useLayoutEffect(() => {
+    const main = mainRef.current;
+    const [left, top, mainLeft, mainTop] = routeScroll.current.get(route) ?? [
+      0, 0, 0, 0,
+    ];
+    window.scrollTo({ left, top, behavior: "instant" });
+    main?.scrollTo({ left: mainLeft, top: mainTop, behavior: "instant" });
+    function rememberScroll() {
+      routeScroll.current.set(route, [
+        window.scrollX,
+        window.scrollY,
+        main?.scrollLeft ?? 0,
+        main?.scrollTop ?? 0,
+      ]);
+    }
+    window.addEventListener("scroll", rememberScroll, { passive: true });
+    main?.addEventListener("scroll", rememberScroll, { passive: true });
+    return () => {
+      window.removeEventListener("scroll", rememberScroll);
+      main?.removeEventListener("scroll", rememberScroll);
+    };
   }, [route]);
   const [mobileOpen, setMobileOpen] = useState(false),
     [mobileSearchOpen, setMobileSearchOpen] = useState(false);

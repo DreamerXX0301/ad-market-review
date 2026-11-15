@@ -31,15 +31,20 @@ import {
   statusText,
 } from "../lib/format";
 import type { Row } from "../lib/api";
+import { usePageActive } from "../lib/api";
 import { isHiddenIndicatorField } from "../lib/indicatorVisibility";
 import { isSortValue, sortTableRows } from "./tableSort";
 import type { SortValue, TableSort } from "./tableSort";
 import { availableSortLevels, sortTableRowsByLevels } from "./multiTableSort";
 import MultiSortControls from "./MultiSortControls";
-import { canRestoreModalFocus, createModalLayers } from "./modalLayers";
+import { canRestoreModalFocus, createModalLayers, modalContains, modalTabStops } from "./modalLayers";
+import { ModalParentContext } from "./modalPortalOwner";
 import CopyStockCode from "./CopyStockCode";
+import {
+  useWorkspacePageVisible,
+  useWorkspaceTableScroll,
+} from "./workspacePageVisibility";
 const modalLayers = createModalLayers();
-const ModalParentContext = createContext<string | null>(null);
 export const ToastContext = createContext<
   (message: string, kind?: "success" | "error") => void
 >(() => {});
@@ -227,11 +232,17 @@ export function Modal({
   escapeUnderStock?: boolean;
 }) {
   const parentLayer = useContext(ModalParentContext);
+  const active = usePageActive();
+  const activePage = useRef(active);
+  activePage.current = active;
   const layerId = useId();
   const modalRef = useRef<HTMLDivElement>(null);
   const closeRef = useRef<HTMLButtonElement>(null);
-  const capturedOpener = useRef(false);
-  const openerRef = useRef<HTMLElement | null>(null);
+  const lastFocus = useRef<HTMLElement>(null);
+  const [opener] = useState(() =>
+    typeof document !== "undefined" && document.activeElement instanceof HTMLElement
+      ? document.activeElement : null,
+  );
   const [topLayer, setTopLayer] = useState<string | null>(modalLayers.top);
   const [stockDrawerOpen, setStockDrawerOpen] = useState(
     () =>
@@ -240,13 +251,7 @@ export function Modal({
       !!document.querySelector(".stock-drawer"),
   );
   useEffect(() => {
-    if (!capturedOpener.current) {
-      capturedOpener.current = true;
-      openerRef.current =
-        document.activeElement instanceof HTMLElement
-          ? document.activeElement
-          : null;
-    }
+    if (!active) return;
     const unsubscribe = modalLayers.subscribe(() =>
       setTopLayer(modalLayers.top()),
     );
@@ -256,21 +261,24 @@ export function Modal({
       remove();
       requestAnimationFrame(() => {
         // A StrictMode replay or a replacement layer already owns focus.
-        if (modalLayers.has(layerId)) return;
+        if (!activePage.current || modalLayers.has(layerId)) return;
         const currentId = modalLayers.top();
         const current = currentId
           ? ([
               ...document.querySelectorAll<HTMLElement>("[data-modal-layer]"),
             ].find((node) => node.dataset.modalLayer === currentId) ?? null)
           : null;
-        const opener = openerRef.current;
         const drawer = document.querySelector<HTMLElement>(".stock-drawer");
         if (
           opener !== document.body &&
           canRestoreModalFocus(opener, current || drawer)
         ) {
           opener?.focus({ preventScroll: true });
-        } else if (!current && !drawer) {
+        } else if (current && currentId && !modalContains(current, currentId, document.activeElement)) {
+          (modalTabStops(current, currentId)[0] ?? current).focus({ preventScroll: true });
+        } else if (!current && !drawer &&
+            (document.activeElement === document.body ||
+              !canRestoreModalFocus(document.activeElement as HTMLElement | null))) {
           const main = document.querySelector<HTMLElement>("main");
           if (!main) return;
           const prior = main.getAttribute("tabindex");
@@ -281,12 +289,16 @@ export function Modal({
         }
       });
     };
-  }, [layerId, parentLayer]);
+  }, [active, layerId, opener, parentLayer]);
   useEffect(() => {
-    if (topLayer === layerId && !(escapeUnderStock && stockDrawerOpen))
-      closeRef.current?.focus({ preventScroll: true });
-  }, [topLayer, layerId, escapeUnderStock, stockDrawerOpen]);
+    const root = modalRef.current;
+    if (active && root && topLayer === layerId && !(escapeUnderStock && stockDrawerOpen) &&
+        !modalContains(root, layerId, document.activeElement))
+      (canRestoreModalFocus(lastFocus.current) ? lastFocus.current : closeRef.current ?? root)
+        ?.focus({ preventScroll: true });
+  }, [active, topLayer, layerId, escapeUnderStock, stockDrawerOpen]);
   useEffect(() => {
+    if (!active) return;
     if (!escapeUnderStock) {
       setStockDrawerOpen(false);
       return;
@@ -297,24 +309,49 @@ export function Modal({
     window.addEventListener(STOCK_DRAWER_VISIBILITY_EVENT, changed);
     return () =>
       window.removeEventListener(STOCK_DRAWER_VISIBILITY_EVENT, changed);
-  }, [escapeUnderStock]);
+  }, [active, escapeUnderStock]);
   useEffect(() => {
+    if (!active) return;
+    const focusInside = (e: FocusEvent) => {
+      const root = modalRef.current;
+      if (!root || !activePage.current || stockDrawerOpen || modalLayers.top() !== layerId) return;
+      if (modalContains(root, layerId, e.target)) {
+        if (e.target instanceof HTMLElement) lastFocus.current = e.target;
+        return;
+      }
+      const last = lastFocus.current;
+      (canRestoreModalFocus(last) && modalContains(root, layerId, last)
+        ? last : modalTabStops(root, layerId)[0] ?? root)?.focus({ preventScroll: true });
+    };
     const f = (e: KeyboardEvent) => {
-      if (
-        e.key === "Escape" &&
-        !(escapeUnderStock && stockDrawerOpen) &&
-        modalLayers.isTopForEvent(layerId, e)
-      ) {
+      if ((e.key !== "Tab" && e.key !== "Escape") ||
+          (e.key === "Escape" && e.repeat) ||
+          !activePage.current || e.defaultPrevented || e.isComposing || e.keyCode === 229 || stockDrawerOpen ||
+          !modalLayers.isTopForEvent(layerId, e)) return;
+      if (e.key === "Tab" && !e.altKey && !e.ctrlKey && !e.metaKey) {
+        const root = modalRef.current;
+        if (!root) return;
+        const stops = modalTabStops(root, layerId);
+        const active = stops.indexOf(document.activeElement as HTMLElement);
+        const next = e.shiftKey
+          ? (active <= 0 ? stops.length - 1 : active - 1)
+          : (active + 1) % stops.length;
+        e.preventDefault();
+        (stops[next] ?? root).focus();
+      } else if (e.key === "Escape") {
         e.preventDefault();
         e.stopImmediatePropagation();
         onClose();
       }
     };
-    // Read this layer's visibility at the start of the keyboard event, before
-    // an upper drawer can synchronously unmount and change the DOM underneath.
-    document.addEventListener("keydown", f, escapeUnderStock);
-    return () => document.removeEventListener("keydown", f, escapeUnderStock);
-  }, [onClose, escapeUnderStock, stockDrawerOpen, layerId]);
+    // Portaled pickers and local comboboxes handle their own keys first.
+    document.addEventListener("focusin", focusInside);
+    document.addEventListener("keydown", f);
+    return () => {
+      document.removeEventListener("focusin", focusInside);
+      document.removeEventListener("keydown", f);
+    };
+  }, [active, onClose, stockDrawerOpen, layerId]);
   return (
     <ModalParentContext.Provider value={layerId}>
       <div
@@ -326,6 +363,7 @@ export function Modal({
         }
         onMouseDown={(e) => {
           if (
+            active &&
             e.target === e.currentTarget &&
             !(escapeUnderStock && stockDrawerOpen) &&
             modalLayers.isTopForEvent(layerId, e.nativeEvent)
@@ -337,11 +375,12 @@ export function Modal({
           ref={modalRef}
           data-modal-layer={layerId}
           role="dialog"
+          tabIndex={-1}
           aria-modal={
-            !stockDrawerOpen && topLayer === layerId ? true : undefined
+            active && !stockDrawerOpen && topLayer === layerId ? true : undefined
           }
-          aria-hidden={stockDrawerOpen || undefined}
-          inert={stockDrawerOpen || undefined}
+          aria-hidden={(!active || stockDrawerOpen) || undefined}
+          inert={(!active || stockDrawerOpen) || undefined}
           aria-label={title}
           className={"modal " + (wide ? "wide" : "")}
         >
@@ -473,6 +512,7 @@ export function Table({
   /** Optional attributes and interactions for data rows, excluding expanded content. */
   rowProps?: (row: Row) => HTMLAttributes<HTMLTableRowElement>;
 }) {
+  const pageVisible = useWorkspacePageVisible();
   const rows = useMemo(
     () => inputRows.filter((row) => !isHiddenIndicatorField(row.field)),
     [inputRows],
@@ -486,6 +526,24 @@ export function Table({
   const [sortLevels, setSortLevels] = useState<TableSort[]>(() => [
     ...multiDefaultSort,
   ]);
+  const plainColumns = columns.every(
+    (column) =>
+      !column.render &&
+      (column.title == null || ["string", "number"].includes(typeof column.title)),
+  );
+  const display =
+    pageVisible || !!renderExpandedRow || !!rowProps || !plainColumns;
+  const scroll = useWorkspaceTableScroll(display && rows.length > 0);
+  const uniqueKeys = useMemo(() => {
+    const keys = new Map<unknown, number>();
+    if (rowKey)
+      for (const row of rows) {
+        const key = row[rowKey];
+        if ((typeof key === "string" && key !== "") || Number.isFinite(key))
+          keys.set(key, (keys.get(key) || 0) + 1);
+      }
+    return keys;
+  }, [rows, rowKey]);
   const customHeadings = columns.some(
     (column) =>
       column.title != null &&
@@ -595,6 +653,7 @@ export function Table({
   );
   const start = safePage * pageSize,
     part = sorted.slice(start, start + pageSize);
+  if (!display) return null;
   if (!rows.length)
     return <Empty title={emptyTitle} description={emptyDescription} />;
   return (
@@ -616,7 +675,7 @@ export function Table({
           }}
         />
       )}
-      <div className="table-wrap">
+      <div className="table-wrap" {...scroll}>
         <table>
           <thead>
             <tr>
@@ -709,8 +768,15 @@ export function Table({
                 r.topic_id ||
                 String(start + i);
               const expanded = renderExpandedRow?.(r, sorted);
+              const key = rowKey ? r[rowKey] : undefined;
               return (
-                <Fragment key={id + "-" + i}>
+                <Fragment
+                  key={
+                    uniqueKeys.get(key) === 1
+                      ? `row:${typeof key}:${key}`
+                      : `fallback:${id}:${start + i}`
+                  }
+                >
                   <tr {...rowProps?.(r)}>
                     {onSelect && (
                       <td>

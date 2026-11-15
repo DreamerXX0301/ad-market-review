@@ -48,6 +48,38 @@ export function trackingEventBaseline(
   };
 }
 
+export function trackingEntryEvidence(
+  value: any,
+  id: string,
+  baseline: ChartEventBaseline,
+  asOf: string,
+): { checks: unknown; reason?: string } {
+  if (
+    !value ||
+    value.source !== "frozen_tracking_entry" ||
+    value.round_id !== baseline.roundId ||
+    value.instrument_id !== id.toUpperCase() ||
+    value.as_of !== asOf ||
+    value.entry_business_date !== baseline.date ||
+    value.entry_price !== baseline.rawClose ||
+    value.price_basis !== baseline.priceBasis
+  )
+    return { checks: [], reason: "回执轮次、证券、日期或入池价口径未能核验" };
+  if (
+    value.state === "ready" &&
+    value.entry_checks !== null &&
+    typeof value.entry_checks === "object"
+  )
+    return { checks: value.entry_checks };
+  return {
+    checks: [],
+    reason:
+      typeof value.reason === "string" && value.reason
+        ? value.reason
+        : "原入池检查待核验",
+  };
+}
+
 export function createStockNavigation(
   orderedRows: NavigationRow[],
   scope: Omit<StockNavigation, "source" | "items"> & {

@@ -1614,6 +1614,7 @@ export function MarketPage({
         ) : (
           <Table
             sorting="external"
+            rowKey={isSector ? "topic_code" : "instrument_id"}
             key={
               route +
               date +

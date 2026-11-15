@@ -15,6 +15,7 @@ import {
   useState,
 } from "react";
 import { createPortal } from "react-dom";
+import { useModalPortalOwner } from "./modalPortalOwner";
 import {
   adjacentMonth,
   calendarMonthCells,
@@ -77,6 +78,7 @@ export default function DatePicker({
   const popup = useRef<HTMLDivElement>(null);
   const input = useRef<HTMLInputElement>(null);
   const id = useId();
+  const modalOwner = useModalPortalOwner();
   const [openState, setOpen] = useState(false);
   const scope = JSON.stringify([
     value,
@@ -235,7 +237,12 @@ export default function DatePicker({
       if (!inside(event.target)) close();
     };
     const escape = (event: KeyboardEvent) => {
-      if (event.key === "Escape") {
+      if (
+        event.key === "Escape" &&
+        !event.isComposing &&
+        event.keyCode !== 229 &&
+        inside(event.target)
+      ) {
         event.preventDefault();
         event.stopImmediatePropagation();
         close(true);
@@ -262,6 +269,7 @@ export default function DatePicker({
       <button
         type="button"
         ref={trigger}
+        id={id + "-trigger"}
         className={"date-picker-trigger" + (open ? " is-open" : "")}
         aria-label={ariaLabel + "：" + (value || "未选择")}
         aria-haspopup="dialog"
@@ -290,6 +298,8 @@ export default function DatePicker({
         createPortal(
           <div
             ref={popup}
+            data-modal-portal-owner={modalOwner}
+            data-modal-portal-anchor={modalOwner && id + "-trigger"}
             className="market-date-popup"
             style={{
               ...position,

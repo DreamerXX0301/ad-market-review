@@ -258,7 +258,7 @@ export default function InstrumentSearch({
               copyButton.focus();
             } else setOpen(false);
           }
-          if (e.key === "Escape") {
+          if (e.key === "Escape" && visible) {
             e.stopPropagation();
             setOpen(false);
           }
