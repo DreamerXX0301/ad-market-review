@@ -124,6 +124,8 @@ export default function AIWorkspace({
   const [historyRows, setHistoryRows] = useState<AISession[]>([]);
   const [historyKind, setHistoryKind] = useState<AIKind | "">("");
   const [deleting, setDeleting] = useState<AISession | null>(null);
+  const [deleteError, setDeleteError] = useState("");
+  const deletePending = useRef(false);
   const [historyBusy, setHistoryBusy] = useState(false);
   const [historyOpen, setHistoryOpen] = useState(false);
   const [optimistic, setOptimistic] = useState<AIMessage | null>(null);
@@ -767,10 +769,10 @@ export default function AIWorkspace({
             </button>
           </div>
           {history.error && (
-            <ErrorBox message={history.error} retry={history.reload} />
+            <ErrorBox message={history.error} retry={reloadHistory} />
           )}
           {history.loading && !historyRows.length && <Loading />}
-          {!history.loading && !historyRows.length && (
+          {!history.error && !history.loading && !historyRows.length && (
             <p className="ai-history-empty">还没有历史对话</p>
           )}
           <ul className="ai-history-list">
@@ -827,7 +829,10 @@ export default function AIWorkspace({
                     disabled={
                       historyBusy || (pending && item.session_id === sessionId)
                     }
-                    onClick={() => setDeleting(item)}
+                    onClick={() => {
+                      setDeleteError("");
+                      setDeleting(item);
+                    }}
                   >
                     <Trash2 size={12} />
                   </button>
@@ -1200,9 +1205,16 @@ export default function AIWorkspace({
         </form>
       </section>
       {deleting && (
-        <Modal title="删除本地对话" onClose={() => setDeleting(null)}>
+        <Modal
+          title="删除本地对话"
+          closeDisabled={historyBusy}
+          onClose={() => {
+            if (!deletePending.current) setDeleting(null);
+          }}
+        >
           <div className="modal-body">
             <p>删除后将无法在本机继续阅读这段对话。</p>
+            {deleteError && <ErrorBox message={deleteError} />}
           </div>
           <div className="modal-footer">
             <button
@@ -1216,6 +1228,9 @@ export default function AIWorkspace({
               className="btn danger"
               disabled={historyBusy}
               onClick={async () => {
+                if (historyBusy || deletePending.current) return;
+                deletePending.current = true;
+                setDeleteError("");
                 const generation = viewGeneration.current;
                 setHistoryBusy(true);
                 try {
@@ -1231,16 +1246,17 @@ export default function AIWorkspace({
                   reloadHistory();
                 } catch (e: any) {
                   if (isCurrentView(generation)) {
-                    setError(e.message);
+                    setDeleteError(e.message);
                     if (e.reason === "session_busy") detail.reload();
                   }
                 } finally {
+                  deletePending.current = false;
                   if (mounted.current) setHistoryBusy(false);
                 }
               }}
             >
               <Trash2 size={13} />
-              删除对话
+              {historyBusy ? "正在删除…" : "删除对话"}
             </button>
           </div>
         </Modal>

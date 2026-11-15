@@ -23,7 +23,7 @@ import {
   Warning,
   Warnings,
 } from "../../components/UI";
-import { CandleChart } from "../../components/Charts";
+import { CandleChart } from "../../components/DeferredCharts";
 import { fieldLabel } from "../strategies/Conditions";
 import ResearchDetails from "./ResearchDetails";
 import ResearchTaskProgress from "./ResearchTaskProgress";
@@ -531,15 +531,19 @@ export default function Research({
         subtitle="报告按最后一次主动打开保留7天；需要最新材料时可手动重新运行"
         actions={
           <button
+            type="button"
             className="icon-btn"
             aria-label="刷新研究历史"
             onClick={history.reload}
+            disabled={history.loading}
           >
             <RefreshCw size={14} />
           </button>
         }
       >
-        <Table
+        {history.error && <ErrorBox message={history.error} retry={history.reload} />}
+        {history.loading && !history.data && <Loading />}
+        {history.data && <Table
           rows={list(history.data).map((r) => ({
             ...r,
             name: r.name || r.instrument?.name,
@@ -575,7 +579,8 @@ export default function Research({
             onStock(id, stockMetricDate(row.data_cutoff) || undefined)
           }
           emptyTitle="尚无研究记录"
-        />
+          emptyDescription="在上方选定标的后运行研究，完成的报告会保留在这里。"
+        />}
       </Panel>
       {material && (
         <Modal

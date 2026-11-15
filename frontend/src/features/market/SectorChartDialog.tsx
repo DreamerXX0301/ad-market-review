@@ -2,7 +2,7 @@ import { useContext, useEffect, useRef, useState } from "react";
 import { RefreshCw } from "lucide-react";
 import { post, requestKey, useApi } from "../../lib/api";
 import type { Row } from "../../lib/api";
-import { CandleChart } from "../../components/Charts";
+import { CandleChart } from "../../components/DeferredCharts";
 import MarketDatePicker, {
   ChartMarketDatesContext,
 } from "../../components/MarketDatePicker";

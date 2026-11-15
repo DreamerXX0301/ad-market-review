@@ -17,8 +17,8 @@
   --green: #4ccda5;
   --amber: #e6bd72;
   --accent-secondary: #b5a0ff;
-  --primary-fill: #447bea;
-  --primary-hover: #5b8df1;
+  --primary-fill: #3569d0;
+  --primary-hover: #315fc1;
   --radius: 12px;
   --panel-shadow: 0 6px 22px #02081522;
   --workspace-accent: var(--blue);
@@ -36,7 +36,7 @@
   --border-soft: #e0e8f4;
   --text: #20324e;
   --subtle: #49617e;
-  --muted: #647d9c;
+  --muted: #536b89;
   --blue: #2b64ca;
   --blue-bg: #e4edff;
   --cyan: #087f94;

@@ -311,7 +311,7 @@ function text(node) {
   return text(node.props?.children);
 }
 const subsetText = text(tree);
-assert.match(subsetText, /本次股票核验3 \/ 3/);
+assert.match(subsetText, /已处理股票3 \/ 3/);
 assert.match(subsetText, /已核验缺口14 \/ 7932/);
 assert.match(subsetText, /全部缺口涉及 1125 只股票；本次计划 3 只/);
 assert.doesNotMatch(
@@ -319,6 +319,26 @@ assert.doesNotMatch(
   /100%/,
   "a completed three-stock subset cannot claim complete all-market verification",
 );
+assert.match(subsetText, /失败股票 0 只/);
+assert.doesNotMatch(subsetText, /本次未请求/);
+globalThis.__gapMetadata.evidence = {
+  ...globalThis.__gapMetadata.evidence,
+  checked_stocks: 1,
+  checked_sessions: 0,
+  failed_stocks: 1,
+  unattempted_stocks: 2,
+  source_absent_sessions: 0,
+  overlap_difference_sessions: 1,
+  conflict_gap_sessions: 1,
+  source_check_stopped: true,
+};
+render();
+const stoppedText = text(tree);
+assert.match(stoppedText, /已处理股票1 \/ 3/);
+assert.match(stoppedText, /已核验缺口0 \/ 7932/);
+assert.match(stoppedText, /失败股票 1 只/);
+assert.match(stoppedText, /有 1 个缺口日因价量冲突待核验/);
+assert.match(stoppedText, /剩余 2 只股票本次未请求，保留待核验/);
 location.hash = "#watchlist";
 windowSurface.dispatchEvent(new Event("hashchange"));
 render();

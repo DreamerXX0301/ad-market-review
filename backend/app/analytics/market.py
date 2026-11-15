@@ -1081,21 +1081,30 @@ class MarketData:
             return [dict(row) for row in self._turnover if not as_of or row['date']<=as_of]
 
     def breadth_history(self,as_of=None):
-        self._load()
-        if self._breadth is not None:return [dict(r) for r in self._breadth if not as_of or r['date']<=as_of]
-        frame=self._daily_frame()
-        if frame is None:return []
-        frame=frame.copy();frame['prev_close']=frame.groupby('instrument_id').close.shift(1)
-        previous_date=frame.groupby('instrument_id').date.shift(1)
-        calendar=self.calendar(); previous=dict(zip(calendar[1:],calendar[:-1]))
-        comparable=previous_date.eq(frame.date.map(previous)) & frame.prev_close.notna() & ~frame.corporate_action
-        frame['up']=(frame.close>frame.prev_close)&comparable
-        frame['down']=(frame.close<frame.prev_close)&comparable
-        frame['flat']=(frame.close==frame.prev_close)&comparable
-        frame['unknown']=~comparable
-        frame=frame.loc[frame.instrument_id.str.endswith(('.SH','.SZ'))]
-        grouped=frame.groupby('date').agg(up=('up','sum'),down=('down','sum'),flat=('flat','sum'),unknown=('unknown','sum'),amount=('amount','sum'),observed=('instrument_id','count'))
-        self._breadth=[{'date':day,**{k:int(v) if k!='amount' else float(v) for k,v in row.items()},'broad_rise_line':3000,'broad_fall_line':500,'scope':'沪深已留存可比标的；除权未知剔除','source':'fuyao','quality':'partial'} for day,row in grouped.iterrows()]
-        return [dict(r) for r in self._breadth if not as_of or r['date']<=as_of]
+        # A first index chart and the overview may request this together. Build
+        # one complete generation under the same lock as the published frame.
+        with self._lock:
+            self._load()
+            if self._breadth is None:
+                frame=self._daily_frame()
+                if frame is None:return []
+                # Breadth is explicitly Shanghai/Shenzhen. Neither Beijing rows
+                # nor unrelated quote/provenance columns enter its recurrence.
+                frame=frame.loc[frame.instrument_id.str.endswith(('.SH','.SZ')),
+                                ['instrument_id','date','close','corporate_action',
+                                 'corporate_action_coverage_known','amount']].copy()
+                previous_rows=frame.groupby('instrument_id')[['close','date']].shift(1)
+                close=frame['close'];previous_close=previous_rows['close'];infinity=float('inf')
+                calendar=self.calendar(); previous=dict(zip(calendar[1:],calendar[:-1]))
+                comparable=(previous_rows['date'].eq(frame.date.map(previous))
+                            & (close>0) & (close<infinity) & (previous_close>0) & (previous_close<infinity)
+                            & frame.corporate_action_coverage_known.eq(True) & frame.corporate_action.eq(False)).fillna(False)
+                frame['up']=(close>previous_close)&comparable
+                frame['down']=(close<previous_close)&comparable
+                frame['flat']=(close==previous_close)&comparable
+                frame['unknown']=~comparable
+                grouped=frame.groupby('date').agg(up=('up','sum'),down=('down','sum'),flat=('flat','sum'),unknown=('unknown','sum'),amount=('amount','sum'),observed=('instrument_id','count'))
+                self._breadth=[{'date':day,**{k:int(v) if k!='amount' else float(v) for k,v in row.items()},'broad_rise_line':3000,'broad_fall_line':500,'scope':'沪深已留存可比标的；除权未知剔除','source':'fuyao','quality':'partial'} for day,row in grouped.iterrows()]
+            return [dict(r) for r in self._breadth if not as_of or r['date']<=as_of]
 
     def reference(self): return dict(self._reference())

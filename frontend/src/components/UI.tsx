@@ -124,13 +124,13 @@ export function ErrorBox({
 }) {
   return (
     <div className="error-box">
-      <AlertCircle size={18} />
-      <div>
+      <AlertCircle size={18} aria-hidden="true" />
+      <div role="alert">
         <strong>请求未完成</strong>
         <p>{message}</p>
       </div>
       {retry && (
-        <button onClick={retry} className="btn small">
+        <button type="button" onClick={retry} className="btn small">
           <RefreshCw size={13} />
           重试
         </button>
@@ -140,8 +140,8 @@ export function ErrorBox({
 }
 export function Loading() {
   return (
-    <div className="loading">
-      <Spinner />
+    <div className="loading" role="status">
+      <span aria-hidden="true"><Spinner /></span>
       正在读取实际数据…
     </div>
   );
@@ -223,6 +223,7 @@ export function Modal({
   onClose,
   wide = false,
   escapeUnderStock = false,
+  closeDisabled = false,
 }: {
   title: string;
   actions?: ReactNode;
@@ -230,6 +231,7 @@ export function Modal({
   onClose: () => void;
   wide?: boolean;
   escapeUnderStock?: boolean;
+  closeDisabled?: boolean;
 }) {
   const parentLayer = useContext(ModalParentContext);
   const active = usePageActive();
@@ -341,7 +343,7 @@ export function Modal({
       } else if (e.key === "Escape") {
         e.preventDefault();
         e.stopImmediatePropagation();
-        onClose();
+        if (!closeDisabled) onClose();
       }
     };
     // Portaled pickers and local comboboxes handle their own keys first.
@@ -351,7 +353,7 @@ export function Modal({
       document.removeEventListener("focusin", focusInside);
       document.removeEventListener("keydown", f);
     };
-  }, [active, onClose, stockDrawerOpen, layerId]);
+  }, [active, closeDisabled, onClose, stockDrawerOpen, layerId]);
   return (
     <ModalParentContext.Provider value={layerId}>
       <div
@@ -364,6 +366,7 @@ export function Modal({
         onMouseDown={(e) => {
           if (
             active &&
+            !closeDisabled &&
             e.target === e.currentTarget &&
             !(escapeUnderStock && stockDrawerOpen) &&
             modalLayers.isTopForEvent(layerId, e.nativeEvent)
@@ -391,6 +394,7 @@ export function Modal({
               ref={closeRef}
               className="icon-btn"
               aria-label="关闭"
+              disabled={closeDisabled}
               onClick={() => {
                 if (
                   modalLayers.top() === layerId &&
@@ -481,6 +485,7 @@ export function Table({
   onStockNavigate,
   emptyTitle = "暂无记录",
   emptyDescription,
+  emptyAction,
   pageSize = 15,
   selection,
   onSelect,
@@ -498,6 +503,7 @@ export function Table({
   onStockNavigate?: (id: string, orderedRows: Row[], clickedRow: Row) => void;
   emptyTitle?: string;
   emptyDescription?: string;
+  emptyAction?: ReactNode;
   pageSize?: number;
   selection?: Set<string>;
   onSelect?: (id: string) => void;
@@ -655,7 +661,7 @@ export function Table({
     part = sorted.slice(start, start + pageSize);
   if (!display) return null;
   if (!rows.length)
-    return <Empty title={emptyTitle} description={emptyDescription} />;
+    return <Empty title={emptyTitle} description={emptyDescription} action={emptyAction} />;
   return (
     <>
       {multiSort && localSorting && (

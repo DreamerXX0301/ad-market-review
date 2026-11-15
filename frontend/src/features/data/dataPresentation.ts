@@ -142,7 +142,10 @@ export function sectorChartsTaskProgress(task: DataRow) {
     return null;
   const counts: DataRow = {};
   let coverage: DataRow = {};
-  for (const event of task.logs || []) {
+  const events = task.sector_progress_evidence
+    ? [{ details: task.sector_progress_evidence }]
+    : task.logs || [];
+  for (const event of events) {
     const details = event.details || {};
     for (const key of [
       "completed_count",
@@ -434,6 +437,7 @@ export function gapEpisodeView(episode: DataRow) {
     local_missing: "来源有可补报价",
     partial: "来源部分返回报价",
     source_no_quote: "来源同样无报价",
+    source_conflict: "重叠价量冲突 · 待核验",
     failed: "来源核验未完成",
   };
   const verified =

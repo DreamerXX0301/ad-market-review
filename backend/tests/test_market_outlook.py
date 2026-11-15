@@ -339,3 +339,34 @@ def test_service_adds_outlook_without_extra_panel_or_full_history_context_replay
     assert result['summary']['temperature'] == result['market_outlook']['temperature']['value']
     assert result['market_outlook']['watchlist']['stocks'] == []
     assert result['sentiment'] == sentiment()
+
+
+@pytest.mark.parametrize('with_unverified_shanghai_quote',[False, True])
+def test_emotion_requires_retained_shanghai_shenzhen_breadth(monkeypatch, with_unverified_shanghai_quote):
+    beijing='920001.BJ';shanghai='600000.SH'
+    symbols=[beijing,shanghai] if with_unverified_shanghai_quote else [beijing]
+    rows=[{'instrument_id':symbol,'date':TODAY,'change_pct':5.0,'close':20.0,'amount':10000.0} for symbol in symbols]
+
+    class Market:
+        def calendar(self):return DAYS
+        def status(self):return {'snapshot_id':'emotion-scope-fixture','data_end':TODAY}
+        def reference(self):return {}
+        def breadth_history(self,day):return [breadth(DAYS[-2],400,3600)]
+        def instruments(self,**kwargs):
+            return [{'instrument_id':symbol,'kind':'stock','list_date':'2020-01-01'}
+                    for symbol in (beijing,shanghai,'000001.SZ')]
+
+    market=Market()
+    monkeypatch.setattr(market_service,'panel',lambda *_args,**_kwargs:(market,market.status(),TODAY,{},rows))
+    monkeypatch.setattr(market_sentiment,'describe_sentiment',lambda *args:sentiment())
+    result=market_service.market_page('emotion',TODAY,summary_only=True)
+    shsz=result['breadth']
+    assert shsz['scope']=='沪深已留存可比A股样本'
+    assert (shsz['up'],shsz['down'],shsz['flat'])==(0,0,0)
+    assert shsz['unknown']==shsz['observed']==int(with_unverified_shanghai_quote)
+    assert shsz['expected_current_universe']==2
+    assert result['market_outlook']['temperature']['value'] is None
+    assert result['market_outlook']['temperature']['previous_value'] is None
+    assert result['emotion']['temperature'] is None
+    overview=market_service._breadth(market,rows,TODAY)
+    assert overview['scope']=='沪深京已留存A股样本' and overview['up']==len(rows)

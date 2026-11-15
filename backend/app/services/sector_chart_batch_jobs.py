@@ -209,7 +209,7 @@ def execute_batch_job(job_id, progress=None):
     return result
 
 
-def batch_status(market):
+def batch_status(market, *, compact=False):
     """Read only a small SHA-verified manifest, never all board histories."""
     from app.services.sector_history import _catalog
     from app.services.sector_chart_batch import read_sector_chart_batch_report
@@ -239,5 +239,7 @@ def batch_status(market):
             AND json_extract(parameters_json,'$.snapshot_id')=?
             ORDER BY created_at_ms DESC,rowid DESC LIMIT 1""",
             (day, status.get('snapshot_id'))).fetchone()
-    result['last_job'] = tasks.task_view(row[0]) if row else None
+    if row:
+        result['last_job'] = (tasks.task_view(row[0], view='workbench', log_limit=0) if compact
+                              else tasks.task_view(row[0]))
     return result

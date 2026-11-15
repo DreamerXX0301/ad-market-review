@@ -13,6 +13,7 @@ export function reset(){cells=[];pending=[];}
 export function begin(){cursor=0;pending=[];}
 export function flush(){for(const callback of pending)callback();pending=[];}
 export function useState(initial){const i=cursor++;if(!(i in cells))cells[i]=typeof initial==='function'?initial():initial;return[cells[i],value=>{cells[i]=typeof value==='function'?value(cells[i]):value;}];}
+export function useMemo(factory){return factory();}
 export function useRef(initial){const i=cursor++;return cells[i]||(cells[i]={current:initial});}
 export function useEffect(callback,deps){const i=cursor++,old=cells[i];if(!old||deps.some((v,j)=>!Object.is(v,old.deps[j]))){pending.push(()=>{old?.cleanup?.();cells[i]={deps,cleanup:callback()};});}}
 `);
@@ -984,6 +985,7 @@ try {
   state.data[corePath] = plan;
   result = render();
   assert.match(result.html, /original-close/);
+  assert.ok(!state.readPaths.slice(-5).some(path => path?.includes('/events?')), "core reads its summary and plan without the event list");
   assert.match(result.html, /观察位.*12\.00 元.*最高接受价.*12\.40 元.*失效位.*待核验/);
   assert.match(result.html, /失效位证据不足/);
   assert.match(result.html, /intraday-topic-original/);

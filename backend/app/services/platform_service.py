@@ -1,7 +1,8 @@
 """Small read models for application bootstrap and published data coverage."""
 import json
 import os
-from app.core import APP_NAME,APP_VERSION, business_date, connect, get_market, published_dir
+from fastapi import HTTPException
+from app.core import APP_NAME,APP_VERSION, business_date, connect, get_market, now_ms, published_dir
 
 MODULES = {
     'calendar': ('交易日历','实际完成的市场交易日'),
@@ -15,9 +16,10 @@ MODULES = {
 }
 
 
-def summary(market=None, *, include_storage=True):
+def summary(market=None, *, include_storage=True, status=None):
     from .published_storage import published_storage
-    status=(market or get_market()).status()
+    if status is None:
+        status=(market or get_market()).status()
     accounting=published_storage(published_dir(),status.get('snapshot_id')) if include_storage else None
     return {'stock_count':status.get('symbols',0),'row_count':status.get('rows',0),'first_date':status.get('data_begin'),'last_date':status.get('data_end'),'storage_bytes':accounting['logical_bytes'] if accounting is not None else None,'storage_accounting':accounting,'storage_layout':status.get('storage_layout','legacy-single-file'),'retention':status.get('active_window'),'last_storage_write':status.get('storage_write')}
 
@@ -31,12 +33,39 @@ def bootstrap(*, scope='full'):
     return {'app_name':APP_NAME,'version':APP_VERSION,'instance_label':os.environ.get('SHIXU_INSTANCE_LABEL','')[:120],'data_date':business_date(),'market_snapshot_id':status.get('snapshot_id'),'market_dates':market.calendar(),'data_summary':summary(market, include_storage=scope == 'full'),'indices':quotes,'sources':list_sources(include_supplement=False)['items']}
 
 
-def data_status():
+def storage_status(expected_snapshot=None):
+    status = get_market().status()
+    snapshot = status.get('snapshot_id')
+    if expected_snapshot is not None and expected_snapshot != snapshot:
+        raise HTTPException(409, '数据代际已变化，请刷新工作台后再核算发布文件')
+    view = summary(status=status)
+    if get_market().status().get('snapshot_id') != snapshot:
+        raise HTTPException(409, '核算期间数据代际已变化，请刷新后重试')
+    return {'market_snapshot_id': snapshot, 'observed_at_ms': now_ms(), 'summary': view}
+
+
+def _last_increment_scope(status):
+    coverage = status.get('coverage', {})
+    appended = coverage.get('increment_new_trade_dates')
+    target_dates = coverage.get('event_supplement_target_dates')
+    unverified = coverage.get('intermediate_event_gap_dates')
+    if not all(isinstance(items, list) for items in (appended, target_dates, unverified)):
+        return None
+    from .local_coverage_check import valid_date
+    if not all(valid_date(day) for items in (appended, target_dates, unverified) for day in items):
+        return None
+    return {'appended_count': len(appended), 'first_appended': appended[0] if appended else None,
+            'last_appended': appended[-1] if appended else None, 'automatic_event_targets': target_dates,
+            'event_dates_not_checked_count': len(unverified), 'event_dates_not_checked': unverified[:30]}
+
+
+def data_status(*, view='full'):
     from .sector_chart_batch_jobs import batch_status
     from .task_service import initialization_state, task_view
     from .sync_clock import sync_window
     from .sync_completion import read_view as sync_completion_view
     from .history_window import initialization_window_status
+    compact = view == 'workbench'
     market=get_market(); status=market.status();datasets=[]
     from .data_coverage import dataset_progress, snapshot_quality_view
     reference=market.reference() if callable(getattr(market,'reference',None)) else {}
@@ -63,4 +92,7 @@ def data_status():
     reason=None if sync_ready else '请先选择扶摇免费来源，配置Key并启用，再手动同步'
     window=initialization_window_status(market.reference() if status.get('ready') else None)
     from .automatic_tasks import enabled as automatic_enabled
-    return {'business_date':business_date(),'initialization':initialization,'initialization_window':window,'sync_window':sync_window(),'sync_operations':sync_completion_view(status.get('snapshot_id'),status.get('data_end')),'summary':summary(market),'datasets':datasets,'coverage_check':audit,'latest_task':task_view(latest[0]) if latest else None,'public_supplement':sources['public_supplement'],'sector_charts':batch_status(market),'warnings':status.get('warnings',[]),'automatic_schedule':automatic_enabled(),'sync_configuration':{'ready':sync_ready,'source_id':current['source_id'] if current else None,'name':current['name'] if current else None,'tier':current['tier'] if current else None,'requires_key':current['requires_key'] if current else False,'configured':current['configured'] if current else False,'reason':reason}}
+    latest_task = (task_view(latest[0], view='workbench', log_limit=0) if compact
+                   else task_view(latest[0])) if latest else None
+    sector = batch_status(market, compact=True) if compact else batch_status(market)
+    return {'business_date':business_date(),'market_snapshot_id':status.get('snapshot_id'),'initialization':initialization,'initialization_window':window,'sync_window':sync_window(),'sync_operations':sync_completion_view(status.get('snapshot_id'),status.get('data_end')),'last_increment_scope':_last_increment_scope(status),'summary':summary(status=status, include_storage=not compact),'datasets':datasets,'coverage_check':audit,'latest_task':latest_task,'public_supplement':sources['public_supplement'],'sector_charts':sector,'warnings':status.get('warnings',[]),'automatic_schedule':automatic_enabled(),'sync_configuration':{'ready':sync_ready,'source_id':current['source_id'] if current else None,'name':current['name'] if current else None,'tier':current['tier'] if current else None,'requires_key':current['requires_key'] if current else False,'configured':current['configured'] if current else False,'reason':reason}}

@@ -12,12 +12,14 @@ export default function TrackingStockTable({
   businessDate,
   renderRoundTable,
   hasFilters,
+  onResetFilters,
   onStockNavigate,
 }: {
   groups: Row[];
   businessDate?: string;
   renderRoundTable: (rounds: Row[], orderedGroups: Row[]) => ReactNode;
   hasFilters: boolean;
+  onResetFilters?: () => void;
   onStockNavigate: (
     id: string,
     orderedGroups: Row[],
@@ -199,6 +201,9 @@ export default function TrackingStockTable({
           ) : null
         }
         emptyTitle={hasFilters ? "没有匹配的跟踪股票" : "还没有跟踪中的股票"}
+        emptyAction={onResetFilters && (
+          <button type="button" className="btn small" onClick={onResetFilters}>清空跟踪筛选</button>
+        )}
         emptyDescription={
           hasFilters
             ? "可切换策略或调整搜索及筛选条件。"

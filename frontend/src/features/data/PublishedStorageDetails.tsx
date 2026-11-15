@@ -1,13 +1,27 @@
 import { ChevronRight, Database } from "lucide-react";
+import { dateTime } from "../../lib/format";
 import type { PublishedStorageView } from "./storagePresentation";
 
 export default function PublishedStorageDetails({
   view,
+  onToggle,
+  checking = false,
+  error,
+  observedAt,
+  onReload,
 }: {
   view: PublishedStorageView;
+  onToggle?: (open: boolean) => void;
+  checking?: boolean;
+  error?: string;
+  observedAt?: number;
+  onReload?: () => void;
 }) {
   return (
-    <details className="data-storage-details">
+    <details
+      className="data-storage-details"
+      onToggle={(event) => onToggle?.(event.currentTarget.open)}
+    >
       <summary>
         <span>
           <Database size={14} /> 发布文件构成
@@ -29,6 +43,21 @@ export default function PublishedStorageDetails({
               : `约 ${view.size.gib} · ${view.size.bytes}`}
           </span>
         </div>
+        {checking && <p role="status">正在核算当前实例发布目录…</p>}
+        {error && <p role="alert">{error}</p>}
+        {!checking && !error && observedAt && (
+          <p className="muted">最近核算 {dateTime(observedAt)}</p>
+        )}
+        {onReload && (
+          <button
+            type="button"
+            className="btn small"
+            disabled={checking}
+            onClick={onReload}
+          >
+            重新核算发布文件
+          </button>
+        )}
         {view.complete === false && (
           <p className="muted">
             扫描尚未完整，以下仅为已计量文件，不代表完整总量。

@@ -86,7 +86,7 @@ function taskChainState(task?: Row | null) {
   let state: "none" | "pending" | "queued" | "blocked" = "none";
   let nextTaskId: string | null = null,
     reason: string | null = null;
-  for (const event of task?.logs || []) {
+  for (const event of task?.chain_logs || task?.logs || []) {
     if (event.stage === "chain_authorized" && state === "none")
       state = "pending";
     if (
@@ -228,7 +228,8 @@ function TaskProgress({
             <ChevronRight size={13} />
             阶段日志{" "}
             <span>
-              最近 {Math.min(logs.length, 100)} 条 / 共 {logs.length} 条
+              最近 {Math.min(logs.length, 100)} 条 / 共{" "}
+              {task.log_count ?? logs.length} 条
             </span>
           </summary>
           <div className="task-logs">
@@ -402,14 +403,15 @@ export default function DataCenter({
 }: {
   initialTaskId?: string;
 }) {
-  const result = useApi<Row>("/data/status"),
+  const result = useApi<Row>("/data/status?view=workbench"),
     history = useApi<Row>("/tasks?limit=200&summary=true");
   const active = usePageActive();
   const [selectedId, setSelectedId] = useState(linkedTaskId),
     [followChain, setFollowChain] = useState(() => !linkedTaskId()),
     [busy, setBusy] = useState(""),
     [error, setError] = useState(""),
-    [showAllJobs, setShowAllJobs] = useState(false);
+    [showAllJobs, setShowAllJobs] = useState(false),
+    [storageExpanded, setStorageExpanded] = useState(false);
   const [afterClose, setAfterClose] = useState<AutomaticPlan | null>(null);
   useEffect(() => {
     const followLink = () => {
@@ -422,12 +424,31 @@ export default function DataCenter({
     window.addEventListener("hashchange", followLink);
     return () => window.removeEventListener("hashchange", followLink);
   }, []);
-  const task = useApi<Row>(selectedId ? `/tasks/${selectedId}` : null);
+  const task = useApi<Row>(
+    selectedId ? `/tasks/${selectedId}?view=workbench` : null,
+  );
   const syncWindow = useApi<Row>("/data/sync-window");
   const toast = useToast();
   const data = result.data,
     summary = data?.summary || data?.data_summary || {};
-  const storage = publishedStorageView(summary);
+  const storageSnapshot = data?.market_snapshot_id;
+  const storagePath =
+    storageExpanded && data
+      ? storageSnapshot
+        ? `/data/storage?snapshot_id=${encodeURIComponent(storageSnapshot)}`
+        : "/data/storage"
+      : null;
+  const inventory = useApi<Row>(storagePath);
+  const verifiedInventory =
+    inventory.data && inventory.data.market_snapshot_id === storageSnapshot
+      ? inventory.data
+      : null;
+  const storage = publishedStorageView(verifiedInventory?.summary || summary);
+  const submission = useRef<{
+    active: boolean;
+    scope: string;
+    key: string;
+  }>({ active: false, scope: "", key: "" });
   const recent = list(history.data);
   const previousHistoryStatuses = useRef<Map<string, string> | null>(null);
   const chain = taskChainState(task.data);
@@ -534,9 +555,15 @@ export default function DataCenter({
     }
   }, [task.data?.status, selectedId]);
   async function start(mode: string) {
+    if (submission.current.active) return;
+    const scope = JSON.stringify([mode, storageSnapshot, data?.business_date]);
+    const key =
+      mode !== "increment" && submission.current.scope === scope
+        ? submission.current.key || requestKey()
+        : requestKey();
+    submission.current = { active: true, scope, key };
     setBusy(mode);
     setError("");
-    const key = requestKey();
     let incrementSession: ReturnType<typeof beginIncrementSession> | null =
       null;
     try {
@@ -554,12 +581,12 @@ export default function DataCenter({
       }
       const r =
         mode === "sector_charts"
-          ? await post("/sync/sector-charts", { request_key: requestKey() })
+          ? await post("/sync/sector-charts", { request_key: key })
           : mode === "market_supplement"
             ? await post("/sync/market-supplement", {
                 year_history: true,
                 recent_days: 1,
-                request_key: requestKey(),
+                request_key: key,
               })
             : await post("/sync/tasks", {
                 mode,
@@ -574,6 +601,7 @@ export default function DataCenter({
           r.task_id || r.job_id,
           r.request_key,
         );
+      submission.current.key = "";
       setSelectedId(r.task_id || r.job_id);
       setFollowChain(true);
       history.reload();
@@ -581,9 +609,16 @@ export default function DataCenter({
       toast("同步任务已创建，可查看实际阶段与批次进度");
     } catch (e: any) {
       setError(e.message);
-      if (incrementSession && e.status >= 400 && e.status < 500)
-        rejectIncrementSession(incrementSession, e.message);
+      if (e.status >= 400 && e.status < 500) {
+        submission.current.key = "";
+        if (incrementSession)
+          rejectIncrementSession(incrementSession, e.message);
+      } else if (!incrementSession) {
+        history.reload();
+        result.reload();
+      }
     } finally {
+      submission.current.active = false;
       setBusy("");
     }
   }
@@ -648,6 +683,7 @@ export default function DataCenter({
       : statusWindow,
   );
   const incrementComplete = data?.sync_operations?.increment;
+  const lastIncrement = data?.last_increment_scope;
   const supplementComplete = data?.sync_operations?.supplement;
   const supplementCoverage = supplementCoverageView(data?.public_supplement);
   const sectorStatus = sectorChartsStatusView(data?.sector_charts);
@@ -715,7 +751,7 @@ export default function DataCenter({
         <Stat
           label="本实例已发布文件"
           value={storage.value}
-          sub={storage.sub}
+          sub={storageExpanded ? storage.sub : "展开文件构成以按需核算"}
         />
         <Stat
           label="当前业务日"
@@ -723,7 +759,17 @@ export default function DataCenter({
           sub="各模块分别发布覆盖水位"
         />
       </div>
-      <PublishedStorageDetails view={storage} />
+      <PublishedStorageDetails
+        view={storage}
+        onToggle={setStorageExpanded}
+        checking={inventory.loading}
+        error={inventory.error}
+        observedAt={verifiedInventory?.observed_at_ms}
+        onReload={() => {
+          if (inventory.errorStatus === 409) result.reload();
+          inventory.reload();
+        }}
+      />
       <div {...intradayReadingProps("automatic")}>
         <AutomaticReviewSettings
           onAfterCloseSaved={setAfterClose}
@@ -855,6 +901,31 @@ export default function DataCenter({
               ? incrementComplete?.reason || incrementWindow.reason
               : "主行情初始化发布后可用。"}
           </small>
+          {lastIncrement && (
+            <details className="data-operation-note">
+              <summary>最近发布的盘后增量范围</summary>
+              <p>
+                追加日线 {integer(lastIncrement.appended_count)} 个交易日
+                {lastIncrement.first_appended &&
+                  ` · ${lastIncrement.first_appended} → ${lastIncrement.last_appended}`}
+                。
+              </p>
+              <p>
+                当次盘面补充目标日{" "}
+                {lastIncrement.automatic_event_targets?.join("、") || "待核验"}
+                。
+              </p>
+              {lastIncrement.event_dates_not_checked_count > 0 && (
+                <p>
+                  当次未自动核验的中间事件日{" "}
+                  {lastIncrement.event_dates_not_checked.join("、")}
+                  {lastIncrement.event_dates_not_checked_count >
+                    lastIncrement.event_dates_not_checked.length && "…"}
+                  。 后续是否已补齐以当前数据覆盖为准。
+                </p>
+              )}
+            </details>
+          )}
         </section>
         <section className="data-operation data-operation-supplement">
           <div className="data-operation-top">

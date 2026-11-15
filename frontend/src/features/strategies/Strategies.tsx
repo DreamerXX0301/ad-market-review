@@ -198,8 +198,10 @@ function StrategyEditor({
     ),
     [applyActive, setApplyActive] = useState(true),
     [error, setError] = useState("");
+  const saving = useRef(false);
   const toast = useToast();
   async function save() {
+    if (saving.current) return;
     setError("");
     if (!name.trim()) {
       setError("请填写策略名称");
@@ -240,6 +242,7 @@ function StrategyEditor({
       if (!ruleCount(definition) && hotUniverse)
         definition = { field: "close", op: ">", value: 0 };
       definition = withUniverse(definition, universe);
+      saving.current = true;
       setBusy(true);
       const body = {
         name: name.trim(),
@@ -267,6 +270,7 @@ function StrategyEditor({
     } catch (e: any) {
       setError(e.message);
     } finally {
+      saving.current = false;
       setBusy(false);
     }
   }
@@ -279,10 +283,11 @@ function StrategyEditor({
             ? "复制策略 · 保存为新策略"
             : "创建选股策略"
       }
-      onClose={onClose}
+      onClose={() => !saving.current && onClose()}
+      closeDisabled={busy}
       wide
     >
-      <div className="modal-body">
+      <div className="modal-body" inert={busy || undefined}>
         {strategy && !editing && (
           <p className="form-help">
             已复制条件、参数、价格口径和跟踪默认政策。保存后创建独立策略，不复制运行结果或跟踪记录，也不会自动执行。
@@ -401,7 +406,7 @@ function StrategyEditor({
         {error && <ErrorBox message={error} />}
       </div>
       <div className="modal-footer">
-        <button className="btn" onClick={onClose}>
+        <button className="btn" disabled={busy} onClick={onClose}>
           取消
         </button>
         <button className="btn primary" disabled={busy} onClick={save}>

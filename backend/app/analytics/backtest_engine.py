@@ -351,6 +351,9 @@ def _prepare_forward(market,strategy,start,end,progress=None,exit_ma=0,*,_reuse_
     needs_higher_lows='higher_lows' in fields
     ordinary=not fields&{'higher_lows','boll_signal'}
     needs_context_history=not ordinary or needs_history
+    # Market closing dates are identical across securities and price lanes.
+    # Freeze only calendar evidence inside this run; no shared price/fact cache.
+    expected_closes=None
     history_start=history_retain_start([dependencies],cal,start) if needs_history else None
     starting_day=date.fromisoformat(start)
     first_session=cal.index(start)
@@ -389,9 +392,13 @@ def _prepare_forward(market,strategy,start,end,progress=None,exit_ma=0,*,_reuse_
         optimized=None
         if _reuse_interval:
             from .backtest_forward_prices import interval_prices
+            if expected_closes is None:
+                metric_periods=(required_periods if ordinary else set())|({'D'} if exit_ma else set())
+                expected_closes={period:{day:latest_closed_date(cal,day,period) for day in dates}
+                                 for period in sorted(metric_periods)}
             seed=prepare_condition_prices(rows,actions,cal,start,'forward',instrument_id=symbol,
                 actions_coverage={'known':True,'source_token':source,'snapshot_id':snapshot})
-            optimized=interval_prices(seed,rows,cal,start,end,required_periods,symbol,source,actions)
+            optimized=interval_prices(seed,rows,cal,start,end,required_periods,symbol,source,actions,expected_closes)
         if default in ('W','M'):
             observed={row['date'] for row in completed_indicator_bars(rows,cal,end,default) if start<=row['date']<=end}
         else:observed=expected

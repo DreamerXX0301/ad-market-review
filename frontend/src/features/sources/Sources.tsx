@@ -23,6 +23,7 @@ import {
 } from "./sourcePresentation";
 import "../../components/SettingsDialog.css";
 import "./Sources.css";
+import { useTabList } from "../../components/useTabList";
 import {
   Badge,
   Empty,
@@ -107,8 +108,15 @@ function SourceEditor({
   const toast = useToast();
   const setup = sourceSetup(source);
   const keyId = useId();
+  const saving = useRef(false);
+  function close() {
+    if (saving.current) return;
+    setKey("");
+    onClose();
+  }
   async function save() {
-    if (busy || blockedReason) return;
+    if (saving.current || blockedReason) return;
+    saving.current = true;
     setBusy(true);
     setError("");
     try {
@@ -125,16 +133,15 @@ function SourceEditor({
       setError(e.message);
       setKey("");
     } finally {
+      saving.current = false;
       setBusy(false);
     }
   }
   return (
     <Modal
       title={`配置 ${source.name}`}
-      onClose={() => {
-        setKey("");
-        onClose();
-      }}
+      onClose={close}
+      closeDisabled={busy}
     >
       <div className="modal-body settings-dialog-body source-editor">
         <div className="settings-dialog-intro">
@@ -217,10 +224,8 @@ function SourceEditor({
       <div className="modal-footer settings-dialog-footer">
         <button
           className="btn"
-          onClick={() => {
-            setKey("");
-            onClose();
-          }}
+          disabled={busy}
+          onClick={close}
         >
           取消
         </button>
@@ -722,66 +727,29 @@ export default function Sources({
   initialTab?: "market" | "ai";
 }) {
   const [tab, setTab] = useState(initialTab);
-  const marketTab = useRef<HTMLButtonElement>(null);
-  const aiTab = useRef<HTMLButtonElement>(null);
+  const tabs = useTabList(tab, setTab);
   useEffect(() => setTab(initialTab), [initialTab]);
   return (
     <div className="sources-workspace page-stack">
       <div
         className="sources-tabs"
-        role="tablist"
+        {...tabs.listProps}
         aria-label="连接配置类型"
-        onKeyDown={(event) => {
-          const next =
-            event.key === "Home"
-              ? "market"
-              : event.key === "End"
-                ? "ai"
-                : event.key === "ArrowLeft" || event.key === "ArrowRight"
-                  ? tab === "market"
-                    ? "ai"
-                    : "market"
-                  : null;
-          if (!next) return;
-          event.preventDefault();
-          setTab(next);
-          (next === "market" ? marketTab : aiTab).current?.focus();
-        }}
       >
         <button
-          role="tab"
-          id="source-market-tab"
-          ref={marketTab}
-          tabIndex={tab === "market" ? 0 : -1}
-          aria-controls="source-config-panel"
-          aria-selected={tab === "market"}
-          onClick={() => setTab("market")}
+          {...tabs.tabProps("market")}
         >
           行情数据源
         </button>
         <button
-          role="tab"
-          id="source-ai-tab"
-          ref={aiTab}
-          tabIndex={tab === "ai" ? 0 : -1}
-          aria-controls="source-config-panel"
-          aria-selected={tab === "ai"}
-          onClick={() => setTab("ai")}
+          {...tabs.tabProps("ai")}
         >
           AI 模型
         </button>
       </div>
-      <div
-        role="tabpanel"
-        tabIndex={0}
-        id="source-config-panel"
-        aria-labelledby={
-          tab === "market" ? "source-market-tab" : "source-ai-tab"
-        }
-      >
-        {tab === "market" ? (
-          <MarketSources />
-        ) : (
+      <div {...tabs.panelProps("market")}>{tab === "market" && <MarketSources />}</div>
+      <div {...tabs.panelProps("ai")}>
+        {tab === "ai" && (
           <Suspense fallback={<Loading />}>
             <AIProviderSettings />
           </Suspense>

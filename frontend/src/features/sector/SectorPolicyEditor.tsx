@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import type { Row } from "../../lib/api";
 import { patch } from "../../lib/api";
 import { ErrorBox, Modal, Spinner, Warning } from "../../components/UI";
@@ -42,6 +42,7 @@ export default function SectorPolicyEditor({
     ),
     [busy, setBusy] = useState(false),
     [error, setError] = useState("");
+  const saving = useRef(false);
   const alertFields = fields,
     exitFields = fields.filter((field) => !field.alerts_only);
   const validTree = (tree: Row, specs: Row[]) =>
@@ -49,6 +50,7 @@ export default function SectorPolicyEditor({
       ? null
       : validateSectorRule(tree, specs, period);
   async function save() {
+    if (saving.current) return;
     const problem =
       validTree(alerts, alertFields) || validTree(exits, exitFields);
     if (
@@ -60,6 +62,7 @@ export default function SectorPolicyEditor({
       setError(problem || "期限请输入1—750交易日");
       return;
     }
+    saving.current = true;
     setBusy(true);
     setError("");
     try {
@@ -80,16 +83,18 @@ export default function SectorPolicyEditor({
     } catch (e: any) {
       setError(e.message);
     } finally {
+      saving.current = false;
       setBusy(false);
     }
   }
   return (
     <Modal
       title={`${round.name} · ${strategyDefaults ? "默认提醒与结束条件" : "板块提醒与结束条件"}`}
-      onClose={onClose}
+      onClose={() => !saving.current && onClose()}
+      closeDisabled={busy}
       wide
     >
-      <div className="modal-body">
+      <div className="modal-body" inert={busy || undefined}>
         <div className="form-grid">
           <label>
             跟踪期限 · 交易日
@@ -150,7 +155,7 @@ export default function SectorPolicyEditor({
         {error && <ErrorBox message={error} />}
       </div>
       <div className="modal-footer">
-        <button className="btn" onClick={onClose}>
+        <button className="btn" disabled={busy} onClick={onClose}>
           取消
         </button>
         <button

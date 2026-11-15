@@ -132,3 +132,138 @@ def test_row_identity_cannot_override_top_level_identity():
 def test_explicit_conflicting_row_price_metadata_is_rejected(field,value):
     with pytest.raises(ValueError,match='逐行价格口径'):
         source._quotes({'data':{'item':[{field:value}]}},A,DAYS[0],DAYS[-1])
+
+
+def test_conflicting_overlap_keeps_returned_missing_quotes_unknown(gap_plan):
+    _,_,adapter,_=gap_plan
+    def quote(day, close):
+        return {'date_ms':source.midnight_ms(day),'open_price':10.,'high_price':11.,
+                'low_price':9.,'close_price':close,'volume':100.,'turnover':1000.}
+    adapter.request=lambda *_:{'data':{'item':[quote(DAYS[0],10.7),quote(DAYS[1],10.)],
+                                        'thscode':A,'interval':'1d','adjust':'none'}}
+    task=enqueue()
+    worker.dispatch(tasks.claim_next('source-worker'))
+    proof=source.read_view(full=True)['evidence']
+    assert proof['fillable_sessions']==proof['source_absent_sessions']==proof['checked_sessions']==0
+    assert proof['conflict_gap_sessions']==proof['overlap_difference_sessions']==1
+    gap=next(iter(proof['gaps'].values()))
+    assert gap['status']=='source_conflict' and gap['returned_dates']==[DAYS[1]]
+    local_report=local.read_view(full=True)['report']
+    assert local_report['daily']['gap_diagnosis']['stocks'][0]['episodes'][0]['source_verification']['status']=='source_conflict'
+    assert tasks.task_view(task['job_id'])['status']=='partial'
+
+
+def _extra_fixture_scope(source_module, monkeypatch, total):
+    from copy import deepcopy
+    market, context, report, diagnosis = source_module._current()
+    stock = diagnosis['stocks'][0]
+    stocks = [stock]
+    for index in range(total-1):
+        item = deepcopy(stock)
+        item['instrument_id'] = f'{700000+index}.SH'
+        item['episodes'][0]['gap_id'] = f'fixture-gap-{index}'
+        stocks.append(item)
+    updated = {**diagnosis, 'stocks':stocks, 'stock_count':total, 'total_missing_sessions':total}
+    monkeypatch.setattr(source_module, '_current', lambda:(market,context,report,updated))
+
+
+def test_report_checkpoints_are_bounded_and_final_includes_every_receipt(gap_plan, monkeypatch):
+    _,_,adapter,_=gap_plan
+    _extra_fixture_scope(source, monkeypatch, 9)
+    adapter.request=lambda _, params: {'data': {'thscode':params['thscode'], 'interval':'1d', 'item':[]}}
+    published = []
+    save=source._publish
+
+    def record(job, parameters, diagnosis, results):
+        published.append(len(results))
+        return save(job, parameters, diagnosis, results)
+
+    monkeypatch.setattr(source, '_publish', record)
+    job=enqueue()
+    worker.dispatch(tasks.claim_next('source-worker'))
+    assert published==[1,2,4,8,9]
+    with core.connect() as connection:
+        assert connection.execute("SELECT count(*) FROM sync_batch WHERE job_id=? AND status='accepted'",
+                                  (job['job_id'],)).fetchone()[0]==9
+    assert source.read_view()['evidence']['source_absent_sessions']==9
+
+
+def test_source_denied_ends_scope_with_remaining_stocks_unattempted(gap_plan, monkeypatch):
+    _,_,adapter,calls=gap_plan
+    _extra_fixture_scope(source, monkeypatch, 3)
+
+    def denied(_, params):
+        calls.append(params)
+        raise source.source_service.ProviderError('fixture HTTP 403', 403)
+
+    adapter.request=denied
+    task=enqueue()
+    worker.dispatch(tasks.claim_next('source-worker'))
+    evidence=source.read_view()['evidence']
+    assert evidence['source_check_stopped'] is True and evidence['unattempted_stocks']==2
+    assert evidence['failed_stocks']==1 and evidence['checked_sessions']==0
+    assert len(calls)==1 and tasks.task_view(task['job_id'])['status']=='partial'
+
+
+def test_uncommitted_raw_receipt_never_counts_as_usable_source_data(gap_plan, monkeypatch):
+    _,_,adapter,_=gap_plan
+    quote={'date_ms':source.midnight_ms(DAYS[1]),'open_price':10.,'high_price':11.,
+           'low_price':9.,'close_price':10.,'volume':100.,'turnover':1000.}
+    adapter.request=lambda *_:{'data':{'item':[quote],'thscode':A,'interval':'1d','adjust':'none'}}
+    original=source.atomic_json
+
+    def fail_raw(path, value):
+        if path.is_relative_to(core.raw_dir()):
+            raise OSError('fixture cannot commit raw evidence')
+        return original(path,value)
+
+    monkeypatch.setattr(source, 'atomic_json', fail_raw)
+    task=enqueue()
+    worker.dispatch(tasks.claim_next('source-worker'))
+    evidence=source.read_view(full=True)['evidence']
+    assert evidence['fillable_sessions']==evidence['source_absent_sessions']==0
+    assert evidence['checked_sessions']==evidence['conflict_gap_sessions']==0
+    assert evidence['failed_stocks']==1
+    with core.connect() as connection:
+        assert connection.execute('SELECT count(*) FROM sync_batch WHERE job_id=?',(task['job_id'],)).fetchone()[0]==0
+
+
+def test_local_duplicate_quote_cannot_anchor_returned_gap(gap_plan, monkeypatch):
+    import pandas as pd
+
+    market,_,adapter,_=gap_plan
+    filename=core.published_dir()/'market-fixture'/'daily.parquet'
+    frame=pd.read_parquet(filename)
+    duplicate=frame[(frame['instrument_id']==A)&(frame['date']==DAYS[0])]
+    pd.concat([frame,duplicate]).to_parquet(filename)
+    manifest=market.status()
+    for entry in manifest['files']:
+        if entry['role']=='daily.parquet':
+            entry.update(bytes=filename.stat().st_size,sha256=core.hash_file(filename))
+    report=local.verify(market)
+    artifact=local._root()/'reports'/'duplicate.json'
+    core.atomic_json(artifact,report)
+    core.atomic_json(local._root()/'latest.json',{'artifact':'reports/duplicate.json','sha256':core.hash_file(artifact)})
+
+    def quote(day):
+        return {'date_ms':source.midnight_ms(day),'open_price':10.,'high_price':11.,
+                'low_price':9.,'close_price':10.,'volume':100.,'turnover':1000.}
+    adapter.request=lambda *_:{'data':{'item':[quote(day) for day in DAYS],
+                                        'thscode':A,'interval':'1d','adjust':'none'}}
+    enqueue()
+    worker.dispatch(tasks.claim_next('source-worker'))
+    proof=source.read_view()['evidence']
+    assert proof['fillable_sessions']==0 and proof['conflict_gap_sessions']==2
+    assert proof['overlap_difference_sessions']==1
+
+
+def test_reading_old_failed_count_receipt_cannot_advertise_an_uncommitted_quote(gap_plan):
+    evidence={
+        'version':source.VERSION,'overlap_difference_sessions':0,'fillable_sessions':1,'checked_sessions':0,
+        'stocks':{A:{'status':'failed','fillable_sessions':1,'gaps':{'gap':{'status':'failed'}}}},
+    }
+    path=source._root()/'reports'/'older.json'
+    core.atomic_json(path,evidence)
+    core.atomic_json(source._root()/'latest.json',{'artifact':'reports/older.json','sha256':core.hash_file(path)})
+    assert source._read_evidence()['fillable_sessions']==0
+    assert path.read_text().count('"fillable_sessions":1')==2

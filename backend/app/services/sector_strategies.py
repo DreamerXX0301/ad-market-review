@@ -18,6 +18,7 @@ from app.domain.sector_conditions import (FIELDS, PERIODS, EVALUATOR_VERSION, ev
     finite, periods_for, policy_normalized, specs, validate)
 from app.services import sector_charts as charts, task_service as tasks
 from app.services.sector_history import _catalog
+from app.services.sector_read_context import planning_scope
 from app.infrastructure.config import work_dir
 from app.infrastructure.storage import atomic_json, dumps
 from app.services.workspace_common import (current, freeze_inputs, digest, js, obj, insert,
@@ -265,8 +266,7 @@ def update_strategy(sid, payload):
         return _view(connection, sid)
 
 
-def _hash_relative(relative, expected):
-    root = charts._root().resolve()
+def _hash_relative(root, relative, expected):
     if not isinstance(relative, str) or not isinstance(expected, str): raise ValueError('板块输入缺少SHA依据')
     target = Path(relative)
     if target.is_absolute() or '..' in target.parts: raise ValueError('板块输入路径越界')
@@ -308,7 +308,7 @@ def _receipt_matches(entry, plan):
     if exact != receipt and exact.is_file(): return False
     if not receipt.resolve().is_relative_to(root) or not receipt.is_file() or receipt.stat().st_size > 64*1024: return False
     if sha256(receipt.read_bytes()).hexdigest() != entry['pointer_sha256']: return False
-    for ref in entry['value']['cache_refs']['files']: _hash_relative(ref['artifact'], ref['sha256'])
+    for ref in entry['value']['cache_refs']['files']: _hash_relative(root, ref['artifact'], ref['sha256'])
     return True
 
 
@@ -493,7 +493,8 @@ def metrics_for_sector(market, topic_code, day, periods=('D',), *, include_highe
     identity = {'target_type': 'sector', 'target_id': plan['topic_code'], 'topic_code': plan['topic_code'],
         'topic_id': plan['instrument']['topic_id'], 'name': plan['instrument']['name'],
         'sector_kind': plan['instrument']['sector_kind']}
-    scope = _summary_scope(plan, market.calendar(),include_higher_lows,boll_configs_by_period,trend_fields)
+    calendar = market.calendar()
+    scope = _summary_scope(plan, calendar,include_higher_lows,boll_configs_by_period,trend_fields)
     key = (str(work_dir().resolve()), digest(scope))
     with _SUMMARY_LOCK: entry = _SUMMARIES.get(key)
     if entry:
@@ -509,10 +510,10 @@ def metrics_for_sector(market, topic_code, day, periods=('D',), *, include_highe
         _remember_summary(key, persisted)
         return {**deepcopy(persisted['value']), **identity}
     try:
-        cached = charts._read_chart_cache(market, plan, market.calendar())
+        cached = charts._read_chart_cache(market, plan, calendar)
         if cached is None: raise ValueError('板块所选日日K尚未留存，请先在数据中心补齐')
         record, pointer = cached
-        entry = _entry_from_record(record, pointer, plan, market.calendar(), include_higher_lows, boll_configs_by_period, trend_fields=trend_fields)
+        entry = _entry_from_record(record, pointer, plan, calendar, include_higher_lows, boll_configs_by_period, trend_fields=trend_fields)
         _remember_summary(key, entry)
         _save_summary(scope, entry)
         return {**deepcopy(entry['value']), **identity}
@@ -539,7 +540,6 @@ def prewarm_sector_metrics(market, topic_codes=None, day=None, guard=None, progr
     if day not in market.calendar() or day > market.status().get('data_end', ''):
         raise ValueError('板块指标预热日期不是已发布的市场交易日')
     failures = []; available = 0; persistent_available = 0; persistent_failures = []
-    from .sector_read_context import planning_scope
     with planning_scope(market, day, catalog={code: catalog[code] for code in codes}):
         for count, code in enumerate(codes, 1):
             if guard: guard()
@@ -663,25 +663,26 @@ def run_strategy(sid, payload=None, *, queued_job=None, response_decision=None, 
         boll_by_period=configs_for(st['definition'],st['period'])
         from app.analytics.strategy_trendlines import requested_fields
         trend_fields=requested_fields(st['definition'],st['period'])
-        for index, (code, item) in enumerate(sorted(selected.items()), 1):
-            check_task()
-            from app.domain.conditions import names
-            structured='higher_lows' in names(st['definition'])
-            prepared = metrics_for_sector(market, code, day, periods,
-                **({'include_higher_lows':True} if structured else {}),
-                **({'trend_fields':trend_fields} if trend_fields else {}),
-                **({'boll_configs_by_period':boll_by_period} if any(boll_by_period.values()) else {}))
-            check = evaluate(st['definition'], prepared['metrics_by_period'], st['period'])
-            decision = 'matched' if check['result'] is True else 'unmatched' if check['result'] is False else 'unknown'
-            refs[code] = prepared['cache_refs']
-            candidates.append({'run_id': rid, 'topic_code': code, 'name': item['name'], 'sector_kind': item['kind'],
-                'decision': decision, 'close_price_e8': e8(prepared['close_price']) if prepared['close_price'] is not None else None,
-                'metrics_json': js({'metrics_by_period': prepared['metrics_by_period'], 'coverage': prepared['coverage']}),
-                'checks_json': js(check), 'cache_refs_json': js(prepared['cache_refs'])})
-            if index == 1 or index % 10 == 0 or index == len(selected):
-                tasks.progress(job_id, '核验板块条件', min(99, round(index/len(selected)*99)),
-                    f'已核验 {index}/{len(selected)} 个板块', {'completed_count': index, 'total_count': len(selected),
-                    'actual_completed_batches': index, 'actual_total_batches': len(selected)}, lease_owner=owner if queued_job else None)
+        from app.domain.conditions import names
+        metric_options = {}
+        if 'higher_lows' in names(st['definition']): metric_options['include_higher_lows'] = True
+        if trend_fields: metric_options['trend_fields'] = trend_fields
+        if any(boll_by_period.values()): metric_options['boll_configs_by_period'] = boll_by_period
+        with planning_scope(market, day, catalog=selected, status=state):
+            for index, (code, item) in enumerate(sorted(selected.items()), 1):
+                check_task()
+                prepared = metrics_for_sector(market, code, day, periods, **metric_options)
+                check = evaluate(st['definition'], prepared['metrics_by_period'], st['period'])
+                decision = 'matched' if check['result'] is True else 'unmatched' if check['result'] is False else 'unknown'
+                refs[code] = prepared['cache_refs']
+                candidates.append({'run_id': rid, 'topic_code': code, 'name': item['name'], 'sector_kind': item['kind'],
+                    'decision': decision, 'close_price_e8': e8(prepared['close_price']) if prepared['close_price'] is not None else None,
+                    'metrics_json': js({'metrics_by_period': prepared['metrics_by_period'], 'coverage': prepared['coverage']}),
+                    'checks_json': js(check), 'cache_refs_json': js(prepared['cache_refs'])})
+                if index == 1 or index % 10 == 0 or index == len(selected):
+                    tasks.progress(job_id, '核验板块条件', min(99, round(index/len(selected)*99)),
+                        f'已核验 {index}/{len(selected)} 个板块', {'completed_count': index, 'total_count': len(selected),
+                        'actual_completed_batches': index, 'actual_total_batches': len(selected)}, lease_owner=owner if queued_job else None)
         final_market_snapshot = get_market().status().get('snapshot_id')
         with connect() as connection:
             connection.execute('BEGIN IMMEDIATE'); check_task(connection)

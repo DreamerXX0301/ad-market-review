@@ -186,9 +186,14 @@ export default function AbnormalMonitor({
             emptyDescription={
               data?.unavailable_reason ||
               (available
-                ? "仅表示该来源在此观察日返回的名单记录，不证明全部监管事件均已接入。"
+                ? filter.trim()
+                  ? "清空搜索后可重新查看这份已留存名单。"
+                  : "仅表示该来源在此观察日返回的名单记录，不证明全部监管事件均已接入。"
                 : "正在核验已发布名单的来源日期；无留存不能解释为无监管。")
             }
+            emptyAction={available && filter.trim() ? (
+              <button type="button" className="btn small" onClick={() => setFilter("")}>清空监控名单搜索</button>
+            ) : undefined}
           />
         )}
         <details className="detail-list">

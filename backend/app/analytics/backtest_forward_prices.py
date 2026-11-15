@@ -9,13 +9,16 @@ from bisect import bisect_left, bisect_right
 from app.domain.conditions import FIELDS, metrics_for, metrics_from_enriched, normalized_metric_rows, merge_condition_price_metrics
 from app.domain.strategy_prices import price_cache_key
 from .indicators import enrich_bars
-from .period_dates import completed_indicator_bars, latest_closed_date
+from .period_dates import completed_indicator_bars
 
 
 class ForwardIntervalPrices:
-    def __init__(self, seed, raw_rows, calendar, end, periods, symbol, source):
+    def __init__(self, seed, raw_rows, calendar, end, periods, symbol, source, expected_closes):
         self.seed=seed;self.calendar=calendar;self.symbol=symbol;self.source=source
         self.start=seed['anchor_date'];self.end=end
+        self.expected_closes=expected_closes
+        self._daily_facts_day=None
+        self._daily_facts=None
         self.raw=[dict(row) for row in raw_rows if row['date']<=end]
         self.days=[row['date'] for row in self.raw]
         self.prices=list(seed['price_rows'])
@@ -53,7 +56,7 @@ class ForwardIntervalPrices:
     def _metrics(self,lane,day,period,daily_facts):
         values=self.series[lane][period];dates=self.dates[lane][period]
         index=bisect_right(dates,day)-1
-        expected=latest_closed_date(self.calendar,day,period)
+        expected=self.expected_closes[period][day]
         current=values[index] if index>=0 and dates[index]==expected else None
         if current is None:result={field:None for field in FIELDS};result['topic_ids']=None
         else:
@@ -81,14 +84,17 @@ class ForwardIntervalPrices:
         return result
 
     def metrics(self,day,period,context):
-        stop=bisect_right(self.days,day)
-        facts=metrics_for(self.raw[max(0,stop-2):stop],day,self.calendar,'D')
+        if day!=self._daily_facts_day:
+            stop=bisect_right(self.days,day)
+            self._daily_facts=metrics_for(self.raw[max(0,stop-2):stop],day,self.calendar,'D')
+            self._daily_facts_day=day
+        facts=self._daily_facts
         source=self._metrics('raw',day,period,facts)
         price=self._metrics('price',day,period,facts)
         return merge_condition_price_metrics(source,price,context,day,period)
 
 
-def interval_prices(seed,raw_rows,calendar,start,end,periods,symbol,source,actions):
+def interval_prices(seed,raw_rows,calendar,start,end,periods,symbol,source,actions,expected_closes):
     """A missing, ambiguous or newer factor always retains the slow reference."""
     if seed.get('price_basis')!='forward_event_affine' or seed.get('anchor_date')!=start:return None
     if len({row['date'] for row in raw_rows})!=len(raw_rows):return None
@@ -98,4 +104,4 @@ def interval_prices(seed,raw_rows,calendar,start,end,periods,symbol,source,actio
         if not isinstance(day,str) or start<day<=end:return None
     suffix=[row for row in raw_rows if start<row['date']<=end]
     if any(row.get('corporate_action') is not False or row.get('corporate_action_coverage_known') is not True for row in suffix):return None
-    return ForwardIntervalPrices(seed,raw_rows,calendar,end,set(periods)|{'D'},symbol,source)
+    return ForwardIntervalPrices(seed,raw_rows,calendar,end,set(periods)|{'D'},symbol,source,expected_closes)

@@ -1,6 +1,7 @@
 """Manual Fuyao synchronization, resumable accepted batches and grouped publication."""
 from __future__ import annotations
 from datetime import datetime,date,time,timedelta,timezone
+from hashlib import sha256
 from pathlib import Path
 from zoneinfo import ZoneInfo
 import json
@@ -18,11 +19,13 @@ from app.services import source_service
 from app.services.bootstrap import register_market
 from app.services.task_service import TaskPaused,TaskCancelled,finish
 from app.services.three_year_calendar import validate_history_calendar,index_dates,index_window_begin as index_history_begin
+from app.services.three_year_calendar import STAR_PUBLISHED, years_before
 from app.services.history_window import resolve_initial_window,window_start
 from app.services.sync_clock import safe_completion_date, require_new_increment, validate_frozen_target
 
 CHINA=ZoneInfo('Asia/Shanghai')
 INDEX_REQUEST_PLAN = 'bounded-window-v2'
+INDEX_TAIL_PLAN = 'verified-index-tail-v3'
 MASTER_REQUEST_PARAMS = {'asset_type':'a-share','exchange':'SH,SZ,BJ','limit':10000,'offset':0}
 RAW_COLUMNS='thscode,currency,interval,adjusted,date_ms,open_price,high_price,low_price,close_price,volume,turnover'
 
@@ -299,12 +302,7 @@ def merge_daily(incoming,previous,output,start,end,calendar,master,*,unchanged_r
 
 
 
-def merge_retained_index(payload,symbol,retained,begin,target,calendar,request_begin):
-    """Keep verified old raw index rows while refreshing only an in-range suffix.
-
-    Empty incoming histories and incomplete merged calendars fail closed. Saved
-    reference rows are immutable raw daily OHLC, never chart-adjusted values.
-    """
+def _retained_index(symbol, retained, target):
     if not isinstance(retained,list) or not retained:
         raise ValueError(symbol+'旧指数原始日线缺失，不能用近期数据截短历史')
     rows=[]
@@ -322,19 +320,90 @@ def merge_retained_index(payload,symbol,retained,begin,target,calendar,request_b
     old_target=max(row['date'] for row in retained)
     old_begin=min(row['date'] for row in retained)
     # Validation also rejects duplicate retained dates and corrupt finite/price values.
-    index_dates(old,symbol,old_begin,old_target)
-    incoming=response_items(payload)
-    observed=index_dates(payload,symbol,request_begin,target)
-    expected_suffix=[day for day in calendar if request_begin<=day<=target]
-    if observed != expected_suffix:
-        raise ValueError(symbol+'近期指数缺少市场交易日，拒绝用旧行掩盖来源缺口')
+    dates = index_dates(old,symbol,old_begin,old_target)
+    return old, dates
+
+
+def _prior_index_reference(generation):
+    from app.analytics.market_storage import load_reference, safe_object
+    key = generation + '/reference.json'
+    with connect() as connection:
+        rows = connection.execute("""SELECT DISTINCT a.sha256,a.byte_count FROM snapshot_artifact a
+            JOIN dataset_snapshot s ON s.snapshot_id=a.snapshot_id
+            WHERE s.module='calendar' AND json_extract(s.lineage_json,'$.market_snapshot_id')=?
+              AND a.object_key=?""", (generation, key)).fetchall()
+    if len(rows) != 1:
+        raise ValueError('缺少唯一已发布指数参考文件SHA，不能用于尾部增量')
+    path = safe_object(data_dir(), 'published/' + key)
+    body = path.read_bytes()
+    checksum, size = rows[0]
+    if len(body) != size or sha256(body).hexdigest() != checksum:
+        raise ValueError('已发布指数参考文件SHA变化，保留旧代际并等待核验')
+    return load_reference(path, document=json.loads(body)), checksum
+
+
+def _index_retained_begin(symbol, begin, dates, provenance):
+    supported = index_history_begin(symbol, begin)
+    if symbol != '000688.SH' or supported == begin or dates[0] <= supported:
+        return supported
+    evidence = provenance.get('indices', {}).get(symbol, {})
+    edge = evidence.get('prehistory_not_covered')
+    latest = (date.fromisoformat(STAR_PUBLISHED) + timedelta(days=14)).isoformat()
+    if (evidence.get('matches_bulk') is True and evidence.get('full_window') is False
+            and evidence.get('start') == dates[0] and isinstance(edge, list)
+            and len(edge) == 2 and edge[0] <= begin and edge[1] == dates[0] and dates[0] <= latest):
+        return dates[0]
+    return supported
+
+
+def index_tail_windows(retained, begin, target, calendar, requested_on, *, provenance=None):
+    """Bind each index's own contiguous prefix to a frozen market calendar."""
+    earliest_supported = years_before(requested_on, 5)
+    windows = {}
+    for symbol in INDEX_NAMES:
+        _, dates = _retained_index(symbol, retained.get(symbol), target)
+        supported_begin = _index_retained_begin(symbol, begin, dates, provenance or {})
+        last = dates[-1]
+        expected = [day for day in calendar if supported_begin <= day <= last]
+        if [day for day in dates if day >= supported_begin] != expected:
+            raise ValueError(symbol+'已留存指数存在内部缺口或非交易日报价；先单独核验历史，不能重新请求已验收尾部之前的范围')
+        missing = [day for day in calendar if last < day <= target and day >= supported_begin]
+        first = missing[0] if missing else None
+        if first and first < earliest_supported:
+            raise ValueError(symbol+'未验收指数尾部超出来源近五年滚动边界，已发布数据保留')
+        windows[symbol] = {'retained_begin': supported_begin, 'last_retained': last,
+                           'start': first, 'end': target if first else None,
+                           'expected_count': len(missing), 'dates_sha256': digest(missing)}
+    return windows
+
+
+def merge_retained_index(payload,symbol,retained,begin,target,calendar,request_begin,
+                         *, plan_version=INDEX_REQUEST_PLAN, retained_generation=None, history_begin=None):
+    """Verify merged raw OHLC and preserve the previously accepted prefix."""
+    old, dates = _retained_index(symbol, retained, target)
+    old_begin, old_target = dates[0], dates[-1]
+    rows = response_items(old)
+    incoming = []
+    if request_begin is not None:
+        incoming=response_items(payload)
+        observed=index_dates(payload,symbol,request_begin,target)
+        expected_suffix=[day for day in calendar if request_begin<=day<=target]
+        if observed != expected_suffix:
+            raise ValueError(symbol+'近期指数缺少市场交易日，拒绝用旧行掩盖来源缺口')
+    else:
+        payload = {'code': 0, **old}
     merged={row['date_ms']:row for row in rows if begin<=date_ms(row['date_ms'])<=target}
     merged.update({row['date_ms']:row for row in incoming})
     result={**payload,'data':{**payload['data'],'item':[merged[key] for key in sorted(merged)]},
-            'lineage':{'source':'fuyao','price_basis':'none','index_request_plan':INDEX_REQUEST_PLAN,
+            'lineage':{'source':'fuyao','price_basis':'none','index_request_plan':plan_version,
                        'retained_start':old_begin,'retained_end':old_target,'refresh_start':request_begin,
-                       'refresh_end':target,'merge':'incoming_daily_revision_wins'}}
-    if index_dates(result,symbol,begin,target) != calendar:
+                       'refresh_end':target if request_begin is not None else None,
+                       'merge':'incoming_daily_revision_wins' if request_begin is not None else 'verified_retained_rows'}}
+    if retained_generation is not None:
+        result['lineage']['retained_generation'] = retained_generation
+    expected = ([day for day in calendar if day >= (history_begin or index_history_begin(symbol, begin))]
+                if plan_version == INDEX_TAIL_PLAN else calendar)
+    if index_dates(result,symbol,begin,target) != expected:
         raise ValueError(symbol+'合并指数与留存市场日历不一致，拒绝丢失历史')
     return result
 
@@ -354,6 +423,8 @@ def execute_sync(job_id,progress=None):
     plan=collector.state.get('plan')
     has_accepted_bound=kind=='increment' and 'sync_completion_date' in params
     accepted_bound=params.get('sync_completion_date') if has_accepted_bound else None
+    if params.get('index_tail_policy') not in (None, INDEX_TAIL_PLAN):
+        raise ValueError('指数尾部请求版本无法核验')
     if plan:
         if plan.get('kind')!=kind:raise ValueError('恢复任务检查点类型与任务不符')
         validate_frozen_target(plan.get('target'),now_china())
@@ -367,6 +438,8 @@ def execute_sync(job_id,progress=None):
     calendar_payload=collector.request('calendar.json','/api/a-share/calendar/trading-days',pct=2)
     source_calendar=sorted({date_ms(r['date_ms']) for r in response_items(calendar_payload)})
     current=get_market();old=current.status()
+    verified_reference = None
+    reference_sha = None
     if not plan:
         observed_at=now_china()
         safe=accepted_bound if has_accepted_bound else safe_completion_date(observed_at)
@@ -376,14 +449,23 @@ def execute_sync(job_id,progress=None):
         if target not in completed:raise ValueError('请求日尚未到盘后安全时间或不在真实交易日历内')
         if old.get('ready') and target<old['data_end']:raise ValueError('不能用较早目标覆盖已发布业务日')
         if kind=='increment' and not old.get('ready'):raise ValueError('请先手动初始化行情')
-        if kind=='increment' and old['data_end']<source_calendar[0]:raise ValueError('漏跑区间已超出来源当前交易日历覆盖，需手动重新初始化，不能伪造缺失区间日历')
+        if kind=='increment' and old['data_end']<source_calendar[0]:raise ValueError('漏跑区间已超出来源当前交易日历覆盖；现有发布保留，缺失日期须先取得可核验的历史交易日历')
         window=resolve_initial_window(params)['window'] if kind=='initialise' else 'inherited'
         historical_window=window in ('near-three-years','near-five-years','near-ten-years')
         wanted=window_start(target,window) if historical_window else (date.fromisoformat(target)-timedelta(days=365)).isoformat()
         begin=old['data_begin'] if kind=='increment' else wanted if historical_window else next((d for d in completed if d>=wanted),completed[0])
         if kind=='initialise' and window=='near-one-year' and ((date.fromisoformat(target)-date.fromisoformat(begin)).days<330 or sum(begin<=d<=target for d in completed)<200):raise ValueError('来源交易日历不足近一年，不能冒充完成首次一年初始化')
         plan={'target':target,'begin':begin,'wanted':wanted,'window':window,'kind':kind,'previous_generation':old.get('snapshot_id') if kind=='increment' else None,'previous_end':old.get('data_end') if kind=='increment' else None,'provider':'fuyao','master_request_params':dict(MASTER_REQUEST_PARAMS)}
-        if window=='near-five-years' or (kind=='increment' and current.reference().get('coverage',{}).get('index_request_plan')==INDEX_REQUEST_PLAN):
+        if kind == 'increment' and params.get('index_tail_policy') == INDEX_TAIL_PLAN:
+            plan['index_request_plan'] = INDEX_TAIL_PLAN
+            plan['index_observed_on'] = observed_at.date().isoformat()
+            verified_reference, reference_sha = _prior_index_reference(plan['previous_generation'])
+            plan['index_reference_sha256'] = reference_sha
+            index_calendar = sorted(set(day for day in verified_reference['calendar']+source_calendar if begin <= day <= target))
+            plan['index_tail_windows'] = index_tail_windows(
+                verified_reference.get('indices', {}), begin, target, index_calendar, plan['index_observed_on'],
+                provenance=verified_reference.get('coverage', {}).get('calendar_provenance'))
+        elif window=='near-five-years' or (kind=='increment' and current.reference().get('coverage',{}).get('index_request_plan') in (INDEX_REQUEST_PLAN, INDEX_TAIL_PLAN)):
             plan['index_request_plan']=INDEX_REQUEST_PLAN
             # Fuyao's five-year request limit rolls with the acquisition date.
             # Keep the target window intact for the calendar coverage check.
@@ -397,7 +479,23 @@ def execute_sync(job_id,progress=None):
     # A checkpoint predating window metadata is a frozen one-year plan. Never
     # reinterpret its accepted request signatures using the new default.
     historical_initial=kind=='initialise' and plan.get('window') in ('near-three-years','near-five-years','near-ten-years')
-    cal=sorted(set(d for d in source_calendar+(prior.calendar() if prior else []) if begin<=d<=target))
+    tail_windows = {}
+    if plan.get('index_request_plan') == INDEX_TAIL_PLAN:
+        if kind != 'increment' or prior is None or prior.status().get('data_end') != plan['previous_end']:
+            raise ValueError('指数尾部计划缺少匹配的已发布代际')
+        if verified_reference is None:
+            verified_reference, reference_sha = _prior_index_reference(plan['previous_generation'])
+        if reference_sha != plan.get('index_reference_sha256'):
+            raise ValueError('指数前缀来源SHA与冻结计划不一致')
+    archived_calendar = (verified_reference['calendar'] if verified_reference is not None
+                         else prior.calendar() if prior else [])
+    cal=sorted(set(d for d in source_calendar+archived_calendar if begin<=d<=target))
+    if plan.get('index_request_plan') == INDEX_TAIL_PLAN:
+        tail_windows = index_tail_windows(verified_reference.get('indices', {}), begin, target, cal,
+                                          plan['index_observed_on'],
+                                          provenance=verified_reference.get('coverage', {}).get('calendar_provenance'))
+        if plan.get('index_tail_windows') != tail_windows:
+            raise ValueError('指数尾部冻结范围与已核验交易日历不一致')
     master_params=frozen_master_request_params(plan)
     master_payload=collector.request('master.json','/api/meta/tickers/list',master_params,5)
     master=response_items(master_payload)
@@ -405,7 +503,8 @@ def execute_sync(job_id,progress=None):
     symbols=[row.get('thscode') for row in master]
     if any(not isinstance(symbol,str) or not re.fullmatch(r'\d{6}\.(SH|SZ|BJ)',symbol) for symbol in symbols) or len(set(symbols))!=len(symbols):raise ValueError('证券目录有无效或重复代码，拒绝发布')
     from app.services.security_identity import recover_listing_dates
-    prior_reference=(prior or current).reference() if old.get('ready') else {}
+    prior_reference = (verified_reference if verified_reference is not None
+                       else (prior or current).reference() if old.get('ready') else {})
     prior_master=prior_reference.get('master',{})
     master,inherited_dates=recover_listing_dates(master,prior_master,plan.get('previous_generation') or old.get('snapshot_id'))
     canonical_master={**master_payload,'data':{**master_payload['data'],'item':master},'identity_lineage':{'inherited_listing_dates':inherited_dates,'raw_evidence':'accepted/master.json','master_request_params':master_params}}
@@ -421,16 +520,26 @@ def execute_sync(job_id,progress=None):
         if not needed.issubset(incoming_dates):downloaded=collector.download('daily-k',20)
     index_payloads={}
     def collect_indices(index_window_begin,pct):
+        tail = prior is not None and plan.get('index_request_plan') == INDEX_TAIL_PLAN
+        previous_indices = prior_reference.get('indices', {}) if prior else {}
         for i,symbol in enumerate(INDEX_NAMES):
             bounded=plan.get('index_request_plan')==INDEX_REQUEST_PLAN
-            effective_begin=index_history_begin(symbol,plan['index_request_begin'] if bounded else index_window_begin)
-            index_begin=(date.fromisoformat(effective_begin)-timedelta(days=140)).isoformat() if symbol=='000001.SH' and not bounded else effective_begin
-            payload=collector.request('index-'+symbol+'.json','/api/a-share-index/prices/historical',{'thscode':symbol,'interval':'1d','start':midnight_ms(index_begin),'end':midnight_ms(target)+86400000-1},pct+i)
-            observed=index_dates(payload,symbol,effective_begin,target,index_begin)
-            if bounded and prior:
-                payload=merge_retained_index(payload,symbol,prior.reference().get('indices',{}).get(symbol),begin,target,cal,effective_begin)
-            elif bounded and observed != [day for day in cal if effective_begin<=day<=target] and not historical_initial:
-                raise ValueError(symbol+'指数来源与目标交易日期不一致')
+            requested_start = (tail_windows[symbol]['start'] if tail else
+                               plan['index_request_begin'] if bounded else index_window_begin)
+            effective_begin = index_history_begin(symbol, requested_start) if requested_start else None
+            payload = None
+            if effective_begin:
+                index_begin = (date.fromisoformat(effective_begin)-timedelta(days=140)).isoformat() if symbol=='000001.SH' and not (tail or bounded) else effective_begin
+                payload=collector.request('index-'+symbol+'.json','/api/a-share-index/prices/historical',{'thscode':symbol,'interval':'1d','start':midnight_ms(index_begin),'end':midnight_ms(target)+86400000-1},pct+i)
+            if (tail or bounded) and prior:
+                payload=merge_retained_index(payload,symbol,previous_indices.get(symbol),begin,target,cal,effective_begin,
+                                             plan_version=plan['index_request_plan'],
+                                             retained_generation=plan['previous_generation'] if tail else None,
+                                             history_begin=tail_windows[symbol]['retained_begin'] if tail else None)
+            else:
+                observed=index_dates(payload,symbol,effective_begin,target,index_begin)
+                if bounded and observed != [day for day in cal if effective_begin<=day<=target] and not historical_initial:
+                    raise ValueError(symbol+'指数来源与目标交易日期不一致')
             collector.canonical_json('fuyao_index_year_'+symbol.replace('.','_')+'.json',payload)
             index_payloads[symbol]=payload
     calendar_provenance=None
@@ -475,7 +584,11 @@ def execute_sync(job_id,progress=None):
             'changed_dates':list(coverage.changed_dates),
         }
     if calendar_provenance:coverage['calendar_provenance']=calendar_provenance
-    if plan.get('index_request_plan')==INDEX_REQUEST_PLAN:coverage['index_request_plan']=INDEX_REQUEST_PLAN
+    if plan.get('index_request_plan') in (INDEX_REQUEST_PLAN, INDEX_TAIL_PLAN):
+        coverage['index_request_plan']=plan['index_request_plan']
+    if plan.get('index_request_plan') == INDEX_TAIL_PLAN:
+        coverage['index_tail_windows'] = tail_windows
+        coverage['index_tail_reference_sha256'] = plan['index_reference_sha256']
     coverage['initial_window']=prior.reference().get('coverage',{}).get('initial_window','inherited') if prior else plan.get('window','near-one-year')
     if kind=='increment':
         new_dates=[value for value in cal if plan['previous_end']<value<=target]
@@ -484,7 +597,9 @@ def execute_sync(job_id,progress=None):
         coverage['intermediate_event_gap_dates']=new_dates[:-1]
         coverage['event_supplement_scope']='每日增量自动补目标日封板与资金；若漏跑多个交易日，中间事件日仍未知，可手动补缺；不重复首次全年统计回补'
         if new_dates[:-1]:collector.tick(f'行情已补{len(new_dates)}个交易日；中间{len(new_dates)-1}日事件仍未知，随后仅自动补目标日',51)
-    if prior and target==plan['previous_end'] and coverage['revised_overlap_rows']==0 and coverage['rows']==prior.status()['rows'] and not identity_changed:
+    if (prior and target==plan['previous_end'] and coverage['revised_overlap_rows']==0
+            and coverage['rows']==prior.status()['rows'] and not identity_changed
+            and not any(window['start'] for window in tail_windows.values())):
         finish(job_id,'no_change','目标交易日行情已留存，重叠窗口无修订；本次未刷新题材成员和研究资料')
         return {'status':'no_change','quality':prior.status().get('quality','partial'),'message':'已有当日行情且重叠无修订；题材/研究资料需单独手动刷新','coverage':coverage,'data_status':prior.status()}
     if plan.get('storage_layout') == 'market-partitions-v1':

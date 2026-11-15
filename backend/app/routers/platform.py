@@ -179,7 +179,13 @@ def instrument_detail(instrument_id:str,as_of:str|None=None):
     return JSONResponse(json_clean({**identity,**market_service.stock(row,market.reference() if current else None),**memberships,**patterns,'instrument':identity,'data_date':day,'snapshot_id':status['snapshot_id'],'warnings':status.get('warnings',[])+([] if current else ['历史题材与监管标签未留存；当前归属单独列示，不使用当前分类回填历史'])}))
 
 @router.get('/data/status')
-def data_status():return JSONResponse(json_clean(platform_service.data_status()))
+def data_status(view:str=Query('full',pattern='^(full|workbench)$')):
+    return JSONResponse(json_clean(platform_service.data_status(view=view) if view=='workbench' else
+                                   platform_service.data_status()))
+
+@router.get('/data/storage')
+def data_storage(snapshot_id:str|None=Query(None,max_length=200)):
+    return JSONResponse(json_clean(platform_service.storage_status(snapshot_id)))
 
 @router.get('/data/sync-window')
 def data_sync_window():
@@ -248,9 +254,9 @@ def sync_session_control(payload:dict=Body(...)):
     raise HTTPException(409, '盘后增量不提供暂停或取消，请等待本次任务结束后确认结果')
 
 @router.get('/tasks/{task_id}')
-def task(task_id:str,after_seq:int=Query(0,ge=0)):
-    result=task_service.task_view(task_id,after_seq)
-    if result['kind']=='research' and result['status'] in ('succeeded','partial'):
+def task(task_id:str,after_seq:int=Query(0,ge=0),view:str=Query('full',pattern='^(full|workbench)$')):
+    result=task_service.task_view(task_id,after_seq,view=view) if view=='workbench' else task_service.task_view(task_id,after_seq)
+    if view!='workbench' and result['kind']=='research' and result['status'] in ('succeeded','partial'):
         try:result['report']=research_service.get_report(task_id,touch=False)
         except HTTPException as error:
             if error.status_code!=404:raise

@@ -140,6 +140,12 @@ def _daily(con,path,reference,begin,end,*,raw_path=None,listing_confirmations=No
     con.execute('CREATE TEMP TABLE quote_keys AS SELECT instrument_id,date,count(*) copies,bool_and('+valid+') AS is_valid FROM read_parquet(?) GROUP BY instrument_id,date',[parquet_input(path)])
     total,duplicates,invalid=con.execute('SELECT coalesce(sum(copies),0),coalesce(sum(copies-1),0),count(*) FILTER(WHERE is_valid IS NOT TRUE) FROM quote_keys').fetchone()
     valid_key='q.is_valid AND q.copies=1 AND c.day IS NOT NULL'
+    # This is calendar dates without any valid analysis quote. It is distinct
+    # from stock listing/coverage, which is compared independently below.
+    market_unquoted = [row[0] for row in con.execute("""SELECT day FROM calendar c
+        WHERE NOT EXISTS (SELECT 1 FROM quote_keys q
+          WHERE q.date=c.day AND q.is_valid AND q.copies=1)
+        ORDER BY day""").fetchall()] if calendar else None
     present={symbol:{'valid_quote_count':count,'first_quote_date':first,'last_quote_date':last,
                      'analysis_observed_rows':rows,'ambiguous_quote_keys':ambiguous}
              for symbol,count,first,last,rows,ambiguous in con.execute('SELECT instrument_id,count(*) FILTER(WHERE '+valid_key+'),min(date) FILTER(WHERE '+valid_key+'),max(date) FILTER(WHERE '+valid_key+'),sum(copies),count(*) FILTER(WHERE q.is_valid IS NOT TRUE OR q.copies!=1 OR c.day IS NULL) FROM quote_keys q LEFT JOIN calendar c ON q.date=c.day GROUP BY instrument_id').fetchall()}
@@ -178,6 +184,8 @@ def _daily(con,path,reference,begin,end,*,raw_path=None,listing_confirmations=No
     raw_presence=gap_diagnosis.raw_comparison(con,raw_path,diagnosis_stocks)
     gap_diagnosis.attach_local_evidence(diagnosis_stocks,raw_presence,raw_verified=raw_path is not None)
     diagnosis=gap_diagnosis.summary(diagnosis_stocks,source_signature=source_signature)
+    diagnosis['market_unquoted_dates'] = market_unquoted
+    diagnosis['market_calendar_count'] = len(calendar) if calendar else None
     return {'ready':True,'observed_count':observed,'expected_count':expected,'unquoted_sessions':expected-observed,
             'quote_rows':total,'duplicate_rows':duplicates,'invalid_price_keys':invalid,
             'known_stock_count':len(ranges),'stock_count':len(stocks),'unknown_identities':unknown,

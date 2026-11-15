@@ -70,7 +70,9 @@ function SectorStrategyEditor({
     ),
     [busy, setBusy] = useState(false),
     [error, setError] = useState("");
+  const saving = useRef(false);
   async function save() {
+    if (saving.current) return;
     const problem = validateSectorRule(definition, fields, period);
     if (
       !name.trim() ||
@@ -85,6 +87,7 @@ function SectorStrategyEditor({
       );
       return;
     }
+    saving.current = true;
     setBusy(true);
     setError("");
     try {
@@ -104,16 +107,18 @@ function SectorStrategyEditor({
     } catch (e: any) {
       setError(e.message);
     } finally {
+      saving.current = false;
       setBusy(false);
     }
   }
   return (
     <Modal
       title={strategy ? "编辑板块策略" : "新建板块策略"}
-      onClose={onClose}
+      onClose={() => !saving.current && onClose()}
+      closeDisabled={busy}
       wide
     >
-      <div className="modal-body">
+      <div className="modal-body" inert={busy || undefined}>
         <div className="form-grid">
           <label>
             策略名称
@@ -167,7 +172,7 @@ function SectorStrategyEditor({
         {error && <ErrorBox message={error} />}
       </div>
       <div className="modal-footer">
-        <button className="btn" onClick={onClose}>
+        <button className="btn" disabled={busy} onClick={onClose}>
           取消
         </button>
         <button

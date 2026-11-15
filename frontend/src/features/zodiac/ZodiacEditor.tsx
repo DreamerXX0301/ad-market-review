@@ -248,6 +248,7 @@ export default function ZodiacEditor({
   return (
     <Modal
       title={title}
+      closeDisabled={busy}
       onClose={() => {
         if (!busy) onClose();
       }}

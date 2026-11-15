@@ -1,5 +1,5 @@
 import { makeFuzzyMatcher } from "../../lib/fuzzySearch";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   Activity,
   BellRing,
@@ -528,6 +528,7 @@ export default function IntradayMonitor({
   const active = usePageActive();
   const [view, setView] = useState(initialMonitorView);
   const needsStocks = ["stocks", "boards", "heat"].includes(view);
+  const needsEvents = view === "events" || view === "heat";
   const overview = useApi<Row>(
     `${PATH}?view=${needsStocks ? "full" : "summary"}`,
   );
@@ -537,7 +538,7 @@ export default function IntradayMonitor({
       ? data.date
       : "";
   const events = useApi<Row>(
-    day ? `${PATH}/events?date=${day}&limit=200` : null,
+    active && needsEvents && day ? `${PATH}/events?date=${day}&limit=200` : null,
   );
   const [coreDate, setCoreDate] = useState("");
   const core = useApi<CorePlanView>(
@@ -610,7 +611,7 @@ export default function IntradayMonitor({
         pollsSinceFullRefresh.current = 0;
         reloadOverview();
       }
-      reloadEvents();
+      if (needsEvents) reloadEvents();
       if (view === "boards" && day) reloadBoards();
       if (view === "core" && (!coreDate || coreDate === day)) reloadCore();
     }, 30_000);
@@ -623,6 +624,7 @@ export default function IntradayMonitor({
     overview.loading,
     reloadOverview,
     reloadEvents,
+    needsEvents,
     reloadBoards,
     reloadCore,
     reloadRevision,
@@ -634,7 +636,7 @@ export default function IntradayMonitor({
     settings &&
     draft.revision !== settings.revision
   );
-  const eventScopeMatches = !!day && events.data?.date === day;
+  const eventScopeMatches = needsEvents && !!day && events.data?.date === day;
   const allEvents: Row[] =
     eventScopeMatches && Array.isArray(events.data?.items)
       ? events.data.items
@@ -645,14 +647,14 @@ export default function IntradayMonitor({
     /^\d{4}-\d{2}-\d{2}$/.test(data.chart_as_of)
       ? data.chart_as_of
       : undefined;
-  const visibleEvents = filterMonitorEvents(
-    allEvents,
-    query,
-    phase,
-    filters,
-    chartAsOf,
+  const visibleEvents = useMemo(
+    () => view === "events" ? filterMonitorEvents(allEvents, query, phase, filters, chartAsOf) : [],
+    [view, allEvents, query, phase, filters, chartAsOf],
   );
-  const visibleStocks = filterMonitorRows(stocks, query, filters, chartAsOf);
+  const visibleStocks = useMemo(
+    () => needsStocks ? filterMonitorRows(stocks, query, filters, chartAsOf) : [],
+    [needsStocks, stocks, query, filters, chartAsOf],
+  );
   const boardSnapshot = day && boards.data?.date === day ? boards.data : null;
   const visibleBoardObservations: Row[] = [];
   if (view === "boards" && Array.isArray(boardSnapshot?.items)) {
@@ -720,7 +722,7 @@ export default function IntradayMonitor({
     openStockAt(id, orderedRows, chartAsOf);
   const refresh = () => {
     overview.reload();
-    events.reload();
+    if (needsEvents) events.reload();
     if (view === "boards" && day) boards.reload();
     if (view === "core") core.reload();
   };
@@ -865,6 +867,15 @@ export default function IntradayMonitor({
     });
     setView("stocks");
   };
+  function resetFilters() {
+    setFilters({ ...emptyFilters });
+    setQuery("");
+    setPhase("all");
+    setBoardObservation("");
+  }
+  const resetFilterAction = (
+    <button type="button" className="btn small" onClick={resetFilters}>清空筛选</button>
+  );
   return (
     <div className="page-stack intraday-monitor-page">
       <div className="intraday-monitor-intro">
@@ -1227,12 +1238,7 @@ export default function IntradayMonitor({
                   <button
                     type="button"
                     className="btn small"
-                    onClick={() => {
-                      setFilters({ ...emptyFilters });
-                      setQuery("");
-                      setPhase("all");
-                      setBoardObservation("");
-                    }}
+                    onClick={resetFilters}
                   >
                     重置筛选
                   </button>
@@ -1347,15 +1353,20 @@ export default function IntradayMonitor({
                         },
                       ]}
                       emptyTitle={
-                        settings?.enabled
+                        allEvents.length
+                          ? "没有匹配的盘中提醒"
+                          : settings?.enabled
                           ? "今天还没有已保存的盘中提醒"
                           : "盘中监控尚未开启"
                       }
                       emptyDescription={
-                        settings?.enabled
+                        allEvents.length
+                          ? `今天已加载 ${allEvents.length} 条提醒，可清空筛选查看。`
+                          : settings?.enabled
                           ? "请结合最近采样时间与覆盖数量判断；没有提醒不代表盘中从未触碰价位。"
                           : "在采集设置中选择范围并保存开启，才会在有效盘中时段采样。"
                       }
+                      emptyAction={allEvents.length ? resetFilterAction : undefined}
                     />
                   </div>
                 )}
@@ -1452,6 +1463,9 @@ export default function IntradayMonitor({
                     ]}
                     emptyTitle="当前范围没有监控股票"
                     emptyDescription="可调整本地筛选，或在采集设置选择跟踪、自选、手动画线及涨幅榜范围；缺值保持待核验。"
+                    emptyAction={stocks.length ? resetFilterAction : (
+                      <button type="button" className="btn small" onClick={() => setView("settings")}>查看采集设置</button>
+                    )}
                   />
                 </div>
               </>
@@ -1519,6 +1533,7 @@ export default function IntradayMonitor({
                             ? "当前筛选暂无已核验板况"
                             : "当天暂无可核验的板况快照"
                         }
+                        emptyAction={boardSnapshot?.items?.length ? resetFilterAction : undefined}
                       />
                     </div>
                   </>

@@ -290,7 +290,11 @@ PUT保留完整`noon/after_close={enabled,time}`与可选`expected_revision`；�
 
 已明确开启的自动竞价在原job暂时`failed`、同日自动日回执为`waiting_retry`且`automatic_control=true`时，仍计入活动任务与`active_count`，不同时出现在最近终态列表。其轻量摘要附`automatic,automatic_control,automation_state,retry_after_at_ms,attempts,max_attempts`，不展开原始响应或完整配置。前端据此持续显示原任务的全局进度门；最终结束、显式暂停/取消或自动授权停止才释放，读取活动摘要不会创建或重试任务。
 
-`GET /tasks?limit=200&summary=true`供数据中心历史轮询，最多200条小回执，单个SQLite只读事务完成。兼容的默认`GET /tasks`及服务`list_tasks()`仍返回原完整内容；选中某任务继续`GET /tasks/{id}`读取完整日志，不删除或截断审计事实。summary行保留身份、状态、真实进度、日期、duration_ms、摘要和显示用parameters白名单（operation/mode/target_type/strategy_id/window/data_chain_version、明确链标记、来源/板块代码、单板块名称等标量；不含任务冻结大计划、成员或SHA全集）。logs只带chain_authorized/followup_queued/chain_blocked每种最新一条，按真实seq排序，details仅next_task_id/原因；足够恢复待排队/已排队/阻断状态，不能把缺失后续误显示完成。不存在的记录数保持null。完整批次子项不在历史列表展开，精细进度仍从activity与选中详情读取。
+`GET /tasks?limit=200&summary=true`供数据中心历史轮询，最多200条小回执，单个SQLite只读事务完成。兼容的默认`GET /tasks`及服务`list_tasks()`仍返回原完整内容。summary行保留身份、状态、真实进度、日期、duration_ms、摘要和显示用parameters白名单（operation/mode/target_type/strategy_id/window/data_chain_version、明确链标记、来源/板块代码、单板块名称等标量；不含任务冻结大计划、成员或SHA全集）。logs只带chain_authorized/followup_queued/chain_blocked每种最新一条，按真实seq排序，details仅next_task_id/原因；足够恢复待排队/已排队/阻断状态，不能把缺失后续误显示完成。不存在的记录数保持null。完整批次子项不在历史列表展开，精细进度仍从activity与选中详情读取。
+
+数据中心的选中任务使用 `GET /tasks/{id}?view=workbench`。返回最新最多100条显示日志（如提供 `after_seq`，先按原序号筛选），并另返全量日志数 `log_count`、独立于日志截取的 `chain_logs` 和 `sector_progress_evidence` 等原任务进度。后台状态与进度由同一个SQLite读快照生成。默认 `GET /tasks/{id}` 仍按原契约返回日志和冻结参数。选中任务采用轻量读取，留存的原始日志不受影响。
+
+`GET /data/status?view=workbench` 返回冻结门禁、安全日期、来源就绪、发布代际、模块覆盖、任务状态和最新增量范围等工作台所需字段。最新任务嵌入轻量投影且不带日志。发布文件核算单独使用 `GET /data/storage?snapshot_id={id}`，返回 `market_snapshot_id`、统计时点及与完整状态相同口径的 `summary`。核算开始前或进行中代际变化时返回409。没有发布数据时统计可用性遵循原 `summary` 口径。默认 `GET /data/status` 继续返回兼容完整投影。
 
 盘面补充任务摘要保留冻结的 `year_history`、`recent_days` 和 `revalidate_only` 标量。数据中心用这些字段与父任务标记区分当日盘面增量、历史回补和本地证据核验。
 

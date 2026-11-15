@@ -14,7 +14,7 @@ import {
   Table,
   Warning,
 } from "../../components/UI";
-import { CandleChart } from "../../components/Charts";
+import { CandleChart } from "../../components/DeferredCharts";
 import { boardLabel, NOON_BOARD_OPTIONS } from "./noonBoardPresentation";
 import { noonClock } from "./noonPresentation";
 import { noonSectorEndpoint } from "./noonSectorPresentation";

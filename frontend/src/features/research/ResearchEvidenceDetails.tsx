@@ -11,7 +11,7 @@ import {
 import type { Row } from "../../lib/api";
 import { amount, dateTime, num, percent, textValue } from "../../lib/format";
 import { Badge, Panel, Table } from "../../components/UI";
-import { CandleChart } from "../../components/Charts";
+import { CandleChart } from "../../components/DeferredCharts";
 import CopyStockCode from "../../components/CopyStockCode";
 import PageScrollEdges from "../../components/PageScrollEdges";
 import {

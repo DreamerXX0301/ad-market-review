@@ -43,6 +43,8 @@ def create_sync_request(payload: dict):
         parameters[SECTOR_AUTOMATION_PLAN] = freeze_sector_settings()
         from app.services.sync_clock import safe_completion_date
         parameters['sync_completion_date']=safe_completion_date()
+        from app.services.sync_service import INDEX_TAIL_PLAN
+        parameters['index_tail_policy'] = INDEX_TAIL_PLAN
         from app.services.line_alert_retention import VERSION as line_retention_version
         parameters['line_alert_retention_version']=line_retention_version
         from app.services.noon_retention import VERSION as noon_retention_version

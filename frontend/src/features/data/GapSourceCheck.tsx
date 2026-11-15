@@ -213,7 +213,7 @@ export default function GapSourceCheck({
         <>
           <div className="coverage-diagnosis-stats coverage-source-stats">
             <div>
-              <span>本次股票核验</span>
+              <span>已处理股票</span>
               <strong>
                 {integer(evidence.checked_stocks)}
                 <small> / {integer(evidence.planned_stocks)}</small>
@@ -254,9 +254,17 @@ export default function GapSourceCheck({
             只股票；本次计划 {integer(evidence.planned_stocks)} 只。 核验于{" "}
             {dateTime(evidence.checked_at_ms)} · 失败股票{" "}
             {integer(evidence.failed_stocks)} 只 · 重叠报价差异{" "}
-            {integer(evidence.overlap_difference_sessions)}{" "}
-            日。来源无报价不等于停牌证明；有可补报价仍需单独核验并发布新代际。
+            {integer(evidence.overlap_difference_sessions)} 日。
+            {!!evidence.conflict_gap_sessions &&
+              `有 ${integer(evidence.conflict_gap_sessions)} 个缺口日因价量冲突待核验。`}
+            来源空报价不能证明停牌；有可补报价仍需单独核验并发布新代际。
           </p>
+          {evidence.source_check_stopped && (
+            <p className="coverage-plan-caveat">
+              来源权限或限流阻断，剩余 {integer(evidence.unattempted_stocks)}{" "}
+              只股票本次未请求，保留待核验。
+            </p>
+          )}
         </>
       )}
       {(error || result.error) && (

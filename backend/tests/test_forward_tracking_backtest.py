@@ -150,6 +150,26 @@ def test_interval_recurrence_history_binding_equals_observation_reference():
     assert _prepare_forward(market,selected,start,end)==_prepare_forward(market,selected,start,end,_reuse_interval=False)
 
 
+def test_forward_mixed_period_exit_uses_own_session_across_long_window_and_holiday():
+    market=ForwardMarket(350,235,345)
+    start,end=market.days[280],market.days[349]
+    holiday=next(day for day in market.days[285:300] if date.fromisoformat(day).weekday()==4)
+    market.days.remove(holiday)
+    for quotes in market.data.values():quotes[:]=[quote for quote in quotes if quote['date']!=holiday]
+    selected={'period':'W','price_basis':'forward','definition':{'all':[
+        {'field':'close','op':'>','value':0},
+        {'field':'close','op':'>','value':0,'period':'M'},
+        {'field':'close','op':'>','value':0,'period':'D'},
+    ]}}
+    fast=_prepare_forward(market,selected,start,end,exit_ma=5)
+    reference=_prepare_forward(market,selected,start,end,exit_ma=5,_reuse_interval=False)
+    assert fast==reference
+    quotes,_,signals,_=fast
+    previous_session=max(day for day in market.days if day<holiday)
+    assert holiday not in quotes and any(signal['date']==previous_session for signal in signals)
+    assert quotes[start]['600000.SH']['exit_ma_value'] is not None
+
+
 def test_action_record_inside_interval_is_excluded_even_if_raw_flag_is_wrong():
     market=ForwardMarket();day=market.days[138]
     market.events['600000.SH'].append(action('600000.SH',day,cash=1))

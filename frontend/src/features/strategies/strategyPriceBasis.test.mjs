@@ -206,6 +206,10 @@ async function editorCase(strategy, choose) {
         },
       ];
     },
+    useRef(initialValue) {
+      const index = cursor++;
+      return (values[index] ??= { current: initialValue });
+    },
     splitUniverse: (definition) => ({
       universe: { mode: "all", st: "all" },
       definition,

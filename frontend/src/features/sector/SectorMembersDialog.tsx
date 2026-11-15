@@ -93,19 +93,16 @@ export default function SectorMembersDialog({
         {onChart && (
           <div
             className="segmented global-sector-tabs"
-            role="tablist"
+            role="group"
             aria-label="板块详情视图"
           >
             <button
-              role="tab"
-              aria-selected="false"
+              type="button"
               onClick={() => onChart(asOf)}
             >
               板块K线
             </button>
-            <button role="tab" aria-selected="true" className="active">
-              成分股
-            </button>
+            <Badge>当前查看成分股</Badge>
           </div>
         )}
         <div className="sector-members-context member-dialog-context">

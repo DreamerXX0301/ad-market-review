@@ -16,6 +16,7 @@ import {
   restoreAuctionRun,
 } from "./auctionRunLock";
 import type { AuctionRunSession } from "./auctionRunLock";
+import { auctionDiscoveryDelay } from "./auctionDiscoveryDelay";
 
 /** Runs outside page-activity gating; it only reads the existing local task. */
 export function useAuctionRunProgress(onFinished?: (task: Row) => void) {
@@ -98,6 +99,7 @@ export function useAuctionRunProgress(onFinished?: (task: Row) => void) {
     let timer: ReturnType<typeof setTimeout>;
     async function readAutomatic() {
       const startedRevision = revision.current;
+      let accepted: Row | null = null;
       try {
         const value = await api<Row>("/market/auction/automation", {
           signal: controller.signal,
@@ -108,6 +110,7 @@ export function useAuctionRunProgress(onFinished?: (task: Row) => void) {
         if (value.version !== "auction-automation-v1")
           throw Error("自动竞价设置版本不符");
         setAutomation(value);
+        accepted = value;
         const run = value.last_run;
         if (
           !currentSession.current &&
@@ -137,13 +140,18 @@ export function useAuctionRunProgress(onFinished?: (task: Row) => void) {
         if (stopped || cause.name === "AbortError") return;
       }
       if (!stopped)
-        timer = setTimeout(readAutomatic, document.hidden ? 15000 : 5000);
+        timer = setTimeout(readAutomatic, auctionDiscoveryDelay(accepted, document.hidden));
     }
     void readAutomatic();
+    const visible = () => {
+      if (!document.hidden) setRefresh((value) => value + 1);
+    };
+    document.addEventListener("visibilitychange", visible);
     return () => {
       stopped = true;
       controller.abort();
       clearTimeout(timer);
+      document.removeEventListener("visibilitychange", visible);
     };
   }, [refresh]);
   useEffect(() => {

@@ -1,6 +1,6 @@
 import { makeFuzzyMatcher } from "../../lib/fuzzySearch";
 import CopyStockCode from "../../components/CopyStockCode";
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { Check, X } from "lucide-react";
 import { post } from "../../lib/api";
 import type { Row } from "../../lib/api";
@@ -25,6 +25,7 @@ export default function AssociationDialog({
     [busy, setBusy] = useState(false),
     [error, setError] = useState("");
   const toast = useToast();
+  const pending = useRef(false);
   const matches = makeFuzzyMatcher(query);
   const visible = topics.filter((topic) => matchesTopic(topic, matches, kind));
   const selected = topics.filter((topic) => ids.includes(topic.topic_id));
@@ -36,7 +37,8 @@ export default function AssociationDialog({
     else setIds([...ids, id]);
   }
   async function save() {
-    if (!ids.length || busy) return;
+    if (!instruments.length || !ids.length || pending.current) return;
+    pending.current = true;
     setBusy(true);
     setError("");
     try {
@@ -50,14 +52,15 @@ export default function AssociationDialog({
       );
       onSaved();
       onClose();
-    } catch (failure: any) {
-      setError(failure.message);
+    } catch (failure) {
+      setError(failure instanceof Error ? failure.message : "提交关联失败，请重试。");
     } finally {
+      pending.current = false;
       setBusy(false);
     }
   }
   return (
-    <Modal title="关联多个题材 / 行业" wide onClose={() => !busy && onClose()}>
+    <Modal title="关联多个题材 / 行业" wide closeDisabled={busy} onClose={() => !pending.current && onClose()}>
       <div className="modal-body topic-association-body">
         <div className="topic-association-summary">
           <strong>已选 {instruments.length} 只股票</strong>
@@ -156,12 +159,12 @@ export default function AssociationDialog({
         {error && <ErrorBox message={error} />}
       </div>
       <div className="modal-footer">
-        <button className="btn" disabled={busy} onClick={onClose}>
+        <button className="btn" disabled={busy} onClick={() => !pending.current && onClose()}>
           取消
         </button>
         <button
           className="btn primary"
-          disabled={busy || !ids.length}
+          disabled={busy || !instruments.length || !ids.length}
           onClick={save}
         >
           {busy ? <Spinner /> : <Check size={14} />}确认追加归属

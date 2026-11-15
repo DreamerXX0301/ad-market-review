@@ -40,7 +40,7 @@ import {
   Warning,
   Warnings,
 } from "../../components/UI";
-import { CandleChart, EChart } from "../../components/Charts";
+import { CandleChart, EChart } from "../../components/DeferredCharts";
 import MarketDatePicker from "../../components/MarketDatePicker";
 import "./Market.css";
 import "./MarketOverview.css";

@@ -185,36 +185,105 @@ def _completion_display(connection, job, parameters, *, detail=False):
     return {}
 
 
-def task_view(identifier: str, after_seq: int = 0) -> dict:
+def _public_event(event):
+    details = json.loads(event['details_json'])
+    saved = dict(event)
+    saved.pop('details_json')
+    return {**saved, 'details': details, 'time': event['occurred_at_ms']}
+
+
+def _chain_events(connection, identifier):
+    events = connection.execute("""SELECT seq,occurred_at_ms,stage,message,details_json FROM job_event
+        WHERE job_id=? AND seq IN (SELECT max(seq) FROM job_event WHERE job_id=?
+          AND stage IN ('chain_authorized','followup_queued','chain_blocked') GROUP BY stage)
+        ORDER BY seq LIMIT 3""", (identifier, identifier)).fetchall()
+    logs = []
+    for event in events:
+        details = json.loads(event['details_json'])
+        small = {key: value[:500] for key, value in details.items()
+                 if key in ('next_task_id', 'reason') and isinstance(value, str)}
+        logs.append({'seq': event['seq'], 'time': event['occurred_at_ms'], 'stage': event['stage'],
+                     'message': event['message'][:160], 'details': small})
+    return logs
+
+
+_SECTOR_PROGRESS_COUNTS = ('completed_count', 'total_count', 'available_count', 'request_count',
+                           'cache_hit_count', 'failed_count', 'unrequested_count')
+_SECTOR_COVERAGE_FIELDS = ('catalog_count', 'complete_count', 'partial_count', 'collection_complete', 'complete')
+
+
+def _sector_progress_evidence(connection, identifier):
+    counts = {}
+    latest_coverage = connection.execute("""SELECT json_extract(details_json,'$.coverage') FROM job_event
+        WHERE job_id=? AND json_type(details_json,'$.coverage')='object' ORDER BY seq DESC LIMIT 1""",
+        (identifier,)).fetchone()
+    saved = json.loads(latest_coverage[0]) if latest_coverage else {}
+    coverage = {key: saved[key] for key in _SECTOR_COVERAGE_FIELDS if key in saved}
+    events = connection.execute('SELECT details_json FROM job_event WHERE job_id=? ORDER BY seq DESC',
+                                (identifier,))
+    for event in events:
+        details = json.loads(event[0])
+        for key in _SECTOR_PROGRESS_COUNTS:
+            value = details.get(key)
+            if key not in counts and (type(value) is int or
+                    (type(value) is float and value.is_integer())) and value >= 0:
+                counts[key] = int(value)
+        if len(counts) == len(_SECTOR_PROGRESS_COUNTS):
+            break
+    return {**counts, 'coverage': coverage}
+
+
+def task_view(identifier: str, after_seq: int = 0, *, view='full', log_limit=100) -> dict:
     with connect() as connection:
+        connection.execute('BEGIN')
         row = connection.execute("SELECT * FROM job WHERE job_id=?", (identifier,)).fetchone()
         if not row:
             raise HTTPException(404, "任务不存在")
         parameters = json.loads(row['parameters_json'])
         completion = _completion_display(connection, row, parameters, detail=True)
-        events = connection.execute("SELECT * FROM job_event WHERE job_id=? AND seq>? ORDER BY seq", (identifier, after_seq)).fetchall()
+        operation = parameters.get('operation')
+        projection = {}
+        if view == 'workbench':
+            events = list(reversed(connection.execute("""SELECT * FROM job_event WHERE job_id=? AND seq>?
+                ORDER BY seq DESC LIMIT ?""", (identifier, after_seq, log_limit)).fetchall()))
+            projection = {
+                'log_count': connection.execute('SELECT count(*) FROM job_event WHERE job_id=?', (identifier,)).fetchone()[0],
+                'chain_logs': _chain_events(connection, identifier),
+            }
+            if operation == 'sector_charts':
+                projection['sector_progress_evidence'] = _sector_progress_evidence(connection, identifier)
+        else:
+            events = connection.execute("SELECT * FROM job_event WHERE job_id=? AND seq>? ORDER BY seq",
+                                        (identifier, after_seq)).fetchall()
+        latest = connection.execute('SELECT message FROM job_event WHERE job_id=? ORDER BY seq DESC LIMIT 1',
+                                    (identifier,)).fetchone()
+        batch = connection.execute("""SELECT details_json FROM job_event WHERE job_id=?
+            AND json_type(details_json,'$.actual_total_batches') IS NOT NULL ORDER BY seq DESC LIMIT 1""",
+            (identifier,)).fetchone()
         from .collection_controls import protected, estimate
         stop_allowed = not protected(connection, row)
-        remaining = estimate(connection, row, now_ms()) if row['status'] in ('queued', 'running') and json.loads(row['parameters_json']).get('operation') in ('auction_snapshot', 'noon_snapshot') else None
+        remaining = estimate(connection, row, now_ms()) if row['status'] in ('queued', 'running') and operation in ('auction_snapshot', 'noon_snapshot') else None
         workspace = None
         if row['kind'] == 'increment':
             from .workspace_progress import children, summary
             workspace = summary(connection, row, children(connection, row))
     item = dict(row)
-    item.update(interactive_stop_allowed=stop_allowed, estimate=remaining, workspace=workspace)
+    item.update(interactive_stop_allowed=stop_allowed, estimate=remaining, workspace=workspace, **projection)
     item.pop("parameters_json")
-    item.update(task_id=item["job_id"], parameters=parameters, progress=100 if item["status"] in {"succeeded", "no_change", "partial"} else min(99, item["accepted_batches"]), stage=item["phase"], stage_progress=None, **completion)
-    item["logs"] = [{**dict(e), "details": json.loads(e["details_json"])} for e in events]
-    for event in item["logs"]:
-        event.pop("details_json", None)
-        event["time"] = event["occurred_at_ms"]
+    item.update(task_id=item["job_id"], parameters=_public_parameters(parameters) if view=='workbench' else parameters,
+                progress=100 if item["status"] in {"succeeded", "no_change", "partial"} else min(99, item["accepted_batches"]),
+                stage=item["phase"], stage_progress=None, **completion)
+    if view == 'workbench':
+        item['logs'] = [{'seq': event['seq'], 'time': event['occurred_at_ms'], 'stage': event['stage'],
+                         'message': event['message'], 'level': event['level']} for event in events]
+    else:
+        item['logs'] = [_public_event(event) for event in events]
     item["duration_ms"] = (item["finished_at_ms"] or now_ms()) - item["created_at_ms"]
-    item['message'] = item['logs'][-1]['message'] if item['logs'] else item['error_summary']
-    for event in reversed(item['logs']):
-        if 'actual_total_batches' in event['details']:
-            for key in ('actual_completed_batches','actual_total_batches'):
-                item[key]=event['details'].get(key)
-            break
+    item['message'] = latest['message'] if latest else item['error_summary']
+    if batch:
+        details = json.loads(batch['details_json'])
+        for key in ('actual_completed_batches','actual_total_batches'):
+            item[key] = details.get(key)
     return item
 
 
@@ -316,13 +385,7 @@ _SUMMARY_PARAMETERS = ('mode','operation','target_type','strategy_id','window','
                        'topic_code','source_code','source_name','source_id','period','version','plan_version','auto_add','scope')
 
 
-def _summary_task_view(connection,row,observed):
-    """A bounded display receipt; selected-task detail retains the full audit."""
-    item=dict(row)
-    parameters=json.loads(item['parameters_json'])
-    receipt=_activity_view(connection,row,expand_batch=False,parameters=parameters)
-    for key in ('message','strategy_name','title'):
-        if isinstance(receipt.get(key),str):receipt[key]=receipt[key][:160]
+def _public_parameters(parameters):
     public={key:value[:200] if isinstance(value,str) else value
             for key,value in parameters.items() if key in _SUMMARY_PARAMETERS and
             (value is None or isinstance(value,(str,bool,int,float)))}
@@ -330,20 +393,18 @@ def _summary_task_view(connection,row,observed):
     if isinstance(instrument,dict):
         public['instrument']={key:value[:120] for key,value in instrument.items()
                               if key in ('name','topic_code','source_code','kind') and isinstance(value,str)}
-    # One latest event per state is enough for taskChainState, preserving their
-    # sequence. Large source SHA maps and progress payloads never enter history.
-    events=connection.execute("""SELECT seq,occurred_at_ms,stage,message,details_json FROM job_event
-        WHERE job_id=? AND seq IN (SELECT max(seq) FROM job_event WHERE job_id=?
-          AND stage IN ('chain_authorized','followup_queued','chain_blocked') GROUP BY stage)
-        ORDER BY seq LIMIT 3""",(item['job_id'],item['job_id'])).fetchall()
-    logs=[]
-    for event in events:
-        details=json.loads(event['details_json'])
-        small={key:value[:500] for key,value in details.items()
-               if key in ('next_task_id','reason') and isinstance(value,str)}
-        logs.append({'seq':event['seq'],'time':event['occurred_at_ms'],'stage':event['stage'],
-                     'message':event['message'][:160],'details':small})
-    receipt.update(parameters=public,logs=logs,duration_ms=max(0,(item['finished_at_ms'] or observed)-item['created_at_ms']),
+    return public
+
+
+def _summary_task_view(connection,row,observed):
+    """A bounded display receipt; selected-task detail retains the full audit."""
+    item=dict(row)
+    parameters=json.loads(item['parameters_json'])
+    receipt=_activity_view(connection,row,expand_batch=False,parameters=parameters)
+    for key in ('message','strategy_name','title'):
+        if isinstance(receipt.get(key),str):receipt[key]=receipt[key][:160]
+    logs = _chain_events(connection, item['job_id'])
+    receipt.update(parameters=_public_parameters(parameters),logs=logs,duration_ms=max(0,(item['finished_at_ms'] or observed)-item['created_at_ms']),
                    row_count=None,accepted_rows=None,summary=True)
     return receipt
 

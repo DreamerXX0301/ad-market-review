@@ -130,7 +130,7 @@ const source = (
   .replace('"react"', JSON.stringify(hooksModule))
   .replace('"../../lib/format"', JSON.stringify(format))
   .replace('"../../components/UI"', JSON.stringify(ui))
-  .replace('"../../components/Charts"', JSON.stringify(charts))
+  .replace('"../../components/DeferredCharts"', JSON.stringify(charts))
   .replace('"../../components/CopyStockCode"', JSON.stringify(copy))
   .replace('"../../components/PageScrollEdges"', JSON.stringify(controlsProbe))
   .replace('"./ResearchFinancialValue"', JSON.stringify(financialValue))

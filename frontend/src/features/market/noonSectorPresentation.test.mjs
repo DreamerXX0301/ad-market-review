@@ -330,7 +330,7 @@ for (const [from, to] of Object.entries({
   "../../components/UI": encoded(
     "export const Badge='Badge',Empty='Empty',ErrorBox='ErrorBox',Loading='Loading',Modal='Modal',Table='Table',Warning='Warning';",
   ),
-  "../../components/Charts": encoded("export const CandleChart='CandleChart';"),
+  "../../components/DeferredCharts": encoded("export const CandleChart='CandleChart';"),
   "./noonBoardPresentation": encoded(boardCode),
   "./noonPresentation": encoded("export const noonClock=v=>v||'—';"),
   "./noonSectorPresentation": encoded(compiled),

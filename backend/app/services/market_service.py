@@ -357,24 +357,31 @@ def market_page(kind, day=None, limit=100, *, query="", page=1, page_size=None, 
         from app.services.emotion import describe_emotion
         history=market.breadth_history(day)
         current=next((item for item in history if item.get('date')==day),None)
-        previous=None;previous_day=None;universe_upper_bound=None
+        previous=None;previous_day=None
+        # Use the same Shanghai/Shenzhen universe even when this date has no
+        # retained breadth. Panel changes cannot stand in for strict comparisons.
+        master=[item for item in market.instruments(limit=10000) if item.get('kind')=='stock' and item.get('instrument_id','').endswith(('.SH','.SZ'))]
+        universe_upper_bound=len(master) if master else None
+        identities=[item for item in master if item.get('list_date') and item['list_date']<=day and (not item.get('end_date') or item['end_date']>=day)]
+        expected=len(identities) if master and all(item.get('list_date') for item in master) else None
+        scope='沪深已留存可比A股样本'
         if current:
-            # One cached series supplies both dates with the same SH/SZ scope.
-            # Do not compare it to the overview's SH/SZ/BJ aggregate.
-            master=[item for item in market.instruments(limit=10000) if item.get('kind')=='stock' and item.get('instrument_id','').endswith(('.SH','.SZ'))]
-            universe_upper_bound=len(master) if master else None
-            identities=[item for item in master if item.get('list_date') and item['list_date']<=day and (not item.get('end_date') or item['end_date']>=day)]
-            expected=len(identities) if all(item.get('list_date') for item in master) else None
             observed=current.get('observed',sum(current.get(key,0) for key in ('up','down','flat','unknown')))
-            breadth={**current,'total':observed,'expected_current_universe':expected,'missing':max(0,expected-observed) if expected is not None else None,'suspended':None,'rise_line':3000,'fall_line':500,'scope':'沪深已留存可比A股样本','universe_expected_known':expected is not None}
             calendar=market.calendar();position=calendar.index(day)
             previous_day=calendar[position-1] if position else None
             prior=next((item for item in history if item.get('date')==previous_day),None)
             if prior:
                 prior_expected=sum(item['list_date']<=previous_day and (not item.get('end_date') or item['end_date']>=previous_day) for item in master) if expected is not None else None
                 prior_observed=prior.get('observed',sum(prior.get(key,0) for key in ('up','down','flat','unknown')))
-                previous={**prior,'scope':breadth['scope'],'expected_current_universe':prior_expected,'missing':max(0,prior_expected-prior_observed) if prior_expected is not None else None}
-        else:breadth=_breadth(market,rows,day)
+                previous={**prior,'scope':scope,'expected_current_universe':prior_expected,'missing':max(0,prior_expected-prior_observed) if prior_expected is not None else None}
+        else:
+            observed=sum(symbol.endswith(('.SH','.SZ')) for symbol in indexed)
+            current={'date':day,'up':0,'down':0,'flat':0,'unknown':observed,'observed':observed,
+                     'reason':'没有留存当日沪深可比广度，现有报价不能补作涨跌方向'}
+        breadth={**current,'total':observed,'expected_current_universe':expected,
+                 'missing':max(0,expected-observed) if expected is not None else None,
+                 'suspended':None,'rise_line':3000,'fall_line':500,'scope':scope,
+                 'universe_expected_known':expected is not None}
         def pool_complete(pool,key):
             annual=reference.get('_supplement',{}).get(key,{}).get(day,{})
             source=reference.get('pool_coverage',{}).get(pool,{}) if day==reference.get('pool_trade_date') else reference.get('pool_history',{}).get(day,{}).get('coverage',{}).get(pool,{})

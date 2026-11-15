@@ -7,6 +7,7 @@ from bisect import bisect_left, bisect_right
 from copy import deepcopy
 from hashlib import sha256
 import json
+from app.analytics.market_storage import parquet_input
 
 VERSION = 'local-gap-episodes-v1'
 MAX_EPISODES = 10000
@@ -104,6 +105,8 @@ def raw_comparison(con, path, stocks):
     pairs = [(stock['instrument_id'], day) for stock in stocks for episode in stock['episodes'] for day in episode['dates']]
     if path is None or not pairs:
         return {}
+    dates = [day for _, day in pairs]
+    source = parquet_input(path, start=min(dates), end=max(dates))
     con.execute('CREATE TEMP TABLE requested_gaps AS SELECT unnest(?) instrument_id,unnest(?) date',
                 [[pair[0] for pair in pairs], [pair[1] for pair in pairs]])
     valid = """open_price IS NOT NULL AND high_price IS NOT NULL AND low_price IS NOT NULL AND close_price IS NOT NULL
@@ -116,7 +119,7 @@ def raw_comparison(con, path, stocks):
                ("""+valid+""") is_valid FROM read_parquet(?) WHERE thscode IN (SELECT DISTINCT instrument_id FROM requested_gaps))
         SELECT wanted.instrument_id,wanted.date,count(raw.thscode) copies,bool_and(raw.is_valid) is_valid
         FROM requested_gaps wanted LEFT JOIN raw ON wanted.instrument_id=raw.thscode AND wanted.date=raw.date
-        GROUP BY wanted.instrument_id,wanted.date""", [str(path)]).fetchall()
+        GROUP BY wanted.instrument_id,wanted.date""", [source]).fetchall()
     return {(symbol, day): {'valid_quote': copies == 1 and valid is True, 'row_count': copies} for symbol, day, copies, valid in records}
 
 
@@ -149,7 +152,7 @@ def overlay_remote_verification(report, evidence):
     if any(evidence.get(key) != report.get(key) for key in ('snapshot_id', 'source_signature')) or evidence.get('diagnosis_id') != diagnosis['diagnosis_id']:
         diagnosis['source_verification_stale'] = True
         return result
-    allowed = {'source_no_quote', 'local_missing', 'partial', 'failed', 'matched', 'local_difference'}
+    allowed = {'source_no_quote', 'local_missing', 'partial', 'failed', 'matched', 'local_difference', 'source_conflict'}
     records = evidence.get('gaps', {})
     for stock in diagnosis.get('stocks', []):
         for episode in stock['episodes']:
@@ -169,5 +172,6 @@ def overlay_remote_verification(report, evidence):
     diagnosis['source_verification_stale'] = False
     diagnosis['source_verification_summary']={key:evidence.get(key) for key in (
         'source','checked_at_ms','receipt_id','receipt_sha256','planned_stocks','checked_stocks','failed_stocks',
-        'checked_sessions','fillable_sessions','source_absent_sessions','overlap_difference_sessions','publication_changed')}
+        'checked_sessions','fillable_sessions','source_absent_sessions','overlap_difference_sessions',
+        'conflict_gap_sessions','publication_changed')}
     return result

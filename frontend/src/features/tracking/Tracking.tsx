@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { visibleIndicatorData } from "../../lib/indicatorVisibility";
 import {
   Check,
@@ -184,6 +184,7 @@ function PolicyEditor({
     [reason, setReason] = useState(""),
     [busy, setBusy] = useState(false),
     [error, setError] = useState("");
+  const saving = useRef(false);
   const toast = useToast();
   const merged = [
     ...fields,
@@ -202,6 +203,8 @@ function PolicyEditor({
         : field,
     );
   async function save() {
+    if (saving.current) return;
+    saving.current = true;
     setBusy(true);
     setError("");
     try {
@@ -244,9 +247,10 @@ function PolicyEditor({
         toast("本轮政策已更新，入池基准保留；手动核对后判断提醒与结束");
       onSaved();
       onClose();
-    } catch (e: any) {
-      setError(e.message);
+    } catch (failure) {
+      setError(failure instanceof Error ? failure.message : "保存跟踪政策失败，请重试。");
     } finally {
+      saving.current = false;
       setBusy(false);
     }
   }
@@ -257,10 +261,11 @@ function PolicyEditor({
           ? `提醒与结束条件 · ${row.name || row.code}`
           : `默认提醒与结束条件 · ${strategy?.name || row.name}`
       }
-      onClose={onClose}
+      onClose={() => !saving.current && onClose()}
+      closeDisabled={busy}
       wide
     >
-      <div className="modal-body">
+      <div className="modal-body" inert={busy || undefined}>
         <label className="narrow-field">
           跟踪期限 · 市场交易日
           <input
@@ -427,7 +432,7 @@ function PolicyEditor({
         {error && <ErrorBox message={error} />}
       </div>
       <div className="modal-footer">
-        <button className="btn" onClick={onClose}>
+        <button className="btn" disabled={busy} onClick={onClose}>
           取消
         </button>
         <button className="btn primary" disabled={busy} onClick={save}>
@@ -461,6 +466,7 @@ function StockTracking({
     [detail, setDetail] = useState<Row | null>(null),
     [remove, setRemove] = useState<Row | null>(null),
     [removeReason, setRemoveReason] = useState(""),
+    [removeError, setRemoveError] = useState(""),
     [busy, setBusy] = useState(""),
     [error, setError] = useState("");
   const query = new URLSearchParams({
@@ -528,6 +534,18 @@ function StockTracking({
     hotFilter.enabled ||
     (tab === "active" && triggered),
   );
+  function resetFilters() {
+    setStrategyId("");
+    setTriggered(false);
+    setTopicIds([]);
+    setTopicMatch("any");
+    setStockQuery("");
+    setIncludeUnknown(false);
+    hotFilter.setEnabled(false);
+  }
+  const resetFilterAction = hasFilters ? (
+    <button type="button" className="btn small" onClick={resetFilters}>清空跟踪筛选</button>
+  ) : undefined;
   const toast = useToast();
   async function review() {
     setBusy("review");
@@ -555,8 +573,17 @@ function StockTracking({
       setError(e.message);
     }
   }
+  const removing = useRef(false);
+  function closeRemove() {
+    if (!removing.current) {
+      setRemove(null);
+      setRemoveError("");
+    }
+  }
   async function doRemove() {
-    if (!remove) return;
+    if (!remove || busy || removing.current) return;
+    removing.current = true;
+    setRemoveError("");
     setBusy("remove");
     try {
       await post(`/tracking-rounds/${remove.round_id}/remove`, {
@@ -567,9 +594,10 @@ function StockTracking({
       setRemove(null);
       result.reload();
       eventsResult.reload();
-    } catch (e: any) {
-      setError(e.message);
+    } catch (failure) {
+      setRemoveError(failure instanceof Error ? failure.message : "移出跟踪池失败，请重试。");
     } finally {
+      removing.current = false;
       setBusy("");
     }
   }
@@ -826,6 +854,7 @@ function StockTracking({
                   onClick={() => {
                     setRemove(r);
                     setRemoveReason("");
+                    setRemoveError("");
                   }}
                 >
                   <Trash2 size={14} />
@@ -874,6 +903,7 @@ function StockTracking({
             ? "暂无结束轮次"
             : "还没有跟踪中的股票"
       }
+      emptyAction={resetFilterAction}
       emptyDescription={
         hasFilters
           ? "可切换策略或调整搜索及筛选条件。"
@@ -1107,6 +1137,7 @@ function StockTracking({
               },
             ]}
             emptyTitle={hasFilters ? "没有匹配的触发提醒" : "还没有提醒触发"}
+            emptyAction={resetFilterAction}
             emptyDescription={
               hasFilters
                 ? "可切换策略或调整搜索及筛选条件。"
@@ -1119,6 +1150,7 @@ function StockTracking({
             groups={stockGroups}
             businessDate={browseData?.business_date}
             hasFilters={hasFilters}
+            onResetFilters={hasFilters ? resetFilters : undefined}
             onStockNavigate={openStockFromGroup}
             renderRoundTable={(matchingRounds, orderedGroups) =>
               renderRoundTable(
@@ -1240,13 +1272,14 @@ function StockTracking({
         </Modal>
       )}
       {remove && (
-        <Modal title="移出跟踪池" onClose={() => setRemove(null)}>
+        <Modal title="移出跟踪池" onClose={closeRemove} closeDisabled={busy === "remove"}>
           <div className="modal-body">
             <p>结束「{remove.name}」本轮跟踪，记录和历史事件会保留。</p>
             <label>
               移出原因
               <input
                 value={removeReason}
+                readOnly={busy === "remove"}
                 onChange={(e) => setRemoveReason(e.target.value)}
                 placeholder="例如：暂不继续观察"
               />
@@ -1254,17 +1287,18 @@ function StockTracking({
             <Warning>
               同时设置忽略，后续选股不会悄悄重新加入。可以在结束历史中解除。
             </Warning>
+            {removeError && <ErrorBox message={removeError} />}
           </div>
           <div className="modal-footer">
-            <button className="btn" onClick={() => setRemove(null)}>
+            <button className="btn" disabled={busy === "remove"} onClick={closeRemove}>
               取消
             </button>
             <button
               className="btn danger"
-              disabled={busy === "remove"}
+              disabled={!!busy}
               onClick={doRemove}
             >
-              确认移出
+              {busy === "remove" ? "正在移出…" : "确认移出"}
             </button>
           </div>
         </Modal>

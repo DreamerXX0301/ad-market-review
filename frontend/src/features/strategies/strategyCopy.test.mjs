@@ -222,8 +222,12 @@ const text = (node) =>
       : node?.props
         ? text(node.props.children)
         : "";
-async function editorCase(strategy, { save = true, modify = false } = {}) {
+async function editorCase(
+  strategy,
+  { save = true, modify = false, rejectFirst = false } = {},
+) {
   let cursor = 0;
+  let rejectPending;
   const values = [],
     sent = [];
   const components = Object.fromEntries(
@@ -258,6 +262,10 @@ async function editorCase(strategy, { save = true, modify = false } = {}) {
         },
       ];
     },
+    useRef(initial) {
+      const index = cursor++;
+      return (values[index] ??= { current: initial });
+    },
     emptyTradeRules: () => ({ entry: null, exit: null }),
     // Scope validation has its own domain suites; payload tests need a stable
     // validator while retaining the actual rule normalization and save handler.
@@ -265,6 +273,11 @@ async function editorCase(strategy, { save = true, modify = false } = {}) {
     useToast: () => () => {},
     post: async (path, body) => {
       sent.push({ method: "POST", path, body });
+      if (rejectFirst && sent.length === 1) {
+        await new Promise((_, reject) => {
+          rejectPending = reject;
+        });
+      }
       return { strategy_id: "new-fixture", version: 1 };
     },
     patch: async (path, body) => {
@@ -325,10 +338,43 @@ async function editorCase(strategy, { save = true, modify = false } = {}) {
     tree = render();
   }
   if (save) {
-    await children(tree)
-      .find((node) => node.type === "button" && text(node).includes("保存策略"))
-      .props.onClick();
-    assert.equal(sent.length, 1);
+    const saveButton = (rendered) =>
+      children(rendered).find(
+        (node) => node.type === "button" && text(node).includes("保存策略"),
+      );
+    const onClick = saveButton(tree).props.onClick;
+    const pending = onClick();
+    await onClick();
+    assert.equal(sent.length, 1, "a second submit before rerender sends one request");
+    if (rejectFirst) {
+      const busy = render();
+      assert.equal(busy.props.closeDisabled, true);
+      busy.props.onClose();
+      assert.equal(closed, 0, "waiting for the receipt keeps the editor open");
+      rejectPending(Error("独立模拟版本冲突"));
+      await pending;
+      const failed = render();
+      assert.equal(failed.props.closeDisabled, false);
+      assert.equal(saved, 0);
+      assert.equal(closed, 0);
+      assert.equal(
+        children(failed).find((node) => node.type === components.ErrorBox).props
+          .message,
+        "独立模拟版本冲突",
+      );
+      assert.equal(
+        children(failed).find(
+          (node) =>
+            node.type === "input" && node.props.placeholder?.startsWith("例如"),
+        ).props.value,
+        "我调整的副本",
+      );
+      await saveButton(failed).props.onClick();
+      assert.equal(sent.length, 2);
+      assert.deepEqual(sent[1], sent[0], "retry submits the retained draft");
+    } else {
+      await pending;
+    }
     assert.equal(saved, 1);
     assert.equal(closed, 1);
   } else {
@@ -364,7 +410,10 @@ assert.deepEqual(
     split.universe,
   ),
 );
-const adjusted = await editorCase(strategyCopyDraft(source), { modify: true });
+const adjusted = await editorCase(strategyCopyDraft(source), {
+  modify: true,
+  rejectFirst: true,
+});
 assert.equal(adjusted.body.name, "我调整的副本");
 assert.equal(adjusted.body.policy.duration_sessions, 90);
 assert.deepEqual(adjusted.body.hot_universe, {

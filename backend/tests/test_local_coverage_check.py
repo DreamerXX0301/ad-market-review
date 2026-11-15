@@ -65,6 +65,8 @@ def test_local_verification_counts_stock_opportunities_and_keeps_no_quote_unknow
     daily=report['daily']
     assert daily['observed_count']==4 and daily['expected_count']==5
     assert daily['unquoted_sessions']==1 and daily['gap_stock_count']==1
+    assert daily['gap_diagnosis']['market_unquoted_dates']==[]
+    assert daily['gap_diagnosis']['market_calendar_count']==len(DAYS)
     assert daily['gaps'][0]['instrument_id']==A and daily['gaps'][0]['dates']==[DAYS[1]]
     assert daily['gaps'][0]['classification']=='unquoted_unknown'
     assert daily['unknown_identities'][0]['instrument_id']==C
@@ -74,6 +76,18 @@ def test_local_verification_counts_stock_opportunities_and_keeps_no_quote_unknow
     assert report['quality']=='partial'
     assert [event[3]['actual_completed_batches'] for event in events]==list(range(8))
     assert all(event[3]['actual_total_batches']==7 for event in events)
+
+
+def test_a_full_missing_calendar_session_is_separate_from_stock_coverage(local_market, tmp_path):
+    market, directory = local_market
+    frame = pd.read_parquet(directory/'daily.parquet')
+    missing = tmp_path/'missing-day.parquet'
+    frame[frame['date'] != DAYS[1]].to_parquet(missing)
+    with check.duckdb.connect(':memory:') as connection:
+        result = check._daily(connection, missing, market.reference(), DAYS[0], DAYS[-1])
+    assert result['gap_diagnosis']['market_unquoted_dates'] == [DAYS[1]]
+    assert result['gap_diagnosis']['market_calendar_count'] == len(DAYS)
+    assert result['unquoted_sessions'] == 2
 
 
 def test_listing_denominator_excludes_indices_and_quote_ratio_has_explicit_scope(local_market):
@@ -345,3 +359,24 @@ def test_action_problem_items_are_bounded_and_unknown_date_cannot_pass_window(lo
     assert result['window_ready'] is False and result['unscoped_date_rows']==25
     assert result['file_invalid_rows']==25 and result['items_truncated'] is True
     assert len(result['special_items'])+len(result['invalid_items'])==20
+
+
+def test_gap_comparison_accepts_verified_partition_descriptor(tmp_path):
+    from app.analytics.market_storage import write_partitions
+
+    published = tmp_path/'published'
+    generation = 'market-'+'1'*24
+    stage = published/generation
+    stage.mkdir(parents=True)
+    with check.duckdb.connect(':memory:') as connection:
+        connection.execute('''CREATE TABLE raw(thscode VARCHAR, date_ms BIGINT, open_price DOUBLE,
+            high_price DOUBLE, low_price DOUBLE, close_price DOUBLE, volume DOUBLE, turnover DOUBLE)''')
+        first = int(datetime.fromisoformat(DAYS[0]).replace(tzinfo=ZoneInfo('Asia/Shanghai')).timestamp()*1000)
+        connection.execute('INSERT INTO raw VALUES (?,?,?,?,?,?,?,?)', [A,first,10,11,9,10,100,1000])
+        write_partitions(connection,'raw','raw-daily.parquet',published,stage,generation)
+        descriptor=stage/'raw-daily.manifest.json'
+        requested=[{'instrument_id':A,'episodes':[{'dates':[DAYS[0],DAYS[1]]}]}]
+        proof=check.gap_diagnosis.raw_comparison(connection, descriptor, requested)
+    assert descriptor.is_file()
+    assert proof[(A,DAYS[0])]=={'valid_quote':True,'row_count':1}
+    assert proof[(A,DAYS[1])]=={'valid_quote':False,'row_count':0}

@@ -7,7 +7,7 @@ let cursor=0,pending=[],timerId=0,activity={tasks:[],error:"",clock:null};
 const same=(a,b)=>a?.length===b?.length&&a.every((value,i)=>Object.is(value,b[i]));
 globalThis.__auctionHooks={useState(initial){const i=cursor++;if(!(i in states))states[i]=typeof initial==="function"?initial():initial;return[states[i],value=>states[i]=typeof value==="function"?value(states[i]):value];},useRef(initial){const i=cursor++;return refs[i]||=({current:initial});},useEffect(fn,deps){const i=cursor++;if(!effects[i]||!same(effects[i].deps,deps))pending.push(()=>{effects[i]?.cleanup?.();effects[i]={deps,cleanup:fn()};});}};
 globalThis.localStorage={getItem:key=>storage.get(key)||null,setItem:(key,value)=>storage.set(key,value),removeItem:key=>storage.delete(key)};
-globalThis.document={hidden:false};
+globalThis.document={hidden:false,addEventListener:(...args)=>window.addEventListener(...args),removeEventListener:(...args)=>window.removeEventListener(...args)};
 globalThis.window={addEventListener(key,fn){if(!listeners.has(key))listeners.set(key,new Set());listeners.get(key).add(fn);},removeEventListener(key,fn){listeners.get(key)?.delete(fn);},dispatchEvent(event){for(const fn of listeners.get(event.type)||[])fn(event);}};
 globalThis.__auctionAPI={api:(path,options)=>new Promise((resolve,reject)=>requests.push({path,options,resolve,reject,answered:false})),post(){throw Error('The discovery/progress hook may only GET existing tasks');}};
 globalThis.__auctionActivity=()=>activity;
@@ -15,7 +15,7 @@ const realTimeout=globalThis.setTimeout,realClear=globalThis.clearTimeout;
 globalThis.setTimeout=(fn,delay)=>{timers.set(++timerId,{fn,delay});return timerId;};globalThis.clearTimeout=id=>timers.delete(id);
 async function compile(name,jsx=false){return ts.transpileModule(await fs.readFile(new URL(name,import.meta.url),"utf8"),{compilerOptions:{module:ts.ModuleKind.ES2022,target:ts.ScriptTarget.ES2022,...(jsx?{jsx:ts.JsxEmit.ReactJSX}:{})}}).outputText;}
 const sessionModule=encode(await compile("./auctionRunLock.ts"));
-const imports={"./CollectionEstimate":encode("export default function Estimate(){return null;}"),react:encode("export const {useState,useRef,useEffect}=globalThis.__auctionHooks;"),"../lib/api":encode("export const {api,post}=globalThis.__auctionAPI;"),"./taskActivity":encode("export const useTaskActivity=()=>globalThis.__auctionActivity();export const refreshTaskActivity=()=>{};"),"./auctionRunLock":sessionModule,"../lib/format":encode("export const dateTime=String,duration=String;")};
+const imports={"./CollectionEstimate":encode("export default function Estimate(){return null;}"),react:encode("export const {useState,useRef,useEffect}=globalThis.__auctionHooks;"),"../lib/api":encode("export const {api,post}=globalThis.__auctionAPI;"),"./taskActivity":encode("export const useTaskActivity=()=>globalThis.__auctionActivity();export const refreshTaskActivity=()=>{};"),"./auctionRunLock":sessionModule,"./auctionDiscoveryDelay":encode(await compile("./auctionDiscoveryDelay.ts")),"../lib/format":encode("export const dateTime=String,duration=String;")};
 let source=await compile("./AuctionProgressContent.tsx",true);
 for(const match of [...source.matchAll(/from (["'])([^"']+)\1/g)])source=source.replace(match[0],"from "+JSON.stringify(imports[match[2]]||import.meta.resolve(match[2])));
 const {useAuctionRunProgress}=await import(encode(source));
@@ -63,5 +63,6 @@ assert.equal(readAuctionRun().taskId,'waiting','opening during automatic retry w
 request('/tasks/waiting').resolve(task('waiting','failed'));await flush();request(automaticPath).resolve(settings({date:day,job_id:'waiting',state:'failed',attempts:3,max_attempts:3,automatic_control:false}));await flush();render();render();
 assert.equal(readAuctionRun(),null,'exhausted retries finally release');
 assert.ok(requests.every(row=>row.path===automaticPath||row.path.startsWith('/tasks/')||row.path.startsWith('/market/auction?')));
+const beforeWake=requests.length;window.dispatchEvent(new Event('visibilitychange'));render();assert.ok(requests.slice(beforeWake).some(row=>row.path===automaticPath),'returning to the browser rechecks the authoritative schedule immediately');
 effects.forEach(effect=>effect?.cleanup?.());globalThis.setTimeout=realTimeout;globalThis.clearTimeout=realClear;
 console.log('Auction global progress: no empty discovery lock, cross-page existing-task discovery, same-job retry wait, explicit stop, stale non-revival, uncertain POST and exhausted retries passed');

@@ -1,7 +1,7 @@
 import { useState } from "react";
 import type { Row } from "../../lib/api";
 import { integer } from "../../lib/format";
-import { EChart } from "../../components/Charts";
+import { EChart } from "../../components/DeferredCharts";
 import { Panel } from "../../components/UI";
 import { MetricHelp } from "./MetricHelp";
 import { marketMoney } from "./marketPresentation";

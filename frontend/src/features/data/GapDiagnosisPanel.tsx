@@ -26,6 +26,17 @@ export function GapDiagnosisOverview({
           {integer(diagnosis.episode_count)}{" "}
           个连续区间；两个模块引用同一份结果，不重复计算缺口。
         </p>
+        {Array.isArray(diagnosis.market_unquoted_dates) ? (
+          <p>
+            已留存日历 {integer(diagnosis.market_calendar_count)} 日，其中{" "}
+            {integer(diagnosis.market_unquoted_dates.length)}{" "}
+            日没有任何有效唯一报价。
+            {diagnosis.market_unquoted_dates.length > 0 &&
+              ` ${diagnosis.market_unquoted_dates.slice(0, 8).join("、")}${diagnosis.market_unquoted_dates.length > 8 ? "…" : ""}`}
+          </p>
+        ) : (
+          <p>整日无有效报价范围待本地核验。</p>
+        )}
       </div>
       {onOpen && (
         <button className="btn small" onClick={onOpen}>

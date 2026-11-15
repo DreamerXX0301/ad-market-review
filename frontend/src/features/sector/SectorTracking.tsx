@@ -1,5 +1,5 @@
 import { makeFuzzyMatcher } from "../../lib/fuzzySearch";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { RefreshCw, Settings2, Trash2, Users } from "lucide-react";
 import { list, post, requestKey, useApi } from "../../lib/api";
 import type { Row } from "../../lib/api";
@@ -47,8 +47,10 @@ export default function SectorTracking({
     [defaultPolicy, setDefaultPolicy] = useState<Row | null>(null),
     [remove, setRemove] = useState<Row | null>(null),
     [reason, setReason] = useState(""),
+    [removeError, setRemoveError] = useState(""),
     [busy, setBusy] = useState(""),
     [error, setError] = useState("");
+  const removing = useRef(false);
   useEffect(() => {
     if (initialStrategyId) setStrategyId(initialStrategyId);
   }, [initialStrategyId]);
@@ -113,19 +115,27 @@ export default function SectorTracking({
       setBusy("");
     }
   }
+  function closeRemove() {
+    if (!removing.current) {
+      setRemove(null);
+      setRemoveError("");
+    }
+  }
   async function removeRound() {
-    if (!remove) return;
+    if (!remove || busy || removing.current) return;
+    removing.current = true;
     setBusy("remove");
-    setError("");
+    setRemoveError("");
     try {
       await post(`/sector-tracking-rounds/${remove.round_id}/remove`, {
         reason: reason.trim() || "手动移除",
       });
       setRemove(null);
       refresh();
-    } catch (e: any) {
-      setError(e.message);
+    } catch (failure) {
+      setRemoveError(failure instanceof Error ? failure.message : "移除板块跟踪失败，请重试。");
     } finally {
+      removing.current = false;
       setBusy("");
     }
   }
@@ -375,6 +385,7 @@ export default function SectorTracking({
                         onClick={() => {
                           setRemove(row);
                           setReason("");
+                          setRemoveError("");
                         }}
                       >
                         <Trash2 size={14} />
@@ -459,7 +470,8 @@ export default function SectorTracking({
       {remove && (
         <Modal
           title={`移除板块跟踪 · ${remove.name}`}
-          onClose={() => setRemove(null)}
+          onClose={closeRemove}
+          closeDisabled={busy === "remove"}
         >
           <div className="modal-body">
             <Warning>
@@ -469,13 +481,15 @@ export default function SectorTracking({
               结束原因
               <input
                 value={reason}
+                readOnly={busy === "remove"}
                 onChange={(e) => setReason(e.target.value)}
                 placeholder="手动移除"
               />
             </label>
+            {removeError && <ErrorBox message={removeError} />}
           </div>
           <div className="modal-footer">
-            <button className="btn" onClick={() => setRemove(null)}>
+            <button className="btn" disabled={busy === "remove"} onClick={closeRemove}>
               取消
             </button>
             <button
@@ -483,7 +497,7 @@ export default function SectorTracking({
               disabled={!!busy}
               onClick={removeRound}
             >
-              {busy === "remove" && <Spinner />}确认移除
+              {busy === "remove" ? "正在移除…" : "确认移除"}
             </button>
           </div>
         </Modal>

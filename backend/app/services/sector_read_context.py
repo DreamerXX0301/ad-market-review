@@ -52,7 +52,8 @@ def planning_scope(market, day, *, plans=None, catalog=None, calendar=None, stat
     calendar = market.calendar() if calendar is None else calendar
     if plans is None:
         catalog = _catalog(reference)[0] if catalog is None else catalog
-        plans = [_plan_from_inputs(status, set(calendar), catalog, code, day) for code in sorted(catalog)]
+        calendar_days = set(calendar)
+        plans = [_plan_from_inputs(status, calendar_days, catalog, code, day) for code in sorted(catalog)]
     if len(plans) > 800:
         raise ValueError('板块读取上下文超过800个目录保护上限')
     context = _Planning(market, day, plans, calendar, status, reference)

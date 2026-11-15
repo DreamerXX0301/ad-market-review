@@ -251,3 +251,24 @@
   font-size: var(--workbench-type-caption, 11px);
   line-height: 1.8;
 }
+.topic-editor-form {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.topic-editor-form .modal-footer {
+  flex-shrink: 0;
+}
+
+@media (max-width: 520px) {
+  .topics-workspace > .section-intro {
+    align-items: stretch;
+  }
+
+  .topics-workspace > .section-intro > .button-group {
+    align-self: stretch;
+    justify-content: flex-start;
+    flex-wrap: wrap;
+  }
+}
