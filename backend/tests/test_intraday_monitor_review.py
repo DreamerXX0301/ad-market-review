@@ -142,7 +142,7 @@ def test_quote_can_remain_visible_when_monitoring_levels_are_unavailable(isolate
     monkeypatch.setattr(monitor, '_head', lambda _: None)
     monkeypatch.setattr(monitor, '_preconditions', lambda *_: (True, None))
     monkeypatch.setattr(monitor, '_worker_alive', lambda *_: True)
-    monkeypatch.setattr(monitor, '_universe', lambda *_: (
+    monkeypatch.setattr(monitor, '_universe', lambda *_, **__: (
         [dict(instrument_id=SYMBOL, name='fixture', code='600001', origins=['watchlist'],
               strategy_count=0, manual_count=1)],
         dict(tracking=0, watchlist=1, manual_lines=1, stocks=1, eligible=1, excluded=0)))

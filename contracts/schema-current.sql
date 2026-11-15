@@ -48,6 +48,7 @@
 -- 045_intraday_monitor.sql sha256=9d259d28ec6100d831d71949673b722354a31014611c7f852c50585cb37cb6fe
 -- 046_news_closed_market_window.sql sha256=7052051bfa1c8c724c5c28846b6c951309736894afc922244730dbb8a18bab8f
 -- 047_selection_candidate_packed_evidence.sql sha256=5d26979f346abd17521ebfce397dc1928e4f137f167f9d9608d511f2e4255508
+-- 048_intraday_core_plan.sql sha256=c2c363f83119c78ebc8e491b93c431e1035b978f857c014b0405f9606ce2d7f7
 PRAGMA foreign_keys=ON;
 PRAGMA recursive_triggers=ON;
 BEGIN IMMEDIATE;
@@ -271,6 +272,23 @@ CREATE TABLE dataset_snapshot (
   CHECK(data_begin<=data_end),
   CHECK(price_basis NOT IN ('forward','backward') OR adjustment_anchor IS NOT NULL),
   CHECK(state<>'published' OR (published_at_ms IS NOT NULL AND quality<>'invalid'))
+) STRICT;
+
+CREATE TABLE intraday_core_plan (
+    trade_date TEXT PRIMARY KEY CHECK(date(trade_date, '+0 days') IS trade_date),
+    basis_date TEXT NOT NULL CHECK(date(basis_date, '+0 days') IS basis_date AND basis_date < trade_date),
+    market_snapshot_id TEXT NOT NULL,
+    created_at_ms INTEGER NOT NULL,
+    payload_json TEXT NOT NULL CHECK(json_valid(payload_json) AND length(payload_json) <= 16384),
+    closing_json TEXT CHECK(closing_json IS NULL OR (json_valid(closing_json) AND length(closing_json) <= 8192))
+) STRICT;
+
+CREATE TABLE intraday_core_sample (
+    trade_date TEXT NOT NULL REFERENCES intraday_core_plan(trade_date) ON DELETE CASCADE,
+    instrument_id TEXT NOT NULL,
+    slot_key TEXT NOT NULL,
+    payload_json TEXT NOT NULL CHECK(json_valid(payload_json) AND length(payload_json) <= 8192),
+    PRIMARY KEY(trade_date, instrument_id, slot_key)
 ) STRICT;
 
 CREATE TABLE intraday_monitor_baseline (

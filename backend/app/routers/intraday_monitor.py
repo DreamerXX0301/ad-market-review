@@ -27,6 +27,13 @@ def board_observations(date: str | None = None):
     return read_monitor_boards(date)
 
 
+@router.get('/core-plan')
+def core_plan(date: str | None = None):
+    from app.services.intraday_core_plan import read_core_plan
+
+    return read_core_plan(date)
+
+
 @router.get('/events')
 def events(date: str | None = None, limit: int = Query(200, ge=1, le=500)):
     return service.read_events(date, limit)

@@ -20,6 +20,7 @@
 | `GET /intraday-monitor/summary` | 当前服务日期、`server_now_ms/enabled/total/unread_count/items`，最多5条，不扫描股票历史 |
 | `GET /intraday-monitor/revision` | 返回上海日期与总览版本，读取批次和配置摘要。完整总览包含同一版本字段 |
 | `GET /intraday-monitor/board-observations?date=` | 按上海日期读取最近一档已留存盘中观察及必要的上一比较档，返回 `date/snapshot_id/observed_at/source_label/items/notice`。不请求行情或创建提醒 |
+| `GET /intraday-monitor/core-plan?date=` | 只读当日或指定已留存计划，返回 `date/available_dates/plan/reason`，周末默认回看最近计划。没有计划时 `plan=null` |
 | `GET /intraday-monitor/events?date=&limit=` | 按事件实际交易日读取，limit 1..500，默认200；独立返回date、chart_as_of、total、unread_count与items |
 | `PUT /intraday-monitor/settings` | 完整提交 `expected_revision/enabled/scopes/manual_enabled/automatic_enabled`；返回完整已保存配置；不立即采集 |
 | `POST /intraday-monitor/events/read` | 显式提交1..200个event_ids，仅将这些卡的当前版本标记已读；GET不修改已读 |
@@ -69,3 +70,13 @@
 普通采样保留最近20个真实交易日，事件保留最近60个真实交易日（均含当前交易日）；事件引用的整批来源保护至事件到期。唯一worker在采样发布后及空闲维护时分批清理，清理每文件先登记pending、删除后登记removed，硬中断可按原路径/SHA恢复。未完成/暂停任务、备份引用受保护；不按目录年龄扫描删除，不每10分钟VACUUM。SQLite删除只回收可复用页，不承诺物理文件即时缩小。
 
 标准备份按捕获SQLite精确枚举quote/raw闭包并核验SHA；恢复关闭盘中监控并递增修订，清除可重建的当前状态/基准，保留事件与来源证据。密钥外置；新安装、独立预览和恢复副本均不继承自动采集授权。真实盘中时效须在交易时段验收，合成测试和休市快照不能替代。
+
+## 今日核心计划 `intraday-core-plan-v1`
+
+已开启原监控时，唯一worker复用原日历回执和发布代际。空闲时可提前计算最近发布日的候选小摘要，摘要未绑定观察日，不进入采样；正式日历核验当日与前一发布交易日相邻后才冻结计划。单日冻结一个题材与最多两只候选。来源为现有市场情绪候选与原发布SHA核验的扶摇完整成员目录。新冻结批次可追加候选，原范围按股票去重、优先保留并沿用容量限制。旧冻结参数不扩大范围。新增 `core_plan` 一种股票来源，配置 `scopes` 字段不变。
+
+`plan` 含 `basis_date/source_snapshot_id/created_at_ms/topic/market_gate/candidates`。每个候选有预先冻结的 `observation_price/maximum_price/invalidation_price`、规则与依据。近端支撑有效且位于风险线与前收之间时，最高价取前收与观察价上方一个风险距离的较低值；否则独立用核验前收作观察位，最高价取前收上方一个风险距离。最高价向下取整至分。缺可比前收或风险线不生成观察区间。这些是公开观察条件，尚未验证为交易模型。
+
+`status` 返回状态、解释、采样价及实际接收时间、可比题材时刻。个股状态只用同日相邻十分钟股票采样，缺档、超价、单一价格疑点或来源时间不前进会断开确认。题材使用已留存相邻盘中观察原快照，上午至午后不拼接，实际题材证据时刻不晚于个股采样。板块至少5只有效样本、可比成员覆盖至少60%，原成员须完整。核对昨日已确认领涨组的可比上涨反馈，缺必要证据保持等待或未知。确认只表示观测条件满足，盘后 `review` 另附实际收盘和首次观察满足时间。历史回看保留错过采样的缺口，未读到同日原发布时不使用更晚日期行情回填。
+
+迁移048新增计划表和紧凑采样证据表。个股摘要含原采样批次、源时钟与当时题材快照 SHA，不改变普通采集或原提醒的留存。计划及小摘要保留最近60个计划日，由唯一worker分批清理；备份随既有SQLite。显示和查历史不触发采集或写入，不修改自选、跟踪和原盘后提醒。

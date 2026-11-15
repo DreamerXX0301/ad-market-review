@@ -1,7 +1,7 @@
 {
   "source": "repository migrations applied to disposable in-memory SQLite",
   "runtime_initialization": "python -m app.cli migrate",
-  "migration_version": 47,
+  "migration_version": 48,
   "migrations": [
     {
       "name": "001_initial.sql",
@@ -186,15 +186,19 @@
     {
       "name": "047_selection_candidate_packed_evidence.sql",
       "sha256": "5d26979f346abd17521ebfce397dc1928e4f137f167f9d9608d511f2e4255508"
+    },
+    {
+      "name": "048_intraday_core_plan.sql",
+      "sha256": "c2c363f83119c78ebc8e491b93c431e1035b978f857c014b0405f9606ce2d7f7"
     }
   ],
   "counts": {
-    "table": 94,
+    "table": 96,
     "index": 57,
     "view": 1,
     "trigger": 159
   },
-  "schema_sha256": "f1e8065c87e11a94eba84a62799e1b7f905481e40de6a3993de70d8db6e68093",
+  "schema_sha256": "11ceac9f811b5e1c1d2e3b8afc278448697f244f3618e6f07f31f886cd62d7f6",
   "tables": {
     "_schema_migration": {
       "columns": [
@@ -2230,6 +2234,109 @@
         "retain_published_snapshot_metadata",
         "snapshot_ready_coverage"
       ]
+    },
+    "intraday_core_plan": {
+      "columns": [
+        {
+          "cid": 0,
+          "name": "trade_date",
+          "type": "TEXT",
+          "notnull": 1,
+          "dflt_value": null,
+          "pk": 1
+        },
+        {
+          "cid": 1,
+          "name": "basis_date",
+          "type": "TEXT",
+          "notnull": 1,
+          "dflt_value": null,
+          "pk": 0
+        },
+        {
+          "cid": 2,
+          "name": "market_snapshot_id",
+          "type": "TEXT",
+          "notnull": 1,
+          "dflt_value": null,
+          "pk": 0
+        },
+        {
+          "cid": 3,
+          "name": "created_at_ms",
+          "type": "INTEGER",
+          "notnull": 1,
+          "dflt_value": null,
+          "pk": 0
+        },
+        {
+          "cid": 4,
+          "name": "payload_json",
+          "type": "TEXT",
+          "notnull": 1,
+          "dflt_value": null,
+          "pk": 0
+        },
+        {
+          "cid": 5,
+          "name": "closing_json",
+          "type": "TEXT",
+          "notnull": 0,
+          "dflt_value": null,
+          "pk": 0
+        }
+      ],
+      "foreign_keys": [],
+      "triggers": []
+    },
+    "intraday_core_sample": {
+      "columns": [
+        {
+          "cid": 0,
+          "name": "trade_date",
+          "type": "TEXT",
+          "notnull": 1,
+          "dflt_value": null,
+          "pk": 1
+        },
+        {
+          "cid": 1,
+          "name": "instrument_id",
+          "type": "TEXT",
+          "notnull": 1,
+          "dflt_value": null,
+          "pk": 2
+        },
+        {
+          "cid": 2,
+          "name": "slot_key",
+          "type": "TEXT",
+          "notnull": 1,
+          "dflt_value": null,
+          "pk": 3
+        },
+        {
+          "cid": 3,
+          "name": "payload_json",
+          "type": "TEXT",
+          "notnull": 1,
+          "dflt_value": null,
+          "pk": 0
+        }
+      ],
+      "foreign_keys": [
+        {
+          "id": 0,
+          "seq": 0,
+          "table": "intraday_core_plan",
+          "from": "trade_date",
+          "to": "trade_date",
+          "on_update": "NO ACTION",
+          "on_delete": "CASCADE",
+          "match": "NONE"
+        }
+      ],
+      "triggers": []
     },
     "intraday_monitor_baseline": {
       "columns": [

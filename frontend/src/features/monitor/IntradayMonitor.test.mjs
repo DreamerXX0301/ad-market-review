@@ -83,12 +83,25 @@ const modules = {
   "lucide-react": icons,
   "react/jsx-runtime": runtime,
 };
-for (const match of [...source.matchAll(/from (["'])([^"']+)\1/g)])
-  source = source.replace(
-    match[0],
-    "from " +
-      JSON.stringify(modules[match[2]] || import.meta.resolve(match[2])),
+function linkImports(text) {
+  return text.replace(
+    /from (["'])([^"']+)\1/g,
+    (_, quote, path) =>
+      "from " + JSON.stringify(modules[path] || import.meta.resolve(path)),
   );
+}
+const corePlanUrl = new URL("./IntradayMonitorCorePlan.tsx", import.meta.url);
+const corePlanOutput = ts.transpileModule(await fs.readFile(corePlanUrl, "utf8"), {
+  fileName: "IntradayMonitorCorePlan.tsx",
+  compilerOptions: {
+    target: ts.ScriptTarget.ES2022,
+    module: ts.ModuleKind.ES2022,
+    jsx: ts.JsxEmit.ReactJSX,
+  },
+}).outputText;
+modules["./IntradayMonitorCorePlan"] = encode(linkImports(corePlanOutput));
+const { default: CorePlan } = await import(modules["./IntradayMonitorCorePlan"]);
+source = linkImports(source);
 const {
   default: Monitor,
   monitorSettingsValue,
@@ -918,6 +931,7 @@ try {
   // Direct links choose only known monitor views; unrelated values cannot
   // bypass the normal tabs or turn a page visit into a collector mutation.
   for (const [search, expected] of [
+    ["?monitor_view=core", "今日核心"],
     ["?monitor_view=heat", "池内热点"],
     ["?monitor_view=stocks", "监控股票"],
     ["?monitor_view=not-a-view", "今日提醒"],
@@ -927,6 +941,105 @@ try {
     result = render();
     assert.equal(button(result.tree, expected).props["aria-pressed"], true);
   }
+  const corePath = "/intraday-monitor/core-plan";
+  const candidate = {
+    instrument_id: event.instrument_id,
+    name: event.name,
+    code: event.code,
+    reason: "昨日题材内领涨",
+    board_count: 2,
+    observation_price: 12,
+    maximum_price: 12.4,
+    invalidation_price: null,
+    levels_reason: "缺可比低点",
+    status: {
+      state: "unknown",
+      label: "待核验",
+      reason: "失效位证据不足",
+      quote: { price: 12.24, at_ms: Date.parse(day + "T02:00:00Z") },
+      topic: {
+        state: "confirmed",
+        observed_at_ms: Date.parse(day + "T01:46:00Z"),
+        snapshot_id: "intraday-topic-original",
+        previous_snapshot_id: "intraday-topic-previous",
+        reason: "同源相邻两档走强",
+      },
+    },
+    review: null,
+  };
+  const plan = {
+    date: day,
+    available_dates: [day, chartDay],
+    reason: null,
+    plan: {
+      basis_date: chartDay,
+      created_at_ms: Date.parse(chartDay + "T10:00:00Z"),
+      source_snapshot_id: "original-close",
+      topic: { id: "concept-robot", name: "机器人", kind: "concept", reason: "当日有据样本" },
+      candidates: [candidate],
+    },
+  };
+  reset();
+  globalThis.window.location = { search: "?monitor_view=core" };
+  state.data[corePath] = plan;
+  result = render();
+  assert.match(result.html, /original-close/);
+  assert.match(result.html, /观察位.*12\.00 元.*最高接受价.*12\.40 元.*失效位.*待核验/);
+  assert.match(result.html, /失效位证据不足/);
+  assert.match(result.html, /intraday-topic-original/);
+  assert.match(result.html, /前一档对照快照 intraday-topic-previous/);
+  assert.match(result.html, /10:00:00/);
+  assert.doesNotMatch(result.html, /盘后复查|搜索监控股票或提醒/);
+  let core = find(result.tree, (node) => node.type === CorePlan);
+  core.props.onStock(candidate);
+  assert.equal(opened.at(-1).nav.asOf, chartDay);
+  core.props.onDate(chartDay);
+  result = render();
+  assert.doesNotMatch(result.html, /original-close/);
+  state.data[corePath + "?date=" + chartDay] = {
+    ...plan,
+    date: chartDay,
+    plan: {
+      ...plan.plan,
+      basis_date: "2026-11-12",
+      source_snapshot_id: "earlier-close",
+      candidates: [{
+        ...candidate,
+        review: {
+          state: "confirmed",
+          reason: "正式收盘已核验",
+          close: 12.18,
+          change_from_observation_pct: 1.5,
+          first_ready_at_ms: Date.parse(chartDay + "T02:20:00Z"),
+        },
+      }],
+    },
+  };
+  result = render();
+  assert.match(result.html, /earlier-close/);
+  assert.match(result.html, /盘后复查.*正式收盘已核验.*12\.18 元.*相对观察位.*1\.5%/);
+  assert.match(result.html, /首次满足复核条件.*10:20:00/);
+  core = find(result.tree, (node) => node.type === CorePlan);
+  core.props.onStock(core.props.data.plan.candidates[0]);
+  assert.equal(opened.at(-1).nav.asOf, chartDay);
+  state.reloads.length = 0;
+  timers.at(-1).callback();
+  assert.ok(
+    !state.reloads.some((path) => path?.startsWith(corePath)),
+    "archived plans are not polled",
+  );
+  state.data[corePath + "?date=" + chartDay].plan.candidates[0].review.first_ready_at_ms = null;
+  result = render();
+  assert.match(result.html, /留存采样未确认满足复核条件/);
+  assert.doesNotMatch(result.html, /首次满足复核条件/);
+  state.data[corePath + "?date=" + chartDay] = {
+    ...state.data[corePath + "?date=" + chartDay],
+    reason: "没有具备原始成员证据的方向",
+    plan: { ...plan.plan, topic: null, candidates: [] },
+  };
+  result = render();
+  assert.match(result.html, /当日无核心候选没有具备原始成员证据的方向/);
+  assert.doesNotMatch(result.html, /12\.40 元|昨日题材内领涨/);
   console.log(
     "intraday monitor: saved-read polling, date isolation, published chart navigation, multi-source evidence, explicit read mutation and revision-confirmed settings passed",
   );

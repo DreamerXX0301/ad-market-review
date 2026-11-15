@@ -1,0 +1,278 @@
+import { Badge, Empty, ErrorBox, Loading } from "../../components/UI";
+import { num, percent, tone } from "../../lib/format";
+
+export type CoreCandidate = {
+  instrument_id: string;
+  code: string;
+  name: string;
+  reason: string;
+  board_count: number | null;
+  observation_price: number | null;
+  maximum_price: number | null;
+  invalidation_price: number | null;
+  levels_reason: string | null;
+  status: {
+    state: string;
+    label: string;
+    reason: string;
+    quote: { price: number; at_ms: number; slot_key: string } | null;
+    topic: {
+      state: string;
+      observed_at_ms: number | null;
+      snapshot_id: string | null;
+      previous_snapshot_id?: string | null;
+      reason: string;
+    } | null;
+  };
+  review: {
+    state: string;
+    reason: string;
+    close: number | null;
+    change_from_observation_pct: number | null;
+    first_ready_at_ms?: number | null;
+  } | null;
+};
+
+export type CorePlanView = {
+  date: string;
+  available_dates: string[];
+  plan: {
+    basis_date: string;
+    source_snapshot_id: string;
+    created_at_ms: number;
+    topic: { id: string; name: string; kind: string; reason: string } | null;
+    market_gate?: { state: string; label: string; reason: string | null };
+    candidates: CoreCandidate[];
+  } | null;
+  reason: string | null;
+};
+
+const timeFormat = new Intl.DateTimeFormat("zh-CN", {
+  timeZone: "Asia/Shanghai",
+  dateStyle: "short",
+  timeStyle: "medium",
+});
+
+function asTime(value: number | null | undefined) {
+  return typeof value === "number" &&
+    Number.isFinite(value) &&
+    new Date(value).getTime() > 0
+    ? timeFormat.format(value)
+    : "待核验";
+}
+
+function Candidate({
+  candidate,
+  open,
+}: {
+  candidate: CoreCandidate;
+  open?: () => void;
+}) {
+  const { status, review } = candidate;
+  const statusTone = {
+    ready_for_review: "good",
+    invalidated: "danger",
+    over_maximum: "warn",
+    unknown: "warn",
+    waiting_market: "warn",
+  }[status.state];
+  const pricePoints = [
+    ["观察位", candidate.observation_price],
+    ["最高接受价", candidate.maximum_price],
+    ["失效位", candidate.invalidation_price],
+  ] as const;
+  return (
+    <article className="intraday-core-candidate">
+      <header>
+        {open ? (
+          <button type="button" className="stock-link" onClick={open}>
+            <strong>{candidate.name}</strong>
+            <small>{candidate.code}</small>
+          </button>
+        ) : (
+          <span>
+            <strong>{candidate.name}</strong> <small>{candidate.code}</small>
+          </span>
+        )}
+        <Badge tone={statusTone}>{status.label}</Badge>
+      </header>
+      <p>
+        {candidate.reason}
+        {candidate.board_count !== null &&
+          ` · 确认 ${candidate.board_count} 板`}
+      </p>
+      <dl className="intraday-core-levels">
+        {pricePoints.map(([label, value]) => (
+          <div key={label}>
+            <dt>{label}</dt>
+            <dd>{value === null ? "待核验" : `${num(value)} 元`}</dd>
+          </div>
+        ))}
+      </dl>
+      <p>{status.reason}</p>
+      <div className="intraday-core-observations">
+        {status.quote && (
+          <div>
+            个股采样 <strong>{num(status.quote.price)} 元</strong>
+            <small>{asTime(status.quote.at_ms)}</small>
+          </div>
+        )}
+        {status.topic && (
+          <div>
+            <span>题材观察 · {status.topic.reason}</span>
+            <small>{asTime(status.topic.observed_at_ms)}</small>
+          </div>
+        )}
+      </div>
+      {review && (
+        <div className="intraday-core-review">
+          <strong>盘后复查</strong>
+          <p>{review.reason}</p>
+          {review.first_ready_at_ms !== undefined && (
+            <p>
+              {review.first_ready_at_ms === null
+                ? "留存采样未确认满足复核条件。"
+                : `首次满足复核条件 · ${asTime(review.first_ready_at_ms)}`}
+            </p>
+          )}
+          {review.close !== null && (
+            <div>
+              正式收盘 <strong>{num(review.close)} 元</strong>
+              {review.change_from_observation_pct !== null && (
+                <>
+                  {" · 相对观察位 "}
+                  <strong className={tone(review.change_from_observation_pct)}>
+                    {percent(review.change_from_observation_pct)}
+                  </strong>
+                </>
+              )}
+            </div>
+          )}
+        </div>
+      )}
+      {(candidate.levels_reason || status.topic?.snapshot_id) && (
+        <details>
+          <summary>查看价位与题材依据</summary>
+          {candidate.levels_reason && <p>{candidate.levels_reason}</p>}
+          {status.topic?.snapshot_id && (
+            <p>盘中观察快照 {status.topic.snapshot_id}</p>
+          )}
+          {status.topic?.previous_snapshot_id && (
+            <p>前一档对照快照 {status.topic.previous_snapshot_id}</p>
+          )}
+        </details>
+      )}
+    </article>
+  );
+}
+
+export default function IntradayMonitorCorePlan({
+  data,
+  selectedDate,
+  onDate,
+  onStock,
+  deferred,
+  error,
+  loading,
+  reload,
+}: {
+  data: CorePlanView | null;
+  selectedDate: string;
+  onDate: (date: string) => void;
+  onStock?: (candidate: CoreCandidate) => void;
+  deferred: number;
+  error: string;
+  loading: boolean;
+  reload: () => void;
+}) {
+  const current = !selectedDate || data?.date === selectedDate ? data : null;
+  const plan = current?.plan;
+  const dates = [
+    ...new Set([
+      ...(data?.available_dates ?? []),
+      ...(selectedDate ? [selectedDate] : []),
+    ]),
+  ].sort((left, right) => right.localeCompare(left));
+  return (
+    <section className="intraday-core-plan" aria-label="今日核心计划">
+      <div className="intraday-core-heading">
+        <div>
+          <h3>今日核心</h3>
+          {current && <p>计划适用日 {current.date}</p>}
+        </div>
+        <label className="intraday-core-date">
+          观察日期
+          <select
+            value={selectedDate}
+            onChange={(event) => onDate(event.target.value)}
+          >
+            <option value="">默认日期</option>
+            {dates.map((date) => (
+              <option key={date} value={date}>
+                {date}
+              </option>
+            ))}
+          </select>
+        </label>
+      </div>
+      {error && <ErrorBox message={error} retry={reload} />}
+      {current && deferred > 0 && (
+        <p role="status">
+          监控范围已满，有 {deferred} 只核心候选尚未纳入采样。
+        </p>
+      )}
+      {loading && !current ? (
+        <Loading />
+      ) : plan ? (
+        <>
+          {plan.topic ? (
+            <>
+              <div className="intraday-core-topic">
+                <div>
+                  <h4>{plan.topic.name}</h4>
+                  <Badge>
+                    {plan.topic.kind === "industry" ? "行业" : "题材"}
+                  </Badge>
+                </div>
+                <p>{plan.topic.reason}</p>
+                <small>
+                  依据 {plan.basis_date} 正式盘面 · 计划留存{" "}
+                  {asTime(plan.created_at_ms)}
+                </small>
+                {plan.market_gate?.state === "blocked" &&
+                  plan.market_gate.reason && (
+                    <p>市场环境 · {plan.market_gate.reason}</p>
+                  )}
+              </div>
+              <div className="intraday-core-candidates">
+                {plan.candidates.map((candidate) => (
+                  <Candidate
+                    key={candidate.instrument_id}
+                    candidate={candidate}
+                    open={onStock ? () => onStock(candidate) : undefined}
+                  />
+                ))}
+              </div>
+            </>
+          ) : (
+            <Empty
+              title="当日无核心候选"
+              description={current?.reason || "当日没有满足计划条件的题材。"}
+            />
+          )}
+          <details className="intraday-core-source">
+            <summary>查看计划来源</summary>
+            <p>
+              正式行情快照 {plan.basis_date} · {plan.source_snapshot_id}
+            </p>
+          </details>
+        </>
+      ) : !error ? (
+        <Empty
+          title="暂无核心计划"
+          description={current?.reason || "等待工作进程准备已核验的计划。"}
+        />
+      ) : null}
+    </section>
+  );
+}

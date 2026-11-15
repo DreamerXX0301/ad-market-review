@@ -26,6 +26,8 @@ import { num, percent, tone } from "../../lib/format";
 import { createStockNavigation } from "../../components/stockNavigation";
 import type { StockNavigation } from "../../components/stockNavigation";
 import IntradayMonitorHeat from "./IntradayMonitorHeat";
+import IntradayMonitorCorePlan from "./IntradayMonitorCorePlan";
+import type { CorePlanView } from "./IntradayMonitorCorePlan";
 import type { HeatGroup } from "./monitorHeat";
 import "./IntradayMonitor.css";
 
@@ -37,6 +39,10 @@ const originLabels: Record<string, string> = {
   gainers_30d: "30日涨幅榜前1000",
 };
 const scopeKeys = Object.keys(originLabels);
+const displayOrigins: Record<string, string> = {
+  ...originLabels,
+  core_plan: "今日核心",
+};
 const boardLabels: Record<string, string> = {
   main: "主板",
   chinext: "创业板",
@@ -509,7 +515,7 @@ function initialMonitorView() {
       ? null
       : new URLSearchParams(window.location?.search || "").get("monitor_view");
   return value &&
-    ["events", "stocks", "boards", "heat", "settings"].includes(value)
+    ["core", "events", "stocks", "boards", "heat", "settings"].includes(value)
     ? value
     : "events";
 }
@@ -530,6 +536,14 @@ export default function IntradayMonitor({
     day ? `${PATH}/events?date=${day}&limit=200` : null,
   );
   const [view, setView] = useState(initialMonitorView);
+  const [coreDate, setCoreDate] = useState("");
+  const core = useApi<CorePlanView>(
+    active && view === "core"
+      ? `${PATH}/core-plan${coreDate ? `?date=${coreDate}` : ""}`
+      : null,
+  );
+  const corePlan = core.data?.plan;
+  const corePlanDate = core.data?.date;
   const revision = useApi<{ date: string; revision: string }>(
     active ? `${PATH}/revision` : null,
   );
@@ -564,6 +578,7 @@ export default function IntradayMonitor({
   const reloadOverview = overview.reload;
   const reloadEvents = events.reload;
   const reloadBoards = boards.reload;
+  const reloadCore = core.reload;
   const reloadRevision = revision.reload;
   const lastCheckedRevision = useRef<typeof revision.data>(null);
   useEffect(() => {
@@ -594,16 +609,19 @@ export default function IntradayMonitor({
       }
       reloadEvents();
       if (view === "boards" && day) reloadBoards();
+      if (view === "core" && (!coreDate || coreDate === day)) reloadCore();
     }, 30_000);
     return () => window.clearInterval(timer);
   }, [
     active,
+    coreDate,
     day,
     view,
     overview.loading,
     reloadOverview,
     reloadEvents,
     reloadBoards,
+    reloadCore,
     reloadRevision,
   ]);
 
@@ -665,7 +683,11 @@ export default function IntradayMonitor({
   ]
     .sort()
     .slice(0, 200);
-  const openStock = (id: string, orderedRows: Row[]) =>
+  const openStockAt = (
+    id: string,
+    orderedRows: Row[],
+    publishedDate: string | undefined,
+  ) =>
     onStock(
       id,
       createStockNavigation(
@@ -680,17 +702,24 @@ export default function IntradayMonitor({
             page: "intraday-monitor",
             day,
             view,
+            publishedDate,
             ids: orderedRows.map((row) => row.event_id || row.instrument_id),
           }),
-          label: "盘中监控 · 当前列表 · 已发布日K",
-          asOf: chartAsOf,
+          label:
+            view === "core"
+              ? "今日核心 · 已发布日K"
+              : "盘中监控 · 当前列表 · 已发布日K",
+          asOf: publishedDate,
         },
       ),
     );
+  const openStock = (id: string, orderedRows: Row[]) =>
+    openStockAt(id, orderedRows, chartAsOf);
   const refresh = () => {
     overview.reload();
     events.reload();
     if (view === "boards" && day) boards.reload();
+    if (view === "core") core.reload();
   };
   const change = (key: string, value: boolean) => {
     if (!draft) return;
@@ -930,6 +959,7 @@ export default function IntradayMonitor({
               aria-label="盘中监控视图"
             >
               {[
+                ["core", "今日核心"],
                 ["events", "今日提醒"],
                 ["stocks", "监控股票"],
                 ["boards", "板况观察"],
@@ -954,7 +984,40 @@ export default function IntradayMonitor({
                 </button>
               ))}
             </div>
-            {view !== "settings" && (
+            {view === "core" && (
+              <IntradayMonitorCorePlan
+                data={core.data}
+                selectedDate={coreDate}
+                onDate={(date) => {
+                  if (date === coreDate) return;
+                  core.setData(null);
+                  setCoreDate(date);
+                }}
+                onStock={
+                  corePlan && validDay(corePlan.basis_date)
+                    ? (candidate) => {
+                        openStockAt(
+                          candidate.instrument_id,
+                          corePlan.candidates,
+                          candidate.review?.close != null &&
+                            validDay(corePlanDate)
+                            ? corePlanDate
+                            : corePlan.basis_date,
+                        );
+                      }
+                    : undefined
+                }
+                deferred={
+                  day && corePlanDate === day
+                    ? (data?.counts?.core_plan_deferred ?? 0)
+                    : 0
+                }
+                error={core.error}
+                loading={core.loading}
+                reload={core.reload}
+              />
+            )}
+            {view !== "settings" && view !== "core" && (
               <div className="intraday-monitor-toolbar">
                 <label className="intraday-monitor-search">
                   <Search size={15} />
@@ -1344,7 +1407,7 @@ export default function IntradayMonitor({
                               : []
                             ).map((origin: string) => (
                               <Badge key={origin}>
-                                {originLabels[origin] || "来源待核验"}
+                                {displayOrigins[origin] || "来源待核验"}
                               </Badge>
                             ))}
                           </div>
