@@ -120,9 +120,9 @@ def test_event_and_latest_quote_use_one_sqlite_snapshot(monitored, monkeypatch):
         save_state(connection, env.day, quote(env.day, stamp))
     original = service._events
 
-    def concurrent_capture(connection, day, limit, event_type=None):
+    def concurrent_capture(connection, day, limit, event_type=None, **options):
         assert connection.in_transaction
-        result = original(connection, day, limit, event_type)
+        result = original(connection, day, limit, event_type, **options)
         with core.connect() as writer:
             save_state(writer, env.day, quote(env.day, stamp + 1, latest_price=13, change_pct=6))
         return result

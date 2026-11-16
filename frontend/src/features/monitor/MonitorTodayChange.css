@@ -4,6 +4,12 @@
   min-width: 105px;
   font-variant-numeric: tabular-nums;
 }
+.monitor-close-label {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+}
 .monitor-today-change strong {
   font-size: 14px;
 }

@@ -238,6 +238,11 @@ assert.equal(
   "missing levels do not invalidate a known current numeric quote",
 );
 assert.equal(quotes.median_pct, 4);
+assert.equal(
+  quotes.stocks.find((row) => row.instrument_id === wrongTradeDay.instrument_id)
+    .change_pct,
+  null,
+);
 
 const dateRows = [
   stock("604001", 2, [tag("dated")], {
@@ -252,6 +257,94 @@ const dateRows = [
   stock("604003", 9, [tag("dated")], { topic_date: "2026-11-12" }),
 ];
 const month = buildMonitorHeat(dateRows, [], options({ period: "30d" }));
+assert.equal(
+  month.groups[0].stocks.find(
+    (row) => row.instrument_id === dateRows[1].instrument_id,
+  ).return_ytd_pct,
+  null,
+);
+const verified = {
+  ...tag("provider-verified"),
+  source: "fuyao",
+  source_code: "881155.TI",
+};
+const verifiedMember = stock("600008", 1, [verified], {
+  limit_up_30d: 0,
+  limit_up_ytd: 5,
+  last_limit_up_date: "2026-11-11",
+});
+assert.equal(
+  buildMonitorHeat([verifiedMember], [], options()).groups[0].topic_code,
+  "881155.TI",
+);
+for (const topic of [
+  { ...verified, source_code: "881155" },
+  { ...verified, source: "eastmoney" },
+  { ...verified, source_code: "881150.TI" },
+]) {
+  const group = buildMonitorHeat(
+    [verifiedMember, stock("600009", 1, [topic])],
+    [],
+    options(),
+  ).groups[0];
+  assert.equal(
+    group.topic_code,
+    null,
+    "no chart target from a guessed or conflicting code",
+  );
+}
+const conflictingMetrics = buildMonitorHeat(
+  [verifiedMember, { ...verifiedMember, limit_up_ytd: 7, change_30d_pct: 3 }],
+  [],
+  options(),
+).groups[0].stocks[0];
+assert.equal(conflictingMetrics.limit_up_ytd, null);
+assert.equal(conflictingMetrics.change_30d_pct, null);
+assert.equal(conflictingMetrics.limit_up_30d, 0);
+assert.equal(conflictingMetrics.last_limit_up_date, "2026-11-11");
+const official = {
+  date: tradeDate,
+  change_pct: -4,
+  price: 7.5,
+  board_type: "broken",
+  board_count: null,
+  published_at: 1794819600000,
+};
+const closingRows = [
+  stock("600013", 7, [verified], { close: official }),
+  stock("600014", 8, [verified], { close: { ...official, change_pct: null } }),
+  stock("600015", 9, [verified], { close: { ...official, date: topicDate } }),
+  stock("600016", -6, [verified], { close: { ...official, change_pct: 0 } }),
+];
+const closeGroup = buildMonitorHeat(
+  closingRows,
+  [],
+  options({ period: "close", closeDate: tradeDate }),
+).groups[0];
+assert.equal(closeGroup.valid_count, 2);
+assert.equal(closeGroup.unknown_count, 2);
+assert.equal(closeGroup.median_pct, -2);
+assert.equal(closeGroup.stocks[0].close.change_pct, 0);
+assert.equal(closeGroup.stocks[0].change_pct, -6);
+assert.equal(closeGroup.stocks.at(-1).close, null);
+assert.equal(
+  closeGroup.stocks.at(-2).close.board_type,
+  "broken",
+  "board evidence can be kept without a comparable return",
+);
+assert.equal(
+  buildMonitorHeat(
+    closingRows,
+    [],
+    options({ period: "close", closeDate: topicDate }),
+  ).groups.length,
+  0,
+);
+assert.equal(
+  buildMonitorHeat(closingRows, [], options({ closeDate: tradeDate })).groups[0]
+    .median_pct,
+  7.5,
+);
 assert.equal(
   month.groups[0].stock_count,
   2,

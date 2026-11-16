@@ -70,7 +70,7 @@ def _file(root, generation, summary, role, names, budget):
     return path, expected
 
 
-def _reference(root, generation, prior):
+def _reference(root, generation, prior, *, allow_missing_pool=False):
     manifest = _json(safe_object(root, generation + '/manifest.json'), MAX_MANIFEST)
     summary = manifest.get('summary')
     if (not isinstance(summary, dict) or summary.get('snapshot_id') != generation
@@ -98,6 +98,8 @@ def _reference(root, generation, prior):
         reference = document
     history = reference.get('pool_history')
     record = reference if reference.get('pool_trade_date') == prior else history.get(prior) if isinstance(history, dict) else None
+    if record is None and allow_missing_pool:
+        return reference, {}, summary, digest
     if not isinstance(record, dict):
         raise ValueError('原代际没有严格前日事件记录')
     if record.get('source') not in (None, 'fuyao'):

@@ -47,6 +47,11 @@
   color: var(--text);
   font-size: var(--workbench-type-label, 13px);
 }
+.intraday-monitor-heat-context [data-period="close"] > .badge {
+  color: var(--accent);
+  border-color: color-mix(in srgb, var(--accent) 40%, var(--border));
+  background: color-mix(in srgb, var(--accent) 12%, var(--surface));
+}
 .intraday-monitor-heat-result-count {
   display: flex;
   flex-wrap: wrap;
@@ -60,12 +65,8 @@
   margin: 0 18px 14px;
 }
 .intraday-monitor-heat-topic {
-  display: grid;
-  gap: 6px;
   text-align: left;
-  min-width: 125px;
 }
-.intraday-monitor-heat-topic small,
 .intraday-monitor-heat-coverage small,
 .intraday-monitor-heat-median small,
 .intraday-monitor-heat-breadth small {
@@ -84,6 +85,53 @@
   display: grid;
   justify-items: start;
   gap: 6px;
+}
+.intraday-monitor-heat-group-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+}
+.intraday-monitor-heat-group-actions .stock-link {
+  font-size: var(--workbench-type-caption, 11px);
+}
+.intraday-monitor-heat-expandable > td {
+  cursor: pointer;
+}
+.intraday-monitor-heat-expandable[data-expanded="true"] > td {
+  background: color-mix(in srgb, var(--accent) 8%, var(--surface));
+}
+.intraday-monitor-heat-table
+  > .table-wrap
+  > table
+  > tbody
+  > .table-expanded-row
+  > td:first-child {
+  position: static;
+  min-width: 0;
+  padding: 0;
+  box-shadow: none;
+  white-space: normal;
+}
+.intraday-monitor-heat-members {
+  position: sticky;
+  left: 0;
+  width: min(100%, calc(100vw - 56px));
+  padding: 12px 16px;
+  box-sizing: border-box;
+  background: var(--surface);
+}
+.intraday-monitor-heat-members > p {
+  margin: 0 0 8px;
+  color: var(--muted);
+  font-size: var(--workbench-type-caption, 11px);
+}
+.intraday-monitor-heat-members > .table-wrap {
+  border: 1px solid var(--border-soft);
+  border-radius: 8px;
+}
+.intraday-monitor-heat-members .table-wrap table {
+  min-width: max(100%, 740px);
 }
 .intraday-monitor-heat-strength {
   --heat-strength: var(--muted);
@@ -124,9 +172,6 @@
 .intraday-monitor-heat .table-wrap td {
   padding: 9px 12px;
   white-space: nowrap;
-}
-.intraday-monitor-heat-topic {
-  gap: 3px;
 }
 .intraday-monitor-heat-coverage,
 .intraday-monitor-heat-median,

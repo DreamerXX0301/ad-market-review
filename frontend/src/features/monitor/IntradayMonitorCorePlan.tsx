@@ -1,4 +1,5 @@
 import { Badge, Empty, ErrorBox, Loading } from "../../components/UI";
+import CopyStockCode from "../../components/CopyStockCode";
 import { num, percent, tone } from "../../lib/format";
 import { MonitorTypeBadge, MonitorTypeFilter } from "./MonitorTypeControls";
 import { monitorType, monitorTypeKey } from "./monitorTypes";
@@ -13,6 +14,27 @@ export type CoreCandidate = {
   maximum_price: number | null;
   invalidation_price: number | null;
   levels_reason: string | null;
+  close?: {
+    date: string;
+    change_pct: number | null;
+    price: number | null;
+    board_type: "sealed" | "broken" | "limit_down" | "none" | null;
+    board_count: number | null;
+    published_at: number | string | null;
+  } | null;
+  history?: {
+    basis_date: string;
+    change_30d_pct?: number | null;
+    return_ytd_pct?: number | null;
+    limit_up_ytd?: number | null;
+    limit_up_ytd_observed?: number | null;
+    last_limit_up_date?: string | null;
+    change_30d_reason?: string | null;
+    return_ytd_reason?: string | null;
+    limit_up_ytd_reason?: string | null;
+    last_limit_up_reason?: string | null;
+    reason?: string | null;
+  };
   status: {
     state: string;
     label: string;
@@ -65,12 +87,30 @@ function asTime(value: number | null | undefined) {
 
 function Candidate({
   candidate,
+  basisDate,
+  tradeDate,
   open,
 }: {
   candidate: CoreCandidate;
+  basisDate: string;
+  tradeDate?: string;
   open?: () => void;
 }) {
   const { status, review } = candidate;
+  const close = candidate.close?.date === tradeDate ? candidate.close : null;
+  const publishedAt =
+    typeof close?.published_at === "string"
+      ? Date.parse(close.published_at)
+      : close?.published_at;
+  const history =
+    candidate.history?.basis_date === basisDate ? candidate.history : undefined;
+  const confirmedLimitUps = history?.limit_up_ytd_observed ?? 0;
+  const annualLimitUps =
+    history?.limit_up_ytd != null
+      ? `${history.limit_up_ytd} 次`
+      : confirmedLimitUps > 0
+        ? `至少 ${confirmedLimitUps} 次`
+        : "—";
   const pricePoints = [
     ["观察位", candidate.observation_price],
     ["最高接受价", candidate.maximum_price],
@@ -82,16 +122,19 @@ function Candidate({
       data-monitor-tone={monitorType("core", status.state).tone}
     >
       <header>
-        {open ? (
-          <button type="button" className="stock-link" onClick={open}>
+        <div className="intraday-core-stock-identity">
+          {open ? (
+            <button type="button" className="stock-link" onClick={open}>
+              <strong>{candidate.name}</strong>
+            </button>
+          ) : (
             <strong>{candidate.name}</strong>
-            <small>{candidate.code}</small>
-          </button>
-        ) : (
-          <span>
-            <strong>{candidate.name}</strong> <small>{candidate.code}</small>
-          </span>
-        )}
+          )}
+          <CopyStockCode
+            code={candidate.code}
+            instrumentId={candidate.instrument_id}
+          />
+        </div>
         <MonitorTypeBadge
           domain="core"
           value={status.state}
@@ -103,6 +146,32 @@ function Candidate({
         {candidate.board_count !== null &&
           ` · 确认 ${candidate.board_count} 板`}
       </p>
+      <div className="intraday-core-history">
+        <small>历史指标截至 {basisDate}</small>
+        <dl title={history?.reason || undefined}>
+          <div title={history?.change_30d_reason || undefined}>
+            <dt>近30交易日</dt>
+            <dd className={tone(history?.change_30d_pct)}>
+              {percent(history?.change_30d_pct)}
+            </dd>
+          </div>
+          <div title={history?.return_ytd_reason || undefined}>
+            <dt>年内涨幅</dt>
+            <dd className={tone(history?.return_ytd_pct)}>
+              {percent(history?.return_ytd_pct)}
+            </dd>
+          </div>
+          <div title={history?.limit_up_ytd_reason || undefined}>
+            <dt>年内涨停</dt>
+            <dd>{annualLimitUps}</dd>
+          </div>
+          <div title={history?.last_limit_up_reason || undefined}>
+            <dt>最近确认涨停</dt>
+            <dd>{history?.last_limit_up_date || "—"}</dd>
+          </div>
+        </dl>
+        {history?.reason && <small>{history.reason}</small>}
+      </div>
       <dl className="intraday-core-levels">
         {pricePoints.map(([label, value]) => (
           <div key={label}>
@@ -128,6 +197,38 @@ function Candidate({
           <small>{asTime(status.topic?.observed_at_ms)}</small>
         </div>
       </div>
+      {close && (
+        <div className="intraday-core-close">
+          <strong>正式收盘结果</strong>
+          <div>
+            收盘价 <b>{close.price == null ? "—" : `${num(close.price)} 元`}</b>
+            <span className="intraday-monitor-separator">·</span>
+            收盘涨幅{" "}
+            <b className={tone(close.change_pct)}>
+              {percent(close.change_pct)}
+            </b>
+          </div>
+          <div>
+            收盘板况{" "}
+            {close.board_type === "none" ? (
+              <Badge>普通收盘</Badge>
+            ) : (
+              <MonitorTypeBadge domain="board" value={close.board_type} />
+            )}
+            {close.board_type === "sealed" &&
+              close.board_count != null &&
+              ` · ${close.board_count} 板`}
+          </div>
+          <small>
+            行情日 {close.date}
+            {typeof publishedAt === "number" &&
+            Number.isFinite(publishedAt) &&
+            publishedAt > 0
+              ? ` · 发布 ${asTime(publishedAt)}`
+              : ""}
+          </small>
+        </div>
+      )}
       {review && (
         <div className="intraday-core-review">
           <strong>盘后复查</strong>
@@ -275,6 +376,8 @@ export default function IntradayMonitorCorePlan({
                     <Candidate
                       key={candidate.instrument_id}
                       candidate={candidate}
+                      basisDate={plan.basis_date}
+                      tradeDate={current?.date}
                       open={
                         onStock
                           ? () => onStock(candidate, visibleCandidates)

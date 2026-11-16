@@ -15,10 +15,12 @@ import type {
   HeatStrength,
   HeatStrengthFilter,
 } from "./monitorHeat";
+import { monitorCloseColumn } from "./MonitorCloseFacts";
 import "./IntradayMonitorHeat.css";
 
 const periods: Record<HeatPeriod, string> = {
-  intraday: "盘中",
+  intraday: "盘中采样",
+  close: "正式收盘",
   "30d": "近30交易日",
   ytd: "年内",
 };
@@ -29,48 +31,99 @@ const strengthLabels: Record<HeatStrength, string> = {
   unknown: "强弱待核验",
 };
 
+const memberReturnColumns = [
+  { key: "change_pct", title: "今日涨幅（盘中）" },
+  { key: "change_30d_pct", title: "近30交易日涨幅" },
+  { key: "return_ytd_pct", title: "年内涨幅" },
+].map((column) => ({
+  ...column,
+  align: "right" as const,
+  render: (value: number | null) => (
+    <span className={tone(value)}>{percent(value)}</span>
+  ),
+}));
+
+const memberLimitColumns = [
+  { key: "limit_up_30d", title: "近30日涨停" },
+  { key: "limit_up_1y", title: "近一年涨停" },
+  { key: "limit_up_ytd", title: "年内涨停" },
+].map((column) => ({
+  ...column,
+  align: "right" as const,
+  render: (value: number | null, row: Row) => {
+    const observed = row[column.key + "_observed"];
+    return (
+      <span title={row.metrics_reasons?.[column.key]}>
+        {value != null
+          ? `${num(value, 0)} 次`
+          : observed > 0
+            ? `已确认 ≥${num(observed, 0)} 次`
+            : "—"}
+      </span>
+    );
+  },
+}));
+
 export default function IntradayMonitorHeat({
   stocks,
   events,
   topicDate,
   tradeDate,
+  closeDate,
   chartAsOf,
   eventsLoaded,
   eventsTotal,
   onTopic,
   onStock,
+  onSector,
 }: {
   stocks: Row[];
   events: Row[];
   topicDate?: string;
   tradeDate?: string;
+  closeDate?: string | null;
   chartAsOf?: string;
   eventsLoaded?: number;
   eventsTotal?: number;
   onTopic: (group: HeatGroup) => void;
   onStock: (id: string, orderedRows: Row[]) => void;
+  onSector: (group: HeatGroup, asOf: string) => void;
 }) {
-  const [period, setPeriod] = useState<HeatPeriod>(() => {
+  const [requestedPeriod, setPeriod] = useState<HeatPeriod | null>(() => {
     const requested = new URLSearchParams(
       typeof window === "undefined" ? "" : window.location?.search || "",
     ).get("monitor_period");
-    return requested === "30d" || requested === "ytd" ? requested : "intraday";
+    return requested === "intraday" ||
+      requested === "close" ||
+      requested === "30d" ||
+      requested === "ytd"
+      ? requested
+      : null;
   });
+  const hasClose = !!closeDate && closeDate === tradeDate;
+  const period =
+    requestedPeriod === "close" && !hasClose
+      ? "intraday"
+      : (requestedPeriod ?? (hasClose ? "close" : "intraday"));
   const [kind, setKind] = useState<"industry" | "concept">("concept");
   const [minSamples, setMinSamples] = useState<1 | 3 | 5>(3);
   const [query, setQuery] = useState("");
   const [strength, setStrength] = useState<HeatStrengthFilter>("strong");
   const [limit, setLimit] = useState<HeatLimit>(10);
+  const [expanded, setExpanded] = useState<string | null>(null);
+  const toggle = (id: string) =>
+    setExpanded((previous) => (previous === id ? null : id));
   const result = useMemo(
     () =>
       buildMonitorHeat(stocks, events, {
         topicDate,
         tradeDate,
+        closeDate: closeDate ?? undefined,
         period,
         kind,
         minSamples,
       }),
-    [stocks, events, topicDate, tradeDate, period, kind, minSamples],
+    [stocks, events, topicDate, tradeDate, closeDate, period, kind, minSamples],
   );
   const selected = useMemo(
     () => selectMonitorHeatGroups(result.groups, { query, strength, limit }),
@@ -103,7 +156,8 @@ export default function IntradayMonitorHeat({
             value={period}
             onChange={(event) => setPeriod(event.target.value as HeatPeriod)}
           >
-            <option value="intraday">盘中</option>
+            <option value="intraday">盘中采样</option>
+            {hasClose && <option value="close">正式收盘</option>}
             <option value="30d">近30交易日（已发布）</option>
             <option value="ytd">年内（已发布）</option>
           </select>
@@ -194,7 +248,12 @@ export default function IntradayMonitorHeat({
             </button>
           )}
         </strong>
-        <strong>
+        <strong data-period={period}>
+          {period === "close" && (
+            <>
+              <Badge>已发布收盘</Badge>{" "}
+            </>
+          )}
           当前筛选 {num(result.stock_count, 0)} 只 · {periods[period]}有效涨幅{" "}
           {num(result.valid_stock_count, 0)} 只
         </strong>
@@ -224,7 +283,9 @@ export default function IntradayMonitorHeat({
         <Warning>
           {period === "intraday"
             ? "当前筛选股票尚无可用的盘中涨幅，池内强弱保持未知。可切换“近30交易日”或“年内”查看已发布行情。"
-            : "当前筛选股票的已发布周期指标尚未准备或覆盖不足，池内强弱保持未知。"}
+            : period === "close"
+              ? "当前筛选股票暂无可核验的同日正式收盘涨幅。可切回“盘中采样”回看留存样本。"
+              : "当前筛选股票的已发布周期指标尚未准备或覆盖不足，池内强弱保持未知。"}
         </Warning>
       )}
       <div className="intraday-monitor-compact-table intraday-monitor-heat-table">
@@ -233,26 +294,119 @@ export default function IntradayMonitorHeat({
           rowKey="topic_id"
           pageSize={20}
           sorting="none"
+          rowProps={(row) => ({
+            className: "intraday-monitor-heat-expandable",
+            "data-expanded": expanded === row.topic_id,
+            onClick: (event) => {
+              if (
+                event.defaultPrevented ||
+                !(event.target instanceof Element) ||
+                event.target.closest(
+                  "button, a, input, select, textarea, label, [role='button']",
+                )
+              )
+                return;
+              const selection =
+                event.currentTarget.ownerDocument.getSelection();
+              if (
+                selection &&
+                !selection.isCollapsed &&
+                event.currentTarget.contains(selection.anchorNode)
+              )
+                return;
+              toggle(row.topic_id);
+            },
+          })}
+          renderExpandedRow={(row) =>
+            expanded === row.topic_id ? (
+              <section
+                className="intraday-monitor-heat-members"
+                aria-label={`${row.name}池内成员`}
+              >
+                <p>
+                  {row.name} · 当前匹配 {num(row.stock_count, 0)} 只 ·
+                  已发布指标截至 {topicDate || "待核验"}
+                </p>
+                <Table
+                  key={row.topic_id}
+                  rows={row.stocks}
+                  rowKey="instrument_id"
+                  pageSize={15}
+                  showStockCode
+                  onStockNavigate={chartAsOf ? onStock : undefined}
+                  columns={[
+                    { key: "name", title: "股票" },
+                    memberReturnColumns[0],
+                    ...(hasClose ? [monitorCloseColumn] : []),
+                    ...memberReturnColumns.slice(1),
+                    ...memberLimitColumns,
+                    {
+                      key: "last_limit_up_date",
+                      title: "最近确认涨停",
+                      render: (value, stock) => (
+                        <span title={stock.metrics_reasons?.last_limit_up}>
+                          {value || "—"}
+                        </span>
+                      ),
+                    },
+                  ]}
+                />
+              </section>
+            ) : null
+          }
           columns={[
             {
               key: "name",
               title: kind === "industry" ? "池内行业" : "池内概念 / 题材",
               render: (_, row) => (
                 <div className="intraday-monitor-heat-group">
-                  <button
-                    type="button"
-                    className="stock-link intraday-monitor-heat-topic"
-                    aria-label={`查看${row.name}监控股票`}
-                    onClick={() => onTopic(row as HeatGroup)}
-                  >
-                    <strong>{row.name}</strong>
-                    <small>查看当前匹配股票</small>
-                  </button>
+                  {row.topic_code && chartAsOf ? (
+                    <button
+                      type="button"
+                      className="stock-link intraday-monitor-heat-topic"
+                      aria-label={`查看${row.name}板块K线`}
+                      title={`${row.topic_code} · 板块K线`}
+                      onClick={() => onSector(row as HeatGroup, chartAsOf)}
+                    >
+                      <strong>{row.name}</strong>
+                    </button>
+                  ) : (
+                    <strong
+                      className="intraday-monitor-heat-topic"
+                      title={
+                        row.topic_code
+                          ? "尚无已发布行情日"
+                          : "没有已核验的板块指数代码"
+                      }
+                    >
+                      {row.name}
+                    </strong>
+                  )}
                   <span
                     className={`intraday-monitor-heat-strength intraday-monitor-heat-strength-${monitorHeatStrength(row as HeatGroup)}`}
                   >
                     {strengthLabels[monitorHeatStrength(row as HeatGroup)]}
                   </span>
+                  <div className="intraday-monitor-heat-group-actions">
+                    <button
+                      type="button"
+                      className="btn small"
+                      aria-expanded={expanded === row.topic_id}
+                      onClick={() => toggle(row.topic_id)}
+                    >
+                      {expanded === row.topic_id
+                        ? "收起成员"
+                        : `展开 ${row.stock_count} 只`}
+                    </button>
+                    <button
+                      type="button"
+                      className="stock-link"
+                      aria-label={`查看${row.name}监控股票`}
+                      onClick={() => onTopic(row as HeatGroup)}
+                    >
+                      筛选到监控股票
+                    </button>
+                  </div>
                 </div>
               ),
             },
@@ -356,14 +510,15 @@ export default function IntradayMonitorHeat({
             noQuotes
               ? period === "intraday"
                 ? "缺少盘中采样时不填零，也不使用昨日涨幅代替。"
-                : "已发布周期缺少有效指标时保持未知，不用零代替。"
+                : period === "close"
+                  ? "缺少正式收盘涨幅的股票单列为未知。"
+                  : "已发布周期缺少有效指标时保持未知，不用零代替。"
               : "可清除分组筛选，或调整行业/概念与最少有效样本；没有偏强分组不代表缺少数据。"
           }
         />
       </div>
       <div className="intraday-monitor-heat-notes">
         <p>
-          <Badge>{periods[period]}</Badge>{" "}
           上涨比例仅以本组有效涨幅样本为分母；未知样本单列覆盖。“≥3%家数”表示所选周期涨幅达到3%，不是涨停家数。
           “池内成员全涨”仅在本组池内股票全部有有效涨幅且全部上涨时显示；有未知时仅称“已知样本全涨”。
         </p>
@@ -373,8 +528,7 @@ export default function IntradayMonitorHeat({
             : "今日提醒股票数按各股票的全部已保存当日提醒计数，同股多条提醒只计一只。"}
         </p>
         <p>
-          这里只比较当前监控池和当前筛选的样本强弱，不是全市场板块指数涨幅或资金流。股票可属于多个概念，各组数量不可相加为全市场总量。点击分组查看对应监控股票，领涨股打开截至{" "}
-          {chartAsOf || "待核验"} 的已发布日K。
+          这里只比较当前监控池和当前筛选的样本强弱，不是全市场板块指数涨幅或资金流。股票可属于多个概念，各组数量不可相加为全市场总量。点击分组行或“展开”查看池内成员，点击股票名或有核验代码的板块名查看已发布K线。
         </p>
       </div>
     </section>

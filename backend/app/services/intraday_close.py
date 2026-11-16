@@ -111,7 +111,7 @@ def _action_days(root, generation, summary, symbols):
         return None, None  # Missing evidence is not proof of no actions.
 
 
-def closing_data(day, generation):
+def closing_data(day, generation, *, allow_missing_pool=False):
     """Private shared source context: complete current quotes and three dated pools."""
     from app.core import published_dir
     from app.analytics.market_storage import safe_object, load_reference
@@ -119,7 +119,7 @@ def closing_data(day, generation):
     from app.services.noon_context import _event_cohorts
 
     root = published_dir().resolve()
-    original, record, summary, reference_sha = _reference(root, generation, day)
+    original, record, summary, reference_sha = _reference(root, generation, day, allow_missing_pool=allow_missing_pool)
     if summary.get('data_end') != day or summary.get('snapshot_id') != generation:
         raise ValueError('收盘资料不是原指定日正式代际')
     manifest_path = safe_object(root, generation + '/manifest.json')

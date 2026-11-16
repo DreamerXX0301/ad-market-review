@@ -20,7 +20,7 @@ export function useEffect(callback,deps){const i=cursor++,old=cells[i];if(!old||
 const api = encode(`
 export function usePageActive(){return globalThis.__monitor.active;}
 export function useApi(path){const s=globalThis.__monitor;(s.readPaths??=[]).push(path);const key=path?.replace(/\\?view=(full|summary)$/,'');let value=path?s.data[key]||null:null;if(value&&path.endsWith('?view=summary')){const {stocks,...rest}=value;value={...rest,view:'summary',stocks_deferred:true};}return{data:value,error:path?s.errors[key]||'':'',loading:false,reload(){s.reloads.push(path);},setData(value){if(path)s.data[key]={...s.data[key],...value};}};}
-export async function api(path,options){const s=globalThis.__monitor;s.calls.push({path,method:options.method,body:JSON.parse(options.body)});if(s.failure)throw new Error(s.failure);return s.response;}
+export async function api(path,options){const s=globalThis.__monitor;const call={path,method:options.method,body:JSON.parse(options.body)};s.calls.push(call);if(s.failure)throw new Error(s.failure);return typeof s.response==='function'?s.response(call):s.response;}
 `);
 const ui = encode(`
 import{jsx,jsxs}from ${JSON.stringify(runtime)};
@@ -60,6 +60,10 @@ const navSource = ts.transpileModule(
   },
 ).outputText;
 const navigation = encode(navSource);
+const { sortTableRows } = await import(encode(ts.transpileModule(
+  await fs.readFile(new URL("../../components/tableSort.ts", import.meta.url), "utf8"),
+  { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ES2022 } },
+).outputText));
 let source = ts
   .transpileModule(
     await fs.readFile(
@@ -83,6 +87,7 @@ const modules = {
   "../../components/UI": ui,
   "../../lib/format": format,
   "../../components/stockNavigation": navigation,
+  "../../components/CopyStockCode": encode(`import{jsx}from ${JSON.stringify(runtime)};export default function Copy({code}){return jsx('button',{'aria-label':'复制六位代码 '+code,children:code});}`),
   "./IntradayMonitorHeat": heat,
   "./MonitorTopicSearch": topicSearch,
   "./MonitorEventGroups": groupsView,
@@ -97,8 +102,8 @@ function linkImports(text) {
   );
 }
 const compiler = { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ES2022, jsx: ts.JsxEmit.ReactJSX };
-for (const name of ["monitorTypes", "MonitorTypeControls", "MonitorTodayChange", "useMonitorRefresh"]) {
-  const ext = ["MonitorTypeControls", "MonitorTodayChange"].includes(name) ? "tsx" : "ts";
+for (const name of ["monitorTypes", "MonitorTypeControls", "MonitorCloseFacts", "MonitorTodayChange", "useMonitorRefresh"]) {
+  const ext = ["MonitorTypeControls", "MonitorCloseFacts", "MonitorTodayChange"].includes(name) ? "tsx" : "ts";
   const code = ts.transpileModule(await fs.readFile(new URL(`./${name}.${ext}`,import.meta.url),"utf8"),{fileName:`${name}.${ext}`,compilerOptions:compiler}).outputText.replace(/^import ["'][^"']+\.css["'];?$/gm, "");
   modules[`./${name}`] = encode(linkImports(code));
 }
@@ -464,7 +469,8 @@ assert.deepEqual(
   beforeFilters,
   "view filters do not mutate source facts",
 );
-const eventPath = `/intraday-monitor/events?date=${day}&limit=200`;
+const eventPath = `/intraday-monitor/events?date=${day}&scope=day`;
+const heatEventPath = `/intraday-monitor/events?date=${day}&limit=200`;
 const revisionPath = "/intraday-monitor/revision";
 const overview = {
   revision: "batch-one",
@@ -534,6 +540,16 @@ globalThis.__monitor = {
       date: day,
       chart_as_of: chartDay,
       items: [event, eventB],
+      scope: "day",
+      complete: true,
+      filtered_total: 2,
+      total: 2,
+      unread_count: 2,
+    },
+    [heatEventPath]: {
+      date: day,
+      chart_as_of: chartDay,
+      items: [event, eventB],
       total: 234,
       unread_count: 2,
     },
@@ -586,7 +602,7 @@ try {
   button(result.tree,"逐条记录").props.onClick();
   result = render();
   assert.match(result.html, /尚未采样/);
-  assert.match(result.html, /已加载 2 \/ 234/);
+  assert.match(result.html, /当前来源和类型共 2 条 · 今日全部 2 条/);
   assert.doesNotMatch(
     result.html,
     /<details/,
@@ -653,6 +669,13 @@ try {
     state.tables.at(-1).rows.map((row) => row.event_id),
     [eventB.event_id],
   );
+  const starTopics = find(result.tree, (node) => node.type === TopicSearch).props;
+  assert.deepEqual(starTopics.topics.map(({ name, count }) => [name, count]), [["芯片", 1]]);
+  assert.match(starTopics.countHint, /当前筛选的全天提醒/);
+  starTopics.onQueryChange("机器人");
+  result = render();
+  assert.equal(state.tables.at(-1).rows.length, 0);
+  assert.deepEqual(find(result.tree, (node) => node.type === TopicSearch).props.topics.map(({ name, count }) => [name, count]), [["芯片", 1]], "topic text limits search results, not the stock pool used for suggestion counts");
   button(result.tree, "重置筛选").props.onClick();
   result = render();
   find(
@@ -713,6 +736,7 @@ try {
     code: "688002",
     board: "star",
     change_30d_pct: 5,
+    state: "ready",
   };
   const stockC = {
     ...stockA,
@@ -741,9 +765,15 @@ try {
     state.heat.stocks.map((row) => row.instrument_id),
     [stockA.instrument_id, stockC.instrument_id],
   );
+  assert.equal(
+    find(result.tree, (node) => node.type === TopicSearch).props.topics
+      .find((topic) => topic.topic_id === "concept-robot").count,
+    1,
+    "heat suggestions count stocks remaining under the selected board filter",
+  );
   assert.equal(state.heat.topicDate, chartDay);
   assert.equal(state.heat.tradeDate, day);
-  assert.equal(state.heat.events, state.data[eventPath].items);
+  assert.equal(state.heat.events, state.data[heatEventPath].items);
   assert.equal(state.heat.eventsTotal, 234);
   find(
     result.tree,
@@ -778,9 +808,9 @@ try {
   );
   const sampledChange = stockColumns[1];
   assert.equal(sampledChange.sortable, true, "sort stays available with missing samples");
-  assert.match(text(sampledChange.render(0)), /^0(?:\.00)?%$/);
-  assert.equal(text(sampledChange.render(null)), "—");
-  assert.match(result.html, /本交易日最近一轮采样/);
+  assert.match(text(sampledChange.render(0, { change_pct: 0 })), /^0(?:\.00)?%/);
+  assert.match(text(sampledChange.render(null, { change_pct: null })), /^—/);
+  assert.match(result.html, /默认按今日涨幅从高到低/);
   assert.match(result.html, /限定分组：机器人/);
   assert.equal(
     find(result.tree, (node) => node.props["aria-label"] === "指标最小值").props
@@ -793,6 +823,17 @@ try {
     beforeHeatCalls,
     "heat and group drilldown never create network or tracking mutations",
   );
+  button(result.tree, "重置筛选").props.onClick();
+  result = render();
+  const stockType = (node) => node.type === MonitorTypeFilter && node.props.domain === "stock";
+  find(result.tree, stockType).props.onChange("ready");
+  result = render();
+  const stockTopics = find(result.tree, (node) => node.type === TopicSearch).props;
+  const robotTopic = stockTopics.topics.find((topic) => topic.topic_id === "concept-robot");
+  assert.equal(robotTopic.count, 1, "stock suggestions respect sampling state");
+  stockTopics.onChoose(robotTopic);
+  result = render();
+  assert.deepEqual(state.tables.at(-1).rows.map((row) => row.instrument_id), [stockB.instrument_id]);
   button(result.tree, "重置筛选").props.onClick();
   const boardPath = `/intraday-monitor/board-observations?date=${day}`;
   state.data[boardPath] = {
@@ -824,6 +865,12 @@ try {
   assert.deepEqual(
     state.tables.at(-1).rows.map((row) => row.instrument_id),
     [stockB.instrument_id],
+  );
+  assert.deepEqual(
+    find(result.tree, (node) => node.type === TopicSearch).props.topics
+      .map(({ topic_id, count }) => [topic_id, count]),
+    [["industry-defence", 1], ["concept-robot", 1]],
+    "board suggestions count only monitored stocks with the selected verified board status",
   );
   const beforeBoardRefresh = state.reloads.length;
   for(let i=0;i<6;i++)timers.at(-1).callback();
@@ -869,7 +916,7 @@ try {
   ).props.onChange({ target: { value: "我的支撑线" } });
   result = render();
   state.response = { updated: 1 };
-  await button(result.tree, "当前结果标为已读").props.onClick();
+  await button(result.tree, "一键已读 · 1 条（当前筛选）").props.onClick();
   assert.deepEqual(state.calls.at(-1), {
     path: "/intraday-monitor/events/read",
     method: "POST",
@@ -942,11 +989,17 @@ try {
   button(result.tree, "今日提醒").props.onClick();
   state.data[eventPath] = { ...state.data[eventPath], date: "2026-11-12" };
   result = render();
-  assert.match(result.html, /提醒日期或类型与当前选择不一致/);
+  assert.match(result.html, /提醒日期、类型或监控来源与当前选择不一致/);
   assert.doesNotMatch(result.html, /回踩水平支撑区后收回/);
-  assert.equal(button(result.tree, "当前结果标为已读").props.disabled, true);
-  assert.equal(state.tables.at(-1).rows.length, 0);
+  assert.equal(button(result.tree, "一键已读 · 0 条（当前筛选）").props.disabled, true);
+  assert.equal(state.tables.length, 0);
   button(result.tree, "监控股票").props.onClick();
+  result = render();
+  const stocksTable = state.tables.at(-1);
+  assert.deepEqual(stocksTable.initialSort, { key: "change_pct", order: "desc" });
+  assert.equal(stocksTable.showStockCode, true);
+  const stockSortValue = stocksTable.columns.find((column) => column.key === "change_pct").sortValue;
+  assert.deepEqual([3, 0, -4, NaN, null, "9"].map(change_pct => stockSortValue({ change_pct })), [3, 0, -4, null, null, null]);
   state.data["/intraday-monitor"] = {
     ...state.data["/intraday-monitor"],
     chart_as_of: null,
@@ -998,6 +1051,21 @@ try {
     maximum_price: 12.4,
     invalidation_price: null,
     levels_reason: "缺可比低点",
+    history: {
+      basis_date: chartDay,
+      change_30d_pct: 8.25,
+      return_ytd_pct: -2.5,
+      limit_up_ytd: 0,
+      last_limit_up_date: null,
+    },
+    close: {
+      date: day,
+      price: 12.29,
+      change_pct: 9.98,
+      board_type: "sealed",
+      board_count: 3,
+      published_at: Date.parse(day + "T09:05:00Z"),
+    },
     status: {
       state: "unknown",
       label: "待核验",
@@ -1030,6 +1098,14 @@ try {
   state.data[corePath] = plan;
   result = render();
   assert.match(result.html, /original-close/);
+  assert.match(result.html, /aria-label="复制六位代码 600001"/);
+  assert.match(result.html, /历史指标截至 2026-11-13/);
+  assert.match(result.html, /近30交易日<\/dt><dd[^>]*>8\.25%/);
+  assert.match(result.html, /年内涨幅<\/dt><dd[^>]*>-2\.5%/);
+  assert.match(result.html, /年内涨停<\/dt><dd>0 次/);
+  assert.match(result.html, /最近确认涨停<\/dt><dd>—/);
+  assert.match(result.html, /正式收盘结果.*收盘价 <b>12\.29 元.*收盘涨幅 <b[^>]*>9\.98%/);
+  assert.match(result.html, /收盘板况.*涨停封板.*3 板.*行情日 2026-11-16.*发布 .*17:05:00/);
   assert.ok(!state.readPaths.slice(-5).some(path => path?.includes('/events?')), "core reads its summary and plan without the event list");
   assert.match(result.html, /观察位.*12\.00 元.*最高接受价.*12\.40 元.*失效位.*待核验/);
   assert.match(result.html, /失效位证据不足/);
@@ -1065,6 +1141,9 @@ try {
   };
   result = render();
   assert.match(result.html, /earlier-close/);
+  assert.match(result.html, /历史指标截至 2026-11-12/);
+  assert.match(result.html, /近30交易日<\/dt><dd[^>]*>—/);
+  assert.doesNotMatch(result.html, /正式收盘结果/);
   assert.match(result.html, /盘后复查.*正式收盘已核验.*12\.18 元.*相对观察位.*1\.5%/);
   assert.match(result.html, /首次满足复核条件.*10:20:00/);
   core = find(result.tree, (node) => node.type === CorePlan);
@@ -1088,39 +1167,112 @@ try {
   result = render();
   assert.match(result.html, /当日无核心候选没有具备原始成员证据的方向/);
   assert.doesNotMatch(result.html, /12\.40 元|昨日题材内领涨/);
-  // Type selection is sent to the server so older matching rows beyond the
-  // first 200 can be read; a late response for another type cannot appear.
+  // The first ranking includes older rows, and bulk read covers every page.
   reset();
   globalThis.window.location = { search: "?monitor_view=events" };
   state.data["/intraday-monitor"] = overview;
-  state.data[eventPath] = { date: day, type: null, total: 600, filtered_total: 600,
-    unread_count: 600, type_counts: { support_reclaim: 599, risk_breakdown: 1 },
-    items: [{ ...event, type: "support_reclaim" }] };
+  const olderRisk = {
+    ...eventB,
+    event_id: "older-risk",
+    type: "risk_breakdown",
+    title: "盘中采样风险线失守",
+    last_seen_at_ms: eventB.last_seen_at_ms - 10_000,
+  };
+  const newerReminders = Array.from({ length: 600 }, (_, index) => ({
+    ...event,
+    event_id: `newer-${index}`,
+    type: "support_reclaim",
+  }));
+  const wholeDay = {
+    date: day,
+    type: null,
+    scope: "day",
+    complete: true,
+    total: 601,
+    filtered_total: 601,
+    unread_count: 601,
+    type_counts: { support_reclaim: 600, risk_breakdown: 1 },
+    stock_facts: {
+      [olderRisk.instrument_id]: { close: { date: day, change_pct: 12 } },
+    },
+    items: [...newerReminders, olderRisk],
+  };
+  state.data[eventPath] = wholeDay;
   result = render();
-  button(result.tree,"逐条记录").props.onClick();
+  assert.equal(state.groupProps.rows.length, 601);
+  button(result.tree, "逐条记录").props.onClick();
   result = render();
+  const fullTable = state.tables.at(-1);
+  assert.deepEqual(fullTable.initialSort, { key: "today_change_pct", order: "desc" });
+  const fullPriceSort = fullTable.columns.find((column) => column.key === "today_change_pct").sortValue;
+  const ranked = sortTableRows(fullTable.rows, fullTable.initialSort, fullPriceSort);
+  assert.equal(ranked[0].event_id, "older-risk", "an older event in a stock with stronger closing gain ranks first");
+  const beforeBulk = state.calls.length;
+  const beforeBell = state.notifications.length;
+  state.response = ({ body }) => body.event_ids.includes("older-risk")
+    ? { updated: 0, stale: 1 }
+    : { updated: body.event_ids.length };
+  button(result.tree, "一键已读 · 601 条（当前筛选）").props.onClick();
+  await new Promise(setImmediate);
+  const bulkCalls = state.calls.slice(beforeBulk);
+  assert.deepEqual(bulkCalls.map(({ body }) => body.event_ids.length), [200, 200, 200, 1]);
+  assert.deepEqual(bulkCalls.at(-1).body, {
+    event_ids: ["older-risk"],
+    expected_last_seen_at_ms: { "older-risk": olderRisk.last_seen_at_ms },
+  });
+  assert.deepEqual(state.notifications.slice(beforeBell), ["intraday-monitor-changed"]);
+  result = render();
+  assert.match(result.html, /已更新 600 条.*有 1 条发生新变化，仍保留未读/);
+  state.data[eventPath] = { ...wholeDay, complete: false, items: newerReminders.slice(0, 200) };
+  result = render();
+  assert.match(result.html, /全天提醒尚未完整读取/);
+  assert.equal(state.tables.length, 0);
+  assert.equal(button(result.tree, "一键已读 · 0 条（当前筛选）").props.disabled, true);
+  state.data[eventPath] = wholeDay;
+  result = render();
+
+  // Type and origin choices remain server scoped; late responses cannot appear.
   let typeControl = find(result.tree, node => node.type === MonitorTypeFilter && node.props.domain === "event");
   assert.equal(typeControl.props.counts.risk_breakdown, 1);
   typeControl.props.onChange("risk_breakdown");
   const riskPath = eventPath + "&type=risk_breakdown";
-  const olderRisk = {...eventB,event_id:"older-risk",type:"risk_breakdown",title:"盘中采样风险线失守"};
-  state.data[riskPath] = {date:day,type:"risk_breakdown",total:600,filtered_total:1,
-    unread_count:600,filtered_unread_count:1,type_counts:{support_reclaim:599,risk_breakdown:1},items:[olderRisk]};
+  state.data[riskPath] = { ...wholeDay, type: "risk_breakdown",
+    filtered_total: 1, filtered_unread_count: 1, items: [olderRisk] };
   result = render();
   assert.ok(state.readPaths.includes(riskPath));
   assert.deepEqual(state.tables.at(-1).rows.map(row=>row.event_id),["older-risk"]);
   assert.match(result.html,/monitor-type-badge monitor-type-tone-down/);
-  assert.match(result.html,/今日全部 600 条/);
+  assert.match(result.html,/今日全部 601 条/);
   const beforeRead = state.calls.length;
   state.response={updated:1};
-  await button(result.tree,"当前结果标为已读").props.onClick();
+  await button(result.tree,"一键已读 · 1 条（当前筛选）").props.onClick();
   assert.deepEqual(state.calls[beforeRead].body.event_ids,["older-risk"]);
   state.data[riskPath] = {...state.data[riskPath],type:null};
   result=render();
-  assert.equal(state.tables.at(-1).rows.length,0);
-  assert.match(result.html,/提醒日期或类型与当前选择不一致/);
+  assert.equal(state.tables.length, 0);
+  assert.match(result.html,/提醒日期、类型或监控来源与当前选择不一致/);
+  const originControl = (tree) => find(tree, (node) => node.type === "select" && node.props["aria-label"] === "筛选提醒监控来源");
+  originControl(result.tree).props.onChange({ target: { value: "gainers_30d" } });
+  const groupedRiskPath = riskPath + "&origin=gainers_30d";
+  state.data[groupedRiskPath] = {
+    ...state.data[riskPath],
+    type: "risk_breakdown",
+    origin: "gainers_30d",
+    origin_counts: { gainers_30d: 7 },
+    origin_type_counts: { support_reclaim: 6, risk_breakdown: 1 },
+    items: [{ ...olderRisk, monitor_origins: ["tracking", "gainers_30d"] }],
+  };
+  result = render();
+  assert.ok(state.readPaths.includes(groupedRiskPath));
+  assert.match(result.html, /30日涨幅榜前1000 · 7 条/);
+  assert.match(result.html, /策略跟踪/);
+  assert.equal(find(result.tree, node => node.type === MonitorTypeFilter && node.props.domain === "event").props.counts.support_reclaim, 6);
+  state.data[groupedRiskPath] = { ...state.data[groupedRiskPath], origin: "tracking" };
+  result = render();
+  assert.equal(state.tables.length, 0, "mismatched monitor origin must not leak into the selected scope");
   button(result.tree,"重置筛选").props.onClick();
   result=render();
+  assert.equal(originControl(result.tree).props.value, "all");
   assert.equal(find(result.tree,node=>node.type===MonitorTypeFilter&&node.props.domain==="event").props.value,"all");
   find(result.tree,node=>node.type===MonitorTypeFilter&&node.props.domain==="event").props.onChange("unknown");
   state.data[eventPath + "&type=unknown"] = { ...state.data[eventPath],

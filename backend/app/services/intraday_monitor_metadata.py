@@ -256,6 +256,28 @@ def _thirty_limits(market, day, symbols, calendar, supplement, reference, guard)
     return result
 
 
+def _member_statistics(market, day, symbols, quotes, supplement, fingerprint, guard):
+    master = _master(market, day)
+    actions = market.actions_for_instruments(symbols) if callable(getattr(market, 'actions_for_instruments', None)) else None
+    original_reference = market.reference()
+    reference = {key: original_reference[key] for key in REFERENCE_FIELDS if key in original_reference}
+    view = _MetricView(market, reference, actions, guard)
+    statistics = metrics.member_metrics(view, day, symbols, master, quotes, supplement,
+                                        supplement_fingerprint=fingerprint, rolling_start=rolling_start(day))
+    return statistics, master, view, reference
+
+
+def core_basis_statistics(market, head, symbols, *, guard):
+    """Worker-only projection for two candidates from their frozen close generation."""
+    if not 1 <= len(symbols) <= 2 or any(not SYMBOL.fullmatch(symbol) for symbol in symbols):
+        raise ValueError('核心指标仅计算计划内的一至两只A股证券')
+    selected, _, _, _, supplement, fingerprint = _context(market, head, guard, with_supplement=True)
+    day = selected['business_date']
+    quotes = _quotes(_histories(market, symbols, day, day, guard), day)
+    statistics, _, _, _ = _member_statistics(market, day, symbols, quotes, supplement, fingerprint, guard)
+    return statistics
+
+
 def ensure_metadata(market, head, symbols, guard=lambda: None):
     selected, calendar, inputs, sql_inputs, supplement, fingerprint = _context(market, head, guard, with_supplement=True)
     if (not isinstance(symbols, (list, tuple)) or len(symbols) > MAX_STOCKS
@@ -268,16 +290,10 @@ def ensure_metadata(market, head, symbols, guard=lambda: None):
     if cached and cached.get('input_sha256') == input_sha:
         return cached['items']
     day = selected['business_date']
-    master = _master(market, day)
     previous = calendar[-2] if len(calendar) >= 2 else None
     histories = _histories(market, symbols, previous or day, day, guard)
     quotes = _quotes(histories, day)
-    actions = market.actions_for_instruments(symbols) if callable(getattr(market, 'actions_for_instruments', None)) else None
-    original_reference = market.reference()
-    reference = {key: original_reference[key] for key in REFERENCE_FIELDS if key in original_reference}
-    view = _MetricView(market, reference, actions, guard)
-    statistics = metrics.member_metrics(view, day, symbols, master, quotes, supplement,
-                                        supplement_fingerprint=fingerprint, rolling_start=rolling_start(day))
+    statistics, master, view, reference = _member_statistics(market, day, symbols, quotes, supplement, fingerprint, guard)
     thirty = _thirty_limits(market, day, symbols, calendar, supplement, reference, guard) if symbols else {}
     items = {}
     for symbol in symbols:

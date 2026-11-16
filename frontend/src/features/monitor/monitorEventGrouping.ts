@@ -15,7 +15,7 @@ const stamp = (row: Row) =>
 const compare = (a: Row, b: Row) =>
   stamp(b) - stamp(a) || String(a.event_id).localeCompare(String(b.event_id));
 
-/** Group only the supplied filtered event window; never imply all-day coverage. */
+/** Group the reminders that match the caller's filters. */
 export function groupMonitorEvents(rows: Row[]): MonitorEventGroup[] {
   const events = new Map<string, Row>();
   for (const row of rows) {
@@ -54,6 +54,15 @@ export function groupMonitorEvents(rows: Row[]): MonitorEventGroup[] {
       return {
         ...ordered[0],
         instrument_id: String(ordered[0].instrument_id),
+        monitor_origins: [
+          ...new Set(
+            ordered.flatMap((row) =>
+              Array.isArray(row.monitor_origins) && row.monitor_origins.length
+                ? row.monitor_origins
+                : ["unknown"],
+            ),
+          ),
+        ],
         events: ordered,
         event_count: ordered.length,
         unread_count: ordered.filter((row) => row.unread === true).length,

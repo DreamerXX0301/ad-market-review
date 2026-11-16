@@ -15,7 +15,9 @@ from app.services.noon_collection import CHINA
 
 VERSION = 'intraday-core-plan-v1'
 SEED_KEY = 'intraday-core-plan-preview-v2'
+CANDIDATE_FACTS_KEY = 'intraday-core-candidate-facts-v1'
 TOPIC_CODE = re.compile(r'\d{6}\.TI\Z')
+MARKET_SNAPSHOT = re.compile(r'market-[a-f0-9]{24}\Z')
 LIMIT = 2
 HISTORY_DATES = 60
 
@@ -429,9 +431,91 @@ def _quote_history(samples, day, now):
     return ordered
 
 
+def _matching_facts(cache, row):
+    entry = cache.get(row['trade_date']) if isinstance(cache, dict) else None
+    if (isinstance(entry, dict) and entry.get('basis_date') == row['basis_date']
+            and entry.get('source_snapshot_id') == row['market_snapshot_id']
+            and isinstance(entry.get('items'), dict)):
+        return entry
+    return None
+
+
+def _candidate_facts(value, basis):
+    last = value.get('last_limit_up_date')
+    try:
+        last = last if isinstance(last, str) and date.fromisoformat(last).isoformat() == last and last <= basis else None
+    except ValueError:
+        last = None
+    returns = ('change_30d_pct', 'return_ytd_pct')
+    counts = ('limit_up_ytd', 'limit_up_ytd_observed')
+    return {**{key: value[key] if _number(value.get(key)) else None for key in returns},
+            **{key: value[key] if type(value.get(key)) is int and value[key] >= 0 else None for key in counts},
+            'last_limit_up_date': last,
+            **{key: value.get(key) if isinstance(value.get(key), str) else None for key in (
+                'change_30d_reason', 'return_ytd_reason', 'limit_up_ytd_reason', 'last_limit_up_reason')}}
+
+
+def prepare_core_candidate_facts(*, guard):
+    """Fill one plan's display-only cache during existing worker maintenance."""
+    from app.analytics.market import MarketData
+    from app.core import data_dir
+    from app.services.increment_access import require_business_unlocked
+    from app.services.intraday_monitor import _json, _save
+    from app.services.intraday_monitor_metadata import SYMBOL, core_basis_statistics, read_metadata
+
+    with connect() as connection:
+        cache = _json(connection, CANDIDATE_FACTS_KEY, {})
+        plans = connection.execute('''SELECT trade_date,basis_date,market_snapshot_id FROM intraday_core_plan
+                                    ORDER BY trade_date DESC LIMIT ?''', (HISTORY_DATES,)).fetchall()
+        selected = next((plan for plan in plans if _matching_facts(cache, plan) is None), None)
+        if selected is None:
+            return
+        row = _plan_row(connection, selected['trade_date'])
+        basis, snapshot = row['basis_date'], row['market_snapshot_id']
+        plan = json.loads(row['payload_json'])
+        symbols = [item['instrument_id'] for item in plan['candidates'][:LIMIT] if SYMBOL.fullmatch(item['instrument_id'])]
+        origin = connection.execute('''SELECT snapshot_id FROM dataset_snapshot
+            WHERE module='daily_raw' AND state='published' AND data_end=?
+              AND coalesce(nullif(json_extract(lineage_json,'$.market_snapshot_id'),''),snapshot_id)=?
+            ORDER BY published_at_ms,snapshot_id LIMIT 1''', (basis, snapshot)).fetchone() if symbols else None
+        head = {'business_date': basis, 'market_snapshot_id': snapshot, 'primary_snapshot_id': origin[0]} if origin else None
+        cached = read_metadata(connection, head) if head else {}
+    statistics, reason = {}, None
+    if symbols:
+        if all(symbol in cached for symbol in symbols):
+            statistics = cached
+        elif head and MARKET_SNAPSHOT.fullmatch(snapshot):
+            guard()
+            market = MarketData(data_dir(), snapshot_id=snapshot)
+            try:
+                statistics = core_basis_statistics(market, head, symbols, guard=guard)
+            except (OSError, ValueError):
+                guard()
+                reason = '计划依据日的原正式行情或历史覆盖未通过核验。'
+            finally:
+                market.close()
+        else:
+            reason = '未留存计划依据日的原正式发布代际。'
+    entry = {'basis_date': basis, 'source_snapshot_id': snapshot, 'reason': reason,
+             'items': {symbol: _candidate_facts(statistics.get(symbol, {}), basis) for symbol in symbols}}
+    guard()
+    with connect() as connection:
+        connection.execute('BEGIN IMMEDIATE')
+        require_business_unlocked(connection)
+        if _plan_row(connection, row['trade_date']) != row:
+            return
+        cache = _json(connection, CANDIDATE_FACTS_KEY, {})
+        if not isinstance(cache, dict):
+            cache = {}
+        cache[row['trade_date']] = entry
+        _save(connection, CANDIDATE_FACTS_KEY, {plan['trade_date']: cache[plan['trade_date']] for plan in plans
+                                                if plan['trade_date'] in cache})
+
+
 def read_core_plan(day=None, *, now=None):
-    """HTTP projection; no market calls, history replay or writes."""
+    """Read the saved plan and same-day published close evidence."""
     from app.services.intraday_core_rules import evaluate_core_status
+    from app.services.intraday_monitor_close import close_for_stock, monitor_close_generations, read_monitor_close
 
     if day is not None:
         try:
@@ -442,7 +526,10 @@ def read_core_plan(day=None, *, now=None):
     now = now or datetime.now(CHINA)
     today = now.date().isoformat()
     requested = day or today
+    from app.services.intraday_monitor import _json
+
     with connect() as connection:
+        connection.execute('BEGIN')
         row = _plan_row(connection, requested)
         if row is None and day is None and date.fromisoformat(today).weekday() >= 5:
             row = connection.execute('SELECT * FROM intraday_core_plan WHERE trade_date<=? ORDER BY trade_date DESC LIMIT 1',
@@ -454,6 +541,9 @@ def read_core_plan(day=None, *, now=None):
                     'reason': '暂无当日计划。开启盘中监控后，系统在已核验交易日使用前一日正式行情准备。'}
         samples = connection.execute('''SELECT instrument_id,payload_json FROM intraday_core_sample
                                         WHERE trade_date=? ORDER BY instrument_id,slot_key''', (row['trade_date'],)).fetchall()
+        facts = _matching_facts(_json(connection, CANDIDATE_FACTS_KEY, {}), row)
+        generations = monitor_close_generations(connection, row['trade_date'])
+    closing = read_monitor_close(row['trade_date'], generations, now=now)
     plan = json.loads(row['payload_json'])
     reviews = json.loads(row['closing_json'] or '{}')
     for item in plan['candidates']:
@@ -474,5 +564,10 @@ def read_core_plan(day=None, *, now=None):
                         first_ready = quote['at_ms']
                         break
             review = {**review, 'first_ready_at_ms': first_ready}
-        item.update(status=status, review=review)
+        saved_facts = facts['items'].get(symbol) if facts else None
+        item.update(status=status, review=review, close=close_for_stock(closing, symbol), history={
+            'basis_date': row['basis_date'],
+            **_candidate_facts(saved_facts if isinstance(saved_facts, dict) else {}, row['basis_date']),
+            'reason': facts.get('reason') if facts else '计划依据日的历史指标待准备。',
+        })
     return {'date': row['trade_date'], 'available_dates': dates, 'plan': plan, 'reason': plan.get('reason')}
