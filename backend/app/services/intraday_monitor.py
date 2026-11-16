@@ -16,7 +16,7 @@ from fastapi import HTTPException
 from app.core import connect, digest, dumps, get_market, new_id, now_ms
 from app.services import task_service as tasks
 from app.services.increment_access import require_business_unlocked
-from app.services.noon_collection import CHINA
+from app.services.noon_collection import CHINA, finite
 from app.services.noon_service import _configured
 from app.services.search_matching import phonetic_keys
 from app.services.intraday_monitor_capture import collect_quotes
@@ -317,8 +317,66 @@ def _events(connection, day, limit, event_type=None):
             'filtered_unread_count': unread if event_type is None else unread_counts[event_type]}
 
 
+def _event_today_quote(saved, day, observed_now_ms):
+    """Keep current sampled quotes separate from the immutable event evidence."""
+    result = {'today_change_pct': None, 'today_price': None, 'today_observed_at_ms': None,
+              'today_quote_reason': '所选日期没有留存的最新盘中采样；不以提醒时点旧值代替'}
+    if saved is None:
+        return result
+    if saved['trade_date'] != day:
+        return {**result, 'today_quote_reason': '最新留存采样状态与所选日期不一致'}
+    try:
+        quote = json.loads(saved['quote_json'])
+    except (TypeError, ValueError):
+        quote = None
+    if not isinstance(quote, dict):
+        return {**result, 'today_quote_reason': '最新留存采样结构无法核验'}
+    if quote.get('instrument_id') != saved['instrument_id'] or quote.get('trade_date') != day:
+        return {**result, 'today_quote_reason': '最新留存报价的证券或日期与所选记录不一致'}
+    stamp = quote.get('received_at_ms')
+    time_reason = None
+    if type(stamp) is not int or not 0 < stamp <= 9_007_199_254_740_991:
+        time_reason = '最新采样接收时间缺失或无效'
+    else:
+        try:
+            stamp_day = datetime.fromtimestamp(stamp / 1000, CHINA).date().isoformat()
+            if stamp_day != day:
+                time_reason = '最新采样接收时间不属于所选上海日期'
+            elif stamp > observed_now_ms + 5_000:
+                time_reason = '最新采样接收时间晚于当前服务时间，暂不可核验'
+        except (ValueError, OSError, OverflowError):
+            time_reason = '最新采样接收时间缺失或无效'
+    if time_reason is None:
+        result['today_observed_at_ms'] = stamp
+    if quote.get('valid') is not True:
+        reason = quote.get('reason')
+        reason = reason.strip() if isinstance(reason, str) and reason.strip() else '最新一轮报价未通过核验'
+        return {**result, 'today_quote_reason': reason + ('；' + time_reason if time_reason else '')}
+    if not finite(quote.get('latest_price')) or quote['latest_price'] <= 0 or not finite(quote.get('change_pct')):
+        return {**result, 'today_quote_reason': '最新采样价格或涨幅缺失或无效' + ('；' + time_reason if time_reason else '')}
+    if time_reason:
+        return {**result, 'today_quote_reason': time_reason}
+    return {**result, 'today_change_pct': quote['change_pct'], 'today_price': quote['latest_price'],
+            'today_quote_reason': None}
+
+
+def _event_today_quotes(connection, day, items, observed_now_ms):
+    """One bounded SQLite lookup for just the event page's distinct instruments."""
+    identifiers = tuple(dict.fromkeys(item['instrument_id'] for item in items))
+    if not identifiers:
+        return items
+    placeholders = ','.join('?' for _ in identifiers)
+    states = {row['instrument_id']: row for row in connection.execute(
+        f'SELECT instrument_id,trade_date,quote_json FROM intraday_monitor_state WHERE instrument_id IN ({placeholders})',
+        identifiers)}
+    quotes = {identifier: _event_today_quote(states.get(identifier), day, observed_now_ms)
+              for identifier in identifiers}
+    return [{**item, **quotes[item['instrument_id']]} for item in items]
+
+
 def read_events(day=None, limit=200, event_type=None):
-    day = day or now_china().date().isoformat()
+    at = now_china()
+    day = day or at.date().isoformat()
     if not _day(day) or type(limit) is not int or not 1 <= limit <= 500:
         raise HTTPException(422, '提醒日期或数量范围无效')
     if event_type is not None and (not isinstance(event_type, str) or event_type not in TYPES | {'unknown'}):
@@ -326,6 +384,7 @@ def read_events(day=None, limit=200, event_type=None):
     with connect() as connection:
         connection.execute('BEGIN')
         result = _events(connection, day, limit, event_type)
+        result['items'] = _event_today_quotes(connection, day, result['items'], int(at.timestamp() * 1000))
         head = _head(connection)
     return {**result, 'items': _decorate(result['items'], head),
             'chart_as_of': head['business_date'] if head else None}

@@ -5,6 +5,7 @@ import type { Row } from "../../lib/api";
 import { num, percent, tone } from "../../lib/format";
 import { MonitorTypeBadge } from "./MonitorTypeControls";
 import { groupMonitorEvents } from "./monitorEventGrouping";
+import { monitorTodayChangeColumn } from "./MonitorTodayChange";
 import "./MonitorEventGroups.css";
 
 type Props = Pick<
@@ -46,7 +47,7 @@ export default function MonitorEventGroups({
     <div className="intraday-monitor-event-groups">
       <p className="intraday-monitor-group-note">
         当前筛选 {groups.length} 只股票 · {rows.length}{" "}
-        条记录。同股汇总限已加载结果；展开保留不同时间和价位的变化。打开或查看依据不会自动已读。
+        条记录。同股汇总限已加载结果；今日涨幅取最新保存采样，提醒时涨幅另列。打开或查看依据不会自动已读。
       </p>
       <Table
         {...tableProps}
@@ -55,6 +56,7 @@ export default function MonitorEventGroups({
         pageSize={15}
         columns={[
           { key: "name", title: "股票" },
+          monitorTodayChangeColumn,
           ...metadataColumns,
           {
             key: "event_count",
@@ -86,7 +88,7 @@ export default function MonitorEventGroups({
           },
           {
             key: "latest_price",
-            title: "最近提醒采样",
+            title: "提醒时采样",
             render: (_, row) => (
               <div className="monitor-group-quote">
                 <strong>{num(row.latest_price, 4)}</strong>

@@ -32,6 +32,7 @@ import { monitorTypeKey } from "./monitorTypes";
 import { useMonitorRefresh } from "./useMonitorRefresh";
 import { MonitorTypeBadge, MonitorTypeFilter } from "./MonitorTypeControls";
 import MonitorEventGroups from "./MonitorEventGroups";
+import { monitorTodayChangeColumn } from "./MonitorTodayChange";
 import MonitorTopicSearch from "./MonitorTopicSearch";
 import type { MonitorTopicOption } from "./MonitorTopicSearch";
 import type { HeatGroup } from "./monitorHeat";
@@ -152,7 +153,13 @@ export function filterMonitorEvents(
   topicDate?: string,
   eventType = "all",
 ): Row[] {
-  return filterMonitorRows(rows, query, filters, topicDate).filter(
+  return filterMonitorRows(
+    rows,
+    query,
+    filters,
+    topicDate,
+    "today_change_pct",
+  ).filter(
     (row) =>
       (phase === "all" || row.phase === phase) &&
       (eventType === "all" || monitorTypeKey("event", row.type) === eventType),
@@ -207,6 +214,7 @@ export function filterMonitorRows(
   query: string,
   supplied: Partial<MonitorListFilters> = {},
   topicDate?: string,
+  intradayField: "change_pct" | "today_change_pct" = "change_pct",
 ): Row[] {
   const filters = { ...emptyFilters, ...supplied };
   if (
@@ -252,7 +260,8 @@ export function filterMonitorRows(
       )
     )
       return false;
-    const value = row[filters.metric];
+    const value =
+      row[filters.metric === "change_pct" ? intradayField : filters.metric];
     const date = filters.metric === "last_limit_up_date";
     const known = date
       ? validDay(value)
@@ -1324,7 +1333,9 @@ export default function IntradayMonitor({
                 <p>
                   行业 / 概念与历史指标取当前已发布行情日{" "}
                   {chartAsOf || "待核验"}
-                  ，不是提醒触发时的历史归属。盘中涨幅取采样值；“—”保持未知，不按0筛选。筛选只作用于已加载列表。
+                  ，不是提醒触发时的历史归属。今日涨幅取最新保存的盘中采样
+                  {view === "events" ? "；提醒时涨幅另列" : ""}
+                  。“—”保持未知，不按0筛选。筛选只作用于已加载列表。
                 </p>
               </div>
             )}
@@ -1406,6 +1417,7 @@ export default function IntradayMonitor({
                         onStockNavigate={chartAsOf ? openStock : undefined}
                         columns={[
                           { key: "name", title: "股票" },
+                          monitorTodayChangeColumn,
                           ...metadataColumns,
                           {
                             key: "title",
@@ -1434,12 +1446,12 @@ export default function IntradayMonitor({
                           },
                           {
                             key: "latest_price",
-                            title: "采样价",
+                            title: "提醒时采样价",
                             render: (value) => num(value, 4),
                           },
                           {
                             key: "change_pct",
-                            title: "盘中涨幅",
+                            title: "提醒时涨幅",
                             render: (value) => (
                               <span className={tone(value)}>
                                 {percent(value)}

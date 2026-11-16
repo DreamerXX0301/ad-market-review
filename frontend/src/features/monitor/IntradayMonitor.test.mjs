@@ -97,8 +97,8 @@ function linkImports(text) {
   );
 }
 const compiler = { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ES2022, jsx: ts.JsxEmit.ReactJSX };
-for (const name of ["monitorTypes", "MonitorTypeControls", "useMonitorRefresh"]) {
-  const ext = name === "MonitorTypeControls" ? "tsx" : "ts";
+for (const name of ["monitorTypes", "MonitorTypeControls", "MonitorTodayChange", "useMonitorRefresh"]) {
+  const ext = ["MonitorTypeControls", "MonitorTodayChange"].includes(name) ? "tsx" : "ts";
   const code = ts.transpileModule(await fs.readFile(new URL(`./${name}.${ext}`,import.meta.url),"utf8"),{fileName:`${name}.${ext}`,compilerOptions:compiler}).outputText.replace(/^import ["'][^"']+\.css["'];?$/gm, "");
   modules[`./${name}`] = encode(linkImports(code));
 }
@@ -221,6 +221,10 @@ const event = {
   last_seen_at_ms: Date.parse(day + "T02:10:00Z"),
   latest_price: 12.5,
   change_pct: 1,
+  today_change_pct: 1,
+  today_price: 12.5,
+  today_observed_at_ms: Date.parse(day + "T02:20:00Z"),
+  today_quote_reason: null,
   unread: true,
   sources: [
     {
@@ -252,6 +256,10 @@ const eventB = {
   board: "star",
   current_topics: [{ topic_id: "concept-chip", name: "芯片", kind: "concept" }],
   change_pct: null,
+  today_change_pct: null,
+  today_price: null,
+  today_observed_at_ms: null,
+  today_quote_reason: "所选日期没有留存的最新盘中采样",
   change_30d_pct: null,
   return_ytd_pct: null,
   limit_up_30d: null,
@@ -265,6 +273,19 @@ assert.deepEqual(filterMonitorEvents([event, eventB], "我的支撑线", "all"),
   event,
 ]);
 assert.deepEqual(filterMonitorEvents([event, eventB], "", "holding"), [event]);
+const nowDown = { ...event, change_pct: 8, today_change_pct: -2 };
+const nowUp = { ...event, change_pct: -8, today_change_pct: 2 };
+const nowZero = { ...event, change_pct: 5, today_change_pct: 0 };
+const nowUnknown = [null, undefined, NaN, Infinity, "2"].map(today_change_pct => ({ ...event, change_pct: 8, today_change_pct }));
+const currentRows = [nowDown, nowUp, nowZero, ...nowUnknown];
+const currentBefore = structuredClone(currentRows);
+assert.deepEqual(filterMonitorEvents(currentRows, "", "all", { min: "0" }), [nowUp, nowZero], "today filter uses newest saved quote, never historical reminder return");
+assert.deepEqual(filterMonitorEvents(currentRows, "", "all", { min: "0", max: "0" }), [nowZero]);
+assert.deepEqual(filterMonitorEvents(currentRows, "", "all", { min: "0", unknown: "include" }), [nowUp, nowZero, ...nowUnknown]);
+assert.deepEqual(filterMonitorEvents(currentRows, "", "all", { unknown: "only" }), nowUnknown);
+assert.deepEqual(filterMonitorEvents(currentRows, "", "all"), currentRows, "unset range includes unknowns without replacing them with old returns");
+assert.deepEqual(filterMonitorRows([nowDown, nowUp], "", { min: "0" }), [nowDown], "stock filter keeps its own change_pct field");
+assert.deepEqual(currentRows, currentBefore, "today filters preserve all original reminder evidence");
 const sunrise = {
   ...event,
   instrument_id: "603366.SH",
@@ -573,6 +594,11 @@ try {
   );
   assert.doesNotMatch(result.html, /来源批次时间/);
   const eventTable = state.tables.at(-1);
+  assert.equal(eventTable.columns[1].key, "today_change_pct");
+  assert.equal(eventTable.columns[1].title, "今日涨幅");
+  assert.equal(eventTable.columns[1].sortable, true);
+  assert.equal(eventTable.columns.find(c => c.key === "change_pct").title, "提醒时涨幅");
+  assert.equal(eventTable.columns.find(c => c.key === "latest_price").title, "提醒时采样价");
   button(
     eventTable.columns
       .find((c) => c.key === "sources")

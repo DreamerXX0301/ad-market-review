@@ -24,4 +24,14 @@ assert.equal(groupMonitorEvents([early,{...early,last_seen_at_ms:101,unread:fals
 const mixed=groupMonitorEvents([early,{...later,type:'risk_breakdown',title:'风险线失守'}]);
 assert.equal(mixed[0].types.length,2);
 assert.deepEqual(groupMonitorEvents([]),[]);
+const latestQuote={today_change_pct:-2.4,today_price:31.7,today_observed_at_ms:300,today_quote_reason:null};
+const quoteRows=[{...early,change_pct:1.49,...latestQuote},{...later,change_pct:1.68,...latestQuote}];
+const withToday=groupMonitorEvents(quoteRows)[0];
+assert.equal(withToday.today_change_pct,-2.4);
+assert.equal(withToday.change_pct,1.68,'historical reminder return remains independent of current return');
+assert.deepEqual(withToday.events.map(e=>e.change_pct),[1.68,1.49]);
+assert.ok(withToday.events.every(e=>e.today_change_pct===-2.4));
+assert.equal(groupMonitorEvents([quoteRows[0]])[0].today_change_pct,-2.4,'filtered earlier episode retains latest saved quote');
+const missingToday=groupMonitorEvents([{...early,change_pct:8,today_change_pct:null,today_quote_reason:'无当日采样'}])[0];
+assert.equal(missingToday.today_change_pct,null,'grouping never substitutes historical reminder quote');
 console.log('Monitor grouping preserves distinct episodes, scopes reads to filtered records, chooses latest sample and keeps event evidence unchanged');

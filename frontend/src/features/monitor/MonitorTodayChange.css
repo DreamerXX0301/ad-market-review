@@ -1,0 +1,14 @@
+.monitor-today-change {
+  display: grid;
+  gap: 3px;
+  min-width: 105px;
+  font-variant-numeric: tabular-nums;
+}
+.monitor-today-change strong {
+  font-size: 14px;
+}
+.monitor-today-change small {
+  color: var(--muted);
+  font-size: 11px;
+  white-space: nowrap;
+}
