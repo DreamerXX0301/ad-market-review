@@ -518,10 +518,10 @@
   padding: 12px 18px;
   border-bottom: 1px solid var(--border-soft);
 }
-.intraday-core-candidate[data-monitor-tone="danger"] {
+.intraday-core-candidate[data-monitor-tone="up"] {
   --core-state-color: var(--red);
 }
-.intraday-core-candidate[data-monitor-tone="good"] {
+.intraday-core-candidate[data-monitor-tone="down"] {
   --core-state-color: var(--green);
 }
 .intraday-core-candidate[data-monitor-tone="warn"] {

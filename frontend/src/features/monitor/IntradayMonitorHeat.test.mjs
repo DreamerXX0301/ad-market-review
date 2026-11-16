@@ -37,6 +37,9 @@ export const tone=value=>value>0?'up':value<0?'down':'muted';
 const heat = encode(
   compile(
     await fs.readFile(new URL("./monitorHeat.ts", import.meta.url), "utf8"),
+  ).replace(
+    '"../../lib/fuzzySearch"',
+    JSON.stringify(new URL("../../lib/fuzzySearch.ts", import.meta.url).href),
   ),
 );
 const componentSource = await fs.readFile(
@@ -156,7 +159,21 @@ try {
   assert.equal(control(result.tree, "池内热点周期").props.value, "intraday");
   assert.equal(control(result.tree, "池内热点分类").props.value, "concept");
   assert.equal(control(result.tree, "池内热点最少有效样本").props.value, 3);
+  assert.equal(control(result.tree, "行业概念样本强弱").props.value, "strong");
+  assert.equal(control(result.tree, "行业概念展示数量").props.value, 10);
+  assert.equal(
+    result.table.rows.length,
+    0,
+    "default requires genuinely positive sample breadth, not just any data",
+  );
+  assert.match(result.html, /没有偏强分组不代表缺少数据/);
+  result = change(result, "行业概念样本强弱", "all");
   assert.equal(result.table.rowKey, "topic_id");
+  assert.equal(
+    result.table.sorting,
+    "none",
+    "top N must follow the disclosed global ranking rather than a misleading local column sort",
+  );
   assert.deepEqual(
     result.table.rows.map((group) => group.name),
     ["机器人"],
@@ -239,12 +256,7 @@ try {
   assert.match(result.html, /强弱保持未知/);
   assert.match(result.html, /可切换/);
   assert.doesNotMatch(result.html, /0\.0+%/);
-  for (const key of [
-    "up_count",
-    "strong_count",
-    "up_ratio_pct",
-    "median_pct",
-  ]) {
+  for (const key of ["up_count", "median_pct"]) {
     const column = result.table.columns.find(
       (candidate) => candidate.key === key,
     );
@@ -268,6 +280,7 @@ try {
     chartAsOf: undefined,
   };
   result = render();
+  result = change(result, "行业概念样本强弱", "all");
   assert.match(result.html, /已加载提醒范围（2 \/ 20条）/);
   assert.match(result.html, /可能低于全部持久提醒数量/);
   const fallbackGroup = result.table.rows[0];
@@ -288,6 +301,84 @@ try {
     originals,
     "view controls and drilldowns never mutate the monitored pool",
   );
+  // Defaults keep a long concept list bounded, while search sees every eligible group.
+  reset();
+  props = {
+    ...props,
+    stocks: Array.from({ length: 24 }, (_, index) =>
+      Array.from({ length: 3 }, (_, member) =>
+        stock(
+          index * 3 + member + 10,
+          index === 0 ? "机器人" : `概念${index}`,
+          "统一行业",
+          index + member + 1,
+          index + 10,
+          index + 20,
+        ),
+      ),
+    ).flat(),
+    chartAsOf: topicDate,
+  };
+  result = render();
+  assert.equal(result.table.rows.length, 10);
+  assert.match(result.html, /当前显示 10 \/ 匹配 24 组/);
+  result = change(result, "行业概念展示数量", "20");
+  assert.equal(result.table.rows.length, 20);
+  const showAll = find(
+    result.tree,
+    (node) =>
+      node.type === "button" &&
+      String(node.props.children).includes("查看全部"),
+  );
+  assert.ok(showAll);
+  showAll.props.onClick();
+  result = render();
+  assert.equal(result.table.rows.length, 24);
+  result = change(result, "行业概念展示数量", "10");
+  for (const query of ["机器人", "jiqiren", "jqr"]) {
+    result = change(result, "搜索行业概念名称、拼音或首字母", query);
+    assert.equal(result.table.rows.length, 1);
+    assert.equal(result.table.rows[0].name, "机器人");
+    assert.match(result.html, /池内成员全涨/);
+  }
+  result = change(result, "行业概念样本强弱", "weak");
+  assert.equal(result.table.rows.length, 0);
+  const clear = find(
+    result.tree,
+    (node) => node.type === "button" && node.props.children === "清除分组筛选",
+  );
+  clear.props.onClick();
+  result = render();
+  assert.equal(
+    control(result.tree, "搜索行业概念名称、拼音或首字母").props.value,
+    "",
+  );
+  assert.equal(control(result.tree, "行业概念样本强弱").props.value, "all");
+  assert.equal(control(result.tree, "行业概念展示数量").props.value, "all");
+  assert.equal(result.table.rows.length, 24);
+  assert.equal(control(result.tree, "池内热点周期").props.value, "intraday");
+  result = change(result, "池内热点最少有效样本", "1");
+  assert.match(result.html, /小样本不能代表整个行业或概念/);
+  reset();
+  props = {
+    ...props,
+    stocks: [
+      stock(900, "部分覆盖", "行业", 1, 1, 1),
+      stock(901, "部分覆盖", "行业", 2, 2, 2),
+      stock(902, "部分覆盖", "行业", 3, 3, 3),
+      stock(903, "部分覆盖", "行业", null, null, null),
+    ],
+  };
+  result = render();
+  const distribution = result.table.columns.find(
+    (column) => column.key === "up_count",
+  );
+  const partialHtml = renderToStaticMarkup(
+    distribution.render(null, result.table.rows[0]),
+  );
+  assert.match(partialHtml, /已知样本全涨/);
+  assert.doesNotMatch(partialHtml, /池内成员全涨/);
+  assert.match(result.html, /1 只涨幅未知/);
   for (const [requested, expected] of [
     ["30d", "30d"],
     ["ytd", "ytd"],

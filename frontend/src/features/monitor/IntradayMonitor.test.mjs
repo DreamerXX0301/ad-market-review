@@ -44,6 +44,9 @@ const format = encode(
 const heat = encode(
   `import{jsx}from ${JSON.stringify(runtime)};export default function Heat(props){globalThis.__monitor.heat=props;return jsx('div',{children:'池内热点视图'});}`,
 );
+const topicSearch = encode(`import{jsx}from ${JSON.stringify(runtime)};export default function TopicSearch(props){globalThis.__monitor.topicSearch=props;return jsx('input',{'aria-label':'搜索行业或概念',value:props.value,onChange:event=>props.onQueryChange(event.target.value)});}`);
+const groupsView = encode(`import{jsx}from ${JSON.stringify(runtime)};export default function Groups(props){globalThis.__monitor.groupProps=props;return jsx('div',{children:'按股票汇总视图'});}`);
+const {default: TopicSearch} = await import(topicSearch);
 const navSource = ts.transpileModule(
   await fs.readFile(
     new URL("../../components/stockNavigation.ts", import.meta.url),
@@ -81,6 +84,8 @@ const modules = {
   "../../lib/format": format,
   "../../components/stockNavigation": navigation,
   "./IntradayMonitorHeat": heat,
+  "./MonitorTopicSearch": topicSearch,
+  "./MonitorEventGroups": groupsView,
   "lucide-react": icons,
   "react/jsx-runtime": runtime,
 };
@@ -555,6 +560,10 @@ function render() {
 }
 try {
   let result = render();
+  assert.equal(button(result.tree,"按股票汇总").props["aria-pressed"],true);
+  assert.equal(state.groupProps.rows.length,2);
+  button(result.tree,"逐条记录").props.onClick();
+  result = render();
   assert.match(result.html, /尚未采样/);
   assert.match(result.html, /已加载 2 \/ 234/);
   assert.doesNotMatch(
@@ -600,8 +609,8 @@ try {
   // The same independent filters are wired to both event and stock tables.
   find(
     result.tree,
-    (node) => node.props["aria-label"] === "搜索行业或概念",
-  ).props.onChange({ target: { value: "机器人" } });
+    (node) => node.type === TopicSearch,
+  ).props.onQueryChange("机器人");
   result = render();
   assert.deepEqual(
     state.tables.at(-1).rows.map((row) => row.event_id),
@@ -700,7 +709,7 @@ try {
     (node) => node.props["aria-label"] === "筛选股票板型",
   ).props.onChange({ target: { value: "main" } });
   result = render();
-  button(result.tree, "池内热点").props.onClick();
+  button(result.tree, "行业概念").props.onClick();
   result = render();
   assert.deepEqual(
     state.heat.stocks.map((row) => row.instrument_id),
@@ -838,7 +847,7 @@ try {
   assert.deepEqual(state.calls.at(-1), {
     path: "/intraday-monitor/events/read",
     method: "POST",
-    body: { event_ids: [event.event_id] },
+    body: { event_ids: [event.event_id], expected_last_seen_at_ms: {[event.event_id]:event.last_seen_at_ms} },
   });
 
   button(result.tree, "采集设置").props.onClick();
@@ -925,7 +934,7 @@ try {
   assert.match(result.html, /等待采样/);
   assert.doesNotMatch(result.html, /0\.0000/);
   assert.equal(
-    find(result.tree, (node) => node.props["aria-label"] === "搜索行业或概念")
+    find(result.tree, (node) => node.type === TopicSearch)
       .props.value,
     "",
   );
@@ -943,7 +952,7 @@ try {
   // bypass the normal tabs or turn a page visit into a collector mutation.
   for (const [search, expected] of [
     ["?monitor_view=core", "今日核心"],
-    ["?monitor_view=heat", "池内热点"],
+    ["?monitor_view=heat", "行业概念"],
     ["?monitor_view=stocks", "监控股票"],
     ["?monitor_view=not-a-view", "今日提醒"],
   ]) {
@@ -1062,6 +1071,8 @@ try {
     unread_count: 600, type_counts: { support_reclaim: 599, risk_breakdown: 1 },
     items: [{ ...event, type: "support_reclaim" }] };
   result = render();
+  button(result.tree,"逐条记录").props.onClick();
+  result = render();
   let typeControl = find(result.tree, node => node.type === MonitorTypeFilter && node.props.domain === "event");
   assert.equal(typeControl.props.counts.risk_breakdown, 1);
   typeControl.props.onChange("risk_breakdown");
@@ -1072,7 +1083,7 @@ try {
   result = render();
   assert.ok(state.readPaths.includes(riskPath));
   assert.deepEqual(state.tables.at(-1).rows.map(row=>row.event_id),["older-risk"]);
-  assert.match(result.html,/monitor-type-badge monitor-type-tone-danger/);
+  assert.match(result.html,/monitor-type-badge monitor-type-tone-down/);
   assert.match(result.html,/今日全部 600 条/);
   const beforeRead = state.calls.length;
   state.response={updated:1};

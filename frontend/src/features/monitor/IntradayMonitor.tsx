@@ -31,6 +31,9 @@ import type { CorePlanView } from "./IntradayMonitorCorePlan";
 import { monitorTypeKey } from "./monitorTypes";
 import { useMonitorRefresh } from "./useMonitorRefresh";
 import { MonitorTypeBadge, MonitorTypeFilter } from "./MonitorTypeControls";
+import MonitorEventGroups from "./MonitorEventGroups";
+import MonitorTopicSearch from "./MonitorTopicSearch";
+import type { MonitorTopicOption } from "./MonitorTopicSearch";
 import type { HeatGroup } from "./monitorHeat";
 import "./IntradayMonitor.css";
 
@@ -569,6 +572,8 @@ export default function IntradayMonitor({
   const [coreState, setCoreState] = useState("all");
   const [query, setQuery] = useState("");
   const [phase, setPhase] = useState("all");
+  const [readFilter, setReadFilter] = useState("all");
+  const [eventDisplay, setEventDisplay] = useState("stocks");
   const [filters, setFilters] = useState<MonitorListFilters>(() => ({
     ...emptyFilters,
   }));
@@ -634,10 +639,14 @@ export default function IntradayMonitor({
     () =>
       matchingEvents.filter(
         (row) =>
-          eventType === "all" ||
-          monitorTypeKey("event", row.type) === eventType,
+          (eventType === "all" ||
+            monitorTypeKey("event", row.type) === eventType) &&
+          (readFilter === "all" ||
+            (readFilter === "unread"
+              ? row.unread === true
+              : row.unread === false)),
       ),
-    [matchingEvents, eventType],
+    [matchingEvents, eventType, readFilter],
   );
   const matchingStocks = useMemo(
     () =>
@@ -679,15 +688,31 @@ export default function IntradayMonitor({
       row.board_observation_type === boardObservation,
   );
   const filterIssue = monitorFilterIssue(filters);
-  const topicSuggestions = [
-    ...new Set(
-      (view === "events" ? allEvents : stocks).flatMap((row) =>
-        currentMonitorTopics(row, chartAsOf).map((topic) => topic.name),
-      ),
-    ),
-  ]
-    .sort()
-    .slice(0, 200);
+  const topicSuggestions = useMemo(() => {
+    const groups = new Map<
+      string,
+      { topic: MonitorTopicOption; stocks: Set<string> }
+    >();
+    for (const row of view === "events" ? allEvents : stocks) {
+      for (const topic of currentMonitorTopics(row, chartAsOf)) {
+        const item = groups.get(topic.topic_id) || {
+          topic: {
+            topic_id: topic.topic_id,
+            name: topic.name,
+            kind: topic.kind,
+            count: 0,
+          },
+          stocks: new Set<string>(),
+        };
+        item.stocks.add(row.instrument_id);
+        groups.set(topic.topic_id, item);
+      }
+    }
+    return [...groups.values()].map((item) => ({
+      ...item.topic,
+      count: item.stocks.size,
+    }));
+  }, [view, allEvents, stocks, chartAsOf]);
   const openStockAt = (
     id: string,
     orderedRows: Row[],
@@ -783,8 +808,17 @@ export default function IntradayMonitor({
       if (mounted.current) setBusy("");
     }
   }
-  async function markRead() {
-    const identifiers = visibleEvents
+  async function markRead(rows: Row[] = visibleEvents) {
+    const readable = rows
+      .filter(
+        (event) =>
+          event.unread === true &&
+          typeof event.event_id === "string" &&
+          Number.isSafeInteger(event.last_seen_at_ms) &&
+          event.last_seen_at_ms > 0,
+      )
+      .slice(0, 200);
+    const identifiers = readable
       .filter((event) => event.unread === true)
       .map((event) => event.event_id)
       .filter((id) => typeof id === "string")
@@ -797,14 +831,21 @@ export default function IntradayMonitor({
     try {
       const response = await api<Row>(`${PATH}/events/read`, {
         method: "POST",
-        body: JSON.stringify({ event_ids: identifiers }),
+        body: JSON.stringify({
+          event_ids: identifiers,
+          expected_last_seen_at_ms: Object.fromEntries(
+            readable.map((event) => [event.event_id, event.last_seen_at_ms]),
+          ),
+        }),
       });
       if (!Number.isInteger(response?.updated) || response.updated < 0)
         throw new Error("已读状态尚未确认，请重新读取。");
       if (mounted.current) {
         refresh();
         window.dispatchEvent(new Event("intraday-monitor-changed"));
-        setNotice(`已更新 ${response.updated} 条提醒的已读状态。`);
+        setNotice(
+          `已更新 ${response.updated} 条提醒的已读状态。${response.stale ? ` 有 ${response.stale} 条发生新变化，仍保留未读，请重新查看。` : ""}${response.missing ? ` 有 ${response.missing} 条已不在保留范围。` : ""}`,
+        );
       }
     } catch (problem) {
       if (mounted.current)
@@ -872,6 +913,7 @@ export default function IntradayMonitor({
     setFilters({ ...emptyFilters });
     setQuery("");
     setPhase("all");
+    setReadFilter("all");
     setBoardObservation("all");
     setEventType("all");
     setStockState("all");
@@ -981,7 +1023,7 @@ export default function IntradayMonitor({
                 ["events", "今日提醒"],
                 ["stocks", "监控股票"],
                 ["boards", "板况观察"],
-                ["heat", "池内热点"],
+                ["heat", "行业概念"],
                 ["settings", "采集设置"],
               ].map(([key, title]) => (
                 <button
@@ -1054,30 +1096,28 @@ export default function IntradayMonitor({
                     onChange={(event) => setQuery(event.target.value)}
                   />
                 </label>
-                <label className="intraday-monitor-search">
-                  <Search size={15} />
-                  <input
-                    type="search"
-                    aria-label="搜索行业或概念"
-                    placeholder="行业 / 概念 / 拼音 / 首字母"
-                    list="intraday-monitor-topic-options"
-                    value={filters.topicQuery}
-                    onChange={(event) =>
-                      setFilters({
-                        ...filters,
-                        topicQuery: event.target.value,
-                        topicId: "",
-                        topicName: "",
-                        topicScope: [],
-                      })
-                    }
-                  />
-                  <datalist id="intraday-monitor-topic-options">
-                    {topicSuggestions.map((name) => (
-                      <option key={name} value={name} />
-                    ))}
-                  </datalist>
-                </label>
+                <MonitorTopicSearch
+                  value={filters.topicQuery}
+                  topics={topicSuggestions}
+                  onQueryChange={(value) =>
+                    setFilters({
+                      ...filters,
+                      topicQuery: value,
+                      topicId: "",
+                      topicName: "",
+                      topicScope: [],
+                    })
+                  }
+                  onChoose={(topic) =>
+                    setFilters({
+                      ...filters,
+                      topicQuery: topic.name,
+                      topicId: topic.topic_id,
+                      topicName: topic.name,
+                      topicScope: [],
+                    })
+                  }
+                />
                 {filters.topicId && (
                   <span className="intraday-monitor-topic-selection">
                     限定分组：
@@ -1111,6 +1151,15 @@ export default function IntradayMonitor({
                       <option value="all">全部阶段</option>
                       <option value="observed">首次观察</option>
                       <option value="holding">再次采样仍满足</option>
+                    </select>
+                    <select
+                      aria-label="筛选提醒已读状态"
+                      value={readFilter}
+                      onChange={(event) => setReadFilter(event.target.value)}
+                    >
+                      <option value="all">全部已读状态</option>
+                      <option value="unread">只看未读</option>
+                      <option value="read">只看已读</option>
                     </select>
                     <button
                       type="button"
@@ -1290,6 +1339,31 @@ export default function IntradayMonitor({
                     retry={events.reload}
                   />
                 )}
+                <div
+                  className="intraday-monitor-event-display"
+                  role="group"
+                  aria-label="提醒展示方式"
+                >
+                  <button
+                    type="button"
+                    className={`btn small ${eventDisplay === "stocks" ? "selected" : ""}`}
+                    aria-pressed={eventDisplay === "stocks"}
+                    onClick={() => setEventDisplay("stocks")}
+                  >
+                    按股票汇总
+                  </button>
+                  <button
+                    type="button"
+                    className={`btn small ${eventDisplay === "events" ? "selected" : ""}`}
+                    aria-pressed={eventDisplay === "events"}
+                    onClick={() => setEventDisplay("events")}
+                  >
+                    逐条记录
+                  </button>
+                  <p>
+                    点击“标为已读”才更新已读；新变化会保留未读。颜色：走强红、走弱绿、警示黄。
+                  </p>
+                </div>
                 <p className="intraday-monitor-caption">
                   当前匹配 {visibleEvents.length} 条 · 已加载 {allEvents.length}{" "}
                   /{" "}
@@ -1310,102 +1384,135 @@ export default function IntradayMonitor({
                   <Loading />
                 ) : (
                   <div className="intraday-monitor-compact-table intraday-monitor-events-table">
-                    <Table
-                      rows={visibleEvents}
-                      rowKey="event_id"
-                      pageSize={20}
-                      onStockNavigate={chartAsOf ? openStock : undefined}
-                      columns={[
-                        { key: "name", title: "股票" },
-                        ...metadataColumns,
-                        {
-                          key: "title",
-                          title: "盘中提醒",
-                          render: (_, event) => (
-                            <div className="intraday-monitor-event-title">
-                              <MonitorTypeBadge
-                                domain="event"
-                                value={event.type}
-                                label={event.title}
-                              />
-                              <span className="intraday-monitor-meta-line">
-                                <Badge tone={event.unread ? "warn" : "neutral"}>
-                                  {event.unread ? "未读" : "已读"}
-                                </Badge>{" "}
-                                <Badge>
-                                  {event.phase === "holding"
-                                    ? "再次采样仍满足"
-                                    : "首次观察"}
-                                </Badge>
+                    {eventDisplay === "stocks" ? (
+                      <MonitorEventGroups
+                        rows={visibleEvents}
+                        metadataColumns={metadataColumns}
+                        busy={!!busy}
+                        onStockNavigate={chartAsOf ? openStock : undefined}
+                        onEvidence={(row) =>
+                          setDetail({ kind: "evidence", row })
+                        }
+                        onMarkRead={(rows) => void markRead(rows)}
+                        emptyTitle="当前筛选没有匹配的提醒股票"
+                        emptyDescription="可清空筛选，或检查采样日期与已加载范围。"
+                        emptyAction={resetFilterAction}
+                      />
+                    ) : (
+                      <Table
+                        rows={visibleEvents}
+                        rowKey="event_id"
+                        pageSize={20}
+                        onStockNavigate={chartAsOf ? openStock : undefined}
+                        columns={[
+                          { key: "name", title: "股票" },
+                          ...metadataColumns,
+                          {
+                            key: "title",
+                            title: "盘中提醒",
+                            render: (_, event) => (
+                              <div className="intraday-monitor-event-title">
+                                <MonitorTypeBadge
+                                  domain="event"
+                                  value={event.type}
+                                  label={event.title}
+                                />
+                                <span className="intraday-monitor-meta-line">
+                                  <Badge
+                                    tone={event.unread ? "warn" : "neutral"}
+                                  >
+                                    {event.unread ? "未读" : "已读"}
+                                  </Badge>{" "}
+                                  <Badge>
+                                    {event.phase === "holding"
+                                      ? "再次采样仍满足"
+                                      : "首次观察"}
+                                  </Badge>
+                                </span>
+                              </div>
+                            ),
+                          },
+                          {
+                            key: "latest_price",
+                            title: "采样价",
+                            render: (value) => num(value, 4),
+                          },
+                          {
+                            key: "change_pct",
+                            title: "盘中涨幅",
+                            render: (value) => (
+                              <span className={tone(value)}>
+                                {percent(value)}
                               </span>
-                            </div>
-                          ),
-                        },
-                        {
-                          key: "latest_price",
-                          title: "采样价",
-                          render: (value) => num(value, 4),
-                        },
-                        {
-                          key: "change_pct",
-                          title: "盘中涨幅",
-                          render: (value) => (
-                            <span className={tone(value)}>
-                              {percent(value)}
-                            </span>
-                          ),
-                        },
-                        {
-                          key: "first_seen_at_ms",
-                          title: "首次观察",
-                          render: (value) => <TableTime value={value} />,
-                        },
-                        factsColumn,
-                        {
-                          key: "confirmed_at_ms",
-                          title: "再次满足",
-                          render: (value) => <TableTime value={value} />,
-                        },
-                        {
-                          key: "sources",
-                          title: "价位依据",
-                          sortable: false,
-                          render: (_, event) => (
-                            <button
-                              className="intraday-monitor-detail-link"
-                              onClick={() =>
-                                setDetail({ kind: "evidence", row: event })
-                              }
-                            >
-                              查看{" "}
-                              {Array.isArray(event.sources)
-                                ? event.sources.length
-                                : "—"}{" "}
-                              项依据
-                            </button>
-                          ),
-                        },
-                      ]}
-                      emptyTitle={
-                        allEvents.length || eventType !== "all"
-                          ? "没有匹配的盘中提醒"
-                          : settings?.enabled
-                            ? "今天还没有已保存的盘中提醒"
-                            : "盘中监控尚未开启"
-                      }
-                      emptyDescription={
-                        allEvents.length || eventType !== "all"
-                          ? `当前类型已加载 ${allEvents.length} 条提醒，可清空筛选查看其他类型。`
-                          : settings?.enabled
-                            ? "请结合最近采样时间与覆盖数量判断；没有提醒不代表盘中从未触碰价位。"
-                            : "在采集设置中选择范围并保存开启，才会在有效盘中时段采样。"
-                      }
-                      emptyAction={
-                        allEvents.length || eventType !== "all"
-                          ? resetFilterAction
-                          : undefined
-                      }
-                    />
+                            ),
+                          },
+                          {
+                            key: "first_seen_at_ms",
+                            title: "首次观察",
+                            render: (value) => <TableTime value={value} />,
+                          },
+                          factsColumn,
+                          {
+                            key: "confirmed_at_ms",
+                            title: "再次满足",
+                            render: (value) => <TableTime value={value} />,
+                          },
+                          {
+                            key: "sources",
+                            title: "价位依据",
+                            sortable: false,
+                            render: (_, event) => (
+                              <button
+                                className="intraday-monitor-detail-link"
+                                onClick={() =>
+                                  setDetail({ kind: "evidence", row: event })
+                                }
+                              >
+                                查看{" "}
+                                {Array.isArray(event.sources)
+                                  ? event.sources.length
+                                  : "—"}{" "}
+                                项依据
+                              </button>
+                            ),
+                          },
+                          {
+                            key: "read_action",
+                            title: "已读操作",
+                            sortable: false,
+                            render: (_, event) => (
+                              <button
+                                type="button"
+                                className="btn small"
+                                disabled={!!busy || event.unread !== true}
+                                onClick={() => void markRead([event])}
+                              >
+                                {event.unread ? "标为已读" : "已读"}
+                              </button>
+                            ),
+                          },
+                        ]}
+                        emptyTitle={
+                          allEvents.length || eventType !== "all"
+                            ? "没有匹配的盘中提醒"
+                            : settings?.enabled
+                              ? "今天还没有已保存的盘中提醒"
+                              : "盘中监控尚未开启"
+                        }
+                        emptyDescription={
+                          allEvents.length || eventType !== "all"
+                            ? `当前类型已加载 ${allEvents.length} 条提醒，可清空筛选查看其他类型。`
+                            : settings?.enabled
+                              ? "请结合最近采样时间与覆盖数量判断；没有提醒不代表盘中从未触碰价位。"
+                              : "在采集设置中选择范围并保存开启，才会在有效盘中时段采样。"
+                        }
+                        emptyAction={
+                          allEvents.length || eventType !== "all"
+                            ? resetFilterAction
+                            : undefined
+                        }
+                      />
+                    )}
                   </div>
                 )}
               </>

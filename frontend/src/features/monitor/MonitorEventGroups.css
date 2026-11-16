@@ -1,0 +1,104 @@
+.intraday-monitor-group-note {
+  margin: 0;
+  padding: 12px 18px;
+  color: var(--muted);
+  line-height: 1.7;
+}
+.monitor-group-types,
+.monitor-group-types > div,
+.monitor-group-quote {
+  display: grid;
+  gap: 7px;
+}
+.monitor-group-types > div > span,
+.monitor-group-read-count {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex-wrap: wrap;
+}
+.monitor-group-types small,
+.monitor-group-read-count,
+.monitor-group-quote small {
+  color: var(--muted);
+}
+.monitor-group-actions {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+  min-width: 155px;
+}
+.monitor-group-quote {
+  grid-template-columns: auto auto;
+  align-items: center;
+  justify-content: start;
+  gap: 4px 8px;
+}
+.monitor-group-quote small {
+  grid-column: 1 / -1;
+}
+.monitor-event-history {
+  position: sticky;
+  left: 0;
+  width: min(100%, calc(100vw - 56px));
+  padding: 14px 18px;
+  display: grid;
+  gap: 12px;
+  white-space: normal;
+  max-width: 100%;
+}
+.intraday-monitor-event-groups .table-expanded-row > td:first-child {
+  position: static;
+  min-width: 0;
+  padding: 0;
+  white-space: normal;
+  box-shadow: none;
+}
+.monitor-event-history > p {
+  margin: 0;
+  color: var(--muted);
+  font-size: 12px;
+}
+.monitor-event-history > article {
+  padding: 12px 14px;
+  background: var(--surface);
+  border: 1px solid var(--border-soft);
+  border-radius: 8px;
+  display: grid;
+  gap: 10px;
+}
+.monitor-event-history header,
+.monitor-event-history footer,
+.monitor-event-history-facts {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 16px;
+}
+.monitor-event-history header > span:last-child,
+.monitor-event-history-facts {
+  color: var(--muted);
+  font-size: 12px;
+}
+.monitor-event-history footer {
+  justify-content: flex-end;
+}
+.intraday-monitor-event-display {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 12px 18px;
+  border-bottom: 1px solid var(--border-soft);
+}
+.intraday-monitor-event-display .selected {
+  border-color: var(--blue);
+  color: var(--blue);
+  background: color-mix(in srgb, var(--blue) 10%, var(--surface));
+}
+.intraday-monitor-event-display p {
+  margin: 0;
+  color: var(--muted);
+  font-size: 12px;
+  flex: 1 1 300px;
+}

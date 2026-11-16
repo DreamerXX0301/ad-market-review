@@ -1,6 +1,7 @@
-.monitor-type-tone-danger {
+.monitor-type-tone-up {
   --monitor-type-color: var(--red);
 }
+.monitor-type-tone-down,
 .monitor-type-tone-good {
   --monitor-type-color: var(--green);
 }

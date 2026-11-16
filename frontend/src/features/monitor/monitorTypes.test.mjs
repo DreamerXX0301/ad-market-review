@@ -48,16 +48,16 @@ assert.equal(
 );
 assert.equal(monitorType("core", "waiting_topic", " ").label, "等题材确认");
 
-// Presentation must retain risk versus recovery meaning and the existing
-// A-share board price colors independently of core-plan readiness colors.
-assert.equal(monitorType("event", "risk_breakdown").tone, "danger");
-assert.equal(monitorType("event", "support_reclaim").tone, "good");
-assert.equal(monitorType("core", "ready_for_review").tone, "good");
-assert.equal(monitorType("core", "invalidated").tone, "danger");
+// All market-direction labels agree with A-share price colors; technical
+// quote validation remains a separate green success state.
+assert.equal(monitorType("event", "risk_breakdown").tone, "down");
+assert.equal(monitorType("event", "support_reclaim").tone, "up");
+assert.equal(monitorType("core", "ready_for_review").tone, "up");
+assert.equal(monitorType("core", "invalidated").tone, "down");
 assert.equal(monitorType("core", "over_maximum").tone, "warn");
 assert.equal(monitorType("core", "waiting_topic").tone, "info");
-assert.equal(monitorType("board", "sealed").tone, "danger");
-assert.equal(monitorType("board", "limit_down").tone, "good");
+assert.equal(monitorType("board", "sealed").tone, "up");
+assert.equal(monitorType("board", "limit_down").tone, "down");
 assert.equal(monitorType("stock", "ready").label, "报价已核验");
 assert.equal(monitorType("stock", "pending").label, "等待采样");
 assert.equal(monitorType("stock", "pending").tone, "info");

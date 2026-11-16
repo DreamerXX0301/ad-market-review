@@ -4,6 +4,7 @@
   gap: 16px;
   min-width: 0;
   container-type: inline-size;
+  container-name: noon-workbench;
 }
 .noon-cross-session > .panel,
 .noon-cross-session > section > .panel {
@@ -69,9 +70,9 @@
 }
 .noon-feedback-groups {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 230px), 1fr));
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   align-items: start;
-  gap: 8px;
+  gap: 12px;
 }
 .noon-feedback-group {
   border: 1px solid var(--border-soft);
@@ -144,24 +145,24 @@
   padding: 7px 0 0;
   margin: 7px 0 0;
   display: grid;
-  gap: 6px;
-  max-height: 212px;
-  overflow-y: auto;
+  gap: 0;
   border-top: 1px solid var(--border-soft);
-  scrollbar-gutter: stable;
 }
 .noon-feedback-group-stocks > li {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(0, 0.9fr) auto;
-  align-items: start;
-  gap: 6px;
+  gap: 8px;
   min-width: 0;
-  min-height: 74px;
-  padding: 3px 0;
+  padding: 10px 0;
 }
-.noon-feedback-group-stocks > li > div {
+.noon-feedback-group-stocks > li + li {
+  border-top: 1px solid var(--border-soft);
+}
+.noon-feedback-member-heading {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: start;
+  gap: 12px;
   min-width: 0;
-  overflow-wrap: anywhere;
   font-size: var(--workbench-type-body, 12px);
 }
 .noon-feedback-member-identity {
@@ -170,9 +171,11 @@
   align-items: baseline;
   gap: 2px 5px;
   line-height: 1.4;
+  min-width: 0;
 }
 .noon-feedback-member-identity > :first-child {
   flex-basis: 100%;
+  overflow-wrap: anywhere;
 }
 .noon-feedback-group-stocks small {
   display: inline;
@@ -195,6 +198,62 @@
   gap: 3px;
   min-width: 0;
 }
+.noon-feedback-member-theme .noon-membership-tags > .noon-membership-tag {
+  display: block;
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: min(100%, 220px);
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.noon-feedback-member-theme .noon-membership-more[open] {
+  flex-basis: 100%;
+}
+.noon-feedback-member-theme .noon-membership-more > div {
+  padding: 8px;
+  margin-top: 6px;
+  border: 1px solid var(--border-soft);
+  border-radius: 6px;
+  background: var(--surface2);
+}
+.noon-feedback-member-quote {
+  display: grid;
+  justify-items: end;
+  gap: 3px;
+  min-width: 0;
+  font-variant-numeric: tabular-nums;
+}
+.noon-feedback-member-quote .noon-stock-change {
+  display: grid;
+  justify-items: end;
+  font-size: var(--workbench-type-body, 13px);
+}
+.noon-feedback-group-more > summary {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 10px;
+  padding: 9px 0 0;
+  border-top: 1px solid var(--border-soft);
+  color: var(--blue);
+  cursor: pointer;
+  font-size: var(--workbench-type-label, 12px);
+}
+.noon-feedback-group-more > summary::before {
+  content: "▸";
+}
+.noon-feedback-group-more[open] > summary::before {
+  content: "▾";
+}
+.noon-feedback-group-more > summary > span {
+  color: var(--muted);
+  font-size: var(--workbench-type-caption, 10px);
+}
+.noon-feedback-group-more .noon-feedback-group-stocks {
+  margin-top: 8px;
+  padding-top: 0;
+}
 .noon-feedback-theme-origin {
   color: var(--muted);
   font-size: var(--workbench-type-caption, 9px);
@@ -209,27 +268,15 @@
   font-size: var(--workbench-type-caption, 9px);
   line-height: 1.5;
 }
-@container (max-width: 215px) {
-  .noon-feedback-group-stocks > li {
-    grid-template-columns: minmax(0, 1fr) auto;
-  }
-  .noon-feedback-member-theme {
-    grid-column: 1 / -1;
-    grid-row: 2;
-  }
-  .noon-feedback-group-stocks > li > b {
-    grid-column: 2;
-    grid-row: 1;
-  }
-  .noon-feedback-member-theme .noon-ladder-clues {
-    flex-wrap: nowrap;
+@container noon-workbench (max-width: 1120px) {
+  .noon-feedback-groups {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 }
-.noon-feedback-group-stocks b {
-  font-size: var(--workbench-type-caption, 11px);
-  font-weight: 500;
-  white-space: nowrap;
-  font-variant-numeric: tabular-nums;
+@container noon-workbench (max-width: 740px) {
+  .noon-feedback-groups {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }
 .noon-feedback-filters {
   display: flex;

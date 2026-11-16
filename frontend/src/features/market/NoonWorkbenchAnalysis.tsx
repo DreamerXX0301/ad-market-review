@@ -437,6 +437,38 @@ function GroupCard({ group, ...stockProps }: StockProps & { group: Row }) {
       </article>
     );
   const pools = group.pool_counts || {};
+  const orderedRows = noonSortRows(boardRows, "change_pct", "desc").sort(
+    (a, b) =>
+      (noonConfirmedHeight(b.previous_board_count) || 0) -
+      (noonConfirmedHeight(a.previous_board_count) || 0),
+  );
+  const stockList = (rows: Row[], label: string) => (
+    <ul className="noon-feedback-group-stocks" aria-label={label}>
+      {rows.map((row, index) => {
+        const height = noonConfirmedHeight(row.previous_board_count);
+        return (
+          <li key={row.instrument_id || index}>
+            <div className="noon-feedback-member-heading">
+              <div className="noon-feedback-member-identity">
+                <Stock row={row} {...stockProps} />
+                <span className="noon-feedback-member-height">
+                  {height == null ? "昨日高度未知" : `昨日${height}板`}
+                </span>
+              </div>
+              <div className="noon-feedback-member-quote">
+                <small>午间涨幅</small>
+                <NoonStockChange
+                  value={row.change_pct}
+                  state={row.current_state}
+                />
+              </div>
+            </div>
+            <PreviousTheme row={row} />
+          </li>
+        );
+      })}
+    </ul>
+  );
   return (
     <article className="noon-feedback-group">
       <div className="noon-feedback-group-head">
@@ -475,38 +507,33 @@ function GroupCard({ group, ...stockProps }: StockProps & { group: Row }) {
       {stockProps.boardFilter && stockProps.boardFilter !== "all" && (
         <Note>当前板别显示{boardRows.length}只，以上统计仍为完整分组。</Note>
       )}
-      {boardRows.length > 0 && (
-        <ul
-          className="noon-feedback-group-stocks"
-          aria-label={`${group.label || "该高度"}对应股票`}
-        >
-          {noonSortRows(boardRows, "change_pct", "desc")
-            .sort(
-              (a, b) =>
-                (noonConfirmedHeight(b.previous_board_count) || 0) -
-                (noonConfirmedHeight(a.previous_board_count) || 0),
-            )
-            .map((row, index) => {
-              const height = noonConfirmedHeight(row.previous_board_count);
-              return (
-                <li key={row.instrument_id || index}>
-                  <div className="noon-feedback-member-identity">
-                    <Stock row={row} {...stockProps} />
-                    <span className="noon-feedback-member-height">
-                      {height == null ? "昨日高度未知" : `昨日${height}板`}
-                    </span>
-                  </div>
-                  <PreviousTheme row={row} />
-                  <b>
-                    <NoonStockChange
-                      value={row.change_pct}
-                      state={row.current_state}
-                    />
-                  </b>
-                </li>
-              );
-            })}
-        </ul>
+      {orderedRows.length > 0 ? (
+        <>
+          {stockList(
+            orderedRows.slice(0, 3),
+            `${group.label || "该高度"}对应股票`,
+          )}
+          {orderedRows.length > 3 && (
+            <details className="noon-feedback-group-more">
+              <summary>
+                查看其余 {orderedRows.length - 3} 只
+                <span>已展示 3 / {orderedRows.length} 只</span>
+              </summary>
+              {stockList(
+                orderedRows.slice(3),
+                `${group.label || "该高度"}其余股票`,
+              )}
+            </details>
+          )}
+        </>
+      ) : (
+        <p className="noon-unknown">
+          {stockProps.boardFilter && stockProps.boardFilter !== "all"
+            ? "当前板别暂无展示样本"
+            : noonNumber(group.count) === 0
+              ? "本组暂无股票样本"
+              : "分组股票明细未留存"}
+        </p>
       )}
     </article>
   );
@@ -736,7 +763,15 @@ function LadderClues({ row }: { row: Row }) {
     </div>
   );
 }
-function MembershipTags({ row, limit = 3 }: { row: Row; limit?: number }) {
+function MembershipTags({
+  row,
+  limit = 3,
+  compact = false,
+}: {
+  row: Row;
+  limit?: number;
+  compact?: boolean;
+}) {
   const tags = [...noonRows(row.industries), ...noonRows(row.topics)].filter(
     (tag) => typeof tag.name === "string" && tag.name.trim(),
   );
@@ -770,9 +805,11 @@ function MembershipTags({ row, limit = 3 }: { row: Row; limit?: number }) {
   return (
     <div className="noon-membership-tags" aria-label="原采集代际行业与概念归属">
       {featured.map(tag)}
-      {tags.length > limit && (
+      {(compact || tags.length > limit) && (
         <details className="noon-membership-more">
-          <summary title="展开全部行业与概念">+{tags.length - limit}</summary>
+          <summary title="展开全部行业与概念">
+            {compact ? `全部 ${tags.length} 项` : `+${tags.length - limit}`}
+          </summary>
           <div>
             {tags.map(tag)}
             <small>
@@ -798,7 +835,7 @@ function PreviousTheme({ row }: { row: Row }) {
   if (!reason)
     return (
       <div className="noon-feedback-member-theme">
-        <MembershipTags row={row} limit={2} />
+        <MembershipTags row={row} limit={2} compact />
       </div>
     );
   const origins: Record<string, { label: string; note: string }> = {
@@ -822,7 +859,7 @@ function PreviousTheme({ row }: { row: Row }) {
   const note = `${origin.note} 来源日期：${typeof row.theme_date === "string" ? row.theme_date : "未提供"}`;
   return (
     <div className="noon-feedback-member-theme">
-      <MembershipTags row={row} limit={2} />
+      <MembershipTags row={row} limit={2} compact />
       <details className="noon-reason-details">
         <summary>来源原因</summary>
         <span className="noon-feedback-theme-origin" title={note}>

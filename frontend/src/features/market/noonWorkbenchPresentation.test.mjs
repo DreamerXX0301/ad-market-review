@@ -99,7 +99,17 @@ try {
   assert.ok(!html.includes("高度未核验样本"), "a zero unknown-height cohort must not imply that yesterday's maximum is unknown");
   assert.ok(html.includes("+0.75%"), "display complete group mean supplied by backend");
   assert.ok(html.includes("共 42 只"));
-  assert.ok(html.includes("合成测试样本41"), "height cards must show the complete group's names directly, beyond the detail page");
+  assert.ok(html.includes("合成测试样本41"), "every group member remains available beyond the preview and detail page");
+  const groupCard = html.match(/<article class="noon-feedback-group">([\s\S]*?)<\/article>/)?.[1] || "";
+  const previewStocks = groupCard.match(/aria-label="昨日二板对应股票">([\s\S]*?)<\/ul>/)?.[1] || "";
+  const moreStocks = groupCard.match(/aria-label="昨日二板其余股票">([\s\S]*?)<\/ul>/)?.[1] || "";
+  assert.equal((previewStocks.match(/<li>/g) || []).length, 3, "height cards begin with a readable three-stock preview");
+  assert.equal((moreStocks.match(/<li>/g) || []).length, 39, "expanding a long group exposes every remaining member without refetching");
+  assert.match(groupCard, /<details class="noon-feedback-group-more"><summary>查看其余 39 只/);
+  assert.ok(groupCard.includes("已展示 3 / 42 只"));
+  for (const row of samples) {
+    assert.equal((groupCard.match(new RegExp(`>${row.name}<`, "g")) || []).length, 1, "preview and expanded members must not duplicate or omit stocks");
+  }
   assert.ok(html.includes("1 / 4"), "all 42 samples are reachable through four pages");
   assert.ok(html.includes("昨日事件样本未留存"));
   assert.ok(html.includes("板块跨日对照<span>710</span>"));
@@ -179,6 +189,16 @@ try {
   assert.ok(!memberships.includes("行业/概念未留存"), "missing limit-up cause must not hide available industry/concept memberships");
   assert.match(memberships, /<details class="noon-details" open=""><summary>昨日高位样本明显回落/, "high-position feedback is open by default");
   assert.ok(memberships.includes("成员名单日 2026-10-21") && memberships.includes("行业 / 概念"), "high-position feedback also carries dated membership tags");
+  assert.ok(memberships.includes("全部 2 项"), "even two compact tags expose their full names and dated membership details");
+  const longClassification = structuredClone(classified);
+  longClassification.industries[0].name = "合成超长行业名称用于核验紧凑标签的完整信息可展开查看";
+  const longCard = renderToStaticMarkup(createElement(Workbench,{workbench:{version:"noon-workbench-v1",previous_feedback:{groups:[{...aggregate,label:"昨日四板",items:[longClassification]}]}}}));
+  assert.match(longCard, /class="noon-feedback-member-heading"/);
+  assert.match(longCard, /class="noon-feedback-member-quote"><small>午间涨幅<\/small>/);
+  const membershipDisclosure = longCard.match(/<details class="noon-membership-more">([\s\S]*?)<\/details>/)?.[1] || "";
+  assert.ok(membershipDisclosure.includes(longClassification.industries[0].name));
+  assert.ok(membershipDisclosure.includes("名单日 2026-10-21") && membershipDisclosure.includes("成员归属，不代表上涨原因"));
+  assert.equal(fetches, 0, "group and membership disclosures use only the frozen supplied samples");
   const boardRows = [
     {instrument_id:"600001.SH",name:"板别测试主板",previous_board_count:1,continue_day_cnt:1,board_count:1,change_pct:10},
     {instrument_id:"300001.SZ",name:"板别测试创业",previous_board_count:1,continue_day_cnt:1,board_count:1,change_pct:20},

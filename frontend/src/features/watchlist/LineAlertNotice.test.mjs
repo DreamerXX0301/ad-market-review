@@ -964,8 +964,9 @@ try {
   );
   assert.match(result.html, /今日出现 4 条 · 未读 3 条/);
   assert.match(result.html, /今日出现的提醒类型，不代表当前状态/);
-  assert.match(result.html, /monitor-type-tone-danger/);
-  assert.match(result.html, /monitor-type-tone-good/);
+  assert.match(result.html, /monitor-type-tone-down[^>]*data-monitor-type="risk_breakdown"/);
+  assert.match(result.html, /monitor-type-tone-up[^>]*data-monitor-type="support_reclaim"/);
+  assert.match(result.html, /monitor-type-tone-up[^>]*data-monitor-type="pressure_breakout"/);
   const stockList = find(
     result.tree,
     (node) =>

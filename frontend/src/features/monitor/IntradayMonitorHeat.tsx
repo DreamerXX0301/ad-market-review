@@ -2,14 +2,31 @@ import { useMemo, useState } from "react";
 import type { Row } from "../../lib/api";
 import { Badge, Table, Warning } from "../../components/UI";
 import { num, percent, tone } from "../../lib/format";
-import { buildMonitorHeat } from "./monitorHeat";
-import type { HeatGroup, HeatPeriod } from "./monitorHeat";
+import {
+  buildMonitorHeat,
+  monitorHeatBreadth,
+  monitorHeatStrength,
+  selectMonitorHeatGroups,
+} from "./monitorHeat";
+import type {
+  HeatGroup,
+  HeatLimit,
+  HeatPeriod,
+  HeatStrength,
+  HeatStrengthFilter,
+} from "./monitorHeat";
 import "./IntradayMonitorHeat.css";
 
 const periods: Record<HeatPeriod, string> = {
   intraday: "盘中",
   "30d": "近30交易日",
   ytd: "年内",
+};
+const strengthLabels: Record<HeatStrength, string> = {
+  strong: "样本整体偏强",
+  weak: "样本整体偏弱",
+  mixed: "样本涨跌分化",
+  unknown: "强弱待核验",
 };
 
 export default function IntradayMonitorHeat({
@@ -41,6 +58,9 @@ export default function IntradayMonitorHeat({
   });
   const [kind, setKind] = useState<"industry" | "concept">("concept");
   const [minSamples, setMinSamples] = useState<1 | 3 | 5>(3);
+  const [query, setQuery] = useState("");
+  const [strength, setStrength] = useState<HeatStrengthFilter>("strong");
+  const [limit, setLimit] = useState<HeatLimit>(10);
   const result = useMemo(
     () =>
       buildMonitorHeat(stocks, events, {
@@ -52,11 +72,30 @@ export default function IntradayMonitorHeat({
       }),
     [stocks, events, topicDate, tradeDate, period, kind, minSamples],
   );
+  const selected = useMemo(
+    () => selectMonitorHeatGroups(result.groups, { query, strength, limit }),
+    [result.groups, query, strength, limit],
+  );
+  const clearFilters = () => {
+    setQuery("");
+    setStrength("all");
+    setLimit("all");
+    setMinSamples(3);
+  };
   const partialAlerts = result.alert_scope === "loaded_events";
   const noQuotes = result.valid_stock_count === 0;
   return (
-    <section className="intraday-monitor-heat" aria-label="监控池内热点">
+    <section className="intraday-monitor-heat" aria-label="监控池行业概念">
       <div className="intraday-monitor-heat-controls">
+        <label className="intraday-monitor-heat-search">
+          找行业概念
+          <input
+            aria-label="搜索行业概念名称、拼音或首字母"
+            placeholder="名称 / 拼音 / 首字母"
+            value={query}
+            onChange={(event) => setQuery(event.target.value)}
+          />
+        </label>
         <label>
           观察周期
           <select
@@ -83,6 +122,21 @@ export default function IntradayMonitorHeat({
           </select>
         </label>
         <label>
+          样本强弱
+          <select
+            aria-label="行业概念样本强弱"
+            value={strength}
+            onChange={(event) =>
+              setStrength(event.target.value as HeatStrengthFilter)
+            }
+          >
+            <option value="strong">整体偏强</option>
+            <option value="all">全部强弱</option>
+            <option value="weak">整体偏弱</option>
+            <option value="mixed">涨跌分化</option>
+          </select>
+        </label>
+        <label>
           最少有效样本
           <select
             aria-label="池内热点最少有效样本"
@@ -96,8 +150,50 @@ export default function IntradayMonitorHeat({
             <option value={5}>5只</option>
           </select>
         </label>
+        <label>
+          展示范围
+          <select
+            aria-label="行业概念展示数量"
+            value={limit}
+            onChange={(event) =>
+              setLimit(
+                event.target.value === "all"
+                  ? "all"
+                  : (Number(event.target.value) as 10 | 20),
+              )
+            }
+          >
+            <option value={10}>前10组</option>
+            <option value={20}>前20组</option>
+            <option value="all">全部匹配分组</option>
+          </select>
+        </label>
+        <button
+          type="button"
+          className="btn small"
+          onClick={clearFilters}
+          title="清除名称与强弱筛选，显示全部达到3只有效样本的分组；保留观察周期与行业/概念选择。"
+        >
+          清除分组筛选
+        </button>
       </div>
       <div className="intraday-monitor-heat-context">
+        <strong
+          className="intraday-monitor-heat-result-count"
+          role="status"
+          aria-live="polite"
+        >
+          当前显示 {selected.items.length} / 匹配 {selected.matching_count} 组
+          {selected.hidden_count > 0 && (
+            <button
+              type="button"
+              className="stock-link"
+              onClick={() => setLimit("all")}
+            >
+              查看全部 {selected.matching_count} 组
+            </button>
+          )}
+        </strong>
         <strong>
           当前筛选 {num(result.stock_count, 0)} 只 · {periods[period]}有效涨幅{" "}
           {num(result.valid_stock_count, 0)} 只
@@ -108,8 +204,21 @@ export default function IntradayMonitorHeat({
         </span>
         <span>
           达到最少有效样本的分组 {result.groups.length} /{" "}
-          {result.allGroups.length}；默认按涨幅中位数、上涨比例及有效样本排序。
+          {result.allGroups.length}；
+          {strength === "weak"
+            ? "偏弱按涨幅中位数从低到高、下跌比例排序。"
+            : "按涨幅中位数、上涨比例及有效样本从高到低排序。"}
         </span>
+        <span>
+          整体偏强：有效样本涨幅中位数 &gt; 0，且上涨比例 &gt;
+          50%；整体偏弱：中位数 &lt; 0，且下跌比例 &gt;
+          50%。其余有效分组为涨跌分化。
+        </span>
+        {minSamples === 1 && (
+          <span className="intraday-monitor-heat-small-sample">
+            已放宽至1只有效样本，小样本不能代表整个行业或概念。
+          </span>
+        )}
       </div>
       {noQuotes && (
         <Warning>
@@ -120,30 +229,32 @@ export default function IntradayMonitorHeat({
       )}
       <div className="intraday-monitor-compact-table intraday-monitor-heat-table">
         <Table
-          rows={result.groups}
+          rows={selected.items}
           rowKey="topic_id"
-          pageSize={15}
+          pageSize={20}
+          sorting="none"
           columns={[
             {
               key: "name",
               title: kind === "industry" ? "池内行业" : "池内概念 / 题材",
               render: (_, row) => (
-                <button
-                  type="button"
-                  className="stock-link intraday-monitor-heat-topic"
-                  aria-label={`查看${row.name}监控股票`}
-                  onClick={() => onTopic(row as HeatGroup)}
-                >
-                  <strong>{row.name}</strong>
-                  <small>查看当前匹配股票</small>
-                </button>
+                <div className="intraday-monitor-heat-group">
+                  <button
+                    type="button"
+                    className="stock-link intraday-monitor-heat-topic"
+                    aria-label={`查看${row.name}监控股票`}
+                    onClick={() => onTopic(row as HeatGroup)}
+                  >
+                    <strong>{row.name}</strong>
+                    <small>查看当前匹配股票</small>
+                  </button>
+                  <span
+                    className={`intraday-monitor-heat-strength intraday-monitor-heat-strength-${monitorHeatStrength(row as HeatGroup)}`}
+                  >
+                    {strengthLabels[monitorHeatStrength(row as HeatGroup)]}
+                  </span>
+                </div>
               ),
-            },
-            {
-              key: "stock_count",
-              title: "池内股票数",
-              align: "right",
-              render: (value) => num(value, 0),
             },
             {
               key: "valid_count",
@@ -160,24 +271,23 @@ export default function IntradayMonitorHeat({
             },
             {
               key: "up_count",
-              title: "上涨家数",
+              title: "池内涨跌分布",
               align: "right",
-              render: (value) => num(value, 0),
-            },
-            {
-              key: "up_ratio_pct",
-              title: "上涨比例",
-              align: "right",
-              render: (value) => percent(value, 1),
-            },
-            {
-              key: "strong_count",
-              title: "≥3%家数",
-              align: "right",
-              render: (value) => (
-                <span title="所选周期涨幅至少3%的股票家数，非涨停统计">
-                  {num(value, 0)}
-                </span>
+              render: (_, row) => (
+                <div className="intraday-monitor-heat-breadth">
+                  <strong>
+                    <span className="up">{num(row.up_count, 0)} 只上涨</span> ·{" "}
+                    {row.up_ratio_pct == null
+                      ? "—"
+                      : `${num(row.up_ratio_pct, 1)}%`}
+                  </strong>
+                  <small>{monitorHeatBreadth(row as HeatGroup)}</small>
+                  <small>
+                    平盘 {num(row.flat_count, 0)} ·{" "}
+                    <span className="down">下跌 {num(row.down_count, 0)}</span>{" "}
+                    · ≥3% {num(row.strong_count, 0)}
+                  </small>
+                </div>
               ),
             },
             {
@@ -238,14 +348,16 @@ export default function IntradayMonitorHeat({
               ? "暂无可排名的有效样本"
               : result.allGroups.length === 0
                 ? "当前筛选没有可用的分类分组"
-                : `暂无达到${minSamples}只有效样本的分组`
+                : result.groups.length === 0
+                  ? `暂无达到${minSamples}只有效样本的分组`
+                  : "没有匹配当前名称或强弱条件的分组"
           }
           emptyDescription={
             noQuotes
               ? period === "intraday"
                 ? "缺少盘中采样时不填零，也不使用昨日涨幅代替。"
                 : "已发布周期缺少有效指标时保持未知，不用零代替。"
-              : "可以调整当前页筛选、行业/概念或最少有效样本。"
+              : "可清除分组筛选，或调整行业/概念与最少有效样本；没有偏强分组不代表缺少数据。"
           }
         />
       </div>
@@ -253,6 +365,7 @@ export default function IntradayMonitorHeat({
         <p>
           <Badge>{periods[period]}</Badge>{" "}
           上涨比例仅以本组有效涨幅样本为分母；未知样本单列覆盖。“≥3%家数”表示所选周期涨幅达到3%，不是涨停家数。
+          “池内成员全涨”仅在本组池内股票全部有有效涨幅且全部上涨时显示；有未知时仅称“已知样本全涨”。
         </p>
         <p>
           {partialAlerts

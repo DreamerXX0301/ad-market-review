@@ -11,8 +11,10 @@
   gap: 6px;
   color: var(--muted);
   font-size: var(--workbench-type-caption, 11px);
+  min-width: 0;
 }
-.intraday-monitor-heat-controls select {
+.intraday-monitor-heat-controls select,
+.intraday-monitor-heat-controls input {
   height: 36px;
   min-height: 36px;
   min-width: 145px;
@@ -21,6 +23,18 @@
   border-radius: 9px;
   background: var(--surface);
   color: var(--text);
+  max-width: 100%;
+  box-sizing: border-box;
+}
+.intraday-monitor-heat-controls .intraday-monitor-heat-search {
+  flex: 1 1 220px;
+}
+.intraday-monitor-heat-search input {
+  width: 100%;
+}
+.intraday-monitor-heat-controls :is(input, select, button):focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
 }
 .intraday-monitor-heat-context {
   display: grid;
@@ -33,6 +47,15 @@
   color: var(--text);
   font-size: var(--workbench-type-label, 13px);
 }
+.intraday-monitor-heat-result-count {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 16px;
+}
+.intraday-monitor-heat-small-sample {
+  color: var(--amber, var(--muted));
+}
 .intraday-monitor-heat > .notice {
   margin: 0 18px 14px;
 }
@@ -44,16 +67,43 @@
 }
 .intraday-monitor-heat-topic small,
 .intraday-monitor-heat-coverage small,
-.intraday-monitor-heat-median small {
+.intraday-monitor-heat-median small,
+.intraday-monitor-heat-breadth small {
   color: var(--muted);
   font-size: var(--workbench-type-caption, 11px);
 }
 .intraday-monitor-heat-coverage,
-.intraday-monitor-heat-median {
+.intraday-monitor-heat-median,
+.intraday-monitor-heat-breadth {
   display: grid;
   gap: 6px;
   white-space: nowrap;
   font-variant-numeric: tabular-nums;
+}
+.intraday-monitor-heat-group {
+  display: grid;
+  justify-items: start;
+  gap: 6px;
+}
+.intraday-monitor-heat-strength {
+  --heat-strength: var(--muted);
+  display: inline-flex;
+  padding: 3px 7px;
+  border: 1px solid color-mix(in srgb, var(--heat-strength) 36%, transparent);
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--heat-strength) 9%, transparent);
+  color: var(--heat-strength);
+  font-size: var(--workbench-type-caption, 11px);
+  line-height: 1.4;
+}
+.intraday-monitor-heat-strength-strong {
+  --heat-strength: var(--red);
+}
+.intraday-monitor-heat-strength-weak {
+  --heat-strength: var(--green);
+}
+.intraday-monitor-heat-strength-mixed {
+  --heat-strength: var(--accent);
 }
 .intraday-monitor-heat-leaders {
   display: grid;
@@ -79,7 +129,8 @@
   gap: 3px;
 }
 .intraday-monitor-heat-coverage,
-.intraday-monitor-heat-median {
+.intraday-monitor-heat-median,
+.intraday-monitor-heat-breadth {
   gap: 3px;
 }
 .intraday-monitor-heat-leaders button > span,
@@ -109,8 +160,13 @@
   .intraday-monitor-heat-controls > label {
     flex: 1 1 130px;
   }
-  .intraday-monitor-heat-controls select {
+  .intraday-monitor-heat-controls select,
+  .intraday-monitor-heat-controls input {
     min-width: 0;
     width: 100%;
+  }
+  .intraday-monitor-heat-controls > button {
+    white-space: normal;
+    max-width: 100%;
   }
 }

@@ -12,8 +12,21 @@ const compiled = ts.transpileModule(source, {
     module: ts.ModuleKind.ES2022,
   },
 }).outputText;
-const { buildMonitorHeat } = await import(
-  "data:text/javascript;base64," + Buffer.from(compiled).toString("base64")
+const {
+  buildMonitorHeat,
+  monitorHeatStrength,
+  monitorHeatBreadth,
+  selectMonitorHeatGroups,
+} = await import(
+  "data:text/javascript;base64," +
+    Buffer.from(
+      compiled.replace(
+        '"../../lib/fuzzySearch"',
+        JSON.stringify(
+          new URL("../../lib/fuzzySearch.ts", import.meta.url).href,
+        ),
+      ),
+    ).toString("base64")
 );
 const topicDate = "2026-11-13",
   tradeDate = "2026-11-16";
@@ -181,6 +194,9 @@ assert.equal(empty.allGroups[0].valid_count, 0);
 for (const field of [
   "up_count",
   "up_ratio_pct",
+  "down_count",
+  "down_ratio_pct",
+  "flat_count",
   "strong_count",
   "median_pct",
   "mean_pct",
@@ -355,6 +371,118 @@ assert.deepEqual(
   before,
   "pure heat aggregation does not mutate source quotes, memberships or events",
 );
+
+// Group classifications use known samples and strict > 50% thresholds.
+const breadthGroup = (values, name = "机器人", id = "breadth") =>
+  buildMonitorHeat(
+    values.map((value, index) =>
+      stock(`609${String(index).padStart(3, "0")}`, value, [
+        tag(id, "industry", name),
+      ]),
+    ),
+    [],
+    options(),
+  ).allGroups[0];
+const rising = breadthGroup([1, 2, 3]);
+assert.equal(monitorHeatStrength(rising), "strong");
+assert.equal(monitorHeatBreadth(rising), "池内成员全涨");
+assert.equal(rising.down_count, 0);
+assert.equal(rising.flat_count, 0);
+const partial = breadthGroup([1, 2, 3, null]);
+assert.equal(monitorHeatStrength(partial), "strong");
+assert.equal(monitorHeatBreadth(partial), "已知样本全涨");
+assert.notEqual(monitorHeatBreadth(partial), "池内成员全涨");
+assert.equal(monitorHeatBreadth(breadthGroup([1, 2, 0])), "样本多数上涨");
+assert.equal(
+  monitorHeatStrength(breadthGroup([-1, 2])),
+  "mixed",
+  "a positive median and exactly 50% rising do not establish strength",
+);
+assert.equal(
+  monitorHeatStrength(breadthGroup([-2, 1])),
+  "mixed",
+  "a negative median and exactly 50% falling do not establish weakness",
+);
+assert.equal(
+  monitorHeatStrength(breadthGroup([0, 0, 0])),
+  "mixed",
+  "known flat samples remain valid",
+);
+assert.equal(monitorHeatStrength(breadthGroup([-3, -2, 1])), "weak");
+assert.equal(monitorHeatBreadth(breadthGroup([-3, -2, 1])), "样本多数下跌");
+assert.equal(monitorHeatStrength(breadthGroup([null, null, null])), "unknown");
+assert.equal(
+  monitorHeatBreadth(breadthGroup([null, null, null])),
+  "涨幅待核验",
+);
+const manyGroups = Array.from({ length: 24 }, (_, index) =>
+  breadthGroup(
+    [index + 1, index + 2, index + 3],
+    index === 0 ? "机器人" : `分组${index}`,
+    `group-${index}`,
+  ),
+);
+const groupBefore = structuredClone(manyGroups);
+const select = (extra = {}) =>
+  selectMonitorHeatGroups(manyGroups, {
+    query: "",
+    strength: "strong",
+    limit: 10,
+    ...extra,
+  });
+assert.equal(select().items.length, 10);
+assert.equal(select().matching_count, 24);
+assert.equal(select().hidden_count, 14);
+assert.equal(select({ limit: 20 }).items.length, 20);
+assert.equal(select({ limit: "all" }).items.length, 24);
+for (const query of ["机器人", "jiqiren", "jqr"]) {
+  const searched = select({ query });
+  assert.equal(
+    searched.items.length,
+    1,
+    "name/pinyin search happens before top N selection",
+  );
+  assert.equal(searched.items[0].name, "机器人");
+  assert.equal(searched.matching_count, 1);
+}
+assert.equal(select({ query: "不存在" }).matching_count, 0);
+assert.equal(select({ strength: "weak" }).items.length, 0);
+assert.equal(select({ strength: "mixed" }).items.length, 0);
+assert.equal(select({ strength: "all", limit: "all" }).items.length, 24);
+const weakness = [
+  breadthGroup([-1, -2, 0], "弱1", "weak1"),
+  breadthGroup([-4, -5, -6], "弱2", "weak2"),
+];
+assert.deepEqual(
+  selectMonitorHeatGroups(weakness, {
+    query: "",
+    strength: "weak",
+    limit: 10,
+  }).items.map((group) => group.topic_id),
+  ["weak2", "weak1"],
+);
+assert.deepEqual(
+  manyGroups,
+  groupBefore,
+  "filtering and top N ordering cannot mutate group data or quotes",
+);
+const futureRows = [
+  stock("609900", 200, [tag("dated")], { trade_date: "2026-11-17" }),
+  stock("609901", 1, [tag("dated")]),
+];
+assert.equal(
+  buildMonitorHeat(futureRows, [], options()).groups[0].median_pct,
+  1,
+  "future sample dates cannot enter breadth",
+);
+const futureMetrics = [
+  stock("609902", 200, [tag("dated")], { metrics_date: "2026-11-17" }),
+];
+assert.equal(
+  buildMonitorHeat(futureMetrics, [], options({ period: "30d" })).allGroups[0]
+    .median_pct,
+  null,
+);
 console.log(
-  "monitor heat: dated memberships and metrics, stock/topic deduplication, known zero and unknown coverage, percent units, exact-alert preference, stable ranking and minimum samples passed",
+  "monitor heat: dated memberships and metrics, deduplication, known zero/unknown, strict breadth labels, strength boundaries, pinyin search before top N, stable ranking and minimum samples passed",
 );

@@ -1,7 +1,11 @@
 import type { Row } from "../../lib/api";
+import { makeFuzzyMatcher } from "../../lib/fuzzySearch";
 
 export type HeatPeriod = "intraday" | "30d" | "ytd";
 export type HeatKind = "industry" | "concept";
+export type HeatStrength = "strong" | "weak" | "mixed" | "unknown";
+export type HeatStrengthFilter = "all" | "strong" | "weak" | "mixed";
+export type HeatLimit = 10 | 20 | "all";
 export type HeatGroup = {
   topic_id: string;
   name: string;
@@ -12,6 +16,9 @@ export type HeatGroup = {
   unknown_count: number;
   up_count: number | null;
   up_ratio_pct: number | null;
+  down_count: number | null;
+  flat_count: number | null;
+  down_ratio_pct: number | null;
   strong_count: number | null;
   median_pct: number | null;
   mean_pct: number | null;
@@ -113,6 +120,64 @@ function compareGroups(left: HeatGroup, right: HeatGroup): number {
     } else if (a !== b) return a > b ? -1 : 1;
   }
   return compareText(left.topic_id, right.topic_id);
+}
+
+/** Strength describes only the dated, known samples in this monitored pool. */
+export function monitorHeatStrength(group: HeatGroup): HeatStrength {
+  if (
+    group.valid_count <= 0 ||
+    !finite(group.median_pct) ||
+    !finite(group.up_ratio_pct) ||
+    !finite(group.down_ratio_pct)
+  )
+    return "unknown";
+  if (group.median_pct > 0 && group.up_ratio_pct > 50) return "strong";
+  if (group.median_pct < 0 && group.down_ratio_pct > 50) return "weak";
+  return "mixed";
+}
+
+/** Never call a partially covered group "all rising" without its sample qualifier. */
+export function monitorHeatBreadth(group: HeatGroup): string {
+  if (group.valid_count <= 0 || group.up_count == null) return "涨幅待核验";
+  if (group.up_count === group.valid_count)
+    return group.unknown_count === 0 && group.valid_count === group.stock_count
+      ? "池内成员全涨"
+      : "已知样本全涨";
+  if (group.up_count > group.valid_count / 2) return "样本多数上涨";
+  if (group.down_count != null && group.down_count > group.valid_count / 2)
+    return "样本多数下跌";
+  return "样本涨跌分化";
+}
+
+/** Search and classify all eligible groups before taking the displayed top N. */
+export function selectMonitorHeatGroups(
+  groups: HeatGroup[],
+  options: { query: string; strength: HeatStrengthFilter; limit: HeatLimit },
+) {
+  const matches = makeFuzzyMatcher(options.query);
+  const matching = groups.filter(
+    (group) =>
+      matches(group.name) &&
+      (options.strength === "all" ||
+        monitorHeatStrength(group) === options.strength),
+  );
+  // When explicitly looking for weakness, surface the lowest median first.
+  const ordered = [...matching].sort((left, right) => {
+    if (options.strength === "weak") {
+      const median = (left.median_pct ?? 0) - (right.median_pct ?? 0);
+      if (median) return median;
+      const breadth = (right.down_ratio_pct ?? 0) - (left.down_ratio_pct ?? 0);
+      if (breadth) return breadth;
+    }
+    return compareGroups(left, right);
+  });
+  const items =
+    options.limit === "all" ? ordered : ordered.slice(0, options.limit);
+  return {
+    items,
+    matching_count: matching.length,
+    hidden_count: matching.length - items.length,
+  };
 }
 
 /** Pool-relative breadth; percentages remain in the API's percent units. */
@@ -224,6 +289,7 @@ export function buildMonitorHeat(
       const valid = values.length,
         middle = Math.floor(valid / 2);
       const up = valid ? values.filter((value) => value > 0).length : null;
+      const down = valid ? values.filter((value) => value < 0).length : null;
       const mean = valid
         ? values.reduce((sum, value) => sum + value / valid, 0)
         : null;
@@ -237,6 +303,9 @@ export function buildMonitorHeat(
         unknown_count: ordered.length - valid,
         up_count: up,
         up_ratio_pct: valid ? (up! / valid) * 100 : null,
+        down_count: down,
+        flat_count: valid ? valid - up! - down! : null,
+        down_ratio_pct: valid ? (down! / valid) * 100 : null,
         strong_count: valid
           ? values.filter((value) => value >= 3).length
           : null,

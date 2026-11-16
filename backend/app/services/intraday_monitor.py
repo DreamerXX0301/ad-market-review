@@ -332,18 +332,39 @@ def read_events(day=None, limit=200, event_type=None):
 
 
 def mark_read(payload):
-    ids = payload.get('event_ids') if isinstance(payload, dict) and set(payload) == {'event_ids'} else None
+    allowed = ({'event_ids'}, {'event_ids', 'expected_last_seen_at_ms'})
+    ids = payload.get('event_ids') if isinstance(payload, dict) and set(payload) in allowed else None
     if (not isinstance(ids, list) or not 1 <= len(ids) <= 200
             or any(not isinstance(value, str) or not 1 <= len(value) <= 100 for value in ids)):
         raise HTTPException(422, '请明确指定1至200条提醒为已读')
+    expected = payload.get('expected_last_seen_at_ms')
+    versioned = 'expected_last_seen_at_ms' in payload
+    if versioned and (not isinstance(expected, dict) or set(expected) != set(ids)
+            or any(type(value) is not int or not 0 < value <= 9_007_199_254_740_991
+                   for value in expected.values())):
+        raise HTTPException(422, '请逐条提交已查看提醒的有效采样版本')
+    result = {'updated': 0, 'stale': 0, 'missing': 0, 'already_read': 0}
     with connect() as connection:
         connection.execute('BEGIN IMMEDIATE')
         require_business_unlocked(connection)
-        count = 0
-        for identifier in set(ids):
-            count += connection.execute('''UPDATE intraday_monitor_event SET read_at_ms=last_seen_at_ms
-                WHERE event_id=? AND read_at_ms<last_seen_at_ms''', (identifier,)).rowcount
-    return {'updated': count}
+        for identifier in dict.fromkeys(ids):
+            if not versioned:
+                result['updated'] += connection.execute('''UPDATE intraday_monitor_event SET read_at_ms=last_seen_at_ms
+                    WHERE event_id=? AND read_at_ms<last_seen_at_ms''', (identifier,)).rowcount
+                continue
+            # The click acknowledges the exact saved version the user saw. A
+            # later capture can append evidence before this transaction starts.
+            changed = connection.execute('''UPDATE intraday_monitor_event SET read_at_ms=last_seen_at_ms
+                WHERE event_id=? AND last_seen_at_ms=? AND read_at_ms<last_seen_at_ms''',
+                (identifier, expected[identifier])).rowcount
+            if changed:
+                result['updated'] += changed
+                continue
+            saved = connection.execute('''SELECT last_seen_at_ms,read_at_ms FROM intraday_monitor_event
+                WHERE event_id=?''', (identifier,)).fetchone()
+            reason = 'missing' if saved is None else 'stale' if saved['last_seen_at_ms'] != expected[identifier] else 'already_read'
+            result[reason] += 1
+    return result if versioned else {'updated': result['updated']}
 
 
 def _stock_event_summary(connection, day):

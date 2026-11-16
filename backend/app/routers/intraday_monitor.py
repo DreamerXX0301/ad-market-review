@@ -47,4 +47,5 @@ def settings(payload: dict = Body(...)):
 
 @router.post('/events/read')
 def read(payload: dict = Body(...)):
+    """Acknowledge explicit events, optionally bound to the displayed sampling version."""
     return service.mark_read(payload)

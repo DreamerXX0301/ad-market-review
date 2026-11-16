@@ -1,0 +1,205 @@
+.monitor-topic-search {
+  display: flex;
+  align-items: center;
+  flex: 1 1 250px;
+  gap: 8px;
+  min-width: 0;
+  max-width: 450px;
+  height: 36px;
+  padding: 0 10px;
+  color: var(--muted);
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  background: var(--surface2);
+}
+.monitor-topic-search:focus-within {
+  border-color: var(--blue);
+  box-shadow: 0 0 0 2px var(--blue-bg);
+}
+.monitor-topic-search > svg {
+  flex-shrink: 0;
+}
+.monitor-topic-search input {
+  min-width: 0;
+  flex: 1;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  padding: 0;
+  color: var(--text);
+  border: 0;
+  background: transparent;
+  outline: none;
+  box-shadow: none;
+}
+.monitor-topic-search input::-webkit-search-cancel-button {
+  display: none;
+}
+.monitor-topic-clear {
+  display: grid;
+  place-items: center;
+  flex: 0 0 28px;
+  width: 28px;
+  min-height: 28px;
+  padding: 0;
+  border: 0;
+  border-radius: 5px;
+  color: var(--muted);
+  background: transparent;
+  cursor: pointer;
+}
+.monitor-topic-clear:hover {
+  color: var(--text);
+  background: var(--surface3, var(--surface));
+}
+.monitor-topic-popup {
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  z-index: 1600;
+  max-width: calc(100vw - 16px);
+  padding: 8px;
+  border: 1px solid var(--border);
+  border-radius: 11px;
+  color: var(--text);
+  background: var(--surface);
+  box-shadow: var(--shadow);
+  font-size: var(--workbench-type-body, 12px);
+}
+.monitor-topic-kinds {
+  display: flex;
+  flex-shrink: 0;
+  gap: 5px;
+}
+.monitor-topic-kinds button {
+  flex: 1;
+  min-width: 0;
+  min-height: 32px;
+  padding: 4px 8px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  color: var(--muted);
+  background: var(--surface2);
+  cursor: pointer;
+}
+.monitor-topic-kinds button[aria-pressed="true"] {
+  border-color: var(--blue);
+  color: var(--blue);
+  background: var(--blue-bg);
+}
+.monitor-topic-caption {
+  display: grid;
+  gap: 3px;
+  flex-shrink: 0;
+  padding: 8px 4px;
+}
+.monitor-topic-caption span,
+.monitor-topic-foot {
+  color: var(--muted);
+  font-size: var(--workbench-type-caption, 11px);
+}
+.monitor-topic-options {
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-gutter: stable;
+}
+.monitor-topic-options > button {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  width: 100%;
+  min-height: 44px;
+  padding: 7px 9px;
+  margin: 0;
+  border: 1px solid transparent;
+  border-radius: 7px;
+  text-align: left;
+  color: var(--text);
+  background: transparent;
+  cursor: pointer;
+}
+.monitor-topic-options > button:hover,
+.monitor-topic-options > button.is-active {
+  border-color: var(--blue);
+  background: var(--blue-bg);
+}
+.monitor-topic-name {
+  display: grid;
+  gap: 3px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.monitor-topic-name strong {
+  font-weight: 600;
+}
+.monitor-topic-name small {
+  color: var(--muted);
+  font-size: 10px;
+}
+.monitor-topic-meta {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+  color: var(--muted);
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+.monitor-topic-kind {
+  padding: 2px 5px;
+  border-radius: 4px;
+  color: var(--blue);
+  background: var(--surface2);
+}
+.monitor-topic-foot {
+  display: grid;
+  flex-shrink: 0;
+  gap: 4px;
+  padding: 8px 4px 1px;
+  margin-top: 6px;
+  border-top: 1px solid var(--border-soft);
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+.monitor-topic-foot small {
+  font-size: 10px;
+}
+.monitor-topic-empty {
+  padding: 10px;
+  text-align: center;
+  color: var(--muted);
+}
+.monitor-topic-empty p {
+  margin: 0 0 8px;
+}
+.monitor-topic-empty button {
+  min-height: 32px;
+  padding: 4px 10px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  color: var(--blue);
+  background: var(--surface2);
+  cursor: pointer;
+}
+.monitor-topic-popup button:focus-visible,
+.monitor-topic-clear:focus-visible {
+  outline: 2px solid var(--blue);
+  outline-offset: 1px;
+}
+@media (max-width: 400px) {
+  .monitor-topic-search {
+    flex-basis: 100%;
+    max-width: 100%;
+  }
+  .monitor-topic-options > button {
+    gap: 6px;
+    padding-inline: 6px;
+  }
+  .monitor-topic-meta {
+    gap: 5px;
+    font-size: 11px;
+  }
+}
