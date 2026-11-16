@@ -1,5 +1,7 @@
 import { Badge, Empty, ErrorBox, Loading } from "../../components/UI";
 import { num, percent, tone } from "../../lib/format";
+import { MonitorTypeBadge, MonitorTypeFilter } from "./MonitorTypeControls";
+import { monitorType, monitorTypeKey } from "./monitorTypes";
 
 export type CoreCandidate = {
   instrument_id: string;
@@ -69,20 +71,16 @@ function Candidate({
   open?: () => void;
 }) {
   const { status, review } = candidate;
-  const statusTone = {
-    ready_for_review: "good",
-    invalidated: "danger",
-    over_maximum: "warn",
-    unknown: "warn",
-    waiting_market: "warn",
-  }[status.state];
   const pricePoints = [
     ["观察位", candidate.observation_price],
     ["最高接受价", candidate.maximum_price],
     ["失效位", candidate.invalidation_price],
   ] as const;
   return (
-    <article className="intraday-core-candidate">
+    <article
+      className="intraday-core-candidate"
+      data-monitor-tone={monitorType("core", status.state).tone}
+    >
       <header>
         {open ? (
           <button type="button" className="stock-link" onClick={open}>
@@ -94,7 +92,11 @@ function Candidate({
             <strong>{candidate.name}</strong> <small>{candidate.code}</small>
           </span>
         )}
-        <Badge tone={statusTone}>{status.label}</Badge>
+        <MonitorTypeBadge
+          domain="core"
+          value={status.state}
+          label={status.label}
+        />
       </header>
       <p>
         {candidate.reason}
@@ -117,12 +119,14 @@ function Candidate({
             <small>{asTime(status.quote.at_ms)}</small>
           </div>
         )}
-        {status.topic && (
-          <div>
-            <span>题材观察 · {status.topic.reason}</span>
-            <small>{asTime(status.topic.observed_at_ms)}</small>
-          </div>
-        )}
+        <div className="intraday-core-topic-observation">
+          <span>
+            题材观察 ·{" "}
+            <MonitorTypeBadge domain="topic" value={status.topic?.state} />
+          </span>
+          <p>{status.topic?.reason || "尚无已核验的题材观察依据。"}</p>
+          <small>{asTime(status.topic?.observed_at_ms)}</small>
+        </div>
       </div>
       {review && (
         <div className="intraday-core-review">
@@ -171,6 +175,8 @@ export default function IntradayMonitorCorePlan({
   selectedDate,
   onDate,
   onStock,
+  statusFilter = "all",
+  onStatusFilter,
   deferred,
   error,
   loading,
@@ -179,7 +185,12 @@ export default function IntradayMonitorCorePlan({
   data: CorePlanView | null;
   selectedDate: string;
   onDate: (date: string) => void;
-  onStock?: (candidate: CoreCandidate) => void;
+  onStock?: (
+    candidate: CoreCandidate,
+    visibleCandidates: CoreCandidate[],
+  ) => void;
+  statusFilter: string;
+  onStatusFilter: (value: string) => void;
   deferred: number;
   error: string;
   loading: boolean;
@@ -187,6 +198,12 @@ export default function IntradayMonitorCorePlan({
 }) {
   const current = !selectedDate || data?.date === selectedDate ? data : null;
   const plan = current?.plan;
+  const candidates = plan?.candidates ?? [];
+  const visibleCandidates = candidates.filter(
+    (candidate) =>
+      statusFilter === "all" ||
+      monitorTypeKey("core", candidate.status.state) === statusFilter,
+  );
   const dates = [
     ...new Set([
       ...(data?.available_dates ?? []),
@@ -244,15 +261,50 @@ export default function IntradayMonitorCorePlan({
                     <p>市场环境 · {plan.market_gate.reason}</p>
                   )}
               </div>
-              <div className="intraday-core-candidates">
-                {plan.candidates.map((candidate) => (
-                  <Candidate
-                    key={candidate.instrument_id}
-                    candidate={candidate}
-                    open={onStock ? () => onStock(candidate) : undefined}
-                  />
-                ))}
-              </div>
+              <MonitorTypeFilter
+                domain="core"
+                value={statusFilter}
+                onChange={onStatusFilter}
+                values={candidates.map((candidate) => candidate.status.state)}
+                label="核心状态"
+                scopeLabel={`当前匹配 ${visibleCandidates.length} / 本计划总计 ${candidates.length} 只；仅筛选已冻结候选。`}
+              />
+              {visibleCandidates.length ? (
+                <div className="intraday-core-candidates">
+                  {visibleCandidates.map((candidate) => (
+                    <Candidate
+                      key={candidate.instrument_id}
+                      candidate={candidate}
+                      open={
+                        onStock
+                          ? () => onStock(candidate, visibleCandidates)
+                          : undefined
+                      }
+                    />
+                  ))}
+                </div>
+              ) : candidates.length ? (
+                <Empty
+                  title="没有匹配该状态的核心候选"
+                  description={`本计划共有 ${candidates.length} 只候选，可清空状态筛选查看。`}
+                  action={
+                    <button
+                      type="button"
+                      className="btn small"
+                      onClick={() => onStatusFilter("all")}
+                    >
+                      显示全部核心
+                    </button>
+                  }
+                />
+              ) : (
+                <Empty
+                  title="当日无核心候选"
+                  description={
+                    current?.reason || "当日没有满足计划条件的股票。"
+                  }
+                />
+              )}
             </>
           ) : (
             <Empty

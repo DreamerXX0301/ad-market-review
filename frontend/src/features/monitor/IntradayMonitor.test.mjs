@@ -91,6 +91,13 @@ function linkImports(text) {
       "from " + JSON.stringify(modules[path] || import.meta.resolve(path)),
   );
 }
+const compiler = { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ES2022, jsx: ts.JsxEmit.ReactJSX };
+for (const name of ["monitorTypes", "MonitorTypeControls", "useMonitorRefresh"]) {
+  const ext = name === "MonitorTypeControls" ? "tsx" : "ts";
+  const code = ts.transpileModule(await fs.readFile(new URL(`./${name}.${ext}`,import.meta.url),"utf8"),{fileName:`${name}.${ext}`,compilerOptions:compiler}).outputText.replace(/^import ["'][^"']+\.css["'];?$/gm, "");
+  modules[`./${name}`] = encode(linkImports(code));
+}
+const { MonitorTypeFilter } = await import(modules["./MonitorTypeControls"]);
 const corePlanUrl = new URL("./IntradayMonitorCorePlan.tsx", import.meta.url);
 const corePlanOutput = ts.transpileModule(await fs.readFile(corePlanUrl, "utf8"), {
   fileName: "IntradayMonitorCorePlan.tsx",
@@ -475,18 +482,23 @@ const overview = {
 const oldWindow = globalThis.window,
   oldDocument = globalThis.document;
 const timers = [];
+const oldPerformance = globalThis.performance;
+let testClock=0;
+Object.defineProperty(globalThis,"performance",{configurable:true,value:{now:()=>testClock}});
 globalThis.window = {
   setInterval(callback, interval) {
-    timers.push({ callback, interval });
+    timers.push({ callback:()=>{testClock+=interval;callback();}, interval });
     return timers.length;
   },
   clearInterval() {},
+  addEventListener() {},
+  removeEventListener() {},
   dispatchEvent(event) {
     globalThis.__monitor.notifications.push(event.type);
     return true;
   },
 };
-globalThis.document = { visibilityState: "visible" };
+globalThis.document = { visibilityState: "visible", addEventListener(){}, removeEventListener(){} };
 globalThis.__monitor = {
   active: true,
   data: {
@@ -571,12 +583,12 @@ try {
   assert.match(result.html, /title="[^"]+10:00:00"/);
   assert.match(result.html, />10:00:00<\/span>/);
   assert.equal(state.calls.length, 0, "rendering only reads saved data");
-  assert.equal(timers.at(-1).interval, 30_000);
+  assert.equal(timers.at(-1).interval, 5_000);
   timers.at(-1).callback();
-  assert.deepEqual(state.reloads, [revisionPath, eventPath]);
+  assert.deepEqual(state.reloads, [revisionPath]);
   state.data[revisionPath] = { date: day, revision: "batch-two" };
   result = render();
-  assert.equal(state.reloads.at(-1), "/intraday-monitor?view=summary");
+  assert.deepEqual(state.reloads.slice(-2), ["/intraday-monitor?view=summary",eventPath]);
   globalThis.document.visibilityState = "hidden";
   timers.at(-1).callback();
   assert.equal(state.reloads.length, 3, "hidden page does not poll");
@@ -772,17 +784,15 @@ try {
     [stockA.instrument_id, stockB.instrument_id],
     "only known observations belonging to the monitoring set may appear",
   );
-  find(
-    result.tree,
-    (node) => node.props["aria-label"] === "筛选板况",
-  ).props.onChange({ target: { value: "broken" } });
+  find(result.tree, node => node.type === MonitorTypeFilter && node.props.domain === "board").props.onChange("broken");
   result = render();
   assert.deepEqual(
     state.tables.at(-1).rows.map((row) => row.instrument_id),
     [stockB.instrument_id],
   );
-  timers.at(-1).callback();
-  assert.equal(state.reloads.at(-1), boardPath);
+  const beforeBoardRefresh = state.reloads.length;
+  for(let i=0;i<6;i++)timers.at(-1).callback();
+  assert.ok(state.reloads.slice(beforeBoardRefresh).includes(boardPath));
   assert.equal(state.calls.length, beforeHeatCalls);
   state.data[boardPath] = { ...state.data[boardPath], date: chartDay };
   result = render();
@@ -897,7 +907,7 @@ try {
   button(result.tree, "今日提醒").props.onClick();
   state.data[eventPath] = { ...state.data[eventPath], date: "2026-11-12" };
   result = render();
-  assert.match(result.html, /提醒日期与当前监控日期不一致/);
+  assert.match(result.html, /提醒日期或类型与当前选择不一致/);
   assert.doesNotMatch(result.html, /回踩水平支撑区后收回/);
   assert.equal(button(result.tree, "当前结果标为已读").props.disabled, true);
   assert.equal(state.tables.at(-1).rows.length, 0);
@@ -959,7 +969,7 @@ try {
       reason: "失效位证据不足",
       quote: { price: 12.24, at_ms: Date.parse(day + "T02:00:00Z") },
       topic: {
-        state: "confirmed",
+        state: "strong",
         observed_at_ms: Date.parse(day + "T01:46:00Z"),
         snapshot_id: "intraday-topic-original",
         previous_snapshot_id: "intraday-topic-previous",
@@ -988,6 +998,7 @@ try {
   assert.ok(!state.readPaths.slice(-5).some(path => path?.includes('/events?')), "core reads its summary and plan without the event list");
   assert.match(result.html, /观察位.*12\.00 元.*最高接受价.*12\.40 元.*失效位.*待核验/);
   assert.match(result.html, /失效位证据不足/);
+  assert.match(result.html, /题材偏强/);
   assert.match(result.html, /intraday-topic-original/);
   assert.match(result.html, /前一档对照快照 intraday-topic-previous/);
   assert.match(result.html, /10:00:00/);
@@ -1042,6 +1053,55 @@ try {
   result = render();
   assert.match(result.html, /当日无核心候选没有具备原始成员证据的方向/);
   assert.doesNotMatch(result.html, /12\.40 元|昨日题材内领涨/);
+  // Type selection is sent to the server so older matching rows beyond the
+  // first 200 can be read; a late response for another type cannot appear.
+  reset();
+  globalThis.window.location = { search: "?monitor_view=events" };
+  state.data["/intraday-monitor"] = overview;
+  state.data[eventPath] = { date: day, type: null, total: 600, filtered_total: 600,
+    unread_count: 600, type_counts: { support_reclaim: 599, risk_breakdown: 1 },
+    items: [{ ...event, type: "support_reclaim" }] };
+  result = render();
+  let typeControl = find(result.tree, node => node.type === MonitorTypeFilter && node.props.domain === "event");
+  assert.equal(typeControl.props.counts.risk_breakdown, 1);
+  typeControl.props.onChange("risk_breakdown");
+  const riskPath = eventPath + "&type=risk_breakdown";
+  const olderRisk = {...eventB,event_id:"older-risk",type:"risk_breakdown",title:"盘中采样风险线失守"};
+  state.data[riskPath] = {date:day,type:"risk_breakdown",total:600,filtered_total:1,
+    unread_count:600,filtered_unread_count:1,type_counts:{support_reclaim:599,risk_breakdown:1},items:[olderRisk]};
+  result = render();
+  assert.ok(state.readPaths.includes(riskPath));
+  assert.deepEqual(state.tables.at(-1).rows.map(row=>row.event_id),["older-risk"]);
+  assert.match(result.html,/monitor-type-badge monitor-type-tone-danger/);
+  assert.match(result.html,/今日全部 600 条/);
+  const beforeRead = state.calls.length;
+  state.response={updated:1};
+  await button(result.tree,"当前结果标为已读").props.onClick();
+  assert.deepEqual(state.calls[beforeRead].body.event_ids,["older-risk"]);
+  state.data[riskPath] = {...state.data[riskPath],type:null};
+  result=render();
+  assert.equal(state.tables.at(-1).rows.length,0);
+  assert.match(result.html,/提醒日期或类型与当前选择不一致/);
+  button(result.tree,"重置筛选").props.onClick();
+  result=render();
+  assert.equal(find(result.tree,node=>node.type===MonitorTypeFilter&&node.props.domain==="event").props.value,"all");
+  find(result.tree,node=>node.type===MonitorTypeFilter&&node.props.domain==="event").props.onChange("unknown");
+  state.data[eventPath + "&type=unknown"] = { ...state.data[eventPath],
+    type:"unknown",filtered_total:0,filtered_unread_count:0,items:[] };
+  result=render();
+  assert.match(result.html,/没有匹配的盘中提醒/);
+  assert.doesNotMatch(result.html,/今天还没有已保存的盘中提醒/);
+  assert.ok(state.tables.at(-1).emptyAction,"zero-result type retains a clear-filter action");
+  button(result.tree,"重置筛选").props.onClick();
+  result=render();
+  button(result.tree,"监控股票").props.onClick();
+  result=render();
+  find(result.tree,node=>node.type===MonitorTypeFilter&&node.props.domain==="stock").props.onChange("pending");
+  result=render();
+  assert.equal(state.tables.at(-1).rows.length,1);
+  assert.match(result.html,/等待采样/);
+  assert.match(result.html,/monitor-type-badge monitor-type-tone-info/);
+
   console.log(
     "intraday monitor: saved-read polling, date isolation, published chart navigation, multi-source evidence, explicit read mutation and revision-confirmed settings passed",
   );
@@ -1049,5 +1109,6 @@ try {
   reset();
   globalThis.window = oldWindow;
   globalThis.document = oldDocument;
+  Object.defineProperty(globalThis,"performance",{configurable:true,value:oldPerformance});
   delete globalThis.__monitor;
 }

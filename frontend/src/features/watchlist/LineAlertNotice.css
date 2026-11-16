@@ -275,6 +275,7 @@
 }
 .line-alert-notice-popover .line-alert-notice-intraday-list li {
   display: grid;
+  height: auto;
   gap: 5px;
 }
 .line-alert-notice-intraday-list li > div {
@@ -301,6 +302,55 @@
   color: var(--blue);
   font-size: var(--workbench-type-caption, 11px);
   font-weight: 500;
+}
+.line-alert-notice-intraday-list li > div > .monitor-type-badge {
+  min-width: 0;
+  flex: 1;
+}
+.line-alert-notice-popover > .line-alert-notice-stock-list {
+  flex-basis: 320px;
+  max-height: 320px;
+}
+.line-alert-notice-popover > .line-alert-notice-stock-list > li {
+  display: grid;
+  min-height: 0;
+  height: auto;
+  gap: 6px;
+}
+.line-alert-stock-heading {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 6px 10px;
+}
+.line-alert-stock-heading > strong {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.line-alert-stock-heading > span {
+  color: var(--amber);
+  font-size: var(--workbench-type-caption, 11px);
+  white-space: nowrap;
+}
+.line-alert-stock-types {
+  display: grid;
+  gap: 6px;
+}
+.line-alert-stock-types > div {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 3px 8px;
+}
+.line-alert-stock-types > div > small {
+  white-space: nowrap;
+}
+.line-alert-notice-popover .line-alert-notice-group-pending {
+  color: var(--amber);
 }
 .line-alert-notice-intraday-list li > small {
   overflow: hidden;

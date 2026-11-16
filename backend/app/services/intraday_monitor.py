@@ -20,7 +20,7 @@ from app.services.noon_collection import CHINA
 from app.services.noon_service import _configured
 from app.services.search_matching import phonetic_keys
 from app.services.intraday_monitor_capture import collect_quotes
-from app.services.intraday_monitor_rules import SLOTS, TITLES, evaluate_snapshot, merge_observations
+from app.services.intraday_monitor_rules import SLOTS, TITLES, TYPES, evaluate_snapshot, merge_observations
 from app.services.intraday_monitor_levels import automatic_baseline, manual_levels, comparable_quote, annotate_action_coverage
 from app.services import intraday_monitor_storage as storage
 
@@ -292,21 +292,40 @@ def _event_view(connection, row):
     return item
 
 
-def _events(connection, day, limit):
-    total, unread = connection.execute('''SELECT count(*),coalesce(sum(last_seen_at_ms>read_at_ms),0)
-        FROM intraday_monitor_event WHERE trade_date=?''', (day,)).fetchone()
-    rows = connection.execute('''SELECT * FROM intraday_monitor_event WHERE trade_date=?
-        ORDER BY last_seen_at_ms DESC,event_id LIMIT ?''', (day, limit)).fetchall()
-    return {'date': day, 'items': [_event_view(connection, row) for row in rows], 'total': total, 'unread_count': unread}
+def _events(connection, day, limit, event_type=None):
+    type_counts = {kind: 0 for kind in (*sorted(TYPES), 'unknown')}
+    unread_counts = dict(type_counts)
+    for row in connection.execute('''SELECT type,count(*) total,
+            sum(last_seen_at_ms>read_at_ms) unread_count FROM intraday_monitor_event
+            WHERE trade_date=? GROUP BY type''', (day,)):
+        kind = row['type'] if row['type'] in TYPES else 'unknown'
+        type_counts[kind] += row['total']
+        unread_counts[kind] += row['unread_count']
+    total, unread = sum(type_counts.values()), sum(unread_counts.values())
+    where, parameters = 'trade_date=?', [day]
+    if event_type == 'unknown':
+        where += ' AND type NOT IN (' + ','.join('?' for _ in TYPES) + ')'
+        parameters.extend(sorted(TYPES))
+    elif event_type is not None:
+        where += ' AND type=?'
+        parameters.append(event_type)
+    rows = connection.execute(f'''SELECT * FROM intraday_monitor_event WHERE {where}
+        ORDER BY last_seen_at_ms DESC,event_id LIMIT ?''', (*parameters, limit)).fetchall()
+    return {'date': day, 'items': [_event_view(connection, row) for row in rows],
+            'total': total, 'unread_count': unread, 'type': event_type, 'type_counts': type_counts,
+            'filtered_total': total if event_type is None else type_counts[event_type],
+            'filtered_unread_count': unread if event_type is None else unread_counts[event_type]}
 
 
-def read_events(day=None, limit=200):
+def read_events(day=None, limit=200, event_type=None):
     day = day or now_china().date().isoformat()
     if not _day(day) or type(limit) is not int or not 1 <= limit <= 500:
         raise HTTPException(422, '提醒日期或数量范围无效')
+    if event_type is not None and (not isinstance(event_type, str) or event_type not in TYPES | {'unknown'}):
+        raise HTTPException(422, '盘中提醒类型无效')
     with connect() as connection:
         connection.execute('BEGIN')
-        result = _events(connection, day, limit)
+        result = _events(connection, day, limit, event_type)
         head = _head(connection)
     return {**result, 'items': _decorate(result['items'], head),
             'chart_as_of': head['business_date'] if head else None}
@@ -327,6 +346,45 @@ def mark_read(payload):
     return {'updated': count}
 
 
+def _stock_event_summary(connection, day):
+    """Aggregate all saved events for the day; expand only the latest five stocks."""
+    groups = connection.execute('''SELECT instrument_id,count(*) event_count,
+        sum(last_seen_at_ms>read_at_ms) unread_count,max(last_seen_at_ms) last_seen_at_ms
+        FROM intraday_monitor_event WHERE trade_date=? GROUP BY instrument_id
+        ORDER BY last_seen_at_ms DESC,instrument_id''', (day,)).fetchall()
+    result = {'stock_total': len(groups),
+              'unread_stock_count': sum(row['unread_count'] > 0 for row in groups),
+              'stock_items': []}
+    if not groups:
+        return result
+    selected = {
+        row['instrument_id']: {**dict(row), 'name': '', 'code': row['instrument_id'].split('.')[0],
+                               'types': [], 'latest_event_id': None}
+        for row in groups[:5]
+    }
+    type_counts = {identifier: {} for identifier in selected}
+    placeholders = ','.join('?' for _ in selected)
+    rows = connection.execute(f'''SELECT instrument_id,name,event_id,type,last_seen_at_ms,
+        last_seen_at_ms>read_at_ms unread FROM intraday_monitor_event
+        WHERE trade_date=? AND instrument_id IN ({placeholders})
+        ORDER BY last_seen_at_ms DESC,event_id''', (day, *selected))
+    for row in rows:
+        stock = selected[row['instrument_id']]
+        if stock['latest_event_id'] is None:
+            stock.update(name=row['name'], latest_event_id=row['event_id'])
+        counts = type_counts[row['instrument_id']]
+        kind = row['type']
+        entry = counts.setdefault(kind, {'type': kind, 'title': TITLES.get(kind, kind),
+                                        'count': 0, 'unread_count': 0})
+        entry['count'] += 1
+        entry['unread_count'] += row['unread']
+    for identifier, stock in selected.items():
+        counts = type_counts[identifier]
+        stock['types'] = [counts[kind] for kind in sorted(counts)]
+    result['stock_items'] = list(selected.values())
+    return result
+
+
 def read_summary():
     at = now_china()
     day = at.date().isoformat()
@@ -335,7 +393,8 @@ def read_summary():
         config = _config(connection)
         head = _head(connection)
         result = _events(connection, day, 5)
-    return {**result, 'enabled': config['enabled'], 'server_now_ms': int(at.timestamp() * 1000),
+        stocks = _stock_event_summary(connection, day)
+    return {**result, **stocks, 'enabled': config['enabled'], 'server_now_ms': int(at.timestamp() * 1000),
             'chart_as_of': head['business_date'] if head else None,
             'notice': '盘中采样提醒，与盘后收盘确认分别保存'}
 

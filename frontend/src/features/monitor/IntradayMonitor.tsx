@@ -28,6 +28,9 @@ import type { StockNavigation } from "../../components/stockNavigation";
 import IntradayMonitorHeat from "./IntradayMonitorHeat";
 import IntradayMonitorCorePlan from "./IntradayMonitorCorePlan";
 import type { CorePlanView } from "./IntradayMonitorCorePlan";
+import { monitorTypeKey } from "./monitorTypes";
+import { useMonitorRefresh } from "./useMonitorRefresh";
+import { MonitorTypeBadge, MonitorTypeFilter } from "./MonitorTypeControls";
 import type { HeatGroup } from "./monitorHeat";
 import "./IntradayMonitor.css";
 
@@ -99,13 +102,6 @@ const batchLabels: Record<string, string> = {
   failed: "未完成",
   skipped: "已跳过",
 };
-const boardObservations = {
-  sealed: { label: "涨停封板", tone: "danger" },
-  broken: { label: "炸板", tone: "warn" },
-  resealed: { label: "较上一档回封", tone: "danger" },
-  limit_down: { label: "跌停", tone: "good" },
-} as const;
-type BoardObservationType = keyof typeof boardObservations;
 
 export function monitorSettingsValue(value?: Row | null): Row | null {
   return value &&
@@ -151,9 +147,12 @@ export function filterMonitorEvents(
   phase: string,
   filters: Partial<MonitorListFilters> = {},
   topicDate?: string,
+  eventType = "all",
 ): Row[] {
   return filterMonitorRows(rows, query, filters, topicDate).filter(
-    (row) => phase === "all" || row.phase === phase,
+    (row) =>
+      (phase === "all" || row.phase === phase) &&
+      (eventType === "all" || monitorTypeKey("event", row.type) === eventType),
   );
 }
 
@@ -374,8 +373,12 @@ function Evidence({ event }: { event: Row }) {
   return (
     <div className="intraday-monitor-evidence">
       <p>
-        <strong>{event.title || "盘中提醒"}</strong> ·{" "}
-        {event.phase === "holding" ? "再次采样仍满足" : "首次观察"}
+        <MonitorTypeBadge
+          domain="event"
+          value={event.type}
+          label={event.title || "盘中提醒"}
+        />{" "}
+        · {event.phase === "holding" ? "再次采样仍满足" : "首次观察"}
       </p>
       <p>
         采样价 {num(event.latest_price, 4)} · 盘中涨幅{" "}
@@ -537,8 +540,13 @@ export default function IntradayMonitor({
     typeof data?.date === "string" && /^\d{4}-\d{2}-\d{2}$/.test(data.date)
       ? data.date
       : "";
+  const [eventType, setEventType] = useState("all");
+  const requestedEventType =
+    view === "events" && eventType !== "all" ? eventType : null;
   const events = useApi<Row>(
-    active && needsEvents && day ? `${PATH}/events?date=${day}&limit=200` : null,
+    active && needsEvents && day
+      ? `${PATH}/events?date=${day}&limit=200${requestedEventType ? `&type=${requestedEventType}` : ""}`
+      : null,
   );
   const [coreDate, setCoreDate] = useState("");
   const core = useApi<CorePlanView>(
@@ -556,7 +564,9 @@ export default function IntradayMonitor({
       ? `${PATH}/board-observations?date=${day}`
       : null,
   );
-  const [boardObservation, setBoardObservation] = useState("");
+  const [boardObservation, setBoardObservation] = useState("all");
+  const [stockState, setStockState] = useState("all");
+  const [coreState, setCoreState] = useState("all");
   const [query, setQuery] = useState("");
   const [phase, setPhase] = useState("all");
   const [filters, setFilters] = useState<MonitorListFilters>(() => ({
@@ -579,56 +589,18 @@ export default function IntradayMonitor({
   useEffect(() => {
     if (!dirty) setDraft(monitorSettingsValue(data?.settings));
   }, [data?.settings, dirty]);
-  const reloadOverview = overview.reload;
-  const reloadEvents = events.reload;
-  const reloadBoards = boards.reload;
-  const reloadCore = core.reload;
-  const reloadRevision = revision.reload;
-  const lastCheckedRevision = useRef<typeof revision.data>(null);
-  useEffect(() => {
-    const next = revision.data;
-    if (!active || !next || next === lastCheckedRevision.current) return;
-    if (overview.loading || !data?.revision) return;
-    lastCheckedRevision.current = next;
-    if (next.date !== day || next.revision !== data.revision) reloadOverview();
-  }, [
+  useMonitorRefresh({
     active,
-    data?.revision,
-    day,
-    overview.loading,
-    revision.data,
-    reloadOverview,
-  ]);
-  const pollsSinceFullRefresh = useRef(0);
-  useEffect(() => {
-    if (!active) return;
-    const timer = window.setInterval(() => {
-      if (document.visibilityState !== "visible") return;
-      reloadRevision();
-      pollsSinceFullRefresh.current += 1;
-      // Local list edits can arrive between batches without changing their receipt.
-      if (pollsSinceFullRefresh.current >= 4 && !overview.loading) {
-        pollsSinceFullRefresh.current = 0;
-        reloadOverview();
-      }
-      if (needsEvents) reloadEvents();
-      if (view === "boards" && day) reloadBoards();
-      if (view === "core" && (!coreDate || coreDate === day)) reloadCore();
-    }, 30_000);
-    return () => window.clearInterval(timer);
-  }, [
-    active,
-    coreDate,
-    day,
     view,
-    overview.loading,
-    reloadOverview,
-    reloadEvents,
-    needsEvents,
-    reloadBoards,
-    reloadCore,
-    reloadRevision,
-  ]);
+    day,
+    coreDate,
+    overviewRevision: data?.revision,
+    revision,
+    overview,
+    events,
+    boards,
+    core,
+  });
 
   const settings = monitorSettingsValue(data?.settings);
   const settingsChanged = !!(
@@ -636,7 +608,11 @@ export default function IntradayMonitor({
     settings &&
     draft.revision !== settings.revision
   );
-  const eventScopeMatches = needsEvents && !!day && events.data?.date === day;
+  const eventScopeMatches =
+    needsEvents &&
+    !!day &&
+    events.data?.date === day &&
+    (events.data.type ?? null) === requestedEventType;
   const allEvents: Row[] =
     eventScopeMatches && Array.isArray(events.data?.items)
       ? events.data.items
@@ -647,29 +623,48 @@ export default function IntradayMonitor({
     /^\d{4}-\d{2}-\d{2}$/.test(data.chart_as_of)
       ? data.chart_as_of
       : undefined;
-  const visibleEvents = useMemo(
-    () => view === "events" ? filterMonitorEvents(allEvents, query, phase, filters, chartAsOf) : [],
+  const matchingEvents = useMemo(
+    () =>
+      view === "events"
+        ? filterMonitorEvents(allEvents, query, phase, filters, chartAsOf)
+        : [],
     [view, allEvents, query, phase, filters, chartAsOf],
   );
-  const visibleStocks = useMemo(
-    () => needsStocks ? filterMonitorRows(stocks, query, filters, chartAsOf) : [],
+  const visibleEvents = useMemo(
+    () =>
+      matchingEvents.filter(
+        (row) =>
+          eventType === "all" ||
+          monitorTypeKey("event", row.type) === eventType,
+      ),
+    [matchingEvents, eventType],
+  );
+  const matchingStocks = useMemo(
+    () =>
+      needsStocks ? filterMonitorRows(stocks, query, filters, chartAsOf) : [],
     [needsStocks, stocks, query, filters, chartAsOf],
   );
+  const visibleStocks = useMemo(
+    () =>
+      view === "stocks"
+        ? matchingStocks.filter(
+            (row) =>
+              stockState === "all" ||
+              monitorTypeKey("stock", row.state) === stockState,
+          )
+        : matchingStocks,
+    [view, matchingStocks, stockState],
+  );
   const boardSnapshot = day && boards.data?.date === day ? boards.data : null;
-  const visibleBoardObservations: Row[] = [];
+  const matchingBoardObservations: Row[] = [];
   if (view === "boards" && Array.isArray(boardSnapshot?.items)) {
     const stocksById = new Map(
       visibleStocks.map((row) => [row.instrument_id, row]),
     );
     for (const row of boardSnapshot.items) {
       const stock = stocksById.get(row?.instrument_id);
-      if (
-        !stock ||
-        !Object.hasOwn(boardObservations, row.type) ||
-        (boardObservation && row.type !== boardObservation)
-      )
-        continue;
-      visibleBoardObservations.push({
+      if (!stock || monitorTypeKey("board", row.type) === "unknown") continue;
+      matchingBoardObservations.push({
         ...stock,
         board_observation_type: row.type,
         board_observed_at_ms: Date.parse(
@@ -678,6 +673,11 @@ export default function IntradayMonitor({
       });
     }
   }
+  const visibleBoardObservations = matchingBoardObservations.filter(
+    (row) =>
+      boardObservation === "all" ||
+      row.board_observation_type === boardObservation,
+  );
   const filterIssue = monitorFilterIssue(filters);
   const topicSuggestions = [
     ...new Set(
@@ -865,16 +865,22 @@ export default function IntradayMonitor({
       topicName: group.name,
       topicScope: scope.filter((topic) => topic.topic_id !== group.topic_id),
     });
+    setStockState("all");
     setView("stocks");
   };
   function resetFilters() {
     setFilters({ ...emptyFilters });
     setQuery("");
     setPhase("all");
-    setBoardObservation("");
+    setBoardObservation("all");
+    setEventType("all");
+    setStockState("all");
+    setCoreState("all");
   }
   const resetFilterAction = (
-    <button type="button" className="btn small" onClick={resetFilters}>清空筛选</button>
+    <button type="button" className="btn small" onClick={resetFilters}>
+      清空筛选
+    </button>
   );
   return (
     <div className="page-stack intraday-monitor-page">
@@ -887,9 +893,7 @@ export default function IntradayMonitor({
             盘中监控{" "}
             <Badge>{statusLabels[data?.status?.state] || "状态待读取"}</Badge>
           </h2>
-          <p>
-            跟踪、自选、手动画线与涨幅榜范围合并去重，每 10 分钟检查盘中变化。
-          </p>
+          <p>按采集设置合并去重，每 10 分钟检查关注股票的盘中变化。</p>
         </div>
         <span className="muted">北京时间 {day || "待读取"}</span>
       </div>
@@ -937,14 +941,14 @@ export default function IntradayMonitor({
               }
             />
             <Stat
-              label="今日未读提醒"
+              label="今日未读提醒（条）"
               value={num(
                 eventScopeMatches
                   ? events.data?.unread_count
                   : data?.events?.unread_count,
                 0,
               )}
-              sub="同股同类提醒合并展示多项依据"
+              sub="同股多类分别计数；铃铛按股票汇总"
             />
           </div>
           <Warning>
@@ -1002,17 +1006,20 @@ export default function IntradayMonitor({
               <IntradayMonitorCorePlan
                 data={core.data}
                 selectedDate={coreDate}
+                statusFilter={coreState}
+                onStatusFilter={setCoreState}
                 onDate={(date) => {
                   if (date === coreDate) return;
                   core.setData(null);
                   setCoreDate(date);
+                  setCoreState("all");
                 }}
                 onStock={
                   corePlan && validDay(corePlan.basis_date)
-                    ? (candidate) => {
+                    ? (candidate, visibleCandidates = corePlan.candidates) => {
                         openStockAt(
                           candidate.instrument_id,
-                          corePlan.candidates,
+                          visibleCandidates,
                           candidate.review?.close != null &&
                             validDay(corePlanDate)
                             ? corePlanDate
@@ -1119,27 +1126,44 @@ export default function IntradayMonitor({
                     </button>
                   </>
                 )}
-                {view === "boards" && (
-                  <select
-                    aria-label="筛选板况"
-                    value={boardObservation}
-                    onChange={(event) =>
-                      setBoardObservation(event.target.value)
-                    }
-                  >
-                    <option value="">全部板况</option>
-                    {Object.entries(boardObservations).map(
-                      ([type, observation]) => (
-                        <option key={type} value={type}>
-                          {observation.label}
-                        </option>
-                      ),
-                    )}
-                  </select>
-                )}
               </div>
             )}
-            {view !== "settings" && (
+            {view === "events" && (
+              <MonitorTypeFilter
+                domain="event"
+                value={eventType}
+                onChange={setEventType}
+                values={matchingEvents.map((row) => row.type)}
+                counts={
+                  eventScopeMatches ? events.data?.type_counts : undefined
+                }
+                label="提醒类型"
+                scopeLabel="类型数量按今日全部提醒统计；选类型后读取其最近200条，名称、阶段及指标继续筛选已加载结果。"
+              />
+            )}
+            {view === "boards" && (
+              <MonitorTypeFilter
+                domain="board"
+                value={boardObservation}
+                onChange={setBoardObservation}
+                values={matchingBoardObservations.map(
+                  (row) => row.board_observation_type,
+                )}
+                label="板况类型"
+                scopeLabel="按其他筛选后的已核验板况计数；封板与回封沿用红色，跌停为绿色。"
+              />
+            )}
+            {view === "stocks" && (
+              <MonitorTypeFilter
+                domain="stock"
+                value={stockState}
+                onChange={setStockState}
+                values={matchingStocks.map((row) => row.state)}
+                label="采样状态"
+                scopeLabel="按其他筛选后的已加载股票计数。"
+              />
+            )}
+            {view !== "settings" && view !== "core" && (
               <div className="intraday-monitor-filter-area">
                 <div className="intraday-monitor-filter-controls">
                   <label>
@@ -1260,15 +1284,23 @@ export default function IntradayMonitor({
                 {events.error && (
                   <ErrorBox message={events.error} retry={events.reload} />
                 )}
-                {!!events.data && !eventScopeMatches && (
+                {!!events.data && !eventScopeMatches && !events.loading && (
                   <ErrorBox
-                    message="提醒日期与当前监控日期不一致，暂不展示，请重新读取。"
+                    message="提醒日期或类型与当前选择不一致，暂不展示，请重新读取。"
                     retry={events.reload}
                   />
                 )}
                 <p className="intraday-monitor-caption">
                   当前匹配 {visibleEvents.length} 条 · 已加载 {allEvents.length}{" "}
-                  / {num(eventScopeMatches ? events.data?.total : undefined, 0)}{" "}
+                  /{" "}
+                  {num(
+                    eventScopeMatches
+                      ? (events.data?.filtered_total ?? events.data?.total)
+                      : undefined,
+                    0,
+                  )}{" "}
+                  条（当前类型） · 今日全部{" "}
+                  {num(eventScopeMatches ? events.data?.total : undefined, 0)}{" "}
                   条。
                   {chartAsOf
                     ? `点击股票名查看截至 ${chartAsOf} 的已发布日K，盘中报价另列。`
@@ -1291,9 +1323,11 @@ export default function IntradayMonitor({
                           title: "盘中提醒",
                           render: (_, event) => (
                             <div className="intraday-monitor-event-title">
-                              <strong title={event.title || "提醒内容待核验"}>
-                                {event.title || "提醒内容待核验"}
-                              </strong>
+                              <MonitorTypeBadge
+                                domain="event"
+                                value={event.type}
+                                label={event.title}
+                              />
                               <span className="intraday-monitor-meta-line">
                                 <Badge tone={event.unread ? "warn" : "neutral"}>
                                   {event.unread ? "未读" : "已读"}
@@ -1353,20 +1387,24 @@ export default function IntradayMonitor({
                         },
                       ]}
                       emptyTitle={
-                        allEvents.length
+                        allEvents.length || eventType !== "all"
                           ? "没有匹配的盘中提醒"
                           : settings?.enabled
-                          ? "今天还没有已保存的盘中提醒"
-                          : "盘中监控尚未开启"
+                            ? "今天还没有已保存的盘中提醒"
+                            : "盘中监控尚未开启"
                       }
                       emptyDescription={
-                        allEvents.length
-                          ? `今天已加载 ${allEvents.length} 条提醒，可清空筛选查看。`
+                        allEvents.length || eventType !== "all"
+                          ? `当前类型已加载 ${allEvents.length} 条提醒，可清空筛选查看其他类型。`
                           : settings?.enabled
-                          ? "请结合最近采样时间与覆盖数量判断；没有提醒不代表盘中从未触碰价位。"
-                          : "在采集设置中选择范围并保存开启，才会在有效盘中时段采样。"
+                            ? "请结合最近采样时间与覆盖数量判断；没有提醒不代表盘中从未触碰价位。"
+                            : "在采集设置中选择范围并保存开启，才会在有效盘中时段采样。"
                       }
-                      emptyAction={allEvents.length ? resetFilterAction : undefined}
+                      emptyAction={
+                        allEvents.length || eventType !== "all"
+                          ? resetFilterAction
+                          : undefined
+                      }
                     />
                   </div>
                 )}
@@ -1435,17 +1473,10 @@ export default function IntradayMonitor({
                         title: "采样状态",
                         render: (_, row) => (
                           <div className="intraday-monitor-stock-state">
-                            <Badge
-                              tone={
-                                row.state === "unknown" ? "warn" : "neutral"
-                              }
-                            >
-                              {row.state === "ready"
-                                ? "报价已核验"
-                                : row.state === "unknown"
-                                  ? "待核验"
-                                  : "等待采样"}
-                            </Badge>
+                            <MonitorTypeBadge
+                              domain="stock"
+                              value={row.state}
+                            />
                             {row.reason && (
                               <button
                                 className="intraday-monitor-detail-link intraday-monitor-state-reason"
@@ -1463,9 +1494,19 @@ export default function IntradayMonitor({
                     ]}
                     emptyTitle="当前范围没有监控股票"
                     emptyDescription="可调整本地筛选，或在采集设置选择跟踪、自选、手动画线及涨幅榜范围；缺值保持待核验。"
-                    emptyAction={stocks.length ? resetFilterAction : (
-                      <button type="button" className="btn small" onClick={() => setView("settings")}>查看采集设置</button>
-                    )}
+                    emptyAction={
+                      stocks.length ? (
+                        resetFilterAction
+                      ) : (
+                        <button
+                          type="button"
+                          className="btn small"
+                          onClick={() => setView("settings")}
+                        >
+                          查看采集设置
+                        </button>
+                      )
+                    }
                   />
                 </div>
               </>
@@ -1496,7 +1537,9 @@ export default function IntradayMonitor({
                       {boardSnapshot?.observed_at
                         ? `观察时间 ${monitorTime(Date.parse(boardSnapshot.observed_at))} · ${boardSnapshot.source_label || "盘中观察"} · `
                         : ""}
-                      {boardSnapshot?.notice || "仅列出已有来源证据的板况。"}
+                      {boardSnapshot?.notice || "仅列出已有来源证据的板况。"}{" "}
+                      当前匹配 {visibleBoardObservations.length} 只 /
+                      其他条件匹配 {matchingBoardObservations.length} 只。
                     </p>
                     <div className="intraday-monitor-compact-table">
                       <Table
@@ -1509,17 +1552,9 @@ export default function IntradayMonitor({
                           {
                             key: "board_observation_type",
                             title: "已核验板况",
-                            render: (value) => {
-                              const observation =
-                                boardObservations[
-                                  value as BoardObservationType
-                                ];
-                              return (
-                                <Badge tone={observation.tone}>
-                                  {observation.label}
-                                </Badge>
-                              );
-                            },
+                            render: (value) => (
+                              <MonitorTypeBadge domain="board" value={value} />
+                            ),
                           },
                           {
                             key: "board_observed_at_ms",
@@ -1533,7 +1568,11 @@ export default function IntradayMonitor({
                             ? "当前筛选暂无已核验板况"
                             : "当天暂无可核验的板况快照"
                         }
-                        emptyAction={boardSnapshot?.items?.length ? resetFilterAction : undefined}
+                        emptyAction={
+                          boardSnapshot?.items?.length
+                            ? resetFilterAction
+                            : undefined
+                        }
                       />
                     </div>
                   </>

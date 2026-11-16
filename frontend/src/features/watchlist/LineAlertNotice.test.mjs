@@ -65,6 +65,37 @@ const modules = {
   "./lineAlertPresentation": presentation,
   "react/jsx-runtime": runtime,
 };
+async function noticeModule(file, dependencies) {
+  const output = ts
+    .transpileModule(
+      await fs.readFile(new URL(file, import.meta.url), "utf8"),
+      {
+        fileName: file,
+        compilerOptions: {
+          target: ts.ScriptTarget.ES2022,
+          module: ts.ModuleKind.ES2022,
+          jsx: ts.JsxEmit.ReactJSX,
+        },
+      },
+    )
+    .outputText.replace(/^import ["'][^"']+\.css["'];?$/gm, "");
+  return encode(
+    output.replace(
+      /from (["'])([^"']+)\1/g,
+      (_, _quote, path) =>
+        "from " +
+        JSON.stringify(dependencies[path] || import.meta.resolve(path)),
+    ),
+  );
+}
+const monitorTypes = await noticeModule("../monitor/monitorTypes.ts", {});
+modules["../monitor/MonitorTypeControls"] = await noticeModule(
+  "../monitor/MonitorTypeControls.tsx",
+  {
+    "./monitorTypes": monitorTypes,
+    "react/jsx-runtime": runtime,
+  },
+);
 for (const match of [...source.matchAll(/from (["'])([^"']+)\1/g)])
   source = source.replace(
     match[0],
@@ -74,6 +105,7 @@ for (const match of [...source.matchAll(/from (["'])([^"']+)\1/g)])
 const {
   default: Notice,
   currentIntradayNoticeSummary,
+  groupedIntradayNoticeSummary,
   intradayNoticeTime,
 } = await import(encode(source));
 const { reset, begin, flush } = await import(hooks);
@@ -160,6 +192,199 @@ for (const server_now_ms of [null, -1, Number.NaN, Infinity, "2026-11-16"]) {
     "a malformed explicit server clock cannot fall back to the shell day",
   );
 }
+
+const grouped = {
+  ...liveWithServerTime,
+  total: 5,
+  unread_count: 3,
+  stock_total: 2,
+  unread_stock_count: 1,
+  stock_items: [
+    {
+      instrument_id: "600001.SH",
+      name: "甲股票",
+      code: "600001",
+      event_count: 4,
+      unread_count: 3,
+      last_seen_at_ms: event.last_seen_at_ms,
+      latest_event_id: event.event_id,
+      types: [
+        {
+          type: "risk_breakdown",
+          title: "盘中采样风险线失守",
+          count: 2,
+          unread_count: 2,
+        },
+        {
+          type: "support_reclaim",
+          title: "盘中采样站回支撑上方",
+          count: 2,
+          unread_count: 1,
+        },
+      ],
+    },
+    {
+      instrument_id: "600002.SH",
+      name: "乙股票",
+      code: "600002",
+      event_count: 1,
+      unread_count: 0,
+      last_seen_at_ms: event.last_seen_at_ms - 60_000,
+      latest_event_id: "group-other",
+      types: [
+        {
+          type: "pressure_breakout",
+          title: "盘中采样越过压力",
+          count: 1,
+          unread_count: 0,
+        },
+      ],
+    },
+  ],
+};
+assert.equal(groupedIntradayNoticeSummary(grouped), grouped);
+assert.equal(
+  groupedIntradayNoticeSummary(live),
+  null,
+  "legacy responses do not invent stock counts",
+);
+const badGroups = [
+  { ...grouped, stock_total: undefined },
+  { ...grouped, unread_stock_count: null },
+  { ...grouped, stock_items: [] },
+  { ...grouped, stock_total: 0, unread_stock_count: 0, stock_items: [] },
+  { ...grouped, unread_stock_count: 0 },
+  { ...grouped, unread_stock_count: 2 },
+  { ...grouped, stock_items: [grouped.stock_items[0], grouped.stock_items[0]] },
+  {
+    ...grouped,
+    stock_items: [
+      {
+        ...grouped.stock_items[0],
+        last_seen_at_ms: Date.parse(businessDate + "T02:10:00Z"),
+      },
+      grouped.stock_items[1],
+    ],
+  },
+  {
+    ...grouped,
+    stock_items: [
+      {
+        ...grouped.stock_items[0],
+        last_seen_at_ms: grouped.server_now_ms + 60_000,
+      },
+      grouped.stock_items[1],
+    ],
+  },
+  {
+    ...grouped,
+    stock_items: [
+      { ...grouped.stock_items[0], trade_date: businessDate },
+      grouped.stock_items[1],
+    ],
+  },
+  {
+    ...grouped,
+    stock_items: [
+      { ...grouped.stock_items[0], event_count: 3 },
+      grouped.stock_items[1],
+    ],
+  },
+  {
+    ...grouped,
+    stock_items: [
+      {
+        ...grouped.stock_items[0],
+        types: [
+          grouped.stock_items[0].types[0],
+          grouped.stock_items[0].types[0],
+        ],
+      },
+      grouped.stock_items[1],
+    ],
+  },
+  {
+    ...grouped,
+    stock_items: [
+      {
+        ...grouped.stock_items[0],
+        types: [
+          { ...grouped.stock_items[0].types[0], unread_count: 3 },
+          grouped.stock_items[0].types[1],
+        ],
+      },
+      grouped.stock_items[1],
+    ],
+  },
+  {
+    ...grouped,
+    stock_items: [
+      { ...grouped.stock_items[0], instrument_id: "different.SH" },
+      grouped.stock_items[1],
+    ],
+  },
+  { ...grouped, stock_items: [grouped.stock_items[1], grouped.stock_items[0]] },
+];
+for (const bad of badGroups) {
+  assert.equal(
+    currentIntradayNoticeSummary(bad, day),
+    bad,
+    "invalid groups retain valid raw event fallback",
+  );
+  assert.equal(
+    groupedIntradayNoticeSummary(bad),
+    null,
+    "partial, duplicate, inconsistent and stale groups are unknown",
+  );
+}
+const fiveOfSix = {
+  ...liveWithServerTime,
+  total: 6,
+  unread_count: 6,
+  items: [],
+  stock_total: 6,
+  unread_stock_count: 6,
+  stock_items: Array.from({ length: 5 }, (_, i) => ({
+    instrument_id: `preview-${i}`,
+    name: `样本${i}`,
+    code: String(i),
+    event_count: 1,
+    unread_count: 1,
+    last_seen_at_ms: event.last_seen_at_ms - i,
+    latest_event_id: `preview-event-${i}`,
+    types: [
+      { type: "future_type", title: "新类型观察", count: 1, unread_count: 1 },
+    ],
+  })),
+};
+assert.equal(
+  groupedIntradayNoticeSummary(fiveOfSix),
+  fiveOfSix,
+  "five preview stocks do not replace the complete count",
+);
+assert.equal(
+  groupedIntradayNoticeSummary({ ...fiveOfSix, unread_stock_count: 5 }),
+  null,
+);
+assert.equal(
+  groupedIntradayNoticeSummary({
+    ...fiveOfSix,
+    total: 10,
+    unread_count: 10,
+    unread_stock_count: 5,
+  }),
+  null,
+);
+const groupedZero = {
+  ...liveWithServerTime,
+  total: 0,
+  unread_count: 0,
+  items: [],
+  stock_total: 0,
+  unread_stock_count: 0,
+  stock_items: [],
+};
+assert.equal(groupedIntradayNoticeSummary(groupedZero), groupedZero);
 
 const oldWindow = globalThis.window,
   oldDocument = globalThis.document;
@@ -278,7 +503,7 @@ try {
   );
   assert.equal(
     badgeCaption(result.trigger),
-    "2",
+    "2条",
     "enabled monitor badge uses live unread, not prior-business-day count",
   );
   assert.match(result.trigger.props.className, /has-unread/);
@@ -320,7 +545,7 @@ try {
   result = render();
   assert.match(result.html, /盘后股票/);
   assert.doesNotMatch(result.html, /回踩支撑后收回/);
-  assert.equal(badgeCaption(result.trigger), "3");
+  assert.equal(badgeCaption(result.trigger), "3条");
   control(result.tree, "查看今日提醒").props.onClick();
   assert.equal(navigated.at(-1), "watchlist");
   assert.equal(globalThis.window.location.hash, "watchlist?alerts=today");
@@ -339,7 +564,7 @@ try {
   result = render();
   assert.equal(
     badgeCaption(result.trigger),
-    "2",
+    "2条",
     "saved unread alerts remain visible when automatic capture is disabled",
   );
   assert.match(result.trigger.props.className, /has-unread/);
@@ -347,7 +572,7 @@ try {
   result = render();
   assert.equal(
     badgeCaption(result.trigger),
-    "2",
+    "2条",
     "daily failures cannot mask live unread",
   );
   state.errors = {};
@@ -386,7 +611,7 @@ try {
     unread_count: 0,
   };
   result = render();
-  assert.equal(badgeCaption(result.trigger), "99+");
+  assert.equal(badgeCaption(result.trigger), "99+条");
   assert.match(caption(result.trigger), /盘后99\+/);
   assert.match(result.trigger.props.className, /has-daily/);
   assert.doesNotMatch(result.trigger.props.className, /has-unread|can-animate/);
@@ -398,7 +623,7 @@ try {
   result = render();
   assert.equal(
     badgeCaption(result.trigger),
-    "99+",
+    "99+条",
     "live unread uses a bounded badge",
   );
 
@@ -711,7 +936,110 @@ try {
     5,
     "three visible rows do not discard the remaining summary records",
   );
-  assert.match(result.html, /最近 5 条摘要/);
+  assert.match(result.html, /最近 5 条事件摘要/);
+
+  // A complete grouped receipt changes display units only. Original identities
+  // remain the sole input for arrival notifications and all history is readable.
+  reset();
+  timers.clear();
+  state.toasts = [];
+  state.errors = {};
+  state.active = true;
+  today = day;
+  globalThis.document.visibilityState = "visible";
+  state.data["/intraday-monitor/summary"] = grouped;
+  result = render();
+  assert.equal(badgeCaption(result.trigger), "1只");
+  assert.match(result.trigger.props["aria-label"], /盘中未读 1 只/);
+  assert.deepEqual(
+    state.toasts,
+    [],
+    "grouped historical preview is not a new arrival",
+  );
+  result.trigger.props.onClick();
+  result = render();
+  assert.match(
+    result.html,
+    /今日涉及 2 只股票，未读 1 只；原始事件 5 条，未读 3 条/,
+  );
+  assert.match(result.html, /今日出现 4 条 · 未读 3 条/);
+  assert.match(result.html, /今日出现的提醒类型，不代表当前状态/);
+  assert.match(result.html, /monitor-type-tone-danger/);
+  assert.match(result.html, /monitor-type-tone-good/);
+  const stockList = find(
+    result.tree,
+    (node) =>
+      node.type === "ul" &&
+      node.props["aria-label"] === "近期盘中提醒股票，可在列表内滚动",
+  );
+  assert.ok(stockList);
+  assert.equal(walk(stockList, (node) => node.type === "li").length, 2);
+  assert.equal(
+    (result.html.match(/甲股票/g) || []).length,
+    1,
+    "multiple reminder types share one stock card",
+  );
+  assert.match(
+    caption(
+      find(
+        result.tree,
+        (node) => node.props.role === "tab" && caption(node).startsWith("盘中"),
+      ),
+    ),
+    /1 只 未读/,
+  );
+  state.data["/intraday-monitor/summary"] = {
+    ...grouped,
+    stock_items: [
+      { ...grouped.stock_items[0], last_seen_at_ms: event.last_seen_at_ms + 1 },
+      grouped.stock_items[1],
+    ],
+  };
+  render();
+  assert.equal(
+    state.toasts.length,
+    0,
+    "holding updates of a grouped stock do not trigger another arrival",
+  );
+  state.data["/intraday-monitor/summary"] = {
+    ...grouped,
+    items: [{ ...event, event_id: "new-same-stock" }, event],
+    stock_items: [
+      { ...grouped.stock_items[0], latest_event_id: "new-same-stock" },
+      grouped.stock_items[1],
+    ],
+  };
+  render();
+  assert.equal(
+    state.toasts.length,
+    1,
+    "a genuinely new identity on an existing stock remains noticeable",
+  );
+  state.data["/intraday-monitor/summary"] = badGroups[3];
+  result = render();
+  assert.equal(
+    badgeCaption(result.trigger),
+    "3条",
+    "bad zero group counts fall back to verified raw counts",
+  );
+  assert.match(result.trigger.props.title, /股票分组待核验/);
+  assert.match(result.html, /股票分组待核验/);
+  assert.match(result.html, /近期盘中提醒，可在列表内滚动/);
+  assert.doesNotMatch(result.html, /近期盘中提醒股票，可在列表内滚动/);
+  state.data["/intraday-monitor/summary"] = fiveOfSix;
+  result = render();
+  assert.equal(badgeCaption(result.trigger), "6只");
+  assert.match(result.html, /最近 5 只股票/);
+  assert.match(result.html, /monitor-type-tone-neutral/);
+  state.data["/intraday-monitor/summary"] = groupedZero;
+  result = render();
+  assert.equal(badgeCaption(result.trigger), "");
+  assert.match(result.html, /0 只/);
+  assert.doesNotMatch(result.html, /股票分组待核验/);
+  state.data["/intraday-monitor/summary"] = live;
+  result = render();
+  assert.equal(badgeCaption(result.trigger), "2条");
+  assert.doesNotMatch(result.html, /股票分组待核验|近期盘中提醒股票/);
   reset();
   assert.equal(
     timeouts.size,

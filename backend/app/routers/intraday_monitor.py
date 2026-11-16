@@ -35,8 +35,9 @@ def core_plan(date: str | None = None):
 
 
 @router.get('/events')
-def events(date: str | None = None, limit: int = Query(200, ge=1, le=500)):
-    return service.read_events(date, limit)
+def events(date: str | None = None, limit: int = Query(200, ge=1, le=500),
+           event_type: str | None = Query(None, alias='type')):
+    return service.read_events(date, limit, event_type)
 
 
 @router.put('/settings')

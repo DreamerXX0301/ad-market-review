@@ -12,6 +12,7 @@ import {
   currentLineAlertSummary,
 } from "./lineAlertNotification";
 import { lineAlertSource, lineAlertView } from "./lineAlertPresentation";
+import { MonitorTypeBadge } from "../monitor/MonitorTypeControls";
 import "./LineAlertNotice.css";
 
 export function currentIntradayNoticeSummary(
@@ -61,6 +62,121 @@ export function currentIntradayNoticeSummary(
         !event.instrument_id ||
         !Array.isArray(event.sources),
     )
+  )
+    return null;
+  return value;
+}
+
+const stockGroupingFields = [
+  "stock_total",
+  "unread_stock_count",
+  "stock_items",
+];
+const countValue = (value: unknown): value is number =>
+  typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+const nonemptyText = (value: unknown): value is string =>
+  typeof value === "string" && !!value.trim();
+
+// Group counts come from the whole same-day event set, never the five-row preview.
+export function groupedIntradayNoticeSummary(value: Row | null): Row | null {
+  if (
+    !value ||
+    !currentIntradayNoticeSummary(value, value.date) ||
+    !countValue(value.stock_total) ||
+    !countValue(value.unread_stock_count) ||
+    value.stock_total > value.total ||
+    value.unread_stock_count > value.stock_total ||
+    value.unread_stock_count > value.unread_count ||
+    (value.stock_total === 0) !== (value.total === 0) ||
+    (value.unread_stock_count === 0) !== (value.unread_count === 0) ||
+    !Array.isArray(value.stock_items) ||
+    value.stock_items.length !== Math.min(5, value.stock_total)
+  )
+    return null;
+  const ids = new Set<string>(),
+    latestIds = new Set<string>();
+  let eventTotal = 0,
+    unreadTotal = 0,
+    unreadStocks = 0,
+    previousTime = Infinity;
+  for (const stock of value.stock_items) {
+    if (
+      !stock ||
+      !nonemptyText(stock.instrument_id) ||
+      ids.has(stock.instrument_id) ||
+      typeof stock.name !== "string" ||
+      typeof stock.code !== "string" ||
+      !nonemptyText(stock.latest_event_id) ||
+      latestIds.has(stock.latest_event_id) ||
+      !countValue(stock.event_count) ||
+      stock.event_count < 1 ||
+      !countValue(stock.unread_count) ||
+      stock.unread_count > stock.event_count ||
+      !Number.isSafeInteger(stock.last_seen_at_ms) ||
+      stock.last_seen_at_ms <= 0 ||
+      stock.last_seen_at_ms > previousTime ||
+      !Number.isFinite(new Date(stock.last_seen_at_ms).valueOf()) ||
+      new Date(stock.last_seen_at_ms).toLocaleDateString("sv-SE", {
+        timeZone: "Asia/Shanghai",
+      }) !== value.date ||
+      (Object.hasOwn(stock, "trade_date") && stock.trade_date !== value.date) ||
+      (typeof value.server_now_ms === "number" &&
+        stock.last_seen_at_ms > value.server_now_ms + 5_000) ||
+      !Array.isArray(stock.types) ||
+      stock.types.length === 0
+    )
+      return null;
+    const types = new Set<string>();
+    let typeTotal = 0,
+      typeUnread = 0;
+    for (const item of stock.types) {
+      if (
+        !item ||
+        !nonemptyText(item.type) ||
+        types.has(item.type) ||
+        !nonemptyText(item.title) ||
+        !countValue(item.count) ||
+        item.count < 1 ||
+        !countValue(item.unread_count) ||
+        item.unread_count > item.count
+      )
+        return null;
+      types.add(item.type);
+      typeTotal += item.count;
+      typeUnread += item.unread_count;
+    }
+    if (typeTotal !== stock.event_count || typeUnread !== stock.unread_count)
+      return null;
+    if (
+      value.items.some(
+        (event: Row) =>
+          event.event_id === stock.latest_event_id &&
+          event.instrument_id !== stock.instrument_id,
+      )
+    )
+      return null;
+    ids.add(stock.instrument_id);
+    latestIds.add(stock.latest_event_id);
+    eventTotal += stock.event_count;
+    unreadTotal += stock.unread_count;
+    unreadStocks += stock.unread_count > 0 ? 1 : 0;
+    previousTime = stock.last_seen_at_ms;
+  }
+  const remainingStocks = value.stock_total - value.stock_items.length;
+  if (
+    !Number.isSafeInteger(eventTotal) ||
+    !Number.isSafeInteger(unreadTotal) ||
+    eventTotal + remainingStocks > value.total ||
+    unreadTotal > value.unread_count ||
+    value.unread_count - unreadTotal > value.total - eventTotal ||
+    unreadStocks > value.unread_stock_count ||
+    value.unread_stock_count - unreadStocks >
+      value.unread_count - unreadTotal ||
+    (value.unread_stock_count === unreadStocks) !==
+      (value.unread_count === unreadTotal) ||
+    unreadStocks + remainingStocks < value.unread_stock_count ||
+    (remainingStocks === 0 &&
+      (eventTotal !== value.total || unreadTotal !== value.unread_count))
   )
     return null;
   return value;
@@ -162,6 +278,14 @@ export default function LineAlertNotice({
   const summary = currentLineAlertSummary(result.data, businessDate);
   const liveSummary = currentIntradayNoticeSummary(intraday.data, today);
   const liveReady = !!liveSummary && !intraday.error;
+  const stockSummary = groupedIntradayNoticeSummary(liveSummary);
+  const stockGroupingPending =
+    !!liveSummary &&
+    !stockSummary &&
+    stockGroupingFields.some((field) => Object.hasOwn(liveSummary, field));
+  const liveCount =
+    stockSummary?.unread_stock_count ?? liveSummary?.unread_count;
+  const liveUnit = stockSummary ? "只" : "条";
   useEffect(() => {
     const state = seen.current;
     if (!active || !visible || document.visibilityState !== "visible") {
@@ -212,7 +336,7 @@ export default function LineAlertNotice({
     ? "盘中未读读取失败"
     : !liveSummary
       ? "盘中未读状态待确认"
-      : `盘中未读 ${liveSummary.unread_count} 条（${liveSummary.date} · ${liveSummary.enabled ? "已开启" : "未开启"}）`;
+      : `盘中未读 ${liveCount} ${liveUnit}（${liveSummary.date} · ${liveSummary.enabled ? "已开启" : "未开启"}）${stockGroupingPending ? "；股票分组待核验，暂按原始事件条数" : ""}`;
   const dailyLabel = result.error
     ? "盘后提醒读取失败"
     : !summary
@@ -221,9 +345,11 @@ export default function LineAlertNotice({
   const noticeLabel = `${liveLabel}；${dailyLabel}`;
   const primaryCount = liveReady
     ? hasUnread || liveSummary.enabled
-      ? liveSummary.unread_count
+      ? liveCount
       : total
     : undefined;
+  const primaryUnit =
+    liveReady && (hasUnread || liveSummary.enabled) ? liveUnit : "条";
   const badgeError =
     !!intraday.error ||
     (!hasUnread && liveReady && !liveSummary.enabled && !!result.error);
@@ -236,9 +362,7 @@ export default function LineAlertNotice({
         ? "…"
         : "?"
       : primaryCount > 0
-        ? primaryCount > 99
-          ? "99+"
-          : primaryCount
+        ? `${primaryCount > 99 ? "99+" : primaryCount}${primaryUnit}`
         : null;
   return (
     <div className="line-alert-notice" ref={root}>
@@ -315,7 +439,7 @@ export default function LineAlertNotice({
               onClick={() => setTabChoice("intraday")}
             >
               盘中{" "}
-              <small>{liveReady ? liveSummary.unread_count : "—"} 未读</small>
+              <small>{liveReady ? `${liveCount} ${liveUnit}` : "—"} 未读</small>
             </button>
             <button
               type="button"
@@ -330,9 +454,14 @@ export default function LineAlertNotice({
             <>
               <p>
                 {liveReady
-                  ? `${liveSummary.enabled ? "监控已开启" : "监控未开启"} · 今日共 ${liveSummary.total} 条，未读 ${liveSummary.unread_count} 条。`
+                  ? `${liveSummary.enabled ? "监控已开启" : "监控未开启"} · ${stockSummary ? `今日涉及 ${stockSummary.stock_total} 只股票，未读 ${stockSummary.unread_stock_count} 只；` : ""}原始事件 ${liveSummary.total} 条，未读 ${liveSummary.unread_count} 条。`
                   : "盘中摘要尚未核验，当前未读数量未知。"}
               </p>
+              {liveReady && stockGroupingPending && (
+                <p className="line-alert-notice-group-pending" role="status">
+                  股票分组待核验，暂按原始事件条数展示，不据近期摘要推算股票数。
+                </p>
+              )}
               {intraday.error ? (
                 <p className="line-alert-notice-error">
                   盘中提醒暂未读取，请稍后重新打开；盘后结果单独保留。
@@ -347,6 +476,47 @@ export default function LineAlertNotice({
                     ? "今天还没有已保存的盘中提醒；请结合采样状态查看。"
                     : "盘中监控尚未开启，可在盘中监控页设置。"}
                 </p>
+              ) : stockSummary ? (
+                <ul
+                  className="line-alert-notice-scroll line-alert-notice-stock-list"
+                  aria-label="近期盘中提醒股票，可在列表内滚动"
+                  tabIndex={0}
+                >
+                  {stockSummary.stock_items.map((stock: Row) => (
+                    <li key={stock.instrument_id}>
+                      <div className="line-alert-stock-heading">
+                        <strong>
+                          {stock.name || stock.code || stock.instrument_id}
+                          <small>{stock.code}</small>
+                        </strong>
+                        <span>
+                          {stock.unread_count > 0
+                            ? `${stock.unread_count} 条未读`
+                            : "已读"}
+                        </span>
+                      </div>
+                      <small>
+                        今日出现 {stock.event_count} 条 · 未读{" "}
+                        {stock.unread_count} 条 · 最近记录{" "}
+                        {intradayNoticeTime(stock.last_seen_at_ms)}
+                      </small>
+                      <div className="line-alert-stock-types">
+                        {stock.types.map((item: Row) => (
+                          <div key={item.type}>
+                            <MonitorTypeBadge
+                              domain="event"
+                              value={item.type}
+                              label={item.title}
+                            />
+                            <small>
+                              {item.count} 条 · 未读 {item.unread_count} 条
+                            </small>
+                          </div>
+                        ))}
+                      </div>
+                    </li>
+                  ))}
+                </ul>
               ) : liveSummary.items.length === 0 ? (
                 <p>数量已读取，近期提醒明细尚未返回。</p>
               ) : (
@@ -364,9 +534,11 @@ export default function LineAlertNotice({
                           {event.name || event.code || event.instrument_id}
                           <small>{event.code}</small>
                         </strong>
-                        <b title={event.title || "盘中提醒"}>
-                          {event.title || "盘中提醒"}
-                        </b>
+                        <MonitorTypeBadge
+                          domain="event"
+                          value={event.type}
+                          label={event.title || "盘中提醒"}
+                        />
                       </div>
                       <small
                         title={`首次采样 ${intradayNoticeTime(event.first_seen_at_ms)} · 最近采样 ${intradayNoticeTime(event.last_seen_at_ms)} · ${event.sources.length} 项依据`}
@@ -391,12 +563,17 @@ export default function LineAlertNotice({
                   查看盘中监控
                 </button>
               </div>
-              {liveReady && liveSummary.items.length > 0 && (
-                <small className="line-alert-notice-range">
-                  最近 {liveSummary.items.length} 条摘要 ·
-                  列表内滚动，全部记录见监控页。
-                </small>
-              )}
+              {liveReady &&
+                (stockSummary
+                  ? stockSummary.stock_items.length
+                  : liveSummary.items.length) > 0 && (
+                  <small className="line-alert-notice-range">
+                    {stockSummary
+                      ? `最近 ${stockSummary.stock_items.length} 只股票 · 今日出现的提醒类型，不代表当前状态 · `
+                      : `最近 ${liveSummary.items.length} 条事件摘要 · `}
+                    列表内滚动，全部记录见监控页。
+                  </small>
+                )}
               <small>
                 {liveReady
                   ? liveSummary.notice ||
