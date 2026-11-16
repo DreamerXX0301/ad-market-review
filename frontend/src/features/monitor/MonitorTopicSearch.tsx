@@ -20,6 +20,7 @@ export type MonitorTopicOption = {
   count: number;
 };
 export type MonitorTopicSearchProps = {
+  countHint?: string;
   value: string;
   onQueryChange: (value: string) => void;
   onChoose: (topic: MonitorTopicOption) => void;
@@ -82,6 +83,7 @@ export function matchingMonitorTopics(
 }
 
 export default function MonitorTopicSearch({
+  countHint,
   value,
   onQueryChange,
   onChoose,
@@ -371,7 +373,9 @@ export default function MonitorTopicSearch({
               </div>
             )}
             <div className="monitor-topic-foot">
-              <span>数量仅为当前已加载的去重股票，非全市场成分。</span>
+              <span>
+                {countHint ?? "数量仅为当前已加载的去重股票，非全市场成分。"}
+              </span>
               <small>↑ ↓ 选择 · Enter 确认 · Esc 收起 · Alt+← → 切分类</small>
             </div>
           </div>,

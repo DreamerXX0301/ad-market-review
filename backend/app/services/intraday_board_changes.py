@@ -347,24 +347,31 @@ def read_noon_row(connection, day):
         AND length(CAST(payload_json AS BLOB))<=?''', (day, 8 * 1024 * 1024)).fetchone()
 
 
-def read_monitor_boards(day=None):
+def read_monitor_boards(day=None, mode='auto'):
     """Read the latest saved board-pool positives, without running the market view."""
     from fastapi import HTTPException
     from app.core import connect
     from app.services.intraday_service import MAX_PAYLOAD, baseline_for_slot, decode_snapshot, day_value, now_china
+    from app.services.intraday_monitor_close import close_board_observations, monitor_close_generations, read_monitor_close
 
+    if mode not in ('auto', 'intraday'):
+        raise HTTPException(422, '请选择收盘优先或盘中观察')
     day = day_value(day) if day is not None else now_china().date().isoformat()
-    body = {'date': day, 'snapshot_id': None, 'observed_at': None,
+    body = {'date': day, 'phase': 'intraday', 'mode': mode, 'snapshot_id': None, 'observed_at': None,
             'source_label': '扶摇 · 盘中观察', 'items': [],
             'notice': '暂无本日已核验的盘中板况。盘中观察与十分钟报价采样各有采集时点。'}
     with connect() as connection:
         connection.execute('BEGIN')
+        generations = monitor_close_generations(connection, day) if mode == 'auto' else ()
         row = connection.execute('''SELECT * FROM market_intraday_capture
             WHERE trade_date=? AND snapshot_id IS NOT NULL AND slot GLOB '[0-9][0-9][0-9][0-9]'
               AND length(CAST(payload_json AS BLOB))<=? ORDER BY slot DESC LIMIT 1''',
             (day, MAX_PAYLOAD)).fetchone()
-        if not row:
-            return body
+    closing = close_board_observations(read_monitor_close(day, generations))
+    if closing:
+        return closing
+    if not row:
+        return body
     read_cache = {}
     try:
         current = decode_snapshot(row, read_context=read_cache)

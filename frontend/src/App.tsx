@@ -663,7 +663,22 @@ export default function App() {
           />
         );
       case "monitor":
-        return <IntradayMonitor onStock={openStock} />;
+        return (
+          <IntradayMonitor
+            onStock={openStock}
+            onSector={({ topic_id, topic_code, name, kind }, asOf) => {
+              const next = globalSectorSelection(
+                { topic_id, topic_code, name, kind },
+                undefined,
+                asOf,
+                false,
+              );
+              if (!next) return;
+              setStock(null);
+              setSector(next);
+            }}
+          />
+        );
       case "zodiac":
         return <Zodiac onStock={openStock} />;
       case "watchlist":

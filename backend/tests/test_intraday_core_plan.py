@@ -98,6 +98,63 @@ def test_topic_continuity_requires_adjacent_snapshot_and_prior_leaders():
     assert states[1]['previous_snapshot_id'] == '0935'
 
 
+def test_history_display_uses_original_basis_after_newer_publication(monitored, monkeypatch):
+    from app.analytics import market as analytics_market
+    from app.services import intraday_monitor_metadata as metadata
+
+    env = monitored
+    basis = env.head['business_date']
+    snapshot = 'market-' + 'a' * 24
+    payload = core.dumps({'basis_date': basis, 'source_snapshot_id': snapshot,
+                          'candidates': [{'instrument_id': SYMBOL, 'prior_close': 15}]})
+    now = core.now_ms()
+    with core.connect() as connection:
+        connection.execute('''INSERT INTO dataset_snapshot(snapshot_id,module,scope_key,job_id,data_begin,data_end,
+            knowledge_cutoff_ms,price_basis,algorithm_version,lineage_json,manifest_path,manifest_sha256,state,quality,created_at_ms)
+            VALUES('basis-raw','daily_raw','all','fixture-job',?,?,?,'none','fixture',?,
+                   'basis/manifest.json',?,'staged','ready',?)''',
+            (basis, basis, now, core.dumps({'market_snapshot_id': snapshot}), 'a' * 64, now))
+        connection.execute("INSERT INTO snapshot_artifact VALUES('basis-raw','basis/daily.parquet','daily_raw',?,100,1)", ('a' * 64,))
+        connection.execute('''INSERT INTO snapshot_coverage(snapshot_id,feature,scope_json,coverage_state,observed_rows,
+            continuous_begin,continuous_end) VALUES('basis-raw','daily_raw','{}','ready',1,?,?)''', (basis, basis))
+        connection.execute("UPDATE dataset_snapshot SET state='validated' WHERE snapshot_id='basis-raw'")
+        connection.execute("UPDATE dataset_snapshot SET state='published',published_at_ms=? WHERE snapshot_id='basis-raw'", (now,))
+        connection.execute('''INSERT INTO intraday_core_plan(trade_date,basis_date,market_snapshot_id,created_at_ms,payload_json)
+            VALUES(?,?,?,?,?)''', (env.day, basis, snapshot, now, payload))
+    calls = []
+
+    class FixedMarket:
+        def __init__(self, _root, snapshot_id):
+            calls.append(snapshot_id)
+
+        def close(self):
+            calls.append('closed')
+
+    def statistics(_market, head, symbols, *, guard):
+        guard()
+        assert head == {'primary_snapshot_id': 'basis-raw', 'market_snapshot_id': snapshot, 'business_date': basis}
+        assert symbols == [SYMBOL]
+        return {SYMBOL: {'change_30d_pct': 0.0, 'return_ytd_pct': -4.25, 'limit_up_ytd': None,
+                         'last_limit_up_date': env.day, 'limit_up_ytd_reason': '缺本年覆盖'}}
+
+    monkeypatch.setattr(analytics_market, 'MarketData', FixedMarket)
+    monkeypatch.setattr(metadata, 'core_basis_statistics', statistics)
+    initial = env.client.get(BASE + '/core-plan', params={'date': env.day}).json()
+    assert initial['plan']['candidates'][0]['history']['reason'] == '计划依据日的历史指标待准备。'
+    assert calls == []
+    plans.prepare_core_candidate_facts(guard=lambda: None)
+    plans.prepare_core_candidate_facts(guard=lambda: None)
+    assert calls == [snapshot, 'closed']
+    response = env.client.get(BASE + '/core-plan', params={'date': env.day}).json()
+    history = response['plan']['candidates'][0]['history']
+    assert (history['basis_date'], history['change_30d_pct'], history['return_ytd_pct']) == (basis, 0.0, -4.25)
+    assert history['limit_up_ytd'] is None and history['limit_up_ytd_reason'] == '缺本年覆盖'
+    assert history['last_limit_up_date'] is None  # A future event cannot fill an old plan.
+    assert calls == [snapshot, 'closed']
+    with core.connect() as connection:
+        assert plans._plan_row(connection, env.day)['payload_json'] == payload
+
+
 def test_live_view_will_not_keep_showing_an_earlier_confirmed_quote_after_a_missed_slot():
     samples = [{'slot_key': '09:40', 'comparable': True}]
     now = datetime(2026, 11, 16, 9, 52, tzinfo=CHINA)

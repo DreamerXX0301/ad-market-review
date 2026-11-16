@@ -21,10 +21,10 @@ def revision():
 
 
 @router.get('/board-observations')
-def board_observations(date: str | None = None):
+def board_observations(date: str | None = None, mode: str = 'auto'):
     from app.services.intraday_board_changes import read_monitor_boards
 
-    return read_monitor_boards(date)
+    return read_monitor_boards(date, mode)
 
 
 @router.get('/core-plan')
@@ -36,8 +36,8 @@ def core_plan(date: str | None = None):
 
 @router.get('/events')
 def events(date: str | None = None, limit: int = Query(200, ge=1, le=500),
-           event_type: str | None = Query(None, alias='type')):
-    return service.read_events(date, limit, event_type)
+           event_type: str | None = Query(None, alias='type'), origin: str | None = None):
+    return service.read_events(date, limit, event_type, origin)
 
 
 @router.put('/settings')

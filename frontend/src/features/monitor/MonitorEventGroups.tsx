@@ -47,13 +47,35 @@ export default function MonitorEventGroups({
     <div className="intraday-monitor-event-groups">
       <p className="intraday-monitor-group-note">
         当前筛选 {groups.length} 只股票 · {rows.length}{" "}
-        条记录。同股汇总限已加载结果；今日涨幅取最新保存采样，提醒时涨幅另列。打开或查看依据不会自动已读。
+        条记录。点行内空白展开记录。今日涨幅优先显示正式收盘，提醒时涨幅另列。
       </p>
       <Table
         {...tableProps}
         rows={groups}
         rowKey="instrument_id"
         pageSize={15}
+        showStockCode
+        rowProps={(row) => ({
+          className: "monitor-event-group-row",
+          onClick: (event) => {
+            if (
+              event.defaultPrevented ||
+              !(event.target instanceof Element) ||
+              event.target.closest(
+                "button, a, input, select, textarea, label, [role='button']",
+              )
+            )
+              return;
+            const selection = event.currentTarget.ownerDocument.getSelection();
+            if (
+              selection &&
+              !selection.isCollapsed &&
+              event.currentTarget.contains(selection.anchorNode)
+            )
+              return;
+            toggle(row.instrument_id);
+          },
+        })}
         columns={[
           { key: "name", title: "股票" },
           monitorTodayChangeColumn,

@@ -37,7 +37,12 @@ import { isSortValue, sortTableRows } from "./tableSort";
 import type { SortValue, TableSort } from "./tableSort";
 import { availableSortLevels, sortTableRowsByLevels } from "./multiTableSort";
 import MultiSortControls from "./MultiSortControls";
-import { canRestoreModalFocus, createModalLayers, modalContains, modalTabStops } from "./modalLayers";
+import {
+  canRestoreModalFocus,
+  createModalLayers,
+  modalContains,
+  modalTabStops,
+} from "./modalLayers";
 import { ModalParentContext } from "./modalPortalOwner";
 import CopyStockCode from "./CopyStockCode";
 import {
@@ -141,7 +146,9 @@ export function ErrorBox({
 export function Loading() {
   return (
     <div className="loading" role="status">
-      <span aria-hidden="true"><Spinner /></span>
+      <span aria-hidden="true">
+        <Spinner />
+      </span>
       正在读取实际数据…
     </div>
   );
@@ -242,8 +249,10 @@ export function Modal({
   const closeRef = useRef<HTMLButtonElement>(null);
   const lastFocus = useRef<HTMLElement>(null);
   const [opener] = useState(() =>
-    typeof document !== "undefined" && document.activeElement instanceof HTMLElement
-      ? document.activeElement : null,
+    typeof document !== "undefined" &&
+    document.activeElement instanceof HTMLElement
+      ? document.activeElement
+      : null,
   );
   const [topLayer, setTopLayer] = useState<string | null>(modalLayers.top);
   const [stockDrawerOpen, setStockDrawerOpen] = useState(
@@ -276,11 +285,20 @@ export function Modal({
           canRestoreModalFocus(opener, current || drawer)
         ) {
           opener?.focus({ preventScroll: true });
-        } else if (current && currentId && !modalContains(current, currentId, document.activeElement)) {
-          (modalTabStops(current, currentId)[0] ?? current).focus({ preventScroll: true });
-        } else if (!current && !drawer &&
-            (document.activeElement === document.body ||
-              !canRestoreModalFocus(document.activeElement as HTMLElement | null))) {
+        } else if (
+          current &&
+          currentId &&
+          !modalContains(current, currentId, document.activeElement)
+        ) {
+          (modalTabStops(current, currentId)[0] ?? current).focus({
+            preventScroll: true,
+          });
+        } else if (
+          !current &&
+          !drawer &&
+          (document.activeElement === document.body ||
+            !canRestoreModalFocus(document.activeElement as HTMLElement | null))
+        ) {
           const main = document.querySelector<HTMLElement>("main");
           if (!main) return;
           const prior = main.getAttribute("tabindex");
@@ -294,10 +312,17 @@ export function Modal({
   }, [active, layerId, opener, parentLayer]);
   useEffect(() => {
     const root = modalRef.current;
-    if (active && root && topLayer === layerId && !(escapeUnderStock && stockDrawerOpen) &&
-        !modalContains(root, layerId, document.activeElement))
-      (canRestoreModalFocus(lastFocus.current) ? lastFocus.current : closeRef.current ?? root)
-        ?.focus({ preventScroll: true });
+    if (
+      active &&
+      root &&
+      topLayer === layerId &&
+      !(escapeUnderStock && stockDrawerOpen) &&
+      !modalContains(root, layerId, document.activeElement)
+    )
+      (canRestoreModalFocus(lastFocus.current)
+        ? lastFocus.current
+        : (closeRef.current ?? root)
+      )?.focus({ preventScroll: true });
   }, [active, topLayer, layerId, escapeUnderStock, stockDrawerOpen]);
   useEffect(() => {
     if (!active) return;
@@ -316,27 +341,44 @@ export function Modal({
     if (!active) return;
     const focusInside = (e: FocusEvent) => {
       const root = modalRef.current;
-      if (!root || !activePage.current || stockDrawerOpen || modalLayers.top() !== layerId) return;
+      if (
+        !root ||
+        !activePage.current ||
+        stockDrawerOpen ||
+        modalLayers.top() !== layerId
+      )
+        return;
       if (modalContains(root, layerId, e.target)) {
         if (e.target instanceof HTMLElement) lastFocus.current = e.target;
         return;
       }
       const last = lastFocus.current;
       (canRestoreModalFocus(last) && modalContains(root, layerId, last)
-        ? last : modalTabStops(root, layerId)[0] ?? root)?.focus({ preventScroll: true });
+        ? last
+        : (modalTabStops(root, layerId)[0] ?? root)
+      )?.focus({ preventScroll: true });
     };
     const f = (e: KeyboardEvent) => {
-      if ((e.key !== "Tab" && e.key !== "Escape") ||
-          (e.key === "Escape" && e.repeat) ||
-          !activePage.current || e.defaultPrevented || e.isComposing || e.keyCode === 229 || stockDrawerOpen ||
-          !modalLayers.isTopForEvent(layerId, e)) return;
+      if (
+        (e.key !== "Tab" && e.key !== "Escape") ||
+        (e.key === "Escape" && e.repeat) ||
+        !activePage.current ||
+        e.defaultPrevented ||
+        e.isComposing ||
+        e.keyCode === 229 ||
+        stockDrawerOpen ||
+        !modalLayers.isTopForEvent(layerId, e)
+      )
+        return;
       if (e.key === "Tab" && !e.altKey && !e.ctrlKey && !e.metaKey) {
         const root = modalRef.current;
         if (!root) return;
         const stops = modalTabStops(root, layerId);
         const active = stops.indexOf(document.activeElement as HTMLElement);
         const next = e.shiftKey
-          ? (active <= 0 ? stops.length - 1 : active - 1)
+          ? active <= 0
+            ? stops.length - 1
+            : active - 1
           : (active + 1) % stops.length;
         e.preventDefault();
         (stops[next] ?? root).focus();
@@ -380,10 +422,12 @@ export function Modal({
           role="dialog"
           tabIndex={-1}
           aria-modal={
-            active && !stockDrawerOpen && topLayer === layerId ? true : undefined
+            active && !stockDrawerOpen && topLayer === layerId
+              ? true
+              : undefined
           }
-          aria-hidden={(!active || stockDrawerOpen) || undefined}
-          inert={(!active || stockDrawerOpen) || undefined}
+          aria-hidden={!active || stockDrawerOpen || undefined}
+          inert={!active || stockDrawerOpen || undefined}
           aria-label={title}
           className={"modal " + (wide ? "wide" : "")}
         >
@@ -483,6 +527,7 @@ export function Table({
   columns: inputColumns,
   onStock,
   onStockNavigate,
+  showStockCode = false,
   emptyTitle = "暂无记录",
   emptyDescription,
   emptyAction,
@@ -491,6 +536,7 @@ export function Table({
   onSelect,
   rowKey,
   sorting = "auto",
+  initialSort,
   multiSort = false,
   multiDefaultSort = [],
   renderExpandedRow,
@@ -501,6 +547,7 @@ export function Table({
   onStock?: (id: string) => void;
   /** Optional stock browsing uses the filtered/sorted list before pagination. */
   onStockNavigate?: (id: string, orderedRows: Row[], clickedRow: Row) => void;
+  showStockCode?: boolean;
   emptyTitle?: string;
   emptyDescription?: string;
   emptyAction?: ReactNode;
@@ -510,6 +557,7 @@ export function Table({
   rowKey?: string;
   /** external: the caller already sorts the full server-side result. */
   sorting?: "auto" | "local" | "external" | "none";
+  initialSort?: TableSort;
   /** Opt-in client sorting across all loaded rows, before pagination. */
   multiSort?: boolean;
   multiDefaultSort?: TableSort[];
@@ -528,14 +576,15 @@ export function Table({
     [inputColumns],
   );
   const [page, setPage] = useState(0);
-  const [sort, setSort] = useState<TableSort | null>(null);
+  const [sort, setSort] = useState<TableSort | null>(initialSort ?? null);
   const [sortLevels, setSortLevels] = useState<TableSort[]>(() => [
     ...multiDefaultSort,
   ]);
   const plainColumns = columns.every(
     (column) =>
       !column.render &&
-      (column.title == null || ["string", "number"].includes(typeof column.title)),
+      (column.title == null ||
+        ["string", "number"].includes(typeof column.title)),
   );
   const display =
     pageVisible || !!renderExpandedRow || !!rowProps || !plainColumns;
@@ -661,7 +710,13 @@ export function Table({
     part = sorted.slice(start, start + pageSize);
   if (!display) return null;
   if (!rows.length)
-    return <Empty title={emptyTitle} description={emptyDescription} action={emptyAction} />;
+    return (
+      <Empty
+        title={emptyTitle}
+        description={emptyDescription}
+        action={emptyAction}
+      />
+    );
   return (
     <>
       {multiSort && localSorting && (
@@ -802,19 +857,27 @@ export function Table({
                         {c.render ? (
                           c.render(r[c.key], r, start + i)
                         ) : c.key === "name" &&
-                          (onStock || onStockNavigate) &&
+                          (onStock || onStockNavigate || showStockCode) &&
                           r.instrument_id ? (
                           <div className="stock-identity-cell">
-                            <button
-                              className="stock-link"
-                              onClick={() =>
-                                onStockNavigate
-                                  ? onStockNavigate(r.instrument_id, sorted, r)
-                                  : onStock?.(r.instrument_id)
-                              }
-                            >
+                            {onStock || onStockNavigate ? (
+                              <button
+                                className="stock-link"
+                                onClick={() =>
+                                  onStockNavigate
+                                    ? onStockNavigate(
+                                        r.instrument_id,
+                                        sorted,
+                                        r,
+                                      )
+                                    : onStock?.(r.instrument_id)
+                                }
+                              >
+                                <strong>{r.name || r.code}</strong>
+                              </button>
+                            ) : (
                               <strong>{r.name || r.code}</strong>
-                            </button>
+                            )}
                             <CopyStockCode
                               code={r.code}
                               instrumentId={r.instrument_id}

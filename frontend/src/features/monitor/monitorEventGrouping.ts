@@ -54,6 +54,15 @@ export function groupMonitorEvents(rows: Row[]): MonitorEventGroup[] {
       return {
         ...ordered[0],
         instrument_id: String(ordered[0].instrument_id),
+        monitor_origins: [
+          ...new Set(
+            ordered.flatMap((row) =>
+              Array.isArray(row.monitor_origins) && row.monitor_origins.length
+                ? row.monitor_origins
+                : ["unknown"],
+            ),
+          ),
+        ],
         events: ordered,
         event_count: ordered.length,
         unread_count: ordered.filter((row) => row.unread === true).length,

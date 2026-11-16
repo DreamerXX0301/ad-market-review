@@ -83,6 +83,7 @@ const modules = {
   "../../components/UI": ui,
   "../../lib/format": format,
   "../../components/stockNavigation": navigation,
+  "../../components/CopyStockCode": encode(`import{jsx}from ${JSON.stringify(runtime)};export default function Copy({code}){return jsx('button',{'aria-label':'复制六位代码 '+code,children:code});}`),
   "./IntradayMonitorHeat": heat,
   "./MonitorTopicSearch": topicSearch,
   "./MonitorEventGroups": groupsView,
@@ -97,8 +98,8 @@ function linkImports(text) {
   );
 }
 const compiler = { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ES2022, jsx: ts.JsxEmit.ReactJSX };
-for (const name of ["monitorTypes", "MonitorTypeControls", "MonitorTodayChange", "useMonitorRefresh"]) {
-  const ext = ["MonitorTypeControls", "MonitorTodayChange"].includes(name) ? "tsx" : "ts";
+for (const name of ["monitorTypes", "MonitorTypeControls", "MonitorCloseFacts", "MonitorTodayChange", "useMonitorRefresh"]) {
+  const ext = ["MonitorTypeControls", "MonitorCloseFacts", "MonitorTodayChange"].includes(name) ? "tsx" : "ts";
   const code = ts.transpileModule(await fs.readFile(new URL(`./${name}.${ext}`,import.meta.url),"utf8"),{fileName:`${name}.${ext}`,compilerOptions:compiler}).outputText.replace(/^import ["'][^"']+\.css["'];?$/gm, "");
   modules[`./${name}`] = encode(linkImports(code));
 }
@@ -653,6 +654,13 @@ try {
     state.tables.at(-1).rows.map((row) => row.event_id),
     [eventB.event_id],
   );
+  const starTopics = find(result.tree, (node) => node.type === TopicSearch).props;
+  assert.deepEqual(starTopics.topics.map(({ name, count }) => [name, count]), [["芯片", 1]]);
+  assert.match(starTopics.countHint, /当前筛选、已加载/);
+  starTopics.onQueryChange("机器人");
+  result = render();
+  assert.equal(state.tables.at(-1).rows.length, 0);
+  assert.deepEqual(find(result.tree, (node) => node.type === TopicSearch).props.topics.map(({ name, count }) => [name, count]), [["芯片", 1]], "topic text limits search results, not the stock pool used for suggestion counts");
   button(result.tree, "重置筛选").props.onClick();
   result = render();
   find(
@@ -778,9 +786,9 @@ try {
   );
   const sampledChange = stockColumns[1];
   assert.equal(sampledChange.sortable, true, "sort stays available with missing samples");
-  assert.match(text(sampledChange.render(0)), /^0(?:\.00)?%$/);
-  assert.equal(text(sampledChange.render(null)), "—");
-  assert.match(result.html, /本交易日最近一轮采样/);
+  assert.match(text(sampledChange.render(0, { change_pct: 0 })), /^0(?:\.00)?%/);
+  assert.match(text(sampledChange.render(null, { change_pct: null })), /^—/);
+  assert.match(result.html, /默认按今日涨幅从高到低/);
   assert.match(result.html, /限定分组：机器人/);
   assert.equal(
     find(result.tree, (node) => node.props["aria-label"] === "指标最小值").props
@@ -869,7 +877,7 @@ try {
   ).props.onChange({ target: { value: "我的支撑线" } });
   result = render();
   state.response = { updated: 1 };
-  await button(result.tree, "当前结果标为已读").props.onClick();
+  await button(result.tree, "一键已读 · 1 条（当前筛选）").props.onClick();
   assert.deepEqual(state.calls.at(-1), {
     path: "/intraday-monitor/events/read",
     method: "POST",
@@ -942,11 +950,17 @@ try {
   button(result.tree, "今日提醒").props.onClick();
   state.data[eventPath] = { ...state.data[eventPath], date: "2026-11-12" };
   result = render();
-  assert.match(result.html, /提醒日期或类型与当前选择不一致/);
+  assert.match(result.html, /提醒日期、类型或监控来源与当前选择不一致/);
   assert.doesNotMatch(result.html, /回踩水平支撑区后收回/);
-  assert.equal(button(result.tree, "当前结果标为已读").props.disabled, true);
+  assert.equal(button(result.tree, "一键已读 · 0 条（当前筛选）").props.disabled, true);
   assert.equal(state.tables.at(-1).rows.length, 0);
   button(result.tree, "监控股票").props.onClick();
+  result = render();
+  const stocksTable = state.tables.at(-1);
+  assert.deepEqual(stocksTable.initialSort, { key: "change_pct", order: "desc" });
+  assert.equal(stocksTable.showStockCode, true);
+  const stockSortValue = stocksTable.columns.find((column) => column.key === "change_pct").sortValue;
+  assert.deepEqual([3, 0, -4, NaN, null, "9"].map(change_pct => stockSortValue({ change_pct })), [3, 0, -4, null, null, null]);
   state.data["/intraday-monitor"] = {
     ...state.data["/intraday-monitor"],
     chart_as_of: null,
@@ -998,6 +1012,21 @@ try {
     maximum_price: 12.4,
     invalidation_price: null,
     levels_reason: "缺可比低点",
+    history: {
+      basis_date: chartDay,
+      change_30d_pct: 8.25,
+      return_ytd_pct: -2.5,
+      limit_up_ytd: 0,
+      last_limit_up_date: null,
+    },
+    close: {
+      date: day,
+      price: 12.29,
+      change_pct: 9.98,
+      board_type: "sealed",
+      board_count: 3,
+      published_at: Date.parse(day + "T09:05:00Z"),
+    },
     status: {
       state: "unknown",
       label: "待核验",
@@ -1030,6 +1059,14 @@ try {
   state.data[corePath] = plan;
   result = render();
   assert.match(result.html, /original-close/);
+  assert.match(result.html, /aria-label="复制六位代码 600001"/);
+  assert.match(result.html, /历史指标截至 2026-11-13/);
+  assert.match(result.html, /近30交易日<\/dt><dd[^>]*>8\.25%/);
+  assert.match(result.html, /年内涨幅<\/dt><dd[^>]*>-2\.5%/);
+  assert.match(result.html, /年内涨停<\/dt><dd>0 次/);
+  assert.match(result.html, /最近确认涨停<\/dt><dd>—/);
+  assert.match(result.html, /正式收盘结果.*收盘价 <b>12\.29 元.*收盘涨幅 <b[^>]*>9\.98%/);
+  assert.match(result.html, /收盘板况.*涨停封板.*3 板.*行情日 2026-11-16.*发布 .*17:05:00/);
   assert.ok(!state.readPaths.slice(-5).some(path => path?.includes('/events?')), "core reads its summary and plan without the event list");
   assert.match(result.html, /观察位.*12\.00 元.*最高接受价.*12\.40 元.*失效位.*待核验/);
   assert.match(result.html, /失效位证据不足/);
@@ -1065,6 +1102,9 @@ try {
   };
   result = render();
   assert.match(result.html, /earlier-close/);
+  assert.match(result.html, /历史指标截至 2026-11-12/);
+  assert.match(result.html, /近30交易日<\/dt><dd[^>]*>—/);
+  assert.doesNotMatch(result.html, /正式收盘结果/);
   assert.match(result.html, /盘后复查.*正式收盘已核验.*12\.18 元.*相对观察位.*1\.5%/);
   assert.match(result.html, /首次满足复核条件.*10:20:00/);
   core = find(result.tree, (node) => node.type === CorePlan);
@@ -1113,14 +1153,34 @@ try {
   assert.match(result.html,/今日全部 600 条/);
   const beforeRead = state.calls.length;
   state.response={updated:1};
-  await button(result.tree,"当前结果标为已读").props.onClick();
+  await button(result.tree,"一键已读 · 1 条（当前筛选）").props.onClick();
   assert.deepEqual(state.calls[beforeRead].body.event_ids,["older-risk"]);
   state.data[riskPath] = {...state.data[riskPath],type:null};
   result=render();
   assert.equal(state.tables.at(-1).rows.length,0);
-  assert.match(result.html,/提醒日期或类型与当前选择不一致/);
+  assert.match(result.html,/提醒日期、类型或监控来源与当前选择不一致/);
+  const originControl = (tree) => find(tree, (node) => node.type === "select" && node.props["aria-label"] === "筛选提醒监控来源");
+  originControl(result.tree).props.onChange({ target: { value: "gainers_30d" } });
+  const groupedRiskPath = riskPath + "&origin=gainers_30d";
+  state.data[groupedRiskPath] = {
+    ...state.data[riskPath],
+    type: "risk_breakdown",
+    origin: "gainers_30d",
+    origin_counts: { gainers_30d: 7 },
+    origin_type_counts: { support_reclaim: 6, risk_breakdown: 1 },
+    items: [{ ...olderRisk, monitor_origins: ["tracking", "gainers_30d"] }],
+  };
+  result = render();
+  assert.ok(state.readPaths.includes(groupedRiskPath));
+  assert.match(result.html, /30日涨幅榜前1000 · 7 条/);
+  assert.match(result.html, /策略跟踪/);
+  assert.equal(find(result.tree, node => node.type === MonitorTypeFilter && node.props.domain === "event").props.counts.support_reclaim, 6);
+  state.data[groupedRiskPath] = { ...state.data[groupedRiskPath], origin: "tracking" };
+  result = render();
+  assert.equal(state.tables.at(-1).rows.length, 0, "mismatched monitor origin must not leak into the selected scope");
   button(result.tree,"重置筛选").props.onClick();
   result=render();
+  assert.equal(originControl(result.tree).props.value, "all");
   assert.equal(find(result.tree,node=>node.type===MonitorTypeFilter&&node.props.domain==="event").props.value,"all");
   find(result.tree,node=>node.type===MonitorTypeFilter&&node.props.domain==="event").props.onChange("unknown");
   state.data[eventPath + "&type=unknown"] = { ...state.data[eventPath],

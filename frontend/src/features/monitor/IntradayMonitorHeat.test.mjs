@@ -27,7 +27,7 @@ const ui = encode(`
 import{jsx,jsxs}from ${JSON.stringify(runtime)};
 export const Badge=({children})=>jsx('b',{children});
 export const Warning=({children})=>jsx('aside',{children});
-export function Table(props){globalThis.__heatView.tables.push(props);return jsx('div',{'data-table':props.rowKey,children:props.rows.length?props.rows.map(row=>jsx('article',{children:props.columns.map(column=>jsx('span',{children:column.render?column.render(row[column.key],row):String(row[column.key]??'—')},column.key))},row[props.rowKey])):jsxs('p',{children:[props.emptyTitle,props.emptyDescription]})});}
+export function Table(props){globalThis.__heatView.tables.push(props);return jsx('div',{'data-table':props.rowKey,children:props.rows.length?props.rows.map(row=>jsxs('article',{children:[props.columns.map(column=>jsx('span',{children:column.render?column.render(row[column.key],row):String(row[column.key]??'—')},column.key)),props.renderExpandedRow?.(row,props.rows)]},row[props.rowKey])):jsxs('p',{children:[props.emptyTitle,props.emptyDescription]})});}
 `);
 const format = encode(`
 export const num=(v,d=2)=>v==null||!Number.isFinite(Number(v))?'—':Number(v).toFixed(d);
@@ -55,6 +55,9 @@ const modules = {
   "../../components/UI": ui,
   "../../lib/format": format,
   "./monitorHeat": heat,
+  "./MonitorCloseFacts": encode(
+    "export const monitorCloseColumn={key:'close',title:'正式收盘',render:(_,row)=>row.close?.change_pct??'—'};",
+  ),
   "react/jsx-runtime": runtime,
 };
 for (const match of [...source.matchAll(/from (["'])([^"']+)\1/g)])
@@ -79,7 +82,14 @@ function stock(index, concept, industry, intraday, month, year, alerts = 0) {
     topic_date: topicDate,
     metrics_date: topicDate,
     current_topics: [
-      { topic_id: `concept-${concept}`, name: concept, kind: "concept" },
+      {
+        topic_id: `concept-${concept}`,
+        name: concept,
+        kind: "concept",
+        ...(concept === "机器人"
+          ? { source: "fuyao", source_code: "885517.TI" }
+          : {}),
+      },
       { topic_id: `industry-${industry}`, name: industry, kind: "industry" },
     ],
     change_pct: intraday,
@@ -99,6 +109,13 @@ const stocks = [
   stock(7, "未采样概念", "未采样行业", null, 15, 12),
   stock(8, "未采样概念", "未采样行业", null, 25, 14),
 ];
+Object.assign(stocks[0], {
+  limit_up_30d: 0,
+  limit_up_1y: null,
+  limit_up_1y_observed: 3,
+  limit_up_ytd: 2,
+  last_limit_up_date: "2026-11-12",
+});
 const originals = structuredClone(stocks);
 const events = [
   {
@@ -114,6 +131,7 @@ const events = [
 ];
 const topicsOpened = [];
 const stocksOpened = [];
+const sectorsOpened = [];
 let props = {
   stocks,
   events,
@@ -124,10 +142,13 @@ let props = {
   eventsTotal: 20,
   onTopic: (group) => topicsOpened.push(group),
   onStock: (id, rows) => stocksOpened.push({ id, rows }),
+  onSector: (group, asOf) =>
+    sectorsOpened.push({ code: group.topic_code, asOf }),
 };
 globalThis.__heatView = { tables: [] };
 const state = globalThis.__heatView;
 const priorWindow = globalThis.window;
+const priorElement = globalThis.Element;
 function walk(node, predicate) {
   if (Array.isArray(node))
     return node.flatMap((child) => walk(child, predicate));
@@ -148,7 +169,12 @@ function render() {
   begin();
   const tree = Heat(props);
   const html = renderToStaticMarkup(tree);
-  return { tree, html, table: state.tables.at(-1) };
+  return {
+    tree,
+    html,
+    table: state.tables.find((table) => table.rowKey === "topic_id"),
+    members: state.tables.find((table) => table.rowKey === "instrument_id"),
+  };
 }
 function change(result, label, value) {
   control(result.tree, label).props.onChange({ target: { value } });
@@ -209,6 +235,70 @@ try {
     group,
     "drilldown passes the actual selected group",
   );
+  control(
+    topicColumn.render(group.name, group),
+    "查看机器人板块K线",
+  ).props.onClick();
+  assert.deepEqual(sectorsOpened, [{ code: "885517.TI", asOf: topicDate }]);
+  const expand = find(
+    topicColumn.render(group.name, group),
+    (node) => node.props["aria-expanded"] === false,
+  );
+  assert.equal(expand.props.children, "展开 3 只");
+  expand.props.onClick();
+  let expanded = render();
+  assert.match(expanded.html, /机器人 · 当前匹配 3 只/);
+  assert.match(expanded.html, /已确认 ≥3 次/);
+  assert.match(expanded.html, /2026-11-12/);
+  assert.match(expanded.html, /0 次/);
+  assert.deepEqual(expanded.members.rows, group.stocks);
+  assert.equal(expanded.members.rowKey, "instrument_id");
+  assert.equal(expanded.members.showStockCode, true);
+  assert.ok(expanded.members.columns.some((column) => column.key === "name"));
+  expanded.members.onStockNavigate(
+    stocks[2].instrument_id,
+    expanded.members.rows,
+  );
+  assert.deepEqual(stocksOpened.at(-1).rows, group.stocks);
+  globalThis.Element = class {
+    constructor(control) {
+      this.control = control;
+    }
+    closest() {
+      return this.control ? this : null;
+    }
+  };
+  const rowClick = (control, isCollapsed = true) =>
+    expanded.table.rowProps(group).onClick({
+      target: new Element(control),
+      currentTarget: {
+        ownerDocument: { getSelection: () => ({ isCollapsed }) },
+        contains: () => true,
+      },
+    });
+  rowClick(true);
+  assert.ok(
+    render().members,
+    "nested chart and drilldown buttons never toggle the row",
+  );
+  rowClick(false, false);
+  assert.ok(render().members, "selecting text leaves the row expanded");
+  rowClick(false);
+  assert.equal(
+    render().members,
+    undefined,
+    "row whitespace collapses the expansion",
+  );
+  rowClick(false);
+  assert.ok(render().members, "row whitespace also expands the group");
+  expanded = render();
+  const collapse = find(
+    expanded.table.columns[0].render(group.name, group),
+    (node) => node.props["aria-expanded"] === true,
+  );
+  collapse.props.onClick();
+  assert.equal(render().members, undefined);
+  assert.equal(topicsOpened.length, 1, "expand/collapse remains on the group");
   const leaderColumn = result.table.columns.find(
     (column) => column.key === "leaders",
   );
@@ -395,6 +485,50 @@ try {
     result = change(result, "池内热点周期", "intraday");
     assert.equal(control(result.tree, "池内热点周期").props.value, "intraday");
   }
+  reset();
+  delete globalThis.window;
+  props = {
+    ...props,
+    closeDate: day,
+    stocks: stocks.slice(0, 3).map((row, index) => ({
+      ...row,
+      close: {
+        date: day,
+        price: 12,
+        change_pct: index === 0 ? null : -index,
+        board_type: "none",
+        board_count: null,
+      },
+    })),
+  };
+  result = render();
+  assert.equal(control(result.tree, "池内热点周期").props.value, "close");
+  assert.match(result.html, /正式收盘有效涨幅 2 只/);
+  result = change(result, "池内热点最少有效样本", "1");
+  result = change(result, "行业概念样本强弱", "weak");
+  assert.equal(result.table.rows[0].median_pct, -1.5);
+  assert.equal(result.table.rows[0].unknown_count, 1);
+  find(
+    result.table.columns[0].render(null, result.table.rows[0]),
+    (node) => node.props["aria-expanded"] === false,
+  ).props.onClick();
+  result = render();
+  assert.ok(result.members.columns.some((column) => column.key === "close"));
+  assert.ok(
+    result.members.columns.some((column) => column.key === "change_pct"),
+  );
+  result = change(result, "池内热点周期", "intraday");
+  result = change(result, "行业概念样本强弱", "all");
+  assert.equal(result.table.rows[0].median_pct, 0);
+  assert.equal(result.table.rows[0].valid_count, 3);
+  assert.ok(
+    result.members.columns.some((column) => column.key === "close"),
+    "reviewing sampling still shows known official close in member details",
+  );
+  props = { ...props, closeDate: undefined };
+  result = render();
+  assert.equal(control(result.tree, "池内热点周期").props.value, "intraday");
+  assert.ok(!result.members.columns.some((column) => column.key === "close"));
   console.log(
     "monitor heat view: local period/kind/sample controls, coverage and unknown copy, topic drilldown, leader chart scope and bounded alert fallback passed",
   );
@@ -402,5 +536,7 @@ try {
   reset();
   if (priorWindow === undefined) delete globalThis.window;
   else globalThis.window = priorWindow;
+  if (priorElement === undefined) delete globalThis.Element;
+  else globalThis.Element = priorElement;
   delete globalThis.__heatView;
 }

@@ -20,9 +20,9 @@
 | `GET /intraday-monitor?view=summary` | 与完整总览相同的日期、版本、设置、状态、范围计数、最近批次和提醒计数；`stocks_deferred=true`，省略 stocks，events.items 为空。核心、提醒、设置页使用；股票/板况/行业概念页按 `view=full` 加载。原无参数默认 full 不变；此入口与铃铛使用的独立 `/summary` 不同 |
 | `GET /intraday-monitor/summary` | 当前服务日期、`server_now_ms/enabled/total/unread_count/items`（最近最多5条原始事件）及 `stock_total/unread_stock_count/stock_items`（最近最多5只不同股票）；全日计数与分组在同一只读事务内完成，不扫描股票历史 |
 | `GET /intraday-monitor/revision` | 返回上海日期与总览版本，读取批次和配置摘要。完整总览包含同一版本字段 |
-| `GET /intraday-monitor/board-observations?date=` | 按上海日期读取最近一档已留存盘中观察及必要的上一比较档，返回 `date/snapshot_id/observed_at/source_label/items/notice`。不请求行情或创建提醒 |
+| `GET /intraday-monitor/board-observations?date=&mode=` | 默认 `mode=auto`。同日正式来源可核验时返回 `phase=close`、`published_at` 和带 `close` 的封板、炸板及跌停条目。`mode=intraday` 或未核验正式收盘时返回原盘中观察 `phase=intraday`、`observed_at` 和比较档。响应带 `mode`。不请求行情或创建提醒 |
 | `GET /intraday-monitor/core-plan?date=` | 只读当日或指定已留存计划，返回 `date/available_dates/plan/reason`，周末默认回看最近计划。没有计划时 `plan=null` |
-| `GET /intraday-monitor/events?date=&limit=&type=` | 按事件实际交易日及可选提醒类型读取，先筛类型再取最近 limit 条；limit 1..500，默认200。返回全日及当前类型计数，详见下文 |
+| `GET /intraday-monitor/events?date=&limit=&type=&origin=` | 按事件交易日、提醒类型及监控来源读取，筛选后取最近 limit 条，limit 1..500，默认200。返回全日及当前来源和类型计数 |
 | `PUT /intraday-monitor/settings` | 完整提交 `expected_revision/enabled/scopes/manual_enabled/automatic_enabled`；返回完整已保存配置；不立即采集 |
 | `POST /intraday-monitor/events/read` | 显式提交1..200个event_ids及逐条 `expected_last_seen_at_ms` 映射，仅确认用户已查看的保存版本；兼容旧的仅ID请求，详见下文；GET不修改已读 |
 
@@ -34,20 +34,30 @@
 
 | 返回字段 | 口径 |
 | --- | --- |
-| `date/chart_as_of/items` | 实际事件交易日、可打开的已发布K线观察日、当前类型最近 limit 条原始事件；未筛类型时保持原语义 |
-| `total/unread_count` | 所选日期的全部事件数/未读事件数，不随 type 或 limit 改变 |
-| `type` | 实际筛选类型；全部时为 null，前端须同时校验返回日期和类型，避免旧请求结果串页 |
-| `filtered_total/filtered_unread_count` | 所选日期、所选类型的完整事件数/未读事件数；无类型筛选时分别等于 total/unread_count |
+| `date/chart_as_of/items` | 实际事件交易日、可打开的已发布K线观察日、当前来源和类型下最近 limit 条原始事件 |
+| `total/unread_count` | 所选日期的全部事件数/未读事件数，不随 type、origin 或 limit 改变 |
+| `type/origin` | 实际筛选类型及来源，全部时对应值为 null。前端校验返回日期、类型和来源 |
+| `filtered_total/filtered_unread_count` | 所选日期、来源和类型的完整事件数/未读事件数 |
 | `type_counts` | 所选日期全部事件的类型计数对象，包含六个已知键及 unknown，零条保留0；未知类型汇总到 unknown，值之和等于 total，与 limit 和当前 type 无关 |
+| `origin_counts/origin_type_counts` | 全天各来源的提醒条数和当前来源的全天类型计数。按来源计数可重叠，清单保持单条提醒唯一。未选来源时 origin_type_counts 等于 type_counts |
+| `items[].monitor_origins` | 首次提醒对应冻结监控池内的来源键数组，无法核验时为 `["unknown"]` |
 | `items[].today_change_pct/today_price/today_observed_at_ms/today_quote_reason` | 该证券在所选日期最新已保存采样的涨幅百分数、元/股价格、上海接收时刻毫秒及不可用原因；与原提醒时点字段分开，详见下文 |
+
+`origin` 接受 `tracking/watchlist/manual_lines/gainers_30d/core_plan/unknown`，省略时显示全部。每条提醒按最早不可变证据指向的批次恢复 `job.parameters_json.universe` 内同股来源。仅检查所选日涉及的批次，与事件及计数共用同一SQLite只读事务。不读取现用配置来归类历史提醒，不从手动画线或自动价位的触发依据反推股票来源。缺失或无法核验的冻结来源进入 `unknown`。后续保持证据及当前范围修改不会改写首次来源。
 
 `GET /events` 的今日采样字段只从 `intraday_monitor_state` 读取，按本次返回事件涉及的去重证券ID做一次有界批量查询，与事件及计数共用同一SQLite只读事务快照。不读全股票行情或历史报价、不联网、不写库，不扩大 `/summary` 或总览 `read_view` 的已有语义。同股不同事件返回相同的最新采样值；新一轮未产生新提醒时，只要已保存采样状态更新，这些独立字段也更新，原 `latest_price/change_pct/last_seen_at_ms/sources` 仍代表提醒发生时的记录，不被改写。
 
 可用报价要求状态日期、报价日期和证券身份均与请求一致，`quote.valid` 严格为 true，价格为有限正数、涨幅为有限数，`received_at_ms` 为正安全整数且属于所选上海日期、不晚于服务时间5秒。满足时保留真实零涨幅、`today_quote_reason=null`。缺报价位或规则的 `monitoring_reason` 不会否定本身已核验的价格；实际 `valid=false`、价格/涨幅缺失或无效时，两项数值均为null，保留能核验的同日接收/尝试时间和不可用原因。状态缺失、恢复时未保留、证券/日期不符或时间无效时保留未知；不退回旧的有效采样、历史事件涨幅、正式收盘涨幅或0。接口传历史 `date` 时，这些字段仍按该请求日核验；当前状态已被后续日期覆盖的，不扫描历史归档回填。
 
-页面的类型按钮使用全日 `type_counts`，选择类型后服务端先筛类型再返回最近200条。名称、行业概念、阶段、板型与指标等进一步筛选仅作用于已加载结果，并在这些结果中排序分页。页面分别显示当前匹配数、已加载数、当前类型总数与当日全部事件数，不把已加载样本当作全日明细，也不把股票数当作事件数。
+页面的类型按钮使用当前来源的 `origin_type_counts`，服务端先筛来源和类型，再返回最近200条。名称、行业概念、阶段、板型与指标等进一步筛选作用于已加载结果，并在这些结果中排序分页。页面分别显示当前匹配、已加载、当前来源和类型总数，以及当日全部事件数。
 
-今日提醒默认按股票汇总：先应用名称、分类、阶段、类型、板型、指标及仅看未读等条件，再按 `instrument_id` 聚合当前已加载的匹配事件。组内计数只覆盖这些事件，与铃铛基于当日全部事件的股票计数分开。可切回逐条记录；展开组保留各 `event_id` 的首次/最近时间、价位区间、采样报价与独立依据，不合并不同 episode 或价位的历史变化。今日涨幅与最近提醒报价分别标明各自采样时点，不冒充实时行情；今日涨幅的排序及区间筛选使用 `today_change_pct`，未知置末，其他股票和行业概念视图沿用各自报价字段。单条、本组及当前筛选结果的已读操作均向下映射为实际展示的原始事件ID和逐条版本；新版本变化以 stale 告知并重新读取，不自动确认新变化。仅看未读仅筛当前已加载事件，不改变全日 type_counts 或 total。打开组、依据或K线不自动已读。
+今日提醒默认按股票汇总：先应用名称、分类、阶段、类型、板型、指标及仅看未读等条件，再按 `instrument_id` 聚合当前已加载的匹配事件。组内计数只覆盖这些事件，与铃铛基于当日全部事件的股票计数分开。可切回逐条记录；展开组保留各 `event_id` 的首次/最近时间、价位区间、采样报价与独立依据，不合并不同 episode 或价位的历史变化。今日涨幅的展示、排序及区间筛选使用同日已核验正式收盘 `close.change_pct`，该日正式资料未就绪时使用 `today_change_pct`，未知置末。单条、本组及当前筛选结果的已读操作均向下映射为实际展示的原始事件ID和逐条版本；新版本变化以 stale 告知并重新读取，不自动确认新变化。仅看未读仅筛当前已加载事件，不改变全日 type_counts 或 total。打开组、依据或K线不自动已读。
+
+### 同日正式收盘
+
+提醒明细与完整监控总览返回 `close_date`，表示该日正式来源通过核验。提醒、监控股票和核心候选可读取 `close`，字段为 `date/price/change_pct/board_type/board_count/published_at`。未通过该日来源核验时为 `null`。来源通过但个股缺可用收盘价时，保留日期和发布时间，数值及板况为 `null`。供今日涨幅优先显示、排序和筛选的收盘涨幅不覆盖 `today_change_pct` 或提醒发生时的 `change_pct`。
+
+只读事务中绑定指定日已保存收盘锚点及同日正式发布头，事务外读取并核验命名的不可变来源、原价正成交量日线及事件池。跨日头不进入候选。有公司行动或基准缺失时保留收盘价，涨幅未知。`board_type` 为 `sealed/broken/limit_down/none` 或 `null`。仅三池均核验完整且该股报价有效时可把缺席确定为 `none`；来源冲突保留未知。封板高度需为已经核验的正整数，首板对应正式封板且 `board_count=1`。盘中回封及原状态继续保存在盘中观察。
 
 ### 已读观察版本确认
 
@@ -143,6 +153,8 @@ API在同一短写事务内逐条校验并更新：仅当已保存的 `last_seen
 已开启原监控时，唯一worker复用原日历回执和发布代际。空闲时可提前计算最近发布日的候选小摘要，摘要未绑定观察日，不进入采样；正式日历核验当日与前一发布交易日相邻后才冻结计划。单日冻结一个题材与最多两只候选。来源为现有市场情绪候选与原发布SHA核验的扶摇完整成员目录。新冻结批次可追加候选，原范围按股票去重、优先保留并沿用容量限制。旧冻结参数不扩大范围。新增 `core_plan` 一种股票来源，配置 `scopes` 字段不变。
 
 `plan` 含 `basis_date/source_snapshot_id/created_at_ms/topic/market_gate/candidates`。每个候选有预先冻结的 `observation_price/maximum_price/invalidation_price`、规则与依据。近端支撑有效且位于风险线与前收之间时，最高价取前收与观察价上方一个风险距离的较低值；否则独立用核验前收作观察位，最高价取前收上方一个风险距离。最高价向下取整至分。缺可比前收或风险线不生成观察区间。这些是公开观察条件，尚未验证为交易模型。
+
+`candidates[].history` 是展示摘要，标明 `basis_date`，含 `change_30d_pct/return_ytd_pct/limit_up_ytd/limit_up_ytd_observed/last_limit_up_date` 与缺口原因。唯一worker仅在盘中采样时段之外、现有空闲维护中每轮处理一份计划的至多两只股票，优先复用匹配原发布代际和依据日的监控指标缓存，缺失时读取固定原代际的已发布来源，用相同收益和涨停核验口径准备。摘要与计划及采样证据独立保存，按最近60个计划日限定范围，API仅读取且检查日期与代际一致，缺档保留未知或有记录的已确认次数下界，不引用更新交易日的指标。
 
 `status` 返回状态、解释、采样价及实际接收时间、可比题材时刻。个股状态只用同日相邻十分钟股票采样，缺档、超价、单一价格疑点或来源时间不前进会断开确认。题材使用已留存相邻盘中观察原快照，上午至午后不拼接，实际题材证据时刻不晚于个股采样。板块至少5只有效样本、可比成员覆盖至少60%，原成员须完整。核对昨日已确认领涨组的可比上涨反馈，缺必要证据保持等待或未知。确认只表示观测条件满足，盘后 `review` 另附实际收盘和首次观察满足时间。历史回看保留错过采样的缺口，未读到同日原发布时不使用更晚日期行情回填。
 

@@ -1,7 +1,7 @@
 import type { Row } from "../../lib/api";
 import { makeFuzzyMatcher } from "../../lib/fuzzySearch";
 
-export type HeatPeriod = "intraday" | "30d" | "ytd";
+export type HeatPeriod = "intraday" | "close" | "30d" | "ytd";
 export type HeatKind = "industry" | "concept";
 export type HeatStrength = "strong" | "weak" | "mixed" | "unknown";
 export type HeatStrengthFilter = "all" | "strong" | "weak" | "mixed";
@@ -10,6 +10,7 @@ export type HeatGroup = {
   topic_id: string;
   name: string;
   kind: HeatKind;
+  topic_code: string | null;
   source_kinds: string[];
   stock_count: number;
   valid_count: number;
@@ -37,6 +38,7 @@ export type MonitorHeat = {
 export type MonitorHeatOptions = {
   topicDate?: string;
   tradeDate?: string;
+  closeDate?: string;
   period: HeatPeriod;
   kind: HeatKind;
   minSamples: 1 | 3 | 5;
@@ -44,6 +46,7 @@ export type MonitorHeatOptions = {
 
 const fields: Record<HeatPeriod, string> = {
   intraday: "change_pct",
+  close: "close_change_pct",
   "30d": "change_30d_pct",
   ytd: "return_ytd_pct",
 };
@@ -64,10 +67,14 @@ function day(value: unknown): value is string {
   );
 }
 
-function valueAt(row: Row, options: MonitorHeatOptions): number | null {
-  const value = row[fields[options.period]];
+function valueAt(
+  row: Row,
+  period: Exclude<HeatPeriod, "close">,
+  options: MonitorHeatOptions,
+): number | null {
+  const value = row[fields[period]];
   if (!finite(value)) return null;
-  if (options.period !== "intraday")
+  if (period !== "intraday")
     return day(options.topicDate) && row.metrics_date === options.topicDate
       ? value
       : null;
@@ -81,6 +88,98 @@ function valueAt(row: Row, options: MonitorHeatOptions): number | null {
   )
     return null;
   return value;
+}
+
+function matchingValue<T>(rows: Row[], read: (row: Row) => T | null): T | null {
+  const first = read(rows[0]);
+  return first !== null && rows.every((row) => read(row) === first)
+    ? first
+    : null;
+}
+
+type TopicIdentity = {
+  names: Set<string>;
+  kinds: Set<string>;
+  chartCodes: Set<string | null>;
+};
+
+function topicChartCode(topic: Row): string | null {
+  return topic.source === "fuyao" &&
+    (topic.kind === "concept" || topic.kind === "industry") &&
+    typeof topic.source_code === "string" &&
+    /^\d{6}\.TI$/.test(topic.source_code)
+    ? topic.source_code
+    : null;
+}
+
+const limitFields = ["limit_up_30d", "limit_up_1y", "limit_up_ytd"] as const;
+
+function closingMetrics(rows: Row[], options: MonitorHeatOptions): Row | null {
+  const date = options.closeDate;
+  if (
+    !day(date) ||
+    date !== options.tradeDate ||
+    !rows.every((row) => row.close?.date === date)
+  )
+    return null;
+
+  const value = (key: string) =>
+    matchingValue(rows, (row) => row.close[key] ?? null);
+  const change = value("change_pct"),
+    price = value("price"),
+    boardType = value("board_type"),
+    boardCount = value("board_count");
+  return {
+    date,
+    change_pct: finite(change) ? change : null,
+    price: finite(price) && price > 0 ? price : null,
+    board_type: ["sealed", "broken", "limit_down", "none"].includes(boardType)
+      ? boardType
+      : null,
+    board_count:
+      Number.isSafeInteger(boardCount) && boardCount >= 0 ? boardCount : null,
+    published_at: value("published_at"),
+  };
+}
+
+function memberMetrics(rows: Row[], options: MonitorHeatOptions): Row {
+  const topicDate = day(options.topicDate) ? options.topicDate : null;
+  const dated = (row: Row) =>
+    topicDate !== null && row.metrics_date === topicDate;
+  const countAt = (row: Row, field: string) =>
+    dated(row) && Number.isSafeInteger(row[field]) && row[field] >= 0
+      ? (row[field] as number)
+      : null;
+  const close = closingMetrics(rows, options);
+  return {
+    change_pct: matchingValue(rows, (row) => valueAt(row, "intraday", options)),
+    close,
+    close_change_pct: close?.change_pct ?? null,
+    change_30d_pct: matchingValue(rows, (row) => valueAt(row, "30d", options)),
+    return_ytd_pct: matchingValue(rows, (row) => valueAt(row, "ytd", options)),
+    ...Object.fromEntries(
+      limitFields.flatMap((field) => [
+        [
+          field,
+          matchingValue(rows, (row) =>
+            row[field + "_complete"] === false ? null : countAt(row, field),
+          ),
+        ],
+        [
+          field + "_observed",
+          matchingValue(rows, (row) => countAt(row, field + "_observed")),
+        ],
+      ]),
+    ),
+    last_limit_up_date: matchingValue(rows, (row) =>
+      topicDate &&
+      row.metrics_date === topicDate &&
+      day(row.last_limit_up_date) &&
+      row.last_limit_up_date <= topicDate
+        ? row.last_limit_up_date
+        : null,
+    ),
+  };
 }
 
 function recognizedKind(value: unknown): HeatKind | null {
@@ -212,24 +311,22 @@ export function buildMonitorHeat(
   );
   const grouped = new Map<
     string,
-    { names: Set<string>; kinds: Set<string>; rows: Row[]; alerts: Set<string> }
+    TopicIdentity & { rows: Row[]; alerts: Set<string> }
   >();
   let validStocks = 0,
     unclassified = 0,
     alertScope: MonitorHeat["alert_scope"] = "complete";
   for (const [id, rows] of byStock) {
-    const values = rows.map((row) => valueAt(row, options));
+    const metrics = memberMetrics(rows, options);
     // Conflicting duplicate source rows stay unknown, regardless of order.
-    const value = values.every((item) => item != null && item === values[0])
-      ? values[0]
-      : null;
+    const value = metrics[fields[options.period]];
     if (value != null) validStocks += 1;
     const copy = {
       ...rows[0],
       instrument_id: id,
       name: canonicalText(rows, "name", id),
       code: canonicalText(rows, "code", id.split(".")[0]),
-      [fields[options.period]]: value,
+      ...metrics,
       heat_change_pct: value,
     };
     const counts = rows.map((row) => row.today_alert_count);
@@ -239,10 +336,7 @@ export function buildMonitorHeat(
     );
     if (!exactCount) alertScope = "loaded_events";
     const alerted = exactCount ? counts[0] > 0 : alertIds.has(id);
-    const topics = new Map<
-      string,
-      { names: Set<string>; kinds: Set<string> }
-    >();
+    const topics = new Map<string, TopicIdentity>();
     for (const row of rows) {
       if (
         !day(options.topicDate) ||
@@ -258,9 +352,11 @@ export function buildMonitorHeat(
         const current = topics.get(topicId) || {
           names: new Set<string>(),
           kinds: new Set<string>(),
+          chartCodes: new Set<string | null>(),
         };
         current.names.add(name);
         current.kinds.add(topic.kind);
+        current.chartCodes.add(topicChartCode(topic));
         topics.set(topicId, current);
       }
     }
@@ -269,11 +365,13 @@ export function buildMonitorHeat(
       const group = grouped.get(topicId) || {
         names: new Set<string>(),
         kinds: new Set<string>(),
+        chartCodes: new Set<string | null>(),
         rows: [],
         alerts: new Set<string>(),
       };
       topic.names.forEach((name) => group.names.add(name));
       topic.kinds.forEach((kind) => group.kinds.add(kind));
+      topic.chartCodes.forEach((code) => group.chartCodes.add(code));
       group.rows.push(copy);
       if (alerted) group.alerts.add(id);
       grouped.set(topicId, group);
@@ -297,6 +395,8 @@ export function buildMonitorHeat(
         topic_id: topicId,
         name: [...input.names].sort(compareText)[0],
         kind: options.kind,
+        topic_code:
+          input.chartCodes.size === 1 ? [...input.chartCodes][0] : null,
         source_kinds: [...input.kinds].sort(compareText),
         stock_count: ordered.length,
         valid_count: valid,

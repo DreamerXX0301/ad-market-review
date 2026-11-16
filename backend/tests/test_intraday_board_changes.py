@@ -66,14 +66,14 @@ def test_monitor_board_projection_reads_only_same_day_verified_pools(tmp_path, m
         current = raw_row(frame('1430', [B, C], [A], [D]))
         for row in (prior, current):
             db.execute('INSERT INTO market_intraday_capture VALUES (:trade_date,:slot,:snapshot_id,:payload_json,:content_sha256)', row)
-    result = changes.read_monitor_boards(DAY)
+    result = changes.read_monitor_boards(DAY, 'intraday')
     assert result['observed_at'] == DAY + 'T14:30:30+08:00'
     assert {row['instrument_id']: row['type'] for row in result['items']} == {
         A: 'broken', B: 'sealed', C: 'resealed', D: 'limit_down'}
-    assert not changes.read_monitor_boards('2026-11-06')['items']
+    assert not changes.read_monitor_boards('2026-11-06', 'intraday')['items']
     with connection() as db:
         db.execute("UPDATE market_intraday_capture SET content_sha256='bad' WHERE slot='1430'")
-    damaged = changes.read_monitor_boards(DAY)
+    damaged = changes.read_monitor_boards(DAY, 'intraday')
     assert damaged['snapshot_id'] is None and not damaged['items']
 
 

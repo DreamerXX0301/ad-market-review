@@ -10,6 +10,9 @@
   display: grid;
   gap: 7px;
 }
+.monitor-event-group-row {
+  cursor: pointer;
+}
 .monitor-group-types > div > span,
 .monitor-group-read-count {
   display: flex;

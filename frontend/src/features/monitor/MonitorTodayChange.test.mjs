@@ -30,6 +30,7 @@ const format = encode(
 );
 const source = (await compile("./MonitorTodayChange.tsx"))
   .replace(/^import ["'][^"']+\.css["'];?$/gm, "")
+  .replace('from "./MonitorCloseFacts"', `from ${JSON.stringify(encode('export const MonitorCloseBoard = () => null;'))}`)
   .replace('from "../../lib/format"', `from ${JSON.stringify(format)}`)
   .replace(
     'from "react/jsx-runtime"',
@@ -53,6 +54,14 @@ const base = {
   change_pct: 88.88,
   last_seen_at_ms: Date.parse("2026-11-16T01:40:00Z"),
 };
+const publishedClose = { date: "2026-11-16", price: 12.25, change_pct: -4 };
+const afterClose = { ...base, today_change_pct: 6.79, close: publishedClose };
+assert.match(render(afterClose), /<strong class="down">-4\.00%<\/strong>/);
+assert.match(render(afterClose), /10:10:04 盘中 \+6\.79%/);
+assert.equal(column.sortValue(afterClose), -4);
+const missingCloseChange = { ...afterClose, close: { ...publishedClose, change_pct: null } };
+assert.match(render(missingCloseChange), /<strong class="muted">—<\/strong>/);
+assert.equal(column.sortValue(missingCloseChange), null, "missing close cannot backfill a stale intraday return");
 
 for (const [value, className, label] of [
   [2.5, "up", "+2.50%"],
