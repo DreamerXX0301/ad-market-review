@@ -32,7 +32,9 @@ import { monitorTypeKey } from "./monitorTypes";
 import { useMonitorRefresh } from "./useMonitorRefresh";
 import { MonitorTypeBadge, MonitorTypeFilter } from "./MonitorTypeControls";
 import MonitorEventGroups from "./MonitorEventGroups";
-import MonitorEventTopicSummary from "./MonitorEventTopicSummary";
+import MonitorEventTopicSummary, {
+  isMonitorTradingAttribute,
+} from "./MonitorEventTopicSummary";
 import {
   MonitorTodayChange,
   monitorChangeValue,
@@ -349,14 +351,35 @@ function CurrentTopics({
   onDetail: () => void;
 }) {
   const topics = currentMonitorTopics(row, topicDate);
+  const featuredTopics = topics.filter(
+    (topic) => !isMonitorTradingAttribute(topic),
+  );
+  const industry = featuredTopics.find((topic) => topic.kind === "industry");
+  const concept = featuredTopics.find((topic) => topic.kind === "concept");
+  const summaryTopics = [
+    industry,
+    concept,
+    ...featuredTopics.filter(
+      (topic) => topic !== industry && topic !== concept,
+    ),
+  ]
+    .filter((topic): topic is Row => !!topic)
+    .slice(0, 2);
   return (
     <div className="intraday-monitor-topics">
       <div
         className="tags"
         title={topics.map((topic) => topic.name).join("、")}
       >
-        {topics.slice(0, 2).map((topic) => (
-          <Badge key={topic.topic_id}>{topic.name}</Badge>
+        {summaryTopics.map((topic) => (
+          <Badge key={topic.topic_id}>
+            {topic.kind === "industry"
+              ? "行业 "
+              : topic.kind === "concept"
+                ? "概念 "
+                : ""}
+            {topic.name}
+          </Badge>
         ))}
       </div>
       <div className="intraday-monitor-meta-line">
@@ -633,7 +656,7 @@ export default function IntradayMonitor({
   const [phase, setPhase] = useState("all");
   const [readFilter, setReadFilter] = useState("all");
   const [eventDisplay, setEventDisplay] = useState("stocks");
-  const [eventRowJump, setEventRowJump] = useState<{ instrumentId: string }>();
+  const [rowJump, setRowJump] = useState<{ instrumentId: string }>();
   const [filters, setFilters] = useState<MonitorListFilters>(() => ({
     ...emptyFilters,
   }));
@@ -1184,7 +1207,7 @@ export default function IntradayMonitor({
                   aria-pressed={view === key}
                   onClick={() => {
                     setView(key);
-                    setEventRowJump(undefined);
+                    setRowJump(undefined);
                     if (
                       key !== "heat" &&
                       !(view === "heat" && key === "stocks")
@@ -1539,7 +1562,7 @@ export default function IntradayMonitor({
                     aria-pressed={eventDisplay === "stocks"}
                     onClick={() => {
                       setEventDisplay("stocks");
-                      setEventRowJump(undefined);
+                      setRowJump(undefined);
                     }}
                   >
                     按股票汇总
@@ -1550,7 +1573,7 @@ export default function IntradayMonitor({
                     aria-pressed={eventDisplay === "events"}
                     onClick={() => {
                       setEventDisplay("events");
-                      setEventRowJump(undefined);
+                      setRowJump(undefined);
                     }}
                   >
                     逐条记录
@@ -1571,9 +1594,7 @@ export default function IntradayMonitor({
                     rows={visibleEvents}
                     topicDate={chartAsOf}
                     selectedTopicId={filters.topicId || undefined}
-                    onLocate={(instrumentId) =>
-                      setEventRowJump({ instrumentId })
-                    }
+                    onLocate={(instrumentId) => setRowJump({ instrumentId })}
                   />
                 )}
                 {events.loading && !eventsReady ? (
@@ -1582,7 +1603,7 @@ export default function IntradayMonitor({
                   <div className="intraday-monitor-compact-table intraday-monitor-events-table">
                     {eventDisplay === "stocks" ? (
                       <MonitorEventGroups
-                        rowJump={eventRowJump}
+                        rowJump={rowJump}
                         rows={visibleEvents}
                         metadataColumns={[...eventMetadataColumns, factsColumn]}
                         busy={!!busy}
@@ -1599,7 +1620,7 @@ export default function IntradayMonitor({
                       <Table
                         rows={visibleEvents}
                         rowKey="event_id"
-                        rowJump={eventRowJump}
+                        rowJump={rowJump}
                         pageSize={20}
                         initialSort={{ key: "today_change_pct", order: "desc" }}
                         showStockCode
@@ -1731,9 +1752,17 @@ export default function IntradayMonitor({
                   {num(data?.counts?.stocks, 0)} 只 ·
                   默认按今日涨幅从高到低，缺报排在末尾。点击表头可换排序。
                 </p>
+                <MonitorEventTopicSummary
+                  rows={visibleStocks}
+                  topicDate={chartAsOf}
+                  selectedTopicId={filters.topicId || undefined}
+                  onLocate={(instrumentId) => setRowJump({ instrumentId })}
+                  stock
+                />
                 <div className="intraday-monitor-compact-table intraday-monitor-stocks-table">
                   <Table
                     rows={visibleStocks}
+                    rowJump={rowJump}
                     rowKey="instrument_id"
                     pageSize={20}
                     initialSort={{ key: "change_pct", order: "desc" }}

@@ -40,7 +40,11 @@ export const useId = () => "member-panel";
 export const useMemo = callback => callback();
 export const useState = () => [state, update => { state = update(state); }];
 `);
-const { default: Summary, buildMonitorEventTopicSummary } = await import(
+const {
+  default: Summary,
+  buildMonitorEventTopicSummary,
+  isMonitorTradingAttribute,
+} = await import(
   await compile("./MonitorEventTopicSummary.tsx", {
     react: hooks,
     "../../lib/format": format,
@@ -72,12 +76,24 @@ const unknown = stock("600003.SH", {
   today_change_pct: 18,
   close: { date: day, change_pct: null },
 });
+const eligibility = ["融资融券", "深股通", "沪股通"].map((name, index) => ({
+  topic_id: `eligibility:${index}`,
+  kind: "concept",
+  name,
+  source: "fuyao",
+}));
 const stale = stock("600004.SH", {
   current_topics: [electric, concept],
   today_change_pct: 20,
   topic_date: "2026-11-13",
 });
-const rows = [first, { ...first }, second, unknown, stale];
+const rows = [
+  { ...first, current_topics: [...first.current_topics, ...eligibility] },
+  first,
+  { ...second, current_topics: [...second.current_topics, ...eligibility] },
+  unknown,
+  stale,
+];
 const groups = buildMonitorEventTopicSummary(rows, day);
 assert.deepEqual(
   groups.industry.map(({ mean, known, stocks }) => [
@@ -109,8 +125,21 @@ assert.equal(
   buildMonitorEventTopicSummary([unknown], day).industry[0].mean,
   null,
 );
+assert.ok(eligibility.every(isMonitorTradingAttribute));
+assert.equal(
+  isMonitorTradingAttribute({ ...eligibility[0], kind: "industry" }),
+  false,
+);
+assert.equal(
+  isMonitorTradingAttribute({ ...eligibility[1], source: "unreviewed" }),
+  false,
+);
+assert.equal(
+  isMonitorTradingAttribute({ ...eligibility[2], name: "沪股通产业链" }),
+  false,
+);
 
-const extras = Array.from({ length: 9 }, (_, index) => ({
+const extras = Array.from({ length: 15 }, (_, index) => ({
   topic_id: `concept-extra-${index}`,
   kind: "concept",
   name: `概念${index}`,
@@ -123,7 +152,7 @@ let located;
 const props = {
   rows: displayRows,
   topicDate: day,
-  selectedTopicId: "concept-extra-8",
+  selectedTopicId: "concept-extra-9",
   onLocate: (id) => {
     located = id;
   },
@@ -131,10 +160,25 @@ const props = {
 const closed = Summary(props);
 const html = renderToStaticMarkup(closed);
 assert.equal((html.match(/class="monitor-event-topic-lane"/g) || []).length, 2);
-assert.equal((html.match(/class="monitor-event-topic-chip"/g) || []).length, 6);
-assert.match(html, /概念8/);
+assert.equal(
+  (html.match(/class="monitor-event-topic-chip"/g) || []).length,
+  11,
+);
+assert.match(html, /概念9/);
+assert.doesNotMatch(
+  renderToStaticMarkup(Summary({ ...props, selectedTopicId: undefined })),
+  /概念9/,
+  "selecting an exact eligible concept keeps it among the ten labels",
+);
+assert.doesNotMatch(
+  renderToStaticMarkup(
+    Summary({ ...props, selectedTopicId: eligibility[0].topic_id }),
+  ),
+  /融资融券|深股通|沪股通/,
+  "explicit filtering by a trading qualification keeps it out of the concept lane",
+);
 assert.match(html, /\+2\.00%/);
-assert.match(html, /2\/3只/);
+assert.match(html, /有效涨幅 2\/3 只/);
 assert.doesNotMatch(html, /点股票定位到提醒/);
 
 const [industry] = closed.props.children[1];
@@ -155,3 +199,19 @@ assert.deepEqual(
 );
 memberButtons[1].props.onClick();
 assert.equal(located, "600002.SH");
+
+const watchRows = [
+  { ...first, change_pct: 99 },
+  { ...second, change_pct: 2 },
+  { ...unknown, change_pct: 50 },
+];
+assert.equal(
+  buildMonitorEventTopicSummary(watchRows, day, true).industry[0].mean,
+  4,
+  "stock view uses the stock sample and gives formal closes precedence, including unknown closes",
+);
+const watchHtml = renderToStaticMarkup(
+  Summary({ ...props, rows: watchRows, stock: true }),
+);
+assert.match(watchHtml, /\+4\.00%/);
+assert.match(watchHtml, /定位到监控股票 乙股 600002/);

@@ -8,7 +8,18 @@ const lanes = [
   ["industry", "行业"],
   ["concept", "概念"],
 ] as const;
-const visibleGroupCount = 5;
+const visibleGroupCount = 10;
+// Match the audited trading-eligibility classification in the distribution contract.
+const tradingAttributeNames = new Set(["融资融券", "深股通", "沪股通"]);
+
+export function isMonitorTradingAttribute(topic: Row) {
+  return (
+    topic.kind === "concept" &&
+    topic.source === "fuyao" &&
+    tradingAttributeNames.has(topic.name)
+  );
+}
+
 type TopicKind = (typeof lanes)[number][0];
 type TopicStock = {
   id: string;
@@ -27,10 +38,15 @@ type Props = {
   rows: Row[];
   topicDate?: string;
   selectedTopicId?: string;
+  stock?: boolean;
   onLocate: (instrumentId: string) => void;
 };
 
-export function buildMonitorEventTopicSummary(rows: Row[], topicDate?: string) {
+export function buildMonitorEventTopicSummary(
+  rows: Row[],
+  topicDate?: string,
+  stockRows = false,
+) {
   const groups: Record<TopicKind, Map<string, TopicGroup>> = {
     industry: new Map(),
     concept: new Map(),
@@ -57,9 +73,10 @@ export function buildMonitorEventTopicSummary(rows: Row[], topicDate?: string) {
       id,
       name: row.name || row.code || id,
       code: row.code || id.split(".")[0],
-      // The full-day feed supplies the same current quote for each alert
-      // belonging to a stock. Keep the reminder table's close precedence.
-      change: monitorChangeValue(row),
+      change: monitorChangeValue(
+        row,
+        stockRows ? "change_pct" : "today_change_pct",
+      ),
     };
     const topics = new Set<string>();
     for (const topic of row.current_topics) {
@@ -69,6 +86,7 @@ export function buildMonitorEventTopicSummary(rows: Row[], topicDate?: string) {
         !topic.topic_id.trim() ||
         typeof topic.name !== "string" ||
         !topic.name.trim() ||
+        isMonitorTradingAttribute(topic) ||
         topics.has(topic.topic_id)
       )
         continue;
@@ -119,11 +137,12 @@ export default function MonitorEventTopicSummary({
   rows,
   topicDate,
   selectedTopicId,
+  stock = false,
   onLocate,
 }: Props) {
   const groups = useMemo(
-    () => buildMonitorEventTopicSummary(rows, topicDate),
-    [rows, topicDate],
+    () => buildMonitorEventTopicSummary(rows, topicDate, stock),
+    [rows, topicDate, stock],
   );
   const [expanded, setExpanded] = useState<string>();
   const panelId = useId();
@@ -174,12 +193,6 @@ export default function MonitorEventTopicSummary({
                   <strong className={tone(group.mean)}>
                     {percent(group.mean)}
                   </strong>
-                  <small>
-                    {group.known === group.stocks.length
-                      ? group.stocks.length
-                      : `${group.known}/${group.stocks.length}`}
-                    只
-                  </small>
                 </button>
               ))}
             </div>
@@ -197,21 +210,27 @@ export default function MonitorEventTopicSummary({
             <strong>{selected.name}</strong>
             <span>
               有效涨幅 {selected.known}/{selected.stocks.length} 只 ·
-              点股票定位到提醒
+              点股票定位到{stock ? "监控股票" : "提醒"}
             </span>
           </p>
           <ul>
-            {[...selected.stocks].sort(compareStocks).map((stock) => (
-              <li key={stock.id}>
+            {[...selected.stocks].sort(compareStocks).map((member) => (
+              <li key={member.id}>
                 <button
                   type="button"
-                  aria-label={`定位到${stock.name} ${stock.code}的提醒`}
-                  onClick={() => onLocate(stock.id)}
+                  aria-label={
+                    stock
+                      ? `定位到监控股票 ${member.name} ${member.code}`
+                      : `定位到${member.name} ${member.code}的提醒`
+                  }
+                  onClick={() => onLocate(member.id)}
                 >
-                  <span className="monitor-event-topic-name">{stock.name}</span>
-                  <small>{stock.code}</small>
-                  <strong className={tone(stock.change)}>
-                    {percent(stock.change)}
+                  <span className="monitor-event-topic-name">
+                    {member.name}
+                  </span>
+                  <small>{member.code}</small>
+                  <strong className={tone(member.change)}>
+                    {percent(member.change)}
                   </strong>
                 </button>
               </li>

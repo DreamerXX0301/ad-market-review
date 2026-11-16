@@ -45,7 +45,9 @@ const heat = encode(
   `import{jsx}from ${JSON.stringify(runtime)};export default function Heat(props){globalThis.__monitor.heat=props;return jsx('div',{children:'池内热点视图'});}`,
 );
 const topicSearch = encode(`import{jsx}from ${JSON.stringify(runtime)};export default function TopicSearch(props){globalThis.__monitor.topicSearch=props;return jsx('input',{'aria-label':'搜索行业或概念',value:props.value,onChange:event=>props.onQueryChange(event.target.value)});}`);
-const topicSummary = encode(`export default function TopicSummary(props){globalThis.__monitor.topicSummary=props;return null;}`);
+const topicSummary = encode(`
+export const isMonitorTradingAttribute = topic => topic.kind==="concept" && topic.source==="fuyao" && topic.name==="融资融券";
+export default function TopicSummary(props){globalThis.__monitor.topicSummary=props;return null;}`);
 const groupsView = encode(`import{jsx}from ${JSON.stringify(runtime)};export default function Groups(props){globalThis.__monitor.groupProps=props;return jsx('div',{children:'按股票汇总视图'});}`);
 const {default: TopicSearch} = await import(topicSearch);
 const navSource = ts.transpileModule(
@@ -811,7 +813,20 @@ try {
     state.tables.at(-1).rows.map((row) => row.instrument_id),
     [stockA.instrument_id],
   );
+  assert.equal(state.topicSummary.stock, true);
+  assert.deepEqual(state.topicSummary.rows, state.tables.at(-1).rows);
+  state.topicSummary.onLocate(stockA.instrument_id);
+  result = render();
+  assert.deepEqual(state.tables.at(-1).rowJump, { instrumentId: stockA.instrument_id });
   const stockColumns = state.tables.at(-1).columns;
+  const featured = { ...stockA, current_topics: [
+    { topic_id: "broad", name: "融资融券", kind: "concept", source: "fuyao" },
+    { topic_id: "energy", name: "储能", kind: "concept" },
+    { topic_id: "battery", name: "电池", kind: "industry" },
+  ] };
+  const featuredCell = stockColumns.find((column) => column.key === "current_topics").render(featured.current_topics, featured);
+  assert.match(text(featuredCell), /行业 电池概念 储能/);
+  assert.doesNotMatch(text(featuredCell), /融资融券/);
   assert.deepEqual(
     stockColumns.slice(0, 4).map((column) => column.key),
     ["name", "change_pct", "latest_price", "last_observed_at_ms"],

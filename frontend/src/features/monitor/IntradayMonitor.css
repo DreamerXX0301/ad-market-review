@@ -574,10 +574,12 @@
   gap: 5px;
 }
 
-.intraday-monitor-events-table tr[data-table-jump-target]:focus > td {
+:is(.intraday-monitor-events-table, .intraday-monitor-stocks-table)
+  tr[data-table-jump-target]:focus
+  > td {
   background: color-mix(in srgb, var(--accent-secondary) 18%, var(--surface));
 }
-.intraday-monitor-events-table
+:is(.intraday-monitor-events-table, .intraday-monitor-stocks-table)
   tr[data-table-jump-target]:focus
   > td:first-child {
   box-shadow: inset 3px 0 var(--accent-secondary);

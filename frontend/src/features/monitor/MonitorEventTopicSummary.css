@@ -43,9 +43,12 @@
   text-align: left;
   cursor: pointer;
 }
-.monitor-event-topic-chip {
-  flex: 0 0 auto;
-  max-width: 13rem;
+.monitor-event-topic-summary .monitor-event-topic-chip {
+  flex: 0 1 auto;
+  gap: 4px;
+  min-width: 5.6rem;
+  max-width: 12rem;
+  padding-inline: 6px;
 }
 .monitor-event-topic-summary button:hover,
 .monitor-event-topic-chip[aria-expanded="true"] {
@@ -101,8 +104,20 @@
   min-width: 0;
 }
 .monitor-event-topic-members button {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 2px 8px;
   width: 100%;
 }
+.monitor-event-topic-members .monitor-event-topic-name {
+  grid-column: 1;
+  overflow: visible;
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+.monitor-event-topic-members li small {
+  grid-area: 2 / 1;
+}
 .monitor-event-topic-members li strong {
-  margin-inline-start: auto;
+  grid-area: 1 / 2 / span 2;
 }
