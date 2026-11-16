@@ -45,6 +45,7 @@ const heat = encode(
   `import{jsx}from ${JSON.stringify(runtime)};export default function Heat(props){globalThis.__monitor.heat=props;return jsx('div',{children:'池内热点视图'});}`,
 );
 const topicSearch = encode(`import{jsx}from ${JSON.stringify(runtime)};export default function TopicSearch(props){globalThis.__monitor.topicSearch=props;return jsx('input',{'aria-label':'搜索行业或概念',value:props.value,onChange:event=>props.onQueryChange(event.target.value)});}`);
+const topicSummary = encode(`export default function TopicSummary(props){globalThis.__monitor.topicSummary=props;return null;}`);
 const groupsView = encode(`import{jsx}from ${JSON.stringify(runtime)};export default function Groups(props){globalThis.__monitor.groupProps=props;return jsx('div',{children:'按股票汇总视图'});}`);
 const {default: TopicSearch} = await import(topicSearch);
 const navSource = ts.transpileModule(
@@ -91,6 +92,7 @@ const modules = {
   "./IntradayMonitorHeat": heat,
   "./MonitorTopicSearch": topicSearch,
   "./MonitorEventGroups": groupsView,
+  "./MonitorEventTopicSummary": topicSummary,
   "lucide-react": icons,
   "react/jsx-runtime": runtime,
 };
@@ -599,6 +601,10 @@ try {
   let result = render();
   assert.equal(button(result.tree,"按股票汇总").props["aria-pressed"],true);
   assert.equal(state.groupProps.rows.length,2);
+  assert.deepEqual(state.topicSummary.rows.map(row => row.event_id), state.groupProps.rows.map(row => row.event_id));
+  state.topicSummary.onLocate(eventB.instrument_id);
+  result = render();
+  assert.deepEqual(state.groupProps.rowJump, { instrumentId: eventB.instrument_id });
   button(result.tree,"逐条记录").props.onClick();
   result = render();
   assert.match(result.html, /尚未采样/);
@@ -609,7 +615,11 @@ try {
     "table cells do not expand row height",
   );
   assert.doesNotMatch(result.html, /来源批次时间/);
+  assert.equal(state.tables.at(-1).rowJump, undefined);
+  state.topicSummary.onLocate(eventB.instrument_id);
+  result = render();
   const eventTable = state.tables.at(-1);
+  assert.deepEqual(eventTable.rowJump, { instrumentId: eventB.instrument_id });
   assert.equal(eventTable.columns[1].key, "today_change_pct");
   assert.equal(eventTable.columns[1].title, "今日涨幅");
   assert.equal(eventTable.columns[1].sortable, true);
@@ -935,6 +945,16 @@ try {
     true,
     "gainers scope is read from API without enabling the collector",
   );
+  state.data["/intraday-monitor"] = {
+    ...state.data["/intraday-monitor"],
+    status: { ...overview.status, worker_alive: false, can_enable: false },
+  };
+  result = render();
+  const checkboxInputs = walk(result.tree, node => node.type === "input" && node.props.type === "checkbox");
+  assert.equal(checkboxInputs[0].props.disabled, true);
+  assert.equal(checkboxInputs[4].props.disabled, undefined);
+  assert.match(result.html, /采集进程未在线。可以保存股票范围和提醒依据。/);
+  state.data["/intraday-monitor"] = { ...state.data["/intraday-monitor"], status: overview.status };
   // Eligibility describes the saved scope. A user may repair that scope in
   // this draft; the server must validate the complete submitted payload.
   state.data["/intraday-monitor"] = {

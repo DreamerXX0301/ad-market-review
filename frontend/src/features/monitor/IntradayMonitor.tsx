@@ -32,6 +32,7 @@ import { monitorTypeKey } from "./monitorTypes";
 import { useMonitorRefresh } from "./useMonitorRefresh";
 import { MonitorTypeBadge, MonitorTypeFilter } from "./MonitorTypeControls";
 import MonitorEventGroups from "./MonitorEventGroups";
+import MonitorEventTopicSummary from "./MonitorEventTopicSummary";
 import {
   MonitorTodayChange,
   monitorChangeValue,
@@ -632,6 +633,7 @@ export default function IntradayMonitor({
   const [phase, setPhase] = useState("all");
   const [readFilter, setReadFilter] = useState("all");
   const [eventDisplay, setEventDisplay] = useState("stocks");
+  const [eventRowJump, setEventRowJump] = useState<{ instrumentId: string }>();
   const [filters, setFilters] = useState<MonitorListFilters>(() => ({
     ...emptyFilters,
   }));
@@ -666,6 +668,7 @@ export default function IntradayMonitor({
   });
 
   const settings = monitorSettingsValue(data?.settings);
+  const workerOffline = data?.status?.worker_alive === false;
   const settingsChanged = !!(
     draft &&
     settings &&
@@ -1181,6 +1184,7 @@ export default function IntradayMonitor({
                   aria-pressed={view === key}
                   onClick={() => {
                     setView(key);
+                    setEventRowJump(undefined);
                     if (
                       key !== "heat" &&
                       !(view === "heat" && key === "stocks")
@@ -1533,7 +1537,10 @@ export default function IntradayMonitor({
                     type="button"
                     className={`btn small ${eventDisplay === "stocks" ? "selected" : ""}`}
                     aria-pressed={eventDisplay === "stocks"}
-                    onClick={() => setEventDisplay("stocks")}
+                    onClick={() => {
+                      setEventDisplay("stocks");
+                      setEventRowJump(undefined);
+                    }}
                   >
                     按股票汇总
                   </button>
@@ -1541,7 +1548,10 @@ export default function IntradayMonitor({
                     type="button"
                     className={`btn small ${eventDisplay === "events" ? "selected" : ""}`}
                     aria-pressed={eventDisplay === "events"}
-                    onClick={() => setEventDisplay("events")}
+                    onClick={() => {
+                      setEventDisplay("events");
+                      setEventRowJump(undefined);
+                    }}
                   >
                     逐条记录
                   </button>
@@ -1556,12 +1566,23 @@ export default function IntradayMonitor({
                     ? `点击股票名查看截至 ${chartAsOf} 的已发布日K，盘中报价另列。`
                     : "正式日K日期尚未就绪。"}
                 </p>
+                {eventsReady && (
+                  <MonitorEventTopicSummary
+                    rows={visibleEvents}
+                    topicDate={chartAsOf}
+                    selectedTopicId={filters.topicId || undefined}
+                    onLocate={(instrumentId) =>
+                      setEventRowJump({ instrumentId })
+                    }
+                  />
+                )}
                 {events.loading && !eventsReady ? (
                   <Loading />
                 ) : eventsReady ? (
                   <div className="intraday-monitor-compact-table intraday-monitor-events-table">
                     {eventDisplay === "stocks" ? (
                       <MonitorEventGroups
+                        rowJump={eventRowJump}
                         rows={visibleEvents}
                         metadataColumns={[...eventMetadataColumns, factsColumn]}
                         busy={!!busy}
@@ -1578,6 +1599,7 @@ export default function IntradayMonitor({
                       <Table
                         rows={visibleEvents}
                         rowKey="event_id"
+                        rowJump={eventRowJump}
                         pageSize={20}
                         initialSort={{ key: "today_change_pct", order: "desc" }}
                         showStockCode
@@ -1933,7 +1955,9 @@ export default function IntradayMonitor({
                       <input
                         type="checkbox"
                         checked={draft.enabled}
-                        disabled={!!busy || !active}
+                        disabled={
+                          !!busy || !active || (workerOffline && !draft.enabled)
+                        }
                         onChange={(event) =>
                           change("enabled", event.target.checked)
                         }
@@ -1941,7 +1965,9 @@ export default function IntradayMonitor({
                       <span>
                         <strong>开启每 10 分钟盘中监控</strong>
                         <small>
-                          保存后由服务端在已核验交易日和有效时段运行，关闭页面仍可执行。
+                          {workerOffline
+                            ? "采集进程未在线。可以保存股票范围和提醒依据。"
+                            : "保存后由服务端在已核验交易日和有效时段运行，关闭页面仍可执行。"}
                         </small>
                       </span>
                     </label>

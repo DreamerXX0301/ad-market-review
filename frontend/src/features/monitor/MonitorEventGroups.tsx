@@ -10,7 +10,11 @@ import "./MonitorEventGroups.css";
 
 type Props = Pick<
   ComponentProps<typeof Table>,
-  "emptyTitle" | "emptyDescription" | "emptyAction" | "onStockNavigate"
+  | "emptyTitle"
+  | "emptyDescription"
+  | "emptyAction"
+  | "onStockNavigate"
+  | "rowJump"
 > & {
   rows: Row[];
   metadataColumns: ComponentProps<typeof Table>["columns"];

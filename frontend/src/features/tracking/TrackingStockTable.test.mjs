@@ -84,7 +84,8 @@ const common = {
 };
 function harness(code, name, extra = {}) {
   let states = [],
-    cursor = 0;
+    cursor = 0,
+    pendingEffects = [];
   const scope = {
     ...common,
     ...extra,
@@ -110,7 +111,21 @@ function harness(code, name, extra = {}) {
         states[index] = { value: calculate(), deps };
       return states[index].value;
     },
-    useEffect() {},
+    useRef(initial) {
+      const index = cursor++;
+      return (states[index] ??= { current: initial });
+    },
+    useEffect(callback, deps) {
+      const index = cursor++;
+      const previous = states[index];
+      if (
+        !previous ||
+        deps.some((value, i) => !Object.is(value, previous[i]))
+      ) {
+        states[index] = deps;
+        pendingEffects.push(callback);
+      }
+    },
   };
   const component = Function(
     ...Object.keys(scope),
@@ -119,7 +134,13 @@ function harness(code, name, extra = {}) {
   return {
     render(props) {
       cursor = 0;
+      pendingEffects = [];
       return component(props);
+    },
+    flushEffects() {
+      const effects = pendingEffects;
+      pendingEffects = [];
+      for (const run of effects) run();
     },
     reset() {
       states = [];
@@ -220,6 +241,54 @@ assert.equal(
   ).props.children.props.colSpan,
   3,
   "selection column is included in the full-width child row",
+);
+
+const jumping = harness(tableCode, "Table");
+const selectedStock = parents[2].instrument_id;
+const jump = { instrumentId: selectedStock };
+const reminders = [
+  ...parents.map((row, index) => ({ ...row, event_id: "event-" + index })),
+  { ...parents[2], strategy_count: 1, event_id: "older-event" },
+];
+const jumpProps = {
+  ...props,
+  rows: reminders,
+  rowKey: "event_id",
+  rowProps: (row) => ({ className: row.event_id }),
+};
+jumping.render(jumpProps);
+jumping.flushEffects();
+const jumped = jumping.render({ ...jumpProps, rowJump: jump });
+assert.match(
+  html(jumped),
+  /3–4/,
+  "locates the stock after sorting and before paging",
+);
+const matchingRow = find(jumped, (row) => row.props["data-table-jump-target"]);
+assert.equal(
+  matchingRow.props.className,
+  "event-2",
+  "locates the first event under the active sort",
+);
+assert.equal(matchingRow.props.tabIndex, -1);
+const jumpCalls = [];
+matchingRow.props.ref.current = {
+  focus: (options) => jumpCalls.push(["focus", options]),
+  scrollIntoView: (options) => jumpCalls.push(["scroll", options]),
+};
+jumping.flushEffects();
+assert.deepEqual(jumpCalls, [
+  ["focus", { preventScroll: true }],
+  ["scroll", { block: "center", inline: "nearest" }],
+]);
+find(jumped, (node) => node.props["aria-label"] === "上一页").props.onClick();
+assert.match(html(jumping.render({ ...jumpProps, rowJump: jump })), /1–2/);
+assert.match(
+  html(
+    jumping.render({ ...jumpProps, rowJump: { instrumentId: selectedStock } }),
+  ),
+  /3–4/,
+  "a fresh click for the same stock returns to it",
 );
 
 const retained = harness(tableCode, "Table");
