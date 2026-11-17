@@ -518,19 +518,29 @@ const overview = {
 const oldWindow = globalThis.window,
   oldDocument = globalThis.document;
 const timers = [];
+const windowListeners = new Map();
 const oldPerformance = globalThis.performance;
 let testClock=0;
 Object.defineProperty(globalThis,"performance",{configurable:true,value:{now:()=>testClock}});
 globalThis.window = {
+  location: { search: "?monitor_type=all", pathname: "/", hash: "#monitor" },
+  history: { replaceState(_state, _title, value) {
+    const url = new URL(value, "http://127.0.0.1");
+    Object.assign(globalThis.window.location, { search: url.search, pathname: url.pathname, hash: url.hash });
+  } },
   setInterval(callback, interval) {
     timers.push({ callback:()=>{testClock+=interval;callback();}, interval });
     return timers.length;
   },
   clearInterval() {},
-  addEventListener() {},
-  removeEventListener() {},
+  addEventListener(type, callback) {
+    if (!windowListeners.has(type)) windowListeners.set(type, new Set());
+    windowListeners.get(type).add(callback);
+  },
+  removeEventListener(type, callback) { windowListeners.get(type)?.delete(callback); },
   dispatchEvent(event) {
     globalThis.__monitor.notifications.push(event.type);
+    for (const listener of windowListeners.get(event.type) || []) listener(event);
     return true;
   },
 };
@@ -1202,9 +1212,37 @@ try {
   result = render();
   assert.match(result.html, /当日无核心候选没有具备原始成员证据的方向/);
   assert.doesNotMatch(result.html, /12\.40 元|昨日题材内领涨/);
+  core = find(result.tree, (node) => node.type === CorePlan);
+  core.props.onView("next");
+  result = render();
+  assert.equal(find(result.tree, (node) => node.type === CorePlan).props.view, "next");
+  assert.ok(state.readPaths.includes(corePath + "?view=next"));
+  assert.doesNotMatch(result.html, /earlier-close/);
+  state.data[corePath + "?view=next"] = {
+    ...plan,
+    view: "next",
+    stage: "preview",
+    date: null,
+    calendar: { state: "unknown", reason: "下一交易日尚未核验" },
+    preparation: { state: "ready", prepared_at_ms: Date.parse(day + "T09:05:00Z") },
+    plan: { ...plan.plan, created_at_ms: null, prepared_at_ms: Date.parse(day + "T09:05:00Z") },
+  };
+  result = render();
+  assert.match(result.html, /下次开盘预案/);
+  assert.match(result.html, /适用交易日待日历核验/);
+  assert.doesNotMatch(result.html, /正式收盘结果|盘后复查|盘中观察快照/);
+  state.reloads.length = 0;
+  for (let tick = 0; tick < 6; tick++) timers.at(-1).callback();
+  assert.ok(state.reloads.includes(corePath + "?view=next"), "next-session preview keeps refreshing while earlier historical view stays fixed");
+  core = find(result.tree, (node) => node.type === CorePlan);
+  core.props.onView("today");
+  result = render();
+  assert.equal(find(result.tree, (node) => node.type === CorePlan).props.view, "today");
+  assert.match(result.html, /original-close/);
+
   // The first ranking includes older rows, and bulk read covers every page.
   reset();
-  globalThis.window.location = { search: "?monitor_view=events" };
+  globalThis.window.location = { search: "?monitor_view=events&monitor_type=all", pathname: "/", hash: "#monitor" };
   state.data["/intraday-monitor"] = overview;
   const olderRisk = {
     ...eventB,
@@ -1325,6 +1363,55 @@ try {
   assert.equal(state.tables.at(-1).rows.length,1);
   assert.match(result.html,/等待采样/);
   assert.match(result.html,/monitor-type-badge monitor-type-tone-info/);
+
+  reset();
+  windowListeners.clear();
+  globalThis.window.location = { search: "?monitor_view=events", pathname: "/", hash: "#monitor" };
+  const rebound = { ...event, type: "support_reclaim", event_id: "strength-rebound" };
+  const breakout = { ...eventB, type: "pressure_breakout", event_id: "strength-breakout" };
+  const touch = { ...event, type: "touch_support", event_id: "observation-touch" };
+  const risk = { ...eventB, type: "risk_breakdown", event_id: "risk-hidden-default" };
+  const strengthPath = eventPath + "&type=strength";
+  const scopeCounts = { support_reclaim: 1, pressure_breakout: 1, touch_support: 1, risk_breakdown: 1 };
+  state.data[eventPath] = { ...wholeDay, type: null, total: 4, filtered_total: 4, unread_count: 4, filtered_unread_count: 4,
+    type_counts: scopeCounts, items: [rebound, breakout, touch, risk] };
+  state.data[strengthPath] = { ...state.data[eventPath], type: "strength", filtered_total: 2, filtered_unread_count: 2,
+    items: [rebound, breakout] };
+  result = render();
+  let strengthControl = find(result.tree, node => node.type === MonitorTypeFilter && node.props.domain === "event");
+  assert.equal(strengthControl.props.value, "strength");
+  assert.ok(state.readPaths.includes(strengthPath));
+  assert.match(result.html, /走强未读提醒（条）2/);
+  assert.deepEqual(state.groupProps.rows.map(row => row.event_id), [rebound.event_id, breakout.event_id]);
+  const strengthChips = strengthControl.type(strengthControl.props);
+  const chip = (label) => find(strengthChips, node => node.props["aria-label"] === label);
+  assert.equal(chip("走强提醒（2）").props["aria-pressed"], true);
+  assert.equal(chip("全部（4）").props["aria-pressed"], false);
+  assert.equal(chip("风险线失守（1）").props["aria-pressed"], false);
+  const beforeStrengthRead = state.calls.length;
+  state.response = { updated: 2 };
+  button(result.tree, "一键已读 · 2 条（当前筛选）").props.onClick();
+  await new Promise(setImmediate);
+  assert.deepEqual(state.calls[beforeStrengthRead].body.event_ids, [rebound.event_id, breakout.event_id]);
+  strengthControl.props.onChange("all");
+  result = render();
+  assert.match(result.html, /今日未读提醒（条）4/);
+  assert.deepEqual(state.groupProps.rows.map(row => row.event_id), [rebound.event_id, breakout.event_id, touch.event_id, risk.event_id]);
+  find(result.tree, node => node.props["aria-label"] === "筛选股票板型").props.onChange({ target: { value: "star" } });
+  result = render();
+  const monitorOpen = (await import(modules["./monitorTypes"])).MONITOR_EVENTS_OPEN;
+  globalThis.window.dispatchEvent({ type: monitorOpen, detail: { type: "strength" } });
+  result = render();
+  assert.equal(find(result.tree, node => node.props["aria-label"] === "筛选股票板型").props.value, "all");
+  assert.equal(find(result.tree, node => node.type === MonitorTypeFilter && node.props.domain === "event").props.value, "strength");
+  assert.deepEqual(state.groupProps.rows.map(row => row.event_id), [rebound.event_id, breakout.event_id]);
+  state.active = false;
+  render();
+  globalThis.window.location.search = "?monitor_view=events&monitor_type=all";
+  state.active = true;
+  result = render();
+  assert.equal(find(result.tree, node => node.type === MonitorTypeFilter && node.props.domain === "event").props.value, "all");
+  assert.equal(globalThis.window.location.search, "?monitor_view=events", "explicit focus is consumed when retained page becomes active");
 
   console.log(
     "intraday monitor: saved-read polling, date isolation, published chart navigation, multi-source evidence, explicit read mutation and revision-confirmed settings passed",

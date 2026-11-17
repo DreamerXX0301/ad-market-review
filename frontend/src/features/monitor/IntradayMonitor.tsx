@@ -26,9 +26,16 @@ import { num, percent, tone } from "../../lib/format";
 import { createStockNavigation } from "../../components/stockNavigation";
 import type { StockNavigation } from "../../components/stockNavigation";
 import IntradayMonitorHeat from "./IntradayMonitorHeat";
-import IntradayMonitorCorePlan from "./IntradayMonitorCorePlan";
+import IntradayMonitorCorePlan, {
+  defaultCorePlanView,
+} from "./IntradayMonitorCorePlan";
 import type { CorePlanView } from "./IntradayMonitorCorePlan";
-import { monitorTypeKey } from "./monitorTypes";
+import {
+  MONITOR_EVENTS_OPEN,
+  matchesMonitorEventType,
+  monitorEventFilter,
+  monitorTypeKey,
+} from "./monitorTypes";
 import { useMonitorRefresh } from "./useMonitorRefresh";
 import { MonitorTypeBadge, MonitorTypeFilter } from "./MonitorTypeControls";
 import MonitorEventGroups from "./MonitorEventGroups";
@@ -197,7 +204,7 @@ function matchesMonitorEventScope(
   readFilter: string,
 ) {
   return (
-    (eventType === "all" || monitorTypeKey("event", row.type) === eventType) &&
+    matchesMonitorEventType(row.type, eventType) &&
     (readFilter === "all" || row.unread === (readFilter === "unread"))
   );
 }
@@ -602,6 +609,14 @@ function initialMonitorView() {
     : "events";
 }
 
+function initialEventType() {
+  return monitorEventFilter(
+    typeof window === "undefined"
+      ? null
+      : new URLSearchParams(window.location?.search || "").get("monitor_type"),
+  );
+}
+
 export default function IntradayMonitor({
   onStock,
   onSector,
@@ -621,7 +636,7 @@ export default function IntradayMonitor({
     typeof data?.date === "string" && /^\d{4}-\d{2}-\d{2}$/.test(data.date)
       ? data.date
       : "";
-  const [eventType, setEventType] = useState("all");
+  const [eventType, setEventType] = useState(initialEventType);
   const [eventOrigin, setEventOrigin] = useState("all");
   const requestedEventType =
     view === "events" && eventType !== "all" ? eventType : null;
@@ -633,9 +648,12 @@ export default function IntradayMonitor({
       : null,
   );
   const [coreDate, setCoreDate] = useState("");
+  const [chosenCoreView, setChosenCoreView] = useState<"today" | "next">();
+  const coreView =
+    chosenCoreView || defaultCorePlanView(day, data?.chart_as_of, Date.now());
   const core = useApi<CorePlanView>(
     active && view === "core"
-      ? `${PATH}/core-plan${coreDate ? `?date=${coreDate}` : ""}`
+      ? `${PATH}/core-plan${coreView === "next" ? "?view=next" : coreDate ? `?date=${coreDate}` : ""}`
       : null,
   );
   const corePlan = core.data?.plan;
@@ -675,13 +693,44 @@ export default function IntradayMonitor({
     };
   }, []);
   useEffect(() => {
+    if (!active) return;
+    const openEvents = (type: unknown) => {
+      setView("events");
+      setEventType(monitorEventFilter(type));
+      setEventOrigin("all");
+      setFilters({ ...emptyFilters });
+      setQuery("");
+      setPhase("all");
+      setReadFilter("all");
+      setRowJump(undefined);
+      const params = new URLSearchParams(window.location.search);
+      if (params.has("monitor_type")) {
+        params.delete("monitor_type");
+        const search = params.toString();
+        window.history.replaceState(
+          null,
+          "",
+          `${window.location.pathname}${search ? `?${search}` : ""}${window.location.hash}`,
+        );
+      }
+    };
+    const onOpen = (event: Event) =>
+      openEvents((event as CustomEvent).detail?.type);
+    window.addEventListener(MONITOR_EVENTS_OPEN, onOpen);
+    const requested = new URLSearchParams(window.location.search).get(
+      "monitor_type",
+    );
+    if (requested !== null) openEvents(requested);
+    return () => window.removeEventListener(MONITOR_EVENTS_OPEN, onOpen);
+  }, [active]);
+  useEffect(() => {
     if (!dirty) setDraft(monitorSettingsValue(data?.settings));
   }, [data?.settings, dirty]);
   useMonitorRefresh({
     active,
     view,
     day,
-    coreDate,
+    coreDate: coreView === "next" ? "" : coreDate,
     overviewRevision: data?.revision,
     revision,
     overview,
@@ -1157,14 +1206,27 @@ export default function IntradayMonitor({
               }
             />
             <Stat
-              label="今日未读提醒（条）"
+              label={
+                view === "events" && eventType === "strength"
+                  ? "走强未读提醒（条）"
+                  : view === "events" &&
+                      (eventType !== "all" || eventOrigin !== "all")
+                    ? "当前范围未读提醒（条）"
+                    : "今日未读提醒（条）"
+              }
               value={num(
-                eventScopeMatches
-                  ? events.data?.unread_count
+                view === "events"
+                  ? eventsReady
+                    ? events.data?.filtered_unread_count
+                    : undefined
                   : data?.events?.unread_count,
                 0,
               )}
-              sub="同股多类分别计数；铃铛按股票汇总"
+              sub={
+                view === "events"
+                  ? "按所选来源和类型统计；同股多类分别计数"
+                  : "同股多类分别计数；铃铛按股票汇总"
+              }
             />
           </div>
           <Warning>
@@ -1222,12 +1284,20 @@ export default function IntradayMonitor({
             {view === "core" && (
               <IntradayMonitorCorePlan
                 data={core.data}
+                view={coreView}
+                onView={(nextView) => {
+                  setChosenCoreView(nextView);
+                  setCoreDate("");
+                  setCoreState("all");
+                  core.setData(null);
+                }}
                 selectedDate={coreDate}
                 statusFilter={coreState}
                 onStatusFilter={setCoreState}
                 onDate={(date) => {
                   if (date === coreDate) return;
                   core.setData(null);
+                  setChosenCoreView("today");
                   setCoreDate(date);
                   setCoreState("all");
                 }}

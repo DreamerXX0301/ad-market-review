@@ -268,7 +268,8 @@
   color: var(--muted);
   cursor: pointer;
 }
-.line-alert-notice-tabs button[aria-selected="true"] {
+.line-alert-notice-tabs button[aria-selected="true"],
+.line-alert-notice-tabs button[aria-pressed="true"] {
   border-color: var(--border);
   background: var(--surface);
   color: var(--text);

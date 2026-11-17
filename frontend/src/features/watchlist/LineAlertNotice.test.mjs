@@ -89,6 +89,7 @@ async function noticeModule(file, dependencies) {
   );
 }
 const monitorTypes = await noticeModule("../monitor/monitorTypes.ts", {});
+modules["../monitor/monitorTypes"] = monitorTypes;
 modules["../monitor/MonitorTypeControls"] = await noticeModule(
   "../monitor/MonitorTypeControls.tsx",
   {
@@ -123,6 +124,7 @@ const event = {
   sources: [{ source_kind: "manual" }, { source_kind: "automatic" }],
 };
 const live = {
+  type: "strength",
   date: day,
   enabled: true,
   chart_as_of: businessDate,
@@ -404,7 +406,11 @@ function fire(map, type, event = {}) {
   for (const listener of map.get(type) || []) listener(event);
 }
 globalThis.window = {
-  location: { hash: "" },
+  location: { hash: "", search: "", pathname: "/" },
+  history: { replaceState(_state, _title, value) {
+    const url = new URL(value, "http://127.0.0.1");
+    Object.assign(globalThis.window.location, { pathname: url.pathname, search: url.search, hash: url.hash });
+  } },
   addEventListener: (type, fn) => listen(windowListeners, type, fn),
   removeEventListener: (type, fn) => unlisten(windowListeners, type, fn),
   dispatchEvent(event) {
@@ -440,7 +446,7 @@ globalThis.__notice = {
   errors: {},
   toasts: [],
   data: {
-    "/intraday-monitor/summary": live,
+    "/intraday-monitor/summary?type=strength": live,
     "/watchlist/line-alerts/summary": {
       business_date: businessDate,
       total: 123,
@@ -519,7 +525,7 @@ try {
   [...timers.values()][0].callback();
   assert.deepEqual(
     state.reloads,
-    ["/intraday-monitor/summary"],
+    ["/intraday-monitor/summary?type=strength"],
     "timer only reads the compact live summary",
   );
   result.trigger.props.onClick();
@@ -534,14 +540,14 @@ try {
   );
   assert.match(result.html, /首次采样 10:00:00 · 最近采样 10:10:00 · 2 项依据/);
   assert.equal(state.reloads.at(-2), "/watchlist/line-alerts/summary");
-  assert.equal(state.reloads.at(-1), "/intraday-monitor/summary");
+  assert.equal(state.reloads.at(-1), "/intraday-monitor/summary?type=strength");
 
   // A manual tab choice survives both sampling updates and setting changes.
   find(
     result.tree,
     (node) => node.props.role === "tab" && caption(node).startsWith("盘后"),
   ).props.onClick();
-  state.data["/intraday-monitor/summary"] = { ...live, unread_count: 3 };
+  state.data["/intraday-monitor/summary?type=strength"] = { ...live, unread_count: 3 };
   result = render();
   assert.match(result.html, /盘后股票/);
   assert.doesNotMatch(result.html, /回踩支撑后收回/);
@@ -559,8 +565,9 @@ try {
   result = render();
   control(result.tree, "查看盘中监控").props.onClick();
   assert.equal(navigated.at(-1), "monitor");
+  assert.match(globalThis.window.location.search, /monitor_type=strength/);
 
-  state.data["/intraday-monitor/summary"] = { ...live, enabled: false };
+  state.data["/intraday-monitor/summary?type=strength"] = { ...live, enabled: false };
   result = render();
   assert.equal(
     badgeCaption(result.trigger),
@@ -579,20 +586,20 @@ try {
   const beforeChanged = state.reloads.length;
   globalThis.window.dispatchEvent(new Event("intraday-monitor-changed"));
   assert.deepEqual(state.reloads.slice(beforeChanged), [
-    "/intraday-monitor/summary",
+    "/intraday-monitor/summary?type=strength",
   ]);
 
   // Bad or yesterday's live summary is visibly unknown, never a false zero.
-  state.data["/intraday-monitor/summary"] = { ...live, date: businessDate };
+  state.data["/intraday-monitor/summary?type=strength"] = { ...live, date: businessDate };
   result = render();
   assert.equal(badgeCaption(result.trigger), "?");
   assert.match(result.trigger.props.title, /盘中未读状态待确认/);
-  state.errors["/intraday-monitor/summary"] = "network";
+  state.errors["/intraday-monitor/summary?type=strength"] = "network";
   result = render();
   assert.equal(badgeCaption(result.trigger), "!");
   assert.match(result.trigger.props.title, /盘中未读读取失败/);
   state.errors = {};
-  state.data["/intraday-monitor/summary"] = {
+  state.data["/intraday-monitor/summary?type=strength"] = {
     ...live,
     total: 0,
     unread_count: 0,
@@ -605,7 +612,7 @@ try {
     "verified zero unread has no number badge",
   );
   assert.doesNotMatch(result.trigger.props.className, /has-unread|can-animate/);
-  state.data["/intraday-monitor/summary"] = {
+  state.data["/intraday-monitor/summary?type=strength"] = {
     ...live,
     enabled: false,
     unread_count: 0,
@@ -615,7 +622,7 @@ try {
   assert.match(caption(result.trigger), /盘后99\+/);
   assert.match(result.trigger.props.className, /has-daily/);
   assert.doesNotMatch(result.trigger.props.className, /has-unread|can-animate/);
-  state.data["/intraday-monitor/summary"] = {
+  state.data["/intraday-monitor/summary?type=strength"] = {
     ...live,
     total: 123,
     unread_count: 123,
@@ -649,7 +656,7 @@ try {
   reset();
   timers.clear();
   state.active = true;
-  state.data["/intraday-monitor/summary"] = { ...live, enabled: false };
+  state.data["/intraday-monitor/summary?type=strength"] = { ...live, enabled: false };
   result = render();
   result.trigger.props.onClick();
   result = render();
@@ -660,7 +667,7 @@ try {
     ).props["aria-selected"],
     true,
   );
-  state.data["/intraday-monitor/summary"] = live;
+  state.data["/intraday-monitor/summary?type=strength"] = live;
   result = render();
   assert.equal(
     find(
@@ -701,11 +708,11 @@ try {
     };
   }
   const seed = liveEvent("toast-seed");
-  state.data["/intraday-monitor/summary"] = liveReceipt([seed]);
+  state.data["/intraday-monitor/summary?type=strength"] = liveReceipt([seed]);
   render();
   render();
   assert.equal(state.toasts.length, 0);
-  state.data["/intraday-monitor/summary"] = liveReceipt([
+  state.data["/intraday-monitor/summary?type=strength"] = liveReceipt([
     {
       ...seed,
       phase: "holding",
@@ -720,7 +727,7 @@ try {
     "holding and new evidence retain the same event identity",
   );
   const firstNew = liveEvent("toast-new-one");
-  state.data["/intraday-monitor/summary"] = liveReceipt([firstNew, seed]);
+  state.data["/intraday-monitor/summary?type=strength"] = liveReceipt([firstNew, seed]);
   render();
   assert.equal(state.toasts.length, 1);
   assert.match(state.toasts[0][0], /新增盘中提醒.*1.*点击铃铛查看/);
@@ -743,7 +750,7 @@ try {
     /can-animate/,
     "unread breathing remains after the arrival accent ends",
   );
-  state.data["/intraday-monitor/summary"] = liveReceipt([firstNew, seed], day, {
+  state.data["/intraday-monitor/summary?type=strength"] = liveReceipt([firstNew, seed], day, {
     unread_count: 0,
   });
   render();
@@ -752,7 +759,7 @@ try {
     1,
     "marking an existing event read is not a new identity",
   );
-  state.data["/intraday-monitor/summary"] = liveReceipt([
+  state.data["/intraday-monitor/summary?type=strength"] = liveReceipt([
     liveEvent("toast-new-two"),
     liveEvent("toast-new-three"),
     firstNew,
@@ -795,26 +802,26 @@ try {
 
   // Hiding the page suspends the feed. On return, cached data must not consume
   // the reseed gate before the first newly received server object arrives.
-  const visibleReceipt = state.data["/intraday-monitor/summary"];
+  const visibleReceipt = state.data["/intraday-monitor/summary?type=strength"];
   globalThis.document.visibilityState = "hidden";
   fire(documentListeners, "visibilitychange");
   render();
   const hiddenNew = liveEvent("toast-hidden-new");
-  state.data["/intraday-monitor/summary"] = liveReceipt([hiddenNew, firstNew]);
+  state.data["/intraday-monitor/summary?type=strength"] = liveReceipt([hiddenNew, firstNew]);
   render();
   assert.equal(state.toasts.length, 2, "hidden responses never toast");
   globalThis.document.visibilityState = "visible";
   fire(documentListeners, "visibilitychange");
-  state.data["/intraday-monitor/summary"] = visibleReceipt;
+  state.data["/intraday-monitor/summary?type=strength"] = visibleReceipt;
   render();
-  state.data["/intraday-monitor/summary"] = liveReceipt([hiddenNew, firstNew]);
+  state.data["/intraday-monitor/summary?type=strength"] = liveReceipt([hiddenNew, firstNew]);
   render();
   assert.equal(
     state.toasts.length,
     2,
     "first fresh response on visibility return is a silent baseline",
   );
-  state.data["/intraday-monitor/summary"] = liveReceipt([
+  state.data["/intraday-monitor/summary?type=strength"] = liveReceipt([
     liveEvent("toast-after-visible"),
     hiddenNew,
   ]);
@@ -824,7 +831,7 @@ try {
     3,
     "later visible discoveries resume toast delivery",
   );
-  state.data["/intraday-monitor/summary"] = liveReceipt([
+  state.data["/intraday-monitor/summary?type=strength"] = liveReceipt([
     {
       ...seed,
       phase: "holding",
@@ -839,31 +846,31 @@ try {
     "an earlier same-day event returning to the five-item summary after resume is still known",
   );
 
-  const activeReceipt = state.data["/intraday-monitor/summary"];
+  const activeReceipt = state.data["/intraday-monitor/summary?type=strength"];
   state.active = false;
   render();
   const inactiveNew = liveEvent("toast-inactive-new");
-  state.data["/intraday-monitor/summary"] = liveReceipt([inactiveNew]);
+  state.data["/intraday-monitor/summary?type=strength"] = liveReceipt([inactiveNew]);
   render();
   assert.equal(state.toasts.length, 3, "inactive pages never toast");
   state.active = true;
-  state.data["/intraday-monitor/summary"] = activeReceipt;
+  state.data["/intraday-monitor/summary?type=strength"] = activeReceipt;
   render();
-  state.data["/intraday-monitor/summary"] = liveReceipt([inactiveNew]);
+  state.data["/intraday-monitor/summary?type=strength"] = liveReceipt([inactiveNew]);
   render();
   assert.equal(
     state.toasts.length,
     3,
     "returning from an inactive page does not replay missed events",
   );
-  state.data["/intraday-monitor/summary"] = liveReceipt([
+  state.data["/intraday-monitor/summary?type=strength"] = liveReceipt([
     liveEvent("toast-after-active"),
     inactiveNew,
   ]);
   render();
   assert.equal(state.toasts.length, 4);
 
-  state.data["/intraday-monitor/summary"] = liveReceipt(
+  state.data["/intraday-monitor/summary?type=strength"] = liveReceipt(
     [liveEvent("toast-disabled")],
     day,
     { enabled: false },
@@ -874,7 +881,7 @@ try {
     5,
     "newly saved identities remain noticeable after capture is disabled",
   );
-  state.data["/intraday-monitor/summary"] = liveReceipt([
+  state.data["/intraday-monitor/summary?type=strength"] = liveReceipt([
     liveEvent("toast-disabled"),
   ]);
   render();
@@ -883,14 +890,14 @@ try {
     5,
     "enabling capture does not replay the already observed identity",
   );
-  state.data["/intraday-monitor/summary"] = liveReceipt([
+  state.data["/intraday-monitor/summary?type=strength"] = liveReceipt([
     liveEvent("toast-after-enabled"),
   ]);
   render();
   assert.equal(state.toasts.length, 6);
 
   today = "2026-11-17";
-  state.data["/intraday-monitor/summary"] = liveReceipt(
+  state.data["/intraday-monitor/summary?type=strength"] = liveReceipt(
     [liveEvent("toast-next-day-existing", today)],
     today,
   );
@@ -900,7 +907,7 @@ try {
     6,
     "the first valid receipt of a new server day is silent",
   );
-  state.data["/intraday-monitor/summary"] = liveReceipt(
+  state.data["/intraday-monitor/summary?type=strength"] = liveReceipt(
     [liveEvent("toast-next-day-new", today)],
     today,
   );
@@ -910,7 +917,7 @@ try {
     source,
     /method:\s*["'](?:POST|PUT)|\/evaluate|AudioContext|Notification\./,
   );
-  state.data["/intraday-monitor/summary"] = liveReceipt(
+  state.data["/intraday-monitor/summary?type=strength"] = liveReceipt(
     Array.from({ length: 5 }, (_, index) =>
       liveEvent(`scroll-${index}`, today),
     ),
@@ -947,7 +954,7 @@ try {
   state.active = true;
   today = day;
   globalThis.document.visibilityState = "visible";
-  state.data["/intraday-monitor/summary"] = grouped;
+  state.data["/intraday-monitor/summary?type=strength"] = grouped;
   result = render();
   assert.equal(badgeCaption(result.trigger), "1只");
   assert.match(result.trigger.props["aria-label"], /盘中未读 1 只/);
@@ -989,7 +996,7 @@ try {
     ),
     /1 只 未读/,
   );
-  state.data["/intraday-monitor/summary"] = {
+  state.data["/intraday-monitor/summary?type=strength"] = {
     ...grouped,
     stock_items: [
       { ...grouped.stock_items[0], last_seen_at_ms: event.last_seen_at_ms + 1 },
@@ -1002,7 +1009,7 @@ try {
     0,
     "holding updates of a grouped stock do not trigger another arrival",
   );
-  state.data["/intraday-monitor/summary"] = {
+  state.data["/intraday-monitor/summary?type=strength"] = {
     ...grouped,
     items: [{ ...event, event_id: "new-same-stock" }, event],
     stock_items: [
@@ -1016,7 +1023,7 @@ try {
     1,
     "a genuinely new identity on an existing stock remains noticeable",
   );
-  state.data["/intraday-monitor/summary"] = badGroups[3];
+  state.data["/intraday-monitor/summary?type=strength"] = badGroups[3];
   result = render();
   assert.equal(
     badgeCaption(result.trigger),
@@ -1027,20 +1034,47 @@ try {
   assert.match(result.html, /股票分组待核验/);
   assert.match(result.html, /近期盘中提醒，可在列表内滚动/);
   assert.doesNotMatch(result.html, /近期盘中提醒股票，可在列表内滚动/);
-  state.data["/intraday-monitor/summary"] = fiveOfSix;
+  state.data["/intraday-monitor/summary?type=strength"] = fiveOfSix;
   result = render();
   assert.equal(badgeCaption(result.trigger), "6只");
   assert.match(result.html, /最近 5 只股票/);
   assert.match(result.html, /monitor-type-tone-neutral/);
-  state.data["/intraday-monitor/summary"] = groupedZero;
+  state.data["/intraday-monitor/summary?type=strength"] = groupedZero;
   result = render();
   assert.equal(badgeCaption(result.trigger), "");
   assert.match(result.html, /0 只/);
   assert.doesNotMatch(result.html, /股票分组待核验/);
-  state.data["/intraday-monitor/summary"] = live;
+  state.data["/intraday-monitor/summary?type=strength"] = live;
   result = render();
   assert.equal(badgeCaption(result.trigger), "2条");
   assert.doesNotMatch(result.html, /股票分组待核验|近期盘中提醒股票/);
+
+  const beforeScopeSwitch = state.toasts.length;
+  state.data["/intraday-monitor/summary"] = { ...live, type: null, total: 5, unread_count: 4,
+    items: [{ ...event, event_id: "risk-in-all-scope", type: "risk_breakdown" }, event] };
+  control(result.tree, "全部提醒").props.onClick();
+  result = render();
+  assert.ok(state.paths.includes("/intraday-monitor/summary"));
+  assert.equal(badgeCaption(result.trigger), "4条");
+  assert.equal(state.toasts.length, beforeScopeSwitch, "switching scope does not announce older risk records as new arrivals");
+  assert.equal(control(result.tree, "全部提醒").props["aria-pressed"], true);
+  const openedFocus = [];
+  const openEventName = (await import(monitorTypes)).MONITOR_EVENTS_OPEN;
+  globalThis.window.addEventListener(openEventName, (event) => openedFocus.push(event.detail));
+  control(result.tree, "查看盘中监控").props.onClick();
+  assert.match(globalThis.window.location.search, /monitor_type=all/);
+  assert.deepEqual(openedFocus.at(-1), { type: "all" });
+  result = render();
+  result.trigger.props.onClick();
+  result = render();
+  state.data["/intraday-monitor/summary?type=strength"] = { ...live, type: null };
+  control(result.tree, "走强提醒").props.onClick();
+  result = render();
+  assert.equal(badgeCaption(result.trigger), "?", "all-type count cannot leak into the strength scope");
+  state.data["/intraday-monitor/summary?type=strength"] = live;
+  result = render();
+  assert.equal(badgeCaption(result.trigger), "2条");
+  assert.equal(state.toasts.length, beforeScopeSwitch);
   reset();
   assert.equal(
     timeouts.size,

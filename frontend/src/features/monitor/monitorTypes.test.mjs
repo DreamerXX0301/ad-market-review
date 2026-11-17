@@ -12,9 +12,24 @@ const compiled = ts.transpileModule(source, {
     module: ts.ModuleKind.ES2022,
   },
 }).outputText;
-const { monitorType, monitorTypeKey, monitorTypeOptions } = await import(
+const { monitorType, monitorTypeKey, monitorTypeOptions, monitorEventFilter, matchesMonitorEventType } = await import(
   "data:text/javascript;base64," + Buffer.from(compiled).toString("base64")
 );
+
+for (const type of ["support_reclaim", "pressure_breakout"]) {
+  assert.equal(matchesMonitorEventType(type, "strength"), true);
+}
+for (const type of ["touch_support", "risk_breakdown", "support_breakdown", "pressure_fallback", null, "strength"]) {
+  assert.equal(matchesMonitorEventType(type, "strength"), false);
+}
+assert.equal(matchesMonitorEventType("touch_support", "all"), true);
+assert.equal(matchesMonitorEventType("future-type", "unknown"), true);
+for (const value of [undefined, null, "", "toString", "buy"]) {
+  assert.equal(monitorEventFilter(value), "strength");
+}
+for (const value of ["strength", "all", "touch_support", "risk_breakdown"]) {
+  assert.equal(monitorEventFilter(value), value);
+}
 
 // A future or malformed server type must remain visible as unknown, never
 // silently join a positive state or disappear from the total.

@@ -57,19 +57,56 @@ export type CoreCandidate = {
   } | null;
 };
 
+export type CorePlanMode = "today" | "next";
+
 export type CorePlanView = {
-  date: string;
+  view?: CorePlanMode;
+  stage?: "preview";
+  date: string | null;
   available_dates: string[];
+  preparation?: {
+    state: "ready" | "preparing" | "disabled" | "unavailable";
+    basis_date: string | null;
+    source_snapshot_id: string | null;
+    prepared_at_ms: number | null;
+    reason: string | null;
+  };
+  calendar?: {
+    state: "ready" | "unknown";
+    receipt_date: string | null;
+    source_sha256: string | null;
+    reason: string | null;
+  };
   plan: {
+    stage?: "preview";
+    date?: string | null;
     basis_date: string;
     source_snapshot_id: string;
-    created_at_ms: number;
+    created_at_ms: number | null;
+    prepared_at_ms?: number;
     topic: { id: string; name: string; kind: string; reason: string } | null;
     market_gate?: { state: string; label: string; reason: string | null };
     candidates: CoreCandidate[];
   } | null;
   reason: string | null;
 };
+
+export function defaultCorePlanView(
+  day: string | null | undefined,
+  chartAsOf: string | null | undefined,
+  nowMs: number,
+): CorePlanMode {
+  if (!day || !chartAsOf || !Number.isFinite(nowMs)) return "today";
+  const local = new Date(nowMs + 8 * 60 * 60 * 1000);
+  if (!Number.isFinite(local.getTime())) return "today";
+  const chinaTime = local.toISOString();
+  if (chinaTime.slice(0, 10) !== day) return "today";
+  const clock = chinaTime.slice(11, 16);
+  return (chartAsOf < day && clock < "09:30") ||
+    (chartAsOf === day && clock >= "15:05")
+    ? "next"
+    : "today";
+}
 
 const timeFormat = new Intl.DateTimeFormat("zh-CN", {
   timeZone: "Asia/Shanghai",
@@ -90,14 +127,26 @@ function Candidate({
   basisDate,
   tradeDate,
   open,
+  preview = false,
 }: {
   candidate: CoreCandidate;
   basisDate: string;
   tradeDate?: string;
   open?: () => void;
+  preview?: boolean;
 }) {
-  const { status, review } = candidate;
-  const close = candidate.close?.date === tradeDate ? candidate.close : null;
+  const status = preview
+    ? {
+        state: "unknown",
+        label: "待开盘确认",
+        reason: "等待适用交易日的个股与题材采样。",
+        quote: null,
+        topic: null,
+      }
+    : candidate.status;
+  const review = preview ? null : candidate.review;
+  const close =
+    !preview && candidate.close?.date === tradeDate ? candidate.close : null;
   const publishedAt =
     typeof close?.published_at === "string"
       ? Date.parse(close.published_at)
@@ -144,7 +193,7 @@ function Candidate({
       <p>
         {candidate.reason}
         {candidate.board_count !== null &&
-          ` · 确认 ${candidate.board_count} 板`}
+          ` · ${preview ? "依据日" : "确认"} ${candidate.board_count} 板`}
       </p>
       <div className="intraday-core-history">
         <small>历史指标截至 {basisDate}</small>
@@ -181,22 +230,24 @@ function Candidate({
         ))}
       </dl>
       <p>{status.reason}</p>
-      <div className="intraday-core-observations">
-        {status.quote && (
-          <div>
-            个股采样 <strong>{num(status.quote.price)} 元</strong>
-            <small>{asTime(status.quote.at_ms)}</small>
+      {!preview && (
+        <div className="intraday-core-observations">
+          {status.quote && (
+            <div>
+              个股采样 <strong>{num(status.quote.price)} 元</strong>
+              <small>{asTime(status.quote.at_ms)}</small>
+            </div>
+          )}
+          <div className="intraday-core-topic-observation">
+            <span>
+              题材观察 ·{" "}
+              <MonitorTypeBadge domain="topic" value={status.topic?.state} />
+            </span>
+            <p>{status.topic?.reason || "尚无已核验的题材观察依据。"}</p>
+            <small>{asTime(status.topic?.observed_at_ms)}</small>
           </div>
-        )}
-        <div className="intraday-core-topic-observation">
-          <span>
-            题材观察 ·{" "}
-            <MonitorTypeBadge domain="topic" value={status.topic?.state} />
-          </span>
-          <p>{status.topic?.reason || "尚无已核验的题材观察依据。"}</p>
-          <small>{asTime(status.topic?.observed_at_ms)}</small>
         </div>
-      </div>
+      )}
       {close && (
         <div className="intraday-core-close">
           <strong>正式收盘结果</strong>
@@ -282,6 +333,8 @@ export default function IntradayMonitorCorePlan({
   error,
   loading,
   reload,
+  view = "today",
+  onView,
 }: {
   data: CorePlanView | null;
   selectedDate: string;
@@ -296,15 +349,27 @@ export default function IntradayMonitorCorePlan({
   error: string;
   loading: boolean;
   reload: () => void;
+  view?: CorePlanMode;
+  onView?: (view: CorePlanMode) => void;
 }) {
-  const current = !selectedDate || data?.date === selectedDate ? data : null;
+  const preview = view === "next";
+  const current = preview
+    ? data?.stage === "preview"
+      ? data
+      : null
+    : data?.stage !== "preview" &&
+        (!selectedDate || data?.date === selectedDate)
+      ? data
+      : null;
   const plan = current?.plan;
   const candidates = plan?.candidates ?? [];
-  const visibleCandidates = candidates.filter(
-    (candidate) =>
-      statusFilter === "all" ||
-      monitorTypeKey("core", candidate.status.state) === statusFilter,
-  );
+  const visibleCandidates = preview
+    ? candidates
+    : candidates.filter(
+        (candidate) =>
+          statusFilter === "all" ||
+          monitorTypeKey("core", candidate.status.state) === statusFilter,
+      );
   const dates = [
     ...new Set([
       ...(data?.available_dates ?? []),
@@ -312,29 +377,76 @@ export default function IntradayMonitorCorePlan({
     ]),
   ].sort((left, right) => right.localeCompare(left));
   return (
-    <section className="intraday-core-plan" aria-label="今日核心计划">
+    <section
+      className="intraday-core-plan"
+      aria-label={preview ? "下次开盘预案" : "今日核心计划"}
+    >
+      {onView && (
+        <div
+          className="intraday-monitor-event-display"
+          aria-label="核心查看范围"
+        >
+          {(
+            [
+              ["today", "今日复核"],
+              ["next", "下次开盘预案"],
+            ] as const
+          ).map(([value, label]) => (
+            <button
+              key={value}
+              type="button"
+              className="btn small"
+              aria-pressed={view === value}
+              onClick={() => onView(value)}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+      )}
       <div className="intraday-core-heading">
         <div>
-          <h3>今日核心</h3>
-          {current && <p>计划适用日 {current.date}</p>}
+          <h3>{preview ? "下次开盘预案" : "今日核心"}</h3>
+          {current && (
+            <p>
+              {preview
+                ? current.date
+                  ? `适用交易日 ${current.date}`
+                  : "适用交易日待日历核验"
+                : `计划适用日 ${current.date}`}
+            </p>
+          )}
+          {preview && plan && (
+            <small>
+              依据 {plan.basis_date} 正式盘面 · 候选准备{" "}
+              {asTime(
+                plan.prepared_at_ms ?? current?.preparation?.prepared_at_ms,
+              )}
+            </small>
+          )}
+          {preview &&
+            current?.calendar?.state === "unknown" &&
+            current.calendar.reason && <p>{current.calendar.reason}</p>}
         </div>
-        <label className="intraday-core-date">
-          观察日期
-          <select
-            value={selectedDate}
-            onChange={(event) => onDate(event.target.value)}
-          >
-            <option value="">默认日期</option>
-            {dates.map((date) => (
-              <option key={date} value={date}>
-                {date}
-              </option>
-            ))}
-          </select>
-        </label>
+        {!preview && (
+          <label className="intraday-core-date">
+            观察日期
+            <select
+              value={selectedDate}
+              onChange={(event) => onDate(event.target.value)}
+            >
+              <option value="">默认日期</option>
+              {dates.map((date) => (
+                <option key={date} value={date}>
+                  {date}
+                </option>
+              ))}
+            </select>
+          </label>
+        )}
       </div>
       {error && <ErrorBox message={error} retry={reload} />}
-      {current && deferred > 0 && (
+      {current && !preview && deferred > 0 && (
         <p role="status">
           监控范围已满，有 {deferred} 只核心候选尚未纳入采样。
         </p>
@@ -353,23 +465,27 @@ export default function IntradayMonitorCorePlan({
                   </Badge>
                 </div>
                 <p>{plan.topic.reason}</p>
-                <small>
-                  依据 {plan.basis_date} 正式盘面 · 计划留存{" "}
-                  {asTime(plan.created_at_ms)}
-                </small>
+                {!preview && (
+                  <small>
+                    依据 {plan.basis_date} 正式盘面 · 计划留存{" "}
+                    {asTime(plan.created_at_ms)}
+                  </small>
+                )}
                 {plan.market_gate?.state === "blocked" &&
                   plan.market_gate.reason && (
                     <p>市场环境 · {plan.market_gate.reason}</p>
                   )}
               </div>
-              <MonitorTypeFilter
-                domain="core"
-                value={statusFilter}
-                onChange={onStatusFilter}
-                values={candidates.map((candidate) => candidate.status.state)}
-                label="核心状态"
-                scopeLabel={`当前匹配 ${visibleCandidates.length} / 本计划总计 ${candidates.length} 只；仅筛选已冻结候选。`}
-              />
+              {!preview && (
+                <MonitorTypeFilter
+                  domain="core"
+                  value={statusFilter}
+                  onChange={onStatusFilter}
+                  values={candidates.map((candidate) => candidate.status.state)}
+                  label="核心状态"
+                  scopeLabel={`当前匹配 ${visibleCandidates.length} / 本计划总计 ${candidates.length} 只；仅筛选已冻结候选。`}
+                />
+              )}
               {visibleCandidates.length ? (
                 <div className="intraday-core-candidates">
                   {visibleCandidates.map((candidate) => (
@@ -377,7 +493,8 @@ export default function IntradayMonitorCorePlan({
                       key={candidate.instrument_id}
                       candidate={candidate}
                       basisDate={plan.basis_date}
-                      tradeDate={current?.date}
+                      tradeDate={current?.date ?? undefined}
+                      preview={preview}
                       open={
                         onStock
                           ? () => onStock(candidate, visibleCandidates)
@@ -402,17 +519,25 @@ export default function IntradayMonitorCorePlan({
                 />
               ) : (
                 <Empty
-                  title="当日无核心候选"
+                  title={preview ? "本次预案暂无候选" : "当日无核心候选"}
                   description={
-                    current?.reason || "当日没有满足计划条件的股票。"
+                    current?.reason ||
+                    (preview
+                      ? "依据日没有满足条件的股票。"
+                      : "当日没有满足计划条件的股票。")
                   }
                 />
               )}
             </>
           ) : (
             <Empty
-              title="当日无核心候选"
-              description={current?.reason || "当日没有满足计划条件的题材。"}
+              title={preview ? "本次预案暂无候选" : "当日无核心候选"}
+              description={
+                current?.reason ||
+                (preview
+                  ? "依据日没有满足条件的题材。"
+                  : "当日没有满足计划条件的题材。")
+              }
             />
           )}
           <details className="intraday-core-source">
@@ -424,8 +549,14 @@ export default function IntradayMonitorCorePlan({
         </>
       ) : !error ? (
         <Empty
-          title="暂无核心计划"
-          description={current?.reason || "等待工作进程准备已核验的计划。"}
+          title={preview ? "开盘预案待准备" : "暂无核心计划"}
+          description={
+            current?.preparation?.reason ||
+            current?.reason ||
+            (preview
+              ? "等待工作进程保存最新正式盘面的候选摘要。"
+              : "等待工作进程准备已核验的计划。")
+          }
         />
       ) : null}
     </section>

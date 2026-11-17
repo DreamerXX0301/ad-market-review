@@ -18,7 +18,7 @@
 | --- | --- |
 | `GET /intraday-monitor` | 今日总览、设置、worker状态、真实范围计数、最近批次、已加载股票与最近100张提醒卡；不取数 |
 | `GET /intraday-monitor?view=summary` | 与完整总览相同的日期、版本、设置、状态、范围计数、最近批次和提醒计数；`stocks_deferred=true`，省略 stocks，events.items 为空。核心、提醒、设置页使用；股票/板况/行业概念页按 `view=full` 加载。原无参数默认 full 不变；此入口与铃铛使用的独立 `/summary` 不同 |
-| `GET /intraday-monitor/summary` | 当前服务日期、`server_now_ms/enabled/total/unread_count/items`（最近最多5条原始事件）及 `stock_total/unread_stock_count/stock_items`（最近最多5只不同股票）；全日计数与分组在同一只读事务内完成，不扫描股票历史 |
+| `GET /intraday-monitor/summary?type=` | 当前服务日期、`server_now_ms/enabled/total/unread_count/items`（最近最多5条原始事件）及 `stock_total/unread_stock_count/stock_items`（最近最多5只不同股票）；全日计数与分组在同一只读事务内完成，不扫描股票历史 |
 | `GET /intraday-monitor/revision` | 返回上海日期与总览版本，读取批次和配置摘要。完整总览包含同一版本字段 |
 | `GET /intraday-monitor/board-observations?date=&mode=` | 默认 `mode=auto`。同日正式来源可核验时返回 `phase=close`、`published_at` 和带 `close` 的封板、炸板及跌停条目。`mode=intraday` 或未核验正式收盘时返回原盘中观察 `phase=intraday`、`observed_at` 和比较档。响应带 `mode`。不请求行情或创建提醒 |
 | `GET /intraday-monitor/core-plan?date=` | 只读当日或指定已留存计划，返回 `date/available_dates/plan/reason`，周末默认回看最近计划。没有计划时 `plan=null` |
@@ -30,7 +30,7 @@
 
 ### 提醒类型与全日计数
 
-`type` 仅接受 `risk_breakdown/support_breakdown/touch_support/support_reclaim/pressure_breakout/pressure_fallback/unknown`。省略参数表示全部；空值、`all` 或其他值返回422。`unknown` 只匹配已保存但不属于当前六种已知类型的事件，不等于全部。按原始类型键筛选，不按标题文字猜测。服务端按 `last_seen_at_ms DESC,event_id` 稳定排列，只有 recent 模式按 limit 截取。
+`type` 接受 `risk_breakdown/support_breakdown/touch_support/support_reclaim/pressure_breakout/pressure_fallback/unknown/strength`。省略参数表示全部；空值、`all` 或其他值返回422。`unknown` 只匹配已保存但不属于当前六种已知类型的事件，不等于全部。按原始类型键筛选，不按标题文字猜测。服务端按 `last_seen_at_ms DESC,event_id` 稳定排列，只有 recent 模式按 limit 截取。
 
 | 返回字段 | 口径 |
 | --- | --- |
@@ -54,6 +54,14 @@
 今日提醒默认按股票汇总：先应用名称、分类、阶段、类型、板型、指标及仅看未读等条件，再按 `instrument_id` 聚合全天的匹配事件。每组统计符合所选条件的提醒数，铃铛按当天全部未读提醒的股票去重计数。可切回逐条记录；展开组保留各 `event_id` 的首次/最近时间、价位区间、采样报价与独立依据，不合并不同 episode 或价位的历史变化。今日涨幅的展示、排序及区间筛选使用同日已核验正式收盘 `close.change_pct`，该日正式资料未就绪时使用 `today_change_pct`，默认按涨幅降序，未知置末。单条、本组及一键已读均提交对应条件下的原始事件 ID 和逐条版本。一键已读覆盖全部匹配的未读事件，按每次不超过200条分别确认。版本变化以 stale 告知并重新读取，仍待用户查看。仅看未读筛选不改变全日 type_counts 或 total。打开组、依据或K线不自动已读。
 
 今日提醒和监控股票的行业概念速览，仅使用各自当前筛选结果及已核验归属日。按精确分类身份聚合不同股票，计算与各自今日涨幅列同口径的等权平均，保留有效覆盖数和未知。行业、概念各一行，每行最多 10 项，优先显示匹配股票多的组。速览和股票行的简要概念标签排除扶摇来源的融资融券、沪股通、深股通，搜索与完整归属保留。选择具体分类后可展开组内股票，点击股票定位当前排序和筛选下的第一条匹配行，并切到该页。该操作保留筛选和已读状态，无新增行情请求。
+
+### 默认走强提醒
+
+`strength` 是读取分组，等于 `support_reclaim` 与 `pressure_breakout` 的并集。原始事件类型与采样依据独立保留。原始 `touch_support` 只表示进入支撑区间，不代表之后收回或支撑已确认有效。提醒页面和铃铛默认请求走强分组，可切到全部及各独立事件类型。
+
+`GET /events?type=strength` 的 `total/unread_count/type_counts` 继续代表全日全部类型，`filtered_total/filtered_unread_count` 对当前来源内两种走强事件求和。完整日模式对分组内全部事件返回，单股、分类、排序和已读均作用于这一范围。
+
+`GET /summary?type=strength` 的 `total/unread_count/items/stock_total/unread_stock_count/stock_items/type_counts` 均限走强分组，额外的 `all_total/all_unread_count` 保留全日事件量。股票分组的类型、最近时间与条数在同一只读事务内从相同范围计算。未传type的旧摘要口径保持兼容。铃铛切换范围时核验响应type，建立新范围的通知基线。进入列表传递所选范围，避免铃铛和列表错位。
 
 ### 同日正式收盘
 
@@ -161,3 +169,11 @@ API在同一短写事务内逐条校验并更新：仅当已保存的 `last_seen
 `status` 返回状态、解释、采样价及实际接收时间、可比题材时刻。个股状态只用同日相邻十分钟股票采样，缺档、超价、单一价格疑点或来源时间不前进会断开确认。题材使用已留存相邻盘中观察原快照，上午至午后不拼接，实际题材证据时刻不晚于个股采样。板块至少5只有效样本、可比成员覆盖至少60%，原成员须完整。核对昨日已确认领涨组的可比上涨反馈，缺必要证据保持等待或未知。确认只表示观测条件满足，盘后 `review` 另附实际收盘和首次观察满足时间。历史回看保留错过采样的缺口，未读到同日原发布时不使用更晚日期行情回填。
 
 迁移048新增计划表和紧凑采样证据表。个股摘要含原采样批次、源时钟与当时题材快照 SHA，不改变普通采集或原提醒的留存。计划及小摘要保留最近60个计划日，由唯一worker分批清理；备份随既有SQLite。显示和查历史不触发采集或写入，不修改自选、跟踪和原盘后提醒。
+
+### 下一开盘候选的只读预览
+
+`GET /intraday-monitor/core-plan?view=next` 读取唯一worker在现有空闲维护中保存的最新正式行情候选摘要。默认 `view=today` 保持原日期计划接口。`view=next` 与date不可同时指定，冲突返回422。
+
+响应带 `view=next/stage=preview`、`preparation` 与 `calendar`。计划及候选必须匹配当前发布头、依据日、原来源快照与种子版本。`prepared_at_ms` 取该候选摘要实际保存时间。`date` 仅在已核验的保存日历包含依据日之后紧邻的交易日时给出，否则为null；保留依据日、名单和价位供提前查看。缺摘要或代际变化时plan为null并给原因。
+
+预案的候选状态为待开盘确认，报价、收盘与盘后复核为null，历史显示指标只复用相同发布代际的已保存摘要。GET不写计划、不创建采集任务、不联网、不推算未来交易日。原有适用日计划仍按日历绑定，在采样前冻结并保持不可改写。盘后默认展示预案，显式选择的今日复核与历史日期沿用原入口。

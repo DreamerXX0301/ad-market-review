@@ -68,7 +68,7 @@ for (const [name, url] of Object.entries({
   "react/jsx-runtime": import.meta.resolve("react/jsx-runtime"),
   "lucide-react": import.meta.resolve("lucide-react"),
   "../../lib/api": encoded(
-    "export const useApi=(path)=>({data:path==='/intraday-monitor/summary'?{date:'2026-10-28',enabled:false,total:0,unread_count:0,items:[]}:{business_date:'2026-10-28',total:123,items:[]},reload:()=>{throw Error('render cannot fetch')},loading:false,error:''});export const usePageActive=()=>true;export const list=(v)=>v?.items||[];",
+    "export const useApi=(path)=>({data:path==='/intraday-monitor/summary?type=strength'?{date:'2026-10-28',type:'strength',enabled:false,total:0,unread_count:0,items:[]}:{business_date:'2026-10-28',total:123,items:[]},reload:()=>{throw Error('render cannot fetch')},loading:false,error:''});export const usePageActive=()=>true;export const list=(v)=>v?.items||[];",
   ),
   "../../components/UI": encoded(
     "export const useToast=()=>()=>{throw Error('render cannot toast historical reminders')};",
@@ -77,6 +77,8 @@ for (const [name, url] of Object.entries({
     "export const LINE_ALERT_CHECK_FINISHED='finished';export const AUTOMATIC_PRICE_ALERTS_CHANGED='automatic-changed';",
   ),
   "./lineAlertNotification": helperUrl,
+  "../monitor/monitorTypes": encoded('export const MONITOR_EVENTS_OPEN="workbench-open-monitor-events";'),
+  "../monitor/MonitorTypeControls": encoded('export const MonitorTypeBadge=()=>null;'),
   "./lineAlertPresentation": encoded(
     "export const lineAlertView=()=>({tone:'triggered',title:'回踩收回'});export const lineAlertSource=()=> '手动画线';",
   ),
