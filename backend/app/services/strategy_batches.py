@@ -202,8 +202,9 @@ def _items(connection, parent):
     automatic = parameters.get('auto_add') is True and parameters.get('plan_version') == PLAN_VERSION
     identifiers = [identifier for item in frozen for identifier in (item['job_id'], item.get('tracking_job_id')) if identifier]
     table = 'selection_run' if target == 'stock' else 'sector_selection_run'
+    original = " AND json_type(r.universe_definition_json,'$.result_reuse') IS NULL" if target == 'stock' else ''
     records = {row['job_id']: dict(row) for row in connection.execute(
-        'SELECT j.job_id,j.status,j.phase,j.accepted_batches,j.error_summary,j.finished_at_ms,r.run_id FROM job j LEFT JOIN '+table+' r USING(job_id) WHERE j.job_id IN ('+','.join('?' for _ in identifiers)+')', identifiers)}
+        'SELECT j.job_id,j.status,j.phase,j.accepted_batches,j.error_summary,j.finished_at_ms,r.run_id FROM job j LEFT JOIN '+table+' r ON r.job_id=j.job_id'+original+' WHERE j.job_id IN ('+','.join('?' for _ in identifiers)+')', identifiers)}
     result = []
     for item in frozen:
         selected = records.get(item['job_id'], {}); tracked = records.get(item.get('tracking_job_id'), {})
@@ -384,7 +385,8 @@ def execute_tracking(job):
             selection = connection.execute('SELECT status FROM job WHERE job_id=?', (parameters['selection_job_id'],)).fetchone()
             if not selection or selection['status'] not in tasks.TERMINAL:
                 raise HTTPException(409, '筛选步骤尚未结束，不能自动入池')
-            run = connection.execute('SELECT run_id FROM '+run_table+" WHERE job_id=? AND status='completed'", (parameters['selection_job_id'],)).fetchone()
+            original = " AND json_type(universe_definition_json,'$.result_reuse') IS NULL" if target == 'stock' else ''
+            run = connection.execute('SELECT run_id FROM '+run_table+" WHERE job_id=? AND status='completed'"+original, (parameters['selection_job_id'],)).fetchone()
             if selection['status'] not in ('succeeded','no_change','partial') or not run:
                 tasks.finish(job['job_id'], 'no_change', '筛选未成功，没有自动加入跟踪', lease_owner=job['lease_owner'])
                 return

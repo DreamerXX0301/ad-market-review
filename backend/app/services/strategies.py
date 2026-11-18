@@ -192,9 +192,16 @@ def update_strategy(sid,payload):
         try:trade_rules=normalize_trade_rules(payload.get('trade_rules',old['trade_rules']))
         except ValueError as e:fail(str(e))
         hot_filter=hot_universe.normalize(payload.get('hot_universe',old['hot_universe']))
-        if 'definition' in payload or 'period' in payload or 'trade_rules' in payload or 'hot_universe' in payload or 'price_basis' in payload:
+        stored_version=one(c,'SELECT * FROM strategy_version WHERE strategy_id=? AND version=?',(sid,old['version']))
+        configuration=stock_daily_once._configuration({
+            'definition':definition,'period':period,'price_basis':price_basis,
+            'hot_universe':hot_filter,'trade_rules':trade_rules})
+        # Use the same execution identity as daily result reuse. Full editor
+        # payloads and numeric JSON spelling do not imply a rule change; the
+        # persisted evaluator still must advance when its implementation changes.
+        if stock_daily_once._configuration(stored_version,stored=True)!=configuration:
             version=old['version']+1
-            insert(c,'strategy_version',dict(strategy_id=sid,version=version,**stored_period(period),price_basis=price_basis,definition_json=js(definition),definition_sha256=definition_digest(definition,price_basis),trade_rules_json=js(trade_rules),hot_universe_json=js(hot_filter) if hot_filter else None,evaluator_version=evaluator_for(definition,period,trade_rules,hot_filter,price_basis),recorded_at_ms=now_ms()))
+            insert(c,'strategy_version',dict(strategy_id=sid,version=version,**stored_period(period),price_basis=price_basis,definition_json=js(definition),definition_sha256=definition_digest(definition,price_basis),trade_rules_json=js(trade_rules),hot_universe_json=js(hot_filter) if hot_filter else None,evaluator_version=configuration['evaluator_version'],recorded_at_ms=now_ms()))
             c.execute('UPDATE strategy SET current_version=? WHERE strategy_id=?',(version,sid))
         if 'policy' in payload:
             following,custom=active_policy_scope(c,sid)
@@ -396,7 +403,7 @@ def run_strategy(sid,payload=None,*,queued_job=None,response_decision=None):
         from .increment_access import require_business_unlocked
         require_business_unlocked(c)
         require_strategy_present(c,sid)
-        found=c.execute('SELECT r.run_id,r.strategy_id FROM selection_run r JOIN job j USING(job_id) WHERE j.request_key=?',(key,)).fetchone()
+        found=c.execute("SELECT r.run_id,r.strategy_id FROM selection_run r JOIN job j USING(job_id) WHERE j.request_key=? AND json_type(r.universe_definition_json,'$.result_reuse') IS NULL",(key,)).fetchone()
         if found:
             if found['strategy_id']!=sid:fail('request_key已用于其他策略，不能复用。',409)
             reused_run_id=found['run_id']
@@ -602,11 +609,22 @@ def run_strategy(sid,payload=None,*,queued_job=None,response_decision=None):
 def get_run(rid,decision=None):
     if decision not in (None,'matched','unmatched','unknown'):fail('结果筛选无效')
     with connect() as c:
+        selected=one(c,'SELECT r.strategy_id,r.strategy_version,s.current_version FROM selection_run r JOIN strategy s USING(strategy_id) WHERE run_id=?',(rid,),'策略运行不存在')
+    prepared_inputs=(stock_daily_once.prepare_inputs([selected['strategy_id']])
+                     if selected['strategy_version']!=selected['current_version'] else None)
+    with connect() as c:
+        c.execute('BEGIN')
         run=one(c,'SELECT r.*,s.name strategy_name,v.price_basis requested_price_basis FROM selection_run r JOIN strategy s USING(strategy_id) JOIN strategy_version v ON v.strategy_id=r.strategy_id AND v.version=r.strategy_version WHERE run_id=?',(rid,),'策略运行不存在')
         counts={r['decision']:r['n'] for r in rows(c,'SELECT decision,count(*) n FROM selection_candidate WHERE run_id=? GROUP BY decision',(rid,))}
         selected=rows(c,'SELECT * FROM selection_candidate WHERE run_id=?'+(' AND decision=?' if decision is not None else '')+' ORDER BY decision,instrument_id',(rid,decision) if decision is not None else (rid,))
-        master=identities(run['business_date'])
-        return {k:v for k,v in run.items() if not k.endswith('_json')}|{'input_snapshots':obj(run['input_snapshots_json'],{}),'universe_definition':obj(run['universe_definition_json'],{}),'matched_count':counts.get('matched',0),'unmatched_count':counts.get('unmatched',0),'unknown_count':counts.get('unknown',0),'items':[_candidate(r,master) for r in selected]}
+        current_strategy=one(c,'''SELECT s.strategy_id,s.archived,v.* FROM strategy s
+            JOIN strategy_version v ON v.strategy_id=s.strategy_id AND v.version=s.current_version
+            WHERE s.strategy_id=?''',(run['strategy_id'],))
+        strategy={key:current_strategy[key] for key in ('strategy_id','version','archived')}|stock_daily_once._configuration(current_strategy,stored=True)
+        admission=stock_daily_once.tracking_admission(c,strategy,run,prepared_inputs=prepared_inputs)
+        universe=obj(run['universe_definition_json'],{})
+    master=identities(run['business_date'])
+    return {k:v for k,v in run.items() if not k.endswith('_json')}|{'input_snapshots':obj(run['input_snapshots_json'],{}),'universe_definition':universe,'matched_count':counts.get('matched',0),'unmatched_count':counts.get('unmatched',0),'unknown_count':counts.get('unknown',0),'items':[_candidate(r,master) for r in selected],'tracking_admission':admission}|({'result_reuse':universe['result_reuse']} if universe.get('result_reuse') else {})
 
 def list_runs(sid=None,limit=50):
     with connect() as c:

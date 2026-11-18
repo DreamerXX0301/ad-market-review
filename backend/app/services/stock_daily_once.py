@@ -407,6 +407,54 @@ def availability(connection, strategy, *, context=None, day=None,
     return {**result, 'can_run': True, 'state': 'ready', 'reason': None}
 
 
+def selected_result_is_current(connection, strategy, run, *, prepared_inputs=None):
+    """Prove this exact saved result, rather than another equivalent result.
+
+    Explicit manual tracking may adopt an older version's computation only
+    while its rules and every frozen input still match. Cold supplement SHA
+    verification belongs to ``prepare_inputs`` before the write transaction.
+    """
+    if (run['status'] != 'completed' or run['strategy_id'] != strategy['strategy_id']
+            or run['business_date'] != current(connection) or strategy.get('archived')):
+        return False
+    context = read_context(connection, strategy_ids=[strategy['strategy_id']],
+                           prepared_inputs=prepared_inputs)
+    if context.get('unavailable_reason'):
+        return False
+    context['completed'] = {strategy['strategy_id']: [
+        item for item in context['completed'].get(strategy['strategy_id'], [])
+        if item['run_id'] == run['run_id']]}
+    state = availability(connection, strategy, context=context)
+    return state['state'] == 'completed' and state['completed_run_id'] == run['run_id']
+
+
+def tracking_admission(connection, strategy, run, *, prepared_inputs=None):
+    """Dynamic request metadata, separate from the immutable saved evidence."""
+    day = current(connection)
+    marker = _json(run['universe_definition_json'], {}).get('result_reuse') or {}
+    result = {'can_add': False, 'reason': None,
+              'current_strategy_version': strategy['version'],
+              'current_business_date': day, 'result_reused': bool(marker),
+              'source_run_id': marker.get('source_run_id', run['run_id']),
+              'source_strategy_version': marker.get('source_strategy_version', run['strategy_version'])}
+    from .workspace_deletion import require_strategy_present
+    try:
+        require_strategy_present(connection, strategy['strategy_id'])
+    except HTTPException as error:
+        return {**result, 'reason': str(error.detail)}
+    if run['status'] != 'completed':
+        return {**result, 'reason': '所选运行尚未完成，不能加入跟踪。'}
+    if run['business_date'] != day:
+        return {**result, 'reason': '只能从当前业务日的运行结果入池，请重新运行策略。'}
+    if strategy['version'] == run['strategy_version']:
+        # Preserve the established same-version entry gate. The stricter proof
+        # is specifically what authorizes adoption across immutable versions.
+        return {**result, 'can_add': True}
+    if selected_result_is_current(connection, strategy, run, prepared_inputs=prepared_inputs):
+        return {**result, 'can_add': True, 'result_reused': True}
+    return {**result, 'reason': '所选结果的规则、行情或补充数据已变化，请重新运行后加入跟踪。'}
+
+
 def require_available(connection, strategy, *, context):
     state = availability(connection, strategy, context=context)
     if not state['can_run']:

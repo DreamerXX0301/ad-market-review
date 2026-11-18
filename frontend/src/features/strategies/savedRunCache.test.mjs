@@ -51,6 +51,44 @@ assert.notEqual(
     "day-b",
   ),
 );
+const availableStrategy = {
+  strategy_id: "a",
+  version: 1,
+  latest_run: { run_id: "one" },
+  run_availability: {
+    state: "completed",
+    can_run: false,
+    business_date: "day-a",
+    completed_run_id: "one",
+  },
+};
+const availableScope = savedStrategyScope("stock", availableStrategy, "day-a");
+assert.notEqual(
+  availableScope,
+  savedStrategyScope(
+    "stock",
+    {
+      ...availableStrategy,
+      run_availability: {
+        ...availableStrategy.run_availability,
+        state: "ready",
+        can_run: true,
+        completed_run_id: null,
+      },
+    },
+    "day-a",
+  ),
+  "same-day input changes retire cached tracking admission even when version/latest stay unchanged",
+);
+assert.equal(
+  savedStrategyScope("sector", availableStrategy, "day-a"),
+  savedStrategyScope(
+    "sector",
+    { ...availableStrategy, run_availability: undefined },
+    "day-a",
+  ),
+  "stock admission does not change sector result cache scope",
+);
 const run = (id, strategy = "a") => ({
   strategy_id: strategy,
   run_id: id,
