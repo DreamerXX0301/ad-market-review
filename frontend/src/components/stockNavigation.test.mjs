@@ -21,6 +21,7 @@ const {
   stepStockSelection,
   stockPayloadMatches,
   trackingEventBaseline,
+  stockChartDates,
 } = await moduleAt("./stockNavigation.ts");
 const { sortTableRows } = await moduleAt("./tableSort.ts");
 
@@ -42,6 +43,12 @@ const navigation = createStockNavigation(ordered, {
   label: "样本策略 · 满足条件",
   asOf: "2026-10-16",
 });
+const chartCalendar = ["2026-10-15", "2026-10-16", "2026-10-19"];
+const replayNavigation = { ...navigation, maxChartDate: "2026-10-16" };
+assert.deepEqual(stockChartDates(chartCalendar, replayNavigation, ordered[0].instrument_id), chartCalendar.slice(0, 2));
+assert.deepEqual(stockChartDates(chartCalendar, navigation, ordered[0].instrument_id), chartCalendar);
+assert.deepEqual(stockChartDates(chartCalendar, replayNavigation, "NOT-IN-LIST"), chartCalendar);
+assert.deepEqual(stockChartDates(chartCalendar, undefined, ordered[0].instrument_id), chartCalendar);
 assert.equal(navigation.items.length, visible.length);
 assert.deepEqual(
   navigation.items.map((item) => item.id),

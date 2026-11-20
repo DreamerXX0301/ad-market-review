@@ -47,7 +47,7 @@ def test_plan_scope_reuses_one_capture_and_leaves_self_selected_lists_alone(moni
     monkeypatch.setattr(plans, 'retain_core_quotes', retain)
     assert tick(env) is None
     assert not env.source.calls and not frozen
-    original_settings = enable(env)
+    original_settings = enable(env, legacy_core_plan=True)
 
     job, batch = run_slot(env, '09:30:05', 20)
     parameters = json.loads(job['parameters_json'])
@@ -69,7 +69,7 @@ def test_core_never_displaces_existing_monitor_scope_at_capacity(monitored, monk
     env = monitored
     monkeypatch.setattr(plans, 'core_members', lambda *_: [SECOND, SYMBOL])
     monkeypatch.setattr(monitor, 'MAX_STOCKS', 1)
-    enable(env)
+    enable(env, legacy_core_plan=True)
 
     view = env.client.get(BASE).json()
     assert view['counts']['core_plan'] == 1 and view['counts']['core_plan_deferred'] == 1
@@ -94,7 +94,7 @@ def test_preopen_preparation_reuses_original_calendar_but_capture_verifies_today
     monkeypatch.setattr(monitor, '_next_maintenance', 0)
     monkeypatch.setattr(plans, 'prepare_core_plan', prepare)
     set_clock(env, '09:20:00')
-    enable(env)
+    enable(env, legacy_core_plan=True)
 
     assert tick(env) is None and plan_receipts == [previous_receipt] and env.source.calls == []
     job, batch = run_slot(env, '09:30:05', 20)
@@ -107,7 +107,7 @@ def test_preopen_preparation_reuses_original_calendar_but_capture_verifies_today
 def test_older_frozen_capture_keeps_its_original_scope(monitored, monkeypatch):
     env = monitored
     monkeypatch.setattr(plans, 'core_members', lambda *_: [SECOND])
-    enable(env)
+    enable(env, legacy_core_plan=True)
     identifier = tick(env)
     claimed = tasks.claim_next('old-monitor-worker')
     assert claimed and claimed['job_id'] == identifier
@@ -118,3 +118,18 @@ def test_older_frozen_capture_keeps_its_original_scope(monitored, monkeypatch):
                                                           parameters['automatic_rules'])
     with core.connect() as connection:
         assert monitor._guard(connection, claimed, parameters)['date'] == env.day
+
+
+def test_frozen_config_without_legacy_flag_keeps_old_authorized_core_members(monitored, monkeypatch):
+    env = monitored
+    monkeypatch.setattr(plans, 'core_members', lambda *_: [SECOND])
+    enable(env, legacy_core_plan=True)
+    identifier = tick(env)
+    claimed = tasks.claim_next('legacy-monitor-worker')
+    assert claimed['job_id'] == identifier
+    params = json.loads(claimed['parameters_json'])
+    params['config'].pop('legacy_core_plan')
+    with core.connect() as connection:
+        monitor._save(connection, monitor.CONFIG_KEY, params['config'])
+        assert monitor._guard(connection, claimed, params)['date'] == env.day
+    assert {s['instrument_id'] for s in params['universe']} == {SYMBOL, SECOND}

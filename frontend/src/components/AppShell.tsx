@@ -67,6 +67,7 @@ export const navigation = [
       { id: "strategy", name: "策略管理", icon: Settings2 },
       { id: "tracking", name: "策略跟踪", icon: Target },
       { id: "monitor", name: "盘中监控", icon: Activity },
+      { id: "core-observation", name: "核心观察", icon: Target },
       { id: "watchlist", name: "我的自选", icon: Star },
       { id: "zodiac", name: "生肖跟踪", icon: CalendarDays },
       { id: "research", name: "个股研究", icon: BookOpen },

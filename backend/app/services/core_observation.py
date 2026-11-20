@@ -1,0 +1,336 @@
+"""SQLite-only HTTP domain. Imports never open market data or create a task.
+
+Manual research is append-only and records when the application learned it.
+A retrospective note is not inserted into an older as-known observation.
+Worker projections remain frozen after later pool, lifecycle or source changes.
+"""
+from __future__ import annotations
+
+from datetime import date, datetime
+import json
+import re
+from zoneinfo import ZoneInfo
+
+from fastapi import HTTPException
+from app.core import connect, digest, dumps, new_id, now_ms
+from app.services.increment_access import require_business_unlocked
+
+VERSION = 'core-observation-v1'
+MAX_CANDIDATES = 200
+MAX_PROJECTION_BYTES = 4 * 1024 * 1024
+PATHS = ('trend', 'emotion')
+LIFECYCLES = ('trial', 'focus', 'divergence', 'acceleration', 'negative_feedback', 'ebb', 'archived')
+CHINA = ZoneInfo('Asia/Shanghai')
+FIELDS = {'name', 'observed_date', 'direction', 'batch', 'paths', 'lifecycle', 'reason', 'evidence', 'falsification'}
+
+
+def fail(message, status=422):
+    raise HTTPException(status, message)
+
+
+def today():
+    return datetime.now(CHINA).date().isoformat()
+
+
+def valid_day(value):
+    try:
+        if not isinstance(value, str) or date.fromisoformat(value).isoformat() != value:
+            raise ValueError
+    except (TypeError, ValueError):
+        fail('日期需要有效的YYYY-MM-DD格式')
+    return value
+
+
+def symbol_scope(symbol):
+    if not isinstance(symbol, str):
+        fail('需要明确证券代码与交易所')
+    if re.fullmatch(r'(?:000|001|002|003)\d{3}\.SZ|(?:600|601|603|605)\d{3}\.SH', symbol):
+        return 'mainboard_core'
+    if re.fullmatch(r'(?:300|301)\d{3}\.SZ', symbol):
+        return 'growth_arbitrage'
+    fail('核心仅沪深主板；创业板只列独立套利观察，科创与北交不在范围')
+
+
+def text(value, label, maximum=600):
+    if not isinstance(value, str) or not value.strip() or len(value.strip()) > maximum:
+        fail(f'{label}需要1至{maximum}字的明确内容')
+    return value.strip()
+
+
+def validate_research(payload, *, allowed_extra=()):
+    if not isinstance(payload, dict) or set(payload) != FIELDS | set(allowed_extra):
+        fail('研究维护字段缺失或包含额外字段')
+    result = {key: text(payload.get(key), label, length) for key, label, length in
+              (('name', '名称', 80), ('direction', '方向', 120), ('batch', '批次', 120), ('reason', '观察理由', 1600))}
+    day = valid_day(payload['observed_date'])
+    if day > today():
+        fail('不能维护未来观察事实')
+    paths = payload['paths']
+    if not isinstance(paths, list) or not paths or len(paths) > 2 or len(set(map(str, paths))) != len(paths) or any(p not in PATHS for p in paths):
+        fail('路径仅接受去重的trend/emotion')
+    if payload['lifecycle'] not in LIFECYCLES:
+        fail('生命周期无效')
+    evidence = payload['evidence']
+    if not isinstance(evidence, list) or not 1 <= len(evidence) <= 16:
+        fail('必须提供1至16条有日期的观察证据，不能只维护名字')
+    cleaned = []
+    for item in evidence:
+        if not isinstance(item, dict) or not {'date', 'title', 'detail'} <= set(item) or set(item) - {'date', 'title', 'detail', 'url'}:
+            fail('证据需要date/title/detail，可选url')
+        source_day = valid_day(item['date'])
+        if source_day > day:
+            fail('观察依据不能引用观察日之后的资料')
+        row = {'date': source_day, 'title': text(item['title'], '证据标题', 160), 'detail': text(item['detail'], '证据详情', 1600)}
+        if item.get('url'):
+            url = text(item['url'], '证据链接', 2000)
+            if not re.match(r'^https?://[^\s]+$', url):
+                fail('证据链接仅接受http/https')
+            row['url'] = url
+        cleaned.append(row)
+    falsification = payload['falsification']
+    if not isinstance(falsification, list) or not 1 <= len(falsification) <= 8:
+        fail('必须提供1至8条明确证伪条件')
+    result.update(observed_date=day, paths=paths, lifecycle=payload['lifecycle'], evidence=cleaned,
+                  falsification=[text(v, '证伪条件', 600) for v in falsification], research_only=True)
+    if len(dumps(result).encode()) > 32768:
+        fail('单次维护证据超过容量')
+    return result
+
+
+def _decode(row):
+    value = json.loads(row['payload_json'])
+    return {**value, **{key: row[key] for key in ('candidate_id', 'instrument_id', 'scope', 'first_observed_date', 'revision', 'effective_date', 'knowledge_date', 'recorded_at_ms')},
+            'retrospective': row['effective_date'] < row['knowledge_date']}
+
+
+def pool_at(connection, day):
+    # No clock backfill: notes entered later cannot create past-known plans.
+    rows = connection.execute('''SELECT c.candidate_id,c.instrument_id,c.scope,c.first_observed_date,
+        e.revision,e.effective_date,e.knowledge_date,e.recorded_at_ms,e.payload_json
+        FROM core_observation_candidate c JOIN core_observation_event e USING(candidate_id)
+        WHERE e.effective_date<=? AND e.knowledge_date<=? AND NOT EXISTS(
+            SELECT 1 FROM core_observation_event n WHERE n.candidate_id=c.candidate_id
+            AND n.effective_date<=? AND n.knowledge_date<=? AND n.revision>e.revision)
+        ORDER BY c.instrument_id''', (day, day, day, day)).fetchall()
+    if len(rows) > MAX_CANDIDATES:
+        fail('核心池超过200条容量，未截断研究档案', 409)
+    return [_decode(row) for row in rows]
+
+
+def pool_fingerprint(pool):
+    return digest([{'candidate_id': p['candidate_id'], 'revision': p['revision']} for p in pool])
+
+
+def create_candidate(payload):
+    value = validate_research(payload, allowed_extra=('instrument_id',))
+    symbol = payload['instrument_id']
+    scope = symbol_scope(symbol)
+    stamp, identifier, knowledge = now_ms(), new_id('core'), today()
+    with connect() as connection:
+        connection.execute('BEGIN IMMEDIATE')
+        require_business_unlocked(connection)
+        if connection.execute('SELECT 1 FROM core_observation_candidate WHERE instrument_id=?', (symbol,)).fetchone():
+            fail('该股已有持续观察档案，请追加事件或复核，不重新创建轮次', 409)
+        if connection.execute('SELECT count(*) FROM core_observation_candidate').fetchone()[0] >= MAX_CANDIDATES:
+            fail('核心池达到200条容量，档案不会自动删除', 409)
+        connection.execute('INSERT INTO core_observation_candidate VALUES(?,?,?,?,?,1)',
+                           (identifier, symbol, scope, value['observed_date'], stamp))
+        connection.execute('INSERT INTO core_observation_event VALUES(?,?,?,?,?,?,?)',
+                           (new_id('coreevent'), identifier, 1, value['observed_date'], knowledge, stamp, dumps(value)))
+    return {'candidate_id': identifier, 'instrument_id': symbol, 'scope': scope, 'revision': 1,
+            'knowledge_date': knowledge, 'research': value}
+
+
+def revise_candidate(candidate_id, payload):
+    value = validate_research(payload, allowed_extra=('expected_revision',))
+    expected = payload['expected_revision']
+    if type(expected) is not int or expected < 1:
+        fail('需要真实正整数expected_revision')
+    with connect() as connection:
+        connection.execute('BEGIN IMMEDIATE')
+        require_business_unlocked(connection)
+        row = connection.execute('SELECT * FROM core_observation_candidate WHERE candidate_id=?', (candidate_id,)).fetchone()
+        if row is None:
+            fail('观察档案不存在', 404)
+        if row['revision'] != expected:
+            fail('观察档案已变化，请读取后再明确维护', 409)
+        latest = connection.execute('SELECT effective_date FROM core_observation_event WHERE candidate_id=? ORDER BY revision DESC LIMIT 1', (candidate_id,)).fetchone()
+        if value['observed_date'] < latest['effective_date']:
+            fail('新维护不能倒改旧生命周期；历史补充请用当日说明引用旧资料')
+        revision = expected + 1
+        connection.execute('INSERT INTO core_observation_event VALUES(?,?,?,?,?,?,?)',
+                           (new_id('coreevent'), candidate_id, revision, value['observed_date'], today(), now_ms(), dumps(value)))
+        connection.execute('UPDATE core_observation_candidate SET revision=? WHERE candidate_id=?', (revision, candidate_id))
+    return {'candidate_id': candidate_id, 'revision': revision, 'research': value}
+
+
+def read_pool(day=None):
+    requested = valid_day(day) if day is not None else today()
+    with connect() as connection:
+        connection.execute('BEGIN')
+        items = pool_at(connection, requested)
+    return {'date': requested, 'version': VERSION, 'items': items, 'total': len(items),
+            'reason': '人工维护仅为研究观察，不认证市场龙头；后录资料不回填过去计划。'}
+
+
+def read_history(candidate_id, limit=100):
+    with connect() as connection:
+        connection.execute('BEGIN')
+        if not connection.execute('SELECT 1 FROM core_observation_candidate WHERE candidate_id=?', (candidate_id,)).fetchone():
+            fail('观察档案不存在', 404)
+        total = connection.execute('SELECT count(*) FROM core_observation_event WHERE candidate_id=?', (candidate_id,)).fetchone()[0]
+        rows = connection.execute('SELECT * FROM core_observation_event WHERE candidate_id=? ORDER BY revision DESC LIMIT ?', (candidate_id, limit)).fetchall()
+    return {'candidate_id': candidate_id, 'total': total, 'items': [dict(row) | {'research': json.loads(row['payload_json'])} for row in rows]}
+
+
+def _revision_records(connection, table, date_column, selected, id_column, time_column):
+    # Identifiers are internal constants; only the date is request data.
+    return list(connection.execute(f'SELECT count(*),max({id_column}),max({time_column}) FROM {table} WHERE {date_column}=?', (selected,)).fetchone())
+
+
+def _revision_pool(connection, selected):
+    return [list(row) for row in connection.execute('''SELECT c.candidate_id,e.event_id,e.revision
+        FROM core_observation_candidate c JOIN core_observation_event e USING(candidate_id)
+        WHERE e.effective_date<=? AND e.knowledge_date<=? AND NOT EXISTS(
+            SELECT 1 FROM core_observation_event n WHERE n.candidate_id=c.candidate_id
+            AND n.effective_date<=? AND n.knowledge_date<=? AND n.revision>e.revision)
+        ORDER BY c.instrument_id''', (selected,selected,selected,selected))]
+
+
+def _revision(connection, selected, current):
+    """One SQLite read snapshot; no payload decoding, market object or files."""
+    daily=_revision_records(connection,'core_observation_snapshot','trade_date',selected,'snapshot_id','published_at_ms')
+    sessions=_revision_records(connection,'core_observation_session_plan','session_date',selected,'snapshot_id','published_at_ms')
+    daily_current=connection.execute('SELECT 1 FROM core_observation_snapshot WHERE trade_date=? AND version=? LIMIT 1',(selected,VERSION)).fetchone()
+    session_current=connection.execute('SELECT 1 FROM core_observation_session_plan WHERE session_date=? AND version=? LIMIT 1',(selected,VERSION)).fetchone()
+    basis=None
+    if daily_current is None:
+        row=connection.execute('''SELECT basis_date FROM core_observation_session_plan WHERE session_date=?
+            AND version=? ORDER BY published_at_ms DESC,snapshot_id DESC LIMIT 1''',(selected,VERSION)).fetchone()
+        basis_day=row[0] if row else connection.execute('SELECT max(trade_date) FROM core_observation_snapshot WHERE trade_date<? AND version=?',(selected,VERSION)).fetchone()[0]
+        if basis_day:
+            basis=[basis_day,_revision_records(connection,'core_observation_snapshot','trade_date',basis_day,'snapshot_id','published_at_ms')]
+    from app.services.core_observation_discovery import VERSION as discovery_version
+    discovery_day=connection.execute('SELECT max(basis_date) FROM core_observation_discovery WHERE basis_date<=? AND version=?',(selected,discovery_version)).fetchone()[0]
+    discovery=([discovery_day,_revision_records(connection,'core_observation_discovery','basis_date',discovery_day,'discovery_id','created_at_ms')]
+               if discovery_day else None)
+    batches=[list(row) for row in connection.execute('''SELECT status,count(*),max(batch_id),max(completed_at_ms),max(scheduled_at_ms)
+        FROM core_observation_sample_batch WHERE trade_date=? GROUP BY status ORDER BY status''',(selected,))]
+    last=connection.execute('''SELECT batch_id,slot_key,status,completed_at_ms,reason FROM core_observation_sample_batch
+        WHERE trade_date=? ORDER BY slot_key DESC,batch_id DESC LIMIT 1''',(selected,)).fetchone()
+    samples=list(connection.execute('''SELECT count(*),max(s.sample_id),max(s.observed_at_ms) FROM core_observation_sample s
+        JOIN core_observation_sample_batch b USING(batch_id) WHERE b.trade_date=?''',(selected,)).fetchone())
+    # Small settings are hashed as their stored text. This detects multiple
+    # config/runtime writes within one millisecond, without decoding a snapshot.
+    settings=[list(row) for row in connection.execute('''SELECT key,updated_at_ms,length(CAST(value_json AS BLOB)),
+        CASE WHEN length(CAST(value_json AS BLOB))<=16384 THEN value_json ELSE NULL END
+        FROM platform_setting WHERE key IN ('core-observation-runtime-v1','core-observation-sampling-v1') ORDER BY key''')]
+    calendar=[list(row) for row in connection.execute('''SELECT key,updated_at_ms,length(CAST(value_json AS BLOB)),
+        json_extract(value_json,'$.source_sha256'),json_extract(value_json,'$.state'),json_extract(value_json,'$.job_id'),
+        json_extract(value_json,'$.request_count'),json_extract(value_json,'$.attempted'),
+        CASE WHEN length(CAST(value_json AS BLOB))<=16384 THEN value_json ELSE NULL END
+        FROM platform_setting WHERE key IN ('core-observation-sampling-calendar-v1',
+            'core-observation-calendar-authorization-v1','core-observation-calendar-attempt-v1',
+            'intraday-monitor-calendar-v1','intraday-automation-calendar-v1','automatic-review-calendar-v1')
+        AND json_valid(value_json) AND json_extract(value_json,'$.date')=? ORDER BY key''',(selected,))]
+    liveness=None
+    enabled=connection.execute('''SELECT json_extract(value_json,'$.enabled') FROM platform_setting
+        WHERE key='core-observation-sampling-v1' AND json_valid(value_json)''').fetchone()
+    if selected==current and enabled and enabled[0]==1:
+        stamp=now_ms()
+        # Even when a new batch never arrives, the previous minute must expire
+        # in the browser. This is a clock transition, not a market quote read.
+        from app.services.core_observation_sampling import SLOT_POSITIONS
+        observed=datetime.fromtimestamp(stamp/1000,CHINA)
+        clock_key=(observed.strftime('%H:%M') if observed.date().isoformat()==selected
+                   and observed.weekday()<5 and observed.strftime('%H:%M') in SLOT_POSITIONS else None)
+        alive=connection.execute('''SELECT CASE WHEN json_type(value_json,'$.at_ms') IN ('integer','real')
+            AND json_extract(value_json,'$.at_ms') BETWEEN ? AND ? THEN 1 ELSE 0 END
+            FROM platform_setting WHERE key='worker_heartbeat' AND json_valid(value_json)''',(stamp-90000,stamp)).fetchone()
+        head=connection.execute('''SELECT s.snapshot_id,s.data_end FROM published_head h
+            JOIN dataset_snapshot s USING(snapshot_id) WHERE h.module='daily_raw' ORDER BY h.changed_at_ms DESC LIMIT 1''').fetchone()
+        profile=connection.execute("SELECT enabled,credential_ref FROM provider_connection WHERE connection_id='fuyao'").fetchone()
+        credential=connection.execute("SELECT updated_at_ms,value_json FROM platform_setting WHERE key='source-credential-revision:fuyao' AND length(value_json)<=4096").fetchone()
+        liveness=[clock_key,bool(alive and alive[0]),list(head) if head else None,list(profile) if profile else None,list(credential) if credential else None]
+    session_closed=None
+    if session_current is not None and daily_current is None:
+        end=connection.execute('''SELECT max(s.data_end) FROM published_head h JOIN dataset_snapshot s USING(snapshot_id)
+            WHERE h.module=?''',('daily_raw',)).fetchone()[0]
+        session_closed=bool(end and end>=selected)
+    return digest({'version':VERSION,'date':selected,'today':current,'daily':daily,'sessions':sessions,
+        'basis':basis,'discovery':discovery,'today_pool':_revision_pool(connection,current),
+        'selected_pool':_revision_pool(connection,selected) if selected!=current else None,
+        'settings':settings,'calendar':calendar,'batches':batches,'last_batch':list(last) if last else None,
+        'samples':samples,'session_closed':session_closed,'sampling_liveness':liveness})
+
+
+def read_revision(day=None):
+    current=today();selected=valid_day(day) if day is not None else current
+    with connect() as connection:
+        connection.execute('BEGIN')
+        revision=_revision(connection,selected,current)
+    return {'date':selected,'today':current,'revision':revision}
+
+
+def _snapshot_metadata(row, kind):
+    if row is None:
+        return None
+    fields = ('snapshot_id', 'version', 'market_snapshot_id', 'primary_snapshot_id', 'pool_sha256', 'input_sha256', 'published_at_ms')
+    value = {key: row[key] for key in fields}
+    value['kind'] = kind
+    if kind == 'session_plan':
+        value.update(session_date=row['session_date'], basis_date=row['basis_date'], created_at_ms=row['created_at_ms'])
+    return value
+
+
+def read_view(day=None):
+    current = today()
+    selected = valid_day(day) if day is not None else current
+    from app.services.intraday_monitor import _head
+    with connect() as connection:
+        connection.execute('BEGIN')
+        date_sql = 'SELECT trade_date AS day FROM core_observation_snapshot UNION SELECT session_date AS day FROM core_observation_session_plan'
+        dates = [r[0] for r in connection.execute('SELECT day FROM ('+date_sql+') ORDER BY day DESC LIMIT 250')]
+        date_count = connection.execute('SELECT count(*) FROM ('+date_sql+')').fetchone()[0]
+        row = connection.execute('SELECT * FROM core_observation_snapshot WHERE trade_date=? AND version=? ORDER BY published_at_ms DESC,snapshot_id DESC LIMIT 1', (selected, VERSION)).fetchone()
+        session = connection.execute('SELECT * FROM core_observation_session_plan WHERE session_date=? AND version=? ORDER BY published_at_ms DESC,snapshot_id DESC LIMIT 1', (selected, VERSION)).fetchone()
+        head = _head(connection)
+        session_closed = bool(head and head['business_date'] >= selected)
+        basis = None
+        if row is None:
+            if session:
+                basis = connection.execute('SELECT * FROM core_observation_snapshot WHERE trade_date=? AND version=? ORDER BY published_at_ms DESC,snapshot_id DESC LIMIT 1', (session['basis_date'], VERSION)).fetchone()
+            else:
+                basis = connection.execute('SELECT * FROM core_observation_snapshot WHERE trade_date<? AND version=? ORDER BY trade_date DESC,published_at_ms DESC,snapshot_id DESC LIMIT 1', (selected, VERSION)).fetchone()
+        pool = pool_at(connection, selected)
+        today_pool = pool if selected == current else pool_at(connection, current)
+        from app.services.core_observation_discovery import read_projection
+        discovery = read_projection(connection, selected)
+        runtime_row=connection.execute("SELECT value_json FROM platform_setting WHERE key='core-observation-runtime-v1'").fetchone()
+        preparation=json.loads(runtime_row[0]) if runtime_row else None
+        revision=_revision(connection,selected,current)
+    from app.services.core_observation_sampling import read_status
+    sampling = read_status(selected)
+    sampling = {**sampling, 'minute_signals_verified': False,
+                'state': sampling.get('state') or (sampling.get('last_batch') or {}).get('status') or
+                         ('waiting_sample' if sampling.get('settings', {}).get('enabled') else 'not_enabled')}
+    basis_snapshot = ({**json.loads(basis['projection_json']), 'snapshot': _snapshot_metadata(basis, 'daily_close')}
+                      if basis is not None else None)
+    common = {'date': selected, 'today':current, 'revision':revision, 'available_dates': dates, 'available_date_count': date_count,
+              'available_dates_complete': date_count <= len(dates), 'today_pool': today_pool,
+              'today_pool_date': current, 'research_pool': pool, 'sampling': sampling,
+              'basis_snapshot': basis_snapshot,
+              'session_plan': _snapshot_metadata(session, 'session_plan') if session is not None else None, 'discovery': discovery,
+              'preparation':preparation}
+    kind = 'daily_close' if row is not None else 'session_plan'
+    chosen = row if row is not None else (session if not session_closed else None)
+    if chosen is None:
+        return {**common, 'version': VERSION, 'snapshot': None, 'kind': 'no_snapshot',
+                'candidates': [], 'mainboard_core': [], 'growth_arbitrage': [],
+                'close_result': None, 'directions': [],
+                'market': {'state': 'unknown', 'reason': '所选日没有本规则冻结行情事实'}, 'next_session_plan': None,
+                'reason': ('同日正式收盘已发布，核心收盘投影待worker准备；旧盘前计划仅保留档案。' if session and session_closed else
+                           '所选日尚无本规则的worker冻结快照；可见今日研究池，昨日依据与今日条件计划分开，不补造今日收盘。')}
+    value = json.loads(chosen['projection_json'])
+    return {**value, **common, 'kind': kind, 'sampling_snapshot': value.get('sampling'), 'discovery_snapshot': value.get('discovery'),
+            'snapshot': _snapshot_metadata(chosen, kind)}

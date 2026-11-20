@@ -1,0 +1,642 @@
+"""Opt-in, quality-only minute pilot for the sole market worker.
+
+This is not a preemptive scheduler or a trading signal engine. Only one batch of
+at most five explicitly selected research candidates is requested. A missed
+minute is never caught up. HTTP reads/configuration never request market data.
+"""
+from __future__ import annotations
+
+from datetime import datetime, timedelta
+import json
+import math
+import re
+import time
+import httpx
+
+from fastapi import HTTPException
+from app.core import connect, digest, dumps, new_id, now_ms
+from app.services import task_service as tasks
+from app.services import core_observation as domain
+from app.services import intraday_monitor as monitor
+from app.services.increment_access import require_business_unlocked
+from app.services.intraday_monitor_capture import collect_quotes
+from app.services.noon_collection import CHINA
+
+VERSION = 'core-observation-sampling-pilot-v1'
+OPERATION = 'core_observation_sample'
+CONFIG_KEY = 'core-observation-sampling-v1'
+CALENDAR_KEY = 'core-observation-sampling-calendar-v1'
+CALENDAR_AUTH_KEY = 'core-observation-calendar-authorization-v1'
+CALENDAR_ATTEMPT_KEY = 'core-observation-calendar-attempt-v1'
+CALENDAR_OPERATION = 'core_observation_calendar'
+CALENDAR_VERSION = 'core-observation-calendar-v1'
+MAX_STOCKS = 5
+CREATION_SECONDS = 15
+CAPTURE_SECONDS = 20
+SLOTS = tuple(f'{m // 60:02d}:{m % 60:02d}' for start in (570, 780) for m in range(start, start + 120))
+SLOT_POSITIONS = {key: i for i, key in enumerate(SLOTS)}
+_next_check = 0.0
+
+
+def now_china():
+    return datetime.now(CHINA)
+
+
+def _local(at):
+    if not isinstance(at, datetime) or at.tzinfo is None or at.utcoffset() is None:
+        raise ValueError('核心采样时刻必须包含时区')
+    return at.astimezone(CHINA)
+
+
+def slot_at(at, *, creation=False):
+    at = _local(at)
+    key = at.strftime('%H:%M')
+    if at.weekday() >= 5 or key not in SLOT_POSITIONS:
+        return None
+    scheduled = at.replace(second=0, microsecond=0)
+    if not 0 <= (at - scheduled).total_seconds() < (CREATION_SECONDS if creation else CAPTURE_SECONDS):
+        return None
+    return {'key': key, 'scheduled_at': scheduled, 'deadline_at': scheduled + timedelta(seconds=CAPTURE_SECONDS)}
+
+
+def _config(connection):
+    value = monitor._json(connection, CONFIG_KEY, {'enabled': False, 'mode': 'validation_only',
+        'revision': 0, 'interval_seconds': 60, 'instrument_ids': []})
+    if (not isinstance(value, dict) or set(value) != {'enabled', 'mode', 'revision', 'interval_seconds', 'instrument_ids'}
+            or type(value.get('enabled')) is not bool or value.get('mode') != 'validation_only'
+            or type(value.get('revision')) is not int or value['revision'] < 0
+            or type(value.get('interval_seconds')) is not int or value['interval_seconds'] != 60
+            or not isinstance(value.get('instrument_ids'), list) or len(value['instrument_ids']) > MAX_STOCKS
+            or len(set(map(str, value['instrument_ids']))) != len(value['instrument_ids'])
+            or any(not isinstance(s, str) or not monitor.SYMBOL.fullmatch(s) for s in value['instrument_ids'])
+            or value['enabled'] and not value['instrument_ids']):
+        raise ValueError('核心采样配置无效；仅支持独立关闭默认的1分钟验证模式、最多5只')
+    return value
+
+
+def _members(connection, config, day):
+    pool = {row['instrument_id']: row for row in domain.pool_at(connection, day)}
+    selected = []
+    for symbol in config['instrument_ids']:
+        row = pool.get(symbol)
+        if not row or row['scope'] != 'mainboard_core' or row['lifecycle'] == 'archived':
+            raise ValueError('核心分钟验证只接受当日已知且未归档的主板研究候选；名单不会自动替换')
+        selected.append({key: row[key] for key in ('candidate_id', 'instrument_id', 'revision', 'scope', 'lifecycle')})
+    return selected
+
+
+def _calendar(connection, day, *, include_closed=False):
+    # No slow calendar request in the protected minute fast path. Missing
+    # receipts block this pilot; the existing authorized worker may prewarm it.
+    from app.services.intraday_service import AUTOMATION_CALENDAR_KEY
+    from app.services.automatic_tasks import CALENDAR_KEY as AUTOMATIC_CALENDAR_KEY
+    for key in (CALENDAR_KEY, monitor.CALENDAR_KEY, AUTOMATION_CALENDAR_KEY, AUTOMATIC_CALENDAR_KEY):
+        receipt = monitor._json(connection, key, {})
+        days = receipt.get('days') if isinstance(receipt, dict) else None
+        if (not isinstance(receipt, dict) or receipt.get('date') != day or receipt.get('state') != 'ready'
+                or receipt.get('source_id') != 'fuyao' or not isinstance(days, list) or not 0 < len(days) <= 4096
+                or not all(monitor._day(d) for d in days) or days != sorted(set(days))
+                or not days[0] <= day <= days[-1] or not isinstance(receipt.get('source_sha256'), str)
+                or not re.fullmatch(r'[a-f0-9]{64}', receipt['source_sha256'])):
+            continue
+        # An explicit verified closed receipt must not fall through to an
+        # older conflicting cache that happens to list today as open.
+        return receipt if day in days or include_closed else None
+    return None
+
+
+def _source_signature(connection):
+    profile = connection.execute("SELECT enabled,credential_ref FROM provider_connection WHERE connection_id='fuyao'").fetchone()
+    return digest({'profile': list(profile) if profile else None,
+        'revision': monitor._json(connection, 'source-credential-revision:fuyao', 'legacy')})
+
+
+def prepare_calendar(payload):
+    """Explicit HTTP intent only registers work; never performs a source GET."""
+    if (not isinstance(payload, dict) or set(payload) != {'expected_revision'}
+            or type(payload.get('expected_revision')) is not int or payload['expected_revision'] < 0):
+        raise HTTPException(422, '准备今日验证日历只接受当前expected_revision，不接受历史日期或隐式开启')
+    observed = _local(now_china())
+    if observed.weekday() >= 5 or observed.strftime('%H:%M') >= '15:00':
+        raise HTTPException(409, '仅当日收盘前显式准备验证日历，不补历史或次日授权')
+    day = observed.date().isoformat()
+    with connect() as connection:
+        connection.execute('BEGIN IMMEDIATE')
+        require_business_unlocked(connection)
+        config = _config(connection)
+        if config['revision'] != payload['expected_revision']:
+            raise HTTPException(409, '核心验证配置已变化，请重新读取')
+        allowed, reason = monitor._preconditions(connection, observed)
+        if not allowed:
+            raise HTTPException(409, reason)
+        auth = monitor._json(connection, CALENDAR_AUTH_KEY, {})
+        prior = connection.execute('SELECT * FROM job WHERE job_id=?', (auth.get('job_id'),)).fetchone()
+        if prior and prior['status'] in ('queued', 'running') and auth.get('date') == day:
+            identifier = prior['job_id']
+        else:
+            if connection.execute("SELECT 1 FROM job WHERE status IN ('queued','running') LIMIT 1").fetchone():
+                raise HTTPException(409, '唯一worker已有任务，空闲后再显式准备；不叠加慢日历任务')
+            attempted = monitor._json(connection, CALENDAR_ATTEMPT_KEY, {})
+            if attempted.get('date') == day and attempted.get('attempted') and not _calendar(connection, day, include_closed=True):
+                raise HTTPException(409, '今日日历来源尝试授权已使用且未就绪；不再次联网，下一交易日需重新明确准备')
+            identifier = new_id('job')
+            deadline = min(observed + timedelta(seconds=30), observed.replace(hour=15, minute=0, second=0, microsecond=0))
+            params = {'operation': CALENDAR_OPERATION, 'version': CALENDAR_VERSION, 'date': day,
+                'created_at_ms': int(observed.timestamp() * 1000), 'deadline_at_ms': int(deadline.timestamp() * 1000),
+                'config': config, 'head': monitor._head(connection), 'source_signature': _source_signature(connection)}
+            connection.execute('''INSERT INTO job(job_id,request_key,logical_key,kind,target_date,requested_by,
+                parameters_json,parameters_hash,status,planned_batches,created_at_ms)
+                VALUES(?,?,?,'source_check',?,'manual',?,?,'queued',100,?)''',
+                (identifier, 'core-observation-calendar:' + identifier, digest(params), day, dumps(params), digest(params), now_ms()))
+            monitor._save(connection, CALENDAR_AUTH_KEY, {'date': day, 'job_id': identifier,
+                'parameters_hash': digest(params), 'state': 'queued'})
+            tasks.append_event(connection, identifier, 'queued', '已显式登记今日验证日历准备；不采股票、不打开分钟开关')
+    return tasks.task_view(identifier)
+
+
+def calendar_committed(connection, job):
+    receipt = monitor._json(connection, CALENDAR_KEY, {})
+    params = json.loads(job['parameters_json'])
+    return (receipt.get('job_id') == job['job_id'] and receipt.get('date') == params.get('date')
+        and receipt.get('state') == 'ready' and isinstance(receipt.get('source_sha256'), str)
+        and len(receipt['source_sha256']) == 64 and isinstance(receipt.get('days'), list))
+
+
+def stop_calendar(connection, job, reason):
+    auth = monitor._json(connection, CALENDAR_AUTH_KEY, {})
+    if auth.get('job_id') == job['job_id']:
+        monitor._save(connection, CALENDAR_AUTH_KEY, {**auth, 'state': 'stopped', 'reason': reason})
+
+
+def claim_calendar_rejection(connection, job, *, at_ms):
+    try:
+        params = json.loads(job['parameters_json'])
+        auth = monitor._json(connection, CALENDAR_AUTH_KEY, {})
+        if (job['kind'] != 'source_check' or job['requested_by'] != 'manual'
+                or params.get('operation') != CALENDAR_OPERATION or params.get('version') != CALENDAR_VERSION
+                or job['parameters_hash'] != digest(params) or auth.get('parameters_hash') != digest(params)
+                or auth.get('job_id') != job['job_id'] or auth.get('date') != params.get('date')
+                or job['target_date'] != params.get('date') or auth.get('state') not in ('queued', 'running')
+                or type(params.get('created_at_ms')) is not int or type(params.get('deadline_at_ms')) is not int
+                or not 0 < params['deadline_at_ms'] - params['created_at_ms'] <= 30_000):
+            return '日历准备缺少原显式授权或冻结参数不一致'
+        observed = datetime.fromtimestamp(at_ms / 1000, CHINA)
+        if (not params['created_at_ms'] <= at_ms < params['deadline_at_ms']
+                or observed.date().isoformat() != params['date'] or observed.weekday() >= 5
+                or observed.strftime('%H:%M') >= '15:00'):
+            return '日历准备已错过原当日有界窗口，不自动继续或跨日补跑'
+        if (_config(connection) != params['config'] or monitor._head(connection) != params['head']
+                or _source_signature(connection) != params['source_signature']):
+            return '日历准备期间来源、核心设置或已发布代际已变化'
+        allowed, reason = monitor._preconditions(connection, observed)
+        if not allowed:
+            return reason
+    except (KeyError, TypeError, ValueError):
+        return '日历准备原授权证据无效'
+    return None
+
+
+def execute_calendar(job):
+    """One short-stage-timeout request, outside all SQLite write transactions.
+
+    httpx stage timeouts are not a hard wall-clock interruption. Guards reject
+    late results; this does not make the sole worker preemptible.
+    """
+    params = json.loads(job['parameters_json'])
+    def guard(connection=None):
+        def check(current):
+            leased = current.execute('SELECT status,lease_owner,parameters_hash FROM job WHERE job_id=?', (job['job_id'],)).fetchone()
+            if not job.get('lease_owner') or not leased or leased['status'] != 'running' or leased['lease_owner'] != job['lease_owner']:
+                raise tasks.TaskCancelled()
+            if leased['parameters_hash'] != digest(params):
+                raise ValueError('日历准备任务数据库冻结参数已变化')
+            require_business_unlocked(current)
+            reason = claim_calendar_rejection(current, job, at_ms=int(now_china().timestamp() * 1000))
+            if reason:
+                raise ValueError(reason)
+        if connection is not None:
+            return check(connection)
+        with connect() as current:
+            check(current)
+    guard()
+    if params.get('operation') != CALENDAR_OPERATION or params.get('version') != CALENDAR_VERSION:
+        raise ValueError('日历准备版本不受支持')
+    with connect() as connection:
+        ready = _calendar(connection, params['date'], include_closed=True)
+    try:
+        receipt = dict(ready) if ready else None
+        if receipt is None:
+            # Persist before transport: a crash or denied source never grants
+            # another request to a recovered task or a second explicit click.
+            with connect() as connection:
+                connection.execute('BEGIN IMMEDIATE')
+                guard(connection)
+                attempted = monitor._json(connection, CALENDAR_ATTEMPT_KEY, {})
+                if attempted.get('date') == params['date'] and attempted.get('attempted'):
+                    raise ValueError('今天日历来源请求已使用，不重复或重试')
+                monitor._save(connection, CALENDAR_ATTEMPT_KEY, {'date': params['date'], 'job_id': job['job_id'],
+                    'attempted': True, 'request_count': 0, 'reservation': 'consumed_before_transport'})
+            from app.services.source_service import client
+            from app.services.noon_collection import canonical, contains_secret, items, trading_days
+            adapter = client('fuyao')
+            timeout = httpx.Timeout(5.)
+            attempts = 0
+            def before_attempt():
+                nonlocal attempts
+                guard()
+                if attempts:
+                    raise ValueError('日历准备仅允许一次实际来源请求')
+                with connect() as connection:
+                    connection.execute('BEGIN IMMEDIATE')
+                    guard(connection)
+                    monitor._save(connection, CALENDAR_ATTEMPT_KEY, {'date': params['date'], 'job_id': job['job_id'],
+                        'attempted': True, 'request_count': 1, 'reservation': 'transport_attempt_started'})
+                guard()
+                remaining = (params['deadline_at_ms'] - int(now_china().timestamp() * 1000)) / 1000
+                for part in ('connect', 'read', 'write', 'pool'):
+                    setattr(timeout, part, min(5., remaining))
+                attempts += 1
+            body = adapter.request('/api/a-share/calendar/trading-days', before_attempt=before_attempt, max_attempts=1, timeout=timeout)
+            guard()
+            if contains_secret(body, getattr(adapter, 'key', None)):
+                raise ValueError('日历来源疑似回显凭据，不保存响应')
+            encoded = canonical(body)
+            rows = items(body)
+            if (len(encoded) > 256 * 1024 or not isinstance(body, dict) or type(body.get('code')) is not int or body['code'] != 0
+                    or rows is None or not 0 < len(rows) <= 4096):
+                raise ValueError('日历来源业务码、结构或容量未通过核验')
+            days = trading_days(body)
+            if not days or not days[0] <= params['date'] <= days[-1]:
+                raise ValueError('日历来源范围未覆盖今日，不能推定今日交易或休市')
+            receipt = {'date': params['date'], 'state': 'ready', 'source_id': 'fuyao', 'days': days,
+                'source_sha256': digest(body), 'source_payload': body, 'received_at_ms': int(now_china().timestamp() * 1000),
+                'source_time_ms': None, 'request_count': attempts, 'is_trading_day': params['date'] in days}
+        receipt.update(job_id=job['job_id'], preparation_version=CALENDAR_VERSION, reused=bool(ready))
+        with connect() as connection:
+            connection.execute('BEGIN IMMEDIATE')
+            guard(connection)
+            monitor._save(connection, CALENDAR_KEY, receipt)
+            auth = monitor._json(connection, CALENDAR_AUTH_KEY, {})
+            monitor._save(connection, CALENDAR_AUTH_KEY, {**auth, 'state': 'ready'})
+            # The current-day pointer will advance tomorrow. Keep this exact
+            # accepted receipt with its original job so a standard SQLite
+            # backup still contains the evidence behind historical samples.
+            tasks.append_event(connection, job['job_id'], 'core_calendar_receipt',
+                '本次验证日历回执及来源证据已留存；不授予分钟采样开关', details={'calendar': receipt})
+        tasks.finish(job['job_id'], 'succeeded', '今日验证日历已准备；未采股票，分钟开关保持原值', lease_owner=job.get('lease_owner'))
+    except (tasks.TaskCancelled, tasks.TaskPaused):
+        raise
+    except Exception:
+        with connect() as connection:
+            stop_calendar(connection, job, '本次日历准备未完成，未自动重试或启用分钟')
+        raise
+
+
+def _preflight(connection, at, config):
+    allowed, reason = monitor._preconditions(connection, at)
+    if not allowed:
+        raise ValueError(reason)
+    day = at.date().isoformat()
+    receipt = _calendar(connection, day)
+    if not receipt:
+        if _calendar(connection, day, include_closed=True):
+            raise ValueError('来源正式日历已核验今天非交易日，不启动核心分钟验证')
+        raise ValueError('当天正式交易日历未核验；分钟快路径不联网补日历，不补采错过时段')
+    position = receipt['days'].index(day)
+    head = monitor._head(connection)
+    if not position or head['business_date'] != receipt['days'][position - 1]:
+        raise ValueError('严格前一市场交易日行情尚未发布，核心验证不启动')
+    return head, receipt, _members(connection, config, day)
+
+
+def acceptance():
+    return {'state': 'not_live_validated', 'mode': 'validation_only', 'minute_signals_verified': False,
+        'non_preemptive_worker': True, 'soft_confirmation_enabled': False,
+        'reason': '仅采样质量与连续批次验证；长任务不可抢占，不能保证每分钟到达，不生成参与或弱转强信号',
+        'interval_seconds': 60, 'creation_window_seconds': CREATION_SECONDS, 'capture_window_seconds': CAPTURE_SECONDS,
+        'slots': len(SLOTS), 'max_stocks': MAX_STOCKS, 'max_quote_requests_per_slot': 1,
+        'source_clock': '来源批次、本机接收与单股时刻分别保留；单股时刻缺失不补造',
+        'must_measure': ['schedule_lag_ms', 'provider_elapsed_ms', 'source_age_ms', 'persistence_elapsed_ms', 'missed_slots', 'rate_limits']}
+
+
+def read_settings():
+    with connect() as connection:
+        config = _config(connection)
+    return {**config, 'acceptance': acceptance()}
+
+
+def save_settings(payload):
+    expected = {'expected_revision', 'enabled', 'mode', 'instrument_ids'}
+    if (not isinstance(payload, dict) or set(payload) != expected
+            or type(payload.get('expected_revision')) is not int or payload['expected_revision'] < 0
+            or type(payload.get('enabled')) is not bool or payload.get('mode') != 'validation_only'
+            or not isinstance(payload.get('instrument_ids'), list) or len(payload['instrument_ids']) > MAX_STOCKS
+            or len(set(map(str, payload['instrument_ids']))) != len(payload['instrument_ids'])):
+        raise HTTPException(422, '需要完整核心验证开关、当前版本及最多5只去重名单；不支持生产模式或改动60秒间隔')
+    for symbol in payload['instrument_ids']:
+        if domain.symbol_scope(symbol) != 'mainboard_core':
+            raise HTTPException(422, '创业板套利与主板核心分开；本分钟验证仅接受主板核心')
+    if payload['enabled'] and not payload['instrument_ids']:
+        raise HTTPException(422, '启用核心验证至少选择1只、最多5只研究候选')
+    with connect() as connection:
+        connection.execute('BEGIN IMMEDIATE')
+        require_business_unlocked(connection)
+        old = _config(connection)
+        if old['revision'] != payload['expected_revision']:
+            raise HTTPException(409, '核心验证配置已变化，请重新读取')
+        new = {key: payload[key] for key in ('enabled', 'mode', 'instrument_ids')}
+        new.update(revision=old['revision'], interval_seconds=60)
+        if new['enabled']:
+            allowed, reason = monitor._preconditions(connection, now_china())
+            if not allowed:
+                raise HTTPException(409, reason)
+            try:
+                _members(connection, new, now_china().date().isoformat())
+            except ValueError as error:
+                raise HTTPException(409, str(error)) from error
+        if old != new:
+            new['revision'] += 1
+            monitor._save(connection, CONFIG_KEY, new)
+    return {**new, 'acceptance': acceptance()}
+
+
+def evaluate_sample(quote, previous=None, *, trade_date, slot_key, scheduled_at_ms, deadline_at_ms,
+                    config_revision, plan_signature):
+    """Pure freshness/continuity reducer; deliberately never confirms a trade.
+
+    Distinct batch timestamps prove distinct source responses, not a continuous
+    per-security trade path. Invalid, duplicate and missing samples break the
+    soft continuity; a retained high-water mark rejects replay after a gap.
+    """
+    if (slot_key not in SLOT_POSITIONS or type(config_revision) is not int or config_revision < 1
+            or not isinstance(plan_signature, str) or not plan_signature
+            or type(scheduled_at_ms) is not int or type(deadline_at_ms) is not int
+            or deadline_at_ms - scheduled_at_ms != CAPTURE_SECONDS * 1000):
+        raise ValueError('核心验证冻结时段或规则身份无效')
+    scheduled = datetime.fromtimestamp(scheduled_at_ms / 1000, CHINA)
+    if scheduled.date().isoformat() != trade_date or scheduled.strftime('%H:%M') != slot_key or scheduled.second or scheduled.microsecond:
+        raise ValueError('核心验证日期与分钟时段不一致')
+    quote = quote if isinstance(quote, dict) else {}
+    previous = previous if isinstance(previous, dict) else {}
+    source = quote.get('source_id', 'fuyao')
+    same = (previous.get('trade_date') == trade_date and previous.get('instrument_id') == quote.get('instrument_id')
+            and previous.get('source_id') == source)
+    prior = previous if same else {}
+    fingerprint = digest({k: quote.get(k) for k in ('instrument_id', 'source_id', 'price_basis',
+        'latest_price', 'change_pct', 'open', 'high', 'low', 'volume', 'turnover', 'previous_close', 'quote_time_ms')})
+    stamp, received, own = (quote.get(k) for k in ('source_time_ms', 'received_at_ms', 'quote_time_ms'))
+    reason = None
+    if (quote.get('valid') is not True or quote.get('trade_date') != trade_date or quote.get('price_basis') != 'none'
+            or not isinstance(quote.get('instrument_id'), str) or not monitor.SYMBOL.fullmatch(quote['instrument_id'])
+            or not isinstance(source, str) or not source
+            or type(quote.get('latest_price')) not in (int, float) or not math.isfinite(quote['latest_price']) or quote['latest_price'] <= 0):
+        reason = 'invalid_quote'
+    elif type(stamp) is not int or type(received) is not int:
+        reason = 'missing_source_clock'
+    elif not scheduled_at_ms <= received < deadline_at_ms:
+        reason = 'outside_capture_window'
+    elif not scheduled_at_ms <= stamp < deadline_at_ms or stamp > received + 5000:
+        reason = 'stale_or_future_source'
+    elif own is not None and (type(own) is not int or not scheduled_at_ms <= own < deadline_at_ms or own > min(stamp, received) + 5000):
+        reason = 'stale_or_invalid_security_clock'
+    elif type(prior.get('last_source_time_ms')) is int and stamp <= prior['last_source_time_ms']:
+        reason = 'same_time_conflict' if stamp == prior['last_source_time_ms'] and fingerprint != prior.get('last_sample_fingerprint') else 'duplicate_or_reordered_source'
+    valid = reason is None
+    continuous = (valid and prior.get('valid') is True and prior.get('config_revision') == config_revision
+        and prior.get('plan_signature') == plan_signature and prior.get('slot_key') in SLOT_POSITIONS
+        and SLOT_POSITIONS[slot_key] == SLOT_POSITIONS[prior['slot_key']] + 1)
+    return {'version': VERSION, 'trade_date': trade_date, 'slot_key': slot_key,
+        'instrument_id': quote.get('instrument_id'), 'source_id': source, 'config_revision': config_revision,
+        'plan_signature': plan_signature, 'valid': valid, 'reason': reason,
+        'continuity': 'continuous_batch_samples' if continuous else 'reseeded' if valid else 'unknown',
+        'distinct_batch_samples': prior.get('distinct_batch_samples', 0) + 1 if continuous else 1 if valid else 0,
+        'last_source_time_ms': stamp if valid else prior.get('last_source_time_ms'),
+        'last_sample_fingerprint': fingerprint if valid else prior.get('last_sample_fingerprint'),
+        'source_time_ms': stamp, 'received_at_ms': received, 'quote_time_ms': own,
+        'clock_quality': 'unknown' if not valid else 'security_time' if own is not None else 'batch_time_only',
+        'source_age_ms': received - stamp if type(received) is int and type(stamp) is int else None,
+        'signal_status': 'not_evaluated', 'minute_signals_verified': False}
+
+
+def tick_automatic(*, at=None, monotonic=None):
+    """Idle-worker hook only; never preempts or stacks behind an active task."""
+    global _next_check
+    clock = time.monotonic() if monotonic is None else monotonic
+    if clock < _next_check:
+        return None
+    _next_check = clock + 2
+    observed = _local(at or now_china())
+    slot = slot_at(observed, creation=True)
+    if not slot:
+        return None
+    day = observed.date().isoformat()
+    with connect() as connection:
+        connection.execute('BEGIN IMMEDIATE')
+        config = _config(connection)
+        if not config['enabled'] or connection.execute("SELECT 1 FROM job WHERE status IN ('queued','running') LIMIT 1").fetchone():
+            return None
+        require_business_unlocked(connection)
+        if connection.execute('SELECT 1 FROM core_observation_sample_batch WHERE trade_date=? AND slot_key=?', (day, slot['key'])).fetchone():
+            return None
+        try:
+            head, calendar, members = _preflight(connection, observed, config)
+        except ValueError:
+            return None
+        current = _local(now_china())
+        if slot_at(current, creation=True) != slot:
+            return None
+        batch_id, job_id = new_id('core-sample'), new_id('job')
+        params = {'operation': OPERATION, 'version': VERSION, 'batch_id': batch_id, 'date': day,
+            'slot_key': slot['key'], 'scheduled_at_ms': int(slot['scheduled_at'].timestamp() * 1000),
+            'deadline_at_ms': int(slot['deadline_at'].timestamp() * 1000), 'config': config, 'head': head,
+            'members': members, 'plan_signature': digest(members), 'calendar_sha256': calendar['source_sha256']}
+        request_key = f'core-observation-sample:{day}:{slot["key"]}'
+        if connection.execute('SELECT 1 FROM job WHERE request_key=?', (request_key,)).fetchone():
+            return None
+        connection.execute('''INSERT INTO job(job_id,request_key,logical_key,kind,target_date,requested_by,
+            parameters_json,parameters_hash,status,planned_batches,created_at_ms)
+            VALUES(?,?,?,'source_check',?,'automatic',?,?,'queued',100,?)''',
+            (job_id, request_key, digest(params), day, dumps(params), digest(params), now_ms()))
+        connection.execute('''INSERT INTO core_observation_sample_batch(batch_id,job_id,trade_date,slot_key,
+            scheduled_at_ms,deadline_at_ms,config_revision,requested_count,status) VALUES(?,?,?,?,?,?,?,?,'queued')''',
+            (batch_id, job_id, day, slot['key'], params['scheduled_at_ms'], params['deadline_at_ms'], config['revision'], len(members)))
+        tasks.append_event(connection, job_id, 'queued', '核心一分钟验证已冻结；仅验证采样，不生成交易信号')
+    return job_id
+
+
+def _guard(connection, job, params, *, window=True):
+    leased = connection.execute('SELECT status,lease_owner,parameters_hash FROM job WHERE job_id=?', (job['job_id'],)).fetchone()
+    if not job.get('lease_owner') or not leased or leased['status'] != 'running' or leased['lease_owner'] != job.get('lease_owner'):
+        raise tasks.TaskCancelled()
+    if leased['parameters_hash'] != digest(params):
+        raise ValueError('核心采样任务冻结参数不一致')
+    require_business_unlocked(connection)
+    config = _config(connection)
+    if config != params['config'] or not config['enabled'] or monitor._head(connection) != params['head']:
+        raise ValueError('核心验证配置或已发布代际已变化，本轮不发布旧结果')
+    if _members(connection, config, params['date']) != params['members']:
+        raise ValueError('核心候选研究修订已变化，本轮不发布旧结果')
+    calendar = _calendar(connection, params['date'])
+    if not calendar or calendar['source_sha256'] != params['calendar_sha256']:
+        raise ValueError('原交易日历证据已变化')
+    current = _local(now_china())
+    if current.date().isoformat() != params['date']:
+        raise ValueError('核心验证不跨日补采')
+    if window and not params['scheduled_at_ms'] <= int(current.timestamp() * 1000) < params['deadline_at_ms']:
+        raise ValueError('核心验证分钟窗口已错过，不追赶补采')
+
+
+def claim_rejection(connection, job, *, at_ms):
+    """SQLite-only admission, called inside the ordinary task lease transaction.
+
+    The public generic task creator cannot authorize this operation. Only a
+    matching batch registered by tick_automatic is eligible, in its original
+    minute and with the original research/configuration/calendar freeze.
+    """
+    try:
+        params = json.loads(job['parameters_json'])
+        if (job['kind'] != 'source_check' or job['requested_by'] != 'automatic'
+                or params.get('operation') != OPERATION or params.get('version') != VERSION
+                or job['parameters_hash'] != digest(params)):
+            return '核心采样缺少唯一worker登记授权或原冻结参数不一致'
+        batch = connection.execute('SELECT * FROM core_observation_sample_batch WHERE job_id=?', (job['job_id'],)).fetchone()
+        if (not batch or batch['batch_id'] != params['batch_id'] or batch['status'] != 'queued'
+                or (batch['trade_date'], batch['slot_key'], batch['scheduled_at_ms'], batch['deadline_at_ms'], batch['config_revision'], batch['requested_count']) !=
+                (params['date'], params['slot_key'], params['scheduled_at_ms'], params['deadline_at_ms'], params['config']['revision'], len(params['members']))
+                or job['request_key'] != f'core-observation-sample:{params["date"]}:{params["slot_key"]}'):
+            return '核心分钟批次不存在、已执行或登记身份不一致'
+        if not params['scheduled_at_ms'] <= at_ms < params['deadline_at_ms']:
+            return '核心分钟窗口已错过，不恢复旧档或追赶补采'
+        observed = datetime.fromtimestamp(at_ms / 1000, CHINA)
+        slot = slot_at(observed)
+        if not slot or slot['key'] != params['slot_key'] or observed.date().isoformat() != params['date']:
+            return '核心采样不是原合法分钟'
+        config = _config(connection)
+        if config != params['config'] or not config['enabled']:
+            return '原核心采样开关或配置版本已变化'
+        head, calendar, members = _preflight(connection, observed, config)
+        if head != params['head'] or members != params['members'] or calendar['source_sha256'] != params['calendar_sha256']:
+            return '原核心研究、行情或日历冻结已变化'
+    except (KeyError, TypeError, ValueError, HTTPException):
+        return '核心采样原登记或冻结证据无效，不重新取数'
+    return None
+
+
+def execute_capture(job):
+    params = json.loads(job['parameters_json'])
+    if params.get('operation') != OPERATION or params.get('version') != VERSION:
+        raise ValueError('不支持的核心采样冻结版本')
+    batch_id = params['batch_id']
+    try:
+        with connect() as connection:
+            batch = connection.execute('SELECT * FROM core_observation_sample_batch WHERE batch_id=? AND job_id=?', (batch_id, job['job_id'])).fetchone()
+            if not batch or (batch['trade_date'], batch['slot_key'], batch['config_revision'], batch['scheduled_at_ms'], batch['deadline_at_ms']) != (
+                    params['date'], params['slot_key'], params['config']['revision'], params['scheduled_at_ms'], params['deadline_at_ms']):
+                raise ValueError('核心验证批次不存在或冻结身份不一致')
+            if batch['status'] not in ('queued', 'running'):
+                tasks.finish(job['job_id'], 'no_change', '沿用该分钟已保存结果，不重采', lease_owner=job.get('lease_owner'))
+                return
+            _guard(connection, job, params)
+            connection.execute("UPDATE core_observation_sample_batch SET status='running' WHERE batch_id=?", (batch_id,))
+        def guard():
+            with connect() as connection:
+                _guard(connection, job, params)
+        started = time.monotonic()
+        from app.services.source_service import client
+        result = collect_quotes(params['config']['instrument_ids'], day=params['date'],
+            scheduled_at=datetime.fromtimestamp(params['scheduled_at_ms'] / 1000, CHINA),
+            deadline_at=datetime.fromtimestamp(params['deadline_at_ms'] / 1000, CHINA),
+            adapter=client('fuyao'), guard=guard, now=now_china)
+        provider_elapsed_ms = round((time.monotonic() - started) * 1000)
+        if result['request_count'] > 1:
+            raise ValueError('核心验证超过单批来源请求预算')
+        states = []
+        with connect() as connection:
+            for symbol in params['config']['instrument_ids']:
+                previous = connection.execute('''SELECT s.state_json FROM core_observation_sample_batch b
+                    JOIN core_observation_sample s ON s.batch_id=b.batch_id AND s.instrument_id=?
+                    WHERE b.trade_date=? AND b.slot_key<? ORDER BY b.slot_key DESC LIMIT 1''',
+                    (symbol, params['date'], params['slot_key'])).fetchone()
+                quote = {**result['quotes_by_id'][symbol], 'source_id': 'fuyao'}
+                state = evaluate_sample(quote, json.loads(previous[0]) if previous else None,
+                    trade_date=params['date'], slot_key=params['slot_key'], scheduled_at_ms=params['scheduled_at_ms'],
+                    deadline_at_ms=params['deadline_at_ms'], config_revision=params['config']['revision'], plan_signature=params['plan_signature'])
+                states.append((symbol, quote, state))
+        valid = sum(state['valid'] for _, _, state in states)
+        status = 'succeeded' if valid == len(states) else 'partial'
+        result['pilot'] = {'acceptance': acceptance(), 'valid_count': valid,
+            'schedule_lag_ms': round((datetime.fromisoformat(result['collected_start_at']).timestamp() * 1000) - params['scheduled_at_ms']),
+            'provider_elapsed_ms': provider_elapsed_ms, 'persistence_elapsed_ms': None}
+        if len(dumps(result).encode()) > 524288:
+            raise ValueError('核心采样证据超过有界存储容量，未保存部分原件')
+        with connect() as connection:
+            connection.execute('BEGIN IMMEDIATE')
+            _guard(connection, job, params, window=False)
+            for symbol, quote, state in states:
+                connection.execute('''INSERT INTO core_observation_sample(sample_id,batch_id,instrument_id,
+                    source_time_ms,received_at_ms,quote_time_ms,quote_json,state_json,observed_at_ms)
+                    VALUES(?,?,?,?,?,?,?,?,?)''',
+                    (new_id('core-quote'), batch_id, symbol, quote.get('source_time_ms'), quote.get('received_at_ms'), quote.get('quote_time_ms'), dumps(quote), dumps(state), now_ms()))
+            connection.execute('''UPDATE core_observation_sample_batch SET status=?,capture_json=?,completed_at_ms=?,reason=? WHERE batch_id=?''',
+                (status, dumps(result), now_ms(), None if valid == len(states) else '部分分钟样本无效或过期，未做连续确认', batch_id))
+        tasks.finish(job['job_id'], status, f'核心验证采样已保存：{valid}/{len(states)}只；未生成参与信号', lease_owner=job.get('lease_owner'))
+    except (tasks.TaskPaused, tasks.TaskCancelled):
+        raise
+    except Exception as error:
+        with connect() as connection:
+            connection.execute('''UPDATE core_observation_sample_batch SET status=?,completed_at_ms=?,reason=?
+                WHERE batch_id=? AND job_id=? AND status IN ('queued','running')''',
+                ('skipped' if isinstance(error, ValueError) else 'failed', now_ms(), str(error) if isinstance(error, ValueError) else '核心验证采样失败', batch_id, job['job_id']))
+        raise
+
+
+def read_status(day=None):
+    day = domain.valid_day(day or now_china().date().isoformat())
+    observed = _local(now_china())
+    with connect() as connection:
+        config = _config(connection)
+        latest = connection.execute('SELECT * FROM core_observation_sample_batch WHERE trade_date=? ORDER BY slot_key DESC LIMIT 1', (day,)).fetchone()
+        samples = connection.execute('SELECT quote_json,state_json FROM core_observation_sample WHERE batch_id=? ORDER BY instrument_id', (latest['batch_id'],)).fetchall() if latest else []
+        calendar_ready = _calendar(connection, day) is not None
+        calendar_state = 'ready' if calendar_ready else 'closed' if _calendar(connection, day, include_closed=True) else 'unknown'
+        calendar_auth = monitor._json(connection, CALENDAR_AUTH_KEY, {})
+        attempt = monitor._json(connection, CALENDAR_ATTEMPT_KEY, {})
+        state, reason = 'disabled', '核心分钟验证未启用；读取页面不采集行情'
+        if day != observed.date().isoformat():
+            state, reason = 'historical', '只读该日已留存采样；不补造历史分钟'
+        elif config['enabled']:
+            try:
+                _preflight(connection, observed, config)
+                state, reason = 'validation_only', acceptance()['reason']
+            except ValueError as error:
+                state, reason = 'blocked', str(error)
+    expected_slot = observed.strftime('%H:%M') if observed.weekday() < 5 and observed.strftime('%H:%M') in SLOT_POSITIONS else None
+    if state == 'historical':
+        fresh, fresh_label = 'historical', '历史证据，不表示当前行情'
+    elif state in ('disabled', 'blocked'):
+        fresh, fresh_label = state, reason
+    elif expected_slot is None:
+        fresh, fresh_label = 'outside_sampling_minute', '当前不在核心采样分钟，保留原样本'
+    elif not latest or latest['slot_key'] != expected_slot:
+        fresh, fresh_label = 'missing_current_minute', '缺少当前分钟样本，不能沿用旧价作连续确认'
+    elif latest['status'] in ('queued', 'running'):
+        fresh, fresh_label = 'pending', '当前分钟仍待采样核验'
+    elif latest['status'] in ('succeeded', 'partial'):
+        fresh, fresh_label = 'current', '当前分钟已留存样本，逐股核验状态另列'
+    else:
+        fresh, fresh_label = 'unknown', '当前分钟采样未完成，保持未知'
+    public_samples = []
+    for row in samples:
+        quote, original_state = json.loads(row['quote_json']), json.loads(row['state_json'])
+        public_samples.append({'quote': quote, 'state': original_state,
+            'current_valid': fresh == 'current' and original_state.get('valid') is True,
+            'current_reason': original_state.get('reason') if fresh == 'current' else fresh_label})
+    return {'date': day, 'state': state, 'reason': reason, 'settings': config, 'acceptance': acceptance(),
+        'freshness': {'state': fresh, 'label': fresh_label, 'expected_slot_key': expected_slot,
+            'last_slot_key': latest['slot_key'] if latest else None},
+        'calendar_ready': calendar_ready, 'calendar_state': calendar_state,
+        'calendar_preparation': {'task_id': calendar_auth.get('job_id'), 'state': calendar_auth.get('state'),
+            'request_count': attempt.get('request_count', 0) if attempt.get('date') == day else 0}
+            if calendar_auth.get('date') == day else None,
+        'last_batch': {k: latest[k] for k in ('batch_id', 'slot_key', 'status', 'completed_at_ms', 'reason')} if latest else None,
+        'samples': public_samples}

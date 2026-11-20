@@ -1,0 +1,175 @@
+"""Offline standard backup/restore closure and minute capability revocation."""
+from copy import deepcopy
+import hashlib
+import json
+from pathlib import Path
+
+import pytest
+
+from backup import connect_sqlite, perform_backup, sha
+from restore import perform_restore, verify_backup
+from test_deployment import source
+
+ROOT = Path(__file__).resolve().parents[1]
+CONFIG = 'core-observation-sampling-v1'
+
+
+def dumps(value):
+    return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(',', ':'))
+
+
+def setup_core(source, enabled=True):
+    config = {'enabled': enabled, 'mode': 'validation_only', 'revision': 4,
+              'interval_seconds': 60, 'instrument_ids': ['600001.SH']}
+    files = []
+    with connect_sqlite(source / 'business/app.sqlite3') as connection:
+        connection.executescript((ROOT / 'backend/app/migrations/003_platform.sql').read_text())
+        connection.executescript((ROOT / 'backend/app/migrations/049_core_observation.sql').read_text())
+        connection.execute('INSERT INTO platform_setting VALUES(?,?,1)', (CONFIG, dumps(config)))
+        connection.execute("""INSERT INTO job(job_id,request_key,logical_key,kind,target_date,parameters_json,parameters_hash,status,created_at_ms)
+            VALUES('core-minute','core-minute','core-minute','source_check','2026-10-19',? ,?,'queued',1)""",
+            (dumps({'operation': 'core_observation_sample'}), 'a' * 64))
+        connection.execute("""INSERT INTO core_observation_sample_batch(batch_id,job_id,trade_date,slot_key,
+            scheduled_at_ms,deadline_at_ms,config_revision,requested_count,status)
+            VALUES('minute-batch','core-minute','2026-10-19','09:30',1000,21000,4,1,'queued')""")
+        for table in ('core_observation_snapshot', 'core_observation_session_plan', 'core_observation_discovery'):
+            day = '2026-10-20' if table.endswith('session_plan') else '2026-10-19'
+            version = 'core-observation-discovery-v1' if table.endswith('discovery') else 'core-observation-v1'
+            identity = 'test-' + table
+            payload = {'date': day, 'version': version, 'candidates': [], 'market_snapshot_id': 'fixture'}
+            market, suggestions = {'date': day, 'state': 'unknown'}, {'date': day, 'suggestions': []}
+            if table.endswith('discovery'):
+                payload = {'date': day, 'version': version, 'market': market, 'discovery': suggestions}
+            encoded = dumps(payload).encode()
+            checksum = hashlib.sha256(encoded).hexdigest()
+            relative = f'core-observation/{day}/{checksum}.json'
+            path = source / 'published' / relative
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(encoded)
+            file = dumps({'root': 'published', 'path': relative, 'sha256': checksum, 'bytes': len(encoded)})
+            common = (identity, day, version, 'fixture', 'bars')
+            if table.endswith('discovery'):
+                connection.execute(f'INSERT INTO {table} VALUES(?,?,?,?,?,?,?,?,?,?,?)',
+                    (*common, 'b' * 64, 'c' * 64, file, dumps(market), dumps(suggestions), 1))
+            elif table.endswith('session_plan'):
+                connection.execute(f'''INSERT INTO {table}(snapshot_id,session_date,version,market_snapshot_id,primary_snapshot_id,
+                    pool_sha256,input_sha256,source_fingerprint,file_json,projection_json,published_at_ms,basis_date,created_at_ms)
+                    VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)''', (*common, 'a' * 64, 'b' * 64, 'c' * 64, file, encoded.decode(), 1, '2026-10-19', 1))
+            else:
+                connection.execute(f'INSERT INTO {table} VALUES(?,?,?,?,?,?,?,?,?,?,?)',
+                    (*common, 'a' * 64, 'b' * 64, 'c' * 64, file, encoded.decode(), 1))
+            connection.execute("INSERT INTO retention_pin(pin_id,snapshot_id,owner_kind,owner_id,created_at_ms) VALUES(?,'bars','research',?,1)", (identity, identity))
+            files.append(relative)
+    return config, files
+
+
+@pytest.mark.parametrize('enabled', [True, False])
+def test_standard_restore_keeps_all_core_files_pins_tables_but_revokes_minute_capability(source, tmp_path, enabled):
+    config, files = setup_core(source, enabled)
+    orphan = source / 'published/core-observation/orphan-do-not-copy.json'
+    orphan.write_text('{"unused":true}')
+    bundle = tmp_path / 'core-bundle'
+    perform_backup(source, bundle)
+    manifest = verify_backup(bundle)
+    listed = {row['path'] for row in manifest['files']}
+    assert {f'published/{p}' for p in files} <= listed
+    assert 'published/core-observation/orphan-do-not-copy.json' not in listed
+    original = {p.relative_to(bundle).as_posix(): sha(p) for p in bundle.rglob('*') if p.is_file()}
+    restored = tmp_path / 'core-restored'
+    result = perform_restore(bundle, restored)
+    assert result['core_observation_sampling_disabled'] is True
+    assert result['core_observation_sampling_reset']['stopped_jobs'] == ['core-minute']
+    assert 'core-minute' not in result['paused_jobs']
+    assert {p.relative_to(bundle).as_posix(): sha(p) for p in bundle.rglob('*') if p.is_file()} == original
+    assert verify_backup(bundle) == manifest
+    with connect_sqlite(restored / 'business/app.sqlite3', 'ro') as connection:
+        actual = json.loads(connection.execute('SELECT value_json FROM platform_setting WHERE key=?', (CONFIG,)).fetchone()[0])
+        expected = deepcopy(config)
+        expected.update(enabled=False, revision=5)
+        assert actual == expected
+        assert tuple(connection.execute("SELECT status,phase,lease_owner FROM job WHERE job_id='core-minute'").fetchone()) == ('failed', 'core_sample_restored', None)
+        assert connection.execute("SELECT status FROM core_observation_sample_batch").fetchone()[0] == 'skipped'
+        for table in ('core_observation_snapshot', 'core_observation_session_plan', 'core_observation_discovery'):
+            assert connection.execute(f'SELECT count(*) FROM {table}').fetchone()[0] == 1
+        assert connection.execute("SELECT count(*) FROM retention_pin WHERE owner_kind='research'").fetchone()[0] == 3
+        assert connection.execute('PRAGMA foreign_key_check').fetchall() == []
+    for relative in files:
+        assert (restored / 'published' / relative).read_bytes() == (source / 'published' / relative).read_bytes()
+    with connect_sqlite(source / 'business/app.sqlite3', 'ro') as connection:
+        assert json.loads(connection.execute('SELECT value_json FROM platform_setting WHERE key=?', (CONFIG,)).fetchone()[0]) == config
+        assert connection.execute("SELECT status FROM job WHERE job_id='core-minute'").fetchone()[0] == 'queued'
+
+
+@pytest.mark.parametrize('damage', ['missing_file', 'changed_file', 'missing_pin', 'declared_missing_file'])
+def test_core_backup_or_restore_rejects_incomplete_dependency_closure(source, tmp_path, damage):
+    _, files = setup_core(source)
+    bundle = tmp_path / 'core-bundle'
+    if damage == 'declared_missing_file':
+        perform_backup(source, bundle)
+        path = bundle / 'published' / files[0]
+        path.unlink()
+        manifest = json.loads((bundle / 'backup-manifest.json').read_text())
+        manifest['files'] = [row for row in manifest['files'] if row['path'] != 'published/' + files[0]]
+        (bundle / 'backup-manifest.json').write_text(dumps(manifest))
+        with pytest.raises(ValueError, match='Core observation.*missing'):
+            verify_backup(bundle)
+        return
+    if damage == 'missing_file': (source / 'published' / files[0]).unlink()
+    elif damage == 'changed_file': (source / 'published' / files[0]).write_text('{}')
+    else:
+        with connect_sqlite(source / 'business/app.sqlite3') as connection:
+            connection.execute("DELETE FROM retention_pin WHERE owner_id='test-core_observation_snapshot'")
+    with pytest.raises(ValueError, match='Core observation'):
+        perform_backup(source, bundle)
+    assert not bundle.exists()
+
+
+@pytest.mark.parametrize('damage', ['revision_bool', 'production_mode', 'scope', 'interval'])
+def test_invalid_core_minute_configuration_fails_restore_without_mutating_bundle(source, tmp_path, damage):
+    config, _ = setup_core(source)
+    if damage == 'revision_bool': config['revision'] = True
+    elif damage == 'production_mode': config['mode'] = 'production'
+    elif damage == 'scope': config['instrument_ids'] = ['300001.SZ']
+    else: config['interval_seconds'] = 1
+    with connect_sqlite(source / 'business/app.sqlite3') as connection:
+        connection.execute('UPDATE platform_setting SET value_json=? WHERE key=?', (dumps(config), CONFIG))
+    bundle = tmp_path / 'invalid-core-bundle'
+    perform_backup(source, bundle)
+    before = {p.relative_to(bundle).as_posix(): sha(p) for p in bundle.rglob('*') if p.is_file()}
+    target = tmp_path / 'must-not-restore'
+    with pytest.raises(ValueError, match='Invalid core observation sampling'):
+        perform_restore(bundle, target)
+    assert not target.exists()
+    assert {p.relative_to(bundle).as_posix(): sha(p) for p in bundle.rglob('*') if p.is_file()} == before
+
+
+def test_restore_revokes_calendar_prepare_job_but_retains_its_known_receipt_and_budget(source, tmp_path):
+    setup_core(source, enabled=False)
+    body = {'code': 0, 'data': {'item': [{'date': '20261019'}]}}
+    receipt = {'date': '2026-10-19', 'state': 'ready', 'source_id': 'fuyao',
+        'source_sha256': hashlib.sha256(dumps(body).encode()).hexdigest(), 'source_payload': body,
+        'days': ['2026-10-19'], 'job_id': 'old-calendar'}
+    attempt = {'date': '2026-10-19', 'job_id': 'old-calendar', 'attempted': True, 'request_count': 1}
+    with connect_sqlite(source / 'business/app.sqlite3') as connection:
+        connection.execute("""INSERT INTO job(job_id,request_key,logical_key,kind,target_date,parameters_json,parameters_hash,status,created_at_ms)
+            VALUES('old-calendar','old-calendar','old-calendar','source_check','2026-10-19',?,?,'queued',1)""",
+            (dumps({'operation': 'core_observation_calendar'}), 'a' * 64))
+        connection.execute("INSERT INTO job_event VALUES('old-calendar',1,1,'info','core_calendar_receipt','synthetic accepted receipt',?)", (dumps({'calendar': receipt}),))
+        for key, value in [('core-observation-sampling-calendar-v1', receipt),
+            ('core-observation-calendar-attempt-v1', attempt),
+            ('core-observation-calendar-authorization-v1', {'date': '2026-10-19', 'job_id': 'old-calendar', 'state': 'queued'})]:
+            connection.execute('INSERT INTO platform_setting VALUES(?,?,1)', (key, dumps(value)))
+    bundle = tmp_path / 'calendar-bundle'
+    perform_backup(source, bundle)
+    target = tmp_path / 'calendar-restored'
+    report = perform_restore(bundle, target)
+    assert set(report['core_observation_sampling_reset']['stopped_jobs']) == {'core-minute', 'old-calendar'}
+    assert 'old-calendar' not in report['paused_jobs']
+    with connect_sqlite(target / 'business/app.sqlite3','ro') as connection:
+        values = {r[0]: json.loads(r[1]) for r in connection.execute('SELECT key,value_json FROM platform_setting')}
+        assert values['core-observation-sampling-calendar-v1'] == receipt
+        assert values['core-observation-calendar-attempt-v1'] == attempt
+        assert values['core-observation-calendar-authorization-v1']['state'] == 'stopped'
+        assert values[CONFIG]['enabled'] is False and values[CONFIG]['revision'] == 5
+        assert connection.execute("SELECT status FROM job WHERE job_id='old-calendar'").fetchone()[0] == 'failed'
+        assert json.loads(connection.execute("SELECT details_json FROM job_event WHERE job_id='old-calendar' AND stage='core_calendar_receipt'").fetchone()[0]) == {'calendar': receipt}

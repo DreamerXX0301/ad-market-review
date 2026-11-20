@@ -143,6 +143,7 @@ import {
 import type { ChartLineLabel } from "./chartLineLabelLayout";
 import {
   stockNavigationPosition,
+  stockChartDates,
   stockPayloadMatches,
   trackingEntryEvidence,
 } from "./stockNavigation";
@@ -220,6 +221,7 @@ export function CandleChart({
   onBoardPresentation,
   onViewPriceAlerts,
   initialChartTool,
+  initialPriceBasis,
   dateControls,
   noonPreview,
   noonMode = Boolean(noonPreview),
@@ -246,6 +248,7 @@ export function CandleChart({
   onBoardPresentation?: (value: { row: Row; date: string } | null) => void;
   onViewPriceAlerts?: () => void;
   initialChartTool?: StockChartTool;
+  initialPriceBasis?: "none" | "forward";
   dateControls?: ReactNode;
 }) {
   const { preferences, persistent, update, reset } = useChartPreferences();
@@ -353,7 +356,10 @@ export function CandleChart({
   }, [instrumentId, asOf, period]);
   const setTrendLayer = (layer: keyof typeof trendLayers, value: boolean) =>
     setTrendLayers((previous) => ({ ...previous, [layer]: value }));
-  const priceBasis = effectiveChartPriceBasis(preferences, isIndex);
+  const [scopedPriceBasis, setScopedPriceBasis] = useState(initialPriceBasis);
+  const priceBasis = isIndex
+    ? "none"
+    : (scopedPriceBasis ?? effectiveChartPriceBasis(preferences, isIndex));
   const [hiddenTrendItems, setHiddenTrendItems] = useState(EMPTY_LINE_IDS);
   useEffect(
     () => setHiddenTrendItems(EMPTY_LINE_IDS),
@@ -406,8 +412,11 @@ export function CandleChart({
   };
   const { showLimits, showEventBaseline } = preferences;
   const setPriceBasis = (value: string) => {
-    if (!isIndex)
-      update({ stockPriceBasis: value === "forward" ? "forward" : "none" });
+    if (!isIndex) {
+      const next = value === "forward" ? "forward" : "none";
+      if (initialPriceBasis) setScopedPriceBasis(next);
+      else update({ stockPriceBasis: next });
+    }
   };
   const instance = useRef<echarts.ECharts | null>(null);
   const zoomWindow = useRef({ start: 0, end: 100 });
@@ -3771,6 +3780,7 @@ export function StockDrawer({
     value: string;
   } | null>(null);
   const marketDates = useContext(ChartMarketDatesContext);
+  const availableChartDates = stockChartDates(marketDates, navigation, id);
   useEffect(() => {
     setDateSelection(null);
   }, [id, openedAsOf]);
@@ -3829,7 +3839,8 @@ export function StockDrawer({
     sourceBaseline && (!asOf || sourceBaseline.date <= asOf)
       ? sourceBaseline
       : undefined;
-  const hasNavigationChecks = !chartDate || chartDate === (openedAsOf || latestMarketDate);
+  const hasNavigationChecks =
+    !chartDate || chartDate === (openedAsOf || latestMarketDate);
   const entryRoundId =
     hasNavigationChecks &&
     navigation?.source === "tracking" &&
@@ -3858,7 +3869,7 @@ export function StockDrawer({
     ["stock", "equity", "a_share", "A"].includes(meta.kind || meta.asset_type),
     explicitBaseline,
     hasNavigationChecks
-      ? exactEntryChecks?.checks ?? position?.current.historicalChecks
+      ? (exactEntryChecks?.checks ?? position?.current.historicalChecks)
       : undefined,
     position ? navigation?.scopeKey : undefined,
     exactEntryChecks?.reason,
@@ -4011,13 +4022,14 @@ export function StockDrawer({
             />
           )}
           <div className="entry-header-actions">
-            {marketDates.length > 0 && (
+            {availableChartDates.length > 0 && (
               <MarketDatePicker
-                dates={marketDates}
+                dates={availableChartDates}
                 value={asOf || latestMarketDate || ""}
-                onChange={(value) =>
-                  setDateSelection({ id, openedAsOf, value })
-                }
+                onChange={(value) => {
+                  if (availableChartDates.includes(value))
+                    setDateSelection({ id, openedAsOf, value });
+                }}
                 scope="chart"
               />
             )}
@@ -4191,8 +4203,11 @@ export function StockDrawer({
             <CandleChart
               noonPreview={noonPreview}
               noonMode={Boolean(selectedSnapshot)}
-              key={id}
+              key={`${id}:${position ? navigation?.initialPriceBasis || "saved" : "saved"}`}
               instrumentId={id}
+              initialPriceBasis={
+                position ? navigation?.initialPriceBasis : undefined
+              }
               instrumentKind={meta.kind}
               asOf={asOf}
               height={660}

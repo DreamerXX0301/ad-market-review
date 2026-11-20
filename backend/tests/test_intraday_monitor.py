@@ -215,8 +215,9 @@ def test_default_get_settings_and_refresh_never_collect_or_create_jobs(monitored
     data = view.json()
     assert data['settings']['enabled'] is False and data['settings']['revision'] == 0
     assert data['settings']['interval_minutes'] == 10
+    assert data['settings']['legacy_core_plan'] is False
     if 'gainers_30d' in service.SCOPES:
-        assert data['settings']['scopes']['gainers_30d'] is True
+        assert data['settings']['scopes']['gainers_30d'] is False
     assert data['status']['state'] == 'disabled'
     for path in (BASE, BASE + '/summary', BASE + '/events'):
         assert env.client.get(path).status_code == 200

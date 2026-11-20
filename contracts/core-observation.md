@@ -1,0 +1,84 @@
+# 独立核心观察
+
+版本 `core-observation-v1`。本模块使用唯一行情worker已发布的不可变本地来源，独立于旧 `intraday-core-plan-v1`、策略跟踪、自选与手动画线。研究身份、行情事实、价格假设、盘中采样质量、收盘结果分开；没有自动买卖、仓位分配或已确认弱转强信号。旧规则历史不补成新规则当时已经存在的计划，产品不导入ignored报告中的固定案例。
+
+## 日期、范围与持续档案
+
+核心页日期独立，默认上海服务日期；显式 `date` 接受有效 `YYYY-MM-DD`。缺指定日结果返回真实空态，不以最新报价或0替代。`today_pool` 始终是实际服务日已知研究池，`research_pool` 是所选日已知池，二者分别标日期。历史日期不会自动跟随今日发布。
+
+证券必须带交易所。沪深主板 `000/001/002/003.SZ`、`600/601/603/605.SH` 属 `mainboard_core`；`300/301.SZ` 只属 `growth_arbitrage`，不进入主板候选统计。科创、北交、错配交易所及裸六位代码拒绝。该范围不等于指定日正常10%制度已核验；ST由当前冻结目录名称/显式字段形成代理，历史ST、新股特殊制度和真实持仓不充分时不得补成正常身份或可执行交易。
+
+持续档案最多200条，超限明确拒绝，归档仍保留且不因10日未入池删除。`candidate_id/instrument_id/scope/first_observed_date/created_at_ms` 固定；修改只追加事件并递增 `revision`。路径 `trend/emotion` 可同时选择。生命周期为 `trial/focus/divergence/acceleration/negative_feedback/ebb/archived`，是研究优先级，不自动认证市场龙头或参与资格。
+
+每次维护完整保存 `name/observed_date/direction/batch/paths/lifecycle/reason/evidence/falsification`。`evidence` 需要1—16条 `{date,title,detail,url?}`，链接只接受http/https，证据日期不晚于观察日期；`falsification` 为1—8条明确条件，不能只维护名字。单事件JSON最多32KiB。
+
+`knowledge_date` 与 `recorded_at_ms` 由服务记录。历史资料今天录入，即使 `observed_date` 较早，也不进入过去已知池；读取同时要求 `effective_date<=date`、`knowledge_date<=date`。新修订不能把有效日期倒退到上一修订之前。事件、已发布快照、原始样本禁止覆盖/删除；后来再修复不会抹掉原轮次失败记录。
+
+## 只读与维护接口
+
+前缀 `/api/v1/core-observation`。HTTP行情事实读取只用SQLite小投影，不联网、不打开行情对象或worker分析库、不创建任务；采样就绪检查沿用来源配置及凭据存在性核验，不读取行情。维护写业务SQLite短事务并检查业务锁。
+
+| 方法/路径 | 返回与作用 |
+| --- | --- |
+| `GET ?date=` | `date/today/revision/available_dates/available_date_count/available_dates_complete/kind/snapshot/candidates/mainboard_core/growth_arbitrage/market/directions/next_session_plan/close_result/source/research_pool/today_pool/today_pool_date/basis_snapshot/session_plan/discovery/preparation/sampling`；无快照时 `snapshot=null,candidates=[]` 并给原因 |
+| `GET /revision?date=` | `{date,today,revision}`，64位opaque摘要；日期必须有效且10字符 |
+| `GET /pool?date=` | `{date,version,items,total,reason}`，按所选日已知性读取持续研究池 |
+| `POST /pool` | 完整研究字段加 `instrument_id`；创建 `revision=1`，已有档案409，不重复开轮次 |
+| `POST /pool/{id}/events` | 完整研究字段加正整数 `expected_revision`，不再提交instrument_id；冲突409，成功追加事件 |
+| `GET /pool/{id}/history?limit=` | 最近修订及完整总数，limit 1—500，默认100；GET不修改档案 |
+| `GET /discovery?date=` | 选日或此前最近依据日的发现投影；未准备时pending、空建议 |
+| `POST /discovery/{id}/accept` | 仅 `{instrument_id,source_fingerprint}`；匹配已查看来源才创建trial档案，已有档案返回 `already_maintained`，不修改或复活归档。前端也可预填完整维护表单后由用户保存 |
+| `GET/PUT /sampling/settings` | 读取或完整保存独立试采配置，见下文；保存不采行情 |
+| `POST /sampling/prepare` | 仅 `{expected_revision}`；显式登记当前日历准备任务，不开启试采、不采股票、不接历史日期 |
+
+主视图和revision使用同一个 `_revision` 小摘要口径。摘要在同一SQLite只读事务内读取：选日daily/session记录的计数、ID、时刻，实际引用的basis快照与可用discovery记录，今日及选日事件修订向量，runtime/采样设置与相关日历小记录，选日batch状态分组及样本计数/ID/时刻。摘要不选择或解码 `projection_json/payload_json/capture_json/quote_json/state_json`，不遍历历史文件。计数和ID同时参与，新增记录即使同毫秒或ID排序较小也改变revision；同毫秒配置文本变动同样可识别。当前已启用试采还纳入worker存活布尔及来源配置身份；不以每次心跳时刻制造持续重载。未来日期快照、发现和采样不污染旧选日摘要。
+
+前端页面可见时每5秒读revision，变更再读所选日详情；隐藏/离页停止，恢复后检查，慢请求不重复叠加。此5秒是界面探针，和60秒试采及行情时效无关。主响应revision可作为首屏基线；跨事务稍后到达的采样会在下一探针触发再读，不把GET当同步行情。
+
+## 昨日事实、今日计划与不可变发布
+
+`core_observation_snapshot` 的 `trade_date` 是已发布行情依据日。日线plan的 `generated_date` 表示研究as-of日，实际生成/发布时间以 `snapshot.published_at_ms` 为准；今天回看旧日资料不代表旧日当时已经发布该计划。今日盘前/盘中使用独立 `core_observation_session_plan`：`session_date=今日`、`basis_date=严格前一市场日`，`created_at_ms` 是实际生成时刻。必须有已核验当日日历及严格前日已发布行情；不以星期推交易日，不把今天维护的对象回填昨天快照。
+
+session输入研究知识截至今日，`quote/history/facts/analysis` 价格截至昨日；`analysis.basis_date/facts.basis_date` 明示昨日，`plan.generated_date/target_date` 为今日，`plan.source_date` 为昨日。其 `close_result=null`，昨日资料另列 `basis_snapshot`。同日正式收盘发布后不再生成旧盘前计划；旧session保留档案，等待新的daily投影时保持空态。15:00后本地维护不补造新的当日session。
+
+worker冻结池成员修订、行情head、发布回执与来源指纹，事务外读有界本地行情、计算并写内容寻址JSON，再在短事务重核源/池/业务锁，保存SQLite投影及research retention pin。日线、session和发现各自不可变、幂等；源或分类在准备中变化会阻止发布，未被引用的本次派生文件可安全清理。JSON快照最大8MiB，SQLite主投影最大4MiB，发现和背景各512KiB；超限报错，不悄悄截断证据。
+
+行情原价与真实股数用于当日事实。本地结构价使用观察依据日锚的 `continuous_prices/event_affine`，不直接用较晚日期锚的供应商前复权历史；公司行动缺字段、覆盖不足、币种不符、严格前日报价缺失时可比性未知。完整K线复用正式个股行情接口按 `basis_date` 打开，公开候选history仅最近8个实际报价；完整输入源由既有不可变行情及pin封闭。指标、30市场日/年内收益及涨停次数沿用 `stock_summary` 口径；未知保留null、原因和已确认下界，不补0。
+
+## 判断、方向与发现建议
+
+纯引擎不访问市场或数据库。候选保留维护身份与事实，新增 `analysis.selection`（thesis、hypothesis_state、why_now、role_evidence、not_established），以及analysis的support、counter、falsification、participation、retention、process；另有 `plan`（生成/依据/目标日期、scenarios、confirm、invalidate、peers）。价位必须可比且窗口按严格市场日完整；前5日低、前20日高、固定MA10等是观察参照，非经过收益验证的买卖规则或最大亏损保证。
+
+候选 `board_status.source_text` 保留同日来源的几天几板描述，字段为 `{label,state,source_date,reason,window_sessions,limit_up_count,source_path}`（附source）。仅正式收盘已核sealed、同日原价和正成交量、完整事件身份/日期/价格与非隔离父记录匹配时使用已有 `retained_proof/source_board_events/board_text_for`；state为reported时只是来源文本，不等同连续高度。冲突为conflict、缺档为unknown，绝不由高度或日线推算N天M板；保护期无同源日期参照时保持unknown，不冷读补充历史。此展示版本纳入派生缓存指纹，不增加来源扫描或改变来源SHA闭包。
+
+每条证伪注明作用层、具体条件、形成日及可选价格；尚未收复与收复后再失守分开。市场负反馈只减弱环境支持，不因少量跌停变化机械触发个股订单。归档/退潮/负反馈保留历史，不因局部均线未破恢复旧资格。日线曾上冲后收跌停只说明未保持，不能补造尾盘时序、抄底时刻或分钟修复已确认。`participation_eligible` 始终false；真实竞价、分钟保持、可成交性及持仓风险预算尚未闭合。
+
+市场背景来自同代际 `market_page('emotion',basis,summary_only=True).market_outlook`，保留原stage、entry_gate、axes、事实、覆盖和 `provenance.input_fingerprint`。其沪深原口径不冒充主板专属统计，不由研究池推全市场周期。方向/批次是研究分组，不以同涨同跌证明资金带动；新主题、新批次、同股再修复不混称新市场周期。
+
+离线发现版本 `core-observation-discovery-v1`。情绪路使用完整确认ladder来源及本地原因分组，非旧outlook已截前5或核心前2；来源不完整该路unknown。趋势路独立使用全留存证券范围的严格T/T-30价块，未知端点不排名。仅正向已核端点形成相对强度观察，不据过去上涨保证延续；不写入旧1000只盘中池。合并最多30条，情绪/趋势各预留15，重复合并补位，主板优先、创业套利最多5；源内候选数、已核端点数、unknown、eligible和truncated明示。建议含代码、名称、scope、方向、路径、selection_reason、dated evidence、falsification与source fingerprint。接受是显式操作，不自动认龙、不下单、不改已维护生命周期。
+
+## 唯一worker空闲维护
+
+`core_observation_runtime.idle_maintenance()` 在已授权调度及claim后、队列仍空的唯一worker空闲分支运行。每60秒廉价核查head、池/event修订、发布回执、分类、停牌源stat及缓存指纹；未变不重建全市场发现。有queued/running任务或业务锁立即退出，guard在每步及最终SQLite提交内复核，完成时再查新维护，不能吞掉并发变更。
+
+09:25—15:05保护期不冷扫描全情绪、完整排名或长历史指标。只复用same-head且源/算法/归类匹配、实际CAS已核验的物化背景；未预热为pending/unknown。小池最多200只，试采名单最多5只优先，其余5只一批，仅读最近31市场日及动作证据；长期指标只有完整同源缓存匹配才复用，否则null。来源核验仍沿用既有签名感知的不可变SHA闭包检查，不承诺冷盘IO或实盘延迟。
+
+完整发现及长历史预热放非保护空闲；同head无新维护时只准备一次。试采启用时，本地准备还让开每分钟00—19秒接收窗和50秒后的下一分钟边界。此让位是调度余量，不是硬实时抢占或时效承诺。`preparation` 是只读运维投影，和sampling、close_result分开。
+
+## 独立60秒试采与显式日历
+
+配置键 `core-observation-sampling-v1` 默认 `{enabled:false,mode:'validation_only',revision:0,interval_seconds:60,instrument_ids:[]}`。PUT只接受完整 `{expected_revision,enabled,mode,instrument_ids}`；严格布尔、mode仅validation_only，最多5只去重当日已知、未归档主板研究候选。创业板不进入此试采；不能自动替换名单或占用旧核心2只。保存启用需正式行情、可用扶摇配置、唯一worker在线及名单合格；不就绪409。已核日历与严格前日head是实际登记/执行前提，开关已开但日历未就绪时仍为blocked且不采集。变更递增revision，保存不立即采集。
+
+试采时隙为09:30—11:29及13:00—14:59，共240档，每60秒。只在当前分钟00—14秒登记，接收限计划时刻起20秒内；不补历史、不抢占正在运行任务，不因失败/暂停/取消复制批次。每档最多一个小批、一次股票快照请求，独立batch/sample表，三时刻 `source_time_ms/received_at_ms/quote_time_ms` 分开；单股时刻缺失保持unknown。相邻批次不同时间戳只验证采样质量，不证明连续交易或买卖触发；重复、乱序、迟到及无效报价不累计保持。
+
+当前 `minute_signals_verified=false`、`signal_status='not_evaluated'`，`soft_confirmation_enabled=false`。只验证时效与批次连续性，未完成真实盘中验收，不产生弱转强或参与信号。应实测schedule/provider/source-age/persistence耗时、漏档与限流，不把CPU样例当生产验收。
+
+`POST /sampling/prepare` 只登记当前日历任务，开关可保持关闭。任务冻结head、配置revision、来源授权及最长30秒接受期限；同日已核回执可复用，否则仅一次真实日历请求，各httpx阶段超时不超过5秒，不宣称硬总墙钟中断。请求前持久化尝试授权，崩溃不增加重试许可；失败不重复联网、不把休市当交易日。日历任务不采股票，分钟快路径只读其own或既有正式回执。通用任务创建不能绕过两类operation授权；pause/retry/resume拒绝，cancel和过期批次终止，已提交样本只补任务收尾不重采。
+
+## 恢复与边界
+
+049独立保存candidate、event、daily snapshot、session plan、discovery、sample batch及sample共7表。标准备份/恢复核验三类CAS文件与SQL投影、SHA/字节和research pins；本模块不增加凭据拷贝，沿用原标准恢复与外置密钥边界。恢复保留观察证据，强制关闭分钟配置、推进配置revision、停止旧分钟/日历任务，旧分钟不续跑或重采；新授权必须由用户重新明确开启。
+
+HTTP读取、刷新、展开、检查revision均不取行情或标记成交。没有真实来源、正式日历、完整统计窗口、指定日成员、竞价/分钟、监管原文、筹码或持仓成交证据时对应字段保持unknown/未核验；不从当前题材回填历史、不由名称相似建立同题材、不把成交额当资金净流入、不将试采质量升级为盈利或可执行证明。
+
+启用试采且查看今日时，版本摘要同时覆盖当前分钟槽和交易时段边界。即使新批次没有到达，旧样本也会在下一分钟重新显示缺档；历史查看及已关闭试采不随分钟反复重载。原始样本的当时核验结果不改写。

@@ -1,0 +1,784 @@
+import assert from "node:assert/strict";
+import { createRequire } from "node:module";
+import { pathToFileURL } from "node:url";
+import { fileURLToPath } from "node:url";
+import { execFileSync } from "node:child_process";
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { build } from "vite";
+
+const require = createRequire(import.meta.url);
+async function load(file) {
+  const result = await build({
+    configFile: false,
+    root: new URL("../../../", import.meta.url).pathname,
+    logLevel: "silent",
+    build: {
+      write: false,
+      ssr: new URL(file, import.meta.url).pathname,
+      minify: false,
+    },
+  });
+  const entry = result.output.find(
+    (item) => item.type === "chunk" && item.isEntry,
+  );
+  const code = entry.code.replace(
+    /from "([^".][^"]*)"/g,
+    (_, id) =>
+      `from ${JSON.stringify(pathToFileURL(require.resolve(id)).href)}`,
+  );
+  return import(
+    "data:text/javascript;base64," + Buffer.from(code).toString("base64")
+  );
+}
+const ui = await load("./CoreObservation.tsx");
+const helper = await load("./coreObservationPresentation.ts");
+const client = await load("./coreObservationApi.ts");
+const navigationHelper = await load("./coreObservationNavigation.ts");
+assert.equal(
+  navigationHelper.coreServerDay("2026-11-19", "2026-11-20"),
+  "2026-11-20",
+);
+assert.equal(
+  navigationHelper.coreServerDay("2026-11-20", "2026-11-19"),
+  "2026-11-20",
+);
+assert.equal(navigationHelper.coreServerDay(undefined, "not-a-date"), "");
+const { default: DiscoverySuggestions } = await load(
+  "./CoreDiscoverySuggestions.tsx",
+);
+const { CoreResearchForm } = await load("./CorePoolEditor.tsx");
+const render = (Component, props) =>
+  renderToStaticMarkup(createElement(Component, props));
+const day = "2026-11-19";
+// Synthetic identities exist only in this test, never in the product pool.
+const candidate = {
+  candidate_id: "test-core-1",
+  instrument_id: "600001.SH",
+  name: "测试主板样本",
+  scope: "mainboard_core",
+  revision: 3,
+  first_observed_date: "2026-11-16",
+  observed_date: day,
+  effective_date: day,
+  knowledge_date: day,
+  recorded_at_ms: 1795046400000,
+  direction: "测试方向",
+  batch: "同股再修复研究",
+  paths: ["trend"],
+  lifecycle: "focus",
+  reason: "突破保持需要独立证据，不以入池代替价格理由。",
+  evidence: [
+    {
+      date: day,
+      title: "当日结构",
+      detail: "截至当日已知的真实字段样式",
+      url: "https://example.com/evidence",
+    },
+    { date: "2026-11-20", title: "不应提前展示", detail: "未来资料" },
+  ],
+  falsification: ["跌回已列压力之下，取消突破保持分支。"],
+  quote: {
+    date: day,
+    open: 10,
+    high: 11,
+    low: 9.8,
+    close: 10.8,
+    volume: 10000,
+    change_pct: 8,
+  },
+  facts: {
+    return_ytd_pct: null,
+    change_30d_pct: 0,
+    limit_up_ytd: null,
+    limit_up_ytd_observed: 2,
+  },
+  board_status: { date: day, consecutive: null, reason: "连板来源缺档" },
+  analysis: {
+    selection: {
+      thesis: "收盘收复已列压力，保持待确认。",
+      why_now: ["收盘高于前日高点。"],
+      role_evidence: ["仅限列出研究样本。"],
+      not_established: ["不能据单股确认新市场周期。"],
+    },
+    retention: {
+      why: "保留持续池，不依赖每天重新入选。",
+      what_changed: ["今天出现新的日线修复事实。"],
+    },
+    falsification: [
+      {
+        scope: "突破",
+        condition: "收盘跌回10.50以下，推翻突破保持分支。",
+        reference_date: "2026-11-18",
+        price: 10.5,
+        consequence: "取消这一参与分支",
+        confirmation: "分钟未接入，盘后可核验",
+        status: "等待保持确认",
+      },
+    ],
+  },
+  plan: {
+    generated_date: day,
+    target_date: "2026-11-20",
+    status: "条件研究",
+    action: "等待确认",
+    handling: "等待确认，不形成已触发买点。",
+    scenarios: [
+      {
+        label: "超预期",
+        condition: "高开仍须开盘后保持。",
+        confirmation: ["关联样本同档响应。"],
+        invalidation: ["跌回已列参照以下。"],
+        handling: ["满足条件才重新评估。"],
+      },
+    ],
+  },
+};
+
+const empty = {
+  version: "core-observation-v1",
+  date: day,
+  snapshot: null,
+  candidates: [],
+  research_pool: [],
+  market: {},
+  directions: [],
+  sampling: { state: "not_enabled", minute_signals_verified: false },
+  close_result: null,
+};
+const emptyHtml = render(ui.CoreObservationContent, { view: empty, date: day });
+assert.match(emptyHtml, /持续观察池尚为空/);
+assert.match(emptyHtml, /不会预置历史案例/);
+assert.doesNotMatch(emptyHtml, /九阳|上海电影|600001/);
+assert.match(emptyHtml, /尚无冻结观察结果/);
+
+const details = render(ui.CoreCandidateDetails, { candidate, date: day });
+assert.match(details, /证伪条件/);
+assert.match(details, /10\.50/);
+assert.match(details, /取消这一参与分支/);
+assert.match(details, /2026-11-20/);
+assert.match(details, /关联样本同档响应/);
+assert.match(details, /跌回已列参照以下/);
+assert.match(details, /满足条件才重新评估/);
+assert.match(details, /年内涨幅/);
+assert.match(details, /待核验/);
+assert.match(details, /已确认≥2次/);
+assert.match(details, /0\.00%/);
+assert.doesNotMatch(details, /不应提前展示|未来资料/);
+assert.match(details, /MA、MACD、KDJ、BOLL/);
+const sourceTextCandidate = {
+  ...candidate,
+  board_status: {
+    date: day, consecutive: 2, state: "sealed",
+    source_text: { state: "reported", label: "7天4板", source_date: day, reason: "同日已匹配来源描述" },
+  },
+};
+const sourceTextHtml = render(ui.CoreCandidateDetails, { candidate: sourceTextCandidate, date: day });
+assert.match(sourceTextHtml, /7天4板/);
+assert.match(sourceTextHtml, /2连板/);
+assert.doesNotMatch(render(ui.CoreCandidateDetails, {
+  candidate: { ...sourceTextCandidate, board_status: { ...sourceTextCandidate.board_status,
+    source_text: { ...sourceTextCandidate.board_status.source_text, source_date: "2026-11-20" } } },
+  date: day,
+}), /7天4板/);
+
+const archivedHtml = render(ui.CoreCandidateDetails, {
+  candidate: { ...candidate, lifecycle: "archived" },
+  date: day,
+});
+assert.match(archivedHtml, /原参与假设已经撤销/);
+assert.match(archivedHtml, /不自动恢复原资格/);
+
+assert.equal(helper.scopeOf("003001.SZ"), "mainboard_core");
+assert.equal(helper.scopeOf("301001.SZ"), "growth_arbitrage");
+assert.equal(helper.scopeOf("688001.SH"), null);
+assert.equal(helper.safeSourceLink("javascript:alert(1)"), undefined);
+assert.equal(
+  helper.observationMetrics(
+    { ...candidate, quote: { ...candidate.quote, date: "2026-11-18" } },
+    day,
+  ).daily.known,
+  false,
+);
+assert.equal(
+  helper.observationMetrics(
+    {
+      ...candidate,
+      facts: { return_ytd_pct: 20, return_ytd_coverage: { end: "2026-11-20" } },
+    },
+    day,
+  ).ytd.known,
+  false,
+);
+assert.equal(
+  helper.filterCandidates([{ ...candidate, lifecycle: "archived" }], {
+    direction: "",
+    path: "",
+    archived: false,
+    query: "",
+  }).length,
+  0,
+);
+const nav = helper.coreChartNavigation([candidate], day);
+assert.equal(nav.asOf, day);
+assert.equal(nav.source, "market");
+assert.equal(
+  nav.initialPriceBasis,
+  "forward",
+  "core navigation initializes only this chart scope to forward basis",
+);
+assert.equal(nav.items[0].id, candidate.instrument_id);
+assert.equal(
+  navigationHelper.coreWorkspaceDate("", {
+    data: null,
+    loading: false,
+    error: "今日日期读取失败",
+  }).state,
+  "error",
+);
+assert.match(
+  navigationHelper.coreWorkspaceDate("", {
+    data: null,
+    loading: false,
+    error: "今日日期读取失败",
+  }).reason,
+  /读取失败/,
+);
+assert.equal(
+  navigationHelper.coreWorkspaceDate("", {
+    data: null,
+    loading: true,
+    error: "",
+  }).state,
+  "loading",
+);
+assert.equal(
+  navigationHelper.coreWorkspaceDate("", {
+    data: { date: "2026-11-20" },
+    loading: false,
+    error: "",
+  }).date,
+  "2026-11-20",
+);
+assert.equal(
+  navigationHelper.coreWorkspaceDate("2026-11-18", {
+    data: null,
+    loading: false,
+    error: "失败",
+  }).date,
+  "2026-11-18",
+);
+const published = ["2026-11-17", "2026-11-18", "2026-11-19"];
+const historicalSearch = navigationHelper.coreStockSelection(
+  candidate.instrument_id,
+  "2026-11-18",
+  "2026-11-20",
+  published,
+);
+assert.equal(
+  historicalSearch.asOf,
+  "2026-11-18",
+  "historical global search cannot use a later close",
+);
+assert.equal(historicalSearch.navigation.initialPriceBasis, "forward");
+assert.equal(historicalSearch.navigation.maxChartDate, "2026-11-18");
+assert.equal(
+  navigationHelper.coreStockSelection(
+    candidate.instrument_id,
+    "2026-11-20",
+    "2026-11-20",
+    published,
+  ).asOf,
+  day,
+);
+const rejectedFutureList = navigationHelper.coreStockSelection(
+  candidate.instrument_id,
+  "2026-11-20",
+  "2026-11-20",
+  published,
+  { ...nav, asOf: "2026-11-21", items: [...nav.items, { id: "600002.SH" }] },
+);
+assert.equal(rejectedFutureList.asOf, day);
+assert.equal(
+  rejectedFutureList.navigation.items.length,
+  1,
+  "a rejected future list is not retained as historical navigation",
+);
+assert.equal(
+  navigationHelper.coreStockSelection(
+    candidate.instrument_id,
+    "2026-11-20",
+    "2026-11-20",
+    ["2026-11-17"],
+    nav,
+  ).asOf,
+  day,
+  "verified snapshot basis takes precedence over stale bootstrap dates",
+);
+assert.equal(
+  navigationHelper.coreStockSelection(
+    candidate.instrument_id,
+    "2026-11-20",
+    "2026-11-20",
+    [...published, "2026-11-21"],
+    { ...nav, asOf: "2026-11-21" },
+  ).asOf,
+  day,
+);
+assert.equal(
+  navigationHelper.coreStockSelection(
+    candidate.instrument_id,
+    "2026-11-16",
+    "2026-11-20",
+    published,
+  ),
+  null,
+);
+assert.equal(
+  navigationHelper.coreStockSelection(
+    candidate.instrument_id,
+    "",
+    undefined,
+    published,
+  ),
+  null,
+);
+
+const growth = {
+  ...candidate,
+  candidate_id: "test-growth",
+  instrument_id: "300001.SZ",
+  name: "测试套利样本",
+  scope: "growth_arbitrage",
+  paths: ["emotion"],
+};
+const viewHtml = render(ui.CoreObservationContent, {
+  view: {
+    ...empty,
+    snapshot: { snapshot_id: "test-only" },
+    candidates: [candidate, growth],
+  },
+  date: day,
+});
+assert.match(viewHtml, /主板核心观察/);
+assert.match(viewHtml, /创业板套利观察/);
+assert.match(viewHtml, /独立分区/);
+assert.match(viewHtml, /测试套利样本/);
+
+const directionHtml = render(ui.CoreDirectionOverview, {
+  view: {
+    ...empty,
+    next_session_plan: {
+      action: "观察修复",
+      target_date: "2026-11-20",
+      basis: ["当日同口径环境支持仍待复核。"],
+    },
+    directions: [
+      {
+        name: "测试方向",
+        scope: "mainboard_core",
+        basis: ["仅限已列样本。"],
+        watch: [{ name: "测试主板样本", role: "同组相对强弱观察" }],
+        old_new_cycle: {
+          old: "原批次出现结构反证。",
+          new: "同股再修复另作候选。",
+          boundary: "单股修复不认证市场新周期。",
+        },
+        confirm: ["开盘后保持参照并核对同档响应。"],
+        deny: ["原参照未收复，不能写成未来再次失守。"],
+      },
+    ],
+  },
+});
+assert.match(directionHtml, /观察修复/);
+assert.match(directionHtml, /原批次出现结构反证/);
+assert.match(directionHtml, /同股再修复另作候选/);
+assert.match(directionHtml, /原参照未收复/);
+
+const sessionHtml = render(ui.CoreObservationContent, {
+  view: {
+    ...empty,
+    date: "2026-11-20",
+    kind: "session_plan",
+    snapshot: {
+      kind: "session_plan",
+      session_date: "2026-11-20",
+      basis_date: day,
+    },
+    candidates: [candidate],
+    close_result: null,
+  },
+  date: "2026-11-20",
+});
+assert.match(sessionHtml, /当日条件计划/);
+assert.match(sessionHtml, /2026-11-19 依据日收盘/);
+assert.doesNotMatch(sessionHtml, /2026-11-20 收盘 · 元|所选日收盘事实/);
+assert.match(
+  sessionHtml,
+  /不应提前展示/,
+  "a note known on the selected session date is separate from yesterday's quote basis",
+);
+const oldWithCurrentPool = render(ui.CoreObservationContent, {
+  view: {
+    ...empty,
+    date: "2026-11-18",
+    today_pool_date: "2026-11-20",
+    today_pool: [candidate],
+  },
+  date: "2026-11-18",
+});
+assert.match(oldWithCurrentPool, /今日维护档案/);
+assert.match(oldWithCurrentPool, /不加入下方历史候选/);
+assert.match(oldWithCurrentPool, /所选日尚无当时已知的候选/);
+assert.doesNotMatch(oldWithCurrentPool, /测试主板样本研究详情/);
+const noSnapshotPool = {
+  ...empty,
+  date: "2026-11-20",
+  today: "2026-11-20",
+  kind: "no_snapshot",
+  today_pool_date: "2026-11-20",
+  research_pool: [candidate],
+};
+assert.equal(
+  navigationHelper.coreViewChartDate(noSnapshotPool, "2026-11-20", []),
+  null,
+);
+const noBasisHtml = render(ui.CoreObservationContent, {
+  view: noSnapshotPool,
+  date: "2026-11-20",
+  onStock() {},
+});
+assert.match(noBasisHtml, /<button[^>]*aria-label="打开完整K线"[^>]*disabled/);
+const withBasis = {
+  ...noSnapshotPool,
+  basis_snapshot: {
+    ...empty,
+    date: day,
+    snapshot: { kind: "daily_close", snapshot_id: "test-basis-only" },
+  },
+};
+assert.equal(
+  navigationHelper.coreViewChartDate(withBasis, "2026-11-20", []),
+  day,
+);
+assert.equal(
+  navigationHelper.coreViewChartDate(noSnapshotPool, "2026-11-20", published),
+  day,
+);
+assert.equal(
+  navigationHelper.coreViewChartDate(
+    {
+      ...withBasis,
+      basis_snapshot: { ...withBasis.basis_snapshot, date: "2026-11-21" },
+    },
+    "2026-11-20",
+    [],
+  ),
+  null,
+);
+
+const processHtml = render(ui.CoreProcessAndClose, {
+  view: {
+    ...empty,
+    sampling: {
+      settings: { enabled: true },
+      acceptance: { minute_signals_verified: false },
+      samples: [
+        {
+          quote: {
+            instrument_id: candidate.instrument_id,
+            received_at_ms: 1795046400000,
+            source_time_ms: 1795046340000,
+            quote_time_ms: null,
+          },
+          state: {
+            valid: true,
+            continuity: "reseeded",
+            reason: "有效批次重计样",
+          },
+        },
+      ],
+    },
+    close_result: {
+      date: day,
+      state: "published_daily",
+      reason: "收盘事实独立留存。",
+    },
+  },
+});
+assert.match(processHtml, /批次来源/);
+assert.match(processHtml, /逐股报价时刻.*未核验/);
+assert.match(processHtml, /已重新计样/);
+assert.match(processHtml, /不等于弱转强/);
+assert.match(processHtml, /收盘结果/);
+assert.match(processHtml, /当前样本待核验/);
+assert.match(processHtml, /当时批次通过/);
+const staleProcessHtml = render(ui.CoreProcessAndClose, {
+  view: {
+    ...empty,
+    sampling: {
+      freshness: { state: "missed", label: "已过当前分钟，尚无新鲜样本" },
+      samples: [
+        {
+          quote: { instrument_id: candidate.instrument_id },
+          state: { valid: true, continuity: "continuous_batch_samples" },
+          current_valid: false,
+          current_reason: "已过分钟槽",
+        },
+      ],
+    },
+  },
+});
+assert.match(staleProcessHtml, /已过当前分钟，尚无新鲜样本/);
+assert.match(staleProcessHtml, /当前样本待核验/);
+assert.doesNotMatch(staleProcessHtml, /当前分钟样本有效/);
+assert.match(staleProcessHtml, /原留存连续性/);
+
+const input = helper.researchInput(candidate);
+assert.equal(
+  helper.validateResearch(
+    { ...input, evidence: [candidate.evidence[0]] },
+    candidate.instrument_id,
+  ),
+  "",
+);
+assert.match(
+  helper.validateResearch(input, candidate.instrument_id),
+  /不晚于观察日/,
+);
+assert.match(
+  helper.validateResearch(
+    { ...input, evidence: [candidate.evidence[0]], falsification: [] },
+    candidate.instrument_id,
+  ),
+  /证伪条件/,
+);
+assert.equal("instrument_id" in input, false);
+assert.equal("revision" in input, false);
+assert.equal(client.coreObservationPath(day), `/core-observation?date=${day}`);
+
+const suggestion = {
+  instrument_id: candidate.instrument_id,
+  name: candidate.name,
+  scope: candidate.scope,
+  direction: candidate.direction,
+  paths: ["trend"],
+  selection_reason: "本地留存价格结构符合复核条件；尚未认证核心。",
+  evidence: [candidate.evidence[0]],
+  falsification: ["生成日压力未收复，不能采用突破保持假设。"],
+  source_date: day,
+  source_fingerprint: "test-only-source-fingerprint",
+};
+const suggestionBefore = structuredClone(suggestion);
+const seed = helper.discoverySeed(suggestion, "2026-11-20");
+assert.equal(seed.research.observed_date, "2026-11-20");
+assert.equal(seed.source_date, day);
+assert.equal(seed.research.lifecycle, "trial");
+assert.deepEqual(seed.research.paths, ["trend"]);
+assert.equal(seed.research.reason, suggestion.selection_reason);
+assert.deepEqual(seed.research.evidence, suggestion.evidence);
+assert.deepEqual(seed.research.falsification, suggestion.falsification);
+seed.research.evidence[0].detail = "test mutation";
+assert.deepEqual(
+  suggestion,
+  suggestionBefore,
+  "editing an admission draft cannot mutate a published suggestion",
+);
+assert.equal(helper.discoverySeed(suggestion, "2026-11-18"), null);
+assert.equal(helper.datedDiscoveries([suggestion], "2026-11-18").length, 0);
+
+const discoveryView = {
+  ...empty,
+  date: "2026-11-20",
+  today_pool_date: "2026-11-20",
+  discovery: {
+    state: "ready",
+    suggestions: [suggestion],
+    known_time_notice: "本次是回看发现，不回填历史计划。",
+  },
+};
+const discoveredHtml = render(DiscoverySuggestions, {
+  view: discoveryView,
+  date: "2026-11-20",
+  onAdopt() {},
+});
+assert.match(discoveredHtml, /复盘发现建议/);
+assert.match(discoveredHtml, /尚未纳入持续池/);
+assert.match(discoveredHtml, /原始发现依据日.*2026-11-19/);
+assert.match(discoveredHtml, /纳入持续观察/);
+assert.match(discoveredHtml, /将预填 2026-11-20 研究记录/);
+const oldDiscoveryHtml = render(DiscoverySuggestions, {
+  view: discoveryView,
+  date: "2026-11-18",
+  onAdopt() {},
+});
+assert.doesNotMatch(oldDiscoveryHtml, /测试主板样本|纳入持续观察/);
+const maintainedHtml = render(DiscoverySuggestions, {
+  view: {
+    ...discoveryView,
+    today_pool: [{ ...candidate, lifecycle: "archived" }],
+  },
+  date: "2026-11-20",
+  onAdopt() {},
+  onMaintain() {},
+});
+assert.match(maintainedHtml, /查看持续档案/);
+assert.match(maintainedHtml, /退出重点/);
+assert.doesNotMatch(maintainedHtml, /纳入持续观察/);
+let savedByRender = false;
+const prefilledHtml = render(CoreResearchForm, {
+  seed: helper.discoverySeed(suggestion, "2026-11-20"),
+  date: "2026-11-18",
+  onSaved() {
+    savedByRender = true;
+  },
+  onReload() {},
+});
+assert.equal(savedByRender, false);
+assert.match(prefilledHtml, /由复盘发现预填/);
+assert.match(prefilledHtml, /服务端今日 2026-11-20/);
+assert.match(prefilledHtml, /本地留存价格结构符合复核条件/);
+assert.match(prefilledHtml, /生成日压力未收复/);
+assert.match(prefilledHtml, /纳入研究候选/);
+
+// Exercise the real pure backend reducer in memory. Test bars and identities
+// never enter SQLite, the worker, a provider, or a product publication.
+const engineFile = fileURLToPath(
+  new URL(
+    "../../../../backend/app/services/core_observation_engine.py",
+    import.meta.url,
+  ),
+);
+const calendar = [];
+for (let offset = 0; offset < 50; offset += 1) {
+  const stamp = new Date(Date.UTC(2026, 9, 1 + offset));
+  if (stamp.getUTCDay() !== 0 && stamp.getUTCDay() !== 6)
+    calendar.push(stamp.toISOString().slice(0, 10));
+}
+calendar.push("2026-11-20");
+const basisHistory = calendar
+  .filter((d) => d <= day)
+  .map((d) => ({
+    date: d,
+    open: 11,
+    high: 11.5,
+    low: 10.5,
+    close: 11,
+    volume: 10000,
+  }));
+const failedQuote = {
+  date: day,
+  open: 11.4,
+  high: 12,
+  low: 9.9,
+  close: 9.9,
+  volume: 20000,
+  change_pct: -10,
+};
+basisHistory[basisHistory.length - 1] = failedQuote;
+const allLives = Object.keys(helper.lifecycleLabels);
+const engineCandidates = allLives.map((lifecycle, i) => ({
+  ...candidate,
+  candidate_id: `test-actual-engine-${i}`,
+  instrument_id: i === allLives.length - 1 ? "300001.SZ" : `60000${i + 1}.SH`,
+  scope: i === allLives.length - 1 ? "growth_arbitrage" : "mainboard_core",
+  lifecycle,
+  evidence: [candidate.evidence[0]],
+  quote: failedQuote,
+  history: basisHistory,
+  history_quality: {
+    comparable: true,
+    anchor: day,
+    price_basis: "forward_event_affine",
+  },
+  facts: { ...candidate.facts, change_pct: -10 },
+  board_status: { date: day, state: "limit_down", consecutive: null },
+}));
+const engineRun = JSON.parse(
+  execFileSync(
+    "python3",
+    [
+      "-B",
+      "-c",
+      `
+import importlib.util,json,sys
+spec=importlib.util.spec_from_file_location('core_observation_ssr_test',sys.argv[1]);m=importlib.util.module_from_spec(spec);spec.loader.exec_module(m)
+v=json.load(sys.stdin)
+daily=m.build_observation_snapshot(v['day'],v['candidates'],v['market'],v['calendar'],source={'kind':'daily_close','basis_date':v['day']})
+session=m.build_observation_snapshot('2026-11-20',v['candidates'],v['market'],v['calendar'],source={'kind':'session_plan','basis_date':v['day']})
+print(json.dumps({'daily':daily,'session':session,'labels':m.LIFECYCLE_LABELS},ensure_ascii=False))
+`,
+      engineFile,
+    ],
+    {
+      input: JSON.stringify({
+        day,
+        candidates: engineCandidates,
+        calendar,
+        market: {
+          scope: "retained_shsz_market",
+          scope_notice: "沿用沪深留存背景，不是主板专属统计。",
+          stage: {
+            code: "divergence",
+            label: "分化",
+            summary: "同口径样本分化。",
+            reasons: ["原背景事实。"],
+            limitations: ["不是完整情绪周期。"],
+          },
+          entry_gate: {
+            status: "wait",
+            label: "等待确认",
+            reasons: ["原规则门槛待确认。"],
+          },
+        },
+      }),
+      encoding: "utf8",
+    },
+  ),
+);
+assert.deepEqual(
+  engineRun.labels,
+  helper.lifecycleLabels,
+  "backend lifecycle enum labels must match pool controls and stock badges",
+);
+for (const actual of engineRun.daily.candidates) {
+  const html = render(ui.CoreCandidateDetails, {
+    candidate: actual,
+    date: day,
+  });
+  assert.match(html, /曾走高，最终收盘跌停/);
+  assert.match(html, /缺分钟证据，不能将其写为尾盘/);
+  assert.match(html, /暂不参与原计划/);
+  assert.match(html, /偏强候选|分歧待确认/);
+  assert.doesNotMatch(html, /\[object Object\]|undefined|NaN/);
+}
+const actualDailyHtml = render(ui.CoreObservationContent, {
+  view: {
+    ...engineRun.daily,
+    kind: "daily_close",
+    snapshot: { kind: "daily_close", snapshot_id: "test-engine-only" },
+  },
+  date: day,
+});
+assert.match(actualDailyHtml, /原盘面背景/);
+assert.match(actualDailyHtml, /不是主板专属统计/);
+assert.match(actualDailyHtml, /原规则门槛/);
+const actualSessionHtml = render(ui.CoreObservationContent, {
+  view: {
+    ...engineRun.session,
+    kind: "session_plan",
+    snapshot: {
+      kind: "session_plan",
+      basis_date: day,
+      session_date: "2026-11-20",
+      snapshot_id: "test-session-only",
+    },
+  },
+  date: "2026-11-20",
+});
+assert.match(actualSessionHtml, /2026-11-19 依据日收盘/);
+assert.match(actualSessionHtml, /2026-11-20 当日条件计划/);
+assert.doesNotMatch(actualSessionHtml, /2026-11-20 收盘 · 元/);
+console.log(
+  "核心观察展示检查通过：真实pure engine日线/当日计划适配、生命周期枚举、空池、未知、未来证据、主板/套利、证伪、采样时刻与显式接受发现建议。",
+);

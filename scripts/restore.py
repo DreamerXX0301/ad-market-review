@@ -3,7 +3,7 @@
 from __future__ import annotations
 import argparse,json,os,re,shutil,sqlite3,tempfile,time,uuid
 from pathlib import Path
-from backup import sha,safe_path,connect_sqlite,check_db,finder_metadata,dragon_tiger_files
+from backup import sha,safe_path,connect_sqlite,check_db,finder_metadata,dragon_tiger_files,core_observation_files
 
 def disable_automatic_review(connection, now):
     """A restored copy must not inherit permission to create new daily jobs.
@@ -52,6 +52,43 @@ def disable_switch_automation(connection, now, key):
 
 def disable_intraday_automation(connection, now):
     return disable_switch_automation(connection, now, 'intraday-automation-v1')
+
+
+def disable_core_sampling(connection, now):
+    """Revoke the minute capability, retain evidence, never resume old slots."""
+    tables = {row[0] for row in connection.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+    key = 'core-observation-sampling-v1'
+    row = connection.execute('SELECT value_json FROM platform_setting WHERE key=?', (key,)).fetchone() if 'platform_setting' in tables else None
+    if row:
+        value = json.loads(row[0])
+        if (not isinstance(value,dict) or set(value)!={'enabled','mode','revision','interval_seconds','instrument_ids'}
+                or type(value.get('enabled')) is not bool or value.get('mode')!='validation_only'
+                or type(value.get('revision')) is not int or value['revision']<0
+                or type(value.get('interval_seconds')) is not int or value['interval_seconds']!=60
+                or not isinstance(value.get('instrument_ids'),list) or len(value['instrument_ids'])>5
+                or len(set(map(str,value['instrument_ids'])))!=len(value['instrument_ids'])
+                or any(not isinstance(s,str) or not re.fullmatch(r'(?:000|001|002|003)\d{3}\.SZ|(?:600|601|603|605)\d{3}\.SH',s) for s in value['instrument_ids'])
+                or value['enabled'] and not value['instrument_ids']):
+            raise ValueError('Invalid core observation sampling configuration in backup')
+    disabled = disable_switch_automation(connection, now, key)
+    stopped = [r[0] for r in connection.execute("SELECT job_id FROM job WHERE json_extract(parameters_json,'$.operation') IN ('core_observation_sample','core_observation_calendar') AND status='paused'")]
+    if 'core_observation_sample_batch' in tables:
+        connection.execute("""UPDATE core_observation_sample_batch SET status='skipped',completed_at_ms=?,
+            reason='恢复副本已撤销分钟授权；原分钟不恢复或重采' WHERE status IN ('queued','running')""", (now,))
+    connection.execute("""UPDATE job SET status='failed',phase='core_sample_restored',finished_at_ms=?,
+        error_summary='恢复副本不恢复旧核心分钟或日历准备，请重新明确授权',lease_owner=NULL,lease_expires_at_ms=NULL
+        WHERE json_extract(parameters_json,'$.operation') IN ('core_observation_sample','core_observation_calendar') AND status='paused'""", (now,))
+    if 'platform_setting' in tables:
+        auth_key = 'core-observation-calendar-authorization-v1'
+        auth_row = connection.execute('SELECT value_json FROM platform_setting WHERE key=?', (auth_key,)).fetchone()
+        if auth_row:
+            auth = json.loads(auth_row[0])
+            if isinstance(auth,dict) and auth.get('job_id') in stopped:
+                auth.update(state='stopped',reason='恢复副本已撤销旧日历准备授权')
+                connection.execute('UPDATE platform_setting SET value_json=?,updated_at_ms=? WHERE key=?', (json.dumps(auth,ensure_ascii=False,separators=(',',':')),now,auth_key))
+    if not disabled and not stopped and 'core_observation_sample_batch' not in tables:
+        return None
+    return {'configuration_disabled': disabled, 'stopped_jobs': stopped}
 
 
 def disable_intraday_monitor(connection, now):
@@ -170,6 +207,9 @@ def verify_backup(bundle):
         for root,required in monitor.items():
             declared={item['path'].removeprefix(root+'/'):item['sha256'] for item in manifest['files'] if item['path'].startswith(root+'/intraday-monitor/')}
             if {key:value['sha256'] for key,value in required.items()}!=declared:raise ValueError('Intraday monitor backup dependency closure differs from manifest')
+        core_files=core_observation_files(c,bundle/'published')
+        declared_core={item['path'].removeprefix('published/'):item['sha256'] for item in manifest['files'] if item['path'].startswith('published/core-observation/')}
+        if core_files!=declared_core:raise ValueError('Core observation backup dependency closure differs from manifest')
     finally:c.close()
     return manifest
 
@@ -195,6 +235,7 @@ def perform_restore(bundle,target):
             automatic_review_disabled=disable_automatic_review(c,now)
             intraday_automation_disabled=disable_intraday_automation(c,now)
             intraday_monitor_disabled=disable_intraday_monitor(c,now)
+            core_sampling_disabled=disable_core_sampling(c,now)
             automatic_price_alerts_disabled=disable_automatic_price_alerts(c,now)
             auction_discovery_disabled=disable_switch_automation(c,now,'auction-discovery-automation-v1')
             event_calendar_default_disabled=False
@@ -212,7 +253,11 @@ def perform_restore(bundle,target):
                 automation_disabled=True
             for job_id in interrupted:
                 seq=c.execute('SELECT coalesce(max(seq),0)+1 FROM job_event WHERE job_id=?',(job_id,)).fetchone()[0]
-                c.execute('INSERT INTO job_event VALUES(?,?,?,?,?,?,?)',(job_id,seq,now,'warning','restored','备份恢复后等待用户手动继续；未复用旧进程租约',json.dumps({'backup_id':manifest['backup_id']})))
+                minute_stopped = core_sampling_disabled and job_id in core_sampling_disabled['stopped_jobs']
+                message = '恢复副本已停止旧分钟，不能继续或重试；需重新明确开启独立验证' if minute_stopped else '备份恢复后等待用户手动继续；未复用旧进程租约'
+                c.execute('INSERT INTO job_event VALUES(?,?,?,?,?,?,?)',(job_id,seq,now,'warning','restored',message,json.dumps({'backup_id':manifest['backup_id']})))
+            if core_sampling_disabled:
+                interrupted = [identifier for identifier in interrupted if identifier not in core_sampling_disabled['stopped_jobs']]
             c.commit();check_db(c);c.execute('PRAGMA wal_checkpoint(TRUNCATE)')
         except BaseException:c.rollback();raise
         finally:c.close()
@@ -223,6 +268,9 @@ def perform_restore(bundle,target):
         if intraday_monitor_disabled is not None:
             result['intraday_monitor_disabled'] = True
             result['intraday_monitor_reset'] = intraday_monitor_disabled
+        if core_sampling_disabled:
+            result['core_observation_sampling_disabled'] = True
+            result['core_observation_sampling_reset'] = core_sampling_disabled
         if automatic_price_alerts_disabled is not None:
             result['automatic_price_alerts_disabled'] = True
             result['automatic_price_alert_reset'] = automatic_price_alerts_disabled

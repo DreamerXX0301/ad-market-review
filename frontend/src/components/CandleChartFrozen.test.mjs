@@ -548,6 +548,26 @@ const liveMarkup = renderToStaticMarkup(
 );
 assert.doesNotMatch(liveMarkup, /图表价格：未复权/);
 assert.match(liveMarkup, /未复权 · 1 根日K/);
+const priorPreferences = JSON.stringify(settings);
+renderToStaticMarkup(
+  jsx(Chart, {
+    instrumentId: "000001.SZ",
+    instrumentKind: "stock",
+    initialPriceBasis: "forward",
+    showDataNotes: false,
+  }),
+);
+assert.equal(new URL(paths.at(-1), "http://test.local").searchParams.get("price_basis"), "forward");
+assert.equal(JSON.stringify(settings), priorPreferences, "core display override must not change the global preference");
+renderToStaticMarkup(
+  jsx(Chart, {
+    instrumentId: "000001.SH",
+    instrumentKind: "index",
+    initialPriceBasis: "forward",
+    showDataNotes: false,
+  }),
+);
+assert.equal(new URL(paths.at(-1), "http://test.local").searchParams.get("price_basis"), "none", "index points never inherit stock adjustment");
 chartData.price_basis = "forward_event_affine";
 const forwardMarkup = renderToStaticMarkup(
   jsx(Chart, {

@@ -312,10 +312,14 @@ export default function IntradayMonitorCorePlan({
     ]),
   ].sort((left, right) => right.localeCompare(left));
   return (
-    <section className="intraday-core-plan" aria-label="今日核心计划">
+    <section className="intraday-core-plan" aria-label="旧版当日计划">
       <div className="intraday-core-heading">
         <div>
-          <h3>今日核心</h3>
+          <h3>旧版当日计划</h3>
+          <p>
+            保留旧两只候选与历史读取；
+            <a href="#core-observation">前往独立核心观察</a>维护持续研究池。
+          </p>
           {current && <p>计划适用日 {current.date}</p>}
         </div>
         <label className="intraday-core-date">
@@ -336,7 +340,7 @@ export default function IntradayMonitorCorePlan({
       {error && <ErrorBox message={error} retry={reload} />}
       {current && deferred > 0 && (
         <p role="status">
-          监控范围已满，有 {deferred} 只核心候选尚未纳入采样。
+          监控范围已满，有 {deferred} 只旧版计划候选尚未纳入采样。
         </p>
       )}
       {loading && !current ? (
@@ -367,7 +371,7 @@ export default function IntradayMonitorCorePlan({
                 value={statusFilter}
                 onChange={onStatusFilter}
                 values={candidates.map((candidate) => candidate.status.state)}
-                label="核心状态"
+                label="旧版候选状态"
                 scopeLabel={`当前匹配 ${visibleCandidates.length} / 本计划总计 ${candidates.length} 只；仅筛选已冻结候选。`}
               />
               {visibleCandidates.length ? (
@@ -388,7 +392,7 @@ export default function IntradayMonitorCorePlan({
                 </div>
               ) : candidates.length ? (
                 <Empty
-                  title="没有匹配该状态的核心候选"
+                  title="没有匹配该状态的旧版候选"
                   description={`本计划共有 ${candidates.length} 只候选，可清空状态筛选查看。`}
                   action={
                     <button
@@ -396,13 +400,13 @@ export default function IntradayMonitorCorePlan({
                       className="btn small"
                       onClick={() => onStatusFilter("all")}
                     >
-                      显示全部核心
+                      显示全部旧版候选
                     </button>
                   }
                 />
               ) : (
                 <Empty
-                  title="当日无核心候选"
+                  title="当日无旧版计划候选"
                   description={
                     current?.reason || "当日没有满足计划条件的股票。"
                   }
@@ -411,7 +415,7 @@ export default function IntradayMonitorCorePlan({
             </>
           ) : (
             <Empty
-              title="当日无核心候选"
+              title="当日无旧版计划候选"
               description={current?.reason || "当日没有满足计划条件的题材。"}
             />
           )}
@@ -424,7 +428,7 @@ export default function IntradayMonitorCorePlan({
         </>
       ) : !error ? (
         <Empty
-          title="暂无核心计划"
+          title="暂无旧版当日计划"
           description={current?.reason || "等待工作进程准备已核验的计划。"}
         />
       ) : null}

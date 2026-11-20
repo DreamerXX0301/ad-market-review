@@ -90,6 +90,7 @@ const scopePaths: Record<string, RegExp> = {
   tracking:
     /^\/(?:tracking(?:-rounds|-events)?|sector-tracking(?:-rounds|-events)?|strategies|sector-strategies)(?:[/?]|$)/,
   monitor: /^\/intraday-monitor(?:[/?]|$)/,
+  core_observation: /^\/core-observation(?:[/?]|$)/,
   research: /^\/research\/jobs(?:[/?]|$)/,
   backtest: /^\/backtests(?:[/?]|$)/,
   tasks: /^\/tasks(?:[/?]|$)/,
@@ -172,6 +173,7 @@ function revisionCoversPath(path: string) {
 function savedMutationScope(path: string, method: string | undefined) {
   if (!method || method === "GET") return;
   const endpoint = path.split("?")[0];
+  if (/^\/core-observation(?:\/|$)/.test(endpoint)) return "core_observation";
   if (method === "POST" && endpoint === "/market/ladder/topic-adjustments")
     return "node_topics";
   if (
@@ -994,6 +996,7 @@ export function useApi<T = any>(path: string | null, deps: unknown[] = []) {
       data: ["/data", "/tasks"],
       sources: ["/sources"],
       research: ["/research"],
+      "core-observation": ["/core-observation"],
     };
     const onRoute = (event: Event) => {
       if ((event as Event & { navigation?: boolean }).navigation) return;

@@ -65,7 +65,7 @@ const originLabels: Record<string, string> = {
 const scopeKeys = Object.keys(originLabels);
 const displayOrigins: Record<string, string> = {
   ...originLabels,
-  core_plan: "今日核心",
+  core_plan: "旧版当日计划",
 };
 const eventOriginLabels: Record<string, string> = {
   ...displayOrigins,
@@ -138,7 +138,8 @@ export function monitorSettingsValue(value?: Row | null): Row | null {
     value.scopes &&
     scopeKeys.every((key) => typeof value.scopes[key] === "boolean") &&
     typeof value.manual_enabled === "boolean" &&
-    typeof value.automatic_enabled === "boolean"
+    typeof value.automatic_enabled === "boolean" &&
+    typeof value.legacy_core_plan === "boolean"
     ? { ...value, scopes: { ...value.scopes } }
     : null;
 }
@@ -150,9 +151,12 @@ export function confirmedMonitorSettings(
   const value = monitorSettingsValue(response);
   return value &&
     value.revision >= request.expected_revision &&
-    ["enabled", "manual_enabled", "automatic_enabled"].every(
-      (key) => value[key] === request[key],
-    ) &&
+    [
+      "enabled",
+      "manual_enabled",
+      "automatic_enabled",
+      "legacy_core_plan",
+    ].every((key) => value[key] === request[key]) &&
     scopeKeys.every((key) => value.scopes[key] === request.scopes[key])
     ? value
     : null;
@@ -817,7 +821,7 @@ export default function IntradayMonitor({
           }),
           label:
             view === "core"
-              ? "今日核心 · 已发布日K"
+              ? "旧版当日计划 · 已发布日K"
               : "盘中监控 · 当前列表 · 已发布日K",
           asOf: publishedDate,
         },
@@ -853,6 +857,7 @@ export default function IntradayMonitor({
       scopes: { ...draft.scopes },
       manual_enabled: draft.manual_enabled,
       automatic_enabled: draft.automatic_enabled,
+      legacy_core_plan: draft.legacy_core_plan,
     };
     inFlight.current = true;
     setBusy("settings");
@@ -1110,7 +1115,7 @@ export default function IntradayMonitor({
               aria-label="盘中监控视图"
             >
               {[
-                ["core", "今日核心"],
+                ["core", "旧版当日计划"],
                 ["events", "今日提醒"],
                 ["stocks", "监控股票"],
                 ["boards", "板况观察"],
@@ -1134,6 +1139,9 @@ export default function IntradayMonitor({
                   {title}
                 </button>
               ))}
+              <a className="btn small" href="#core-observation">
+                独立核心观察
+              </a>
             </div>
             {view === "core" && (
               <IntradayMonitorCorePlan
@@ -1929,6 +1937,27 @@ export default function IntradayMonitor({
                     <p>
                       涨幅榜取最新已发布行情日的近30交易日收益前1000，只影响盘中监控名单。各范围合计去重后最多2000只，超限时请缩小范围；开启总开关并保存后才会采样。
                     </p>
+                    <fieldset disabled={!!busy || !active}>
+                      <legend>旧版当日计划衔接</legend>
+                      <label>
+                        <input
+                          aria-label="沿用旧版两只当日计划"
+                          type="checkbox"
+                          checked={draft.legacy_core_plan}
+                          onChange={(event) =>
+                            change("legacy_core_plan", event.target.checked)
+                          }
+                        />
+                        沿用旧版两只当日计划
+                      </label>
+                      <p>
+                        新用户默认关闭。关闭并保存后，策略、手动画线等监控范围不再自动加入旧版两只候选；已保存的旧计划与历史记录继续保留。已有配置的原开关以服务端返回值为准。
+                      </p>
+                      <p>
+                        <a href="#core-observation">打开独立核心观察</a>
+                        ：持续池、情绪与趋势路径、证伪和1分钟验证在独立页面维护，不由这里的旧计划替代。
+                      </p>
+                    </fieldset>
                     <fieldset disabled={!!busy || !active}>
                       <legend>提醒依据</legend>
                       <label>

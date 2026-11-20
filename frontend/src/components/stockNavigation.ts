@@ -14,6 +14,8 @@ export type StockNavigation = {
   scopeKey: string;
   label: string;
   asOf?: string;
+  initialPriceBasis?: "none" | "forward";
+  maxChartDate?: string;
   items: StockNavigationItem[];
 };
 export type StockSelection = {
@@ -158,6 +160,18 @@ export function stockNavigationPosition(
     previousId: navigation.items[index - 1]?.id,
     nextId: navigation.items[index + 1]?.id,
   };
+}
+
+/** Replay navigation may narrow the shared chart calendar to its frozen basis. */
+export function stockChartDates(
+  dates: readonly string[],
+  navigation: StockNavigation | undefined,
+  id: string,
+): string[] {
+  const limit = stockNavigationPosition(navigation, id)
+    ? navigation?.maxChartDate
+    : undefined;
+  return dates.filter((day) => !limit || day <= limit);
 }
 
 export function stockSelectionForOpen(

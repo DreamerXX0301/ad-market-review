@@ -448,6 +448,12 @@ def dispatch(job):
     elif kind=='source_check' and _parameters(job).get('operation')=='intraday_monitor':
         from app.services.intraday_monitor import execute_capture
         execute_capture(job)
+    elif kind=='source_check' and _parameters(job).get('operation')=='core_observation_sample':
+        from app.services.core_observation_sampling import execute_capture
+        execute_capture(job)
+    elif kind=='source_check' and _parameters(job).get('operation')=='core_observation_calendar':
+        from app.services.core_observation_sampling import execute_calendar
+        execute_calendar(job)
     elif kind=='source_check' and _parameters(job).get('operation')=='intraday_snapshot':
         from app.services.intraday_service import execute_capture
         result=execute_capture(job,lambda stage,percent:tasks.progress(
@@ -602,6 +608,13 @@ def run(once=False):
             try:automatic_scheduler.tick()
             except Exception as error:
                 logger.warning('自动复盘检查暂未完成 %s',type(error).__name__)
+            # This independent, opt-in pilot only registers the current small
+            # batch. It never interrupts an existing dispatch or catches up.
+            try:
+                from app.services.core_observation_sampling import tick_automatic as tick_core_sampling
+                tick_core_sampling()
+            except Exception as error:
+                logger.warning('核心分钟验证尚未就绪 %s',type(error).__name__)
             job=tasks.claim_next(owner)
             if not job:
                 try:
@@ -626,6 +639,11 @@ def run(once=False):
                 job=tasks.claim_next(owner)
             if not job:
                 if once:return
+                try:
+                    from app.services.core_observation_runtime import idle_maintenance as maintain_core
+                    maintain_core()
+                except Exception as error:
+                    logger.warning('核心本地观察投影稍后准备 %s',type(error).__name__)
                 if news_scheduler is not None:
                     try:news_scheduler.tick()
                     except Exception as error:

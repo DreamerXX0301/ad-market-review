@@ -140,6 +140,7 @@ const settings = {
   },
   manual_enabled: true,
   automatic_enabled: true,
+  legacy_core_plan: true,
 };
 assert.equal(monitorSettingsValue(null), null);
 for (const invalid of [
@@ -148,6 +149,8 @@ for (const invalid of [
   { ...settings, interval_minutes: 5 },
   { ...settings, scopes: { tracking: true } },
   { ...settings, scopes: { ...settings.scopes, gainers_30d: undefined } },
+  { ...settings, legacy_core_plan: undefined },
+  { ...settings, legacy_core_plan: "true" },
 ])
   assert.equal(monitorSettingsValue(invalid), null);
 const request = {
@@ -156,7 +159,10 @@ const request = {
   scopes: { ...settings.scopes },
   manual_enabled: true,
   automatic_enabled: true,
+  legacy_core_plan: true,
 };
+assert.equal(monitorSettingsValue({ ...settings, legacy_core_plan: false, scopes: { ...settings.scopes, gainers_30d: false } }).legacy_core_plan, false);
+assert.equal(confirmedMonitorSettings(request, { ...settings, enabled: true, revision: 4, legacy_core_plan: false }), null);
 assert.equal(
   confirmedMonitorSettings(request, {
     ...settings,
@@ -888,6 +894,8 @@ try {
   result = render();
   assert.match(result.html, /30日涨幅榜前1000/);
   assert.match(result.html, /待准备/);
+  assert.equal(find(result.tree, node => node.props["aria-label"] === "沿用旧版两只当日计划").props.checked, true, "saved legacy compatibility true is shown rather than silently defaulted off");
+  assert.match(result.html, /href="#core-observation"/);
   assert.equal(
     walk(
       result.tree,
@@ -991,7 +999,7 @@ try {
   // Direct links choose only known monitor views; unrelated values cannot
   // bypass the normal tabs or turn a page visit into a collector mutation.
   for (const [search, expected] of [
-    ["?monitor_view=core", "今日核心"],
+    ["?monitor_view=core", "旧版当日计划"],
     ["?monitor_view=heat", "行业概念"],
     ["?monitor_view=stocks", "监控股票"],
     ["?monitor_view=not-a-view", "今日提醒"],
@@ -1126,7 +1134,7 @@ try {
     plan: { ...plan.plan, topic: null, candidates: [] },
   };
   result = render();
-  assert.match(result.html, /当日无核心候选没有具备原始成员证据的方向/);
+  assert.match(result.html, /当日无旧版计划候选没有具备原始成员证据的方向/);
   assert.doesNotMatch(result.html, /12\.40 元|昨日题材内领涨/);
   // Type selection is sent to the server so older matching rows beyond the
   // first 200 can be read; a late response for another type cannot appear.
@@ -1198,6 +1206,32 @@ try {
   assert.equal(state.tables.at(-1).rows.length,1);
   assert.match(result.html,/等待采样/);
   assert.match(result.html,/monitor-type-badge monitor-type-tone-info/);
+
+  // New service defaults remain off, while old persisted true is never hidden.
+  reset();
+  globalThis.window.location = { search: "?monitor_view=settings" };
+  const freshSettings = { ...settings, revision: 20, enabled: false, legacy_core_plan: false, scopes: { ...settings.scopes, gainers_30d: false } };
+  state.data["/intraday-monitor"] = { ...overview, settings: freshSettings };
+  const initialWrites = state.calls.length;
+  result = render();
+  let legacySwitch = find(result.tree, node => node.props["aria-label"] === "沿用旧版两只当日计划");
+  assert.equal(legacySwitch.props.checked, false);
+  assert.match(result.html, /新用户默认关闭/);
+  assert.match(result.html, /历史记录继续保留/);
+  assert.equal(state.calls.length, initialWrites, "reading old monitor settings never changes the compatibility choice");
+  legacySwitch.props.onChange({ target: { checked: true } });
+  result = render();
+  state.response = { ...freshSettings, legacy_core_plan: true, revision: 21 };
+  await button(result.tree, "保存采集设置").props.onClick();
+  assert.equal(state.calls.at(-1).body.legacy_core_plan, true);
+  assert.equal(state.calls.at(-1).body.scopes.gainers_30d, false);
+  result = render();
+  find(result.tree, node => node.props["aria-label"] === "沿用旧版两只当日计划").props.onChange({ target: { checked: false } });
+  result = render();
+  state.response = { ...freshSettings, legacy_core_plan: false, revision: 22 };
+  await button(result.tree, "保存采集设置").props.onClick();
+  assert.equal(state.calls.at(-1).body.legacy_core_plan, false);
+  assert.equal(state.data["/intraday-monitor"].settings.legacy_core_plan, false);
 
   console.log(
     "intraday monitor: saved-read polling, date isolation, published chart navigation, multi-source evidence, explicit read mutation and revision-confirmed settings passed",

@@ -63,13 +63,21 @@ def _save(connection, key, value):
         (key, dumps(value), now_ms()))
 
 
+def _legacy_config(value):
+    # A saved pre-split configuration meant to include the old two-stock plan.
+    # Normalize in memory only; do not silently migrate a user's saved choice.
+    return {**value, 'legacy_core_plan': value.get('legacy_core_plan', True)} if isinstance(value, dict) else value
+
+
 def _config(connection):
     value = _json(connection, CONFIG_KEY, {
         'enabled': False, 'revision': 0, 'interval_minutes': 10,
-        'scopes': {key: True for key in SCOPES}, 'manual_enabled': True, 'automatic_enabled': True,
+        'scopes': {key: key != 'gainers_30d' for key in SCOPES}, 'manual_enabled': True, 'automatic_enabled': True,
+        'legacy_core_plan': False,
     })
+    value = _legacy_config(value)
     if (not isinstance(value, dict) or type(value.get('revision')) is not int or value['revision'] < 0
-            or any(type(value.get(key)) is not bool for key in ('enabled', 'manual_enabled', 'automatic_enabled'))
+            or any(type(value.get(key)) is not bool for key in ('enabled', 'manual_enabled', 'automatic_enabled', 'legacy_core_plan'))
             or value.get('interval_minutes') != 10 or not isinstance(value.get('scopes'), dict)
             or set(value['scopes']) != set(SCOPES)
             or any(type(value['scopes'][key]) is not bool for key in SCOPES)):
@@ -89,7 +97,7 @@ def _head(connection):
 
 
 def _plan_members(connection, config, day, head):
-    if not config['enabled'] or not day or not head:
+    if not config['enabled'] or not config.get('legacy_core_plan', True) or not day or not head:
         return []
     from .intraday_core_plan import core_members
 
@@ -105,9 +113,11 @@ def _universe(connection, config, *, day=None, head=None):
         'watchlist': connection.execute('SELECT instrument_id,1 n FROM watchlist_item').fetchall(),
         'manual_lines': connection.execute("SELECT instrument_id,count(*) n FROM chart_annotation WHERE instrument_kind='stock' AND line_type!='reference' AND json_array_length(alert_modes_json)>0 GROUP BY instrument_id").fetchall(),
     }
-    from .intraday_monitor_metadata import read_gainers_pool
     head = head or _head(connection)
-    gainers = read_gainers_pool(connection, head)
+    gainers = {'state': 'not_selected', 'items': [], 'reason': '未选择30日榜范围，不读取或准备榜单缓存'}
+    if config['scopes']['gainers_30d']:
+        from .intraday_monitor_metadata import read_gainers_pool
+        gainers = read_gainers_pool(connection, head)
     gainers_by_id = {row['instrument_id']: row for row in gainers.get('items', [])}
     pools['gainers_30d'] = [{'instrument_id': row['instrument_id'], 'n': 1} for row in gainers.get('items', [])]
     for kind, rows in pools.items():
@@ -187,9 +197,10 @@ def _preconditions(connection, at):
 
 def save_settings(payload):
     expected = {'expected_revision', 'enabled', 'scopes', 'manual_enabled', 'automatic_enabled'}
-    if (not isinstance(payload, dict) or set(payload) != expected
+    if (not isinstance(payload, dict) or not expected <= set(payload) or set(payload) - expected - {'legacy_core_plan'}
             or type(payload.get('expected_revision')) is not int or payload['expected_revision'] < 0
             or any(type(payload.get(key)) is not bool for key in ('enabled', 'manual_enabled', 'automatic_enabled'))
+            or 'legacy_core_plan' in payload and type(payload['legacy_core_plan']) is not bool
             or not isinstance(payload.get('scopes'), dict) or set(payload['scopes']) != set(SCOPES)
             or any(type(payload['scopes'][key]) is not bool for key in SCOPES)):
         raise HTTPException(422, '盘中监控需要完整开关、范围及当前设置版本；采集间隔固定10分钟')
@@ -213,6 +224,7 @@ def save_settings(payload):
             if payload['scopes']['gainers_30d'] and counts['gainers_30d'] is None:
                 raise HTTPException(409, '30日榜前1000范围尚未完成本地准备，请等待唯一worker就绪')
         new = {key: payload[key] for key in ('enabled', 'scopes', 'manual_enabled', 'automatic_enabled')}
+        new['legacy_core_plan'] = payload.get('legacy_core_plan', old['legacy_core_plan'])
         new.update(interval_minutes=10, revision=old['revision'])
         if new != old:
             new['revision'] += 1
@@ -572,8 +584,9 @@ def slot_at(at, *, creation=False):
 def _view_revision(connection, at, config, head, latest, worker_alive, scheduler, busy):
     from .intraday_monitor_metadata import METADATA_KEY, POOL_KEY
 
-    projections = [tuple(row) for row in connection.execute('''SELECT key,updated_at_ms FROM platform_setting
-        WHERE key IN (?,?) ORDER BY key''', (METADATA_KEY, POOL_KEY))]
+    keys = [METADATA_KEY, POOL_KEY] if config['scopes']['gainers_30d'] else [METADATA_KEY]
+    projections = [tuple(row) for row in connection.execute(f'''SELECT key,updated_at_ms FROM platform_setting
+        WHERE key IN ({','.join('?' for _ in keys)}) ORDER BY key''', keys)]
     batch = [latest[key] for key in ('batch_id', 'status', 'completed_at_ms')] if latest else None
     day = at.date().isoformat()
     return digest([day, config['revision'], head, batch, worker_alive,
@@ -728,13 +741,13 @@ def local_maintenance(*, at=None, monotonic=None):
     except Exception as error:
         logger.warning('核心计划盘后核对稍后继续 %s', type(error).__name__)
     clock_label = observed.strftime('%H:%M')
-    if (observed.weekday() >= 5 or clock_label < '09:25'
+    if config['legacy_core_plan'] and (observed.weekday() >= 5 or clock_label < '09:25'
             or '11:32' <= clock_label < '13:05' or clock_label >= '15:05'):
         try:
             prepare_core_candidate_facts(guard=guard)
         except Exception as error:
             logger.warning('核心候选历史指标稍后核验 %s', type(error).__name__)
-    if config['enabled']:
+    if config['enabled'] and config['legacy_core_plan']:
         from .intraday_core_plan import prepare_core_seed
 
         # Warm the published-close work on an idle worker, outside sampling
@@ -828,7 +841,8 @@ def tick_automatic(*, at=None, monotonic=None):
                     or connection.execute("SELECT 1 FROM job WHERE status IN ('queued','running') LIMIT 1").fetchone()):
                 raise ValueError('核心计划准备期间配置、行情、日历或任务已变化')
             require_business_unlocked(connection)
-    _prepare_session_plan(day, original_head, calendar, guard_plan)
+    if config['legacy_core_plan']:
+        _prepare_session_plan(day, original_head, calendar, guard_plan)
     with connect() as connection:
         connection.execute('BEGIN IMMEDIATE')
         current = now_china()
@@ -872,7 +886,7 @@ def _guard(connection, job, parameters, *, window=True):
     if not active or active['status'] != 'running' or active['lease_owner'] != job['lease_owner']:
         raise tasks.TaskCancelled()
     config = _config(connection)
-    if config != parameters['config'] or not config['enabled'] or _head(connection) != parameters['head']:
+    if config != _legacy_config(parameters['config']) or not config['enabled'] or _head(connection) != parameters['head']:
         raise ValueError('盘中监控设置或已发布行情已变化，本轮停止且不发布旧结果')
     core_plan = parameters.get('core_plan_version') == CORE_PLAN_VERSION
     universe, _ = _universe(connection, config, day=parameters['date'] if core_plan else None, head=parameters['head'])

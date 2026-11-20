@@ -12,6 +12,14 @@ import AppShell, { marketRoutes, routeTitles } from "./components/AppShell";
 const IntradayMonitor = lazyView(
   () => import("./features/monitor/IntradayMonitor"),
 );
+const CoreObservation = lazyView(
+  () => import("./features/core-observation/CoreObservation"),
+);
+import {
+  coreStockSelection,
+  coreServerDay,
+  coreWorkspaceDate,
+} from "./features/core-observation/coreObservationNavigation";
 import { isCalendarDate } from "./components/marketDate";
 import { ChartMarketDatesContext } from "./components/MarketDatePicker";
 import { intradayChartSelection } from "./components/intradayChartNavigation";
@@ -141,6 +149,17 @@ export default function App() {
   const bootstrap = useApi<Row>("/bootstrap?scope=navigation");
   const [visible, setVisible] = useState(() => !document.hidden);
   const [incrementBlocked, setIncrementBlocked] = useState(true);
+  const [coreDate, setCoreDate] = useState(() => {
+    if (!location.hash.startsWith("#core-observation")) return "";
+    const value = new URLSearchParams(location.hash.split("?")[1]).get("date");
+    return value && isCalendarDate(value) ? value : "";
+  });
+  const [knownCoreToday, setKnownCoreToday] = useState("");
+  const observeCoreToday = useCallback(
+    (value: string) =>
+      setKnownCoreToday((previous) => coreServerDay(previous, value)),
+    [],
+  );
   const [route, setRoute] = useState(currentRoute),
     [visited, setVisited] = useState<string[]>([currentRoute()]),
     [dateChoice, setDateChoice] = useState<MarketDateChoice>(() => {
@@ -173,6 +192,18 @@ export default function App() {
   );
   const auctionDates = useApi<Row>(
     visited.includes("auction") ? "/market/auction/dates" : null,
+  );
+  // The core workspace owns its date. Its server clock is a SQLite-only read,
+  // not a reason to move the shared market view to today's unpublished close.
+  const coreClock = useApi<Row>(
+    visited.includes("core-observation") ? "/core-observation/pool" : null,
+  );
+  const coreToday = coreServerDay(coreClock.data?.date, knownCoreToday);
+  const coreWorkspace = coreWorkspaceDate(
+    coreDate,
+    coreToday
+      ? { ...coreClock, data: { ...coreClock.data, date: coreToday } }
+      : coreClock,
   );
   const reviewDates = route === "auction" ? auctionDates : noonDates;
   const [knownToday, setKnownToday] = useState("");
@@ -279,6 +310,12 @@ export default function App() {
     const f = () => {
       window.dispatchEvent(new Event("workbench-before-route"));
       const next = currentRoute();
+      if (next === "core-observation") {
+        const coreDay = new URLSearchParams(location.hash.split("?")[1]).get(
+          "date",
+        );
+        if (coreDay && isCalendarDate(coreDay)) setCoreDate(coreDay);
+      }
       const day =
         auctionInitialDate(location.hash) ||
         noonInitialDate(
@@ -324,6 +361,21 @@ export default function App() {
       navigation?: StockNavigation,
       initialChartTool?: StockChartTool,
     ) => {
+      if (route === "core-observation") {
+        const selection = coreStockSelection(
+          id,
+          coreWorkspace.date,
+          coreToday,
+          dates,
+          navigation,
+        );
+        if (!selection) {
+          notify("核心观察日期或可用的已发布收盘依据尚未核验。", "error");
+          return;
+        }
+        setStock({ ...selection, initialChartTool });
+        return;
+      }
       const chartDay = noonPublishedClose || noonChartAsOf;
       if (isIntradayReview(route) && !chartDay) {
         notify("该观察日期之前没有已发布收盘行情，不能打开历史图表。", "error");
@@ -342,7 +394,16 @@ export default function App() {
         initialChartTool,
       });
     },
-    [route, date, noonChartAsOf, noonPublishedClose, notify],
+    [
+      route,
+      date,
+      noonChartAsOf,
+      noonPublishedClose,
+      notify,
+      coreWorkspace.date,
+      coreToday,
+      dates,
+    ],
   );
   const openSearchedStock = (id: string) => {
     if (
@@ -677,6 +738,38 @@ export default function App() {
               setStock(null);
               setSector(next);
             }}
+          />
+        );
+      case "core-observation":
+        if (coreWorkspace.state !== "ready")
+          return (
+            <Panel title="正在核验核心观察日期">
+              {coreWorkspace.state === "loading" ? (
+                <Loading />
+              ) : (
+                <ErrorBox
+                  message={coreWorkspace.reason}
+                  retry={coreClock.reload}
+                />
+              )}
+            </Panel>
+          );
+        return (
+          <CoreObservation
+            date={coreWorkspace.date}
+            onServerToday={observeCoreToday}
+            dates={dates}
+            onDate={(day) => {
+              if (!isCalendarDate(day)) return;
+              setCoreDate(day);
+              if (currentRoute() === "core-observation")
+                window.history.replaceState(
+                  window.history.state,
+                  "",
+                  `#core-observation?${new URLSearchParams({ date: day })}`,
+                );
+            }}
+            onStock={openStock}
           />
         );
       case "zodiac":

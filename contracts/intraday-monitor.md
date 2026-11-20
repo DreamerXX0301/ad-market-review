@@ -4,7 +4,9 @@
 
 ## 范围与开关
 
-配置固定键 `intraday-monitor-config-v1`：`enabled` 默认 false，`revision` 默认 0，`interval_minutes` 固定 10；`scopes` 为 `tracking/watchlist/manual_lines/gainers_30d` 四个严格布尔值，默认均 true；`manual_enabled/automatic_enabled` 默认 true。保存完整配置且显式开启后，唯一行情worker才可创建盘中采集任务。至少一个范围、一个价位来源；版本冲突409，非法、缺失或额外字段422。
+配置固定键 `intraday-monitor-config-v1`：`enabled` 默认 false，`revision` 默认 0，`interval_minutes` 固定 10；`scopes` 为 `tracking/watchlist/manual_lines/gainers_30d` 四个严格布尔值，新配置前三项默认 true，`gainers_30d` 默认 false；`manual_enabled/automatic_enabled` 默认 true。`legacy_core_plan` 为独立布尔值，新配置默认 false。保存完整配置且显式开启后，唯一行情worker才可创建盘中采集任务。至少一个范围、一个价位来源；版本冲突409，非法、缺失或额外字段422。
+
+已有配置的 `gainers_30d=true` 原样保留，前端不能因新默认值而隐藏或关闭它。已保存的旧配置缺少 `legacy_core_plan` 时，服务端只在内存解释为 true，以保留原来包含旧两只当日计划的含义，不默写配置。读取始终返回明确 bool；新页面缺少该字段时保持设置待核验，不自行补 true。新页面保存显式提交该值；旧客户端可省略，由服务端保留当前值。关闭并保存后不再准备/冻结新的旧版计划或把其候选追加到当前监控池，旧计划、来源和历史读取仍保留。
 
 范围为跟踪中股票、独立自选、启用非参考划线提醒的股票和已发布30日涨幅榜前1000的并集。同股多策略、多条线、多来源只取一份报价。30日榜沿用正式T/T-30市场交易日价格排名及停牌/除权口径，未知端点不补排名；只取真实rank 1..1000，不补足不足的名单，不创建持久化跟踪轮次。按最新已发布行情代际由worker准备有界小缓存，盘中任务冻结该名单及基准日，不用盘中涨幅改写30日排名。
 
@@ -23,7 +25,7 @@
 | `GET /intraday-monitor/board-observations?date=&mode=` | 默认 `mode=auto`。同日正式来源可核验时返回 `phase=close`、`published_at` 和带 `close` 的封板、炸板及跌停条目。`mode=intraday` 或未核验正式收盘时返回原盘中观察 `phase=intraday`、`observed_at` 和比较档。响应带 `mode`。不请求行情或创建提醒 |
 | `GET /intraday-monitor/core-plan?date=` | 只读当日或指定已留存计划，返回 `date/available_dates/plan/reason`，周末默认回看最近计划。没有计划时 `plan=null` |
 | `GET /intraday-monitor/events?date=&limit=&type=&origin=` | 按事件交易日、提醒类型及监控来源读取，筛选后取最近 limit 条，limit 1..500，默认200。返回全日及当前来源和类型计数 |
-| `PUT /intraday-monitor/settings` | 完整提交 `expected_revision/enabled/scopes/manual_enabled/automatic_enabled`；返回完整已保存配置；不立即采集 |
+| `PUT /intraday-monitor/settings` | 提交 `expected_revision/enabled/scopes/manual_enabled/automatic_enabled`；可选 bool `legacy_core_plan`，新页面明确提交；返回完整已保存配置；不立即采集 |
 | `POST /intraday-monitor/events/read` | 显式提交1..200个event_ids及逐条 `expected_last_seen_at_ms` 映射，仅确认用户已查看的保存版本；兼容旧的仅ID请求，详见下文；GET不修改已读 |
 
 总览date是服务的上海日期，提醒按实际事件交易日归档；`chart_as_of` 是最新已发布收盘业务日，不与盘面view date联动。盘中采样不冒充今日完整日K；股票名打开已有正式K线，观察日使用chart_as_of。事件依据可独立展开。
@@ -84,7 +86,7 @@ API在同一短写事务内逐条校验并更新：仅当已保存的 `last_seen
 | 视图 | 类型颜色与含义 | 类型筛选计数范围 |
 | --- | --- | --- |
 | 今日提醒 | 站回支撑/越过压力红色；风险线/支撑失守绿色；触及支撑/回落压力区金色；未知灰色 | 所选日期全部事件；服务端先筛类型，其他条件再筛已加载结果 |
-| 今日核心 | 满足条件待复核红色；计划失效绿色；超过计划价金色；等题材/价格/市场蓝色；待核验灰色 | 本次已冻结计划全部候选，不新增候选 |
+| 旧版当日计划 | 满足条件待复核红色；计划失效绿色；超过计划价金色；等题材/价格/市场蓝色；待核验灰色 | 本次已冻结计划全部候选，不新增候选 |
 | 板况观察 | 涨停封板/较上一档回封红色；跌停绿色；炸板金色 | 当前已读取、通过其他条件的四类已核验板况；不纳入缺少板况证据的股票 |
 | 监控股票 | 报价已核验绿色；等待采样蓝色；待核验灰色 | 当前已加载且通过其他条件的股票 |
 
@@ -148,9 +150,11 @@ API在同一短写事务内逐条校验并更新：仅当已保存的 `last_seen
 
 标准备份按捕获SQLite精确枚举quote/raw闭包并核验SHA；恢复关闭盘中监控并递增修订，清除可重建的当前状态/基准，保留事件与来源证据。密钥外置；新安装、独立预览和恢复副本均不继承自动采集授权。真实盘中时效须在交易时段验收，合成测试和休市快照不能替代。
 
-## 今日核心计划 `intraday-core-plan-v1`
+## 旧版当日计划 `intraday-core-plan-v1`
 
-已开启原监控时，唯一worker复用原日历回执和发布代际。空闲时可提前计算最近发布日的候选小摘要，摘要未绑定观察日，不进入采样；正式日历核验当日与前一发布交易日相邻后才冻结计划。单日冻结一个题材与最多两只候选。来源为现有市场情绪候选与原发布SHA核验的扶摇完整成员目录。新冻结批次可追加候选，原范围按股票去重、优先保留并沿用容量限制。旧冻结参数不扩大范围。新增 `core_plan` 一种股票来源，配置 `scopes` 字段不变。
+原监控开启且 `legacy_core_plan=true` 时，唯一worker复用原日历回执和发布代际。空闲时可提前计算最近发布日的候选小摘要，摘要未绑定观察日，不进入采样；正式日历核验当日与前一发布交易日相邻后才冻结计划。单日冻结一个题材与最多两只候选。来源为现有市场情绪候选与原发布SHA核验的扶摇完整成员目录。新冻结批次可追加候选，原范围按股票去重、优先保留并沿用容量限制。旧冻结参数不扩大范围。股票来源 `core_plan` 的页面名称为「旧版当日计划」，配置 `scopes` 字段不变。
+
+持续候选、复盘发现、条件证伪及独立60秒验证位于[核心观察](../docs/核心观察.md)（`#core-observation`）。读取该页不会开启本监控或沿用旧版计划，也不会改变本模块十分钟周期。
 
 `plan` 含 `basis_date/source_snapshot_id/created_at_ms/topic/market_gate/candidates`。每个候选有预先冻结的 `observation_price/maximum_price/invalidation_price`、规则与依据。近端支撑有效且位于风险线与前收之间时，最高价取前收与观察价上方一个风险距离的较低值；否则独立用核验前收作观察位，最高价取前收上方一个风险距离。最高价向下取整至分。缺可比前收或风险线不生成观察区间。这些是公开观察条件，尚未验证为交易模型。
 
