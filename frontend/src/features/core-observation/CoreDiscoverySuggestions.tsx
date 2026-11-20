@@ -33,15 +33,15 @@ export default function CoreDiscoverySuggestions({
     currentPool.map((item) => [item.instrument_id, item]),
   );
   return (
-    <section className="core-discovery" aria-label="复盘发现建议">
+    <section className="core-discovery" aria-label="自动发现来源记录">
       <header>
         <div>
           <h2>
             <ScanSearch size={17} />
-            复盘发现建议 <span>{discoveries.length}只</span>
+            自动发现来源记录 <span>{discoveries.length}只</span>
           </h2>
           <p>
-            来自worker已发布的本地复盘发现；建议与持续池分开。确认后才纳入，不自动覆盖已有生命周期或历史计划。
+            来自worker已发布的真实本地复盘。新发布会自动筛选、纳入和更新阶段；此处保留原始发现依据，人工补充作为可选纠正。
           </p>
         </div>
       </header>
@@ -77,7 +77,7 @@ export default function CoreDiscoverySuggestions({
                       ? `已在持续池 · ${lifecycleLabels[existing.lifecycle]}`
                       : existingId
                         ? "已在持续档案"
-                        : "尚未纳入持续池"}
+                        : "原始发现记录"}
                   </span>
                 </div>
                 <p className="core-discovery-thesis">{item.selection_reason}</p>
@@ -132,14 +132,14 @@ export default function CoreDiscoverySuggestions({
                       onClick={() => onAdopt?.(item)}
                     >
                       <Plus size={14} />
-                      纳入持续观察
+                      补充观察（可选）
                     </button>
                   )}
                   <small>
                     {existingId
-                      ? "发现建议不会自动修改当前优先级。"
+                      ? "查看档案及自动阶段依据，可追加人工纠正。"
                       : view.today_pool_date
-                        ? `将预填 ${view.today_pool_date} 研究记录，仍需明确保存。`
+                        ? `可预填 ${view.today_pool_date} 补充记录，不影响自动发现流程。`
                         : "服务端今日日期待核验，暂不创建维护记录。"}
                   </small>
                 </footer>

@@ -5,6 +5,7 @@ export type Lifecycle =
   | "trial"
   | "focus"
   | "divergence"
+  | "repair"
   | "acceleration"
   | "negative_feedback"
   | "ebb"
@@ -37,6 +38,9 @@ export type PoolItem = ResearchInput & {
   knowledge_date: string;
   recorded_at_ms: number;
   retrospective?: boolean;
+  management?: "automatic" | "manual";
+  automation?: CoreRecord;
+  observation_priority?: "focus" | "retained";
 };
 export type DiscoveryItem = {
   instrument_id: string;
@@ -60,6 +64,7 @@ export type DiscoverySeed = {
   research: ResearchInput;
 };
 export type Candidate = PoolItem & {
+  summary_only?: boolean;
   identity?: CoreRecord;
   quote?:
     | (CoreRecord & { date: string; close: number; change_pct?: number | null })
@@ -84,6 +89,7 @@ export type CoreObservationView = {
   snapshot?: CoreRecord | null;
   candidates: Candidate[];
   research_pool?: PoolItem[];
+  observation_summary?: Candidate[];
   today_pool?: PoolItem[];
   today_pool_date?: string;
   discovery?: {

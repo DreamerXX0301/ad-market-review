@@ -143,7 +143,7 @@ def idle_maintenance(*, at=None, monotonic=None):
         delay=(20-observed.second) if observed.second<20 else (80-observed.second)
         _next_checks[key]=clock+delay
         return {'state':'sampling_window_reserved','reason':'让位核心分钟采样接收窗，本地准备稍后在空闲段检查。'}
-    source_files=(Path(__file__).with_name('core_observation_engine.py'),Path(__file__).with_name('core_observation_discovery.py'))
+    source_files=(Path(__file__).with_name('core_observation_engine.py'),Path(__file__).with_name('core_observation_discovery.py'),Path(__file__).with_name('core_observation_automation.py'))
     code_versions={p.name:hash_file(p) for p in source_files if p.is_file()}
     from app.services.market_suspensions import suspension_revision
     suspension_sha=digest(suspension_revision())
@@ -201,6 +201,45 @@ def idle_maintenance(*, at=None, monotonic=None):
             result['daily'] = {'state':'cached'}
             if session_exists:
                 result['session'] = {'state':'cached'}
+        # First freeze the input facts, then append automatic ledger changes.
+        # Only the exact before/after vectors committed by our transaction may
+        # advance the guard; a concurrent human edit still aborts publication.
+        from app.services.core_observation_automation import synchronize
+        for iteration in range(2):
+            update = synchronize(head, guard=guard, date=day, adopt=iteration == 0)
+            previous_update = result.get('automatic_observation', {})
+            summary = {k:v for k,v in update.items() if k not in ('before','after')}
+            for field in ('created_count','revised_count'):
+                summary[field] = previous_update.get(field,0) + update.get(field,0)
+            summary['skipped_capacity_count'] = max(previous_update.get('skipped_capacity_count',0),update.get('skipped_capacity_count',0))
+            if summary['skipped_capacity_count']:
+                summary.update(capacity_state='blocked',reason='自动活动观察达到20条或持续档案达到200条；未删除历史以腾位。')
+            result['automatic_observation'] = summary
+            if not update.get('changed'):
+                break
+            changed_expected = dict(expected)
+            if (expected['pool_basis'] != update['before'][basis]
+                    or expected['pool_today'] != update['before'][day]):
+                raise ValueError('自动观察同步前研究修订向量已变化')
+            changed_expected.update(pool_basis=update['after'][basis], pool_today=update['after'][day])
+            with connect() as c:
+                c.execute('BEGIN')
+                refreshed = _state(c, day)
+            if refreshed is None or refreshed['guard_input'] != changed_expected:
+                raise ValueError('自动观察同步后有并发变更，等待下一次核验')
+            expected = changed_expected
+            state = refreshed
+            state['cache']['code_sha256'] = code_versions
+            state['cache']['suspensions_sha256'] = suspension_sha
+            guard()
+            from app.core import get_market
+            market = get_market()
+            options = {'allow_discovery_scan':not protected, 'bounded_session':protected,
+                       'priority_symbols':state['priority_symbols']}
+            result['daily'] = preparation.prepare_core_observation(market,head,guard=guard,**options)
+            if session_needed:
+                result['session'] = preparation.prepare_core_session_plan(day,head,state['calendar'],
+                    market=market,guard=guard,**options)
         if not session_open and basis < day:
             result['session']={'state':'session_elapsed','reason':'已过当日交易时段，不补造新的盘前或盘中计划；旧计划保留档案。'}
         elif not state['calendar'] and basis < day:

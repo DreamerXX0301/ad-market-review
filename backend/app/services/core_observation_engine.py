@@ -18,7 +18,7 @@ from statistics import median
 VERSION = 'core-observation-v1'
 BLOCKED_LIFECYCLES = {'negative_feedback', 'ebb', 'archived'}
 LIFECYCLE_LABELS = {'trial': '初期试错', 'focus': '重点观察', 'divergence': '分歧观察',
-                    'acceleration': '加速', 'negative_feedback': '负反馈', 'ebb': '退潮观察',
+                    'acceleration': '加速', 'repair': '修复观察', 'negative_feedback': '负反馈', 'ebb': '退潮观察',
                     'archived': '退出重点，档案保留'}
 
 
@@ -93,6 +93,119 @@ def _facts(item, basis):
     # plan using yesterday's close. Unknown metrics are never replaced by zero.
     result['basis_date'] = basis
     return result
+
+
+def automatic_stage(item, basis, calendar, *, market=None, peers=()):
+    """Dated daily research stage; never reconstructs intraday crossings.
+
+    Missing comparable sessions suspend judgement. A failed episode needs two
+    complete consecutive closes above its frozen reference before repair; an
+    archived record never revives itself. All inputs must already be frozen.
+    """
+    quote = _quote(item.get('quote'), basis)
+    rows, comparable = _history(item, basis)
+    if quote and rows.get(basis) and abs(rows[basis]['close'] - quote['close']) > .005:
+        comparable = False
+    prior = _window(rows, calendar, basis, 1, 1) if comparable else None
+    prior5 = _window(rows, calendar, basis, 5, 1) if comparable else None
+    prior20 = _window(rows, calendar, basis, 20, 1) if comparable else None
+    ten = _window(rows, calendar, basis, 10) if comparable else None
+    previous = prior[0] if prior else None
+    meta = item.get('automation') or {}
+    previous_stage = meta.get('stage') if meta.get('basis_date', basis) < basis else meta.get('previous')
+    failure = deepcopy(meta.get('failure'))
+    if not isinstance(failure, dict) or not _day(failure.get('date')) or failure['date'] > basis:
+        failure = None
+    if failure is None and previous_stage in ('negative_feedback', 'ebb'):
+        failure = {'date': meta.get('basis_date') if _day(meta.get('basis_date')) else basis,
+                   'reference': None, 'reference_anchor': None, 'reason': '旧负反馈缺少冻结失败参照'}
+    board = item.get('board_status') or {}
+    board_state = board.get('state') if board.get('date') == basis else None
+    height = board.get('consecutive') if board_state == 'sealed' else None
+    reference_evaluation = None
+    def failure_record(reason):
+        raw = next((r for r in item.get('history', []) if previous and r.get('date') == previous['date']), {})
+        return {'date': basis, 'reference': previous['high'] if previous else None,
+                'reference_date': previous['date'] if previous else None, 'reference_anchor': basis,
+                'reference_raw_high': raw.get('raw_high'), 'failure_low': quote['low'] if quote else None,
+                'failure_raw_low': next((r.get('raw_low') for r in item.get('history', []) if r.get('date') == basis), None),
+                'reason': reason}
+    code, reasons = 'unknown', []
+    if item.get('lifecycle') == 'archived':
+        code, reasons = 'archived', ['该持续档案已退出重点；自动发现或单次反弹不恢复旧轮次。']
+        if item.get('management') == 'automatic' and meta.get('stage') == 'archived' and meta.get('basis_date') == basis:
+            reasons = deepcopy(meta.get('reasons') or reasons)
+            reference_evaluation = deepcopy(meta.get('failure_reference'))
+    elif quote and board_state == 'limit_down':
+        code, reasons = 'negative_feedback', ['同日正式来源与原价确认收盘跌停，原保持假设失效。']
+        failure = (failure if failure and not failure.get('repaired_date') else None) or failure_record('正式收盘跌停')
+    elif quote is None:
+        reasons = ['依据日缺完整正成交量日线，阶段待核验；不沿用其他日期报价。']
+    elif not comparable or previous is None or prior5 is None or ten is None:
+        reasons = ['同锚复权、严格前日或固定窗口覆盖不足，阶段待核验。']
+    elif failure and (failure.get('repaired_date') is None or failure.get('repaired_date') == basis):
+        reference = failure.get('reference')
+        anchor, reference_date = failure.get('reference_anchor'), failure.get('reference_date')
+        if anchor != basis:
+            raw = [r for r in item.get('history', []) if r.get('date') == reference_date]
+            raw_high = raw[0].get('raw_high') if len(raw) == 1 else None
+            original_raw = failure.get('reference_raw_high')
+            reference = (rows[reference_date]['high'] if reference_date in rows and _positive(original_raw)
+                         and _positive(raw_high) and abs(original_raw - raw_high) < 1e-8 else None)
+        failure_low = failure.get('failure_low')
+        if anchor != basis:
+            failed_rows = [r for r in item.get('history', []) if r.get('date') == failure['date']]
+            failed_raw_low = failed_rows[0].get('raw_low') if len(failed_rows) == 1 else None
+            original_low = failure.get('failure_raw_low')
+            failure_low = (rows[failure['date']]['low'] if failure['date'] in rows and _positive(original_low)
+                           and _positive(failed_raw_low) and abs(original_low - failed_raw_low) < 1e-8 else None)
+        reference_evaluation = {'source_date': reference_date, 'original_anchor': anchor,
+                                'original_price': failure.get('reference'), 'anchor': basis, 'price': reference,
+                                'state': 'verified' if _positive(reference) else 'unknown',
+                                'failure_low': failure_low, 'failure_low_original': failure.get('failure_low'),
+                                'failure_low_state': 'verified' if _positive(failure_low) else 'unknown'}
+        two = _window(rows, calendar, basis, 2)
+        ma10 = sum(r['close'] for r in ten) / 10
+        repaired = (_positive(reference) and two is not None and failure['date'] < two[0]['date']
+                    and all(r['close'] > reference and r['close'] > ma10 for r in two))
+        elapsed = [d for d in calendar if failure['date'] < d <= basis]
+        complete = elapsed and all(d in rows for d in elapsed)
+        if not _positive(reference):
+            code, reasons = 'unknown', ['原失败没有可比的冻结参照，不能认定已修复或按未修复天数归档，等待独立证据。']
+        elif repaired:
+            code, reasons = 'repair', ['失败记录保留；此后两个连续完整市场日收盘均收复原冻结参照及本次MA10，转入独立修复观察。']
+            failure['repaired_date'] = basis
+        elif (complete and len(elapsed) >= 5 and two is not None and _positive(failure_low)
+              and all(r['close'] < failure_low for r in two)):
+            code, reasons = 'archived', ['失败后至少5个完整市场日，最近两个连续完整收盘仍低于原失败日冻结低点，结构持续失守，退出重点并保留档案。']
+        else:
+            code, reasons = 'ebb', ['原失败参照尚未取得双日收复证据；反弹不恢复旧资格，降级观察。']
+    elif quote['close'] < min(r['low'] for r in prior5):
+        code, reasons = 'negative_feedback', ['收盘失守严格此前5市场日结构低点，原结构保持假设失效。']
+        failure = (failure if failure and not failure.get('repaired_date') else None) or failure_record(reasons[0])
+    elif previous_stage == 'divergence' and quote['close'] > previous['high']:
+        code, reasons = 'repair', ['收盘收复严格前日高点，转入日线修复观察；分钟保持仍待核验。']
+    elif type(height) is int and height >= 2:
+        code, reasons = 'acceleration', [f'同日正式来源确认收盘封板及{height}连板高度，列日线加速观察；不证明分钟加速或可成交。']
+    elif quote['close'] < previous['close']:
+        code, reasons = 'divergence', ['同锚收盘较严格前收走弱、尚未失守此前5日结构低点，列分歧观察；承接与时序未知。']
+    elif (prior20 and quote['close'] > max(r['high'] for r in prior20)
+          or 'trend' in (item.get('paths') or []) and quote['close'] > sum(r['close'] for r in ten) / 10):
+        code, reasons = 'focus', ['已核日线保持趋势参照，列重点观察；核心地位与后续延续仍需核验。']
+    else:
+        code, reasons = 'trial', ['现有事实尚不足以归为加速或已确认修复，保留初期试错观察。']
+    labels = {**LIFECYCLE_LABELS, 'unknown': '待核验'}
+    known = [p for p in peers if _number((p.get('facts') or {}).get('change_pct'))]
+    return {'code': code, 'label': labels.get(code, '待核验'),
+            'state': 'pending' if code == 'unknown' else 'observed', 'basis_date': basis,
+            'reasons': reasons, 'evidence': [{'date': basis, 'title': '自动日线阶段核验', 'detail': ' '.join(reasons)}],
+            'previous': previous_stage, 'failure': failure, 'failure_reference': reference_evaluation,
+            'context': {'market_stage': deepcopy((market or {}).get('stage')),
+                        'market_entry_gate': deepcopy((market or {}).get('entry_gate')),
+                        'direction_sample_count': len(peers), 'direction_known_count': len(known),
+                        'direction_negative_count': sum(p['facts']['change_pct'] < 0 for p in known),
+                        'notice': '市场、已列方向样本与个股阶段分别核验；样本不代表全题材或带动因果。'},
+            'boundary': '规则用于有据研究分层，未做收益验证；日线阶段不确认盘中买点或弱转强。'}
 
 
 def _analyse(item, day, basis, calendar, peers, market):
@@ -322,7 +435,21 @@ def build_observation_snapshot(day, candidates, market, calendar, *, source=None
         bounded.append(item)
     for item in bounded:
         peers = [p for p in bounded if (p['scope'], p['direction']) == (item['scope'], item['direction'])]
-        analysis, history = _analyse(item, day, basis, days, peers, market)
+        stage = automatic_stage(item, basis, days, market=market, peers=peers)
+        override = item.get('manual_override_date')
+        if item.get('management') == 'automatic' and _day(override) and basis <= override <= day:
+            stage = {**stage, 'automatic_assessment': deepcopy(stage),
+                     'code': item['lifecycle'], 'label': LIFECYCLE_LABELS[item['lifecycle']] + '（人工纠正）',
+                     'state': 'manual_override',
+                     'reasons': [f'{override}人工纠正：{item["reason"]}；系统评估另列，当前标签来自该修订。'],
+                     'evidence': [], 'manual_evidence': deepcopy(item.get('evidence') or []),
+                     'manual_override': {'date': override, 'code': item['lifecycle'], 'reason': item['reason']}}
+        analytical_item = deepcopy(item)
+        if (item.get('management') == 'automatic' and stage['state'] == 'observed'
+                and item.get('manual_override_date') != day):
+            analytical_item['lifecycle'] = stage['code']
+        analysis, history = _analyse(analytical_item, day, basis, days, peers, market)
+        analysis['stage'] = stage
         item['analysis'] = analysis
         item['plan'] = _plan(item, day, basis, days, analysis, peers, source)
         item['history'] = [history[d] for d in sorted(history)][-8:]

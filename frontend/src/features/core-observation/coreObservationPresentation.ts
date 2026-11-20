@@ -16,6 +16,7 @@ export const lifecycleLabels: Record<Lifecycle, string> = {
   trial: "初期试错",
   focus: "重点观察",
   divergence: "分歧观察",
+  repair: "修复观察",
   acceleration: "加速",
   negative_feedback: "负反馈",
   ebb: "退潮观察",
@@ -25,6 +26,41 @@ export const pathLabels: Record<ResearchPath, string> = {
   trend: "趋势型",
   emotion: "情绪接力型",
 };
+export const coreDetailTabs = [
+  { id: "judgment", label: "判断与证伪" },
+  { id: "chart", label: "K线与指标" },
+  { id: "plan", label: "次日计划" },
+  { id: "process", label: "盘中处理" },
+  { id: "levels", label: "价位对照" },
+  { id: "history", label: "历史路径" },
+] as const;
+export type CoreDetailTab = (typeof coreDetailTabs)[number]["id"];
+
+/** Unknown automatic evidence must never fall back to a manually saved strong stage. */
+export function candidateStage(candidate: Candidate) {
+  const stage = record(record(candidate.analysis).stage);
+  if (text(stage.code))
+    return {
+      code: text(stage.code),
+      label: text(stage.label) || "待核验",
+      basis: text(stage.basis_date),
+      reason: lines(stage.reasons).join("；"),
+    };
+  return {
+    code: candidate.lifecycle,
+    label: lifecycleLabels[candidate.lifecycle] || "待核验",
+    basis: "",
+    reason: "人工研究阶段；系统阶段尚未核验。",
+  };
+}
+
+/** Keep the worker's frozen order; retained failures remain reachable without filling the focus list. */
+export function focusedCandidates(candidates: Candidate[], limit = 5) {
+  return candidates
+    .filter((candidate) => candidate.lifecycle !== "archived")
+    .filter((candidate) => candidate.observation_priority !== "retained")
+    .slice(0, limit);
+}
 export const record = (value: unknown): CoreRecord =>
   value !== null && typeof value === "object" && !Array.isArray(value)
     ? (value as CoreRecord)

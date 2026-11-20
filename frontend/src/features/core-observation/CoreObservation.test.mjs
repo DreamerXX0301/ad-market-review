@@ -169,18 +169,39 @@ assert.match(details, /MA、MACD、KDJ、BOLL/);
 const sourceTextCandidate = {
   ...candidate,
   board_status: {
-    date: day, consecutive: 2, state: "sealed",
-    source_text: { state: "reported", label: "7天4板", source_date: day, reason: "同日已匹配来源描述" },
+    date: day,
+    consecutive: 2,
+    state: "sealed",
+    source_text: {
+      state: "reported",
+      label: "7天4板",
+      source_date: day,
+      reason: "同日已匹配来源描述",
+    },
   },
 };
-const sourceTextHtml = render(ui.CoreCandidateDetails, { candidate: sourceTextCandidate, date: day });
+const sourceTextHtml = render(ui.CoreCandidateDetails, {
+  candidate: sourceTextCandidate,
+  date: day,
+});
 assert.match(sourceTextHtml, /7天4板/);
 assert.match(sourceTextHtml, /2连板/);
-assert.doesNotMatch(render(ui.CoreCandidateDetails, {
-  candidate: { ...sourceTextCandidate, board_status: { ...sourceTextCandidate.board_status,
-    source_text: { ...sourceTextCandidate.board_status.source_text, source_date: "2026-11-20" } } },
-  date: day,
-}), /7天4板/);
+assert.doesNotMatch(
+  render(ui.CoreCandidateDetails, {
+    candidate: {
+      ...sourceTextCandidate,
+      board_status: {
+        ...sourceTextCandidate.board_status,
+        source_text: {
+          ...sourceTextCandidate.board_status.source_text,
+          source_date: "2026-11-20",
+        },
+      },
+    },
+    date: day,
+  }),
+  /7天4板/,
+);
 
 const archivedHtml = render(ui.CoreCandidateDetails, {
   candidate: { ...candidate, lifecycle: "archived" },
@@ -602,17 +623,18 @@ const discoveredHtml = render(DiscoverySuggestions, {
   date: "2026-11-20",
   onAdopt() {},
 });
-assert.match(discoveredHtml, /复盘发现建议/);
-assert.match(discoveredHtml, /尚未纳入持续池/);
+assert.match(discoveredHtml, /自动发现来源记录/);
+assert.match(discoveredHtml, /原始发现记录/);
 assert.match(discoveredHtml, /原始发现依据日.*2026-11-19/);
-assert.match(discoveredHtml, /纳入持续观察/);
-assert.match(discoveredHtml, /将预填 2026-11-20 研究记录/);
+assert.match(discoveredHtml, /补充观察（可选）/);
+assert.doesNotMatch(discoveredHtml, /确认后才纳入|仍需明确保存/);
+assert.match(discoveredHtml, /可预填 2026-11-20 补充记录/);
 const oldDiscoveryHtml = render(DiscoverySuggestions, {
   view: discoveryView,
   date: "2026-11-18",
   onAdopt() {},
 });
-assert.doesNotMatch(oldDiscoveryHtml, /测试主板样本|纳入持续观察/);
+assert.doesNotMatch(oldDiscoveryHtml, /测试主板样本|补充观察（可选）/);
 const maintainedHtml = render(DiscoverySuggestions, {
   view: {
     ...discoveryView,
@@ -624,7 +646,7 @@ const maintainedHtml = render(DiscoverySuggestions, {
 });
 assert.match(maintainedHtml, /查看持续档案/);
 assert.match(maintainedHtml, /退出重点/);
-assert.doesNotMatch(maintainedHtml, /纳入持续观察/);
+assert.doesNotMatch(maintainedHtml, /补充观察（可选）/);
 let savedByRender = false;
 const prefilledHtml = render(CoreResearchForm, {
   seed: helper.discoverySeed(suggestion, "2026-11-20"),
@@ -640,6 +662,94 @@ assert.match(prefilledHtml, /服务端今日 2026-11-20/);
 assert.match(prefilledHtml, /本地留存价格结构符合复核条件/);
 assert.match(prefilledHtml, /生成日压力未收复/);
 assert.match(prefilledHtml, /纳入研究候选/);
+
+// Unknown current-day evidence must not masquerade as a saved focus stage.
+const summaryCandidate = {
+  ...candidate,
+  summary_only: true,
+  management: "automatic",
+  quote: null,
+  facts: {},
+  plan: null,
+  analysis: {
+    stage: {
+      code: "unknown",
+      label: "待核验",
+      reasons: ["缺当日行情"],
+      source_basis_date: day,
+    },
+  },
+};
+assert.equal(helper.candidateStage(summaryCandidate).code, "unknown");
+const summaryHtml = render(ui.CoreObservationContent, {
+  view: {
+    ...empty,
+    observation_summary: [summaryCandidate],
+    research_pool: [],
+  },
+  date: day,
+});
+assert.match(summaryHtml, /系统持续观察/);
+assert.match(summaryHtml, /data-stage="unknown"/);
+assert.match(summaryHtml, /报价未知/);
+assert.match(summaryHtml, /core-participation" data-state="pending"/);
+assert.match(summaryHtml, /行情依据日待核验/);
+assert.match(summaryHtml, /原始观察依据日 2026-11-19/);
+assert.doesNotMatch(summaryHtml, /data-stage="focus"/);
+const negativeHtml = render(ui.CoreCandidateDetails, {
+  candidate: {
+    ...candidate,
+    analysis: { participation: { state: "none", label: "暂不参与原计划" } },
+  },
+  date: day,
+});
+assert.match(negativeHtml, /core-participation" data-state="none"/);
+
+const queue = Array.from({ length: 10 }, (_, index) => ({
+  ...candidate,
+  candidate_id: `test-focus-${index}`,
+  instrument_id: `6000${String(index).padStart(2, "0")}.SH`,
+  observation_priority: index === 0 ? "retained" : "focus",
+  lifecycle: index === 1 ? "archived" : "focus",
+}));
+const queueBefore = structuredClone(queue);
+assert.deepEqual(
+  helper.focusedCandidates(queue).map((item) => item.candidate_id),
+  queue.slice(2, 7).map((item) => item.candidate_id),
+);
+assert.deepEqual(
+  queue,
+  queueBefore,
+  "view filtering cannot modify the frozen pool",
+);
+const queueHtml = render(ui.CoreObservationContent, {
+  view: {
+    ...empty,
+    candidates: queue,
+    snapshot: { snapshot_id: "test-focus-only", kind: "daily_close" },
+  },
+  date: day,
+});
+assert.equal(
+  (queueHtml.match(/class="core-candidate-button"/g) || []).length,
+  5,
+);
+assert.match(queueHtml, /查看持续档案/);
+assert.equal((details.match(/role="tab"/g) || []).length, 6);
+assert.equal((details.match(/role="tabpanel"/g) || []).length, 6);
+assert.equal((details.match(/role="tabpanel"[^>]*hidden=""/g) || []).length, 5);
+assert.match(details, /role="tab"[^>]*aria-selected="true"[^>]*>判断与证伪/);
+const planTabHtml = render(ui.CoreCandidateDetails, {
+  candidate,
+  date: day,
+  initialTab: "plan",
+});
+assert.match(planTabHtml, /role="tab"[^>]*aria-selected="true"[^>]*>次日计划/);
+assert.match(
+  planTabHtml,
+  /role="tabpanel"[^>]*id="[^"]*-plan-panel"[^>]*aria-labelledby="[^"]*-plan-tab">/,
+);
+assert.doesNotMatch(planTabHtml, /echarts-for-react|chart-canvas/);
 
 // Exercise the real pure backend reducer in memory. Test bars and identities
 // never enter SQLite, the worker, a provider, or a product publication.
@@ -780,5 +890,5 @@ assert.match(actualSessionHtml, /2026-11-19 依据日收盘/);
 assert.match(actualSessionHtml, /2026-11-20 当日条件计划/);
 assert.doesNotMatch(actualSessionHtml, /2026-11-20 收盘 · 元/);
 console.log(
-  "核心观察展示检查通过：真实pure engine日线/当日计划适配、生命周期枚举、空池、未知、未来证据、主板/套利、证伪、采样时刻与显式接受发现建议。",
+  "核心观察展示检查通过：真实pure engine日线/当日计划适配、生命周期枚举、空池、未知、未来证据、主板/套利、证伪、采样时刻、自动阶段未知、五只重点与详情分栏。",
 );

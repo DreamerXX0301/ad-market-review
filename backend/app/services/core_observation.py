@@ -7,6 +7,7 @@ Worker projections remain frozen after later pool, lifecycle or source changes.
 from __future__ import annotations
 
 from datetime import date, datetime
+from copy import deepcopy
 import json
 import re
 from zoneinfo import ZoneInfo
@@ -19,7 +20,7 @@ VERSION = 'core-observation-v1'
 MAX_CANDIDATES = 200
 MAX_PROJECTION_BYTES = 4 * 1024 * 1024
 PATHS = ('trend', 'emotion')
-LIFECYCLES = ('trial', 'focus', 'divergence', 'acceleration', 'negative_feedback', 'ebb', 'archived')
+LIFECYCLES = ('trial', 'focus', 'divergence', 'repair', 'acceleration', 'negative_feedback', 'ebb', 'archived')
 CHINA = ZoneInfo('Asia/Shanghai')
 FIELDS = {'name', 'observed_date', 'direction', 'batch', 'paths', 'lifecycle', 'reason', 'evidence', 'falsification'}
 
@@ -100,7 +101,8 @@ def validate_research(payload, *, allowed_extra=()):
 def _decode(row):
     value = json.loads(row['payload_json'])
     return {**value, **{key: row[key] for key in ('candidate_id', 'instrument_id', 'scope', 'first_observed_date', 'revision', 'effective_date', 'knowledge_date', 'recorded_at_ms')},
-            'retrospective': row['effective_date'] < row['knowledge_date']}
+            'retrospective': row['effective_date'] < row['knowledge_date'],
+            'management': value.get('management', 'manual')}
 
 
 def pool_at(connection, day):
@@ -157,6 +159,12 @@ def revise_candidate(candidate_id, payload):
         latest = connection.execute('SELECT effective_date FROM core_observation_event WHERE candidate_id=? ORDER BY revision DESC LIMIT 1', (candidate_id,)).fetchone()
         if value['observed_date'] < latest['effective_date']:
             fail('新维护不能倒改旧生命周期；历史补充请用当日说明引用旧资料')
+        previous_payload = connection.execute('SELECT payload_json FROM core_observation_event WHERE candidate_id=? ORDER BY revision DESC LIMIT 1', (candidate_id,)).fetchone()
+        previous_value = json.loads(previous_payload[0])
+        if previous_value.get('management') == 'automatic':
+            value.update(management='automatic', automation=previous_value.get('automation'),
+                         observation_priority=previous_value.get('observation_priority', 'retained'),
+                         manual_override_date=today())
         revision = expected + 1
         connection.execute('INSERT INTO core_observation_event VALUES(?,?,?,?,?,?,?)',
                            (new_id('coreevent'), candidate_id, revision, value['observed_date'], today(), now_ms(), dumps(value)))
@@ -170,7 +178,7 @@ def read_pool(day=None):
         connection.execute('BEGIN')
         items = pool_at(connection, requested)
     return {'date': requested, 'version': VERSION, 'items': items, 'total': len(items),
-            'reason': '人工维护仅为研究观察，不认证市场龙头；后录资料不回填过去计划。'}
+            'reason': '系统自动持续观察，人工维护可选纠正；研究身份不认证市场龙头，后录资料不回填过去计划。'}
 
 
 def read_history(candidate_id, limit=100):
@@ -283,6 +291,29 @@ def _snapshot_metadata(row, kind):
     return value
 
 
+def _observation_summary(pool, selected):
+    """Known identities only: a missing daily/session projection has no quote."""
+    result = []
+    for item in pool:
+        meta = item.get('automation') or {}
+        basis = meta.get('basis_date')
+        reason = ('所选日没有已发布事实投影；仅保留系统在' + str(basis) + '来源上的观察身份，当前阶段待核验。'
+                  if basis else '所选日没有已发布事实投影；保留研究身份，当前阶段待核验。')
+        result.append({**item, 'quote': None, 'facts': {'basis_date': None}, 'basis_date': None,
+            'observation_priority': item.get('observation_priority', 'retained'),
+            'analysis': {'stage': {'code': 'unknown', 'label': '待核验', 'state': 'pending',
+                'basis_date': None, 'source_basis_date': basis, 'source_stage': meta.get('stage'),
+                'reasons': [reason], 'evidence': deepcopy(meta.get('evidence') or [])},
+                'selection': {'thesis': item['reason'], 'why_now': [reason], 'role_evidence': [],
+                              'not_established': ['当前行情与阶段待核验，来源身份不代表当日强弱。']},
+                'participation': {'state': 'none', 'label': '当前证据待核验', 'reasons': [reason]},
+                'support': [], 'counter': [reason], 'falsification': [], 'retention': {'why': reason},
+                'process': {'state': 'not_verified', 'label': '当前过程待核验', 'evidence': []}},
+            'plan': None, 'history': [], 'participation_eligible': False,
+            'summary_only': True, 'current_date': selected, 'reason': reason})
+    return result
+
+
 def read_view(day=None):
     current = today()
     selected = valid_day(day) if day is not None else current
@@ -321,7 +352,7 @@ def read_view(day=None):
               'today_pool_date': current, 'research_pool': pool, 'sampling': sampling,
               'basis_snapshot': basis_snapshot,
               'session_plan': _snapshot_metadata(session, 'session_plan') if session is not None else None, 'discovery': discovery,
-              'preparation':preparation}
+              'preparation':preparation, 'observation_summary':_observation_summary(pool,selected)}
     kind = 'daily_close' if row is not None else 'session_plan'
     chosen = row if row is not None else (session if not session_closed else None)
     if chosen is None:

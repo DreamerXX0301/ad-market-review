@@ -8,7 +8,7 @@
 
 证券必须带交易所。沪深主板 `000/001/002/003.SZ`、`600/601/603/605.SH` 属 `mainboard_core`；`300/301.SZ` 只属 `growth_arbitrage`，不进入主板候选统计。科创、北交、错配交易所及裸六位代码拒绝。该范围不等于指定日正常10%制度已核验；ST由当前冻结目录名称/显式字段形成代理，历史ST、新股特殊制度和真实持仓不充分时不得补成正常身份或可执行交易。
 
-持续档案最多200条，超限明确拒绝，归档仍保留且不因10日未入池删除。`candidate_id/instrument_id/scope/first_observed_date/created_at_ms` 固定；修改只追加事件并递增 `revision`。路径 `trend/emotion` 可同时选择。生命周期为 `trial/focus/divergence/acceleration/negative_feedback/ebb/archived`，是研究优先级，不自动认证市场龙头或参与资格。
+持续档案最多200条，超限明确拒绝，归档仍保留且不因10日未入池删除。`candidate_id/instrument_id/scope/first_observed_date/created_at_ms` 固定；修改只追加事件并递增 `revision`。路径 `trend/emotion` 可同时选择。生命周期为 `trial/focus/divergence/repair/acceleration/negative_feedback/ebb/archived`，是研究优先级，不自动认证市场龙头或参与资格。
 
 每次维护完整保存 `name/observed_date/direction/batch/paths/lifecycle/reason/evidence/falsification`。`evidence` 需要1—16条 `{date,title,detail,url?}`，链接只接受http/https，证据日期不晚于观察日期；`falsification` 为1—8条明确条件，不能只维护名字。单事件JSON最多32KiB。
 
@@ -16,11 +16,11 @@
 
 ## 只读与维护接口
 
-前缀 `/api/v1/core-observation`。HTTP行情事实读取只用SQLite小投影，不联网、不打开行情对象或worker分析库、不创建任务；采样就绪检查沿用来源配置及凭据存在性核验，不读取行情。维护写业务SQLite短事务并检查业务锁。
+前缀 `/api/v1/core-observation`。HTTP行情事实读取只用SQLite小投影，不联网、不打开行情对象或worker分析库、不创建任务或自动纳入；采样就绪检查沿用来源配置及凭据存在性核验，不读取行情。维护写业务SQLite短事务并检查业务锁。
 
 | 方法/路径 | 返回与作用 |
 | --- | --- |
-| `GET ?date=` | `date/today/revision/available_dates/available_date_count/available_dates_complete/kind/snapshot/candidates/mainboard_core/growth_arbitrage/market/directions/next_session_plan/close_result/source/research_pool/today_pool/today_pool_date/basis_snapshot/session_plan/discovery/preparation/sampling`；无快照时 `snapshot=null,candidates=[]` 并给原因 |
+| `GET ?date=` | `date/today/revision/available_dates/available_date_count/available_dates_complete/kind/snapshot/candidates/mainboard_core/growth_arbitrage/market/directions/next_session_plan/close_result/source/research_pool/today_pool/today_pool_date/basis_snapshot/session_plan/discovery/preparation/sampling/observation_summary`；无快照时 `snapshot=null,candidates=[]` 并给原因 |
 | `GET /revision?date=` | `{date,today,revision}`，64位opaque摘要；日期必须有效且10字符 |
 | `GET /pool?date=` | `{date,version,items,total,reason}`，按所选日已知性读取持续研究池 |
 | `POST /pool` | 完整研究字段加 `instrument_id`；创建 `revision=1`，已有档案409，不重复开轮次 |
@@ -55,11 +55,27 @@ worker冻结池成员修订、行情head、发布回执与来源指纹，事务�
 
 市场背景来自同代际 `market_page('emotion',basis,summary_only=True).market_outlook`，保留原stage、entry_gate、axes、事实、覆盖和 `provenance.input_fingerprint`。其沪深原口径不冒充主板专属统计，不由研究池推全市场周期。方向/批次是研究分组，不以同涨同跌证明资金带动；新主题、新批次、同股再修复不混称新市场周期。
 
-离线发现版本 `core-observation-discovery-v1`。情绪路使用完整确认ladder来源及本地原因分组，非旧outlook已截前5或核心前2；来源不完整该路unknown。趋势路独立使用全留存证券范围的严格T/T-30价块，未知端点不排名。仅正向已核端点形成相对强度观察，不据过去上涨保证延续；不写入旧1000只盘中池。合并最多30条，情绪/趋势各预留15，重复合并补位，主板优先、创业套利最多5；源内候选数、已核端点数、unknown、eligible和truncated明示。建议含代码、名称、scope、方向、路径、selection_reason、dated evidence、falsification与source fingerprint。接受是显式操作，不自动认龙、不下单、不改已维护生命周期。
+离线发现版本 `core-observation-discovery-v1`。情绪路使用完整确认ladder来源及本地原因分组，非旧outlook已截前5或核心前2；来源不完整该路unknown。趋势路独立使用全留存证券范围的严格T/T-30价块，未知端点不排名。仅正向已核端点形成相对强度观察，不据过去上涨保证延续；不写入旧1000只盘中池。合并最多30条，情绪/趋势各预留15，重复合并补位，主板优先、创业套利最多5；源内候选数、已核端点数、unknown、eligible和truncated明示。建议含代码、名称、scope、方向、路径、selection_reason、dated evidence、falsification与source fingerprint。兼容接受接口仍是显式操作；常规流程改由下述唯一worker自动纳入和更新研究优先级，不自动认龙或下单。
+
+## 自动纳入、阶段与可选纠正
+
+自动账本版本 `core-observation-automation-v1`，沿用049的不可变事件表，不修改旧迁移或增加schema。仅唯一worker在空闲本地准备后同步，HTTP不触发。自动纳入日和knowledge_date均为实际服务日；旧依据日的发现不能回填旧已知池。同步前核验实际CAS、行情head、SQL/题材修订、发现算法、发现ID/指纹及事实引擎SHA；已有阶段仅来自同池修订的事实投影。盘中pending发现不能借同head旧发现绕过保护。
+
+重点范围为主板最多5、创业板独立最多2；分别预留情绪/趋势3+2和1+1名额，重复去重后补余位，归档不自动复活。自动活动档案最多20、全池最多200；受限时不删除旧档案或悄悄截断证据，返回 `capacity_state/skipped_capacity_count/reason`。退出本轮重点的旧对象以retained继续观察。
+
+池条目增加只读 `management=automatic/manual`、`automation` 和 `observation_priority=focus/retained`。automation保存version、basis_date、source_fingerprint、stage/state/reasons/evidence、previous、failure及priority。人工API仍仅接收原研究字段，不允许伪造自动来源；纠正自动档案时由服务保留自动身份及原observation_priority并记manual_override_date。当日及行情依据尚未超过纠正日时保留纠正，新的依据日才重新核验。候选 `analysis.stage` 公开code/label/state/basis_date/reasons/evidence/previous/failure/context/boundary；人工纠正标manual_override，原自动结果另存automatic_assessment。`repair` 是新增研究阶段，unknown不回退成人工旧标签。
+
+自动阶段依据严格市场日、同锚可比日线及正式板况：收盘跌停或失守此前5日结构低点列negative_feedback；同源已核连板可列日线acceleration；未破结构的走弱列divergence；趋势参照保持列focus；不足列trial或unknown。它们是可解释研究条件，未作交易收益验证，不认证完整市场/题材周期或分钟买点。市场及已列方向样本作为独立上下文，不用个股池反推全市场，也不把环境标签机械变成订单门槛。
+
+失败冻结日期、参照高点、失败日低点、原始报价及锚；跨锚只在原价核验后重表达。原失败后两个连续完整市场日收盘收复冻结参照及本次MA10，才记录独立repair；仅反弹保持ebb。失败后至少5完整市场日，且最近两次连续完整收盘均低于原失败日低点，才自动archived；单纯经过固定天数不退出，缺证据不归档。同依据重复核验保持阶段与事件幂等，后来修复保留原failure。缺旧失败参照不能借一次上涨重获旧资格。
+
+`observation_summary` 是所选日已知池的身份摘要，供无今日事实投影时阅读；summary_only=true、quote=null、facts.basis_date=null、当前stage=unknown、plan=null。旧来源日与阶段仅在 `source_basis_date/source_stage` 单列，不是今日行情；原 `no_snapshot` 的candidates仍为空，已有消费者语义保持。历史快照及研究池不带入未来修订。
+
+首屏以少数重点侧栏和详情标签阅读，判断与证伪、K线、次日计划、盘中处理、价位对照和历史路径分别展开；其余档案、发现与人工纠正可展开。完整K线仅点击该标签后加载，沿用冻结依据日上限及本地前复权。不能因切换标签或旧依据摘要生成新行情或新计划。
 
 ## 唯一worker空闲维护
 
-`core_observation_runtime.idle_maintenance()` 在已授权调度及claim后、队列仍空的唯一worker空闲分支运行。每60秒廉价核查head、池/event修订、发布回执、分类、停牌源stat及缓存指纹；未变不重建全市场发现。有queued/running任务或业务锁立即退出，guard在每步及最终SQLite提交内复核，完成时再查新维护，不能吞掉并发变更。
+`core_observation_runtime.idle_maintenance()` 在已授权调度及claim后、队列仍空的唯一worker空闲分支运行。每60秒廉价核查head、池/event修订、发布回执、分类、停牌源stat及缓存指纹；未变不重建全市场发现。有queued/running任务或业务锁立即退出，guard在每步及最终SQLite提交内复核，完成时再查新维护，不能吞掉并发变更。先冻结事实，再以短事务同步自动账本；最多两轮本地重建，guard只接受本事务精确before/after修订向量，不把并发人工改动当作自身写入。
 
 09:25—15:05保护期不冷扫描全情绪、完整排名或长历史指标。只复用same-head且源/算法/归类匹配、实际CAS已核验的物化背景；未预热为pending/unknown。小池最多200只，试采名单最多5只优先，其余5只一批，仅读最近31市场日及动作证据；长期指标只有完整同源缓存匹配才复用，否则null。来源核验仍沿用既有签名感知的不可变SHA闭包检查，不承诺冷盘IO或实盘延迟。
 
