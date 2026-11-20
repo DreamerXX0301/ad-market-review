@@ -4,7 +4,6 @@ import {
   Activity,
   ArrowUpRight,
   ChartNoAxesCombined,
-  CircleAlert,
   ChevronDown,
   FileClock,
   Filter,
@@ -17,7 +16,7 @@ import {
 import MarketDatePicker from "../../components/MarketDatePicker";
 import CopyStockCode from "../../components/CopyStockCode";
 import { CandleChart } from "../../components/DeferredCharts";
-import { Empty, ErrorBox, Loading, Panel } from "../../components/UI";
+import { Empty, ErrorBox, Loading } from "../../components/UI";
 import type { StockNavigation } from "../../components/stockNavigation";
 import { useApi, usePageActive } from "../../lib/api";
 import { dateTime, num } from "../../lib/format";
@@ -136,9 +135,11 @@ function ClosingBoardBadge({
 function CandidateMetrics({
   candidate,
   date,
+  extra = false,
 }: {
   candidate: Candidate;
   date: string;
+  extra?: boolean;
 }) {
   const metrics = observationMetrics(candidate, date);
   const height =
@@ -183,17 +184,18 @@ function CandidateMetrics({
       <small>{metric.note}</small>
     </div>
   );
-  return (
+  return extra ? (
+    <details className="core-extra-metrics">
+      <summary>板况、连板与最近确认日期</summary>
+      <div className="core-metrics">
+        {[values[0], ...values.slice(4)].map(renderMetric)}
+      </div>
+    </details>
+  ) : (
     <div className="core-metric-summary" aria-label="真实行情指标">
       <div className="core-metrics">
         {[values[1], values[2], values[3]].map(renderMetric)}
       </div>
-      <details className="core-extra-metrics">
-        <summary>板况、连板与最近确认日期</summary>
-        <div className="core-metrics">
-          {[values[0], ...values.slice(4)].map(renderMetric)}
-        </div>
-      </details>
     </div>
   );
 }
@@ -432,22 +434,28 @@ export function CoreCandidateDetails({
   return (
     <div className="core-detail" aria-label={`${candidate.name}研究详情`}>
       <header className="core-detail-heading">
-        <div>
-          <div className="core-eyebrow">
-            {candidate.scope === "growth_arbitrage"
-              ? "创业板套利观察 · 不列主板核心"
-              : "主板核心研究候选"}
-            <span className="core-management">
-              {candidate.management === "automatic"
+        <div className="core-stock-identity">
+          {candidate.scope === "growth_arbitrage" && (
+            <div className="core-eyebrow">创业板套利观察 · 不列主板核心</div>
+          )}
+          <h2
+            title={
+              candidate.management === "automatic"
                 ? "系统持续观察"
-                : "人工补充观察"}
-            </span>
-          </div>
-          <h2>
+                : "人工补充观察"
+            }
+          >
             {candidate.name}
-            <CopyStockCode instrumentId={candidate.instrument_id} />
           </h2>
+          <div className="core-stock-code-line">
+            <CopyStockCode
+              instrumentId={candidate.instrument_id}
+              variant="full"
+            />
+            <span>· {quote ? quote.date : `${date} 观察`}</span>
+          </div>
           <div className="core-tags">
+            <ClosingBoardBadge candidate={candidate} date={factDate} />
             <span
               className="core-stage"
               data-stage={stage.code}
@@ -455,18 +463,44 @@ export function CoreCandidateDetails({
             >
               {stage.label}
             </span>
-            <ClosingBoardBadge candidate={candidate} date={factDate} />
             <span>{candidate.direction}</span>
             {candidate.paths.map((path) => (
               <span key={path}>{pathLabels[path]}</span>
             ))}
           </div>
+          {candidate.board_status?.date === factDate && (
+            <div className="core-tags core-board-tags">
+              {finite(candidate.board_status.consecutive) && (
+                <span>
+                  {candidate.board_status.consecutive === 1
+                    ? "首板"
+                    : `${candidate.board_status.consecutive}连板`}
+                </span>
+              )}
+              {record(candidate.board_status.source_text).source_date ===
+                factDate &&
+                record(candidate.board_status.source_text).state ===
+                  "reported" &&
+                text(record(candidate.board_status.source_text).label) && (
+                  <span
+                    title={text(
+                      record(candidate.board_status.source_text).reason,
+                    )}
+                  >
+                    {text(record(candidate.board_status.source_text).label)} ·
+                    来源描述
+                  </span>
+                )}
+            </div>
+          )}
         </div>
         <div className="core-detail-quote">
-          <strong className={metrics.daily.tone}>
-            {quote ? num(quote.close) : "报价未知"}
-          </strong>
-          <span className={metrics.daily.tone}>{metrics.daily.value}</span>
+          <div className="core-detail-price-line">
+            <strong className={metrics.daily.tone}>
+              {quote ? num(quote.close) : "报价未知"}
+            </strong>
+            <span className={metrics.daily.tone}>{metrics.daily.value}</span>
+          </div>
           <small>
             {quote
               ? `${quote.date} ${basisDate ? "依据日收盘" : "收盘"} · 元`
@@ -775,6 +809,7 @@ export function CoreCandidateDetails({
           )}
         </>,
       )}
+      <CandidateMetrics candidate={candidate} date={factDate} extra />
     </div>
   );
 }
@@ -784,28 +819,75 @@ export function CoreDirectionOverview({ view }: { view: CoreObservationView }) {
     next = record(view.next_session_plan),
     summary = record(next.summary),
     stage = record(market.stage),
-    gate = record(market.entry_gate);
+    gate = record(market.entry_gate),
+    eventCounts = record(market.event_counts);
+  const basisDate = view.basis_date || view.date;
+  function eventCount(kind: "up" | "down") {
+    const count = record(eventCounts[kind]);
+    return eventCounts.date === basisDate &&
+      count.complete === true &&
+      finite(count.confirmed_count) &&
+      count.confirmed_count >= 0
+      ? String(count.confirmed_count)
+      : "—";
+  }
   return (
     <div className="core-environment-stack">
       <div className="core-environment">
         <section className="core-market-summary">
           <div className="core-market-heading">
-            <div>
-              <div className="core-eyebrow">
-                市场与方向背景 · {view.basis_date || view.date}
-              </div>
-              <h2>{text(stage.label) || "环境待核验"}</h2>
+            <div className="core-market-copy">
+              <h2>
+                {view.kind === "session_plan" ? "当日观察依据" : "盘后样本观察"}
+              </h2>
               <p>
+                {text(stage.label) && <span>{text(stage.label)} · </span>}
                 {text(stage.summary) ||
                   text(market.reason) ||
                   "当前没有可核验的市场背景；不由少数研究样本推断完整情绪周期。"}
               </p>
             </div>
-            <span className="core-market-date">
-              {view.kind === "session_plan"
-                ? "昨日依据 · 今日待验证"
-                : "所选日留存观察"}
+            <div className="core-market-side">
+              <span className="core-market-date">
+                {view.basis_date || view.date}{" "}
+                {view.kind === "session_plan"
+                  ? "收盘依据"
+                  : view.snapshot
+                    ? "收盘回看"
+                    : "待核验"}
+              </span>
+              <div className="core-market-stats" aria-label="所选日来源统计">
+                <div className="core-market-stat">
+                  <span>涨停</span>
+                  <strong title={text(record(eventCounts.up).reason)}>
+                    {eventCount("up")}
+                  </strong>
+                </div>
+                <div className="core-market-stat">
+                  <span>跌停</span>
+                  <strong title={text(record(eventCounts.down).reason)}>
+                    {eventCount("down")}
+                  </strong>
+                </div>
+                <div className="core-market-stat">
+                  <span>封板率</span>
+                  <strong title="尚无同口径封板率来源，保持未知">—</strong>
+                </div>
+              </div>
+            </div>
+          </div>
+          <div className="core-market-foot">
+            {!view.snapshot && (
+              <span className="core-market-gap">
+                所选日尚无冻结观察结果；报价和阶段待核验，旧来源不作为当日结论。
+              </span>
+            )}
+            <span>
+              {text(eventCounts.scope) ||
+                text(market.scope_notice) ||
+                "所选日来源范围待核验；不由少数研究样本推断全市场。"}
             </span>
+            <span>竞价与分钟确认按留存证据单独核验</span>
           </div>
           <details className="core-market-evidence">
             <summary>背景来源与原门槛</summary>
@@ -823,6 +905,9 @@ export function CoreDirectionOverview({ view }: { view: CoreObservationView }) {
               <ReadingLines value={stage.reasons} empty="" />
               <ReadingLines value={gate.reasons} empty="" />
               <ReadingLines value={stage.limitations} empty="" />
+              {!view.snapshot && view.reason && (
+                <p className="core-note">{view.reason}</p>
+              )}
             </div>
           </details>
         </section>
@@ -851,86 +936,91 @@ export function CoreDirectionOverview({ view }: { view: CoreObservationView }) {
           </p>
         </details>
       </section>
-      <details className="core-direction-disclosure">
-        <summary>
-          <Layers3 size={15} />
-          方向对照与新旧队列 <span>{view.directions?.length || 0}个方向</span>
-          <ChevronDown size={14} />
-        </summary>
-        {view.directions?.length ? (
-          <div className="core-direction-grid">
-            {view.directions.map((direction, index) => {
-              const cycles = record(direction.old_new_cycle);
-              return (
-                <section key={text(direction.name) || index}>
-                  <header>
-                    <Layers3 size={15} />
-                    <h3>{text(direction.name) || "未命名研究方向"}</h3>
-                    <span>
-                      {direction.scope === "growth_arbitrage"
-                        ? "独立套利观察"
-                        : text(direction.action_label)}
-                    </span>
-                  </header>
-                  <p>{text(direction.thesis) || text(direction.summary)}</p>
-                  <ReadingLines value={direction.basis} empty="" />
-                  {rows(direction.watch).length > 0 && (
-                    <div className="core-direction-watch">
-                      {rows(direction.watch).map((watch, i) => (
-                        <p key={i}>
-                          <strong>
-                            {text(watch.name) || text(watch.instrument_id)}
-                          </strong>{" "}
-                          {text(watch.role)}
-                        </p>
-                      ))}
-                    </div>
-                  )}
-                  <div className="core-cycle-relation">
-                    <p>
-                      <b>旧队列</b>
-                      {text(cycles.old) || "旧轮次状态待核验"}
-                    </p>
-                    <p>
-                      <b>新队列</b>
-                      {text(cycles.new) || "尚未确认新批次身份"}
-                    </p>
-                    <small>
-                      {text(cycles.boundary) ||
-                        "新方向、新批次、同股再修复分别记录，不自动推断市场新周期。"}
-                    </small>
-                  </div>
-                  <details>
-                    <summary>下一日确认与否定</summary>
-                    <h4>需要确认</h4>
-                    <ReadingLines
-                      value={direction.confirm}
-                      empty="同档响应与开盘保持尚未核验。"
-                    />
-                    <h4>否定条件</h4>
-                    <ReadingLines
-                      value={direction.deny}
-                      empty="覆盖不足，不把方向支持当作成立。"
-                    />
-                    {rows(direction.auction_comparison).map((scenario, i) => (
-                      <article className="core-auction-case" key={i}>
-                        <strong>{text(scenario.label)}</strong>
-                        <p>{text(scenario.condition)}</p>
-                        <small>{lines(scenario.handling).join("；")}</small>
-                      </article>
-                    ))}
-                  </details>
-                </section>
-              );
-            })}
-          </div>
-        ) : (
-          <p className="core-note">
-            尚无本规则已冻结的方向对照。不会按股票名字相似合并题材。
-          </p>
-        )}
-      </details>
     </div>
+  );
+}
+
+export function CoreDirectionGroups({ view }: { view: CoreObservationView }) {
+  return (
+    <details className="core-direction-disclosure">
+      <summary>
+        <Layers3 size={15} />
+        方向对照与新旧队列 <span>{view.directions?.length || 0}个方向</span>
+        <ChevronDown size={14} />
+      </summary>
+      {view.directions?.length ? (
+        <div className="core-direction-grid">
+          {view.directions.map((direction, index) => {
+            const cycles = record(direction.old_new_cycle);
+            return (
+              <section key={text(direction.name) || index}>
+                <header>
+                  <Layers3 size={15} />
+                  <h3>{text(direction.name) || "未命名研究方向"}</h3>
+                  <span>
+                    {direction.scope === "growth_arbitrage"
+                      ? "独立套利观察"
+                      : text(direction.action_label)}
+                  </span>
+                </header>
+                <p>{text(direction.thesis) || text(direction.summary)}</p>
+                <ReadingLines value={direction.basis} empty="" />
+                {rows(direction.watch).length > 0 && (
+                  <div className="core-direction-watch">
+                    {rows(direction.watch).map((watch, i) => (
+                      <p key={i}>
+                        <strong>
+                          {text(watch.name) || text(watch.instrument_id)}
+                        </strong>{" "}
+                        {text(watch.role)}
+                      </p>
+                    ))}
+                  </div>
+                )}
+                <div className="core-cycle-relation">
+                  <p>
+                    <b>旧队列</b>
+                    {text(cycles.old) || "旧轮次状态待核验"}
+                  </p>
+                  <p>
+                    <b>新队列</b>
+                    {text(cycles.new) || "尚未确认新批次身份"}
+                  </p>
+                  <small>
+                    {text(cycles.boundary) ||
+                      "新方向、新批次、同股再修复分别记录，不自动推断市场新周期。"}
+                  </small>
+                </div>
+                <details>
+                  <summary>下一日确认与否定</summary>
+                  <h4>需要确认</h4>
+                  <ReadingLines
+                    value={direction.confirm}
+                    empty="同档响应与开盘保持尚未核验。"
+                  />
+                  <h4>否定条件</h4>
+                  <ReadingLines
+                    value={direction.deny}
+                    empty="覆盖不足，不把方向支持当作成立。"
+                  />
+                  {rows(direction.auction_comparison).map((scenario, i) => (
+                    <article className="core-auction-case" key={i}>
+                      <strong>{text(scenario.label)}</strong>
+                      <p>{text(scenario.condition)}</p>
+                      <small>{lines(scenario.handling).join("；")}</small>
+                    </article>
+                  ))}
+                </details>
+              </section>
+            );
+          })}
+        </div>
+      ) : (
+        <p className="core-note">
+          尚无本规则已冻结的方向对照。不会按股票名字相似合并题材。
+        </p>
+      )}
+    </details>
   );
 }
 
@@ -1101,16 +1191,23 @@ export function CoreObservationContent({
     view.discovery?.suggestions || view.discovery?.items,
     date,
   ).length;
-  function candidateList(items: Candidate[], title: string, note: string) {
+  function candidateList(
+    items: Candidate[],
+    title: string,
+    note: string,
+    showHeading = true,
+  ) {
     return (
-      <section className="core-candidate-group">
-        <header>
-          <h3>
-            {title}
-            <span>{items.length}</span>
-          </h3>
-          <small>{note}</small>
-        </header>
+      <section className="core-candidate-group" aria-label={title}>
+        {showHeading && (
+          <header>
+            <h3>
+              {title}
+              <span>{items.length}</span>
+            </h3>
+            <small>{note}</small>
+          </header>
+        )}
         {items.length ? (
           items.map((candidate) => {
             const quote =
@@ -1127,7 +1224,12 @@ export function CoreObservationContent({
                 onClick={() => setSelectedId(candidate.candidate_id)}
               >
                 <div>
-                  <strong>{candidate.name}</strong>
+                  <span className="core-candidate-identity">
+                    <strong>{candidate.name}</strong>
+                    <small title={candidate.instrument_id}>
+                      {candidate.instrument_id.split(".")[0]}
+                    </small>
+                  </span>
                   <span
                     className={
                       finite(change)
@@ -1144,9 +1246,6 @@ export function CoreObservationContent({
                       : "报价待核验"}
                   </span>
                 </div>
-                <small>
-                  {candidate.instrument_id} · {candidate.direction}
-                </small>
                 <div className="core-tags">
                   <span
                     className="core-stage"
@@ -1155,6 +1254,7 @@ export function CoreObservationContent({
                   >
                     {stage.label}
                   </span>
+                  <span>{candidate.direction}</span>
                   {candidate.paths.map((p) => (
                     <span key={p}>{pathLabels[p]}</span>
                   ))}
@@ -1208,18 +1308,6 @@ export function CoreObservationContent({
           </div>
         </details>
       )}
-      {!view.snapshot && (
-        <div className="core-empty-snapshot">
-          <CircleAlert size={18} />
-          <div>
-            <strong>所选日尚无冻结观察结果</strong>
-            <p>
-              {view.reason ||
-                "下方保留当时已知的持续观察档案；系统阶段、行情与分钟信号缺档时保持待核验。"}
-            </p>
-          </div>
-        </div>
-      )}
       <CoreDirectionOverview view={view} />
       {candidates.length ? (
         <div className="core-workbench">
@@ -1229,7 +1317,7 @@ export function CoreObservationContent({
                 <h3>
                   {archived ? "持续跟踪档案" : "重点观察"}
                   <span>
-                    {mainboard.length}只 / 主板档案
+                    {mainboard.length}只 / 已纳入
                     {
                       candidates.filter((row) => row.scope === "mainboard_core")
                         .length
@@ -1246,10 +1334,15 @@ export function CoreObservationContent({
                     <button
                       key={name}
                       type="button"
+                      title={name || "全部方向"}
                       aria-pressed={direction === name}
                       onClick={() => setDirection(name)}
                     >
-                      {name || "全部方向"}
+                      {name
+                        ? name.includes("题材归属待核验")
+                          ? "归属待核验"
+                          : name.replace(/（旧依据待更新）$/, "")
+                        : "全部方向"}
                     </button>
                   ))}
                 </div>
@@ -1273,29 +1366,35 @@ export function CoreObservationContent({
                     </button>
                   ))}
                 </div>
-                <label className="core-sidebar-search">
-                  <Filter size={13} />
-                  <input
-                    aria-label="搜索持续池"
-                    placeholder="名称 / 代码 / 方向"
-                    value={query}
-                    onChange={(event) => setQuery(event.target.value)}
-                  />
-                </label>
+                {archived && (
+                  <label className="core-sidebar-search">
+                    <Filter size={13} />
+                    <input
+                      aria-label="搜索持续池"
+                      placeholder="名称 / 代码 / 方向"
+                      value={query}
+                      onChange={(event) => setQuery(event.target.value)}
+                    />
+                  </label>
+                )}
                 <p className="core-note">
-                  系统持续更新，主板重点最多5只；降级与失败记录继续留档。
+                  按当日关注优先级展示；不代表全市场排名。
                 </p>
               </header>
               {candidateList(
                 mainboard,
                 "主板核心观察",
                 "按已发布的观察优先级展示",
+                false,
               )}
               <button
                 type="button"
                 className="core-retained-toggle"
                 aria-pressed={archived}
-                onClick={() => setArchived((value) => !value)}
+                onClick={() => {
+                  setArchived((value) => !value);
+                  setQuery("");
+                }}
               >
                 <FileClock size={14} />
                 {archived
@@ -1350,6 +1449,7 @@ export function CoreObservationContent({
           }
         />
       )}
+      <CoreDirectionGroups view={view} />
       <details className="core-discovery-disclosure">
         <summary>
           自动发现记录与来源 <span>{discoveryCount}只</span>
@@ -1422,55 +1522,53 @@ export default function CoreObservation({
   );
   return (
     <div className="core-observation-page">
-      <Panel
-        title={
-          <>
-            <Target size={20} />
-            核心观察
-          </>
-        }
-        subtitle="自动发现，持续观察；先看少数核心，再展开判断依据与对照。"
-        actions={
-          <>
+      <header className="core-page-heading">
+        <div className="core-title-copy">
+          <div className="core-title-line">
+            <h1>核心观察</h1>
+            <span className="core-page-mode">
+              {date && bound?.today_pool_date && date < bound.today_pool_date
+                ? "历史观察"
+                : "自动持续观察"}
+            </span>
+          </div>
+          <p>先看少数核心，再展开判断依据与对照。</p>
+        </div>
+        <div className="core-page-dates">
+          <span className="core-date-label">观察日期</span>
+          <div className="core-page-date-actions">
             <MarketDatePicker
               value={date}
               dates={calendar}
               onChange={(d) => onDate?.(d)}
             />
-            {bound?.today_pool_date && (
+            <button
+              className="btn core-page-reload"
+              type="button"
+              onClick={view.reload}
+              disabled={view.loading}
+              aria-label="重新读取核心观察"
+              title="重新读取核心观察；只访问本地留存资料"
+            >
+              <RefreshCw size={14} />
+            </button>
+          </div>
+          <div className="core-date-help">
+            <span>只显示截至所选日已知资料</span>
+            {bound?.today_pool_date && date !== bound.today_pool_date && (
               <button
-                className="btn"
+                className="core-today-link"
                 type="button"
-                disabled={!onDate || date === bound.today_pool_date}
+                disabled={!onDate}
                 onClick={() => onDate?.(bound.today_pool_date!)}
                 title="查看服务端今日研究资料；没有快照时保留未知，不声明为已核交易日"
               >
                 今日研究
               </button>
             )}
-            <button
-              className="btn"
-              type="button"
-              onClick={view.reload}
-              disabled={view.loading}
-            >
-              <RefreshCw size={14} />
-              重新读取
-            </button>
-          </>
-        }
-        className="core-page-heading"
-      >
-        <p className="core-note core-version-check" role="status">
-          本机版本检查：
-          {revisionCheck.checkedAtMs
-            ? dateTime(revisionCheck.checkedAtMs)
-            : "尚未完成"}
-          {revisionCheck.checking ? " · 检查中" : ""}
-          {revisionCheck.error ? ` · ${revisionCheck.error}` : ""}
-          。阶段按已留存证据更新，采样新鲜度在“盘中处理”中分别核验。
-        </p>
-      </Panel>
+          </div>
+        </div>
+      </header>
       {view.error && <ErrorBox message={view.error} retry={view.reload} />}
       {view.loading && !bound && <Loading />}
       {bound ? (
@@ -1492,6 +1590,18 @@ export default function CoreObservation({
           />
         )
       )}
+      <details className="core-refresh-status">
+        <summary>本地刷新状态</summary>
+        <p className="core-note core-version-check" role="status">
+          本机版本检查：
+          {revisionCheck.checkedAtMs
+            ? dateTime(revisionCheck.checkedAtMs)
+            : "尚未完成"}
+          {revisionCheck.checking ? " · 检查中" : ""}
+          {revisionCheck.error ? ` · ${revisionCheck.error}` : ""}
+          。阶段按已留存证据更新，采样新鲜度在“盘中处理”中分别核验。
+        </p>
+      </details>
       <CoreSamplingSettings viewDate={date} onSaved={view.reload} />
       {bound?.basis_snapshot && (
         <details className="core-basis-review">

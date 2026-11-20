@@ -386,7 +386,7 @@ assert.match(viewHtml, /创业板套利观察/);
 assert.match(viewHtml, /独立分区/);
 assert.match(viewHtml, /测试套利样本/);
 
-const directionHtml = render(ui.CoreDirectionOverview, {
+const directionProps = {
   view: {
     ...empty,
     next_session_plan: {
@@ -410,11 +410,40 @@ const directionHtml = render(ui.CoreDirectionOverview, {
       },
     ],
   },
-});
+};
+const directionHtml =
+  render(ui.CoreDirectionOverview, directionProps) +
+  render(ui.CoreDirectionGroups, directionProps);
 assert.match(directionHtml, /观察修复/);
 assert.match(directionHtml, /原批次出现结构反证/);
 assert.match(directionHtml, /同股再修复另作候选/);
 assert.match(directionHtml, /原参照未收复/);
+
+// Source zero and missing coverage must stay distinct in the new market card.
+const completeCounts = {
+  date: day,
+  scope: "沪深留存来源，不是主板专属统计",
+  up: { complete: true, confirmed_count: 76 },
+  down: { complete: true, confirmed_count: 0 },
+};
+const marketCountsHtml = (event_counts) =>
+  render(ui.CoreDirectionOverview, {
+    view: { ...empty, market: { event_counts } },
+  });
+const completeMarket = marketCountsHtml(completeCounts);
+assert.match(completeMarket, />76<\/strong>/);
+assert.match(completeMarket, />0<\/strong>/);
+assert.match(completeMarket, /不是主板专属统计/);
+assert.match(completeMarket, /尚无同口径封板率来源/);
+const missingMarket = marketCountsHtml({
+  ...completeCounts,
+  down: { complete: false, confirmed_count: 0 },
+});
+assert.doesNotMatch(missingMarket, />0<\/strong>/);
+assert.doesNotMatch(
+  marketCountsHtml({ ...completeCounts, date: "2026-11-20" }),
+  />76<\/strong>/,
+);
 
 const sessionHtml = render(ui.CoreObservationContent, {
   view: {
