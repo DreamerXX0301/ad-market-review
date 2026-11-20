@@ -23,6 +23,9 @@ import { dateTime, num } from "../../lib/format";
 import CorePoolEditor from "./CorePoolEditor";
 import CoreDiscoverySuggestions from "./CoreDiscoverySuggestions";
 import CoreSamplingSettings from "./CoreSamplingSettings";
+import CoreObservationBriefs, {
+  systemObservationFor,
+} from "./CoreObservationBriefs";
 import { useCoreRevisionRefresh } from "./useCoreRevisionRefresh";
 import { coreViewChartDate } from "./coreObservationNavigation";
 import { coreObservationPath } from "./coreObservationApi";
@@ -408,8 +411,12 @@ export function CoreCandidateDetails({
   const factDate = basisDate || date;
   const quote = candidate.quote?.date === factDate ? candidate.quote : null;
   const metrics = observationMetrics(candidate, factDate);
+  const systemObservation = systemObservationFor(view, candidate.instrument_id);
   const thesis =
-    text(selection.thesis) || text(analysis.thesis) || candidate.reason;
+    text(systemObservation.why_watch) ||
+    text(selection.thesis) ||
+    text(analysis.thesis) ||
+    candidate.reason;
   const evidence = visibleEvidence(candidate.evidence, date);
   const stage = candidateStage(candidate);
   const levels = rows(analysis.falsification).filter((condition) =>
@@ -1259,7 +1266,14 @@ export function CoreObservationContent({
                     <span key={p}>{pathLabels[p]}</span>
                   ))}
                 </div>
-                <p>{text(selection.thesis) || candidate.reason}</p>
+                <p>
+                  {text(
+                    systemObservationFor(view, candidate.instrument_id)
+                      .why_watch,
+                  ) ||
+                    text(selection.thesis) ||
+                    candidate.reason}
+                </p>
               </button>
             );
           })
@@ -1309,6 +1323,7 @@ export function CoreObservationContent({
         </details>
       )}
       <CoreDirectionOverview view={view} />
+      <CoreObservationBriefs view={view} />
       {candidates.length ? (
         <div className="core-workbench">
           <aside className="core-candidate-list" aria-label="持续观察池">

@@ -72,7 +72,8 @@ def _state(connection, day):
              'board_source_text_version':preparation.BOARD_SOURCE_TEXT_VERSION,
              'discovery_id':discovery['discovery_id'] if discovery else None,
              'discovery_fingerprint':discovery['source_fingerprint'] if discovery else None}
-    return {'head':head,'calendar':calendar,'priority_symbols':config['instrument_ids'][:5],
+    return {'head':head,'calendar':calendar,'priority_symbols':[row['instrument_id'] for row in sampling._members(connection,config,day)][:5]
+            if sampling._selection_mode(config)=='automatic_focus' else config['instrument_ids'][:5],
             'sampling_enabled':config['enabled'],
             'guard_input':guard_input,'cache':cache}
 

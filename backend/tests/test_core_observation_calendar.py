@@ -42,8 +42,9 @@ def test_independent_off_monitor_can_explicitly_prepare_then_enable_only_its_own
     assert env.client.put(BASE + '/settings', json=settings(enabled=False, symbols=[])).status_code == 200
     assert sampling.read_status(env.day)['calendar_ready'] is False
     assert env.source.calls == []
-    identifier = prepare(env)
-    assert prepare(env) == identifier and env.source.calls == []
+    # A legacy explicit empty fixed list changes the fresh automatic default.
+    identifier = prepare(env, revision=1)
+    assert prepare(env, revision=1) == identifier and env.source.calls == []
     job = execute(env)
     assert job['job_id'] == identifier
     assert len(env.source.calls) == 1
@@ -58,7 +59,7 @@ def test_independent_off_monitor_can_explicitly_prepare_then_enable_only_its_own
         assert monitor._config(connection)['enabled'] is False
         assert monitor._json(connection, sampling.CALENDAR_KEY, {})['source_payload']['code'] == 0
         assert monitor._json(connection, monitor.CALENDAR_KEY, None) is None
-    sampling.save_settings(settings())
+    sampling.save_settings(settings(revision=1))
     assert enqueue(env)
     sampling.execute_capture(tasks.claim_next('synthetic-calendar-worker'))
     assert [call['endpoint'] for call in env.source.calls] == ['/api/a-share/calendar/trading-days', '/api/a-share/prices/snapshot']

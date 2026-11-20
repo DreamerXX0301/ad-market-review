@@ -48,6 +48,7 @@ const pool = Array.from({ length: 6 }, (_, i) => ({
   name: `测试主板${i}`,
   scope: "mainboard_core",
   lifecycle: "focus",
+  observation_priority: "focus",
   effective_date: today,
   knowledge_date: today,
   observed_date: today,
@@ -218,6 +219,7 @@ const {
   default: Settings,
   CoreSamplingSettingsReader: Reader,
   CoreSamplingSettingsForm: Form,
+  CoreFixedSamplingSettingsForm: FixedForm,
 } = await import(encode(source));
 const flatten = (value) =>
   Array.isArray(value)
@@ -306,7 +308,7 @@ assert.equal(
 );
 
 reset();
-tree = render(Form, props);
+tree = render(FixedForm, props);
 assert.equal(
   checkboxes(tree)[0].props.checked,
   false,
@@ -322,10 +324,10 @@ assert.doesNotMatch(
   /不应可选的测试套利|不应可选的测试归档|未来才已知/,
 );
 assert.match(content(tree), /单股时刻可能未知/);
-render(Form, props);
+render(FixedForm, props);
 assert.equal(writes().length, 0);
 checkboxes(tree)[0].props.onChange({ target: { checked: true } });
-tree = render(Form, props);
+tree = render(FixedForm, props);
 await submit(tree);
 assert.equal(
   writes().length,
@@ -333,13 +335,13 @@ assert.equal(
   "enable requires an explicit nonempty bounded stock selection",
 );
 for (let index = 1; index <= 5; index += 1) {
-  tree = render(Form, props);
+  tree = render(FixedForm, props);
   checkboxes(tree)[index].props.onChange({ target: { checked: true } });
 }
-tree = render(Form, props);
+tree = render(FixedForm, props);
 assert.equal(checkboxes(tree)[6].props.disabled, true);
 checkboxes(tree)[6].props.onChange({ target: { checked: true } });
-tree = render(Form, props);
+tree = render(FixedForm, props);
 assert.equal(checkboxes(tree).filter((item) => item.props.checked).length, 6);
 await submit(tree);
 assert.equal(
@@ -363,11 +365,11 @@ assert.equal(
 );
 
 reset();
-tree = render(Form, props);
+tree = render(FixedForm, props);
 checkboxes(tree)[1].props.onChange({ target: { checked: true } });
-tree = render(Form, props);
+tree = render(FixedForm, props);
 checkboxes(tree)[0].props.onChange({ target: { checked: true } });
-tree = render(Form, props);
+tree = render(FixedForm, props);
 response = () => {
   throw Object.assign(new Error("版本已变"), { status: 409 });
 };
@@ -375,13 +377,109 @@ await submit(tree);
 assert.equal(writes().length, 1);
 assert.ok(calls.some((item) => item[0] === "conflict"));
 assert.equal(writes().length, 1);
-tree = render(Form, { ...props, settings: { ...settings, revision: 1 } });
+tree = render(FixedForm, { ...props, settings: { ...settings, revision: 1 } });
 await submit(tree);
 assert.equal(
   writes().length,
   1,
   "an unsaved old draft cannot silently adopt a newer revision",
 );
+
+// One explicit global switch follows the worker's current focus, never per-stock inputs.
+const autoSettings = {
+  ...settings,
+  selection_mode: "automatic_focus",
+  effective_instrument_ids: pool.slice(0, 2).map((item) => item.instrument_id),
+  selection_members: pool.slice(0, 2),
+  selection_date: today,
+  selection_state: "ready",
+};
+assert.deepEqual(helper.automaticSamplingPayload(autoSettings, true), {
+  expected_revision: 0,
+  enabled: true,
+  mode: "validation_only",
+  selection_mode: "automatic_focus",
+  instrument_ids: [],
+});
+assert.equal(
+  helper.samplingSelectionMode(settings),
+  "fixed",
+  "legacy settings never silently gain automatic authority",
+);
+assert.equal(
+  helper.verifiedSamplingSettings({
+    ...autoSettings,
+    instrument_ids: [pool[0].instrument_id],
+  }),
+  null,
+);
+reset();
+const autoProps = { ...props, settings: autoSettings };
+tree = render(Form, autoProps);
+assert.equal(
+  checkboxes(tree).length,
+  1,
+  "normal automatic observation has only the global checkbox",
+);
+assert.match(content(tree), /无需逐只勾选/);
+assert.match(content(tree), /核心名单、阶段和盘后总结由系统自动维护/);
+assert.doesNotMatch(
+  content(tree),
+  /不应可选的测试套利|不应可选的测试归档|未来才已知/,
+);
+assert.equal(writes().length, 0);
+checkboxes(tree)[0].props.onChange({ target: { checked: true } });
+tree = render(Form, autoProps);
+await submit(tree);
+assert.equal(writes().length, 1);
+assert.deepEqual(
+  JSON.parse(writes()[0][1].body),
+  helper.automaticSamplingPayload(autoSettings, true),
+);
+assert.deepEqual(autoSettings.instrument_ids, []);
+reset();
+tree = render(Form, {
+  ...autoProps,
+  pool: [],
+  settings: {
+    ...autoSettings,
+    effective_instrument_ids: [],
+    selection_state: "waiting_pool",
+  },
+});
+assert.equal(checkboxes(tree).length, 1);
+checkboxes(tree)[0].props.onChange({ target: { checked: true } });
+tree = render(Form, {
+  ...autoProps,
+  pool: [],
+  settings: {
+    ...autoSettings,
+    effective_instrument_ids: [],
+    selection_state: "waiting_pool",
+  },
+});
+await submit(tree);
+assert.equal(
+  writes().length,
+  1,
+  "automatic mode may wait for a future qualified focus without manual stock selection",
+);
+reset();
+tree = render(Form, {
+  ...props,
+  settings: {
+    ...settings,
+    enabled: true,
+    instrument_ids: [pool[0].instrument_id],
+  },
+});
+assert.equal(
+  checkboxes(tree)[0].props.checked,
+  false,
+  "old fixed authorization is not treated as automatic authorization",
+);
+assert.match(content(tree), /原授权不会自行扩大/);
+assert.equal(writes().length, 0);
 
 reset();
 tree = render(Reader, {
@@ -405,5 +503,5 @@ assert.ok(
   "explicit calendar registration refreshes the task banner",
 );
 console.log(
-  "核心分钟验证设置检查通过：默认关闭、纯读取无写入、今日池与历史分离、最多5只主板、显式PUT、409只重读、来源时刻可未知及独立日历准备。",
+  "盘中自动观察检查通过：单总开关、只读跟随名单、空池待命、旧固定授权隔离、显式PUT和409只重读；高级固定名单和日历准备兼容。",
 );

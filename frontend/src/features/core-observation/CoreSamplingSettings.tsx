@@ -11,12 +11,15 @@ import type {
 } from "./coreObservationApi";
 import { lifecycleLabels, record, text } from "./coreObservationPresentation";
 import {
+  automaticSamplingPayload,
+  automaticSamplingPool,
+  samplingSelectionMode,
   coreSamplingPayload,
   eligibleSamplingPool,
   verifiedSamplingSettings,
 } from "./coreSamplingPresentation";
 
-export function CoreSamplingSettingsForm({
+export function CoreFixedSamplingSettingsForm({
   settings,
   pool,
   today,
@@ -182,6 +185,150 @@ export function CoreSamplingSettingsForm({
   );
 }
 
+export function CoreSamplingSettingsForm({
+  settings,
+  pool,
+  today,
+  onSaved,
+  onConflict,
+  onReload,
+}: {
+  settings: CoreSamplingSettingsValue;
+  pool: PoolItem[];
+  today: string;
+  onSaved: () => void;
+  onConflict: () => void;
+  onReload: () => void;
+}) {
+  const [baseline] = useState(settings);
+  const isAutomatic = samplingSelectionMode(settings) === "automatic_focus";
+  const [enabled, setEnabled] = useState(
+    isAutomatic ? settings.enabled : false,
+  );
+  const [busy, setBusy] = useState(false),
+    [error, setError] = useState("");
+  const currentPool = new Map(pool.map((item) => [item.instrument_id, item]));
+  const members =
+    isAutomatic && settings.selection_date === today
+      ? (settings.effective_instrument_ids || []).flatMap((id) => {
+          const item = currentPool.get(id);
+          return item && automaticSamplingPool([item], today).length
+            ? [item]
+            : [];
+        })
+      : automaticSamplingPool(pool, today);
+  async function save(event: FormEvent) {
+    event.preventDefault();
+    if (busy) return;
+    if (settings.revision !== baseline.revision) {
+      setError("设置已在其他位置变化，请重新读取后保存。");
+      return;
+    }
+    setBusy(true);
+    setError("");
+    try {
+      await api("/core-observation/sampling/settings", {
+        method: "PUT",
+        body: JSON.stringify(automaticSamplingPayload(baseline, enabled)),
+      });
+      onSaved();
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "盘中观察设置未保存。");
+      if (record(cause).status === 409) onConflict();
+    } finally {
+      setBusy(false);
+    }
+  }
+  return (
+    <form
+      className="core-sampling-settings-form core-auto-observation-form"
+      onSubmit={save}
+    >
+      <p className="core-auto-maintenance-note">
+        核心名单、阶段和盘后总结由系统自动维护；此开关只控制盘中采样。
+      </p>
+      {!isAutomatic && (
+        <p className="core-warning">
+          当前沿用旧固定名单
+          {settings.enabled ? "，仍按原范围运行" : "，尚未开启"}。
+          保存为自动跟随后才会采用系统重点，原授权不会自行扩大。
+        </p>
+      )}
+      <label className="core-sampling-enable">
+        <input
+          type="checkbox"
+          checked={enabled}
+          disabled={busy}
+          onChange={(event) => {
+            setEnabled(event.target.checked);
+            setError("");
+          }}
+        />
+        <strong>盘中自动观察</strong>
+        <span>
+          {enabled
+            ? isAutomatic && settings.enabled
+              ? "已开启"
+              : "待保存开启"
+            : "关闭"}
+        </span>
+      </label>
+      <p className="core-note">
+        一次开启，自动跟随系统重点。新核心自动加入，降级或退出重点后自动移出采样，无需逐只勾选。
+        开启后自动核验当日交易日，不需每天手动准备日历。
+      </p>
+      <section className="core-auto-follow-list" aria-label="自动跟随名单">
+        <div className="core-auto-follow-heading">
+          <strong>
+            {isAutomatic ? "当前自动跟随" : "切换后跟随的系统重点"}
+          </strong>
+          <span>{today} · 最多5只主板</span>
+        </div>
+        {members.length ? (
+          <div className="core-auto-follow-members">
+            {members.map((item) => (
+              <span key={item.candidate_id}>
+                <strong>{item.name}</strong>
+                <small>{item.instrument_id}</small>
+              </span>
+            ))}
+          </div>
+        ) : (
+          <p className="core-note">
+            暂未发现符合条件的重点，系统将在资料更新后继续筛选；开启后可自动等待，不必手工补名单。
+          </p>
+        )}
+        {isAutomatic && settings.selection_reason && (
+          <p className="core-note">{settings.selection_reason}</p>
+        )}
+      </section>
+      <p className="core-note">
+        盘中采样仍在验证，当前不确认弱转强或买点。行情与交易日依据不齐时保留缺口，不补造结论。
+      </p>
+      {error && <ErrorBox message={error} />}
+      <div className="core-form-actions">
+        <button
+          className="btn"
+          type="button"
+          disabled={busy}
+          onClick={onReload}
+        >
+          <RefreshCw size={14} />
+          重新读取
+        </button>
+        <button type="submit" className="btn primary" disabled={busy}>
+          <Save size={14} />
+          {busy
+            ? "保存中…"
+            : isAutomatic
+              ? "保存盘中观察设置"
+              : "改为自动跟随并保存"}
+        </button>
+      </div>
+    </form>
+  );
+}
+
 export function CoreSamplingSettingsReader({
   viewDate,
   onSaved,
@@ -227,30 +374,17 @@ export function CoreSamplingSettingsReader({
   return (
     <div className="core-sampling-settings-reader">
       <p className="core-note">
-        当前采样配置维护区域 · 页面观察日 {viewDate}。
+        盘中设置使用当前名单 · 页面观察日 {viewDate}。
         {pool.data?.date
-          ? `下方使用服务端今日 ${pool.data.date} 的研究池，不套用历史名单。`
+          ? `使用今日 ${pool.data.date} 的系统重点，不套用历史名单。`
           : "正在读取今日已知维护池。"}
-        普通读取不发行情请求、不修改开关。
+        查看设置不会开启采样。
       </p>
       {notice && (
         <p className="core-warning" role="status">
           {notice}
         </p>
       )}
-      <div className="core-calendar-prepare">
-        <button
-          className="btn"
-          type="button"
-          disabled={!verified || preparing}
-          onClick={prepareCalendar}
-        >
-          {preparing ? "登记中…" : "准备今日验证日历"}
-        </button>
-        <small>
-          仅显式登记唯一worker日历任务；不采股票，不开启分钟开关。完成后重新读取留存状态。
-        </small>
-      </div>
       {(settings.loading || pool.loading) && <Loading />}
       {settings.error && (
         <ErrorBox message={settings.error} retry={settings.reload} />
@@ -258,7 +392,7 @@ export function CoreSamplingSettingsReader({
       {pool.error && <ErrorBox message={pool.error} retry={pool.reload} />}
       {!settings.loading && settings.data && !verified && (
         <ErrorBox
-          message="服务返回的验证设置口径或版本无效，未默认开启。"
+          message="暂时不能确认当前盘中观察设置，请重新读取；没有自动开启。"
           retry={settings.reload}
         />
       )}
@@ -269,7 +403,6 @@ export function CoreSamplingSettingsReader({
         !settings.error &&
         !pool.error && (
           <>
-            <p className="core-note">{text(verified.acceptance?.reason)}</p>
             <CoreSamplingSettingsForm
               key={`${verified.revision}:${pool.data.date}:${readVersion}`}
               settings={verified}
@@ -287,12 +420,55 @@ export function CoreSamplingSettingsReader({
               }}
               onSaved={() => {
                 setNotice(
-                  "验证设置已保存。仅刷新留存状态，实际采样仍等待唯一worker的合法窗口；不生成参与信号。",
+                  "盘中观察设置已保存。名单由系统随重点变化自动调整，盘中采样等待有效交易时段。",
                 );
                 reload();
                 onSaved();
               }}
             />
+            <details className="core-sampling-advanced">
+              <summary>高级设置与运行状态</summary>
+              <p className="core-note">{text(verified.acceptance?.reason)}</p>
+              <p className="core-note">
+                来源时间、接收时间和逐股报价时间分别保存；来源未提供的时刻保持未知。当前间隔{" "}
+                {verified.interval_seconds} 秒，设置版本 {verified.revision}。
+              </p>
+              <div className="core-calendar-prepare">
+                <button
+                  className="btn"
+                  type="button"
+                  disabled={!verified || preparing}
+                  onClick={prepareCalendar}
+                >
+                  {preparing ? "登记中…" : "准备今日验证日历"}
+                </button>
+                <small>
+                  仅显式登记唯一worker日历任务；不采股票，不开启分钟开关。完成后重新读取留存状态。
+                </small>
+              </div>
+
+              {samplingSelectionMode(verified) === "fixed" && (
+                <details className="core-legacy-sampling">
+                  <summary>原固定名单设置（兼容）</summary>
+                  <p className="core-note">
+                    仅维护旧授权的固定范围，逐股选择只适用于此兼容模式。
+                  </p>
+                  <CoreFixedSamplingSettingsForm
+                    key={`fixed:${verified.revision}:${pool.data.date}:${readVersion}`}
+                    settings={verified}
+                    pool={pool.data.items}
+                    today={pool.data.date}
+                    onReload={reload}
+                    onConflict={reload}
+                    onSaved={() => {
+                      setNotice("原固定名单已保存；没有改为自动跟随。");
+                      reload();
+                      onSaved();
+                    }}
+                  />
+                </details>
+              )}
+            </details>
           </>
         )}
     </div>
@@ -315,7 +491,7 @@ export default function CoreSamplingSettings({
     >
       <summary>
         <Settings2 size={15} />
-        当前1分钟验证设置 <span>独立验证模式 · 不生成参与信号</span>
+        盘中自动观察 <span>一次开启，自动跟随重点 · 无需逐股设置</span>
       </summary>
       {open && (
         <CoreSamplingSettingsReader viewDate={viewDate} onSaved={onSaved} />

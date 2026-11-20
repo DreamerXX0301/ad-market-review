@@ -30,6 +30,7 @@ CALENDAR_AUTH_KEY = 'core-observation-calendar-authorization-v1'
 CALENDAR_ATTEMPT_KEY = 'core-observation-calendar-attempt-v1'
 CALENDAR_OPERATION = 'core_observation_calendar'
 CALENDAR_VERSION = 'core-observation-calendar-v1'
+AUTO_CALENDAR_VERSION = 'core-observation-calendar-auto-v1'
 MAX_STOCKS = 5
 CREATION_SECONDS = 15
 CAPTURE_SECONDS = 20
@@ -61,28 +62,62 @@ def slot_at(at, *, creation=False):
 
 def _config(connection):
     value = monitor._json(connection, CONFIG_KEY, {'enabled': False, 'mode': 'validation_only',
-        'revision': 0, 'interval_seconds': 60, 'instrument_ids': []})
-    if (not isinstance(value, dict) or set(value) != {'enabled', 'mode', 'revision', 'interval_seconds', 'instrument_ids'}
+        'revision': 0, 'interval_seconds': 60, 'instrument_ids': [], 'selection_mode': 'automatic_focus'})
+    fields = {'enabled', 'mode', 'revision', 'interval_seconds', 'instrument_ids'}
+    if (not isinstance(value, dict) or not fields <= set(value) or set(value) - fields - {'selection_mode'}
             or type(value.get('enabled')) is not bool or value.get('mode') != 'validation_only'
             or type(value.get('revision')) is not int or value['revision'] < 0
             or type(value.get('interval_seconds')) is not int or value['interval_seconds'] != 60
             or not isinstance(value.get('instrument_ids'), list) or len(value['instrument_ids']) > MAX_STOCKS
             or len(set(map(str, value['instrument_ids']))) != len(value['instrument_ids'])
             or any(not isinstance(s, str) or not monitor.SYMBOL.fullmatch(s) for s in value['instrument_ids'])
-            or value['enabled'] and not value['instrument_ids']):
+            or value.get('selection_mode', 'fixed') not in ('fixed', 'automatic_focus')
+            or value.get('selection_mode') == 'automatic_focus' and value['instrument_ids']
+            or value['enabled'] and value.get('selection_mode', 'fixed') == 'fixed' and not value['instrument_ids']):
         raise ValueError('核心采样配置无效；仅支持独立关闭默认的1分钟验证模式、最多5只')
     return value
 
 
-def _members(connection, config, day):
-    pool = {row['instrument_id']: row for row in domain.pool_at(connection, day)}
+def _selection_mode(config):
+    # Keep legacy frozen configurations byte-for-byte comparable. An absent
+    # field always means the former explicitly fixed list, never new consent.
+    return config.get('selection_mode', 'fixed')
+
+
+def _members(connection, config, day, *, pool=None):
+    if pool is None:
+        pool = {row['instrument_id']: row for row in domain.pool_at(connection, day)}
+    if _selection_mode(config) == 'automatic_focus':
+        symbols = sorted(symbol for symbol, row in pool.items()
+            if row['scope'] == 'mainboard_core' and row.get('management') == 'automatic'
+            and row.get('observation_priority') == 'focus'
+            and row['lifecycle'] not in ('negative_feedback', 'ebb', 'archived'))[:MAX_STOCKS]
+    else:
+        symbols = config['instrument_ids']
     selected = []
-    for symbol in config['instrument_ids']:
+    for symbol in symbols:
         row = pool.get(symbol)
         if not row or row['scope'] != 'mainboard_core' or row['lifecycle'] == 'archived':
             raise ValueError('核心分钟验证只接受当日已知且未归档的主板研究候选；名单不会自动替换')
         selected.append({key: row[key] for key in ('candidate_id', 'instrument_id', 'revision', 'scope', 'lifecycle')})
     return selected
+
+
+def _selection_projection(connection, config, day):
+    pool = {row['instrument_id']: row for row in domain.pool_at(connection, day)}
+    try:
+        members = _members(connection, config, day, pool=pool)
+    except ValueError as error:
+        return {'selection_mode': _selection_mode(config), 'selection_date': day,
+            'selection_state': 'blocked', 'selection_reason': str(error),
+            'effective_instrument_ids': [], 'selection_members': []}
+    automatic = _selection_mode(config) == 'automatic_focus'
+    return {'selection_mode': _selection_mode(config), 'selection_date': day,
+        'selection_state': 'ready' if automatic and members else 'waiting_pool' if automatic else 'fixed',
+        'selection_reason': ('自动跟随当前主板重点，纳入、降级与退出在下一采样档重新冻结；无需逐只开启。' if members else
+            '当前没有系统主板重点，保持待命；出现有据重点后自动纳入，不发送空名单请求。') if automatic else '沿用原固定验证名单；不会自动扩大旧授权。',
+        'effective_instrument_ids': [m['instrument_id'] for m in members],
+        'selection_members': [{**m, 'name': pool[m['instrument_id']]['name']} for m in members]}
 
 
 def _calendar(connection, day, *, include_closed=False):
@@ -109,6 +144,20 @@ def _source_signature(connection):
     profile = connection.execute("SELECT enabled,credential_ref FROM provider_connection WHERE connection_id='fuyao'").fetchone()
     return digest({'profile': list(profile) if profile else None,
         'revision': monitor._json(connection, 'source-credential-revision:fuyao', 'legacy')})
+
+
+def _calendar_config_matches(connection, current, frozen):
+    if current == frozen:
+        return True
+    # The new UI default is not a stored authorization. A legacy, explicitly
+    # prepared calendar may have frozen the former absent/disabled default;
+    # keep that exact task usable without rewriting its parameters or widening
+    # it to quotes. Any stored setting, enabled config or revision still wins.
+    return (isinstance(frozen, dict) and 'selection_mode' not in frozen
+        and current.get('selection_mode') == 'automatic_focus' and current.get('enabled') is False
+        and current.get('revision') == 0 and current.get('instrument_ids') == []
+        and {k:v for k,v in current.items() if k != 'selection_mode'} == frozen
+        and connection.execute('SELECT 1 FROM platform_setting WHERE key=?', (CONFIG_KEY,)).fetchone() is None)
 
 
 def prepare_calendar(payload):
@@ -172,8 +221,9 @@ def claim_calendar_rejection(connection, job, *, at_ms):
     try:
         params = json.loads(job['parameters_json'])
         auth = monitor._json(connection, CALENDAR_AUTH_KEY, {})
-        if (job['kind'] != 'source_check' or job['requested_by'] != 'manual'
-                or params.get('operation') != CALENDAR_OPERATION or params.get('version') != CALENDAR_VERSION
+        automatic = params.get('version') == AUTO_CALENDAR_VERSION
+        if (job['kind'] != 'source_check' or job['requested_by'] != ('automatic' if automatic else 'manual')
+                or params.get('operation') != CALENDAR_OPERATION or params.get('version') not in (CALENDAR_VERSION, AUTO_CALENDAR_VERSION)
                 or job['parameters_hash'] != digest(params) or auth.get('parameters_hash') != digest(params)
                 or auth.get('job_id') != job['job_id'] or auth.get('date') != params.get('date')
                 or job['target_date'] != params.get('date') or auth.get('state') not in ('queued', 'running')
@@ -185,7 +235,10 @@ def claim_calendar_rejection(connection, job, *, at_ms):
                 or observed.date().isoformat() != params['date'] or observed.weekday() >= 5
                 or observed.strftime('%H:%M') >= '15:00'):
             return '日历准备已错过原当日有界窗口，不自动继续或跨日补跑'
-        if (_config(connection) != params['config'] or monitor._head(connection) != params['head']
+        if automatic and (observed.strftime('%H:%M') < '08:30'
+                or params['config'].get('selection_mode') != 'automatic_focus' or not params['config']['enabled']):
+            return '自动日历准备缺少当前全局自动观察授权或已离开准备窗口'
+        if (not _calendar_config_matches(connection, _config(connection), params['config']) or monitor._head(connection) != params['head']
                 or _source_signature(connection) != params['source_signature']):
             return '日历准备期间来源、核心设置或已发布代际已变化'
         allowed, reason = monitor._preconditions(connection, observed)
@@ -219,7 +272,7 @@ def execute_calendar(job):
         with connect() as current:
             check(current)
     guard()
-    if params.get('operation') != CALENDAR_OPERATION or params.get('version') != CALENDAR_VERSION:
+    if params.get('operation') != CALENDAR_OPERATION or params.get('version') not in (CALENDAR_VERSION, AUTO_CALENDAR_VERSION):
         raise ValueError('日历准备版本不受支持')
     with connect() as connection:
         ready = _calendar(connection, params['date'], include_closed=True)
@@ -271,7 +324,7 @@ def execute_calendar(job):
             receipt = {'date': params['date'], 'state': 'ready', 'source_id': 'fuyao', 'days': days,
                 'source_sha256': digest(body), 'source_payload': body, 'received_at_ms': int(now_china().timestamp() * 1000),
                 'source_time_ms': None, 'request_count': attempts, 'is_trading_day': params['date'] in days}
-        receipt.update(job_id=job['job_id'], preparation_version=CALENDAR_VERSION, reused=bool(ready))
+        receipt.update(job_id=job['job_id'], preparation_version=params['version'], reused=bool(ready))
         with connect() as connection:
             connection.execute('BEGIN IMMEDIATE')
             guard(connection)
@@ -292,6 +345,54 @@ def execute_calendar(job):
         raise
 
 
+def _tick_calendar_automatic(observed):
+    """Global opt-in authorizes one bounded current-day calendar preparation.
+
+    Read/configuration never call this hook. Existing attempts, cancellations,
+    failures and expired jobs consume the day's automatic registration; only a
+    new explicit prepare action can override an unattempted stopped job.
+    """
+    if observed.weekday() >= 5 or not '08:30' <= observed.strftime('%H:%M') < '15:00':
+        return None
+    day = observed.date().isoformat()
+    with connect() as connection:
+        connection.execute('BEGIN IMMEDIATE')
+        config = _config(connection)
+        if not config['enabled'] or _selection_mode(config) != 'automatic_focus':
+            return None
+        require_business_unlocked(connection)
+        if connection.execute("SELECT 1 FROM job WHERE status IN ('queued','running') LIMIT 1").fetchone():
+            return None
+        if _calendar(connection, day, include_closed=True):
+            return None
+        auth = monitor._json(connection, CALENDAR_AUTH_KEY, {})
+        attempt = monitor._json(connection, CALENDAR_ATTEMPT_KEY, {})
+        if auth.get('date') == day or attempt.get('date') == day and attempt.get('attempted'):
+            return None
+        if connection.execute("SELECT 1 FROM job WHERE kind='source_check' AND target_date=? AND json_extract(parameters_json,'$.operation')=? LIMIT 1", (day, CALENDAR_OPERATION)).fetchone():
+            return None
+        allowed, _reason = monitor._preconditions(connection, observed)
+        head = monitor._head(connection)
+        if not allowed or head['business_date'] >= day:
+            return None
+        current = _local(now_china())
+        if current.date().isoformat() != day or not '08:30' <= current.strftime('%H:%M') < '15:00':
+            return None
+        identifier = new_id('job')
+        deadline = min(current + timedelta(seconds=30), current.replace(hour=15, minute=0, second=0, microsecond=0))
+        params = {'operation': CALENDAR_OPERATION, 'version': AUTO_CALENDAR_VERSION, 'date': day,
+            'created_at_ms': int(current.timestamp() * 1000), 'deadline_at_ms': int(deadline.timestamp() * 1000),
+            'config': config, 'head': head, 'source_signature': _source_signature(connection)}
+        connection.execute('''INSERT INTO job(job_id,request_key,logical_key,kind,target_date,requested_by,
+            parameters_json,parameters_hash,status,planned_batches,created_at_ms)
+            VALUES(?,?,?,'source_check',?,'automatic',?,?,'queued',100,?)''',
+            (identifier, 'core-observation-calendar-auto:' + day, digest(params), day, dumps(params), digest(params), now_ms()))
+        monitor._save(connection, CALENDAR_AUTH_KEY, {'date': day, 'job_id': identifier,
+            'parameters_hash': digest(params), 'state': 'queued', 'selection_mode': 'automatic_focus'})
+        tasks.append_event(connection, identifier, 'queued', '按已保存的全局自动观察授权准备当日日历；不补历史、不单独开启股票')
+    return identifier
+
+
 def _preflight(connection, at, config):
     allowed, reason = monitor._preconditions(connection, at)
     if not allowed:
@@ -306,7 +407,10 @@ def _preflight(connection, at, config):
     head = monitor._head(connection)
     if not position or head['business_date'] != receipt['days'][position - 1]:
         raise ValueError('严格前一市场交易日行情尚未发布，核心验证不启动')
-    return head, receipt, _members(connection, config, day)
+    members = _members(connection, config, day)
+    if not members:
+        raise ValueError('系统主板重点池为空，自动观察保持待命；无需逐只开启，不发送空名单请求')
+    return head, receipt, members
 
 
 def acceptance():
@@ -321,22 +425,28 @@ def acceptance():
 
 def read_settings():
     with connect() as connection:
+        connection.execute('BEGIN')
         config = _config(connection)
-    return {**config, 'acceptance': acceptance()}
+        selection = _selection_projection(connection, config, domain.today())
+    return {**config, **selection, 'acceptance': acceptance()}
 
 
 def save_settings(payload):
     expected = {'expected_revision', 'enabled', 'mode', 'instrument_ids'}
-    if (not isinstance(payload, dict) or set(payload) != expected
+    if (not isinstance(payload, dict) or not expected <= set(payload) or set(payload) - expected - {'selection_mode'}
             or type(payload.get('expected_revision')) is not int or payload['expected_revision'] < 0
             or type(payload.get('enabled')) is not bool or payload.get('mode') != 'validation_only'
             or not isinstance(payload.get('instrument_ids'), list) or len(payload['instrument_ids']) > MAX_STOCKS
-            or len(set(map(str, payload['instrument_ids']))) != len(payload['instrument_ids'])):
+            or len(set(map(str, payload['instrument_ids']))) != len(payload['instrument_ids'])
+            or payload.get('selection_mode', 'fixed') not in ('fixed', 'automatic_focus')):
         raise HTTPException(422, '需要完整核心验证开关、当前版本及最多5只去重名单；不支持生产模式或改动60秒间隔')
     for symbol in payload['instrument_ids']:
         if domain.symbol_scope(symbol) != 'mainboard_core':
             raise HTTPException(422, '创业板套利与主板核心分开；本分钟验证仅接受主板核心')
-    if payload['enabled'] and not payload['instrument_ids']:
+    automatic = payload.get('selection_mode') == 'automatic_focus'
+    if automatic and payload['instrument_ids']:
+        raise HTTPException(422, '自动模式跟随系统重点，instrument_ids必须为空，不接受逐只指定名单')
+    if payload['enabled'] and not automatic and not payload['instrument_ids']:
         raise HTTPException(422, '启用核心验证至少选择1只、最多5只研究候选')
     with connect() as connection:
         connection.execute('BEGIN IMMEDIATE')
@@ -345,6 +455,8 @@ def save_settings(payload):
         if old['revision'] != payload['expected_revision']:
             raise HTTPException(409, '核心验证配置已变化，请重新读取')
         new = {key: payload[key] for key in ('enabled', 'mode', 'instrument_ids')}
+        if 'selection_mode' in payload:
+            new['selection_mode'] = payload['selection_mode']
         new.update(revision=old['revision'], interval_seconds=60)
         if new['enabled']:
             allowed, reason = monitor._preconditions(connection, now_china())
@@ -357,7 +469,8 @@ def save_settings(payload):
         if old != new:
             new['revision'] += 1
             monitor._save(connection, CONFIG_KEY, new)
-    return {**new, 'acceptance': acceptance()}
+        selection = _selection_projection(connection, new, domain.today())
+    return {**new, **selection, 'acceptance': acceptance()}
 
 
 def evaluate_sample(quote, previous=None, *, trade_date, slot_key, scheduled_at_ms, deadline_at_ms,
@@ -426,6 +539,9 @@ def tick_automatic(*, at=None, monotonic=None):
         return None
     _next_check = clock + 2
     observed = _local(at or now_china())
+    calendar_job = _tick_calendar_automatic(observed)
+    if calendar_job:
+        return calendar_job
     slot = slot_at(observed, creation=True)
     if not slot:
         return None
@@ -543,7 +659,8 @@ def execute_capture(job):
                 _guard(connection, job, params)
         started = time.monotonic()
         from app.services.source_service import client
-        result = collect_quotes(params['config']['instrument_ids'], day=params['date'],
+        frozen_symbols = [member['instrument_id'] for member in params['members']]
+        result = collect_quotes(frozen_symbols, day=params['date'],
             scheduled_at=datetime.fromtimestamp(params['scheduled_at_ms'] / 1000, CHINA),
             deadline_at=datetime.fromtimestamp(params['deadline_at_ms'] / 1000, CHINA),
             adapter=client('fuyao'), guard=guard, now=now_china)
@@ -552,7 +669,7 @@ def execute_capture(job):
             raise ValueError('核心验证超过单批来源请求预算')
         states = []
         with connect() as connection:
-            for symbol in params['config']['instrument_ids']:
+            for symbol in frozen_symbols:
                 previous = connection.execute('''SELECT s.state_json FROM core_observation_sample_batch b
                     JOIN core_observation_sample s ON s.batch_id=b.batch_id AND s.instrument_id=?
                     WHERE b.trade_date=? AND b.slot_key<? ORDER BY b.slot_key DESC LIMIT 1''',
@@ -594,7 +711,9 @@ def read_status(day=None):
     day = domain.valid_day(day or now_china().date().isoformat())
     observed = _local(now_china())
     with connect() as connection:
+        connection.execute('BEGIN')
         config = _config(connection)
+        selection = _selection_projection(connection, config, day)
         latest = connection.execute('SELECT * FROM core_observation_sample_batch WHERE trade_date=? ORDER BY slot_key DESC LIMIT 1', (day,)).fetchone()
         samples = connection.execute('SELECT quote_json,state_json FROM core_observation_sample WHERE batch_id=? ORDER BY instrument_id', (latest['batch_id'],)).fetchall() if latest else []
         calendar_ready = _calendar(connection, day) is not None
@@ -605,15 +724,18 @@ def read_status(day=None):
         if day != observed.date().isoformat():
             state, reason = 'historical', '只读该日已留存采样；不补造历史分钟'
         elif config['enabled']:
-            try:
-                _preflight(connection, observed, config)
-                state, reason = 'validation_only', acceptance()['reason']
-            except ValueError as error:
-                state, reason = 'blocked', str(error)
+            if selection['selection_state'] == 'waiting_pool':
+                state, reason = 'waiting_pool', selection['selection_reason']
+            else:
+                try:
+                    _preflight(connection, observed, config)
+                    state, reason = 'validation_only', acceptance()['reason']
+                except ValueError as error:
+                    state, reason = 'blocked', str(error)
     expected_slot = observed.strftime('%H:%M') if observed.weekday() < 5 and observed.strftime('%H:%M') in SLOT_POSITIONS else None
     if state == 'historical':
         fresh, fresh_label = 'historical', '历史证据，不表示当前行情'
-    elif state in ('disabled', 'blocked'):
+    elif state in ('disabled', 'blocked', 'waiting_pool'):
         fresh, fresh_label = state, reason
     elif expected_slot is None:
         fresh, fresh_label = 'outside_sampling_minute', '当前不在核心采样分钟，保留原样本'
@@ -631,7 +753,7 @@ def read_status(day=None):
         public_samples.append({'quote': quote, 'state': original_state,
             'current_valid': fresh == 'current' and original_state.get('valid') is True,
             'current_reason': original_state.get('reason') if fresh == 'current' else fresh_label})
-    return {'date': day, 'state': state, 'reason': reason, 'settings': config, 'acceptance': acceptance(),
+    return {'date': day, 'state': state, 'reason': reason, 'settings': config, **selection, 'acceptance': acceptance(),
         'freshness': {'state': fresh, 'label': fresh_label, 'expected_slot_key': expected_slot,
             'last_slot_key': latest['slot_key'] if latest else None},
         'calendar_ready': calendar_ready, 'calendar_state': calendar_state,

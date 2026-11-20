@@ -355,13 +355,32 @@ def read_view(day=None):
               'preparation':preparation, 'observation_summary':_observation_summary(pool,selected)}
     kind = 'daily_close' if row is not None else 'session_plan'
     chosen = row if row is not None else (session if not session_closed else None)
+    from app.services.core_observation_engine import build_observation_briefing
     if chosen is None:
-        return {**common, 'version': VERSION, 'snapshot': None, 'kind': 'no_snapshot',
+        value = {**common, 'version': VERSION, 'snapshot': None, 'kind': 'no_snapshot',
                 'candidates': [], 'mainboard_core': [], 'growth_arbitrage': [],
                 'close_result': None, 'directions': [],
                 'market': {'state': 'unknown', 'reason': '所选日没有本规则冻结行情事实'}, 'next_session_plan': None,
                 'reason': ('同日正式收盘已发布，核心收盘投影待worker准备；旧盘前计划仅保留档案。' if session and session_closed else
                            '所选日尚无本规则的worker冻结快照；可见今日研究池，昨日依据与今日条件计划分开，不补造今日收盘。')}
+        value['briefing'] = build_observation_briefing(value, sampling=sampling)
+        system_items = {item['instrument_id']: item for item in [
+            *value['briefing']['sections']['after_close']['items'], *value['briefing']['retained_risks']]}
+        for item in value['observation_summary']:
+            system = system_items.get(item['instrument_id'])
+            if system is not None:
+                item['analysis']['selection']['thesis'] = system['why_watch']
+                item['analysis']['selection']['why_now'] = [system['assessment'], *system['watch_next'][:2]]
+        return value
     value = json.loads(chosen['projection_json'])
-    return {**value, **common, 'kind': kind, 'sampling_snapshot': value.get('sampling'), 'discovery_snapshot': value.get('discovery'),
-            'snapshot': _snapshot_metadata(chosen, kind)}
+    result = {**value, **common, 'kind': kind, 'sampling_snapshot': value.get('sampling'), 'discovery_snapshot': value.get('discovery'),
+              'snapshot': _snapshot_metadata(chosen, kind)}
+    # The frozen three-period summary remains in the immutable projection.
+    # Current sampling only updates a separately derived intraday section.
+    local_briefing = build_observation_briefing(result, sampling=sampling)
+    if value.get('briefing'):
+        result['briefing'] = {**deepcopy(value['briefing']), 'gaps': local_briefing['gaps'], 'sections': {
+            **deepcopy(value['briefing']['sections']), 'intraday': local_briefing['sections']['intraday']}}
+    else:
+        result['briefing'] = local_briefing
+    return result

@@ -11,6 +11,27 @@ export type Lifecycle =
   | "ebb"
   | "archived";
 export type CoreRecord = Record<string, unknown>;
+export type CoreBriefingPeriod = "intraday" | "after_close" | "next_session";
+export type CoreBriefingSection = {
+  title: string;
+  status: string;
+  summary: string;
+  items: CoreRecord[];
+  target_date?: string | null;
+  basis_date?: string | null;
+};
+export type CoreBriefing = {
+  version: string;
+  date: string;
+  basis_date?: string | null;
+  state: string;
+  headline: string;
+  focus?: CoreRecord[];
+  directions?: CoreRecord[];
+  sections: Partial<Record<CoreBriefingPeriod, CoreBriefingSection>>;
+  gaps?: string[];
+  source_notice?: string;
+};
 export type Evidence = {
   date: string;
   title: string;
@@ -118,6 +139,7 @@ export type CoreObservationView = {
   close_result?: CoreRecord | null;
   source?: CoreRecord;
   reason?: string;
+  briefing?: CoreBriefing;
 };
 export type PoolResponse = {
   date: string;
@@ -136,6 +158,12 @@ export type CoreSamplingSettingsValue = {
   revision: number;
   interval_seconds: 60;
   instrument_ids: string[];
+  selection_mode?: "fixed" | "automatic_focus";
+  effective_instrument_ids?: string[];
+  selection_members?: CoreRecord[];
+  selection_date?: string;
+  selection_state?: string;
+  selection_reason?: string;
   acceptance?: CoreRecord;
 };
 export type CoreSamplingSettingsPayload = {
@@ -143,6 +171,7 @@ export type CoreSamplingSettingsPayload = {
   enabled: boolean;
   mode: "validation_only";
   instrument_ids: string[];
+  selection_mode?: "fixed" | "automatic_focus";
 };
 
 export const coreObservationPath = (date: string) =>

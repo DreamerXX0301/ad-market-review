@@ -20,7 +20,7 @@
 
 | 方法/路径 | 返回与作用 |
 | --- | --- |
-| `GET ?date=` | `date/today/revision/available_dates/available_date_count/available_dates_complete/kind/snapshot/candidates/mainboard_core/growth_arbitrage/market/directions/next_session_plan/close_result/source/research_pool/today_pool/today_pool_date/basis_snapshot/session_plan/discovery/preparation/sampling/observation_summary`；无快照时 `snapshot=null,candidates=[]` 并给原因 |
+| `GET ?date=` | `date/today/revision/available_dates/available_date_count/available_dates_complete/kind/snapshot/candidates/mainboard_core/growth_arbitrage/market/directions/next_session_plan/close_result/source/research_pool/today_pool/today_pool_date/basis_snapshot/session_plan/discovery/preparation/sampling/observation_summary/briefing`；无快照时 `snapshot=null,candidates=[]` 并给原因 |
 | `GET /revision?date=` | `{date,today,revision}`，64位opaque摘要；日期必须有效且10字符 |
 | `GET /pool?date=` | `{date,version,items,total,reason}`，按所选日已知性读取持续研究池 |
 | `POST /pool` | 完整研究字段加 `instrument_id`；创建 `revision=1`，已有档案409，不重复开轮次 |
@@ -75,6 +75,14 @@ worker冻结池成员修订、行情head、发布回执与来源指纹，事务�
 
 市场卡展示现有market.event_counts，要求date与依据日一致、对应complete=true且confirmed_count为有效非负数；完整零值显示0，其他显示未知「—」。此字段保留原scope，不冒称主板专属统计；封板率缺同口径来源时未知，不自行拼分母。来源日、原口径和所选日缺结果说明随卡展示。内容区按回放版的标题/日期、市场卡、次日预案、侧栏/详情顺序排布，方向队列与本地刷新状态移至工作台后；行情和判断契约不变。
 
+## 系统总结与下一交易日预案
+
+顶层 `briefing` 为系统基于冻结事实生成的有界说明，用户不需要填写观察理由、阶段或预案。包含version/date/basis_date/state/headline/focus/directions/sections/gaps/source_notice以及requires_manual_writing=false；sections为intraday、after_close、next_session，每项有title/status/summary/items。next_session只使用严格下一交易日next_trade_date，旧当日计划target_date保持原义；竞价必须取得目标日严格前日收盘及公司行动，旧依据不自动充当前收。个股item点名instrument_id/name/direction，给assessment、repair/downside/stabilization、watch_next、levels、peers、evidence_date/current_evidence/priority。修复、下跌风险、止跌分别列证据状态、原因及下一核验条件；可比价位保留原形成日与口径，不把规则参照说成已验证买卖阈值。
+
+正常日线与session由唯一worker计算并冻结总结；旧projection缺字段时，只使用其已留存projection作纯函数兼容解释，不重写旧快照或读取未来行情。当前有效采样线索单列来源/接收/逐股时刻与报价，不能由最新一批或批次连续性推出持续承接、弱转强或修复成功，也不直接把分钟原价与未核当日公司行动的旧复权参照比较。
+
+`no_snapshot`仍无今日行情与正式计划，但总结会使用所选日已知池、已留存旧依据与发现投影，列出现在先核验哪些对象、来源为何、哪些修复/下跌/止跌证据缺失。旧依据明确标日期，不能据旧涨幅声称今日偏强或继续下跌；缺价不生成数值关键位，下一交易日未核验不猜日期。方向只对比有据研究分组，不把名称相似、单股涨跌或小样本当完整题材和资金带动。另以retained_risks单列最多3只已降级/归档的风险复核项，保留具体风险、原失败参照及下一核验；不占5只重点、不进入分钟名单、不恢复旧档案。
+
 ## 唯一worker空闲维护
 
 `core_observation_runtime.idle_maintenance()` 在已授权调度及claim后、队列仍空的唯一worker空闲分支运行。每60秒廉价核查head、池/event修订、发布回执、分类、停牌源stat及缓存指纹；未变不重建全市场发现。有queued/running任务或业务锁立即退出，guard在每步及最终SQLite提交内复核，完成时再查新维护，不能吞掉并发变更。先冻结事实，再以短事务同步自动账本；最多两轮本地重建，guard只接受本事务精确before/after修订向量，不把并发人工改动当作自身写入。
@@ -83,15 +91,19 @@ worker冻结池成员修订、行情head、发布回执与来源指纹，事务�
 
 完整发现及长历史预热放非保护空闲；同head无新维护时只准备一次。试采启用时，本地准备还让开每分钟00—19秒接收窗和50秒后的下一分钟边界。此让位是调度余量，不是硬实时抢占或时效承诺。`preparation` 是只读运维投影，和sampling、close_result分开。
 
-## 独立60秒试采与显式日历
+## 盘中自动跟随与60秒采样验证
 
-配置键 `core-observation-sampling-v1` 默认 `{enabled:false,mode:'validation_only',revision:0,interval_seconds:60,instrument_ids:[]}`。PUT只接受完整 `{expected_revision,enabled,mode,instrument_ids}`；严格布尔、mode仅validation_only，最多5只去重当日已知、未归档主板研究候选。创业板不进入此试采；不能自动替换名单或占用旧核心2只。保存启用需正式行情、可用扶摇配置、唯一worker在线及名单合格；不就绪409。已核日历与严格前日head是实际登记/执行前提，开关已开但日历未就绪时仍为blocked且不采集。变更递增revision，保存不立即采集。
+配置键仍为 `core-observation-sampling-v1`。新建默认关闭、`mode=validation_only`、`selection_mode=automatic_focus`、revision=0、interval_seconds=60、instrument_ids=[]。新PUT完整接收 `{expected_revision,enabled,mode,selection_mode,instrument_ids}`；自动模式不提交逐股名单，固定模式最多5只。旧无selection_mode的已存配置和旧冻结任务保持原固定名单语义，不因升级扩大授权；需用户明确切换才跟随重点。
+
+常规界面只提供「盘中自动观察」总开关和只读有效名单；持续池自动入选/降级/退出与盘后总结不依赖该开关。开启自动模式后，由唯一worker按当日已知主板automatic且focus、未负反馈/退潮/归档的对象冻结每一槽名单和修订，最多5只。已移出重点的对象不进入新批次，新增重点可进入下一槽；旧批次名单永不改写。空池等待，不要求补选或借历史/创业板名单填数。GET设置追加selection_mode、effective_instrument_ids、selection_members、selection_date、selection_state与selection_reason，仅读SQLite、不发任务或取行情。
+
+启用仍核验正式行情、来源配置和唯一worker可用性；保存只登记配置意图，不立即采样。自动模式的持续授权允许唯一worker在当日08:30—15:00空闲时准备一次有界日历任务，复用已有已核回执；失败、超时或显式取消/暂停不重复创建，同日不靠轮询重试。固定旧模式保留原显式日历入口。已核交易日与严格前日head是实际采样前提，缺失则等待并给原因，不能按星期认定交易日。恢复关闭全部模式，旧任务不继续。
 
 试采时隙为09:30—11:29及13:00—14:59，共240档，每60秒。只在当前分钟00—14秒登记，接收限计划时刻起20秒内；不补历史、不抢占正在运行任务，不因失败/暂停/取消复制批次。每档最多一个小批、一次股票快照请求，独立batch/sample表，三时刻 `source_time_ms/received_at_ms/quote_time_ms` 分开；单股时刻缺失保持unknown。相邻批次不同时间戳只验证采样质量，不证明连续交易或买卖触发；重复、乱序、迟到及无效报价不累计保持。
 
 当前 `minute_signals_verified=false`、`signal_status='not_evaluated'`，`soft_confirmation_enabled=false`。只验证时效与批次连续性，未完成真实盘中验收，不产生弱转强或参与信号。应实测schedule/provider/source-age/persistence耗时、漏档与限流，不把CPU样例当生产验收。
 
-`POST /sampling/prepare` 只登记当前日历任务，开关可保持关闭。任务冻结head、配置revision、来源授权及最长30秒接受期限；同日已核回执可复用，否则仅一次真实日历请求，各httpx阶段超时不超过5秒，不宣称硬总墙钟中断。请求前持久化尝试授权，崩溃不增加重试许可；失败不重复联网、不把休市当交易日。日历任务不采股票，分钟快路径只读其own或既有正式回执。通用任务创建不能绕过两类operation授权；pause/retry/resume拒绝，cancel和过期批次终止，已提交样本只补任务收尾不重采。
+`POST /sampling/prepare` 保留高级兼容入口，只登记当前日历任务，开关可保持关闭。自动模式由原总开关授权唯一worker登记当日任务，不要求每天手动点击。任务冻结head、配置revision、来源授权及最长30秒接受期限；同日已核回执可复用，否则仅一次真实日历请求，各httpx阶段超时不超过5秒，不宣称硬总墙钟中断。请求前持久化尝试授权，崩溃不增加重试许可；失败不重复联网、不把休市当交易日。日历任务不采股票，分钟快路径只读其own或既有正式回执。通用任务创建不能绕过两类operation授权；pause/retry/resume拒绝，cancel和过期批次终止，已提交样本只补任务收尾不重采。
 
 ## 恢复与边界
 

@@ -61,14 +61,17 @@ def disable_core_sampling(connection, now):
     row = connection.execute('SELECT value_json FROM platform_setting WHERE key=?', (key,)).fetchone() if 'platform_setting' in tables else None
     if row:
         value = json.loads(row[0])
-        if (not isinstance(value,dict) or set(value)!={'enabled','mode','revision','interval_seconds','instrument_ids'}
+        fields={'enabled','mode','revision','interval_seconds','instrument_ids'}
+        if (not isinstance(value,dict) or not fields<=set(value) or set(value)-fields-{'selection_mode'}
                 or type(value.get('enabled')) is not bool or value.get('mode')!='validation_only'
                 or type(value.get('revision')) is not int or value['revision']<0
                 or type(value.get('interval_seconds')) is not int or value['interval_seconds']!=60
                 or not isinstance(value.get('instrument_ids'),list) or len(value['instrument_ids'])>5
                 or len(set(map(str,value['instrument_ids'])))!=len(value['instrument_ids'])
                 or any(not isinstance(s,str) or not re.fullmatch(r'(?:000|001|002|003)\d{3}\.SZ|(?:600|601|603|605)\d{3}\.SH',s) for s in value['instrument_ids'])
-                or value['enabled'] and not value['instrument_ids']):
+                or value.get('selection_mode','fixed') not in ('fixed','automatic_focus')
+                or value.get('selection_mode')=='automatic_focus' and value['instrument_ids']
+                or value['enabled'] and value.get('selection_mode','fixed')=='fixed' and not value['instrument_ids']):
             raise ValueError('Invalid core observation sampling configuration in backup')
     disabled = disable_switch_automation(connection, now, key)
     stopped = [r[0] for r in connection.execute("SELECT job_id FROM job WHERE json_extract(parameters_json,'$.operation') IN ('core_observation_sample','core_observation_calendar') AND status='paused'")]

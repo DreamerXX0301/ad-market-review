@@ -313,7 +313,7 @@ def _analyse(item, day, basis, calendar, peers, market):
     ranked.sort(key=lambda p: (-(p.get('facts') or {})['change_pct'], p['instrument_id']))
     mine = next((i + 1 for i, p in enumerate(ranked) if p['instrument_id'] == item['instrument_id']), None)
     if mine is not None:
-        role.append(f'在本次{len(ranked)}只人工同方向可比样本中，当日涨跌幅排第{mine}；不是全题材或全市场排名。')
+        role.append(f'在本次{len(ranked)}只已列研究分组可比样本中，当日涨跌幅排第{mine}；不是全题材或全市场排名。')
     if type(height) is int and height > 0:
         role.append('正式来源高度为首板。' if height == 1 else f'正式来源高度为{height}连板；非连续N天M板不由高度推定。')
     role.append('方向标签与维护批次是研究组织方式，不据共同涨跌证明带动关系。')
@@ -326,7 +326,8 @@ def _analyse(item, day, basis, calendar, peers, market):
                                  basis, '降低环境支持，不能单凭此取消或恢复个股资格',
                                  confirmation='沿用独立已发布市场背景，未验证阈值不硬编码为订单规则'))
     for condition in item.get('falsification') or []:
-        falsify.append(_falsification('人工研究', str(condition), item.get('observed_date') or day,
+        research_scope = '人工纠正' if item.get('manual_override_date') else '来源观察' if item.get('management') == 'automatic' else '人工研究'
+        falsify.append(_falsification(research_scope, str(condition), item.get('observed_date') or day,
                                      '按原研究条件复核；不覆盖已经冻结的失败轮次', confirmation='需要对应真实来源，文字条件不自动等同于程序触发'))
     structural_failure = bool(quote and floor and quote['close'] < floor['low'])
     if structural_failure:
@@ -375,7 +376,7 @@ def _plan(item, day, basis, calendar, analysis, peers, source):
             'confirm': ['先取得同股合法竞价终态，再检验开盘后保持；不能用日线高低回填分钟过程。'],
             'invalidate': deepcopy(analysis['falsification']),
             'peers': [{'instrument_id': p['instrument_id'], 'name': p['name'],
-                       'relation': '同方向人工研究对照，非完整成员或资金带动证明'} for p in peers if p['instrument_id'] != item['instrument_id']],
+                       'relation': '同组已列研究对照，非完整成员或资金带动证明'} for p in peers if p['instrument_id'] != item['instrument_id']],
             'position_boundary': '未提供真实持仓与风险预算，不生成买卖数量；重点观察不默认获得仓位。',
             'execution_boundary': 'A股新买遵守T+1；封板或触及参照不证明可成交。本模块不自动下单。',
             'signal_status': 'not_verified', 'target_date_reason': None if target else '现有真实日历未列出下一交易日，不按星期猜测。'}
@@ -405,6 +406,335 @@ def _directions(candidates, day, basis):
                               'boundary': '市场、题材、个股阶段独立，不能用研究池推断全市场。'}, 'source_date': basis})
     return result
 
+
+def _stabilization_observation(item, basis, calendar, stage):
+    """A complete two-session comparison is a clue, never a bottom signal."""
+    rows, comparable = _history(item, basis)
+    quote = _quote(item.get('quote'), basis)
+    if not quote or basis not in rows or abs(rows[basis]['close'] - quote['close']) > .005:
+        comparable = False
+    pair = _window(rows, calendar, basis, 2) if comparable else None
+    board = item.get('board_status') or {}
+    if board.get('date') == basis and board.get('state') == 'limit_down':
+        return {'state': 'not_observed', 'label': '尚无止跌证据', 'reason': '正式来源确认收盘跌停，不能把盘中曾走高当作止跌。', 'basis_date': basis}
+    if pair is None:
+        return {'state': 'unknown', 'label': '止跌迹象待核验', 'reason': '缺同锚可比的连续两个完整市场日报价，不能用缺档或旧价判断止跌。', 'basis_date': basis}
+    previous, current = pair
+    improved = current['close'] > previous['close']
+    held_low = current['low'] >= previous['low']
+    actual_stage = stage.get('automatic_assessment') or stage
+    three = _window(rows, calendar, basis, 3)
+    prior_weakness = (bool(actual_stage.get('failure') and not actual_stage['failure'].get('repaired_date'))
+                      or actual_stage.get('previous') in ('divergence', 'negative_feedback', 'ebb')
+                      or bool(three and three[1]['close'] < three[0]['close']))
+    if improved and held_low and not prior_weakness:
+        state, label = 'structure_holding', '低点与收盘保持改善'
+        reason = (f'较严格前日{previous["date"]}，收盘改善且日低未再下移；当前没有已核验的此前转弱背景，'
+                  '只列结构保持，不把强势延续改称止跌。')
+    elif improved and held_low:
+        state, label = 'candidate', '出现日线止跌线索，尚待延续'
+        reason = (f'较严格前日{previous["date"]}，收盘由{_price(previous["close"])}改善至{_price(current["close"])}，'
+                  f'日低{_price(current["low"])}未低于前日低点{_price(previous["low"])}；一日改善尚不能确认跌势结束。')
+        if stage.get('failure') and not stage['failure'].get('repaired_date'):
+            reason += '原失败仍未完成独立修复，局部改善不恢复旧假设。'
+    elif improved:
+        state, label = 'not_observed', '收盘改善，低点仍下移'
+        reason = (f'虽较严格前收改善，但日低{_price(current["low"])}低于前日低点{_price(previous["low"])}，'
+                  '只记录反弹，尚不采用低点止跌的理由。')
+    else:
+        state, label = 'not_observed', '尚无收盘止跌改善'
+        reason = (f'收盘{_price(current["close"])}未高于严格前收{_price(previous["close"])}；'
+                  '仍需后续完整报价核对低点是否守住以及收盘能否改善。')
+    return {'state': state, 'label': label, 'reason': reason, 'basis_date': basis,
+            'reference_date': previous['date'], 'prior_low': previous['low'], 'current_low': current['low'],
+            'confirm': ['后续完整报价继续核验低点是否守住，再对照冻结修复参照；盘中承接须另有时序证据。']}
+
+
+def build_observation_briefing(view, *, basis_snapshot=None, discovery=None, sampling=None):
+    """Explain already frozen projections with bounded, dated research scenarios.
+
+    This pure reader also serves old immutable projections. It never grants a
+    signal, fills a missing session, or turns today's research identities into
+    yesterday's knowledge. Price comparisons are completed by the strict daily
+    engine; this formatter only carries their verified levels and explanations.
+    """
+    day = view.get('date')
+    if not _day(day):
+        raise ValueError('自动观察总结需要明确观察日期')
+    no_snapshot = view.get('kind') == 'no_snapshot'
+    kind = view.get('kind') or (view.get('source') or {}).get('kind') or 'daily_close'
+    basis = view.get('basis_date')
+    if not _day(basis) or basis > day:
+        basis = None if no_snapshot else day
+    old = basis_snapshot if isinstance(basis_snapshot, dict) else view.get('basis_snapshot') or {}
+    old_day = old.get('basis_date') or old.get('date')
+    if not _day(old_day) or old_day > day:
+        old = {}; old_day = None
+    discovery = discovery if isinstance(discovery, dict) else view.get('discovery') or {}
+    discovery_day = discovery.get('basis_date') or discovery.get('date')
+    if not _day(discovery_day) or discovery_day > day:
+        discovery = {}; discovery_day = None
+    suggestions = {s.get('instrument_id'): s for s in (discovery.get('suggestions') or [])[:30]
+                   if isinstance(s, dict) and _day(s.get('source_date')) and s['source_date'] <= day}
+    old_candidates = {c.get('instrument_id'): c for c in (old.get('candidates') or [])[:200] if isinstance(c, dict)}
+    candidates = (view.get('observation_summary') or view.get('research_pool') or []) if no_snapshot else view.get('candidates') or []
+    known = []
+    for item in candidates[:200]:
+        if not isinstance(item, dict) or item.get('scope') not in ('mainboard_core', 'growth_arbitrage'):
+            continue
+        if any(item.get(key) is not None and (not _day(item[key]) or item[key] > day)
+               for key in ('knowledge_date', 'effective_date', 'observed_date')):
+            continue
+        known.append(item)
+    def focused(item):
+        return item.get('lifecycle') != 'archived' and item.get('observation_priority') != 'retained'
+    ordered = sorted([item for item in known if focused(item)],
+                     key=lambda item: (item.get('scope') != 'mainboard_core', item.get('management') != 'automatic',
+                                       item.get('instrument_id', '')))
+    selected, count = [], {'mainboard_core': 0, 'growth_arbitrage': 0}
+    for item in ordered:
+        scope = item['scope']
+        if count[scope] < (5 if scope == 'mainboard_core' else 2):
+            selected.append(item); count[scope] += 1
+    selected_ids = {item['instrument_id'] for item in selected}
+    def risk_state(item):
+        observed = (item.get('analysis') or {}).get('stage') or {}
+        observed = observed.get('automatic_assessment') or observed
+        return item.get('lifecycle') in BLOCKED_LIFECYCLES or observed.get('code') in BLOCKED_LIFECYCLES
+    risk_candidates = sorted([item for item in known if item['instrument_id'] not in selected_ids
+                              and (item.get('observation_priority') == 'retained' or item.get('lifecycle') == 'archived')
+                              and risk_state(item)],
+        key=lambda item: (item['scope'] != 'mainboard_core', item.get('lifecycle') == 'archived',
+                          -int((item.get('effective_date') or item.get('observed_date') or '0000-00-00').replace('-', '')),
+                          item['instrument_id']))[:3]
+    risk_ids = {item['instrument_id'] for item in risk_candidates}
+    market = view.get('market') or {}
+    market_stage = market.get('stage') or {}
+    market_label = market_stage.get('label') if isinstance(market_stage.get('label'), str) else None
+    items = []
+    for item in [*selected, *risk_candidates]:
+        symbol, name = item['instrument_id'], item.get('name') or item['instrument_id']
+        direction = item.get('direction') or '方向归属待核验'
+        analysis = item.get('analysis') or {}
+        stage = analysis.get('stage') or {}
+        automatic = stage.get('automatic_assessment') if stage.get('state') == 'manual_override' else None
+        system_stage = automatic or stage
+        stage_code = system_stage.get('code', 'unknown')
+        evidence_day = basis
+        current = not no_snapshot and _quote(item.get('quote'), basis) is not None
+        if no_snapshot:
+            source_meta = item.get('automation') or {}
+            suggested = suggestions.get(symbol, {})
+            candidate_old = old_candidates.get(symbol, {})
+            evidence_day = suggested.get('source_date') or source_meta.get('basis_date') or old_day
+            if not _day(evidence_day) or evidence_day > day:
+                evidence_day = None
+            # Only a matched frozen old candidate can supply old numerical
+            # levels. Today's name/reason alone cannot reconstruct a price.
+            analysis = (candidate_old.get('analysis') or {}) if old_day == evidence_day else {}
+            stage_code = 'unknown'
+        else:
+            suggested = {}
+        levels = []
+        for level in (analysis.get('falsification') or [])[:32]:
+            if (isinstance(level, dict) and _positive(level.get('price')) and _day(level.get('reference_date'))
+                    and evidence_day is not None and level['reference_date'] <= evidence_day):
+                levels.append({key: deepcopy(level.get(key)) for key in ('scope', 'price', 'reference_date', 'status', 'condition')})
+        stage_for_levels = (analysis.get('stage') or {}) if no_snapshot else system_stage
+        failure_reference = stage_for_levels.get('failure_reference') or {}
+        if (failure_reference.get('state') == 'verified' and failure_reference.get('anchor') == evidence_day
+                and _positive(failure_reference.get('price')) and _day(failure_reference.get('source_date'))
+                and failure_reference['source_date'] <= evidence_day):
+            levels.insert(0, {'scope': '原失败修复', 'price': failure_reference['price'],
+                'reference_date': failure_reference['source_date'], 'status': '原轮次冻结参照，修复保持另验',
+                'condition': '旧失败后须取得独立收复保持证据；不以新一日较低参照替换原失败价位。'})
+        by_scope = {level['scope']: level for level in levels}
+        repair_level, floor, trend = by_scope.get('原失败修复') or by_scope.get('修复'), by_scope.get('结构'), by_scope.get('趋势')
+        peers = [{'instrument_id': p['instrument_id'], 'name': p.get('name') or p['instrument_id'],
+                  'relation': '同一留存研究分组中的对照，不代表完整题材或带动因果'}
+                 for p in selected if p['instrument_id'] != symbol and p['scope'] == item['scope'] and p.get('direction') == item.get('direction')][:3]
+        peer_names = '、'.join(p['name'] for p in peers)
+        repair_confirm = ([f'先核对能否收复并保持{_price(repair_level["price"])}（{repair_level["reference_date"]}形成的冻结修复参照）。']
+                          if repair_level else ['先补齐当期可比前收、前日高点和公司行动口径，再建立修复参照。'])
+        if stage_for_levels.get('failure') and '原失败修复' not in by_scope:
+            repair_confirm = ['先核验原失败的冻结参照与公司行动换算；缺这一证据时，不能用更低的新参照宣称旧修复已完成。']
+        downside_confirm = ([f'若后续完整收盘失守{_price(floor["price"])}（{floor["reference_date"]}形成的结构低点），继续下跌风险加重，撤销对应结构假设。']
+                            if floor else ['先核对最新有效收盘与此前完整结构低点，缺参照时不把旧强势视作低风险。'])
+        if trend:
+            downside_confirm.append(f'同时复核生成日固定MA10 {_price(trend["price"])}，不随以后均线下移改写原参照。')
+        if peer_names:
+            repair_confirm.append(f'同档对照{peer_names}能否共同保持；单股反弹不证明方向共振。')
+        else:
+            repair_confirm.append('同方向对照尚不足，先核验方向归属与有效样本，不能用名字相似补齐。')
+        failed = stage_code in ('negative_feedback', 'ebb', 'archived') or (analysis.get('process') or {}).get('daily_result') in ('failed_to_hold', 'limit_down_at_close')
+        failure = system_stage.get('failure') or {}
+        if not current:
+            reasons = []
+            height = suggested.get('board_count')
+            if type(height) is int and height > 0:
+                reasons.append(f'旧来源{evidence_day}记录{height}板辨识度')
+            strength = suggested.get('return_30d_pct')
+            if _number(strength):
+                reasons.append(f'旧来源固定30市场日相对强度{strength:+.2f}%')
+            if not reasons:
+                paths = item.get('paths') or []
+                reasons.append('沿趋势结构与情绪反馈两路持续核验' if len(paths) > 1 else
+                               '沿趋势结构保持路径持续核验' if 'trend' in paths else '沿情绪接力反馈路径持续核验')
+            why = '；'.join(reasons) + '，因此继续保留观察身份；这些旧依据不代表当日走势。'
+            assessment = f'{name}：先核验当期结构和负反馈，暂不能判断已修复、已止跌或风险解除。'
+            repair = {'state': 'unknown', 'label': '修复预期需要当期证据',
+                      'reason': f'{why} 下一步先看新报价能否收复有效参照，再看保持与方向反馈。', 'confirm': repair_confirm}
+            downside = {'state': 'unknown', 'label': '继续下跌风险尚未核清',
+                        'reason': '缺指定日行情，不能因旧来源入选就认为下跌风险较小；应先核对低点、收盘和旧失败条件。', 'confirm': downside_confirm}
+            stabilization = {'state': 'unknown', 'label': '是否止跌待新证据',
+                             'reason': '需要最新两个连续完整市场日的低点与收盘，核对低点是否继续下移、收盘是否改善；缺档不能算止跌。',
+                             'confirm': ['先取得可比日线，再用有效盘中采样检查改善是否仍在；采样不等于连续承接。']}
+        else:
+            stage_reason = ' '.join(str(r) for r in (system_stage.get('reasons') or [])[:2])
+            thesis = (analysis.get('selection') or {}).get('thesis') or '继续核验原结构是否保持'
+            why = f'{basis}已核日线：{thesis}'
+            if failed:
+                assessment = f'{name}：旧结构或修复仍有负反馈，先看独立修复，继续下跌风险尚未解除。'
+                repair = {'state': 'unconfirmed', 'label': '原修复未成立，观察新修复条件',
+                          'reason': stage_reason or '已核负反馈仍在，单次反弹不能恢复旧假设。', 'confirm': repair_confirm}
+                downside = {'state': 'elevated', 'label': '继续走弱风险尚未解除',
+                            'reason': ' '.join(str(r) for r in (analysis.get('counter') or [])[:2]) or stage_reason,
+                            'confirm': downside_confirm}
+            elif stage_code == 'repair':
+                assessment = f'{name}：已出现日线修复证据，接下来检验保持；尚不能确认盘中承接或旧风险消失。'
+                repair = {'state': 'daily_observed', 'label': '日线修复已有证据，保持待检验', 'reason': stage_reason, 'confirm': repair_confirm}
+                downside = {'state': 'conditional', 'label': '再失守风险仍需跟踪', 'reason': '收复后的再次失守与原失败分别留证；新修复不抹除旧负反馈。', 'confirm': downside_confirm}
+            elif stage_code in ('focus', 'acceleration'):
+                assessment = f'{name}：目前先看强势结构能否延续，同时防范分歧后失守，不能只凭收涨或封板认定可参与。'
+                repair = {'state': 'holding_watch', 'label': '先看结构保持，分歧后再核修复', 'reason': stage_reason or thesis, 'confirm': repair_confirm}
+                downside = {'state': 'conditional', 'label': '分歧与兑现风险需要核验', 'reason': '当前强势事实不保证下一交易日延续；重点看冻结参照与同方向反馈是否同时转弱。', 'confirm': downside_confirm}
+            else:
+                assessment = f'{name}：当前修复和结构仍待确认；下一步核对参照保持与低点变化，不急于认定止跌或方向重新转强。'
+                repair = {'state': 'unconfirmed', 'label': '修复仍需确认', 'reason': stage_reason or thesis, 'confirm': repair_confirm}
+                downside = {'state': 'conditional', 'label': '未收复与再下探风险继续核验', 'reason': '先区分尚未收复和收复后再失守；收盘改善不足以单独排除下探风险。', 'confirm': downside_confirm}
+            stabilization = deepcopy(analysis.get('stabilization') or {'state': 'unknown', 'label': '止跌迹象尚无完整核验',
+                'reason': '旧投影未冻结连续两市场日的低点与收盘核验，不借局部涨幅补成止跌结论。', 'confirm': ['核对下一完整交易日的低点和收盘能否延续改善。']})
+        watch = [*repair_confirm[:1], *downside_confirm[:1]]
+        if peer_names:
+            watch.append(f'对照{peer_names}的同档强弱；个股和方向分别判断。')
+        else:
+            watch.append(f'核对“{direction}”的有据同方向样本；归属和覆盖未知时保留独立观察。')
+        if failure:
+            watch.append('旧失败记录继续保留；后来的改善单独核验，不恢复原失败轮次。')
+        base = {'instrument_id': symbol, 'name': name, 'scope': item['scope'], 'direction': direction,
+                'priority': item.get('observation_priority', 'focus'), 'assessment': assessment, 'why_watch': why,
+                'repair': repair, 'downside': downside, 'stabilization': stabilization,
+                'watch_next': watch, 'levels': levels, 'peers': peers, 'evidence_date': evidence_day,
+                'current_evidence': current and basis == day, 'basis_evidence_verified': current, 'assessment_source': 'system', 'minute_signals_verified': False}
+        if stage.get('state') == 'manual_override':
+            base['manual_note'] = '另有人工纠正记录；本总结先列系统按来源核验的证据，人工说明单独保留。'
+        if symbol in risk_ids:
+            base['observation_role'] = 'retained_risk'
+            base['priority'] = 'retained'
+            base['summary'] = base['assessment']
+            base['watch_next'].append('已降级或退出重点，旧失败继续留档；独立修复须重新核验，本复核不恢复重点身份。')
+        items.append(base)
+    risk_items = [item for item in items if item['instrument_id'] in risk_ids]
+    items = [item for item in items if item['instrument_id'] in selected_ids]
+    names = '、'.join(item['name'] for item in items if item['scope'] == 'mainboard_core')
+    groups = []
+    for scope, direction in dict.fromkeys((item['scope'], item['direction']) for item in items):
+        members = [item for item in items if item['scope'] == scope and item['direction'] == direction]
+        groups.append({'scope': scope, 'name': direction, 'members': [item['instrument_id'] for item in members],
+                       'watch': '、'.join(item['name'] for item in members),
+                       'summary': '分别核对核心是否守住参照、同组是否一起改善；研究分组不等于完整题材。'})
+    sample_status = sampling if isinstance(sampling, dict) else view.get('sampling') or {}
+    usable_samples = {}
+    if sample_status.get('date') == day:
+        for sample in (sample_status.get('samples') or [])[:5]:
+            if not isinstance(sample, dict):
+                continue
+            quote = sample.get('quote') or {}
+            if (sample.get('current_valid') is True and quote.get('trade_date') == day and quote.get('valid') is True
+                    and _positive(quote.get('latest_price')) and (sample.get('state') or {}).get('valid') is True):
+                usable_samples[quote.get('instrument_id')] = quote
+    background_dates = [d for d in (old_day, discovery_day) if _day(d)]
+    background_basis = max(background_dates) if background_dates else None
+    next_plan = view.get('next_session_plan') or {}
+    known_next = next_plan.get('next_trade_date')
+    known_next = known_next if _day(known_next) and known_next > day else None
+    sections = {}
+    titles = {'intraday': '盘中观察', 'after_close': '盘后总结', 'next_session': '下一交易日预案'}
+    for section, title in titles.items():
+        section_items = []
+        for original in items:
+            item = deepcopy(original)
+            quote = usable_samples.get(item['instrument_id']) if section == 'intraday' else None
+            if section == 'intraday':
+                if quote:
+                    item['assessment'] = (f'{item["name"]}：当期有效采样报价{_price(quote["latest_price"])}；'
+                        '先核对原参照的同口径换算和下一批反馈，不能据一个采样认定修复保持。')
+                    item['sample'] = {key: quote.get(key) for key in ('latest_price', 'source_time_ms', 'received_at_ms', 'quote_time_ms')}
+                    item['sample']['clock_quality'] = 'security_time' if quote.get('quote_time_ms') is not None else 'batch_time_only'
+                    if quote.get('quote_time_ms') is None:
+                        item['assessment'] += '来源仅有批次时刻，单股报价时刻未知。'
+                else:
+                    item['assessment'] = f'{item["name"]}：先核验原结构是否仍在、是否继续下探；当前缺可用的当期盘中样本。'
+                item['watch_next'] = ['先核验报价对应日、来源时刻与缺档，随后读取实际同档反馈。', *item['watch_next']]
+            elif section == 'next_session':
+                item['assessment'] = f'下一交易日重点看{item["name"]}：{item["repair"]["label"]}；{item["downside"]["label"]}。'
+                if not no_snapshot and kind == 'daily_close' and basis == day and known_next:
+                    auction_check = f'在已核下一交易日{known_next}竞价前，复核本次{basis}收盘作为该日严格前收及公司行动，再比较竞价；高开不直接确认修复。'
+                else:
+                    auction_check = '竞价前先取得目标交易日严格前一市场日的已核收盘及公司行动，再核对竞价；旧依据仅作研究背景，不能自动当作该日实际前收。'
+                item['watch_next'] = [auction_check, *item['watch_next']]
+            section_items.append(item)
+        next_plan = view.get('next_session_plan') or {}
+        target = (next_plan.get('next_trade_date') or next_plan.get('target_date')) if section == 'next_session' else None
+        target = target if _day(target) and target > day else None
+        if no_snapshot:
+            if not names:
+                summary = '当前没有可核验的主板重点对象；先补齐本地正式来源和可知观察池，系统再生成具体观察。'
+            elif section == 'intraday':
+                summary = f'盘中先核验{names}的有效报价、低点和原参照，再看改善能否保持；目前仅有旧来源，不能给出今日承接结论。'
+            elif section == 'after_close':
+                summary = f'所选日盘后资料尚缺；{names}需逐只对账收盘、低点与旧失败参照，才能区分已修复、仍走弱和仅反弹。'
+            else:
+                summary = f'下一交易日优先观察{names}能否给出独立修复证据，同时防范原参照失守和低点继续下移；先核实日历与当期数据，再按逐股条件验证。'
+            status = 'data_gap'
+        elif section == 'intraday':
+            summary = (f'重点跟踪{names}。已有有效当期采样的先比来源时刻和后续反馈；缺档对象先核验，日线改善不直接当作盘中修复。'
+                       if usable_samples else f'围绕{names or "已列观察对象"}核对修复参照和下跌风险；当前未取得可用当期盘中证据，先按冻结日线列核验清单。')
+            status = 'sample_observed' if usable_samples else 'awaiting_intraday_evidence'
+        elif section == 'after_close' and kind == 'session_plan':
+            summary = f'当日收盘总结尚未形成；目前只依据{basis}收盘核对{names or "已列对象"}，收盘后由新事实重新检验修复、风险与止跌线索。'
+            status = 'awaiting_close'
+        elif section == 'after_close':
+            weaker = [item['name'] for item in items if item['downside']['state'] == 'elevated']
+            better = [item['name'] for item in items if item['repair']['state'] == 'daily_observed']
+            parts = [f'{basis}盘后先看{names or "已列对象"}。']
+            if weaker:parts.append('、'.join(weaker)+'的继续走弱风险尚未解除，先等独立修复证据。')
+            if better:parts.append('、'.join(better)+'已有日线修复证据，下一交易日重点检验保持。')
+            if not weaker and not better:parts.append('强势保持、反弹待确认与尚未止跌分别核验，不能用收盘上涨合并概括。')
+            summary = ''.join(parts);status = 'observed'
+        else:
+            summary = f'优先观察{names or "已列对象"}的修复保持、结构失守及低点变化；每股按下列条件确认或否定，未取得新证据前不把预期写成结果。'
+            status = 'conditional_plan' if target else 'target_calendar_unknown'
+        sections[section] = {'title': title, 'status': status, 'summary': summary, 'items': section_items,
+                             'basis_date': basis if not no_snapshot else background_basis, 'target_date': target}
+    if risk_items:
+        risk_names = '、'.join(item['name'] for item in risk_items)
+        sections['after_close']['summary'] += f' 已降级或退出重点的{risk_names}继续单列风险复核，具体修复条件和原价位见下方风险记录。'
+    gaps = []
+    if no_snapshot:gaps.append('所选日尚无事实投影；重点对象来自当时已知持续池，旧来源日期单列，不补造当日强弱。')
+    if not usable_samples:gaps.append('缺有效当期盘中样本，承接、持续保持和先后顺序尚不能核验。')
+    if sections['next_session']['target_date'] is None:gaps.append('下一交易日未取得正式日历确认，预案保留条件，不猜测日期。')
+    if not items:gaps.append('当前没有满足重点展示条件的对象；已降级风险如有则另列，系统不预置个股案例。')
+    return {'version': 'core-observation-briefing-v1', 'date': day, 'basis_date': background_basis if no_snapshot else basis,
+            'state': 'data_gap' if no_snapshot or not any(item['basis_evidence_verified'] for item in [*items, *risk_items]) else 'ready',
+            'headline': (f'先看{names}的修复、风险与止跌线索' if names else
+                         '当前暂无主板重点，先复核已降级对象的旧失败与下跌风险' if risk_items else '等待有据核心观察对象'),
+            'focus': [{key: item[key] for key in ('instrument_id', 'name', 'scope', 'direction', 'priority')} for item in items],
+            'directions': groups, 'sections': sections, 'gaps': gaps,
+            'market_context': {'label': market_label, 'notice': '市场环境、研究方向和个股分别核验，不由少数对象推断全市场周期。'},
+            'retained_risks': risk_items,
+            'source_notice': '系统依据已留存证据自动总结；事实日期与实际发布时间分别留存，后来解释不改写历史观点。条件预案不等于已发生的走势，不确认买点或成交。',
+            'requires_manual_writing': False, 'minute_signals_verified': False}
 
 def build_observation_snapshot(day, candidates, market, calendar, *, source=None, sampling=None):
     """Build only deterministic, bounded explanatory content from frozen inputs."""
@@ -450,6 +780,7 @@ def build_observation_snapshot(day, candidates, market, calendar, *, source=None
             analytical_item['lifecycle'] = stage['code']
         analysis, history = _analyse(analytical_item, day, basis, days, peers, market)
         analysis['stage'] = stage
+        analysis['stabilization'] = _stabilization_observation(item, basis, days, stage)
         item['analysis'] = analysis
         item['plan'] = _plan(item, day, basis, days, analysis, peers, source)
         item['history'] = [history[d] for d in sorted(history)][-8:]
@@ -461,7 +792,7 @@ def build_observation_snapshot(day, candidates, market, calendar, *, source=None
     target = day if session else next((d for d in days if d > day), None)
     core = [c['instrument_id'] for c in bounded if c['scope'] == 'mainboard_core']
     growth = [c['instrument_id'] for c in bounded if c['scope'] == 'growth_arbitrage']
-    return {'version': VERSION, 'date': day, 'basis_date': basis, 'candidates': bounded,
+    result = {'version': VERSION, 'date': day, 'basis_date': basis, 'candidates': bounded,
             'mainboard_core': core, 'growth_arbitrage': growth, 'directions': directions,
             'market': deepcopy(market), 'source': source,
             'sampling': deepcopy(sampling or {'state': 'not_enabled', 'minute_signals_verified': False}),
@@ -472,3 +803,6 @@ def build_observation_snapshot(day, candidates, market, calendar, *, source=None
                 'basis': [f'价格与指标截至{basis}，研究身份知识截至{day}。',
                           '盘中反抽、回封、再次失守与收盘结果分别留证，后续改善不抹除旧失败。'],
                 'directions': directions, 'signal_status': 'not_verified'}, 'research_only': True}
+    result['next_session_plan']['next_trade_date'] = next((d for d in days if d > day), None)
+    result['briefing'] = build_observation_briefing(result)
+    return result

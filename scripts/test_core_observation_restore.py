@@ -18,9 +18,11 @@ def dumps(value):
     return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(',', ':'))
 
 
-def setup_core(source, enabled=True):
+def setup_core(source, enabled=True, automatic=False):
     config = {'enabled': enabled, 'mode': 'validation_only', 'revision': 4,
               'interval_seconds': 60, 'instrument_ids': ['600001.SH']}
+    if automatic:
+        config.update(selection_mode='automatic_focus', instrument_ids=[])
     files = []
     with connect_sqlite(source / 'business/app.sqlite3') as connection:
         connection.executescript((ROOT / 'backend/app/migrations/003_platform.sql').read_text())
@@ -64,8 +66,9 @@ def setup_core(source, enabled=True):
 
 
 @pytest.mark.parametrize('enabled', [True, False])
-def test_standard_restore_keeps_all_core_files_pins_tables_but_revokes_minute_capability(source, tmp_path, enabled):
-    config, files = setup_core(source, enabled)
+@pytest.mark.parametrize('automatic', [True, False])
+def test_standard_restore_keeps_all_core_files_pins_tables_but_revokes_minute_capability(source, tmp_path, enabled, automatic):
+    config, files = setup_core(source, enabled, automatic)
     orphan = source / 'published/core-observation/orphan-do-not-copy.json'
     orphan.write_text('{"unused":true}')
     bundle = tmp_path / 'core-bundle'
@@ -124,12 +127,14 @@ def test_core_backup_or_restore_rejects_incomplete_dependency_closure(source, tm
     assert not bundle.exists()
 
 
-@pytest.mark.parametrize('damage', ['revision_bool', 'production_mode', 'scope', 'interval'])
+@pytest.mark.parametrize('damage', ['revision_bool', 'production_mode', 'scope', 'interval', 'auto_fixed_ids', 'selection_mode'])
 def test_invalid_core_minute_configuration_fails_restore_without_mutating_bundle(source, tmp_path, damage):
     config, _ = setup_core(source)
     if damage == 'revision_bool': config['revision'] = True
     elif damage == 'production_mode': config['mode'] = 'production'
     elif damage == 'scope': config['instrument_ids'] = ['300001.SZ']
+    elif damage == 'auto_fixed_ids': config['selection_mode'] = 'automatic_focus'
+    elif damage == 'selection_mode': config['selection_mode'] = 'everything'
     else: config['interval_seconds'] = 1
     with connect_sqlite(source / 'business/app.sqlite3') as connection:
         connection.execute('UPDATE platform_setting SET value_json=? WHERE key=?', (dumps(config), CONFIG))

@@ -918,6 +918,117 @@ const actualSessionHtml = render(ui.CoreObservationContent, {
 assert.match(actualSessionHtml, /2026-11-19 依据日收盘/);
 assert.match(actualSessionHtml, /2026-11-20 当日条件计划/);
 assert.doesNotMatch(actualSessionHtml, /2026-11-20 收盘 · 元/);
+// Render the system-written three-period briefing from the real reducer.
+const briefs = await load("./CoreObservationBriefs.tsx");
+assert.ok(engineRun.daily.briefing, "the frozen reducer supplies the briefing");
+for (const period of ["intraday", "after_close", "next_session"]) {
+  const briefingHtml = render(briefs.default, {
+    view: engineRun.daily,
+    initialPeriod: period,
+  });
+  assert.match(briefingHtml, /系统观察与预案/);
+  assert.match(briefingHtml, /无需手写观察内容/);
+  assert.match(briefingHtml, /修复预期/);
+  assert.match(briefingHtml, /下跌风险/);
+  assert.match(briefingHtml, /止跌迹象/);
+  assert.match(briefingHtml, /下一步看/);
+  assert.match(briefingHtml, /测试主板样本/);
+  const firstVisibleBrief =
+    briefingHtml.match(
+      /<details class="core-brief-item"><summary>([\s\S]*?)<\/summary>/,
+    )?.[1] || "";
+  assert.match(
+    firstVisibleBrief,
+    /下一步看/,
+    "the useful next verification cannot require opening every detail first",
+  );
+  assert.doesNotMatch(briefingHtml, /\[object Object\]|undefined|NaN/);
+}
+const nextSystemItem = engineRun.daily.briefing.sections.next_session.items[0];
+assert.equal(
+  briefs.systemObservationFor(engineRun.daily, nextSystemItem.instrument_id)
+    .why_watch,
+  nextSystemItem.why_watch,
+);
+const futureBrief = {
+  ...engineRun.daily,
+  briefing: { ...engineRun.daily.briefing, date: "2026-11-20" },
+};
+assert.deepEqual(
+  briefs.systemObservationFor(futureBrief, nextSystemItem.instrument_id),
+  {},
+);
+assert.doesNotMatch(
+  render(briefs.default, { view: futureBrief }),
+  /测试主板样本/,
+  "a later or stale-date briefing must not contaminate the selected day",
+);
+const futureEntry = structuredClone(engineRun.daily);
+futureEntry.briefing.sections.next_session.items.unshift({
+  ...nextSystemItem,
+  name: "未来不应展示的研究判断",
+  evidence_date: "2026-11-20",
+});
+assert.doesNotMatch(
+  render(briefs.default, { view: futureEntry, initialPeriod: "next_session" }),
+  /未来不应展示/,
+);
+const boundedBrief = structuredClone(engineRun.daily);
+boundedBrief.briefing.sections.next_session.items = Array.from(
+  { length: 5 },
+  (_, index) => ({
+    ...nextSystemItem,
+    instrument_id: `60001${index}.SH`,
+    name: `测试重点${index}`,
+    scope: "mainboard_core",
+  }),
+);
+boundedBrief.briefing.retained_risks = [
+  {
+    ...nextSystemItem,
+    instrument_id: "600099.SH",
+    name: "需复核的旧核心",
+    priority: "retained",
+    observation_role: "retained_risk",
+    evidence_date: day,
+    summary: "原失败参照仍未收复，继续下跌风险待核验。",
+    watch_next: ["核对原失败参照与最新低点，未收复前保留风险。"],
+  },
+];
+const boundedBriefHtml = render(briefs.default, {
+  view: boundedBrief,
+  initialPeriod: "next_session",
+});
+const normalPrefix = boundedBriefHtml.slice(
+  0,
+  boundedBriefHtml.indexOf('class="core-brief-more"'),
+);
+assert.equal(
+  (normalPrefix.match(/class="core-brief-item"/g) || []).length,
+  2,
+  "the default summary starts with only two focus items before the explicit expansion",
+);
+assert.match(boundedBriefHtml, /展开全部5只重点/);
+const visibleRisk =
+  boundedBriefHtml.match(
+    /class="core-brief-item core-brief-risk-item"><summary>([\s\S]*?)<\/summary>/,
+  )?.[1] || "";
+assert.match(visibleRisk, /需复核的旧核心/);
+assert.match(visibleRisk, /原失败参照仍未收复/);
+assert.match(visibleRisk, /核对原失败参照与最新低点/);
+assert.match(visibleRisk, /2026-11-19/);
+const riskOnly = structuredClone(boundedBrief);
+riskOnly.briefing.sections.next_session.items = [];
+assert.match(
+  render(briefs.default, { view: riskOnly, initialPeriod: "next_session" }),
+  /需复核的旧核心/,
+  "retained downside evidence remains visible even when the current focus pool is empty",
+);
+const sessionBrief = render(briefs.default, {
+  view: engineRun.session,
+  initialPeriod: "intraday",
+});
+assert.match(sessionBrief, /2026-11-19.*原始依据，当前待核验/);
 console.log(
   "核心观察展示检查通过：真实pure engine日线/当日计划适配、生命周期枚举、空池、未知、未来证据、主板/套利、证伪、采样时刻、自动阶段未知、五只重点与详情分栏。",
 );
