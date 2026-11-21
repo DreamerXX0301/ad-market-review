@@ -9,6 +9,7 @@ import type {
   StockSelection,
 } from "../../components/stockNavigation";
 import type { CoreObservationView } from "./coreObservationApi";
+import { coreResearchBackground } from "./coreObservationPresentation";
 
 const day = (value: unknown): string | null =>
   typeof value === "string" && isCalendarDate(value) ? value : null;
@@ -130,6 +131,9 @@ export function coreViewChartDate(
     return sessionBasis;
   if (view.snapshot && kind === "daily_close" && selected <= limit)
     return selected;
+  const background = coreResearchBackground(view, selected);
+  if (background && background.basis_date <= limit)
+    return background.basis_date;
   const basis = view.basis_snapshot;
   if (
     basis?.snapshot?.kind === "daily_close" &&

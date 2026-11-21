@@ -86,6 +86,8 @@ export type DiscoverySeed = {
 };
 export type Candidate = PoolItem & {
   summary_only?: boolean;
+  background_only?: boolean;
+  basis_analysis?: CoreRecord;
   identity?: CoreRecord;
   quote?:
     | (CoreRecord & { date: string; close: number; change_pct?: number | null })
@@ -128,6 +130,15 @@ export type CoreObservationView = {
     basis_date?: string;
     discovery_id?: string;
   };
+  research_background?: {
+    date: string;
+    basis_date: string;
+    candidates: Candidate[];
+    next_session_plan?: CoreRecord | null;
+    market?: CoreRecord;
+    briefing?: CoreBriefing;
+    source?: CoreRecord;
+  } | null;
   basis_snapshot?: CoreObservationView | null;
   session_plan?: CoreRecord | null;
   mainboard_core?: string[];

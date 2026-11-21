@@ -1,3 +1,4 @@
+import { isCalendarDate } from "../../components/marketDate";
 import { createStockNavigation } from "../../components/stockNavigation";
 import { stockExtraMetrics } from "../../components/stockExtraMetrics";
 import type {
@@ -5,6 +6,7 @@ import type {
   DiscoveryItem,
   DiscoverySeed,
   CoreRecord,
+  CoreObservationView,
   Evidence,
   Lifecycle,
   PoolItem,
@@ -35,6 +37,69 @@ export const coreDetailTabs = [
   { id: "history", label: "历史路径" },
 ] as const;
 export type CoreDetailTab = (typeof coreDetailTabs)[number]["id"];
+
+/** Today's research can use an explicitly dated close without rewriting that day's pool. */
+export function coreResearchBackground(
+  view: CoreObservationView | undefined,
+  selected = view?.date,
+) {
+  const background = view?.research_background;
+  if (
+    !view ||
+    view.kind !== "no_snapshot" ||
+    view.snapshot ||
+    !isCalendarDate(view.date) ||
+    view.date !== view.today ||
+    selected !== view.date ||
+    !background ||
+    background.date !== view.date ||
+    !isCalendarDate(background.basis_date) ||
+    background.basis_date > view.date ||
+    !Array.isArray(background.candidates)
+  )
+    return null;
+  return background;
+}
+
+export function coreBackgroundCandidate(
+  view: CoreObservationView | undefined,
+  candidate: Candidate,
+  selected = view?.date,
+) {
+  const background = coreResearchBackground(view, selected);
+  return (
+    background?.candidates.find(
+      (item) =>
+        item.background_only === true &&
+        item.candidate_id === candidate.candidate_id &&
+        item.instrument_id === candidate.instrument_id &&
+        item.revision === candidate.revision &&
+        (!item.quote || item.quote.date === background.basis_date) &&
+        isCalendarDate(item.knowledge_date) &&
+        item.knowledge_date <= view!.date &&
+        isCalendarDate(item.effective_date) &&
+        item.effective_date <= view!.date,
+    ) || null
+  );
+}
+
+/** Discard an untrusted background before it can become a displayed current summary. */
+export function coreBriefingForView(view: CoreObservationView | undefined) {
+  const briefing = view?.briefing;
+  if (
+    !view ||
+    !briefing ||
+    briefing.date !== view.date ||
+    (briefing.basis_date &&
+      (!isCalendarDate(briefing.basis_date) ||
+        briefing.basis_date > view.date)) ||
+    (view.kind === "no_snapshot" &&
+      view.research_background &&
+      !coreResearchBackground(view))
+  )
+    return undefined;
+  return briefing;
+}
 
 /** Unknown automatic evidence must never fall back to a manually saved strong stage. */
 export function candidateStage(candidate: Candidate) {

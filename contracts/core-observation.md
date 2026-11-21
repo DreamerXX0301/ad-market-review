@@ -20,7 +20,7 @@
 
 | 方法/路径 | 返回与作用 |
 | --- | --- |
-| `GET ?date=` | `date/today/revision/available_dates/available_date_count/available_dates_complete/kind/snapshot/candidates/mainboard_core/growth_arbitrage/market/directions/next_session_plan/close_result/source/research_pool/today_pool/today_pool_date/basis_snapshot/session_plan/discovery/preparation/sampling/observation_summary/briefing`；无快照时 `snapshot=null,candidates=[]` 并给原因 |
+| `GET ?date=` | `date/today/revision/available_dates/available_date_count/available_dates_complete/kind/snapshot/candidates/mainboard_core/growth_arbitrage/market/directions/next_session_plan/close_result/source/research_pool/today_pool/today_pool_date/basis_snapshot/session_plan/discovery/preparation/sampling/observation_summary/briefing/research_background`；无快照时 `snapshot=null,candidates=[]` 并给原因 |
 | `GET /revision?date=` | `{date,today,revision}`，64位opaque摘要；日期必须有效且10字符 |
 | `GET /pool?date=` | `{date,version,items,total,reason}`，按所选日已知性读取持续研究池 |
 | `POST /pool` | 完整研究字段加 `instrument_id`；创建 `revision=1`，已有档案409，不重复开轮次 |
@@ -78,6 +78,12 @@ worker冻结池成员修订、行情head、发布回执与来源指纹，事务�
 ## 系统总结与下一交易日预案
 
 顶层 `briefing` 为系统基于冻结事实生成的有界说明，用户不需要填写观察理由、阶段或预案。包含version/date/basis_date/state/headline/focus/directions/sections/gaps/source_notice以及requires_manual_writing=false；sections为intraday、after_close、next_session，每项有title/status/summary/items。next_session只使用严格下一交易日next_trade_date，旧当日计划target_date保持原义；竞价必须取得目标日严格前日收盘及公司行动，旧依据不自动充当前收。个股item点名instrument_id/name/direction，给assessment、repair/downside/stabilization、watch_next、levels、peers、evidence_date/current_evidence/priority。修复、下跌风险、止跌分别列证据状态、原因及下一核验条件；可比价位保留原形成日与口径，不把规则参照说成已验证买卖阈值。
+
+当今日新建研究身份尚无当日事实投影，但已发布旧行情可核验时，唯一worker可生成顶层 `research_background:{version,date,basis_date,candidates,market,briefing,source,source_fingerprint,content_sha256,...}`。它只存业务SQLite的 `core-observation-background-v1` 运行投影，最大512KiB、最多5只主板重点+2只创业板观察+3只降级风险；不写daily/session/discovery CAS、不回填依据日已知池，也不作为历史计划。候选 `background_only=true`、`quote.date=basis_date`、`facts.basis_date=basis_date`；严格来源分析放 `basis_analysis`，`analysis.stage` 仍为当前unknown。当前 `no_snapshot/candidates=[]` 不变，`observation_summary` 可携带这些明确标日期的背景候选；三时段总结使用其可核价位和结构说明后续条件，`current_evidence=false`，盘中报价仍须独立的当前有效采样。
+
+背景投影的读取和版本摘要只查SQLite；仅 `date==today` 且head、basis、今日池修订、业务来源指纹和内容SHA匹配时可见；依据日题材override摘要同时进入读取guard与今日版本小向量，归类修改立即使旧背景失效。worker计算在事务外，保存短事务内复核日期、来源、池和原子guard。切历史、新日期、换代际或修订池后旧投影不可借用，等待唯一worker重建；读取不准备背景、不联网、不创建任务。
+
+日线 `source.next_session_calendar_version=core-next-session-calendar-v1`，可选 `next_session_calendar_receipt` 冻结收盘观察日当天已核的正式日历摘要（date/state/source_id/source_sha256/days）。价格日历截至收盘时，该证据仅补充严格下一交易日计划目标，不扩展价格、指标或历史信号日期。receipt进入来源指纹、缓存版本及最终原子核验；准备期间变化则不发布混合结果。跨日重建仅可复用该日已冻结且通过CAS核验的同源证据，不能读取后来运行日的新receipt补写过去；旧历史投影没有当时日历时继续保留未知。休市回执或未覆盖下一日的来源不能授予收盘计划目标。
 
 正常日线与session由唯一worker计算并冻结总结；旧projection缺字段时，只使用其已留存projection作纯函数兼容解释，不重写旧快照或读取未来行情。当前有效采样线索单列来源/接收/逐股时刻与报价，不能由最新一批或批次连续性推出持续承接、弱转强或修复成功，也不直接把分钟原价与未核当日公司行动的旧复权参照比较。
 

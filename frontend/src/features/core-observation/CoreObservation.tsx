@@ -23,7 +23,9 @@ import { dateTime, num } from "../../lib/format";
 import CorePoolEditor from "./CorePoolEditor";
 import CoreDiscoverySuggestions from "./CoreDiscoverySuggestions";
 import CoreSamplingSettings from "./CoreSamplingSettings";
-import CoreObservationBriefs, {
+import {
+  CoreCandidateBrief,
+  CoreObservationBriefsDisclosure,
   systemObservationFor,
 } from "./CoreObservationBriefs";
 import { useCoreRevisionRefresh } from "./useCoreRevisionRefresh";
@@ -40,6 +42,8 @@ import type {
 import type { CoreDetailTab } from "./coreObservationPresentation";
 import {
   candidateStage,
+  coreBackgroundCandidate,
+  coreResearchBackground,
   coreChartNavigation,
   coreDetailTabs,
   datedDiscoveries,
@@ -155,7 +159,10 @@ function CandidateMetrics({
     sourceText.source_date === date &&
     sourceText.state === "reported";
   const values = [
-    { label: "观察日涨幅", ...metrics.daily },
+    {
+      label: candidate.background_only ? "依据日涨幅" : "观察日涨幅",
+      ...metrics.daily,
+    },
     { label: "近30交易日", ...metrics.thirty },
     { label: "年内涨幅", ...metrics.ytd },
     { label: "年内收盘涨停", ...metrics.annual, tone: "muted" },
@@ -381,7 +388,7 @@ function CoreCandidateHistory({
 }
 
 export function CoreCandidateDetails({
-  candidate,
+  candidate: inputCandidate,
   date,
   basisDate,
   onStock,
@@ -403,14 +410,41 @@ export function CoreCandidateDetails({
 }) {
   const [tab, setTab] = useState<CoreDetailTab>(initialTab);
   const tabId = useId();
-  const analysis = record(candidate.analysis),
+  const background = coreResearchBackground(view, date);
+  const backgroundCandidate = coreBackgroundCandidate(
+    view,
+    inputCandidate,
+    date,
+  );
+  if (inputCandidate.background_only && !backgroundCandidate)
+    return (
+      <Empty
+        title="当前研究背景待核验"
+        description="背景日期或对象修订不匹配，不沿用报价、指标或阶段。"
+      />
+    );
+  const candidate = backgroundCandidate || inputCandidate;
+  const factDate = backgroundCandidate
+    ? background!.basis_date
+    : basisDate || date;
+  const basisAnalysis = record(candidate.basis_analysis);
+  const analysis =
+      backgroundCandidate &&
+      basisAnalysis.basis_date === factDate &&
+      record(basisAnalysis.stage).basis_date === factDate
+        ? basisAnalysis
+        : record(candidate.analysis),
     selection = record(analysis.selection),
     retention = record(analysis.retention);
-  const participation = record(analysis.participation);
+  const participation = record(record(candidate.analysis).participation);
   const process = record(analysis.process);
-  const factDate = basisDate || date;
   const quote = candidate.quote?.date === factDate ? candidate.quote : null;
-  const metrics = observationMetrics(candidate, factDate);
+  const metricCandidate =
+    backgroundCandidate && candidate.facts?.basis_date !== factDate
+      ? { ...candidate, facts: {} }
+      : candidate;
+  const metrics = observationMetrics(metricCandidate, factDate);
+  const analysisCandidate = { ...candidate, analysis };
   const systemObservation = systemObservationFor(view, candidate.instrument_id);
   const thesis =
     text(systemObservation.why_watch) ||
@@ -418,7 +452,13 @@ export function CoreCandidateDetails({
     text(analysis.thesis) ||
     candidate.reason;
   const evidence = visibleEvidence(candidate.evidence, date);
-  const stage = candidateStage(candidate);
+  const basisStage = candidateStage(analysisCandidate);
+  const stage = backgroundCandidate
+    ? {
+        ...basisStage,
+        label: `${basisStage.label}（${factDate.slice(5).replace("-", "/")}依据）`,
+      }
+    : basisStage;
   const levels = rows(analysis.falsification).filter((condition) =>
     finite(condition.price),
   );
@@ -459,7 +499,14 @@ export function CoreCandidateDetails({
               instrumentId={candidate.instrument_id}
               variant="full"
             />
-            <span>· {quote ? quote.date : `${date} 观察`}</span>
+            <span>
+              ·{" "}
+              {backgroundCandidate
+                ? `${factDate}收盘依据 · ${date}观察`
+                : quote
+                  ? quote.date
+                  : `${date} 观察`}
+            </span>
           </div>
           <div className="core-tags">
             <ClosingBoardBadge candidate={candidate} date={factDate} />
@@ -470,6 +517,7 @@ export function CoreCandidateDetails({
             >
               {stage.label}
             </span>
+            {backgroundCandidate && <span>当日强弱待核验</span>}
             <span>{candidate.direction}</span>
             {candidate.paths.map((path) => (
               <span key={path}>{pathLabels[path]}</span>
@@ -510,12 +558,12 @@ export function CoreCandidateDetails({
           </div>
           <small>
             {quote
-              ? `${quote.date} ${basisDate ? "依据日收盘" : "收盘"} · 元`
+              ? `${quote.date} ${backgroundCandidate || basisDate ? "依据日收盘" : "收盘"} · 元`
               : "不沿用前一条可见报价"}
           </small>
         </div>
       </header>
-      <CandidateMetrics candidate={candidate} date={factDate} />
+      <CandidateMetrics candidate={metricCandidate} date={factDate} />
       <div
         className="core-participation"
         data-state={
@@ -577,16 +625,34 @@ export function CoreCandidateDetails({
             <p className="core-thesis-line">
               {thesis || "研究假设未明确，不认证核心地位。"}
             </p>
-            <ReadingLines
-              value={selection.why_now || analysis.why_now}
-              empty="尚无本规则冻结的价格/结构推理；下列人工维护资料仅为候选研究依据。"
-            />
-            <ReadingLines
-              value={selection.role_evidence || analysis.role_evidence}
-              empty="同题材排名、核心带队与样本覆盖尚未建立。"
-            />
+            {!text(systemObservation.why_watch) && (
+              <ReadingLines
+                value={selection.why_now || analysis.why_now}
+                empty="尚无本规则冻结的价格/结构推理；下列维护资料仅为候选研究依据。"
+              />
+            )}
+            {(!text(systemObservation.why_watch) ||
+              lines(selection.role_evidence || analysis.role_evidence).length >
+                0) && (
+              <ReadingLines
+                value={selection.role_evidence || analysis.role_evidence}
+                empty="同题材排名、核心带队与样本覆盖尚未建立。"
+              />
+            )}
           </ResearchBlock>
-          <ResearchBlock title="系统阶段判断" className="core-stage-reason">
+          {view && (
+            <CoreCandidateBrief
+              view={view}
+              instrumentId={candidate.instrument_id}
+              period="after_close"
+            />
+          )}
+          <ResearchBlock
+            title={
+              backgroundCandidate ? `${factDate}依据日阶段` : "系统阶段判断"
+            }
+            className="core-stage-reason"
+          >
             <span className="core-stage" data-stage={stage.code}>
               {stage.label}
             </span>
@@ -597,7 +663,7 @@ export function CoreCandidateDetails({
                 "研究阶段与盘中参与资格分别核验。"}
             </small>
           </ResearchBlock>
-          <CoreFalsification candidate={candidate} />
+          <CoreFalsification candidate={analysisCandidate} />
           <ResearchBlock title="反对依据与待核验项">
             <ReadingLines
               value={analysis.counter}
@@ -654,6 +720,13 @@ export function CoreCandidateDetails({
       {panel(
         "plan",
         <>
+          {view && (
+            <CoreCandidateBrief
+              view={view}
+              instrumentId={candidate.instrument_id}
+              period="next_session"
+            />
+          )}
           <CoreNextPlan plan={record(candidate.plan)} candidate={candidate} />
           <ResearchBlock title="方向与核心对照">
             {peers.length ? (
@@ -678,6 +751,13 @@ export function CoreCandidateDetails({
       {panel(
         "process",
         <>
+          {view && (
+            <CoreCandidateBrief
+              view={view}
+              instrumentId={candidate.instrument_id}
+              period="intraday"
+            />
+          )}
           <ResearchBlock
             title="已知负反馈与过程边界"
             className="core-stock-process"
@@ -750,7 +830,7 @@ export function CoreCandidateDetails({
           ) : (
             <p className="core-note">价格可比来源不足，暂无明确数值参照。</p>
           )}
-          <CoreFalsification candidate={candidate} />
+          <CoreFalsification candidate={analysisCandidate} />
         </ResearchBlock>,
       )}
       {panel(
@@ -816,19 +896,20 @@ export function CoreCandidateDetails({
           )}
         </>,
       )}
-      <CandidateMetrics candidate={candidate} date={factDate} extra />
+      <CandidateMetrics candidate={metricCandidate} date={factDate} extra />
     </div>
   );
 }
 
 export function CoreDirectionOverview({ view }: { view: CoreObservationView }) {
-  const market = record(view.market),
-    next = record(view.next_session_plan),
+  const background = coreResearchBackground(view);
+  const market = record(background?.market || view.market),
+    next = record(view.next_session_plan || background?.next_session_plan),
     summary = record(next.summary),
     stage = record(market.stage),
     gate = record(market.entry_gate),
     eventCounts = record(market.event_counts);
-  const basisDate = view.basis_date || view.date;
+  const basisDate = background?.basis_date || view.basis_date || view.date;
   function eventCount(kind: "up" | "down") {
     const count = record(eventCounts[kind]);
     return eventCounts.date === basisDate &&
@@ -845,7 +926,11 @@ export function CoreDirectionOverview({ view }: { view: CoreObservationView }) {
           <div className="core-market-heading">
             <div className="core-market-copy">
               <h2>
-                {view.kind === "session_plan" ? "当日观察依据" : "盘后样本观察"}
+                {background
+                  ? "最新收盘研究背景"
+                  : view.kind === "session_plan"
+                    ? "当日观察依据"
+                    : "盘后样本观察"}
               </h2>
               <p>
                 {text(stage.label) && <span>{text(stage.label)} · </span>}
@@ -856,14 +941,21 @@ export function CoreDirectionOverview({ view }: { view: CoreObservationView }) {
             </div>
             <div className="core-market-side">
               <span className="core-market-date">
-                {view.basis_date || view.date}{" "}
-                {view.kind === "session_plan"
-                  ? "收盘依据"
-                  : view.snapshot
-                    ? "收盘回看"
-                    : "待核验"}
+                {basisDate}{" "}
+                {background
+                  ? `收盘依据 · ${view.date}观察`
+                  : view.kind === "session_plan"
+                    ? "收盘依据"
+                    : view.snapshot
+                      ? "收盘回看"
+                      : "待核验"}
               </span>
-              <div className="core-market-stats" aria-label="所选日来源统计">
+              <div
+                className="core-market-stats"
+                aria-label={
+                  background ? `${basisDate}收盘来源统计` : "所选日来源统计"
+                }
+              >
                 <div className="core-market-stat">
                   <span>涨停</span>
                   <strong title={text(record(eventCounts.up).reason)}>
@@ -886,7 +978,9 @@ export function CoreDirectionOverview({ view }: { view: CoreObservationView }) {
           <div className="core-market-foot">
             {!view.snapshot && (
               <span className="core-market-gap">
-                所选日尚无冻结观察结果；报价和阶段待核验，旧来源不作为当日结论。
+                {background
+                  ? `观察对象按${view.date}已知池；行情与阶段仅截至${basisDate}，不作当日盘中结论。`
+                  : "所选日尚无冻结观察结果；报价和阶段待核验，旧来源不作为当日结论。"}
               </span>
             )}
             <span>
@@ -926,10 +1020,13 @@ export function CoreDirectionOverview({ view }: { view: CoreObservationView }) {
         </h3>
         <span>{text(next.target_date) || "交易日待核验"}</span>
         <p>
-          {text(next.action) ||
+          {(background
+            ? "观察修复能否保持、结构低点是否继续下移；逐股条件见右侧「次日计划」。"
+            : "") ||
+            text(next.action) ||
             text(summary.action_label) ||
             text(market.action_label) ||
-            "先核验环境与方向，再检查各股条件；暂无已冻结参与计划。"}
+            "先核验环境与方向，再按各股证据形成观察条件。"}
         </p>
         <details>
           <summary>计划依据</summary>
@@ -1161,11 +1258,24 @@ export function CoreObservationContent({
     [query, setQuery] = useState(""),
     [archived, setArchived] = useState(false),
     [selectedId, setSelectedId] = useState("");
+  const background = coreResearchBackground(view, date);
+  const knownCandidates: Candidate[] = view.observation_summary?.length
+    ? view.observation_summary
+    : view.research_pool || [];
   const candidates: Candidate[] = view.snapshot
     ? view.candidates
-    : view.observation_summary || view.research_pool || [];
+    : knownCandidates.flatMap((candidate) => {
+        const matched = coreBackgroundCandidate(view, candidate, date);
+        return matched
+          ? [matched]
+          : candidate.background_only
+            ? []
+            : [candidate];
+      });
   const basisDate =
-    view.kind === "session_plan" ? text(view.snapshot?.basis_date) : "";
+    view.kind === "session_plan"
+      ? text(view.snapshot?.basis_date)
+      : background?.basis_date || "";
   const factDate = basisDate || date;
   const chartDate = coreViewChartDate(view, date, publishedDates);
   const filtered = useMemo(
@@ -1198,6 +1308,7 @@ export function CoreObservationContent({
     view.discovery?.suggestions || view.discovery?.items,
     date,
   ).length;
+  if (view.date !== date) return <Loading />;
   function candidateList(
     items: Candidate[],
     title: string,
@@ -1220,7 +1331,21 @@ export function CoreObservationContent({
             const quote =
               candidate.quote?.date === factDate ? candidate.quote : null;
             const change = quote?.change_pct;
-            const stage = candidateStage(candidate);
+            const basisAnalysis = record(candidate.basis_analysis);
+            const useBackground = !!coreBackgroundCandidate(view, candidate);
+            const basisStage = candidateStage(
+              useBackground &&
+                basisAnalysis.basis_date === factDate &&
+                record(basisAnalysis.stage).basis_date === factDate
+                ? { ...candidate, analysis: basisAnalysis }
+                : candidate,
+            );
+            const stage = useBackground
+              ? {
+                  ...basisStage,
+                  label: `${basisStage.label}（${factDate.slice(5).replace("-", "/")}依据）`,
+                }
+              : basisStage;
             const selection = record(record(candidate.analysis).selection);
             return (
               <button
@@ -1323,7 +1448,7 @@ export function CoreObservationContent({
         </details>
       )}
       <CoreDirectionOverview view={view} />
-      <CoreObservationBriefs view={view} />
+      <CoreObservationBriefsDisclosure view={view} />
       {candidates.length ? (
         <div className="core-workbench">
           <aside className="core-candidate-list" aria-label="持续观察池">
@@ -1354,9 +1479,9 @@ export function CoreObservationContent({
                       onClick={() => setDirection(name)}
                     >
                       {name
-                        ? name.includes("题材归属待核验")
-                          ? "归属待核验"
-                          : name.replace(/（旧依据待更新）$/, "")
+                        ? name
+                            .replace("（题材归属待核验）", " · 归属待核验")
+                            .replace(/（旧依据待更新）$/, "")
                         : "全部方向"}
                     </button>
                   ))}
@@ -1393,7 +1518,9 @@ export function CoreObservationContent({
                   </label>
                 )}
                 <p className="core-note">
-                  按当日关注优先级展示；不代表全市场排名。
+                  {background
+                    ? `${basisDate}收盘依据 · ${date}观察名单；不代表当日盘中强弱。`
+                    : "按当日关注优先级展示；不代表全市场排名。"}
                 </p>
               </header>
               {candidateList(

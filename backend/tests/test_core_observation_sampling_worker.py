@@ -117,3 +117,48 @@ def test_missing_current_minute_is_unknown_without_rewriting_the_last_valid_evid
     assert len(independent.source.calls) == 1
     with core.connect() as connection:
         assert connection.execute('SELECT state_json FROM core_observation_sample').fetchone()[0] == original
+
+
+def test_idle_worker_checks_existing_automatic_plans_before_core(independent, monkeypatch):
+    from app.services import automatic_tasks, auction_automation, intraday_service
+    order = []
+    monkeypatch.setattr(automatic_tasks.AutomaticReviewScheduler, 'tick', lambda self: order.append('review'))
+    monkeypatch.setattr(auction_automation, 'tick', lambda: order.append('auction'))
+    monkeypatch.setattr(intraday_service, 'tick_automatic', lambda: order.append('intraday'))
+    monkeypatch.setattr(monitor, 'tick_automatic', lambda: order.append('monitor'))
+    monkeypatch.setattr(sampling, 'tick_automatic', lambda: order.append('core'))
+    handlers = {n: signal.getsignal(n) for n in (signal.SIGINT, signal.SIGTERM)}
+    try:
+        worker.run(once=True)
+    finally:
+        for number, handler in handlers.items():
+            signal.signal(number, handler)
+    assert order == ['review', 'auction', 'intraday', 'monitor', 'core']
+    assert independent.source.calls == []
+
+
+def test_core_does_not_register_ahead_of_an_existing_due_auction(independent, monkeypatch):
+    from app.services import automatic_tasks, auction_automation
+    dispatched = []
+    monkeypatch.setattr(automatic_tasks.AutomaticReviewScheduler, 'tick', lambda self: None)
+    def due_auction():
+        tasks.create_task('source_check', {'operation': 'test_existing_auction_admission'},
+                          target_date=independent.day, request_key='test-existing-due-auction')
+    monkeypatch.setattr(auction_automation, 'tick', due_auction)
+    def forbidden_core():
+        pytest.fail('core admission must yield to the already due auction task')
+    monkeypatch.setattr(sampling, 'tick_automatic', forbidden_core)
+    def dispatch(job):
+        dispatched.append(json.loads(job['parameters_json'])['operation'])
+        tasks.finish(job['job_id'], 'succeeded', 'isolated admission test', lease_owner=job['lease_owner'])
+    monkeypatch.setattr(worker, 'dispatch', dispatch)
+    handlers = {n: signal.getsignal(n) for n in (signal.SIGINT, signal.SIGTERM)}
+    try:
+        worker.run(once=True)
+    finally:
+        for number, handler in handlers.items():
+            signal.signal(number, handler)
+    assert dispatched == ['test_existing_auction_admission']
+    assert independent.source.calls == []
+    with core.connect() as c:
+        assert c.execute('select count(*) from core_observation_sample_batch').fetchone()[0] == 0

@@ -6,6 +6,7 @@ import type {
   CoreRecord,
 } from "./coreObservationApi";
 import {
+  coreBriefingForView,
   finite,
   lines,
   record,
@@ -24,17 +25,25 @@ const periods = [
 export function systemObservationFor(
   view: CoreObservationView | undefined,
   symbol: string,
+  period?: CoreBriefingPeriod,
 ) {
-  if (!view?.briefing || view.briefing.date !== view.date) return {};
-  const sections = view.briefing.sections;
+  const briefing = coreBriefingForView(view);
+  if (!view || !briefing) return {};
+  const sections = briefing.sections;
   return (
-    ["next_session", "after_close", "intraday"]
+    (period ? [period] : ["next_session", "after_close", "intraday"])
       .flatMap((key) => sections[key as CoreBriefingPeriod]?.items || [])
       .find(
         (item) =>
           item.instrument_id === symbol &&
           (!text(item.evidence_date) || text(item.evidence_date) <= view.date),
-      ) || {}
+      ) ||
+    rows(record(briefing).retained_risks).find(
+      (item) =>
+        item.instrument_id === symbol &&
+        (!text(item.evidence_date) || text(item.evidence_date) <= view.date),
+    ) ||
+    {}
   );
 }
 
@@ -47,6 +56,158 @@ function BriefLines({ value }: { value: unknown }) {
       ))}
     </ul>
   ) : null;
+}
+
+/** Per-stock conclusions stay beside the selected stock, not above the list. */
+export function CoreCandidateBrief({
+  view,
+  instrumentId,
+  period,
+}: {
+  view: CoreObservationView;
+  instrumentId: string;
+  period: CoreBriefingPeriod;
+}) {
+  const item = systemObservationFor(view, instrumentId, period);
+  if (!text(item.instrument_id)) return null;
+  const evidenceDate = text(item.evidence_date);
+  const current = item.current_evidence === true && evidenceDate === view.date;
+  const section = coreBriefingForView(view)?.sections[period];
+  const signals = [
+    { key: "repair", title: "修复预期" },
+    { key: "downside", title: "下跌风险" },
+    { key: "stabilization", title: "止跌迹象" },
+  ] as const;
+  const levels = rows(item.levels).filter((level) => finite(level.price));
+  const peers = rows(item.peers);
+  return (
+    <section
+      className="core-selected-brief"
+      data-period={period}
+      aria-label={`${text(item.name) || instrumentId}${periods.find((entry) => entry.id === period)?.label}系统总结`}
+    >
+      <header>
+        <h3>
+          {periods.find((entry) => entry.id === period)?.label} · 系统总结
+        </h3>
+        <span>
+          {current
+            ? `${evidenceDate} 所选日依据`
+            : evidenceDate
+              ? `原始依据 ${evidenceDate} · 当前待核验`
+              : "所选日依据待核验"}
+        </span>
+      </header>
+      {section?.status === "awaiting_close" && (
+        <p className="core-selected-risk-note">
+          所选日收盘尚未形成；下列按原始依据列观察条件，不是当日收盘结论。
+        </p>
+      )}
+      <p className="core-selected-assessment">
+        {text(item.assessment) || text(item.summary)}
+      </p>
+      {item.observation_role === "retained_risk" && (
+        <p className="core-selected-risk-note">
+          已降级或退出重点，继续复核原失败与风险；不恢复重点身份。
+        </p>
+      )}
+      <div className="core-selected-signals">
+        {signals.map(({ key, title }) => {
+          const signal = record(item[key]);
+          return (
+            <section key={key} data-kind={key} data-state={text(signal.state)}>
+              <h4>{title}</h4>
+              <strong>{text(signal.label) || "待核验"}</strong>
+              {text(signal.reason) && <p>{text(signal.reason)}</p>}
+            </section>
+          );
+        })}
+      </div>
+      <section className="core-selected-next">
+        <h4>接下来观察什么</h4>
+        <BriefLines value={item.watch_next} />
+      </section>
+      <details className="core-selected-evidence">
+        <summary>展开确认条件、参照价位与方向对照</summary>
+        <div className="core-brief-evidence-grid">
+          {signals.map(({ key, title }) => (
+            <section key={key} data-kind={key}>
+              <h4>{title}确认条件</h4>
+              <BriefLines value={record(item[key]).confirm} />
+            </section>
+          ))}
+        </div>
+        {levels.length > 0 && (
+          <div className="core-brief-levels" aria-label="冻结观察价位">
+            {levels.map((level, index) => (
+              <div key={index}>
+                <span>{text(level.scope) || "观察参照"}</span>
+                <strong>{num(level.price)} 元</strong>
+                <small>
+                  {text(level.reference_date)} ·{" "}
+                  {text(level.status) || "待核验"}
+                </small>
+              </div>
+            ))}
+          </div>
+        )}
+        {peers.length > 0 && (
+          <section className="core-brief-peers">
+            <h4>同方向与核心对照</h4>
+            <ul>
+              {peers.map((peer, index) => (
+                <li key={index}>
+                  <b>{text(peer.name) || text(peer.instrument_id)}</b>
+                  {text(peer.relation) && `：${text(peer.relation)}`}
+                </li>
+              ))}
+            </ul>
+          </section>
+        )}
+      </details>
+    </section>
+  );
+}
+
+/** Keep the reference workbench visible; the complete pool is optional reading. */
+export function CoreObservationBriefsDisclosure({
+  view,
+}: {
+  view: CoreObservationView;
+}) {
+  const briefing = coreBriefingForView(view);
+  const next = briefing?.sections.next_session;
+  const risks = rows(record(briefing).retained_risks)
+    .filter(
+      (item) =>
+        !text(item.evidence_date) || text(item.evidence_date) <= view.date,
+    )
+    .slice(0, 3);
+  return (
+    <details className="core-brief-disclosure">
+      <summary>
+        <strong>系统三时段总结</strong>
+        <span className="core-brief-disclosure-copy">
+          {next?.summary ||
+            briefing?.headline ||
+            "观察内容由系统生成；当前资料不足，先核验来源与核心对象。"}
+        </span>
+        <span className="core-brief-disclosure-source">
+          {briefing?.basis_date
+            ? `${briefing.state === "data_gap" ? "旧依据" : "依据"} ${briefing.basis_date}`
+            : "依据待核验"}
+          {risks.length > 0 && ` · 降级风险${risks.length}只`}
+        </span>
+        <span className="core-brief-disclosure-action">
+          <span className="core-brief-disclosure-closed">
+            展开盘中 / 盘后 / 下一交易日
+          </span>
+          <span className="core-brief-disclosure-open">收起全部总结</span>
+        </span>
+      </summary>
+      <CoreObservationBriefs view={view} />
+    </details>
+  );
 }
 
 function BriefItem({
@@ -207,8 +368,7 @@ export default function CoreObservationBriefs({
           : "next_session"),
   );
   const id = useId();
-  const briefing =
-    view.briefing?.date === view.date ? view.briefing : undefined;
+  const briefing = coreBriefingForView(view);
   const section = briefing?.sections[period];
   const items = (section?.items || []).filter(
     (item) =>

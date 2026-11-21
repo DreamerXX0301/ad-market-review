@@ -19,6 +19,9 @@ from app.services.increment_access import require_business_unlocked
 VERSION = 'core-observation-v1'
 MAX_CANDIDATES = 200
 MAX_PROJECTION_BYTES = 4 * 1024 * 1024
+BACKGROUND_KEY = 'core-observation-background-v1'
+BACKGROUND_VERSION = 'core-observation-background-v1'
+MAX_BACKGROUND_BYTES = 512 * 1024
 PATHS = ('trend', 'emotion')
 LIFECYCLES = ('trial', 'focus', 'divergence', 'repair', 'acceleration', 'negative_feedback', 'ebb', 'archived')
 CHINA = ZoneInfo('Asia/Shanghai')
@@ -233,6 +236,14 @@ def _revision(connection, selected, current):
     settings=[list(row) for row in connection.execute('''SELECT key,updated_at_ms,length(CAST(value_json AS BLOB)),
         CASE WHEN length(CAST(value_json AS BLOB))<=16384 THEN value_json ELSE NULL END
         FROM platform_setting WHERE key IN ('core-observation-runtime-v1','core-observation-sampling-v1') ORDER BY key''')]
+    if selected == current:
+        background_revision = connection.execute('''SELECT updated_at_ms,json_extract(value_json,'$.content_sha256')
+            FROM platform_setting WHERE key=? AND json_valid(value_json)''', (BACKGROUND_KEY,)).fetchone()
+        if background_revision:
+            from app.services.intraday_monitor import _head as background_head
+            current_head = background_head(connection)
+            settings.append([BACKGROUND_KEY, *list(background_revision), current_head,
+                _background_source_sql(connection, current_head) if current_head else None])
     calendar=[list(row) for row in connection.execute('''SELECT key,updated_at_ms,length(CAST(value_json AS BLOB)),
         json_extract(value_json,'$.source_sha256'),json_extract(value_json,'$.state'),json_extract(value_json,'$.job_id'),
         json_extract(value_json,'$.request_count'),json_extract(value_json,'$.attempted'),
@@ -291,6 +302,48 @@ def _snapshot_metadata(row, kind):
     return value
 
 
+def _background_source_sql(connection, head):
+    """Small SQLite source closure, shared with the worker background guard."""
+    from app.services.core_observation_discovery import _override_sha
+    row = connection.execute('SELECT manifest_sha256 FROM dataset_snapshot WHERE snapshot_id=?',
+        (head['primary_snapshot_id'],)).fetchone()
+    receipt = connection.execute('SELECT value_json,updated_at_ms FROM platform_setting WHERE key=?',
+        ('sync-supplement-completion:' + head['market_snapshot_id'] + ':' + head['business_date'],)).fetchone()
+    return digest({'primary_manifest_sha256': row[0] if row else None,
+        'supplement_publication': list(receipt) if receipt else None,
+        'topic_overrides_sha256': _override_sha(connection, head['business_date'])})
+
+
+def _read_research_background(connection, selected, current, pool, head):
+    if selected != current or not head or not head['business_date'] < selected:
+        return None
+    row = connection.execute('''SELECT value_json FROM platform_setting WHERE key=?
+        AND length(CAST(value_json AS BLOB))<=?''', (BACKGROUND_KEY, MAX_BACKGROUND_BYTES)).fetchone()
+    if row is None:
+        return None
+    try:
+        value = json.loads(row[0])
+        source = value.get('source') or {}
+        items = value.get('candidates')
+        if (value.get('version') != BACKGROUND_VERSION or value.get('date') != selected
+                or value.get('basis_date') != head['business_date'] or source.get('head') != head
+                or source.get('pool_sha256') != pool_fingerprint(pool)
+                or source.get('business_source_sha256') != _background_source_sql(connection, head)
+                or value.get('content_sha256') != digest({k: v for k, v in value.items() if k != 'content_sha256'})
+                or not isinstance(items, list) or len(items) > 10):
+            return None
+        known = {p['instrument_id']: p['revision'] for p in pool}
+        for item in items:
+            quote = item.get('quote')
+            if (known.get(item.get('instrument_id')) != item.get('revision') or item.get('background_only') is not True
+                    or (item.get('analysis') or {}).get('stage', {}).get('code') != 'unknown'
+                    or quote and quote.get('date') != value['basis_date']):
+                return None
+        return value
+    except (TypeError, ValueError, KeyError, AttributeError):
+        return None
+
+
 def _observation_summary(pool, selected):
     """Known identities only: a missing daily/session projection has no quote."""
     result = []
@@ -335,6 +388,7 @@ def read_view(day=None):
                 basis = connection.execute('SELECT * FROM core_observation_snapshot WHERE trade_date<? AND version=? ORDER BY trade_date DESC,published_at_ms DESC,snapshot_id DESC LIMIT 1', (selected, VERSION)).fetchone()
         pool = pool_at(connection, selected)
         today_pool = pool if selected == current else pool_at(connection, current)
+        background = _read_research_background(connection, selected, current, pool, head)
         from app.services.core_observation_discovery import read_projection
         discovery = read_projection(connection, selected)
         runtime_row=connection.execute("SELECT value_json FROM platform_setting WHERE key='core-observation-runtime-v1'").fetchone()
@@ -352,7 +406,8 @@ def read_view(day=None):
               'today_pool_date': current, 'research_pool': pool, 'sampling': sampling,
               'basis_snapshot': basis_snapshot,
               'session_plan': _snapshot_metadata(session, 'session_plan') if session is not None else None, 'discovery': discovery,
-              'preparation':preparation, 'observation_summary':_observation_summary(pool,selected)}
+              'preparation':preparation, 'research_background':background,
+              'observation_summary':_observation_summary(pool,selected)}
     kind = 'daily_close' if row is not None else 'session_plan'
     chosen = row if row is not None else (session if not session_closed else None)
     from app.services.core_observation_engine import build_observation_briefing
@@ -364,6 +419,12 @@ def read_view(day=None):
                 'reason': ('同日正式收盘已发布，核心收盘投影待worker准备；旧盘前计划仅保留档案。' if session and session_closed else
                            '所选日尚无本规则的worker冻结快照；可见今日研究池，昨日依据与今日条件计划分开，不补造今日收盘。')}
         value['briefing'] = build_observation_briefing(value, sampling=sampling)
+        if background:
+            by_symbol = {item['instrument_id']: item for item in background['candidates']}
+            value['observation_summary'] = [deepcopy(by_symbol.get(item['instrument_id'], item))
+                for item in value['observation_summary']]
+            from app.services.core_observation_engine import build_research_background_briefing
+            value['briefing'] = build_research_background_briefing(background, sampling=sampling)
         system_items = {item['instrument_id']: item for item in [
             *value['briefing']['sections']['after_close']['items'], *value['briefing']['retained_risks']]}
         for item in value['observation_summary']:

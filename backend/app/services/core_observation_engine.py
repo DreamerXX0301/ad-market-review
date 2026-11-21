@@ -487,7 +487,8 @@ def build_observation_briefing(view, *, basis_snapshot=None, discovery=None, sam
             continue
         known.append(item)
     def focused(item):
-        return item.get('lifecycle') != 'archived' and item.get('observation_priority') != 'retained'
+        return (item.get('lifecycle') != 'archived' and item.get('observation_priority') != 'retained'
+                and item.get('background_role') != 'retained_risk')
     ordered = sorted([item for item in known if focused(item)],
                      key=lambda item: (item.get('scope') != 'mainboard_core', item.get('management') != 'automatic',
                                        item.get('instrument_id', '')))
@@ -502,7 +503,8 @@ def build_observation_briefing(view, *, basis_snapshot=None, discovery=None, sam
         observed = observed.get('automatic_assessment') or observed
         return item.get('lifecycle') in BLOCKED_LIFECYCLES or observed.get('code') in BLOCKED_LIFECYCLES
     risk_candidates = sorted([item for item in known if item['instrument_id'] not in selected_ids
-                              and (item.get('observation_priority') == 'retained' or item.get('lifecycle') == 'archived')
+                              and (item.get('observation_priority') == 'retained' or item.get('lifecycle') == 'archived'
+                                   or item.get('background_role') == 'retained_risk')
                               and risk_state(item)],
         key=lambda item: (item['scope'] != 'mainboard_core', item.get('lifecycle') == 'archived',
                           -int((item.get('effective_date') or item.get('observed_date') or '0000-00-00').replace('-', '')),
@@ -735,6 +737,30 @@ def build_observation_briefing(view, *, basis_snapshot=None, discovery=None, sam
             'retained_risks': risk_items,
             'source_notice': '系统依据已留存证据自动总结；事实日期与实际发布时间分别留存，后来解释不改写历史观点。条件预案不等于已发生的走势，不确认买点或成交。',
             'requires_manual_writing': False, 'minute_signals_verified': False}
+
+def build_research_background_briefing(view, *, sampling=None):
+    """Explain verified older facts without promoting them to current facts."""
+    background = deepcopy(view)
+    for item in background.get('candidates', []):
+        if item.get('basis_analysis'):
+            item['analysis'] = deepcopy(item['basis_analysis'])
+    result = build_observation_briefing(background, sampling=sampling)
+    basis = background['basis_date']
+    result['state'] = 'background_only'
+    result['source_notice'] = f'当前研究身份与截至{basis}的真实背景分别标注；不代表今日行情、当日阶段或已发生的修复。'
+    result['gaps'].insert(0, '尚无所选日完整行情；以下价位与结构仅为明确来源日的研究背景。')
+    for key, section in result['sections'].items():
+        if key == 'after_close':
+            section['status'] = 'background_only'
+        section['summary'] = f'截至{basis}的研究背景：' + section['summary']
+        for item in section['items']:
+            item.update(current_evidence=False, background_only=True)
+            item['assessment'] = f'{basis}背景：' + item['assessment']
+    for item in result['retained_risks']:
+        item.update(current_evidence=False, background_only=True)
+        item['summary'] = f'{basis}背景：' + item['summary']
+    return result
+
 
 def build_observation_snapshot(day, candidates, market, calendar, *, source=None, sampling=None):
     """Build only deterministic, bounded explanatory content from frozen inputs."""

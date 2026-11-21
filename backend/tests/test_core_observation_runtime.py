@@ -29,6 +29,7 @@ def local(ws,monkeypatch):
         guard();assert target==day;calls.append(('session',options));return {'snapshot_id':'test-session'}
     monkeypatch.setattr(preparation,'prepare_core_observation',daily)
     monkeypatch.setattr(preparation,'prepare_core_session_plan',session)
+    monkeypatch.setattr(preparation,'prepare_research_background',lambda *_a, **_k:{'state':'fixture_background'})
     return market,day,basis,head,receipt,calls
 
 

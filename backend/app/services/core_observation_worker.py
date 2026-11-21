@@ -20,6 +20,7 @@ from app.services.increment_access import require_business_unlocked
 
 MAX_FILE_BYTES = 8 * 1024 * 1024
 BOARD_SOURCE_TEXT_VERSION = 'core-source-board-text-v1'
+NEXT_SESSION_CALENDAR_VERSION = 'core-next-session-calendar-v1'
 
 
 def _head(connection):
@@ -30,6 +31,45 @@ def _head(connection):
 def _source_sql(connection, head):
     from app.services.intraday_monitor_metadata import _sql_inputs
     return _sql_inputs(connection, head)
+
+
+def _plan_calendar_receipt(value, day):
+    """Narrow verified same-day evidence; it may name a future date, not prices."""
+    if not isinstance(value, dict):
+        return None
+    days = value.get('days')
+    if (value.get('date') != day or value.get('state') != 'ready' or value.get('source_id') != 'fuyao'
+            or not isinstance(value.get('source_sha256'), str)
+            or not re.fullmatch(r'[a-f0-9]{64}', value['source_sha256'])
+            or not isinstance(days, list) or not 0 < len(days) <= 4096
+            or not all(_canonical_day(d) for d in days) or days != sorted(set(days))
+            or day not in days or not any(d > day for d in days)):
+        return None
+    return {key: value[key] for key in ('date', 'state', 'source_id', 'source_sha256', 'days')}
+
+
+def _next_session_calendar_proof(connection, head):
+    day = head['business_date']
+    if day == domain.today():
+        from app.services.core_observation_sampling import _calendar
+        receipt = _plan_calendar_receipt(_calendar(connection, day), day)
+        return {'kind': 'same_day_receipt', 'receipt': receipt} if receipt else None
+    if day > domain.today():
+        return None
+    # A later run can reuse only calendar evidence frozen on the close's own
+    # day. Today's live calendar cannot add knowledge to an old projection.
+    row = connection.execute('''SELECT snapshot_id,file_json,projection_json
+        FROM core_observation_snapshot WHERE trade_date=? AND version=?
+        AND market_snapshot_id=? AND primary_snapshot_id=?
+        AND json_extract(projection_json,'$.source.next_session_calendar_version')=?
+        AND json_type(projection_json,'$.source.next_session_calendar_receipt')='object'
+        ORDER BY published_at_ms DESC,snapshot_id DESC LIMIT 1''',
+        (day, domain.VERSION, head['market_snapshot_id'], head['primary_snapshot_id'], NEXT_SESSION_CALENDAR_VERSION)).fetchone()
+    if row is None:
+        return None
+    receipt = _plan_calendar_receipt(json.loads(row['projection_json']).get('source', {}).get('next_session_calendar_receipt'), day)
+    return {'kind': 'frozen_projection', 'receipt': receipt, 'snapshot_id': row['snapshot_id'],
+            'file_json': row['file_json']} if receipt else None
 
 
 def _freeze(head):
@@ -43,8 +83,13 @@ def _freeze(head):
             raise ValueError('核心观察来源已变化')
         pool = domain.pool_at(connection, day)
         sql_sha = _source_sql(connection, head)
+        calendar_proof = _next_session_calendar_proof(connection, head)
+    if (calendar_proof and calendar_proof['kind'] == 'frozen_projection'
+            and not _verified_projection_file(json.loads(calendar_proof['file_json']))):
+        raise ValueError('原收盘预案的冻结日历来源未通过不可变文件核验')
     return {'date': day, 'head': dict(head), 'pool': pool,
-            'pool_sha256': domain.pool_fingerprint(pool), 'sql_inputs_sha256': sql_sha}
+            'pool_sha256': domain.pool_fingerprint(pool), 'sql_inputs_sha256': sql_sha,
+            'next_session_calendar_proof': calendar_proof}
 
 
 def _file(payload):
@@ -173,6 +218,9 @@ def publish_observation_snapshot(payload, frozen, *, guard):
             if (_head(connection) != head or _source_sql(connection, head) != frozen['sql_inputs_sha256']
                     or domain.pool_fingerprint(domain.pool_at(connection, day)) != frozen['pool_sha256']):
                 raise ValueError('核心观察准备期间来源或研究池已变化，未发布混合版本')
+            if ('next_session_calendar_proof' in frozen
+                    and _next_session_calendar_proof(connection, head) != frozen['next_session_calendar_proof']):
+                raise ValueError('核心观察准备期间下一交易日日历依据已变化')
             discovery_guard = frozen.get('discovery_source_guard')
             if discovery_guard:
                 from app.services.core_observation_discovery import _override_sha
@@ -241,7 +289,7 @@ def _source_board_text(proof, symbol, day, quote, close):
     return {'source_path': None, **result}
 
 
-def prepare_core_observation(market, head, *, guard, reasoner=None, allow_discovery_scan=True, bounded_session=False, priority_symbols=(), _frozen=None, _session_calendar=None):
+def prepare_core_observation(market, head, *, guard, reasoner=None, allow_discovery_scan=True, bounded_session=False, priority_symbols=(), _frozen=None, _session_calendar=None, _projection_only=False):
     """Prepare the explicitly maintained pool using the worker's immutable market.
 
     reasoner receives (base_snapshot, calendar=known_calendar), returns the full
@@ -261,6 +309,7 @@ def prepare_core_observation(market, head, *, guard, reasoner=None, allow_discov
     frozen['discovery_source_guard'] = discovery_context.get('source_guard')
     day, observed_day = head['business_date'], frozen['date']
     session = frozen.get('kind') == 'session_plan'
+    plan_calendar = (frozen.get('next_session_calendar_proof') or {}).get('receipt')
     engine_file = Path(__file__).with_name('core_observation_engine.py')
     from app.core import hash_file
     engine_sha = hash_file(engine_file) if reasoner is None and engine_file.is_file() else None
@@ -278,9 +327,11 @@ def prepare_core_observation(market, head, *, guard, reasoner=None, allow_discov
     source_fingerprint = digest({**inputs, 'rules_version': domain.VERSION, 'engine_source_sha256': engine_sha, 'board_source_text_version': BOARD_SOURCE_TEXT_VERSION,
                                  'kind': frozen.get('kind', 'daily_close'), 'session_date': observed_day,
                                  'calendar_sha256': frozen.get('calendar_sha256'), 'discovery_source_fingerprint': discovery_context['source_fingerprint'],
+                                 'next_session_calendar_version': NEXT_SESSION_CALENDAR_VERSION,
+                                 'next_session_calendar_sha256': digest(plan_calendar) if plan_calendar else None,
                                  'preparation_mode':'bounded_session' if bounded_session else 'complete',
                                  'metadata_cache_sha256':metadata_sha})
-    if reasoner is None:
+    if reasoner is None and not _projection_only:
         # Source SHA closure is verified first; no history/metrics work on hits.
         with connect() as connection:
             table, date_column = ('core_observation_session_plan', 'session_date') if session else ('core_observation_snapshot', 'trade_date')
@@ -390,14 +441,21 @@ def prepare_core_observation(market, head, *, guard, reasoner=None, allow_discov
         'next_session_plan': None,
         'source': {'head': selected, 'input_sha256': digest(inputs), 'pool_sha256': frozen['pool_sha256'],
                    'sql_inputs_sha256': sql_inputs, 'rules_version': domain.VERSION, 'engine_source_sha256': engine_sha, 'board_source_text_version': BOARD_SOURCE_TEXT_VERSION,
-                   'kind': 'session_plan' if session else 'daily_close', 'basis_date': day,
+                   'kind': frozen.get('kind') or 'daily_close', 'basis_date': day,
                    'preparation_mode':'bounded_session' if bounded_session else 'complete',
                    'session_date': observed_day if session else None, 'calendar_sha256': frozen.get('calendar_sha256'),
                    'calendar_receipt': ({key: _session_calendar[key] for key in ('date','state','source_id','source_sha256','days')} if session else None),
+                   'next_session_calendar_version': NEXT_SESSION_CALENDAR_VERSION,
+                   'next_session_calendar_receipt': plan_calendar,
                    'suspensions_sha256':inputs.get('suspensions_sha256'),
                    'discovery_id': discovery_context['discovery_id'], 'discovery_source_fingerprint': discovery_context['source_fingerprint']},
         'research_only': True}
     known_calendar = _session_calendar['days'] if session else market.calendar()
+    if not session and plan_calendar:
+        # The published price calendar ends at the close. Extend only its plan
+        # target; a newer receipt must never change the historical signal days.
+        known_calendar = [d for d in known_calendar if d <= day]
+        known_calendar.append(next(d for d in plan_calendar['days'] if d > day))
     if session:
         payload['basis_close_result'] = payload['close_result']
         payload['close_result'] = None
@@ -409,8 +467,86 @@ def prepare_core_observation(market, head, *, guard, reasoner=None, allow_discov
                                             source=payload['source'], sampling=payload['sampling'])
         payload = {**payload, **derived, 'market_snapshot_id': selected['market_snapshot_id'],
                    'source_fingerprint': source_fingerprint}
+    if _projection_only:
+        _assert_bounded(payload, observed_day)
+        guard()
+        return payload
     result = publish_observation_snapshot(payload, frozen, guard=guard)
     return result
+
+
+def prepare_research_background(day, head, *, market, guard, bounded_session=False, priority_symbols=()):
+    """Current identities against older real facts, never a historical plan."""
+    from copy import deepcopy
+    if day != domain.today() or not head or not head['business_date'] < day:
+        return {'state': 'not_applicable'}
+    guard()
+    with connect() as c:
+        c.execute('BEGIN')
+        pool = domain.pool_at(c, day)
+        pool_sha = domain.pool_fingerprint(pool)
+        sql_sha = _source_sql(c, head)
+        business_sha = domain._background_source_sql(c, head)
+    selected = []
+    for scope, limit in (('mainboard_core', 5), ('growth_arbitrage', 2)):
+        selected.extend(sorted([p for p in pool if p['scope'] == scope and p['lifecycle'] not in ('negative_feedback', 'ebb', 'archived')
+            and p.get('observation_priority') != 'retained'], key=lambda p: (p.get('management') != 'automatic', p['instrument_id']))[:limit])
+    ids = {p['instrument_id'] for p in selected}
+    risks = sorted([p for p in pool if p['instrument_id'] not in ids
+        and p['lifecycle'] in ('negative_feedback', 'ebb', 'archived')],
+        key=lambda p: (p['scope'] != 'mainboard_core', p['instrument_id']))[:3]
+    selected.extend(risks)
+    if not selected:
+        return {'state': 'empty', 'date': day, 'basis_date': head['business_date']}
+    frozen = {'date': day, 'kind': 'research_background', 'head': dict(head), 'pool': selected,
+        'pool_sha256': pool_sha, 'sql_inputs_sha256': sql_sha}
+    # Materialized discovery is read only. Projection-only skips both daily CAS
+    # publication and its cache, so newly known identities cannot enter history.
+    value = prepare_core_observation(market, head, guard=guard, allow_discovery_scan=False,
+        bounded_session=bounded_session, priority_symbols=priority_symbols, _frozen=frozen, _projection_only=True)
+    basis = head['business_date']
+    risk_ids = {item['instrument_id'] for item in risks}
+    for item in value['candidates']:
+        item['basis_analysis'] = deepcopy(item['analysis'])
+        item['background_only'] = True
+        if item['instrument_id'] in risk_ids:
+            item['background_role'] = 'retained_risk'
+        item['summary_only'] = False
+        item['facts']['basis_date'] = basis
+        item['analysis']['stage'] = {'code': 'unknown', 'label': '当前阶段待核验', 'state': 'pending',
+            'basis_date': None, 'source_basis_date': basis,
+            'reasons': [f'报价与结构依据截至{basis}；不能将背景阶段当作{day}当日事实。']}
+        item['current_date'] = day
+    value.update(version=domain.BACKGROUND_VERSION, kind='research_background', background_only=True,
+        date=day, basis_date=basis, close_result=None, research_only=True)
+    value['source'].update(business_source_sha256=business_sha, pool_sha256=pool_sha,
+        background_version=domain.BACKGROUND_VERSION)
+    from app.services.core_observation_engine import build_research_background_briefing
+    value['briefing'] = build_research_background_briefing(value)
+    value['source_fingerprint'] = digest({'date': day, 'head': head, 'pool': pool_sha, 'business': business_sha,
+        'prepared_source': value['source_fingerprint'], 'background_version': domain.BACKGROUND_VERSION})
+    value['content_sha256'] = digest(value)
+    encoded = dumps(value)
+    if len(encoded.encode()) > domain.MAX_BACKGROUND_BYTES:
+        raise ValueError('当前研究背景超过512KiB，未保存截断投影')
+    guard()
+    with connect() as c:
+        c.execute('BEGIN IMMEDIATE')
+        require_business_unlocked(c)
+        atomic = getattr(guard, 'check_connection', None)
+        if callable(atomic):
+            atomic(c)
+        if (domain.today() != day or _head(c) != head or _source_sql(c, head) != sql_sha
+                or domain._background_source_sql(c, head) != business_sha
+                or domain.pool_fingerprint(domain.pool_at(c, day)) != pool_sha):
+            raise ValueError('当前研究背景准备期间日期、来源或研究池已变化')
+        previous = c.execute('SELECT value_json FROM platform_setting WHERE key=?', (domain.BACKGROUND_KEY,)).fetchone()
+        if not previous or previous[0] != encoded:
+            c.execute('''INSERT INTO platform_setting VALUES(?,?,?) ON CONFLICT(key) DO UPDATE
+                SET value_json=excluded.value_json,updated_at_ms=excluded.updated_at_ms''',
+                (domain.BACKGROUND_KEY, encoded, now_ms()))
+    return {'state': 'ready', 'date': day, 'basis_date': basis, 'candidate_count': len(value['candidates']),
+        'content_sha256': value['content_sha256']}
 
 
 def prepare_core_session_plan(day, head, calendar, *, guard, market=None, reasoner=None, allow_discovery_scan=True, bounded_session=False, priority_symbols=()):

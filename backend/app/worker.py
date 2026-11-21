@@ -608,13 +608,6 @@ def run(once=False):
             try:automatic_scheduler.tick()
             except Exception as error:
                 logger.warning('自动复盘检查暂未完成 %s',type(error).__name__)
-            # This independent, opt-in pilot only registers the current small
-            # batch. It never interrupts an existing dispatch or catches up.
-            try:
-                from app.services.core_observation_sampling import tick_automatic as tick_core_sampling
-                tick_core_sampling()
-            except Exception as error:
-                logger.warning('核心分钟验证尚未就绪 %s',type(error).__name__)
             job=tasks.claim_next(owner)
             if not job:
                 try:
@@ -636,6 +629,15 @@ def run(once=False):
                     tick_monitor()
                 except Exception as error:
                     logger.warning('盘中关注池计划核验稍后重试 %s',type(error).__name__)
+                job=tasks.claim_next(owner)
+            if not job:
+                # Existing task and automatic-plan admission keeps priority.
+                # This opt-in pilot never interrupts a dispatch or catches up.
+                try:
+                    from app.services.core_observation_sampling import tick_automatic as tick_core_sampling
+                    tick_core_sampling()
+                except Exception as error:
+                    logger.warning('核心分钟验证尚未就绪 %s',type(error).__name__)
                 job=tasks.claim_next(owner)
             if not job:
                 if once:return

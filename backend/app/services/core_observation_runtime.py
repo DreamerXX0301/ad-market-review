@@ -67,9 +67,13 @@ def _state(connection, day):
     guard_input = {'head':head,'pool_basis':_pool_key(connection,basis),'pool_today':_pool_key(connection,day),
         'source_sql':preparation._source_sql(connection,head),'overrides':_override_sha(connection,basis),
         'calendar_sha256':calendar.get('source_sha256') if calendar else None}
+    if basis == day:
+        plan_calendar = preparation._plan_calendar_receipt(calendar, day)
+        guard_input['next_session_calendar_sha256'] = digest(plan_calendar) if plan_calendar else None
     config = sampling._config(connection)
     cache = {'metadata_revision':metadata[0] if metadata else None,
              'board_source_text_version':preparation.BOARD_SOURCE_TEXT_VERSION,
+             'next_session_calendar_version':preparation.NEXT_SESSION_CALENDAR_VERSION,
              'discovery_id':discovery['discovery_id'] if discovery else None,
              'discovery_fingerprint':discovery['source_fingerprint'] if discovery else None}
     return {'head':head,'calendar':calendar,'priority_symbols':[row['instrument_id'] for row in sampling._members(connection,config,day)][:5]
@@ -94,8 +98,13 @@ def _existing(state, day, *, session=False):
     if (source.get('sql_inputs_sha256') != guard['source_sql']
             or source.get('engine_source_sha256') != state['cache']['code_sha256'].get('core_observation_engine.py')
             or source.get('board_source_text_version') != preparation.BOARD_SOURCE_TEXT_VERSION
+            or source.get('next_session_calendar_version') != preparation.NEXT_SESSION_CALENDAR_VERSION
             or session and source.get('calendar_sha256') != guard['calendar_sha256']):
         return False
+    if not session and 'next_session_calendar_sha256' in guard:
+        receipt = source.get('next_session_calendar_receipt')
+        if (digest(receipt) if receipt else None) != guard['next_session_calendar_sha256']:
+            return False
     if source.get('suspensions_sha256') != state['cache'].get('suspensions_sha256'):
         return False
     expected_discovery = state['cache']['discovery_fingerprint']
@@ -245,6 +254,12 @@ def idle_maintenance(*, at=None, monotonic=None):
             result['session']={'state':'session_elapsed','reason':'已过当日交易时段，不补造新的盘前或盘中计划；旧计划保留档案。'}
         elif not state['calendar'] and basis < day:
             result['session'] = {'state':'calendar_unknown','reason':'当日日历未核验，不猜交易日，不联网补日历。'}
+        if basis < day:
+            guard()
+            from app.core import get_market
+            result['research_background'] = preparation.prepare_research_background(day, head,
+                market=get_market(), guard=guard, bounded_session=protected,
+                priority_symbols=state['priority_symbols'])
         guard()
         # Our own publication can advance discovery/cache revision. Remember the
         # resulting cheap signature, not the pre-publication revision.

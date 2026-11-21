@@ -1024,6 +1024,218 @@ assert.match(
   /需复核的旧核心/,
   "retained downside evidence remains visible even when the current focus pool is empty",
 );
+// The reference list/detail layout keeps full-pool notes closed until requested.
+const disclosureHtml = render(briefs.CoreObservationBriefsDisclosure, {
+  view: boundedBrief,
+});
+assert.match(
+  disclosureHtml,
+  /^<details class="core-brief-disclosure"><summary>/,
+);
+const disclosureSummary =
+  disclosureHtml.match(/<summary>([\s\S]*?)<\/summary>/)?.[1] || "";
+assert.match(disclosureSummary, /系统三时段总结/);
+assert.ok(
+  disclosureSummary.includes(
+    boundedBrief.briefing.sections.next_session.summary,
+  ),
+);
+assert.match(disclosureSummary, /2026-11-19/);
+assert.match(disclosureSummary, /降级风险1只/);
+const disclosedContent = render(ui.CoreObservationContent, {
+  view: {
+    ...engineRun.daily,
+    kind: "daily_close",
+    snapshot: { kind: "daily_close", snapshot_id: "test-engine-only" },
+  },
+  date: day,
+});
+assert.match(disclosedContent, /class="core-brief-disclosure"><summary>/);
+assert.match(disclosedContent, /class="core-workbench"/);
+assert.equal(
+  (disclosedContent.match(/class="core-brief-disclosure"/g) || []).length,
+  1,
+  "only one closed full-pool briefing sits before the list/detail workbench",
+);
+
+// Every selected stock uses the correct system period and its own next conditions.
+const periodNames = {
+  intraday: "本次盘中独有结论",
+  after_close: "本次盘后独有结论",
+  next_session: "本次次日独有结论",
+};
+const selectedPeriods = structuredClone(engineRun.daily);
+for (const [period, assessment] of Object.entries(periodNames)) {
+  selectedPeriods.briefing.sections[period].items[0].assessment = assessment;
+}
+for (const [period, assessment] of Object.entries(periodNames)) {
+  const selectedHtml = render(briefs.CoreCandidateBrief, {
+    view: selectedPeriods,
+    instrumentId: nextSystemItem.instrument_id,
+    period,
+  });
+  assert.match(selectedHtml, /接下来观察什么/);
+  assert.match(selectedHtml, /修复预期/);
+  assert.match(selectedHtml, /下跌风险/);
+  assert.match(selectedHtml, /止跌迹象/);
+  assert.ok(selectedHtml.includes(assessment));
+  for (const other of Object.values(periodNames).filter(
+    (value) => value !== assessment,
+  ))
+    assert.ok(!selectedHtml.includes(other));
+  for (const line of selectedPeriods.briefing.sections[period].items[0]
+    .watch_next)
+    assert.ok(
+      selectedHtml.includes(line),
+      "next verification is directly visible for the selected stock",
+    );
+}
+assert.equal(
+  render(briefs.CoreCandidateBrief, {
+    view: futureBrief,
+    instrumentId: nextSystemItem.instrument_id,
+    period: "next_session",
+  }),
+  "",
+  "a future briefing must not populate current stock details",
+);
+assert.match(
+  render(briefs.CoreCandidateBrief, {
+    view: boundedBrief,
+    instrumentId: "600099.SH",
+    period: "after_close",
+  }),
+  /已降级或退出重点.*原失败与风险/,
+  "opening a retained stock keeps its system risk review available",
+);
+const selectedSession = render(briefs.CoreCandidateBrief, {
+  view: engineRun.session,
+  instrumentId: nextSystemItem.instrument_id,
+  period: "after_close",
+});
+assert.match(selectedSession, /所选日收盘尚未形成/);
+assert.match(selectedSession, /原始依据 2026-11-19/);
+
+// A newly known current pool can use dated real-close background without a historical admission.
+const backgroundDay = "2026-11-20";
+const backgroundCandidate = {
+  ...engineRun.daily.candidates[0],
+  effective_date: backgroundDay,
+  knowledge_date: backgroundDay,
+  observed_date: backgroundDay,
+  background_only: true,
+  facts: {
+    ...engineRun.daily.candidates[0].facts,
+    basis_date: day,
+    return_ytd_pct: 12.34,
+    return_ytd_coverage: { end: day },
+    change_30d_pct: 34.56,
+    change_30d_coverage: { end: day },
+  },
+  basis_analysis: engineRun.daily.candidates[0].analysis,
+  analysis: {
+    stage: {
+      code: "unknown",
+      label: "当日强弱待核验",
+      basis_date: backgroundDay,
+      source_basis_date: day,
+    },
+  },
+};
+const backgroundView = {
+  ...empty,
+  date: backgroundDay,
+  today: backgroundDay,
+  kind: "no_snapshot",
+  candidates: [],
+  observation_summary: [backgroundCandidate],
+  briefing: engineRun.session.briefing,
+  research_background: {
+    date: backgroundDay,
+    basis_date: day,
+    candidates: [backgroundCandidate],
+    market: { ...engineRun.daily.market, event_counts: completeCounts },
+  },
+};
+assert.equal(helper.coreResearchBackground(backgroundView).basis_date, day);
+const backgroundHtml = render(ui.CoreObservationContent, {
+  view: backgroundView,
+  date: backgroundDay,
+});
+assert.match(backgroundHtml, /最新收盘研究背景/);
+assert.match(backgroundHtml, /2026-11-19收盘依据 · 2026-11-20观察/);
+assert.match(backgroundHtml, />9\.90<\/strong>/);
+assert.match(backgroundHtml, /\+12\.34%/);
+assert.match(backgroundHtml, /\+34\.56%/);
+assert.match(backgroundHtml, /当日强弱待核验/);
+assert.match(backgroundHtml, /11\/19依据/);
+assert.match(backgroundHtml, />76<\/strong>/);
+assert.match(backgroundHtml, />0<\/strong>/);
+assert.doesNotMatch(backgroundHtml, /2026-11-20 收盘 · 元/);
+assert.deepEqual(
+  backgroundView.candidates,
+  [],
+  "the background does not manufacture a current frozen candidate projection",
+);
+assert.equal(
+  navigationHelper.coreViewChartDate(backgroundView, backgroundDay, [
+    "2026-11-17",
+  ]),
+  day,
+);
+const backgroundHistorical = {
+  ...backgroundView,
+  date: day,
+  observation_summary: [backgroundCandidate],
+};
+assert.equal(helper.coreResearchBackground(backgroundHistorical), null);
+const backgroundHistoryHtml = render(ui.CoreObservationContent, {
+  view: backgroundHistorical,
+  date: day,
+});
+assert.doesNotMatch(
+  backgroundHistoryHtml,
+  /9\.90|\+12\.34%|\+34\.56%|最新收盘研究背景/,
+);
+const futureBackground = structuredClone(backgroundView);
+futureBackground.research_background.basis_date = "2026-11-21";
+assert.equal(helper.coreResearchBackground(futureBackground), null);
+assert.doesNotMatch(
+  render(ui.CoreObservationContent, {
+    view: futureBackground,
+    date: backgroundDay,
+  }),
+  /9\.90|\+12\.34%|\+34\.56%|最新收盘研究背景/,
+);
+assert.doesNotMatch(
+  render(ui.CoreCandidateDetails, {
+    view: futureBackground,
+    candidate: backgroundCandidate,
+    date: backgroundDay,
+  }),
+  /9\.90|\+12\.34%|\+34\.56%/,
+);
+assert.doesNotMatch(
+  render(ui.CoreObservationContent, { view: backgroundView, date: day }),
+  /9\.90|\+12\.34%|\+34\.56%/,
+);
+const unanchoredMetrics = structuredClone(backgroundView);
+unanchoredMetrics.research_background.candidates[0].facts.basis_date =
+  "2026-11-18";
+assert.doesNotMatch(
+  render(ui.CoreObservationContent, {
+    view: unanchoredMetrics,
+    date: backgroundDay,
+  }),
+  /\+12\.34%|\+34\.56%/,
+);
+const conflictingQuote = structuredClone(backgroundView);
+conflictingQuote.research_background.candidates[0].quote.date = backgroundDay;
+assert.equal(
+  helper.coreBackgroundCandidate(conflictingQuote, backgroundCandidate),
+  null,
+);
+
 const sessionBrief = render(briefs.default, {
   view: engineRun.session,
   initialPeriod: "intraday",
