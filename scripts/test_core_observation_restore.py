@@ -204,3 +204,26 @@ def test_standard_restore_retains_alert_events_and_reads_but_resets_delivery_sta
         assert c.execute('select count(*) from core_observation_alert_state').fetchone()[0]==0
         assert json.loads(c.execute('select value_json from platform_setting where key=?',(CONFIG,)).fetchone()[0])['enabled'] is False
         with pytest.raises(sqlite3.IntegrityError,match='immutable'):c.execute("update core_observation_alert_event set title='changed'")
+
+
+def test_restore_revokes_independent_core_auction_but_keeps_frozen_plan(source,tmp_path):
+    setup_core(source,enabled=False)
+    with connect_sqlite(source/'business/app.sqlite3') as c:
+        c.executescript((ROOT/'backend/app/migrations/051_core_observation_auction.sql').read_text())
+        c.execute("INSERT INTO core_observation_candidate VALUES('candidate','600001.SH','mainboard_core','2026-10-19',1,1)")
+        payload=dumps({'version':'core-observation-auction-v1','instrument_id':'600001.SH',
+            'basis_date':'2026-10-19','target_date':'2026-10-20','scenarios':[]})
+        c.execute('INSERT INTO core_observation_auction_plan VALUES(?,?,?,?,?,?,?,?,?,?,?)',
+            ('plan','candidate','600001.SH','离线合成观察','2026-10-19','2026-10-20','2026-10-19',1000,'a'*64,'b'*64,payload))
+        c.execute('INSERT INTO platform_setting VALUES(?,?,1)',('core-observation-auction-v1',dumps({'enabled':True,'revision':7})))
+        before=tuple(c.execute('SELECT * FROM core_observation_auction_plan').fetchone())
+    bundle=tmp_path/'auction-bundle';perform_backup(source,bundle)
+    target=tmp_path/'auction-restored';report=perform_restore(bundle,target)
+    assert report['core_observation_auction_disabled'] is True
+    with connect_sqlite(target/'business/app.sqlite3') as c:
+        assert json.loads(c.execute("SELECT value_json FROM platform_setting WHERE key='core-observation-auction-v1'").fetchone()[0])=={'enabled':False,'revision':8}
+        assert tuple(c.execute('SELECT * FROM core_observation_auction_plan').fetchone())==before
+        with pytest.raises(sqlite3.IntegrityError,match='immutable'):
+            c.execute("UPDATE core_observation_auction_plan SET name='changed'")
+    with connect_sqlite(source/'business/app.sqlite3','ro') as c:
+        assert json.loads(c.execute("SELECT value_json FROM platform_setting WHERE key='core-observation-auction-v1'").fetchone()[0])['enabled'] is True

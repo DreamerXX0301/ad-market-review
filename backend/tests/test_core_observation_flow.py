@@ -139,8 +139,16 @@ def test_calendar_worker_session_minutes_close_and_next_day_are_connected(pilot,
     values = inputs(n=1, day=env.head['business_date'])
     master = values[2]
     template = deepcopy(env.market.data['600001.SH'])
+    # Admission is no longer a focus grant. Give these source fixtures an
+    # independently verifiable close above the strict prior-20-day highs.
+    # The source's frozen previous close uses the same actual fixture price.
+    basis_index = all_days.index(env.head['business_date'])
+    template[basis_index].update(open=25,high=26.2,low=24.8,close=26)
+    env.market.data['600001.SH'][basis_index].update(open=25,high=26.2,low=24.8,close=26)
     for symbol in master:
         env.market.data[symbol] = deepcopy(template)
+    monkeypatch.setattr(env.market,'status',lambda:{'ready':True,'snapshot_id':'raw',
+        'data_end':env.head['business_date']})
     monkeypatch.setattr(env.market, 'action_data', {s: [] for s in env.market.data}, raising=False)
     monkeypatch.setattr(metadata, '_master', lambda *_: deepcopy(master))
 

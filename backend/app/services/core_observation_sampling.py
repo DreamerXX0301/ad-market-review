@@ -88,10 +88,10 @@ def _members(connection, config, day, *, pool=None):
     if pool is None:
         pool = {row['instrument_id']: row for row in domain.pool_at(connection, day)}
     if _selection_mode(config) == 'automatic_focus':
-        symbols = sorted(symbol for symbol, row in pool.items()
-            if row['scope'] == 'mainboard_core' and row.get('management') == 'automatic'
-            and row.get('observation_priority') == 'focus'
-            and row['lifecycle'] not in ('negative_feedback', 'ebb', 'archived'))[:MAX_STOCKS]
+        assessed = domain.attention_candidates(connection, day, pool=pool)
+        symbols = [row['instrument_id'] for row in assessed
+            if row['scope'] == 'mainboard_core' and row.get('system_observation_priority') == 'focus'
+            and row['lifecycle'] not in ('negative_feedback', 'ebb', 'archived')][:MAX_STOCKS]
     else:
         symbols = config['instrument_ids']
     selected = []
@@ -112,10 +112,18 @@ def _selection_projection(connection, config, day):
             'selection_state': 'blocked', 'selection_reason': str(error),
             'effective_instrument_ids': [], 'selection_members': []}
     automatic = _selection_mode(config) == 'automatic_focus'
+    assessed = domain.attention_candidates(connection, day, pool=pool) if automatic else []
+    included = {m['instrument_id'] for m in members}
+    exclusions = [{'instrument_id':p['instrument_id'], 'reason':
+        '分钟采样上限5只，按修复、加速、结构保持顺序跟随；仍保留重点评估。' if p.get('system_observation_priority')=='focus' else
+        '风险跟踪，等待独立修复后重新评估。' if p.get('attention_assessment',{}).get('state')=='risk' else
+        '候选等待系统核验，尚未取得重点条件。'} for p in assessed if p['instrument_id'] not in included]
     return {'selection_mode': _selection_mode(config), 'selection_date': day,
         'selection_state': 'ready' if automatic and members else 'waiting_pool' if automatic else 'fixed',
         'selection_reason': ('自动跟随当前主板重点，纳入、降级与退出在下一采样档重新冻结；无需逐只开启。' if members else
             '当前没有系统主板重点，保持待命；出现有据重点后自动纳入，不发送空名单请求。') if automatic else '沿用原固定验证名单；不会自动扩大旧授权。',
+        'selection_exclusions':exclusions,
+        'excluded_focus_count':sum(p.get('system_observation_priority')=='focus' and p['instrument_id'] not in included for p in assessed),
         'effective_instrument_ids': [m['instrument_id'] for m in members],
         'selection_members': [{**m, 'name': pool[m['instrument_id']]['name']} for m in members]}
 

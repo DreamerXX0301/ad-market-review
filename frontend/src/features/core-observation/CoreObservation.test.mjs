@@ -50,6 +50,14 @@ const { default: DiscoverySuggestions } = await load(
 const { CoreResearchForm } = await load("./CorePoolEditor.tsx");
 const render = (Component, props) =>
   renderToStaticMarkup(createElement(Component, props));
+const visibleText = (html) =>
+  html
+    .replace(/<[^>]*>/g, "")
+    .replaceAll("&gt;", ">")
+    .replaceAll("&lt;", "<")
+    .replaceAll("&amp;", "&")
+    .replaceAll("&quot;", '"')
+    .replaceAll("&#x27;", "'");
 const day = "2026-11-19";
 // Synthetic identities exist only in this test, never in the product pool.
 const candidate = {
@@ -792,7 +800,7 @@ assert.equal(
   (queueHtml.match(/class="core-candidate-button"/g) || []).length,
   5,
 );
-assert.match(queueHtml, /查看持续档案/);
+assert.match(queueHtml, /查看全部候选 \/ 风险/);
 assert.equal((details.match(/role="tab"/g) || []).length, 6);
 assert.equal((details.match(/role="tabpanel"/g) || []).length, 6);
 assert.equal((details.match(/role="tabpanel"[^>]*hidden=""/g) || []).length, 5);
@@ -869,7 +877,8 @@ const engineRun = JSON.parse(
       "-B",
       "-c",
       `
-import importlib.util,json,sys
+import importlib.util,json,sys,pathlib
+sys.path.insert(0,str(pathlib.Path(sys.argv[1]).parents[2]))
 spec=importlib.util.spec_from_file_location('core_observation_ssr_test',sys.argv[1]);m=importlib.util.module_from_spec(spec);spec.loader.exec_module(m)
 v=json.load(sys.stdin)
 daily=m.build_observation_snapshot(v['day'],v['candidates'],v['market'],v['calendar'],source={'kind':'daily_close','basis_date':v['day']})
@@ -943,6 +952,7 @@ const actualSessionHtml = render(ui.CoreObservationContent, {
     },
   },
   date: "2026-11-20",
+  initialPoolStatus: "all",
 });
 assert.match(actualSessionHtml, /2026-11-19 依据日收盘/);
 assert.match(actualSessionHtml, /2026-11-20 当日条件计划/);
@@ -1115,7 +1125,7 @@ for (const [period, assessment] of Object.entries(periodNames)) {
   for (const line of selectedPeriods.briefing.sections[period].items[0]
     .watch_next)
     assert.ok(
-      selectedHtml.includes(line),
+      visibleText(selectedHtml).includes(line),
       "next verification is directly visible for the selected stock",
     );
 }
@@ -1190,6 +1200,7 @@ assert.equal(helper.coreResearchBackground(backgroundView).basis_date, day);
 const backgroundHtml = render(ui.CoreObservationContent, {
   view: backgroundView,
   date: backgroundDay,
+  initialPoolStatus: "all",
 });
 assert.match(backgroundHtml, /最新收盘研究背景/);
 assert.match(backgroundHtml, /2026-11-19收盘依据 · 2026-11-20观察/);
@@ -1270,6 +1281,318 @@ const sessionBrief = render(briefs.default, {
   initialPeriod: "intraday",
 });
 assert.match(sessionBrief, /2026-11-19.*原始依据，当前待核验/);
+
+// Qualification, homepage length, and minute collection have distinct scopes.
+const assessment = (state, label = state) => ({
+  version: "core-observation-attention-v1",
+  state,
+  label,
+  basis_date: day,
+  reasons: [`系统依据：${state}`],
+  core_status: "unverified",
+});
+const evaluated = Array.from({ length: 9 }, (_, index) => ({
+  ...candidate,
+  candidate_id: `test-evaluated-${index}`,
+  instrument_id: `6001${String(index).padStart(2, "0")}.SH`,
+  name: `评估样本${index}`,
+  observation_priority: "retained",
+  system_observation_priority: index < 7 ? "focus" : "retained",
+  attention_order: [index < 7 ? 0 : 4, 8 - index],
+  attention_assessment: assessment(
+    index < 7 ? "focus" : index === 7 ? "candidate" : "risk",
+  ),
+}));
+const evaluatedView = {
+  ...empty,
+  snapshot: { snapshot_id: "test-evaluated", kind: "daily_close" },
+  candidates: evaluated,
+  sampling: {
+    selection_date: day,
+    effective_instrument_ids: evaluated
+      .slice(0, 5)
+      .map((item) => item.instrument_id),
+    selection_exclusions: [
+      {
+        instrument_id: evaluated[6].instrument_id,
+        reason: "本档分钟上限5只；仍保留完整评估。",
+      },
+    ],
+  },
+};
+assert.equal(helper.focusedCandidates(evaluated, Infinity).length, 7);
+assert.equal(
+  helper.focusedCandidates(evaluated, Infinity)[0].name,
+  "评估样本6",
+);
+const compactEvaluated = render(ui.CoreObservationContent, {
+  view: evaluatedView,
+  date: day,
+});
+assert.equal(
+  (compactEvaluated.match(/class="core-candidate-button"/g) || []).length,
+  5,
+);
+assert.ok(compactEvaluated.includes("展开全部7只重点"));
+const expandedEvaluated = render(ui.CoreObservationContent, {
+  view: evaluatedView,
+  date: day,
+  initialExpandedFocus: true,
+});
+assert.equal(
+  (expandedEvaluated.match(/class="core-candidate-button"/g) || []).length,
+  7,
+);
+const fullEvaluated = render(ui.CoreObservationContent, {
+  view: evaluatedView,
+  date: day,
+  initialPoolStatus: "all",
+});
+assert.equal(
+  (fullEvaluated.match(/class="core-candidate-button"/g) || []).length,
+  9,
+);
+assert.ok(fullEvaluated.includes("本档分钟上限5只；仍保留完整评估。"));
+assert.equal(
+  (
+    render(ui.CoreObservationContent, {
+      view: evaluatedView,
+      date: day,
+      initialPoolStatus: "risk",
+    }).match(/class="core-candidate-button"/g) || []
+  ).length,
+  1,
+);
+assert.ok(fullEvaluated.includes("搜索持续池"));
+const { CoreEvaluationProgress } = await load("./CorePoolEditor.tsx");
+const manualPending = {
+  ...candidate,
+  management: "manual",
+  observation_priority: undefined,
+  system_observation_priority: undefined,
+  attention_assessment: undefined,
+  analysis: undefined,
+};
+assert.equal(helper.observationPriority(manualPending), "retained");
+assert.equal(helper.candidateStage(manualPending).code, "unknown");
+const pendingProgress = render(CoreEvaluationProgress, { item: manualPending });
+assert.ok(
+  pendingProgress.includes("待系统评估") &&
+    pendingProgress.includes("准备来源 → 核验结构 → 更新观察层级"),
+);
+
+// Real membership provenance is distinct from a research direction and quote date.
+const membership = (kind, name, code, source = "fuyao") => ({
+  topic_id: `fuyao-${code}`,
+  kind,
+  name,
+  source,
+  source_code: code,
+  source_observed_date: "2026-11-18",
+  members_complete: true,
+  historical_membership: false,
+});
+const classified = {
+  ...candidate,
+  classification: {
+    version: "core-observation-classification-v1",
+    date: day,
+    quote_date: day,
+    state: "known",
+    source_snapshot_id: "test-membership-only",
+    source_snapshot_day: day,
+    items: [
+      membership("industry", "测试行业", "881001.TI"),
+      membership("concept", "融资融券", "885000.TI"),
+      membership("concept", "测试概念甲", "885001.TI"),
+      membership("concept", "测试概念乙", "885002.TI"),
+      membership("concept", "测试概念丙", "885003.TI"),
+    ],
+  },
+};
+const classificationUi = await load("./CoreClassification.tsx");
+const shortClassification = render(classificationUi.CoreClassificationTags, {
+  candidate: classified,
+  basis: day,
+});
+assert.ok(
+  shortClassification.includes("测试行业") &&
+    shortClassification.includes("测试概念甲") &&
+    shortClassification.includes("测试概念乙"),
+);
+assert.ok(
+  !shortClassification.includes("融资融券") &&
+    !shortClassification.includes("测试概念丙"),
+);
+const fullClassification = render(classificationUi.CoreClassificationDetails, {
+  candidate: classified,
+  basis: day,
+});
+assert.ok(
+  fullClassification.includes("融资融券") &&
+    fullClassification.includes("测试概念丙") &&
+    fullClassification.includes("成员采集 2026-11-18") &&
+    fullClassification.includes(`归属依据 ${day} · 行情依据 ${day}`),
+);
+const futureClassification = structuredClone(classified);
+futureClassification.classification.source_snapshot_day = "2026-11-20";
+assert.deepEqual(helper.classificationItems(futureClassification, day), []);
+assert.ok(
+  !render(classificationUi.CoreClassificationTags, {
+    candidate: futureClassification,
+    basis: day,
+  }).includes("测试行业"),
+);
+assert.equal(
+  helper.candidateQuote(
+    { ...candidate, quote: { ...candidate.quote, date: "2026-11-20" } },
+    day,
+  ),
+  null,
+);
+assert.ok(
+  fullEvaluated.includes("10.80") &&
+    fullEvaluated.includes("+8.00%") &&
+    fullEvaluated.includes("11/19 收盘价"),
+);
+assert.ok(backgroundHtml.includes("11/19 依据价"));
+assert.equal(helper.signalTone("repair", "daily_observed"), "positive");
+assert.equal(helper.signalTone("stabilization", "not_observed"), "negative");
+assert.equal(helper.signalTone("repair", "unconfirmed"), "caution");
+assert.equal(helper.signalTone("downside", "unknown"), "unknown");
+assert.equal(
+  helper.samplingStatus(
+    candidate,
+    {
+      state: "historical",
+      selection_date: day,
+      effective_instrument_ids: [candidate.instrument_id],
+    },
+    day,
+  ).label,
+  "历史分钟未留存",
+);
+
+// Frozen auction conditions and results must retain their original pairing.
+const auctionUi = await load("./CoreAuctionPanel.tsx");
+const typedCondition = (id, description, status = "pending") => ({
+  id,
+  description,
+  status,
+  evidence: [],
+});
+const auctionPlan = {
+  plan_id: "test-auction-plan",
+  instrument_id: candidate.instrument_id,
+  name: candidate.name,
+  basis_date: day,
+  target_date: "2026-11-20",
+  generated_date: day,
+  sampling_state: "not_in_frozen_universe",
+  close_summary: {
+    basis_date: day,
+    state: "observed",
+    stage: "focus",
+    label: "强势结构保持",
+    summary: "真实样式收10.80元，+8.00%",
+    facts: ["来源收盘"],
+    gaps: ["分钟未留存"],
+    next_session_bias: "看原结构保持",
+  },
+  opening_reference: { state: "insufficient", reason: "同类真实样本不足5份" },
+  comparison_rule: "先核对真实终态",
+  thresholds: [
+    { label: "结构", price: 10.2, relative_pct: -5.56, reference_date: day },
+  ],
+  scenarios: [
+    {
+      label: "修复观察",
+      thesis: "收复后看保持",
+      trigger_operator: "all",
+      status: "pending",
+      trigger_conditions: [
+        typedCondition("data", "原始竞价与前收已核验"),
+        typedCondition("reclaim", "收复10.20元"),
+      ],
+      confirmation_conditions: [typedCondition("hold", "开盘后保持另验")],
+      invalidation_conditions: [
+        typedCondition("lose", "跌回10.20元及以下，分支失效"),
+      ],
+    },
+  ],
+};
+const auctionView = {
+  ...empty,
+  date: day,
+  auction: {
+    version: "core-observation-auction-v1",
+    date: day,
+    settings: {
+      version: "core-observation-auction-v1",
+      enabled: false,
+      revision: 0,
+      auction_revision: 2,
+      auction_enabled: false,
+      max_stocks: 5,
+      instrument_ids: [],
+    },
+    plans: [],
+    next_plans: [auctionPlan],
+    next_target_date: "2026-11-20",
+    results: [],
+  },
+};
+const auctionPlanHtml = render(auctionUi.CoreCandidateAuction, {
+  view: auctionView,
+  instrumentId: candidate.instrument_id,
+});
+assert.ok(
+  auctionPlanHtml.includes("2026-11-20 竞价预案与对照") &&
+    auctionPlanHtml.includes("原竞价范围未覆盖"),
+);
+assert.ok(
+  auctionPlanHtml.includes("触发 · 全部满足") &&
+    auctionPlanHtml.includes("后续确认") &&
+    auctionPlanHtml.includes("分支失效"),
+);
+assert.ok(
+  auctionPlanHtml.includes("原始竞价与前收已核验") &&
+    auctionPlanHtml.includes("跌回") &&
+    auctionPlanHtml.includes("10.20") &&
+    auctionPlanHtml.includes('data-tone="negative"'),
+);
+assert.ok(
+  auctionPlanHtml.includes("真实样本不足") &&
+    !auctionPlanHtml.includes("undefined"),
+);
+const futureAuction = structuredClone(auctionView);
+futureAuction.auction.next_plans[0].generated_date = "2026-11-20";
+assert.ok(
+  !render(auctionUi.CoreCandidateAuction, {
+    view: futureAuction,
+    instrumentId: candidate.instrument_id,
+  }).includes("收复后看保持"),
+);
+const settingsHtml = render(auctionUi.CoreAuctionSettingsForm, {
+  settings: auctionView.auction.settings,
+});
+assert.ok(
+  settingsHtml.includes("保存核心竞价设置") &&
+    !settingsHtml.includes('checked=""'),
+);
+assert.ok(
+  render(auctionUi.CoreCloseSummary, {
+    value: auctionPlan.close_summary,
+    basis: day,
+  }).includes("盘后事实与次日观察"),
+);
+assert.equal(
+  render(auctionUi.CoreCloseSummary, {
+    value: auctionPlan.close_summary,
+    basis: "2026-11-20",
+  }),
+  "",
+);
 console.log(
   "核心观察展示检查通过：真实pure engine日线/当日计划适配、生命周期枚举、空池、未知、未来证据、主板/套利、证伪、采样时刻、自动阶段未知、五只重点与详情分栏。",
 );

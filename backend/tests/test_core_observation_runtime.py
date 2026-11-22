@@ -19,7 +19,7 @@ def local(ws,monkeypatch):
     monkeypatch.setattr(domain,'today',lambda:day)
     monkeypatch.setattr(preparation,'_head',lambda _:dict(head))
     monkeypatch.setattr(preparation,'_source_sql',lambda *_:'b'*64)
-    monkeypatch.setattr(sampling,'_calendar',lambda *_:dict(receipt))
+    monkeypatch.setattr(sampling,'_calendar',lambda *_a,**_k:dict(receipt))
     monkeypatch.setattr(core,'get_market',lambda:market)
     runtime._next_checks.clear();runtime._completed.clear()
     calls=[]
@@ -96,7 +96,7 @@ def test_pool_and_source_revision_change_trigger_new_small_plan(local):
 
 
 def test_missing_calendar_is_unknown_not_guessed_or_requested(local,monkeypatch):
-    monkeypatch.setattr(sampling,'_calendar',lambda *_:None)
+    monkeypatch.setattr(sampling,'_calendar',lambda *_a,**_k:None)
     result=runtime.idle_maintenance(at=at(local,'10:00'),monotonic=0)
     assert result['session']['state']=='calendar_unknown' and len(local[-1])==1
 
@@ -125,7 +125,7 @@ def test_runtime_protected_today_pool_real_worker_engine_and_api(env,monkeypatch
     monkeypatch.setattr(metadata,'_master',lambda *_:{'003002.SZ':{'instrument_id':'003002.SZ','name':'新核心研究','kind':'stock'}})
     monkeypatch.setattr(market,'actions_for_instruments',lambda ids:{s:[] for s in ids},raising=False)
     receipt={'date':day,'state':'ready','source_id':'fuyao','source_sha256':'a'*64,'days':market.days}
-    monkeypatch.setattr(sampling,'_calendar',lambda *_:receipt)
+    monkeypatch.setattr(sampling,'_calendar',lambda *_a,**_k:receipt)
     runtime._next_checks.clear();runtime._completed.clear()
     observed=datetime.fromisoformat(day+'T10:00:00').replace(tzinfo=domain.CHINA)
     result=runtime.idle_maintenance(at=observed,monotonic=0)
@@ -171,8 +171,11 @@ def test_existing_projection_invalidates_changed_source_text_semantics(env,monke
     view=client.get('/api/v1/core-observation',params={'date':day}).json()
     source=view['source']
     state={'head':head,'guard_input':{'pool_basis':view['snapshot']['pool_sha256'],
-        'source_sql':source['sql_inputs_sha256']},'cache':{
-        'code_sha256':{'core_observation_engine.py':source['engine_source_sha256']},
+        'source_sql':source['sql_inputs_sha256'],'classification_sql':source['classification']['catalog_sha256']},'cache':{
+        'code_sha256':{'core_observation_engine.py':source['engine_source_sha256'],
+            'core_observation_policy.py':source['attention_policy_sha256'],
+            'core_observation_topics.py':source['classification']['algorithm_sha256'],
+            'core_observation_auction.py':source['auction_summary_sha256']},
         'suspensions_sha256':source.get('suspensions_sha256'),
         'discovery_fingerprint':source.get('discovery_source_fingerprint')}}
     assert runtime._existing(state,day) is True

@@ -1,6 +1,6 @@
 import { useState } from "react";
 import type { FormEvent } from "react";
-import { Plus, Save, X } from "lucide-react";
+import { Clock3, Plus, Save, X } from "lucide-react";
 import InstrumentSearch from "../../components/InstrumentSearch";
 import DatePicker from "../../components/DatePicker";
 import { ErrorBox, Loading, Modal } from "../../components/UI";
@@ -21,6 +21,7 @@ import type {
   ResearchPath,
 } from "./coreObservationApi";
 import {
+  attentionAssessment,
   discoverySeed,
   lifecycleLabels,
   pathLabels,
@@ -412,6 +413,31 @@ function EventHistory({ item }: { item: PoolItem }) {
   );
 }
 
+export function CoreEvaluationProgress({ item }: { item: PoolItem }) {
+  const assessment = attentionAssessment(item);
+  return (
+    <div
+      className="core-evaluation-progress"
+      role="status"
+      data-state={assessment.state}
+    >
+      <Clock3 size={16} aria-hidden="true" />
+      <div>
+        <strong>{assessment.label}</strong>
+        <p>
+          {assessment.reasons[0] ||
+            "资料已保存，等待唯一worker准备真实行情背景与结构评估；完成后自动更新重点、候补或风险状态。"}
+        </p>
+        <small>
+          {text(assessment.basis_date)
+            ? `评估依据 ${text(assessment.basis_date)}`
+            : "下一步：准备来源 → 核验结构 → 更新观察层级"}
+        </small>
+      </div>
+    </div>
+  );
+}
+
 export default function CorePoolEditor({
   date,
   initialId,
@@ -487,6 +513,7 @@ export default function CorePoolEditor({
         <p className="core-note">
           这里读取当前维护版本，不改写已冻结的历史快照。观察优先级与核心历史、价格条件、参与资格分别记录。
         </p>
+        {item && <CoreEvaluationProgress item={item} />}
         {pool.loading && <Loading />}
         {pool.error && <ErrorBox message={pool.error} retry={pool.reload} />}
         {saved && (
@@ -511,7 +538,7 @@ export default function CorePoolEditor({
               setUseDiscovery(false);
               if (id) setSelected(id);
               setSaved(
-                "已追加研究资料；历史冻结结果保持原貌，新资料在真实已知日期后参与后续研究。",
+                "已保存 · 待系统评估。唯一worker将准备真实行情背景并核验结构，完成后自动更新重点 / 候补 / 风险；无需逐只开启。",
               );
               pool.reload();
               onSaved();

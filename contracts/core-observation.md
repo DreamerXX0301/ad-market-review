@@ -47,7 +47,7 @@ worker冻结池成员修订、行情head、发布回执与来源指纹，事务�
 
 ## 判断、方向与发现建议
 
-纯引擎不访问市场或数据库。候选保留维护身份与事实，新增 `analysis.selection`（thesis、hypothesis_state、why_now、role_evidence、not_established），以及analysis的support、counter、falsification、participation、retention、process；另有 `plan`（生成/依据/目标日期、scenarios、confirm、invalidate、peers）。价位必须可比且窗口按严格市场日完整；前5日低、前20日高、固定MA10等是观察参照，非经过收益验证的买卖规则或最大亏损保证。
+纯引擎不访问市场或数据库。候选保留维护身份与事实，新增 `analysis.selection`（thesis、hypothesis_state、why_now、role_evidence、not_established），以及analysis的support、counter、falsification、participation、retention、process；另有 `plan`（生成/依据/目标日期、scenarios、confirm、falsification_reference、peers/peer_group）。价位必须可比且窗口按严格市场日完整；前5日低、前20日高、固定MA10等是观察参照，非经过收益验证的买卖规则或最大亏损保证。
 
 候选 `board_status.source_text` 保留同日来源的几天几板描述，字段为 `{label,state,source_date,reason,window_sessions,limit_up_count,source_path}`（附source）。仅正式收盘已核sealed、同日原价和正成交量、完整事件身份/日期/价格与非隔离父记录匹配时使用已有 `retained_proof/source_board_events/board_text_for`；state为reported时只是来源文本，不等同连续高度。冲突为conflict、缺档为unknown，绝不由高度或日线推算N天M板；保护期无同源日期参照时保持unknown，不冷读补充历史。此展示版本纳入派生缓存指纹，不增加来源扫描或改变来源SHA闭包。
 
@@ -59,9 +59,9 @@ worker冻结池成员修订、行情head、发布回执与来源指纹，事务�
 
 ## 自动纳入、阶段与可选纠正
 
-自动账本版本 `core-observation-automation-v1`，沿用049的不可变事件表，不修改旧迁移或增加schema。仅唯一worker在空闲本地准备后同步，HTTP不触发。自动纳入日和knowledge_date均为实际服务日；旧依据日的发现不能回填旧已知池。同步前核验实际CAS、行情head、SQL/题材修订、发现算法、发现ID/指纹及事实引擎SHA；已有阶段仅来自同池修订的事实投影。盘中pending发现不能借同head旧发现绕过保护。
+自动账本版本 `core-observation-automation-v2`（旧v1事件继续保留），沿用049的不可变事件表，不修改旧迁移或增加schema。仅唯一worker在空闲本地准备后同步，HTTP不触发。自动纳入日和knowledge_date均为实际服务日；旧依据日的发现不能回填旧已知池。同步前核验实际CAS、行情head、SQL/题材修订、发现算法、发现ID/指纹及事实引擎SHA；已有阶段仅来自同池修订的事实投影。盘中pending发现不能借同head旧发现绕过保护。
 
-重点范围为主板最多5、创业板独立最多2；分别预留情绪/趋势3+2和1+1名额，重复去重后补余位，归档不自动复活。自动活动档案最多20、全池最多200；受限时不删除旧档案或悄悄截断证据，返回 `capacity_state/skipped_capacity_count/reason`。退出本轮重点的旧对象以retained继续观察。
+发现批次最多30条全部作为候选持续核验；不再用主板3+2、创业板1+1或自动活动20条限制截掉候选。全档案仍最多200，满额时明确capacity/skipped原因，不删除旧档案或复活归档。重点资格由同依据日结构证据决定，可以超过5；首页默认展示5条可展开，主板分钟采样独立最多5只。退出重点以retained继续风险跟踪。
 
 池条目增加只读 `management=automatic/manual`、`automation` 和 `observation_priority=focus/retained`。automation保存version、basis_date、source_fingerprint、stage/state/reasons/evidence、previous、failure及priority。人工API仍仅接收原研究字段，不允许伪造自动来源；纠正自动档案时由服务保留自动身份及原observation_priority并记manual_override_date。当日及行情依据尚未超过纠正日时保留纠正，新的依据日才重新核验。候选 `analysis.stage` 公开code/label/state/basis_date/reasons/evidence/previous/failure/context/boundary；人工纠正标manual_override，原自动结果另存automatic_assessment。`repair` 是新增研究阶段，unknown不回退成人工旧标签。
 
@@ -79,7 +79,7 @@ worker冻结池成员修订、行情head、发布回执与来源指纹，事务�
 
 顶层 `briefing` 为系统基于冻结事实生成的有界说明，用户不需要填写观察理由、阶段或预案。包含version/date/basis_date/state/headline/focus/directions/sections/gaps/source_notice以及requires_manual_writing=false；sections为intraday、after_close、next_session，每项有title/status/summary/items。next_session只使用严格下一交易日next_trade_date，旧当日计划target_date保持原义；竞价必须取得目标日严格前日收盘及公司行动，旧依据不自动充当前收。个股item点名instrument_id/name/direction，给assessment、repair/downside/stabilization、watch_next、levels、peers、evidence_date/current_evidence/priority。修复、下跌风险、止跌分别列证据状态、原因及下一核验条件；可比价位保留原形成日与口径，不把规则参照说成已验证买卖阈值。
 
-当今日新建研究身份尚无当日事实投影，但已发布旧行情可核验时，唯一worker可生成顶层 `research_background:{version,date,basis_date,candidates,market,briefing,source,source_fingerprint,content_sha256,...}`。它只存业务SQLite的 `core-observation-background-v1` 运行投影，最大512KiB、最多5只主板重点+2只创业板观察+3只降级风险；不写daily/session/discovery CAS、不回填依据日已知池，也不作为历史计划。候选 `background_only=true`、`quote.date=basis_date`、`facts.basis_date=basis_date`；严格来源分析放 `basis_analysis`，`analysis.stage` 仍为当前unknown。当前 `no_snapshot/candidates=[]` 不变，`observation_summary` 可携带这些明确标日期的背景候选；三时段总结使用其可核价位和结构说明后续条件，`current_evidence=false`，盘中报价仍须独立的当前有效采样。
+当今日新建研究身份尚无当日事实投影，但已发布旧行情可核验时，唯一worker可生成顶层 `research_background:{version,date,basis_date,candidates,market,briefing,source,source_fingerprint,content_sha256,...}`。它只存业务SQLite的 `core-observation-background-v1` 运行投影，最大4MiB、全部已知非归档候选及最多3只归档风险（全档案上限200）；不写daily/session/discovery CAS、不回填依据日已知池，也不作为历史计划。候选 `background_only=true`、`quote.date=basis_date`、`facts.basis_date=basis_date`；严格来源分析放 `basis_analysis`，`analysis.stage` 仍为当前unknown。当前 `no_snapshot/candidates=[]` 不变，`observation_summary` 可携带这些明确标日期的背景候选；三时段总结使用其可核价位和结构说明后续条件，`current_evidence=false`，盘中报价仍须独立的当前有效采样。
 
 背景投影的读取和版本摘要只查SQLite；仅 `date==today` 且head、basis、今日池修订、业务来源指纹和内容SHA匹配时可见；依据日题材override摘要同时进入读取guard与今日版本小向量，归类修改立即使旧背景失效。worker计算在事务外，保存短事务内复核日期、来源、池和原子guard。切历史、新日期、换代际或修订池后旧投影不可借用，等待唯一worker重建；读取不准备背景、不联网、不创建任务。
 
@@ -93,7 +93,7 @@ worker冻结池成员修订、行情head、发布回执与来源指纹，事务�
 
 `core_observation_runtime.idle_maintenance()` 在已授权调度及claim后、队列仍空的唯一worker空闲分支运行。每60秒廉价核查head、池/event修订、发布回执、分类、停牌源stat及缓存指纹；未变不重建全市场发现。有queued/running任务或业务锁立即退出，guard在每步及最终SQLite提交内复核，完成时再查新维护，不能吞掉并发变更。先冻结事实，再以短事务同步自动账本；最多两轮本地重建，guard只接受本事务精确before/after修订向量，不把并发人工改动当作自身写入。
 
-09:25—15:05保护期不冷扫描全情绪、完整排名或长历史指标。只复用same-head且源/算法/归类匹配、实际CAS已核验的物化背景；未预热为pending/unknown。小池最多200只，试采名单最多5只优先，其余5只一批，仅读最近31市场日及动作证据；长期指标只有完整同源缓存匹配才复用，否则null。来源核验仍沿用既有签名感知的不可变SHA闭包检查，不承诺冷盘IO或实盘延迟。
+09:25—15:05保护期不冷扫描全情绪、完整排名或长历史指标。只复用same-head且源/算法/归类匹配、实际CAS已核验的物化背景；未预热为pending/unknown。小池最多200只，保护时段试采名单最多5只优先，仅读最近31市场日及动作证据；其余候选在非保护时段按5只一批完整评估；长期指标只有完整同源缓存匹配才复用，否则null。来源核验仍沿用既有签名感知的不可变SHA闭包检查，不承诺冷盘IO或实盘延迟。
 
 完整发现及长历史预热放非保护空闲；同head无新维护时只准备一次。试采启用时，本地准备还让开每分钟00—19秒接收窗和50秒后的下一分钟边界。此让位是调度余量，不是硬实时抢占或时效承诺。`preparation` 是只读运维投影，和sampling、close_result分开。
 
@@ -101,7 +101,7 @@ worker冻结池成员修订、行情head、发布回执与来源指纹，事务�
 
 配置键仍为 `core-observation-sampling-v1`。新建默认关闭、`mode=validation_only`、`selection_mode=automatic_focus`、revision=0、interval_seconds=60、instrument_ids=[]。新PUT完整接收 `{expected_revision,enabled,mode,selection_mode,instrument_ids}`；自动模式不提交逐股名单，固定模式最多5只。旧无selection_mode的已存配置和旧冻结任务保持原固定名单语义，不因升级扩大授权；需用户明确切换才跟随重点。
 
-常规界面只提供「盘中自动观察」总开关和只读有效名单；持续池自动入选/降级/退出与盘后总结不依赖该开关。开启自动模式后，由唯一worker按当日已知主板automatic且focus、未负反馈/退潮/归档的对象冻结每一槽名单和修订，最多5只。已移出重点的对象不进入新批次，新增重点可进入下一槽；旧批次名单永不改写。空池等待，不要求补选或借历史/创业板名单填数。GET设置追加selection_mode、effective_instrument_ids、selection_members、selection_date、selection_state与selection_reason，仅读SQLite、不发任务或取行情。
+常规界面只提供「盘中自动观察」总开关和只读有效名单；持续池自动入选/降级/退出与盘后总结不依赖该开关。开启自动模式后，由唯一worker按当日已知主板system_observation_priority=focus、未负反馈/退潮/归档的对象（含系统独立核验后的手工候选）冻结每一槽名单和修订，最多5只。已移出重点的对象不进入新批次，新增重点可进入下一槽；旧批次名单永不改写。空池等待，不要求补选或借历史/创业板名单填数。GET设置追加selection_mode、effective_instrument_ids、selection_members、selection_date、selection_state与selection_reason，仅读SQLite、不发任务或取行情。
 
 启用仍核验正式行情、来源配置和唯一worker可用性；保存只登记配置意图，不立即采样。自动模式的持续授权允许唯一worker在当日08:30—15:00空闲时准备一次有界日历任务，复用已有已核回执；失败、超时或显式取消/暂停不重复创建，同日不靠轮询重试。固定旧模式保留原显式日历入口。已核交易日与严格前日head是实际采样前提，缺失则等待并给原因，不能按星期认定交易日。恢复关闭全部模式，旧任务不继续。
 
@@ -141,3 +141,15 @@ list与summary包含 `date/today/server_now_ms/stream_id/latest_sequence/total/u
 `health:{state,label,attention,worker_alive,enabled}` 为纯SQLite当前状态，不写成历史事件、不计未读。正式交易窗口内worker心跳过期可立即显示中断状态；当前来源开关/凭据引用、严格前一交易日、日历和名单未就绪分别等待。非采样时段保持待命，未知日历不猜测交易日。只解最多两档当前参数并与实际成员修订比较，不能用同数量旧名单冒称新范围正常。
 
 恢复保留事件与显式已读，清空worker可替换状态并撤销自动采样授权；下一worker建立新stream与baseline，不重放旧通知。页面首次读取、换日期或换stream仅建立通知基线；后续新sequence才可轻提示，铃铛未读与完整历史仍可查看。声音是可选本地偏好，默认静音，不要求逐股设置。
+
+
+## 候选评估、归属与竞价衔接（schema51）
+
+- 候选投影增加`system_observation_priority`、`attention_assessment`和`attention_order`。assessment区分focus/candidate/risk/insufficient，保留依据日、理由、缺数时保留旧判断的说明；manual原研究字段不被系统改写，手工focus标签不授予系统重点。attention_order按有据修复、加速、结构保持、缺数保留、候补排列，同类代码稳定破同，不是强度评分或市场核心认证。
+- `attention_selection`显示首页/分钟各5的独立限制及全池状态数量。`sampling.selection_exclusions`给每只未采样原因；分钟满额不产生重点退出提醒，逻辑重点变更独立留存。旧fixed授权不扩大。
+- 唯一worker在非保护时段按5只批次评估全池，保护时段仅对最多5只优先对象加载31日；其余身份保留pending，不把保护时段的局部资料当完整评估。已核背景可复用。API读取只用SQLite，不取行情、不推进评估、不打开worker分析库。
+- `candidate.classification`含行业/概念来源代码、归属依据日、来源快照日、成员观测日与覆盖状态。只用指定日留存目录，不用较新快照回填；归属缺档只让归属unknown，不清空已核报价。概要可隐藏交易资格标签，完整items仍可展开。
+- 卡片价格与涨幅使用同一quote/basis；不能解析研究理由里的数字充作报价。`close_summary`按日线阶段、板况原件和量能分别说明，不由收涨停推定大烂板、秒板或盘中承接。市场情绪与个股阶段独立。
+- 完整价位证伪集中存analysis.falsification（背景为basis_analysis）；plan通过falsification_reference引用，不重复大段证据。plan.peers只列4个固定对照，peer_count/peers_truncated说明范围，完整组仍在directions及peer_group可查。
+- `auction`与独立`GET /auction`返回所选日plans/results及真实已生成的next_plans。`GET/PUT /auction/settings`使用独立配置和expected_revision/expected_auction_revision，默认关闭，最多跟随5只；不改原全局竞价开关。触发、确认、失效按有来源的price/percent/volume/direction/minute_hold/data_availability分类条件成对展示，终态对照保留met/not_met/unknown与原依据。
+- 具体竞价冻结、同股同形态真实历史Q25–Q75研究范围、无样本时结构门槛及结果提醒遵循[竞价契约](auction-snapshots.md)。历史不足不写固定+3/+6%预测；9:30开盘价不作为9:25终态，缺终态只提醒资料状态。标准恢复将核心竞价enabled置false并递增授权修订，原不可变预案和结果保留。

@@ -81,3 +81,21 @@ def alert_summary():
 def read_alerts(payload: dict = Body(...)):
     from app.services.core_observation_alerts import mark_read
     return mark_read(payload)
+
+
+@router.get('/auction')
+def auction(date: str | None = None):
+    from app.services.core_observation_auction import read_view
+    return read_view(date)
+
+
+@router.get('/auction/settings')
+def auction_settings():
+    from app.services.core_observation_auction import read_settings
+    return read_settings()
+
+
+@router.put('/auction/settings')
+def save_auction_settings(payload: dict = Body(...)):
+    from app.services.core_observation_auction import save_settings
+    return save_settings(payload)

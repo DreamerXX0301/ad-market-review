@@ -3,6 +3,7 @@ import { createStockNavigation } from "../../components/stockNavigation";
 import { stockExtraMetrics } from "../../components/stockExtraMetrics";
 import type {
   Candidate,
+  CoreClassificationItem,
   DiscoveryItem,
   DiscoverySeed,
   CoreRecord,
@@ -112,19 +113,257 @@ export function candidateStage(candidate: Candidate) {
       reason: lines(stage.reasons).join("；"),
     };
   return {
-    code: candidate.lifecycle,
-    label: lifecycleLabels[candidate.lifecycle] || "待核验",
+    code: candidate.management === "manual" ? "unknown" : candidate.lifecycle,
+    label:
+      candidate.management === "manual"
+        ? "待系统评估"
+        : lifecycleLabels[candidate.lifecycle] || "待核验",
     basis: "",
     reason: "人工研究阶段；系统阶段尚未核验。",
   };
 }
 
-/** Keep the worker's frozen order; retained failures remain reachable without filling the focus list. */
-export function focusedCandidates(candidates: Candidate[], limit = 5) {
+export type CoreTone = "positive" | "negative" | "caution" | "unknown" | "info";
+export type CorePoolStatus =
+  "all" | "focus" | "candidate" | "risk" | "insufficient";
+export function attentionAssessment(candidate: Candidate) {
+  const value = record(candidate.attention_assessment);
+  const assessment = text(value.state)
+    ? value
+    : candidate.management === "automatic"
+      ? record(record(candidate.automation).assessment)
+      : {};
+  const state = ["focus", "candidate", "risk", "insufficient"].includes(
+    text(assessment.state),
+  )
+    ? text(assessment.state)
+    : "insufficient";
+  return {
+    ...assessment,
+    state,
+    basis_date: text(assessment.basis_date),
+    label:
+      text(assessment.label) ||
+      (candidate.management === "automatic" ? "结构资料待核验" : "待系统评估"),
+    reasons: lines(assessment.reasons),
+    tone: (state === "risk"
+      ? "negative"
+      : state === "focus"
+        ? "positive"
+        : state === "candidate"
+          ? "caution"
+          : "unknown") as CoreTone,
+  };
+}
+export function observationPriority(candidate: Candidate) {
+  return (
+    candidate.system_observation_priority ||
+    candidate.observation_priority ||
+    (candidate.management === "manual" ? "retained" : "focus")
+  );
+}
+/** A worker-provided order is deterministic; the browser does not score stocks. */
+export function orderedCandidates(candidates: Candidate[]) {
+  if (
+    !candidates.every(
+      (item) =>
+        Array.isArray(item.attention_order) &&
+        item.attention_order.length > 0 &&
+        item.attention_order.every(
+          (part) => typeof part === "string" || finite(part),
+        ),
+    )
+  )
+    return [...candidates];
   return candidates
+    .map((item, index) => ({ item, index }))
+    .sort((a, b) => {
+      const left = a.item.attention_order,
+        right = b.item.attention_order;
+      if (!Array.isArray(left) || !Array.isArray(right))
+        return a.index - b.index;
+      for (let i = 0; i < Math.max(left.length, right.length); i++) {
+        if (left[i] === right[i]) continue;
+        if (typeof left[i] === "number" && typeof right[i] === "number")
+          return (left[i] as number) - (right[i] as number);
+        return String(left[i] ?? "").localeCompare(String(right[i] ?? ""));
+      }
+      return a.index - b.index;
+    })
+    .map(({ item }) => item);
+}
+/** Homepage length is presentation only, independent of qualification/sampling. */
+export function focusedCandidates(candidates: Candidate[], limit = 5) {
+  return orderedCandidates(candidates)
     .filter((candidate) => candidate.lifecycle !== "archived")
-    .filter((candidate) => candidate.observation_priority !== "retained")
+    .filter((candidate) => observationPriority(candidate) === "focus")
     .slice(0, limit);
+}
+export function attentionMatches(candidate: Candidate, status: CorePoolStatus) {
+  return (
+    status === "all" ||
+    (status === "focus"
+      ? candidate.lifecycle !== "archived" &&
+        observationPriority(candidate) === "focus"
+      : attentionAssessment(candidate).state === status)
+  );
+}
+
+/** Price and percentage must share the caller's verified market basis. */
+export function candidateQuote(candidate: Candidate, basis: string) {
+  const quote = candidate.quote;
+  return isCalendarDate(basis) &&
+    quote?.date === basis &&
+    finite(quote.close) &&
+    quote.close > 0
+    ? quote
+    : null;
+}
+export function classificationItems(
+  candidate: Candidate,
+  basis: string,
+): CoreClassificationItem[] {
+  const value = candidate.classification;
+  if (
+    !value ||
+    value.version !== "core-observation-classification-v1" ||
+    value.state !== "known" ||
+    value.date !== basis ||
+    value.quote_date !== basis ||
+    !isCalendarDate(basis) ||
+    value.source_snapshot_day !== basis ||
+    !Array.isArray(value.items)
+  )
+    return [];
+  return value.items.filter(
+    (item) =>
+      ["industry", "concept"].includes(item.kind) &&
+      !!item.name &&
+      !!item.source_code &&
+      isCalendarDate(item.source_observed_date) &&
+      item.source_observed_date <= basis,
+  );
+}
+export function featuredClassifications(items: CoreClassificationItem[]) {
+  const concepts = items.filter(
+    (item) =>
+      item.kind === "concept" &&
+      !(
+        item.source === "fuyao" &&
+        ["融资融券", "深股通", "沪股通"].includes(item.name)
+      ),
+  );
+  return [
+    ...items.filter((item) => item.kind === "industry").slice(0, 1),
+    ...concepts.slice(0, 2),
+  ];
+}
+export function stageTone(code: string): CoreTone {
+  return ["focus", "repair", "acceleration"].includes(code)
+    ? "positive"
+    : ["negative_feedback", "ebb", "archived"].includes(code)
+      ? "negative"
+      : ["trial", "divergence", "pending"].includes(code)
+        ? "caution"
+        : "unknown";
+}
+export function signalTone(kind: string, state: string): CoreTone {
+  if (
+    ["unknown", "unavailable", "data_gap", "insufficient", ""].includes(state)
+  )
+    return "unknown";
+  if (state === "not_observed") return "negative";
+  if (
+    ["pending", "waiting", "conditional", "unconfirmed", "candidate"].includes(
+      state,
+    )
+  )
+    return "caution";
+  return kind === "downside" ? "negative" : "positive";
+}
+export function samplingStatus(
+  candidate: Candidate,
+  sampling: CoreRecord | undefined,
+  date: string,
+) {
+  const value = record(sampling),
+    selection = record(value.selection);
+  if (value.state === "historical") {
+    const retained = rows(value.samples).some(
+      (item) => record(item.quote).instrument_id === candidate.instrument_id,
+    );
+    return {
+      label: retained ? "已有历史分钟样本" : "历史分钟未留存",
+      reason: "仅查询所选日已留存证据；当前分钟配置不回填历史名单或行情。",
+      tone: "unknown" as CoreTone,
+    };
+  }
+  const selectionDate =
+    text(value.selection_date) ||
+    text(selection.selection_date) ||
+    text(selection.date);
+  const symbols = Array.isArray(value.effective_instrument_ids)
+    ? value.effective_instrument_ids
+    : Array.isArray(selection.effective_instrument_ids)
+      ? selection.effective_instrument_ids
+      : [];
+  const members = rows(
+    value.selection_members || selection.selection_members || value.members,
+  );
+  const selected =
+    symbols.includes(candidate.instrument_id) ||
+    members.some((item) => item.instrument_id === candidate.instrument_id);
+  const exclusions = rows(
+    value.selection_exclusions || value.exclusions || selection.exclusions,
+  );
+  const excluded = exclusions.find(
+    (item) => item.instrument_id === candidate.instrument_id,
+  );
+  if (selectionDate && selectionDate !== date)
+    return {
+      label: "分钟名单待刷新",
+      reason: `当前名单日期 ${selectionDate}，不能作为${date}采样资格。`,
+      tone: "unknown" as CoreTone,
+    };
+  if (selected)
+    return {
+      label:
+        record(value.settings).enabled === false
+          ? "已列名单 · 采样关闭"
+          : "已列分钟名单",
+      reason:
+        text(value.reason) ||
+        text(value.selection_reason) ||
+        "有效采样窗口内按独立分钟开关运行。",
+      tone: "info" as CoreTone,
+    };
+  if (excluded)
+    return {
+      label: "未入分钟名单",
+      reason: text(excluded.reason) || "本档未列入分钟采样。",
+      tone: "caution" as CoreTone,
+    };
+  if (candidate.scope !== "mainboard_core")
+    return {
+      label: "独立套利观察",
+      reason: "当前分钟采样仅覆盖主板重点，套利对象保留独立研究。",
+      tone: "info" as CoreTone,
+    };
+  if (
+    observationPriority(candidate) !== "focus" ||
+    candidate.lifecycle === "archived"
+  )
+    return {
+      label: "未入分钟名单",
+      reason: "保留候选/风险评估；当前未取得系统重点条件。",
+      tone: "unknown" as CoreTone,
+    };
+  return {
+    label: "分钟名单待核验",
+    reason:
+      "重点资格与分钟上限分开；以服务端本档名单和原因核验，未列名不代表未评估。",
+    tone: "unknown" as CoreTone,
+  };
 }
 export const record = (value: unknown): CoreRecord =>
   value !== null && typeof value === "object" && !Array.isArray(value)
@@ -211,6 +450,7 @@ export function filterCandidates(
     path: string;
     archived: boolean;
     query: string;
+    basis?: string;
   },
 ) {
   const query = filters.query.trim().toLocaleLowerCase();
@@ -220,7 +460,7 @@ export function filterCandidates(
       (!filters.path || row.paths.includes(filters.path as ResearchPath)) &&
       (filters.archived || row.lifecycle !== "archived") &&
       (!query ||
-        `${row.name} ${row.instrument_id} ${row.direction} ${row.batch}`
+        `${row.name} ${row.instrument_id} ${row.direction} ${row.batch} ${(filters.basis ? classificationItems(row, filters.basis) : []).map((item) => item.name).join(" ")}`
           .toLocaleLowerCase()
           .includes(query)),
   );

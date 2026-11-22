@@ -547,6 +547,11 @@ def _tick_core_alerts():
         worker_tick()
     except Exception as error:
         logger.warning('核心观察提醒稍后核验 %s', type(error).__name__)
+    try:
+        from app.services.core_observation_auction import worker_results
+        worker_results()
+    except Exception as error:
+        logger.warning('核心竞价对照稍后核验 %s', type(error).__name__)
 
 
 def run(once=False):
@@ -625,6 +630,13 @@ def run(once=False):
                     tick()
                 except Exception as error:
                     logger.warning('自动竞价计划核验稍后重试 %s',type(error).__name__)
+                job=tasks.claim_next(owner)
+            if not job:
+                try:
+                    from app.services.core_observation_auction import tick_automatic as tick_core_auction
+                    tick_core_auction()
+                except Exception as error:
+                    logger.warning('核心竞价独立计划核验稍后重试 %s',type(error).__name__)
                 job=tasks.claim_next(owner)
             if not job:
                 try:

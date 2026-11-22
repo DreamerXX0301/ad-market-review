@@ -1,5 +1,6 @@
 import { useId, useState } from "react";
 import { num } from "../../lib/format";
+import { CoreSemanticText, CoreStatusMark } from "./CoreSemanticText";
 import type {
   CoreBriefingPeriod,
   CoreObservationView,
@@ -11,6 +12,7 @@ import {
   lines,
   record,
   rows,
+  signalTone,
   text,
 } from "./coreObservationPresentation";
 import "./CoreObservationBriefs.css";
@@ -47,12 +49,20 @@ export function systemObservationFor(
   );
 }
 
-function BriefLines({ value }: { value: unknown }) {
+function BriefLines({
+  value,
+  tone = "info",
+}: {
+  value: unknown;
+  tone?: import("./coreObservationPresentation").CoreTone;
+}) {
   const values = lines(value);
   return values.length ? (
     <ul>
       {values.map((item, index) => (
-        <li key={index}>{item}</li>
+        <li key={index}>
+          <CoreSemanticText value={item} tone={tone} />
+        </li>
       ))}
     </ul>
   ) : null;
@@ -104,7 +114,7 @@ export function CoreCandidateBrief({
         </p>
       )}
       <p className="core-selected-assessment">
-        {text(item.assessment) || text(item.summary)}
+        <CoreSemanticText value={text(item.assessment) || text(item.summary)} />
       </p>
       {item.observation_role === "retained_risk" && (
         <p className="core-selected-risk-note">
@@ -117,8 +127,17 @@ export function CoreCandidateBrief({
           return (
             <section key={key} data-kind={key} data-state={text(signal.state)}>
               <h4>{title}</h4>
-              <strong>{text(signal.label) || "待核验"}</strong>
-              {text(signal.reason) && <p>{text(signal.reason)}</p>}
+              <CoreStatusMark tone={signalTone(key, text(signal.state))}>
+                {text(signal.label) || "待核验"}
+              </CoreStatusMark>
+              {text(signal.reason) && (
+                <p>
+                  <CoreSemanticText
+                    value={text(signal.reason)}
+                    tone={signalTone(key, text(signal.state))}
+                  />
+                </p>
+              )}
             </section>
           );
         })}
@@ -133,7 +152,10 @@ export function CoreCandidateBrief({
           {signals.map(({ key, title }) => (
             <section key={key} data-kind={key}>
               <h4>{title}确认条件</h4>
-              <BriefLines value={record(item[key]).confirm} />
+              <BriefLines
+                value={record(item[key]).confirm}
+                tone={key === "downside" ? "negative" : "caution"}
+              />
             </section>
           ))}
         </div>
@@ -265,7 +287,9 @@ function BriefItem({
               const signal = record(item[key]);
               return (
                 <span key={key} data-kind={key} data-state={text(signal.state)}>
-                  {title}：{text(signal.label) || "待核验"}
+                  <CoreStatusMark tone={signalTone(key, text(signal.state))}>
+                    {title}：{text(signal.label) || "待核验"}
+                  </CoreStatusMark>
                 </span>
               );
             })}
@@ -298,10 +322,22 @@ function BriefItem({
                 data-state={text(signal.state)}
               >
                 <h4>
-                  {title} · {text(signal.label) || "待核验"}
+                  <CoreStatusMark tone={signalTone(key, text(signal.state))}>
+                    {title} · {text(signal.label) || "待核验"}
+                  </CoreStatusMark>
                 </h4>
-                {text(signal.reason) && <p>{text(signal.reason)}</p>}
-                <BriefLines value={signal.confirm} />
+                {text(signal.reason) && (
+                  <p>
+                    <CoreSemanticText
+                      value={text(signal.reason)}
+                      tone={signalTone(key, text(signal.state))}
+                    />
+                  </p>
+                )}
+                <BriefLines
+                  value={signal.confirm}
+                  tone={key === "downside" ? "negative" : "caution"}
+                />
               </section>
             );
           })}
@@ -374,9 +410,7 @@ export default function CoreObservationBriefs({
     (item) =>
       !text(item.evidence_date) || text(item.evidence_date) <= view.date,
   );
-  const mainboard = items
-    .filter((item) => item.scope === "mainboard_core")
-    .slice(0, 5);
+  const mainboard = items.filter((item) => item.scope === "mainboard_core");
   const growth = items
     .filter((item) => item.scope === "growth_arbitrage")
     .slice(0, 2);

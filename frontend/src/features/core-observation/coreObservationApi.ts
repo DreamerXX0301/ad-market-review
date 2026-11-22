@@ -11,6 +11,43 @@ export type Lifecycle =
   | "ebb"
   | "archived";
 export type CoreRecord = Record<string, unknown>;
+export type CoreAttentionAssessment = {
+  version: string;
+  state: "focus" | "candidate" | "risk" | "insufficient";
+  label: string;
+  basis_date: string;
+  reasons: string[];
+  evidence?: CoreRecord[];
+  core_status: "unverified";
+  priority_held?: boolean;
+};
+export type CoreClassificationItem = {
+  topic_id: string;
+  name: string;
+  kind: "industry" | "concept";
+  source: string | null;
+  source_code: string;
+  source_observed_date: string;
+  members_complete: boolean | null;
+  historical_membership: boolean | null;
+  classification_level?: number;
+};
+export type CoreClassification = {
+  version: string;
+  date: string;
+  quote_date: string;
+  state: "known" | "unknown";
+  source_snapshot_id?: string | null;
+  source_snapshot_day?: string | null;
+  source_sha256?: string | null;
+  source_descriptor_sha256?: string | null;
+  content_sha256?: string;
+  items: CoreClassificationItem[];
+  total_count?: number;
+  truncated?: boolean;
+  reason?: string;
+  scope?: string;
+};
 export type CoreBriefingPeriod = "intraday" | "after_close" | "next_session";
 export type CoreBriefingSection = {
   title: string;
@@ -62,6 +99,9 @@ export type PoolItem = ResearchInput & {
   management?: "automatic" | "manual";
   automation?: CoreRecord;
   observation_priority?: "focus" | "retained";
+  system_observation_priority?: "focus" | "retained";
+  attention_assessment?: CoreAttentionAssessment;
+  attention_order?: (number | string)[];
 };
 export type DiscoveryItem = {
   instrument_id: string;
@@ -100,6 +140,29 @@ export type Candidate = PoolItem & {
   participation_eligible?: boolean;
   participation_reason?: string;
   close?: CoreRecord | null;
+  close_summary?: CoreRecord | null;
+  classification?: CoreClassification;
+};
+export type CoreAuctionSettings = {
+  version: string;
+  enabled: boolean;
+  revision: number;
+  max_stocks: number;
+  auction_revision: number;
+  auction_enabled: boolean;
+  instrument_ids: string[];
+  scope?: string;
+};
+export type CoreAuctionView = {
+  version: string;
+  date: string;
+  settings: CoreAuctionSettings;
+  plans: CoreRecord[];
+  next_target_date?: string | null;
+  next_plans: CoreRecord[];
+  results: CoreRecord[];
+  run?: CoreRecord | null;
+  reason?: string;
 };
 export type CoreObservationView = {
   version: string;
@@ -151,6 +214,7 @@ export type CoreObservationView = {
   source?: CoreRecord;
   reason?: string;
   briefing?: CoreBriefing;
+  auction?: CoreAuctionView;
 };
 export type PoolResponse = {
   date: string;

@@ -627,3 +627,29 @@
 .core-brief-disclosure[open] > summary .core-brief-disclosure-open {
   display: inline;
 }
+
+/* State words and icons carry meaning; paragraphs retain a quiet reading color. */
+.core-brief-signal-tags > span {
+  color: var(--text);
+  background: var(--surface2);
+}
+.core-selected-signals > section:has(.core-status-mark[data-tone="positive"]),
+.core-brief-evidence-grid
+  > section:has(.core-status-mark[data-tone="positive"]) {
+  border-left-color: var(--red);
+}
+.core-selected-signals > section:has(.core-status-mark[data-tone="negative"]),
+.core-brief-evidence-grid
+  > section:has(.core-status-mark[data-tone="negative"]) {
+  border-left-color: var(--green);
+}
+.core-selected-signals > section:has(.core-status-mark[data-tone="caution"]),
+.core-brief-evidence-grid
+  > section:has(.core-status-mark[data-tone="caution"]) {
+  border-left-color: var(--amber);
+}
+.core-selected-signals > section:has(.core-status-mark[data-tone="unknown"]),
+.core-brief-evidence-grid
+  > section:has(.core-status-mark[data-tone="unknown"]) {
+  border-left-color: var(--muted);
+}

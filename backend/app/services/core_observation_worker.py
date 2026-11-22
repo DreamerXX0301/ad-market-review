@@ -14,13 +14,15 @@ import os
 import re
 from pathlib import Path
 
-from app.core import connect, digest, dumps, new_id, now_ms, published_dir
+from app.core import connect, digest, dumps, hash_file, new_id, now_ms, published_dir
 from app.services import core_observation as domain
 from app.services.increment_access import require_business_unlocked
 
 MAX_FILE_BYTES = 8 * 1024 * 1024
 BOARD_SOURCE_TEXT_VERSION = 'core-source-board-text-v1'
 NEXT_SESSION_CALENDAR_VERSION = 'core-next-session-calendar-v1'
+EVALUATION_VERSION = 'core-candidate-evaluation-v2'
+PROTECTED_HISTORY_LIMIT = 5
 
 
 def _head(connection):
@@ -82,6 +84,10 @@ def _freeze(head):
         if _head(connection) != head:
             raise ValueError('核心观察来源已变化')
         pool = domain.pool_at(connection, day)
+        prior = domain.previous_attention(connection,day,pool)
+        for item in pool:
+            if item.get('management')=='manual' and item['instrument_id'] in prior:
+                item.update(prior[item['instrument_id']])
         sql_sha = _source_sql(connection, head)
         calendar_proof = _next_session_calendar_proof(connection, head)
     if (calendar_proof and calendar_proof['kind'] == 'frozen_projection'
@@ -221,6 +227,11 @@ def publish_observation_snapshot(payload, frozen, *, guard):
             if ('next_session_calendar_proof' in frozen
                     and _next_session_calendar_proof(connection, head) != frozen['next_session_calendar_proof']):
                 raise ValueError('核心观察准备期间下一交易日日历依据已变化')
+            classification_guard = frozen.get('classification_source_guard')
+            if classification_guard:
+                from app.services.core_observation_topics import classification_source_sql
+                if classification_source_sql(connection, classification_guard['date']) != classification_guard['catalog_sha256']:
+                    raise ValueError('核心观察准备期间行业概念来源已变化')
             discovery_guard = frozen.get('discovery_source_guard')
             if discovery_guard:
                 from app.services.core_observation_discovery import _override_sha
@@ -244,7 +255,9 @@ def publish_observation_snapshot(payload, frozen, *, guard):
     except BaseException:
         _discard_unreferenced(file)
         raise
-    return {'snapshot_id': snapshot_id, 'date': day, 'file': file, 'input_sha256': input_sha}
+    from app.services.core_observation_auction import publish_plans
+    plans = publish_plans(payload, source={'snapshot_id': snapshot_id, 'content_sha256': file['sha256']}, guard=guard)
+    return {'snapshot_id': snapshot_id, 'date': day, 'file': file, 'input_sha256': input_sha, 'auction_plans': plans}
 
 
 def _canonical_day(value):
@@ -313,6 +326,13 @@ def prepare_core_observation(market, head, *, guard, reasoner=None, allow_discov
     engine_file = Path(__file__).with_name('core_observation_engine.py')
     from app.core import hash_file
     engine_sha = hash_file(engine_file) if reasoner is None and engine_file.is_file() else None
+    from app.services.core_observation_policy import VERSION as attention_version, assess, attention_order
+    attention_sha = hash_file(Path(__file__).with_name('core_observation_policy.py'))
+    from app.services.core_observation_topics import prepare_classifications
+    classifications = prepare_classifications(market, head, [p['instrument_id'] for p in frozen['pool']], guard=guard)
+    classification_source = classifications['source']
+    frozen['classification_source_guard'] = {'date': day, 'catalog_sha256': classification_source['catalog_sha256']}
+    auction_sha = hash_file(Path(__file__).with_name('core_observation_auction.py'))
     metadata_cache, metadata_sha = {}, None
     if bounded_session:
         with connect() as connection:
@@ -330,20 +350,25 @@ def prepare_core_observation(market, head, *, guard, reasoner=None, allow_discov
                                  'next_session_calendar_version': NEXT_SESSION_CALENDAR_VERSION,
                                  'next_session_calendar_sha256': digest(plan_calendar) if plan_calendar else None,
                                  'preparation_mode':'bounded_session' if bounded_session else 'complete',
-                                 'metadata_cache_sha256':metadata_sha})
+                                 'metadata_cache_sha256':metadata_sha, 'evaluation_version':EVALUATION_VERSION,
+                                 'attention_policy_version':attention_version,'attention_policy_sha256':attention_sha,
+                                 'classification':classification_source,'auction_summary_sha256':auction_sha})
     if reasoner is None and not _projection_only:
         # Source SHA closure is verified first; no history/metrics work on hits.
         with connect() as connection:
             table, date_column = ('core_observation_session_plan', 'session_date') if session else ('core_observation_snapshot', 'trade_date')
-            cached = connection.execute(f'''SELECT snapshot_id,input_sha256,file_json FROM {table}
+            cached = connection.execute(f'''SELECT snapshot_id,input_sha256,file_json,projection_json FROM {table}
                 WHERE {date_column}=? AND version=? AND market_snapshot_id=? AND primary_snapshot_id=?
                   AND pool_sha256=? AND source_fingerprint=?
                 ORDER BY published_at_ms DESC,snapshot_id DESC LIMIT 1''',
                 (observed_day, domain.VERSION, selected['market_snapshot_id'], selected['primary_snapshot_id'],
                  frozen['pool_sha256'], source_fingerprint)).fetchone()
         if cached and _verified_projection_file(json.loads(cached['file_json'])):
+            from app.services.core_observation_auction import publish_plans
+            plans = publish_plans(json.loads(cached['projection_json']), source={'snapshot_id':cached['snapshot_id'],
+                'content_sha256':json.loads(cached['file_json'])['sha256']}, guard=guard)
             return {'snapshot_id': cached['snapshot_id'], 'date': observed_day, 'file': json.loads(cached['file_json']),
-                    'input_sha256': cached['input_sha256'], 'state': 'cached'}
+                    'input_sha256': cached['input_sha256'], 'state': 'cached', 'auction_plans':plans}
     pool = frozen['pool']
     symbols = [p['instrument_id'] for p in pool]
     previous = calendar[-2] if len(calendar) >= 2 else day
@@ -352,7 +377,7 @@ def prepare_core_observation(market, head, *, guard, reasoner=None, allow_discov
     if bounded_session:
         # Pilot members are read first. No full-universe or long-year warmup.
         priority={symbol:index for index,symbol in enumerate(priority_symbols[:5])}
-        ordered=sorted(symbols,key=lambda symbol:(priority.get(symbol,6),symbol))
+        ordered=sorted(symbols,key=lambda symbol:(priority.get(symbol,6),symbol))[:PROTECTED_HISTORY_LIMIT]
         history_start=calendar[max(0,len(calendar)-31)]
         histories={}
         for offset in range(0,len(ordered),5):
@@ -362,7 +387,7 @@ def prepare_core_observation(market, head, *, guard, reasoner=None, allow_discov
         master=metadata._master(market,day) if symbols else {}
         reader=getattr(market,'actions_for_instruments',None)
         guard()
-        actions=reader(symbols) if symbols and callable(reader) else None
+        actions=reader(ordered) if ordered and callable(reader) else None
         metric_view=metadata._MetricView(market,{},actions,guard)
         unknown_fields=('change_30d_pct','return_ytd_pct','return_mtd_pct','limit_up_30d','limit_up_ytd',
                         'limit_up_1y','last_limit_up_date','sessions_since_limit_up')
@@ -374,7 +399,10 @@ def prepare_core_observation(market, head, *, guard, reasoner=None, allow_discov
         board_proof=None
     else:
         history_start = calendar[max(0, len(calendar)-261)]
-        histories = metadata._histories(market, symbols, history_start, day, guard) if symbols else {}
+        histories = {}
+        for offset in range(0, len(symbols), 5):
+            guard()
+            histories.update(metadata._histories(market, symbols[offset:offset+5], history_start, day, guard))
         quotes = metadata._quotes(histories, day)
         statistics, master, metric_view, reference = metadata._member_statistics(
             market, day, symbols, quotes, supplement, fingerprint, guard) if symbols else ({}, {}, None, {})
@@ -393,7 +421,9 @@ def prepare_core_observation(market, head, *, guard, reasoner=None, allow_discov
         facts = summary_fields({**statistics.get(symbol, {}), **thirty.get(symbol, {})}, identity, day)
         change, change_reason = _daily_change(metric_view, symbol, day, previous, calendar, histories.get(symbol, []), quote)
         facts.update(change_pct=change, change_pct_reason=change_reason)
-        if bounded_session and symbol not in metadata_cache:
+        if bounded_session and symbol not in ordered:
+            facts.update(preparation_state='pending_candidate_evaluation', preparation_reason='保护时段本轮只准备最多5只分钟优先对象；该对象仍留在候选池，结构资料在后续空闲准备。')
+        elif bounded_session and symbol not in metadata_cache:
             facts.update(preparation_state='pending_full_metrics', preparation_reason='保护时段仅核验小池最近31市场日报价；年度/完整板况未预热保持未知。')
         if quote:
             quote['change_pct'] = change
@@ -418,8 +448,11 @@ def prepare_core_observation(market, head, *, guard, reasoner=None, allow_discov
         close = close_for_stock(closing, symbol)
         if close and (not quote or close.get('price') != quote['close']):
             close = None
+        from app.services.core_observation_auction import source_board_process
         candidates.append({**maintained, 'code': symbol[:6], 'name': (identity or {}).get('name') or maintained['name'],
             'identity': flags, 'basis_date': day, 'quote': quote, 'facts': facts, 'history': display_history[-130:], 'close': close,
+            'classification': classifications['by_symbol'][symbol],
+            'board_process': source_board_process(board_proof, symbol, day, quote, close),
             'history_quality': {'comparable': comparable, 'price_basis': history_basis, 'anchor': day,
                                 'reason': history_reason, 'missing_market_dates': gaps},
             'board_status': {'date': day, 'state': (close or {}).get('board_type'),
@@ -442,6 +475,9 @@ def prepare_core_observation(market, head, *, guard, reasoner=None, allow_discov
         'source': {'head': selected, 'input_sha256': digest(inputs), 'pool_sha256': frozen['pool_sha256'],
                    'sql_inputs_sha256': sql_inputs, 'rules_version': domain.VERSION, 'engine_source_sha256': engine_sha, 'board_source_text_version': BOARD_SOURCE_TEXT_VERSION,
                    'kind': frozen.get('kind') or 'daily_close', 'basis_date': day,
+                   'attention_policy_version':attention_version,'attention_policy_sha256':attention_sha,
+                   'classification':classification_source,'auction_summary_sha256':auction_sha,
+                   'evaluation_version':EVALUATION_VERSION,
                    'preparation_mode':'bounded_session' if bounded_session else 'complete',
                    'session_date': observed_day if session else None, 'calendar_sha256': frozen.get('calendar_sha256'),
                    'calendar_receipt': ({key: _session_calendar[key] for key in ('date','state','source_id','source_sha256','days')} if session else None),
@@ -467,6 +503,14 @@ def prepare_core_observation(market, head, *, guard, reasoner=None, allow_discov
                                             source=payload['source'], sampling=payload['sampling'])
         payload = {**payload, **derived, 'market_snapshot_id': selected['market_snapshot_id'],
                    'source_fingerprint': source_fingerprint}
+    for item in payload.get('candidates', []):
+        from app.services.core_observation_auction import build_close_summary
+        item['close_summary'] = build_close_summary(item, payload.get('market'), known_calendar)
+        system_priority, assessment, stage = assess(item, item, day)
+        item['attention_assessment'] = assessment
+        item['system_observation_priority'] = system_priority
+        item['attention_order'] = list(attention_order({**item, 'observation_priority':system_priority,
+            'automation':{**(item.get('automation') or {}),'stage':(stage or {}).get('code'),'assessment':assessment}}))
     if _projection_only:
         _assert_bounded(payload, observed_day)
         guard()
@@ -475,7 +519,7 @@ def prepare_core_observation(market, head, *, guard, reasoner=None, allow_discov
     return result
 
 
-def prepare_research_background(day, head, *, market, guard, bounded_session=False, priority_symbols=()):
+def prepare_research_background(day, head, *, market, guard, bounded_session=False, priority_symbols=(), calendar_receipt=None):
     """Current identities against older real facts, never a historical plan."""
     from copy import deepcopy
     if day != domain.today() or not head or not head['business_date'] < day:
@@ -484,17 +528,43 @@ def prepare_research_background(day, head, *, market, guard, bounded_session=Fal
     with connect() as c:
         c.execute('BEGIN')
         pool = domain.pool_at(c, day)
+        prior = domain.previous_attention(c,day,pool)
+        for item in pool:
+            if item.get('management')=='manual' and item['instrument_id'] in prior:
+                item.update(prior[item['instrument_id']])
         pool_sha = domain.pool_fingerprint(pool)
         sql_sha = _source_sql(c, head)
         business_sha = domain._background_source_sql(c, head)
-    selected = []
-    for scope, limit in (('mainboard_core', 5), ('growth_arbitrage', 2)):
-        selected.extend(sorted([p for p in pool if p['scope'] == scope and p['lifecycle'] not in ('negative_feedback', 'ebb', 'archived')
-            and p.get('observation_priority') != 'retained'], key=lambda p: (p.get('management') != 'automatic', p['instrument_id']))[:limit])
-    ids = {p['instrument_id'] for p in selected}
-    risks = sorted([p for p in pool if p['instrument_id'] not in ids
-        and p['lifecycle'] in ('negative_feedback', 'ebb', 'archived')],
-        key=lambda p: (p['scope'] != 'mainboard_core', p['instrument_id']))[:3]
+        cached_background = domain._read_research_background(c, day, day, pool, head) if bounded_session else None
+        latest_discovery = c.execute('''SELECT discovery_id,source_fingerprint FROM core_observation_discovery
+            WHERE basis_date=? AND market_snapshot_id=? AND primary_snapshot_id=?
+            ORDER BY created_at_ms DESC,discovery_id DESC LIMIT 1''',
+            (head['business_date'],head['market_snapshot_id'],head['primary_snapshot_id'])).fetchone()
+    if cached_background:
+        from app.services.market_suspensions import suspension_revision
+        source = cached_background.get('source') or {}
+        if (source.get('preparation_mode') == 'complete'
+                and source.get('evaluation_version') == EVALUATION_VERSION
+                and source.get('engine_source_sha256') == hash_file(Path(__file__).with_name('core_observation_engine.py'))
+                and source.get('attention_policy_sha256') == hash_file(Path(__file__).with_name('core_observation_policy.py'))
+                and source.get('auction_summary_sha256') == hash_file(Path(__file__).with_name('core_observation_auction.py'))
+                and source.get('suspensions_sha256') == digest(suspension_revision())
+                and latest_discovery and source.get('discovery_id') == latest_discovery['discovery_id']
+                and source.get('discovery_source_fingerprint') == latest_discovery['source_fingerprint']):
+            guard()
+            from app.services.core_observation_auction import publish_plans
+            plans = publish_plans(cached_background, source={'kind':'research_background',
+                'content_sha256':cached_background['content_sha256']}, calendar_receipt=calendar_receipt, guard=guard)
+            return {'state':'cached','date':day,'basis_date':head['business_date'],
+                    'candidate_count':len(cached_background['candidates']),
+                    'content_sha256':cached_background['content_sha256'],'auction_plans':plans}
+    # All current non-archived identities are evaluated, independently of the
+    # five-row homepage and five-symbol quote request. Historical closed cases
+    # remain in the ledger; at most three accompany the active risk review.
+    from app.services.core_observation_policy import attention_order
+    selected = sorted([p for p in pool if p['lifecycle'] != 'archived'], key=attention_order)
+    risks = sorted([p for p in pool if p['lifecycle'] == 'archived'],
+                   key=lambda p: (p['scope'] != 'mainboard_core', p['instrument_id']))[:3]
     selected.extend(risks)
     if not selected:
         return {'state': 'empty', 'date': day, 'basis_date': head['business_date']}
@@ -505,7 +575,7 @@ def prepare_research_background(day, head, *, market, guard, bounded_session=Fal
     value = prepare_core_observation(market, head, guard=guard, allow_discovery_scan=False,
         bounded_session=bounded_session, priority_symbols=priority_symbols, _frozen=frozen, _projection_only=True)
     basis = head['business_date']
-    risk_ids = {item['instrument_id'] for item in risks}
+    risk_ids = {item['instrument_id'] for item in selected if item['lifecycle'] in ('negative_feedback', 'ebb', 'archived')}
     for item in value['candidates']:
         item['basis_analysis'] = deepcopy(item['analysis'])
         item['background_only'] = True
@@ -513,9 +583,16 @@ def prepare_research_background(day, head, *, market, guard, bounded_session=Fal
             item['background_role'] = 'retained_risk'
         item['summary_only'] = False
         item['facts']['basis_date'] = basis
-        item['analysis']['stage'] = {'code': 'unknown', 'label': '当前阶段待核验', 'state': 'pending',
+        # Preserve every dated structural field once. Copying the entire
+        # analysis into both fields doubles a 200-candidate projection without
+        # adding evidence; today's assessment genuinely has no current facts.
+        item['analysis'] = {'basis_date': None, 'stage': {
+            'code': 'unknown', 'label': '当前阶段待核验', 'state': 'pending',
             'basis_date': None, 'source_basis_date': basis,
-            'reasons': [f'报价与结构依据截至{basis}；不能将背景阶段当作{day}当日事实。']}
+            'reasons': [f'报价与结构依据截至{basis}；不能将背景阶段当作{day}当日事实。']}}
+        item['analysis_scope'] = '完整来源日结构保存在basis_analysis；analysis仅表示当前观察日尚未核验。'
+        if isinstance(item.get('plan'), dict):
+            item['plan']['falsification_reference'] = 'basis_analysis.falsification'
         item['current_date'] = day
     value.update(version=domain.BACKGROUND_VERSION, kind='research_background', background_only=True,
         date=day, basis_date=basis, close_result=None, research_only=True)
@@ -528,7 +605,7 @@ def prepare_research_background(day, head, *, market, guard, bounded_session=Fal
     value['content_sha256'] = digest(value)
     encoded = dumps(value)
     if len(encoded.encode()) > domain.MAX_BACKGROUND_BYTES:
-        raise ValueError('当前研究背景超过512KiB，未保存截断投影')
+        raise ValueError('当前研究背景超过配置容量，未保存截断投影')
     guard()
     with connect() as c:
         c.execute('BEGIN IMMEDIATE')
@@ -536,8 +613,10 @@ def prepare_research_background(day, head, *, market, guard, bounded_session=Fal
         atomic = getattr(guard, 'check_connection', None)
         if callable(atomic):
             atomic(c)
+        from app.services.core_observation_topics import classification_source_sql
         if (domain.today() != day or _head(c) != head or _source_sql(c, head) != sql_sha
                 or domain._background_source_sql(c, head) != business_sha
+                or classification_source_sql(c, basis) != value['source']['classification']['catalog_sha256']
                 or domain.pool_fingerprint(domain.pool_at(c, day)) != pool_sha):
             raise ValueError('当前研究背景准备期间日期、来源或研究池已变化')
         previous = c.execute('SELECT value_json FROM platform_setting WHERE key=?', (domain.BACKGROUND_KEY,)).fetchone()
@@ -545,8 +624,11 @@ def prepare_research_background(day, head, *, market, guard, bounded_session=Fal
             c.execute('''INSERT INTO platform_setting VALUES(?,?,?) ON CONFLICT(key) DO UPDATE
                 SET value_json=excluded.value_json,updated_at_ms=excluded.updated_at_ms''',
                 (domain.BACKGROUND_KEY, encoded, now_ms()))
+    from app.services.core_observation_auction import publish_plans
+    plans = publish_plans(value, source={'kind':'research_background','content_sha256':value['content_sha256']},
+        calendar_receipt=calendar_receipt, guard=guard)
     return {'state': 'ready', 'date': day, 'basis_date': basis, 'candidate_count': len(value['candidates']),
-        'content_sha256': value['content_sha256']}
+        'content_sha256': value['content_sha256'], 'auction_plans':plans}
 
 
 def prepare_core_session_plan(day, head, calendar, *, guard, market=None, reasoner=None, allow_discovery_scan=True, bounded_session=False, priority_symbols=()):
@@ -565,6 +647,10 @@ def prepare_core_session_plan(day, head, calendar, *, guard, market=None, reason
         if _head(connection) != head:
             raise ValueError('当日计划的依据行情已变化')
         pool = domain.pool_at(connection, day)
+        prior = domain.previous_attention(connection,day,pool)
+        for item in pool:
+            if item.get('management')=='manual' and item['instrument_id'] in prior:
+                item.update(prior[item['instrument_id']])
         sql_sha = _source_sql(connection, head)
     frozen = {'date': day, 'kind': 'session_plan', 'head': dict(head), 'pool': pool,
               'pool_sha256': domain.pool_fingerprint(pool), 'sql_inputs_sha256': sql_sha,

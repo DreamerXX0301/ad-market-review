@@ -55,17 +55,21 @@ def _blocked(connection):
 
 
 def _state(connection, day):
+    from app.services.core_observation_topics import classification_source_sql
     head = preparation._head(connection)
     if not head:
         return None
     basis = head['business_date']
     calendar = sampling._calendar(connection, day)
+    plan_calendar = sampling._calendar(connection, day, include_closed=True)
     metadata = connection.execute("SELECT updated_at_ms FROM platform_setting WHERE key='intraday-monitor-metadata-v1'").fetchone()
     discovery = connection.execute('''SELECT discovery_id,source_fingerprint FROM core_observation_discovery
         WHERE basis_date=? AND market_snapshot_id=? AND primary_snapshot_id=? ORDER BY created_at_ms DESC,discovery_id DESC LIMIT 1''',
         (basis,head['market_snapshot_id'],head['primary_snapshot_id'])).fetchone()
     guard_input = {'head':head,'pool_basis':_pool_key(connection,basis),'pool_today':_pool_key(connection,day),
         'source_sql':preparation._source_sql(connection,head),'overrides':_override_sha(connection,basis),
+        'classification_sql':classification_source_sql(connection,basis),
+        'plan_calendar_sha256':digest(plan_calendar) if plan_calendar else None,
         'calendar_sha256':calendar.get('source_sha256') if calendar else None}
     if basis == day:
         plan_calendar = preparation._plan_calendar_receipt(calendar, day)
@@ -76,7 +80,7 @@ def _state(connection, day):
              'next_session_calendar_version':preparation.NEXT_SESSION_CALENDAR_VERSION,
              'discovery_id':discovery['discovery_id'] if discovery else None,
              'discovery_fingerprint':discovery['source_fingerprint'] if discovery else None}
-    return {'head':head,'calendar':calendar,'priority_symbols':[row['instrument_id'] for row in sampling._members(connection,config,day)][:5]
+    return {'head':head,'calendar':calendar,'plan_calendar':plan_calendar,'priority_symbols':[row['instrument_id'] for row in sampling._members(connection,config,day)][:5]
             if sampling._selection_mode(config)=='automatic_focus' else config['instrument_ids'][:5],
             'sampling_enabled':config['enabled'],
             'guard_input':guard_input,'cache':cache}
@@ -105,6 +109,14 @@ def _existing(state, day, *, session=False):
         receipt = source.get('next_session_calendar_receipt')
         if (digest(receipt) if receipt else None) != guard['next_session_calendar_sha256']:
             return False
+    if (source.get('evaluation_version') != preparation.EVALUATION_VERSION
+            or source.get('attention_policy_sha256') != state['cache']['code_sha256'].get('core_observation_policy.py')
+            or source.get('auction_summary_sha256') != state['cache']['code_sha256'].get('core_observation_auction.py')):
+        return False
+    classification = source.get('classification') or {}
+    if (classification.get('catalog_sha256') != guard['classification_sql']
+            or classification.get('algorithm_sha256') != state['cache']['code_sha256'].get('core_observation_topics.py')):
+        return False
     if source.get('suspensions_sha256') != state['cache'].get('suspensions_sha256'):
         return False
     expected_discovery = state['cache']['discovery_fingerprint']
@@ -153,7 +165,9 @@ def idle_maintenance(*, at=None, monotonic=None):
         delay=(20-observed.second) if observed.second<20 else (80-observed.second)
         _next_checks[key]=clock+delay
         return {'state':'sampling_window_reserved','reason':'让位核心分钟采样接收窗，本地准备稍后在空闲段检查。'}
-    source_files=(Path(__file__).with_name('core_observation_engine.py'),Path(__file__).with_name('core_observation_discovery.py'),Path(__file__).with_name('core_observation_automation.py'))
+    source_files=tuple(Path(__file__).with_name(name) for name in ('core_observation_engine.py',
+        'core_observation_discovery.py','core_observation_automation.py','core_observation_policy.py',
+        'core_observation_topics.py','core_observation_auction.py'))
     code_versions={p.name:hash_file(p) for p in source_files if p.is_file()}
     from app.services.market_suspensions import suspension_revision
     suspension_sha=digest(suspension_revision())
@@ -215,7 +229,16 @@ def idle_maintenance(*, at=None, monotonic=None):
         # Only the exact before/after vectors committed by our transaction may
         # advance the guard; a concurrent human edit still aborts publication.
         from app.services.core_observation_automation import synchronize
-        for iteration in range(2):
+        converged = False
+        for iteration in range(4):
+            # Broader identities are admitted first; their own current, dated
+            # background is then assessed before assigning attention.
+            if basis < day:
+                guard()
+                from app.core import get_market
+                result['research_background'] = preparation.prepare_research_background(day, head,
+                    market=get_market(), guard=guard, bounded_session=protected,
+                    priority_symbols=state['priority_symbols'],calendar_receipt=state['plan_calendar'])
             update = synchronize(head, guard=guard, date=day, adopt=iteration == 0)
             previous_update = result.get('automatic_observation', {})
             summary = {k:v for k,v in update.items() if k not in ('before','after')}
@@ -223,9 +246,10 @@ def idle_maintenance(*, at=None, monotonic=None):
                 summary[field] = previous_update.get(field,0) + update.get(field,0)
             summary['skipped_capacity_count'] = max(previous_update.get('skipped_capacity_count',0),update.get('skipped_capacity_count',0))
             if summary['skipped_capacity_count']:
-                summary.update(capacity_state='blocked',reason='自动活动观察达到20条或持续档案达到200条；未删除历史以腾位。')
+                summary.update(capacity_state='blocked',reason=update.get('reason') or f'持续档案达到{domain.MAX_CANDIDATES}条；未删除历史以腾位。')
             result['automatic_observation'] = summary
             if not update.get('changed'):
+                converged = True
                 break
             changed_expected = dict(expected)
             if (expected['pool_basis'] != update['before'][basis]
@@ -254,12 +278,16 @@ def idle_maintenance(*, at=None, monotonic=None):
             result['session']={'state':'session_elapsed','reason':'已过当日交易时段，不补造新的盘前或盘中计划；旧计划保留档案。'}
         elif not state['calendar'] and basis < day:
             result['session'] = {'state':'calendar_unknown','reason':'当日日历未核验，不猜交易日，不联网补日历。'}
-        if basis < day:
+        if basis < day and not converged:
             guard()
             from app.core import get_market
             result['research_background'] = preparation.prepare_research_background(day, head,
                 market=get_market(), guard=guard, bounded_session=protected,
-                priority_symbols=state['priority_symbols'])
+                priority_symbols=state['priority_symbols'],calendar_receipt=state['plan_calendar'])
+        if not converged:
+            result.update(state='pending', reason='候选事实和注意力分层仍在有界同步，后续空闲检查继续；未截断或删除档案。')
+            _status(result)
+            return result
         guard()
         # Our own publication can advance discovery/cache revision. Remember the
         # resulting cheap signature, not the pre-publication revision.

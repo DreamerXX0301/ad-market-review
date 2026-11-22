@@ -2188,3 +2188,229 @@
   flex-basis: 100%;
   color: var(--amber);
 }
+
+/* Attention, source membership and minute capacity are separate decisions. */
+.core-candidate-card {
+  border-bottom: 1px solid var(--border);
+  min-width: 0;
+}
+.core-candidate-card:last-child {
+  border-bottom: 0;
+}
+.core-candidate-card > .core-candidate-button {
+  border: 0;
+  width: 100%;
+}
+.core-candidate-quote {
+  display: grid;
+  grid-template-columns: auto auto;
+  align-items: baseline;
+  gap: 3px 7px;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+.core-candidate-quote > strong {
+  font-size: 17px;
+  font-weight: 600;
+}
+.core-candidate-quote > strong > small {
+  font-size: 10px;
+  color: var(--muted);
+  margin-left: 2px;
+  font-weight: 400;
+}
+.core-candidate-quote > span {
+  font-size: 13px;
+}
+.core-candidate-quote > small {
+  grid-column: 1 / -1;
+  color: var(--muted);
+  font-size: 10px;
+  font-weight: 400;
+}
+.core-status-mark {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  line-height: 1.5;
+}
+.core-status-mark > svg {
+  flex-shrink: 0;
+}
+[data-tone="positive"] {
+  --core-tone: var(--red);
+}
+[data-tone="negative"] {
+  --core-tone: var(--green);
+}
+[data-tone="caution"] {
+  --core-tone: var(--amber);
+}
+[data-tone="unknown"] {
+  --core-tone: var(--muted);
+}
+[data-tone="info"] {
+  --core-tone: var(--blue);
+}
+.core-status-mark,
+.core-key-number {
+  color: var(--core-tone);
+}
+.core-key-number {
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+.core-stage[data-stage="focus"],
+.core-stage[data-stage="repair"] {
+  color: var(--red) !important;
+  background: color-mix(in srgb, var(--red) 10%, var(--surface)) !important;
+}
+.core-classification-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: 8px;
+}
+.core-classification-tags > span {
+  display: inline-flex;
+  gap: 4px;
+  align-items: baseline;
+  padding: 3px 6px;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  font-size: 11px;
+  color: var(--subtle);
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+.core-classification-tags > [data-kind="industry"] {
+  border-color: color-mix(in srgb, var(--blue) 35%, var(--border));
+}
+.core-classification-tags small {
+  color: var(--muted);
+  font-size: 10px;
+}
+.core-classification-tags > [data-state="unknown"] {
+  color: var(--muted);
+  border-style: dashed;
+}
+.core-classification-details {
+  color: var(--muted);
+  font-size: 11px;
+  margin: 0 16px 10px;
+}
+.core-classification-details > summary {
+  cursor: pointer;
+  color: var(--blue);
+}
+.core-classification-details[open] {
+  padding-top: 6px;
+}
+.core-classification-body {
+  padding-top: 6px;
+  overflow-wrap: anywhere;
+}
+.core-classification-body p {
+  margin: 5px 0;
+  font-size: 11px;
+  line-height: 1.65;
+}
+.core-classification-body ul {
+  list-style: none;
+  padding: 0;
+  margin: 7px 0;
+  max-height: 260px;
+  overflow: auto;
+}
+.core-classification-body li {
+  display: grid;
+  gap: 3px;
+  padding: 7px 0;
+  border-bottom: 1px solid var(--border);
+}
+.core-classification-body strong {
+  font-weight: 500;
+  color: var(--text);
+}
+.core-classification-body small {
+  font-size: 10px;
+}
+.core-classification-snapshot {
+  display: block;
+  overflow-wrap: anywhere;
+}
+.core-stock-identity > .core-classification-details {
+  margin: 8px 0 0;
+}
+.core-candidate-assessment {
+  display: block;
+  margin-top: 8px;
+  font-size: 11px;
+}
+.core-candidate-evaluation {
+  padding: 0 16px 12px;
+  font-size: 11px;
+}
+.core-candidate-evaluation > p {
+  color: var(--muted);
+  margin: 0 0 7px;
+  line-height: 1.7;
+}
+.core-candidate-evaluation > small {
+  display: block;
+  color: var(--muted);
+  margin-top: 4px;
+  line-height: 1.65;
+}
+.core-list-cap-note {
+  margin: 7px 0 0;
+  font-size: 10px;
+  color: var(--muted);
+  line-height: 1.6;
+}
+.core-focus-expand {
+  width: 100%;
+  padding: 10px;
+  color: var(--blue);
+  background: transparent;
+  border: 0;
+  border-top: 1px solid var(--border);
+  font-size: 12px;
+}
+.core-evaluation-progress {
+  display: flex;
+  gap: 9px;
+  padding: 12px;
+  background: var(--surface2);
+  border-radius: 6px;
+  color: var(--muted);
+}
+.core-evaluation-progress > svg {
+  flex-shrink: 0;
+  margin-top: 2px;
+  color: var(--blue);
+}
+.core-evaluation-progress strong {
+  color: var(--text);
+  font-size: 13px;
+  font-weight: 500;
+}
+.core-evaluation-progress p {
+  margin: 5px 0;
+  font-size: 12px;
+  line-height: 1.7;
+}
+.core-evaluation-progress small {
+  font-size: 11px;
+}
+@media (max-width: 760px) {
+  .core-focus-group > .core-candidate-group > .core-candidate-card {
+    border-right: 1px solid var(--border);
+  }
+  .core-candidate-quote > strong {
+    font-size: 16px;
+  }
+  .core-classification-details {
+    margin-inline: 13px;
+  }
+}

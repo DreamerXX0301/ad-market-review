@@ -115,12 +115,12 @@ def mark_read(payload):
 
 
 def _focused(row):
-    return row.get('observation_priority')!='retained' and row['lifecycle'] not in RISK_STAGES
+    return row.get('system_observation_priority',row.get('observation_priority'))!='retained' and row['lifecycle'] not in RISK_STAGES
 
 
 def _member(row):
-    value = {k:row.get(k) for k in ('candidate_id','instrument_id','name','revision','lifecycle','observation_priority')}
-    value['automation'] = {'basis_date':(row.get('automation') or {}).get('basis_date')}
+    value = {k:row.get(k) for k in ('candidate_id','instrument_id','name','revision','lifecycle','observation_priority','system_observation_priority')}
+    value['automation'] = {'basis_date':(row.get('attention_assessment') or row.get('automation') or {}).get('basis_date')}
     return value
 
 
@@ -128,7 +128,7 @@ def _membership(c, day, stamp, previous, pool):
     current = {p['candidate_id']:_member(p) for p in pool}
     for identifier,new in current.items():
         old = previous.get(identifier)
-        if old and old['revision']==new['revision']:
+        if old and old==new:
             continue
         kind = None
         if (old is None or not _focused(old)) and _focused(new):kind='core_joined'
@@ -146,7 +146,7 @@ def _membership(c, day, stamp, previous, pool):
                 'evidence':{'basis_date':basis,'observed_at_ms':stamp,'source_label':'核心观察档案修订',
                     'previous':{k:old.get(k) for k in ('revision','lifecycle','observation_priority')} if old else None,
                     'current':{k:new.get(k) for k in ('revision','lifecycle','observation_priority')}},
-                'dedupe_key':f'membership:{identifier}:{new["revision"]}:{kind}'}
+                'dedupe_key':f'membership:{identifier}:{digest(new)}:{kind}'}
             _record(c,day,event,source_key=f'candidate:{identifier}:{new["revision"]}',stamp=stamp,candidate=new)
     return current
 
@@ -268,19 +268,18 @@ def worker_tick(*, at=None):
     observed=observed.astimezone(CHINA);day=observed.date().isoformat();stamp=int(observed.timestamp()*1000)
     with connect() as c:
         c.execute('BEGIN IMMEDIATE');require_business_unlocked(c)
-        meta=_load(c,'meta');version=digest(domain._revision_pool(c,day));config=sampling._config(c)
+        meta=_load(c,'meta');config=sampling._config(c)
+        pool=domain.attention_candidates(c,day)
+        version=digest([_member(p) for p in pool])
         membership=_load(c,'membership')
         if meta is None:
-            pool=domain.pool_at(c,day)
             c.execute("DELETE FROM core_observation_alert_state WHERE key LIKE 'price:%'")
             _save(c,'meta',{'stream_id':new_id('core-alert-stream'),'initialized_at_ms':stamp,'version':VERSION,'sampling_enabled':config['enabled'],'sampling_revision':config['revision']},stamp)
             _save(c,'membership',{'version':version,'items':{p['candidate_id']:_member(p) for p in pool}},stamp)
             _save(c,'samples',_sample_cursor(c,day),stamp)
             return {'state':'baselined','date':day,'members':len(pool),'events_created':0}
         count_before=c.execute('SELECT coalesce(max(sequence),0) FROM core_observation_alert_event').fetchone()[0]
-        pool=None
         if not membership or membership.get('version')!=version:
-            pool=domain.pool_at(c,day)
             members=_membership(c,day,stamp,(membership or {}).get('items',{}),pool)
             _save(c,'membership',{'version':version,'items':members},stamp)
         _configuration_event(c,day,stamp,meta,config,pool)

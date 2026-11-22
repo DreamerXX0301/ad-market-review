@@ -251,6 +251,11 @@ def perform_restore(bundle,target):
             intraday_automation_disabled=disable_intraday_automation(c,now)
             intraday_monitor_disabled=disable_intraday_monitor(c,now)
             core_sampling_disabled=disable_core_sampling(c,now)
+            core_auction_disabled=disable_switch_automation(c,now,'core-observation-auction-v1')
+            if c.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='core_observation_auction_run'").fetchone():
+                c.execute("""UPDATE core_observation_auction_run SET state='paused',last_attempt_owner=NULL,
+                    retry_after_at_ms=NULL,reason='恢复副本已撤销核心竞价授权，须人工重新开启',updated_at_ms=?
+                    WHERE state IN ('queued','running','waiting_retry')""",(now,))
             core_alerts_reset=reset_core_alerts(c)
             automatic_price_alerts_disabled=disable_automatic_price_alerts(c,now)
             auction_discovery_disabled=disable_switch_automation(c,now,'auction-discovery-automation-v1')
@@ -289,6 +294,8 @@ def perform_restore(bundle,target):
             result['core_observation_sampling_reset'] = core_sampling_disabled
         if core_alerts_reset is not None:
             result['core_observation_alerts_reset'] = core_alerts_reset
+        if core_auction_disabled:
+            result['core_observation_auction_disabled'] = True
         if automatic_price_alerts_disabled is not None:
             result['automatic_price_alerts_disabled'] = True
             result['automatic_price_alert_reset'] = automatic_price_alerts_disabled

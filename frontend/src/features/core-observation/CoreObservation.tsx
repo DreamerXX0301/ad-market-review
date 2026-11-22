@@ -24,6 +24,16 @@ import CorePoolEditor from "./CorePoolEditor";
 import CoreDiscoverySuggestions from "./CoreDiscoverySuggestions";
 import CoreSamplingSettings from "./CoreSamplingSettings";
 import {
+  CoreClassificationTags,
+  CoreClassificationDetails,
+} from "./CoreClassification";
+import { CoreSemanticText, CoreStatusMark } from "./CoreSemanticText";
+import {
+  CoreAuctionDisclosure,
+  CoreCandidateAuction,
+  CoreCloseSummary,
+} from "./CoreAuctionPanel";
+import {
   CoreCandidateBrief,
   CoreObservationBriefsDisclosure,
   systemObservationFor,
@@ -39,8 +49,15 @@ import type {
   Lifecycle,
   PoolHistory,
 } from "./coreObservationApi";
-import type { CoreDetailTab } from "./coreObservationPresentation";
+import type {
+  CoreDetailTab,
+  CorePoolStatus,
+  CoreTone,
+} from "./coreObservationPresentation";
 import {
+  attentionAssessment,
+  attentionMatches,
+  candidateQuote,
   candidateStage,
   coreBackgroundCandidate,
   coreResearchBackground,
@@ -53,10 +70,14 @@ import {
   lifecycleLabels,
   lines,
   observationMetrics,
+  observationPriority,
+  orderedCandidates,
   pathLabels,
   record,
   rows,
   safeSourceLink,
+  samplingStatus,
+  stageTone,
   text,
   visibleEvidence,
 } from "./coreObservationPresentation";
@@ -76,15 +97,19 @@ export type CoreObservationProps = {
 function ReadingLines({
   value,
   empty = "资料尚未核验。",
+  tone = "info",
 }: {
   value: unknown;
   empty?: string;
+  tone?: CoreTone;
 }) {
   const items = lines(value);
   return items.length ? (
     <ul className="core-reading-lines">
       {items.map((line, i) => (
-        <li key={i}>{line}</li>
+        <li key={i}>
+          <CoreSemanticText value={line} tone={tone} />
+        </li>
       ))}
     </ul>
   ) : (
@@ -235,7 +260,12 @@ export function CoreFalsification({ candidate }: { candidate: Candidate }) {
         <strong>{text(condition.scope) || "研究假设"}</strong>
         <span>{text(condition.status)}</span>
       </div>
-      <p>{text(condition.condition) || "具体条件待核验"}</p>
+      <p>
+        <CoreSemanticText
+          value={text(condition.condition) || "具体条件待核验"}
+          tone="negative"
+        />
+      </p>
       <footer>
         {text(condition.reference_date) && (
           <span>
@@ -243,7 +273,9 @@ export function CoreFalsification({ candidate }: { candidate: Candidate }) {
             {finite(condition.price) ? ` · ${num(condition.price)}元` : ""}
           </span>
         )}
-        <b>{text(condition.consequence)}</b>
+        <CoreStatusMark tone="negative">
+          {text(condition.consequence) || "核对分支失效"}
+        </CoreStatusMark>
       </footer>
       {text(condition.confirmation) && (
         <small>{text(condition.confirmation)}</small>
@@ -269,15 +301,24 @@ export function CoreFalsification({ candidate }: { candidate: Candidate }) {
             {highlights.map(({ condition, index }) => (
               <li key={index}>
                 <div className="core-condition-summary-top">
-                  <strong>{text(condition.scope) || "研究假设"}</strong>
-                  <b>
+                  <CoreStatusMark tone="negative">
+                    {text(condition.scope) || "研究假设"}
+                  </CoreStatusMark>
+                  <b className="core-key-number" data-tone="negative">
                     {finite(condition.price) && condition.price > 0
                       ? `${num(condition.price)} 元`
                       : "—"}
                   </b>
-                  <span>{text(condition.status) || "待核验"}</span>
+                  <CoreStatusMark tone="caution">
+                    {text(condition.status) || "待核验"}
+                  </CoreStatusMark>
                 </div>
-                <p>{text(condition.condition) || "具体条件待核验"}</p>
+                <p>
+                  <CoreSemanticText
+                    value={text(condition.condition) || "具体条件待核验"}
+                    tone="negative"
+                  />
+                </p>
               </li>
             ))}
           </ol>
@@ -364,17 +405,24 @@ export function CoreNextPlan({
                 {text(scenario.label) || text(scenario.name) || `情景 ${i + 1}`}
               </h4>
               <p>
-                {text(scenario.condition) ||
-                  lines(scenario.conditions).join("；")}
+                <CoreStatusMark tone="caution">触发条件</CoreStatusMark>{" "}
+                <CoreSemanticText
+                  value={
+                    text(scenario.condition) ||
+                    lines(scenario.conditions).join("；")
+                  }
+                  tone="caution"
+                />
               </p>
+              <CoreStatusMark tone="caution">后续确认</CoreStatusMark>
               <ReadingLines
                 value={scenario.confirmation}
                 empty="开盘后保持与同档对照待真实采样确认。"
               />
               {lines(scenario.invalidation).length > 0 && (
                 <div className="core-warning">
-                  <b>分支失效</b>
-                  <ReadingLines value={scenario.invalidation} />
+                  <CoreStatusMark tone="negative">分支失效</CoreStatusMark>
+                  <ReadingLines value={scenario.invalidation} tone="negative" />
                 </div>
               )}
               <strong>{lines(scenario.handling).join("；")}</strong>
@@ -493,7 +541,7 @@ export function CoreCandidateDetails({
     retention = record(analysis.retention);
   const participation = record(record(candidate.analysis).participation);
   const process = record(analysis.process);
-  const quote = candidate.quote?.date === factDate ? candidate.quote : null;
+  const quote = candidateQuote(candidate, factDate);
   const metricCandidate =
     backgroundCandidate && candidate.facts?.basis_date !== factDate
       ? { ...candidate, facts: {} }
@@ -570,7 +618,9 @@ export function CoreCandidateDetails({
               data-stage={stage.code}
               title={stage.reason}
             >
-              {stage.label}
+              <CoreStatusMark tone={stageTone(stage.code)}>
+                {stage.label}
+              </CoreStatusMark>
             </span>
             {backgroundCandidate && <span>当日强弱待核验</span>}
             <span>{candidate.direction}</span>
@@ -578,6 +628,8 @@ export function CoreCandidateDetails({
               <span key={path}>{pathLabels[path]}</span>
             ))}
           </div>
+          <CoreClassificationTags candidate={candidate} basis={factDate} />
+          <CoreClassificationDetails candidate={candidate} basis={factDate} />
           {candidate.board_status?.date === factDate && (
             <div className="core-tags core-board-tags">
               {finite(candidate.board_status.consecutive) && (
@@ -676,9 +728,13 @@ export function CoreCandidateDetails({
       {panel(
         "judgment",
         <>
+          <CoreCloseSummary value={candidate.close_summary} basis={factDate} />
           <ResearchBlock title="为什么现在观察它" className="core-thesis">
             <p className="core-thesis-line">
-              {thesis || "研究假设未明确，不认证核心地位。"}
+              <CoreSemanticText
+                value={thesis || "研究假设未明确，不认证核心地位。"}
+                tone={stageTone(stage.code)}
+              />
             </p>
             {!text(systemObservation.why_watch) && (
               <ReadingLines
@@ -775,6 +831,12 @@ export function CoreCandidateDetails({
       {panel(
         "plan",
         <>
+          {view && (
+            <CoreCandidateAuction
+              view={view}
+              instrumentId={candidate.instrument_id}
+            />
+          )}
           {view && (
             <CoreCandidateBrief
               view={view}
@@ -1300,6 +1362,8 @@ export function CoreObservationContent({
   onMaintain,
   onAdopt,
   publishedDates = [],
+  initialPoolStatus = "focus",
+  initialExpandedFocus = false,
 }: {
   view: CoreObservationView;
   date: string;
@@ -1307,11 +1371,15 @@ export function CoreObservationContent({
   onMaintain?: (id?: string) => void;
   onAdopt?: (item: DiscoveryItem) => void;
   publishedDates?: string[];
+  initialPoolStatus?: CorePoolStatus;
+  initialExpandedFocus?: boolean;
 }) {
   const [direction, setDirection] = useState(""),
     [path, setPath] = useState(""),
     [query, setQuery] = useState(""),
-    [archived, setArchived] = useState(false),
+    [archived, setArchived] = useState(initialPoolStatus !== "focus"),
+    [poolStatus, setPoolStatus] = useState<CorePoolStatus>(initialPoolStatus),
+    [expandedFocus, setExpandedFocus] = useState(initialExpandedFocus),
     [selectedId, setSelectedId] = useState("");
   const [alertTargetId, setAlertTargetId] = useState<string | null>(null);
   const background = coreResearchBackground(view, date);
@@ -1345,8 +1413,10 @@ export function CoreObservationContent({
         setQuery("");
         setArchived(
           candidate.lifecycle === "archived" ||
-            candidate.observation_priority === "retained",
+            observationPriority(candidate) === "retained",
         );
+        setPoolStatus("all");
+        setExpandedFocus(true);
         setSelectedId(candidate.candidate_id);
       }
     };
@@ -1365,8 +1435,19 @@ export function CoreObservationContent({
   const factDate = basisDate || date;
   const chartDate = coreViewChartDate(view, date, publishedDates);
   const filtered = useMemo(
-    () => filterCandidates(candidates, { direction, path, archived, query }),
-    [candidates, direction, path, archived, query],
+    () =>
+      orderedCandidates(
+        filterCandidates(candidates, {
+          direction,
+          path,
+          archived,
+          query,
+          basis: factDate,
+        }),
+      ).filter(
+        (candidate) => !archived || attentionMatches(candidate, poolStatus),
+      ),
+    [candidates, direction, path, archived, query, poolStatus, factDate],
   );
   const directions = [
     ...new Set(candidates.map((candidate) => candidate.direction)),
@@ -1375,10 +1456,15 @@ export function CoreObservationContent({
       (row) => row.scope === "mainboard_core",
     ),
     growthPool = filtered.filter((row) => row.scope === "growth_arbitrage");
+  const allFocus = focusedCandidates(mainboardPool, Number.POSITIVE_INFINITY);
   const mainboard = archived
       ? mainboardPool
-      : focusedCandidates(mainboardPool, 5),
-    growth = archived ? growthPool : focusedCandidates(growthPool, 2);
+      : expandedFocus
+        ? allFocus
+        : allFocus.slice(0, 5),
+    growth = archived
+      ? growthPool
+      : focusedCandidates(growthPool, Number.POSITIVE_INFINITY);
   const visible = [...mainboard, ...growth];
   const missingAlertTarget =
     !!alertTargetId &&
@@ -1392,7 +1478,7 @@ export function CoreObservationContent({
   );
   const archivedCount = candidates.filter(
     (row) =>
-      row.lifecycle === "archived" || row.observation_priority === "retained",
+      row.lifecycle === "archived" || observationPriority(row) === "retained",
   ).length;
   const discoveryCount = datedDiscoveries(
     view.discovery?.suggestions || view.discovery?.items,
@@ -1418,9 +1504,10 @@ export function CoreObservationContent({
         )}
         {items.length ? (
           items.map((candidate) => {
-            const quote =
-              candidate.quote?.date === factDate ? candidate.quote : null;
+            const quote = candidateQuote(candidate, factDate);
             const change = quote?.change_pct;
+            const assessment = attentionAssessment(candidate);
+            const sample = samplingStatus(candidate, view.sampling, date);
             const basisAnalysis = record(candidate.basis_analysis);
             const useBackground = !!coreBackgroundCandidate(view, candidate);
             const basisStage = candidateStage(
@@ -1436,69 +1523,135 @@ export function CoreObservationContent({
                   label: `${basisStage.label}（${factDate.slice(5).replace("-", "/")}依据）`,
                 }
               : basisStage;
-            const selection = record(record(candidate.analysis).selection);
+            const selection = record(
+              record(
+                useBackground ? candidate.basis_analysis : candidate.analysis,
+              ).selection,
+            );
             return (
-              <button
+              <article
+                className="core-candidate-card"
                 key={candidate.candidate_id}
-                type="button"
-                className="core-candidate-button"
-                aria-pressed={selected?.candidate_id === candidate.candidate_id}
-                onClick={() => {
-                  setAlertTargetId(null);
-                  setSelectedId(candidate.candidate_id);
-                  if (coreAlertTarget(window.location.hash))
-                    window.history.replaceState(
-                      window.history.state,
-                      "",
-                      `#core-observation?${new URLSearchParams({ date })}`,
-                    );
-                }}
               >
-                <div>
-                  <span className="core-candidate-identity">
-                    <strong>{candidate.name}</strong>
-                    <small title={candidate.instrument_id}>
-                      {candidate.instrument_id.split(".")[0]}
-                    </small>
-                  </span>
-                  <span
-                    className={
-                      finite(change)
-                        ? change > 0
-                          ? "up"
-                          : change < 0
-                            ? "down"
+                <button
+                  key={candidate.candidate_id}
+                  type="button"
+                  className="core-candidate-button"
+                  aria-pressed={
+                    selected?.candidate_id === candidate.candidate_id
+                  }
+                  onClick={() => {
+                    setAlertTargetId(null);
+                    setSelectedId(candidate.candidate_id);
+                    if (coreAlertTarget(window.location.hash))
+                      window.history.replaceState(
+                        window.history.state,
+                        "",
+                        `#core-observation?${new URLSearchParams({ date })}`,
+                      );
+                  }}
+                >
+                  <div>
+                    <span className="core-candidate-identity">
+                      <strong>{candidate.name}</strong>
+                      <small title={candidate.instrument_id}>
+                        {candidate.instrument_id.split(".")[0]}
+                      </small>
+                    </span>
+                    <span className="core-candidate-quote">
+                      <strong
+                        className={
+                          finite(change)
+                            ? change > 0
+                              ? "up"
+                              : change < 0
+                                ? "down"
+                                : "muted"
                             : "muted"
-                        : "muted"
-                    }
-                  >
-                    {finite(change)
-                      ? `${change > 0 ? "+" : ""}${num(change)}%`
-                      : "报价待核验"}
-                  </span>
-                </div>
-                <div className="core-tags">
-                  <span
-                    className="core-stage"
-                    data-stage={stage.code}
-                    title={stage.reason}
-                  >
-                    {stage.label}
-                  </span>
-                  <span>{candidate.direction}</span>
-                  {candidate.paths.map((p) => (
-                    <span key={p}>{pathLabels[p]}</span>
-                  ))}
-                </div>
-                <p>
-                  {text(
-                    systemObservationFor(view, candidate.instrument_id)
-                      .why_watch,
-                  ) ||
-                    text(selection.thesis) ||
-                    candidate.reason}
-                </p>
-              </button>
+                        }
+                      >
+                        {quote ? num(quote.close) : "报价未知"}
+                        <small>{quote ? "元" : ""}</small>
+                      </strong>
+                      <span
+                        className={
+                          finite(change)
+                            ? change > 0
+                              ? "up"
+                              : change < 0
+                                ? "down"
+                                : "muted"
+                            : "muted"
+                        }
+                      >
+                        {finite(change)
+                          ? `${change > 0 ? "+" : ""}${num(change)}%`
+                          : "涨幅未知"}
+                      </span>
+                      <small>
+                        {quote
+                          ? `${factDate.slice(5).replace("-", "/")} ${factDate !== date ? "依据价" : "收盘价"}`
+                          : "同日行情待核验"}
+                      </small>
+                    </span>
+                  </div>
+                  <div className="core-tags">
+                    <span
+                      className="core-stage"
+                      data-stage={stage.code}
+                      title={stage.reason}
+                    >
+                      <CoreStatusMark tone={stageTone(stage.code)}>
+                        {stage.label}
+                      </CoreStatusMark>
+                    </span>
+                    <span>{candidate.direction}</span>
+                    {candidate.paths.map((p) => (
+                      <span key={p}>{pathLabels[p]}</span>
+                    ))}
+                  </div>
+                  <CoreClassificationTags
+                    candidate={candidate}
+                    basis={factDate}
+                  />
+                  {archived && (
+                    <span className="core-candidate-assessment">
+                      <CoreStatusMark tone={assessment.tone}>
+                        {assessment.label}
+                      </CoreStatusMark>
+                    </span>
+                  )}
+                  <p>
+                    <CoreSemanticText
+                      value={
+                        text(
+                          systemObservationFor(view, candidate.instrument_id)
+                            .why_watch,
+                        ) ||
+                        text(selection.thesis) ||
+                        candidate.reason
+                      }
+                      tone={stageTone(stage.code)}
+                    />
+                  </p>
+                </button>
+                <CoreClassificationDetails
+                  candidate={candidate}
+                  basis={factDate}
+                />
+                {archived && (
+                  <div className="core-candidate-evaluation">
+                    <p>
+                      {assessment.reasons[0] ||
+                        "已纳入持续候选评估，唯一worker准备来源并完成结构核验后自动更新。"}
+                    </p>
+                    <CoreStatusMark tone={sample.tone} title={sample.reason}>
+                      {sample.label}
+                    </CoreStatusMark>
+                    <small>{sample.reason}</small>
+                  </div>
+                )}
+              </article>
             );
           })
         ) : (
@@ -1549,6 +1702,7 @@ export function CoreObservationContent({
       <CoreDirectionOverview view={view} />
       <CoreObservationBriefsDisclosure view={view} />
       <CoreAlertDisclosure date={date} />
+      <CoreAuctionDisclosure view={view} />
       {alertTargetId &&
         !candidates.some((item) => item.instrument_id === alertTargetId) && (
           <p className="core-alert-target-note" role="status">
@@ -1562,9 +1716,9 @@ export function CoreObservationContent({
             <section className="core-candidate-group core-focus-group">
               <header className="core-focus-header">
                 <h3>
-                  {archived ? "持续跟踪档案" : "重点观察"}
+                  {archived ? "候选评估池" : "重点观察"}
                   <span>
-                    {mainboard.length}只 / 已纳入
+                    {archived ? mainboard.length : allFocus.length}只 / 已纳入
                     {
                       candidates.filter((row) => row.scope === "mainboard_core")
                         .length
@@ -1572,6 +1726,32 @@ export function CoreObservationContent({
                     只
                   </span>
                 </h3>
+                {archived && (
+                  <div
+                    className="core-filter-chips core-pool-status"
+                    role="group"
+                    aria-label="筛选系统评估状态"
+                  >
+                    {(
+                      [
+                        ["all", "全部"],
+                        ["focus", "重点"],
+                        ["candidate", "候补"],
+                        ["risk", "风险"],
+                        ["insufficient", "待评估"],
+                      ] as const
+                    ).map(([value, label]) => (
+                      <button
+                        type="button"
+                        key={value}
+                        aria-pressed={poolStatus === value}
+                        onClick={() => setPoolStatus(value)}
+                      >
+                        {label}
+                      </button>
+                    ))}
+                  </div>
+                )}
                 <div
                   className="core-filter-chips"
                   role="group"
@@ -1629,6 +1809,9 @@ export function CoreObservationContent({
                     ? `${basisDate}收盘依据 · ${date}观察名单；不代表当日盘中强弱。`
                     : "按当日关注优先级展示；不代表全市场排名。"}
                 </p>
+                <p className="core-list-cap-note">
+                  持续评估全部候选；首页先显示5只重点，分钟采样另限5只。
+                </p>
               </header>
               {candidateList(
                 mainboard,
@@ -1636,19 +1819,32 @@ export function CoreObservationContent({
                 "按已发布的观察优先级展示",
                 false,
               )}
+              {!archived && allFocus.length > 5 && (
+                <button
+                  type="button"
+                  className="core-focus-expand"
+                  aria-expanded={expandedFocus}
+                  onClick={() => setExpandedFocus((value) => !value)}
+                >
+                  {expandedFocus
+                    ? "收起 · 保留前5只重点"
+                    : `展开全部${allFocus.length}只重点 · 另${allFocus.length - 5}只`}
+                </button>
+              )}
               <button
                 type="button"
                 className="core-retained-toggle"
                 aria-pressed={archived}
                 onClick={() => {
                   setArchived((value) => !value);
+                  setPoolStatus("all");
                   setQuery("");
                 }}
               >
                 <FileClock size={14} />
                 {archived
                   ? "返回少数重点"
-                  : `查看持续档案${archivedCount ? ` · 降级/退出${archivedCount}只` : ""}`}
+                  : `查看全部候选 / 风险${archivedCount ? ` · 候补及档案${archivedCount}只` : ""}`}
               </button>
             </section>
             <details className="core-growth-group">

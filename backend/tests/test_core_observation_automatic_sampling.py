@@ -27,7 +27,9 @@ def pool_state(env, symbol=SYMBOL, *, priority='focus', lifecycle='focus'):
         item=next(r for r in domain.pool_at(c,env.day) if r['instrument_id']==symbol)
         value={k:item[k] for k in domain.FIELDS}
         value.update(management='automatic',observation_priority=priority,lifecycle=lifecycle,
-            automation={'version':automation.VERSION,'basis_date':env.head['business_date'],'priority':priority})
+            automation={'version':automation.VERSION,'basis_date':env.head['business_date'],'priority':priority,'stage':lifecycle,
+                'assessment':{'version':'core-observation-attention-v1','basis_date':env.head['business_date'],
+                    'state':'focus' if priority=='focus' else 'candidate'}})
         automation._append(c,item,value,env.day)
 
 

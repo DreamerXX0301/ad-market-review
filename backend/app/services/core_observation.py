@@ -21,7 +21,7 @@ MAX_CANDIDATES = 200
 MAX_PROJECTION_BYTES = 4 * 1024 * 1024
 BACKGROUND_KEY = 'core-observation-background-v1'
 BACKGROUND_VERSION = 'core-observation-background-v1'
-MAX_BACKGROUND_BYTES = 512 * 1024
+MAX_BACKGROUND_BYTES = 4 * 1024 * 1024
 PATHS = ('trend', 'emotion')
 LIFECYCLES = ('trial', 'focus', 'divergence', 'repair', 'acceleration', 'negative_feedback', 'ebb', 'archived')
 CHINA = ZoneInfo('Asia/Shanghai')
@@ -276,7 +276,13 @@ def _revision(connection, selected, current):
         end=connection.execute('''SELECT max(s.data_end) FROM published_head h JOIN dataset_snapshot s USING(snapshot_id)
             WHERE h.module=?''',('daily_raw',)).fetchone()[0]
         session_closed=bool(end and end>=selected)
+    from app.services.core_observation_auction import revision_token
+    from app.services.core_observation_topics import classification_source_sql
+    from app.services.intraday_monitor import _head
+    classification_head = _head(connection)
     return digest({'version':VERSION,'date':selected,'today':current,'daily':daily,'sessions':sessions,
+        'auction':revision_token(connection,selected),
+        'classification':classification_source_sql(connection,classification_head['business_date']) if classification_head else None,
         'basis':basis,'discovery':discovery,'today_pool':_revision_pool(connection,current),
         'selected_pool':_revision_pool(connection,selected) if selected!=current else None,
         'settings':settings,'calendar':calendar,'batches':batches,'last_batch':list(last) if last else None,
@@ -314,6 +320,156 @@ def _background_source_sql(connection, head):
         'topic_overrides_sha256': _override_sha(connection, head['business_date'])})
 
 
+def _prepared_source_current(source):
+    """Check derived-code provenance without opening a market file."""
+    from pathlib import Path
+    from app.core import hash_file
+    from app.services.core_observation_policy import VERSION as policy_version
+    root = Path(__file__).parent
+    return (source.get('attention_policy_version') == policy_version
+        and source.get('attention_policy_sha256') == hash_file(root / 'core_observation_policy.py')
+        and source.get('engine_source_sha256') == hash_file(root / 'core_observation_engine.py'))
+
+
+def _validate_classifications(connection, value, basis):
+    from pathlib import Path
+    from app.core import hash_file
+    from app.services.core_observation_topics import validated, classification_source_sql, VERSION as topics_version
+    source = (value.get('source') or {}).get('classification') or {}
+    current = (source.get('version') == topics_version
+        and source.get('algorithm_sha256') == hash_file(Path(__file__).with_name('core_observation_topics.py'))
+        and source.get('catalog_sha256') == classification_source_sql(connection, basis))
+    for item in value.get('candidates') or []:
+        item['classification'] = validated(item.get('classification') if current else None, basis)
+    return value
+
+
+def previous_attention(connection, day, pool):
+    """Read prior system decisions only, never carry old quotes into today.
+
+    One newest daily/session row plus the bounded background are sufficient
+    for this advisory continuity. Their original dates and revision identities
+    must still match; a later background cannot fill an earlier observation.
+    Head/business-source changes are allowed because this is explicitly an old
+    assessment, not validation of today's facts.
+    """
+    from app.services.core_observation_policy import VERSION as policy_version
+    import hashlib
+    known = {p['instrument_id']: p for p in pool if p.get('management')=='manual'}
+    if not known:
+        return {}
+    rows = connection.execute('''SELECT projection_json,file_json,observed_date,published_at_ms FROM (
+        SELECT snapshot_id,projection_json,file_json,trade_date AS observed_date,published_at_ms
+            FROM core_observation_snapshot WHERE trade_date<=? AND version=?
+                AND length(CAST(projection_json AS BLOB))<=?
+        UNION ALL
+        SELECT snapshot_id,projection_json,file_json,session_date AS observed_date,published_at_ms
+            FROM core_observation_session_plan WHERE session_date<=? AND version=?
+                AND length(CAST(projection_json AS BLOB))<=?)
+        ORDER BY observed_date DESC,published_at_ms DESC,snapshot_id DESC LIMIT 1''',
+        (day,VERSION,MAX_PROJECTION_BYTES,day,VERSION,MAX_PROJECTION_BYTES)).fetchall()
+    sources = []
+    for row in rows:
+        try:
+            encoded, file = row['projection_json'], json.loads(row['file_json'])
+            if (len(encoded.encode()) == file.get('bytes')
+                    and hashlib.sha256(encoded.encode()).hexdigest() == file.get('sha256')):
+                sources.append((json.loads(encoded),row['published_at_ms']))
+        except (TypeError,ValueError,KeyError):
+            continue
+    background = connection.execute('''SELECT value_json,updated_at_ms FROM platform_setting
+        WHERE key=? AND length(CAST(value_json AS BLOB))<=?''',(BACKGROUND_KEY,MAX_BACKGROUND_BYTES)).fetchone()
+    if background:
+        try:
+            value=json.loads(background[0])
+            if value.get('content_sha256')==digest({k:v for k,v in value.items() if k!='content_sha256'}):
+                sources.append((value,background[1]))
+        except (TypeError,ValueError,KeyError):
+            pass
+    result = {}
+    for value, stamp in sorted(sources,key=lambda pair:(pair[0].get('date',''),pair[1])):
+        try:
+            source=value.get('source') or {}; observed=valid_day(value.get('date')); basis=valid_day(value.get('basis_date'))
+            head=source.get('head') or {}; candidates=value.get('candidates')
+            if (value.get('version') not in (VERSION,BACKGROUND_VERSION) or observed>day or basis>observed
+                    or source.get('rules_version')!=VERSION or not _prepared_source_current(source)
+                    or head.get('business_date')!=basis or head.get('market_snapshot_id')!=value.get('market_snapshot_id')
+                    or any(not isinstance(head.get(k),str) or not head[k]
+                           for k in ('primary_snapshot_id','market_snapshot_id'))
+                    or not isinstance(candidates,list) or len(candidates)>MAX_CANDIDATES):
+                continue
+            for prepared in candidates:
+                item=known.get(prepared.get('instrument_id')); assessment=prepared.get('attention_assessment') or {}
+                if (not item or prepared.get('candidate_id')!=item['candidate_id'] or prepared.get('revision')!=item['revision']
+                        or any(prepared.get(k) is not None and valid_day(prepared[k])>day
+                               for k in ('knowledge_date','effective_date','observed_date'))
+                        or assessment.get('version')!=policy_version or valid_day(assessment.get('basis_date'))>observed
+                        or assessment.get('state') not in ('focus','candidate','risk','insufficient')
+                        or prepared.get('system_observation_priority') not in ('focus','retained')):
+                    continue
+                result[item['instrument_id']]={'attention_assessment':deepcopy(assessment),
+                    'system_observation_priority':prepared['system_observation_priority']}
+        except (TypeError,ValueError,KeyError,AttributeError,HTTPException):
+            continue
+    return result
+
+
+def attention_candidates(connection, day, *, pool=None):
+    """SQLite-only evidence ordering, independent of the five quote slots.
+
+    Do not call read_view/read_status here: both rely on this selector. Manual
+    research labels alone never become a system focus assessment.
+    """
+    from app.services.intraday_monitor import _head
+    from app.services.core_observation_policy import VERSION as policy_version, attention_order
+    pool = list(pool.values()) if isinstance(pool, dict) else pool if pool is not None else pool_at(connection, day)
+    head = _head(connection)
+    projection = _read_research_background(connection, day, today(), pool, head)
+    if projection is None and head and head['business_date'] <= day:
+        table, column = ('core_observation_snapshot', 'trade_date') if head['business_date'] == day else ('core_observation_session_plan', 'session_date')
+        row = connection.execute(f'''SELECT projection_json,file_json FROM {table} WHERE {column}=? AND version=?
+            AND pool_sha256=? AND market_snapshot_id=? AND primary_snapshot_id=?
+            ORDER BY published_at_ms DESC,snapshot_id DESC LIMIT 1''',
+            (day, VERSION, pool_fingerprint(pool), head['market_snapshot_id'], head['primary_snapshot_id'])).fetchone()
+        if row and len(row[0].encode()) <= MAX_PROJECTION_BYTES:
+            try:
+                import hashlib
+                candidate = json.loads(row[0]); file = json.loads(row[1]); source = candidate.get('source') or {}
+                if (hashlib.sha256(row[0].encode()).hexdigest() == file.get('sha256')
+                        and _prepared_source_current(source) and source.get('head') == head):
+                    projection = candidate
+            except (TypeError, ValueError, KeyError):
+                pass
+    by_symbol = {p['instrument_id']: p for p in (projection or {}).get('candidates', [])}
+    prior = previous_attention(connection,day,pool)
+    result = []
+    for original in pool:
+        item = deepcopy(original); prepared = by_symbol.get(item['instrument_id']) or {}
+        assessment = prepared.get('attention_assessment') or {}
+        if (prepared.get('revision') == item['revision'] and assessment.get('version') == policy_version
+                and assessment.get('basis_date') == (head or {}).get('business_date')):
+            item.update({key: deepcopy(prepared[key]) for key in
+                ('attention_assessment','system_observation_priority','attention_order') if key in prepared})
+        else:
+            meta = item.get('automation') or {}; assessed = meta.get('assessment') or {}
+            valid = (item.get('management') == 'automatic' and assessed.get('version') == policy_version
+                and assessed.get('basis_date') == (head or {}).get('business_date'))
+            item['attention_assessment'] = deepcopy(assessed) if valid else {
+                'state':'insufficient','label':'待系统评估','reasons':['候选已保存，等待worker核验行情和结构。']}
+            item['system_observation_priority'] = item.get('observation_priority','retained') if valid else 'retained'
+            item['attention_order'] = list(attention_order({**item,'observation_priority':item['system_observation_priority']}))
+            if item.get('management')=='manual' and item['instrument_id'] in prior:
+                from app.services.core_observation_policy import assess
+                item.update(deepcopy(prior[item['instrument_id']]))
+                priority,assessment,_=assess(item,None,(head or {}).get('business_date') or day)
+                item.update(system_observation_priority=priority,attention_assessment=assessment)
+                item['attention_order']=list(attention_order({**item,'observation_priority':priority}))
+        if item.get('lifecycle') == 'archived':
+            item['system_observation_priority'] = 'retained'
+        result.append(item)
+    return sorted(result, key=lambda item: tuple(item.get('attention_order') or (5,item['instrument_id'])))
+
+
 def _read_research_background(connection, selected, current, pool, head):
     if selected != current or not head or not head['business_date'] < selected:
         return None
@@ -330,16 +486,19 @@ def _read_research_background(connection, selected, current, pool, head):
                 or source.get('pool_sha256') != pool_fingerprint(pool)
                 or source.get('business_source_sha256') != _background_source_sql(connection, head)
                 or value.get('content_sha256') != digest({k: v for k, v in value.items() if k != 'content_sha256'})
-                or not isinstance(items, list) or len(items) > 10):
+                or not _prepared_source_current(source)
+                or not isinstance(items, list) or len(items) > MAX_CANDIDATES):
             return None
         known = {p['instrument_id']: p['revision'] for p in pool}
+        if len({item.get('instrument_id') for item in items}) != len(items):
+            return None
         for item in items:
             quote = item.get('quote')
             if (known.get(item.get('instrument_id')) != item.get('revision') or item.get('background_only') is not True
                     or (item.get('analysis') or {}).get('stage', {}).get('code') != 'unknown'
                     or quote and quote.get('date') != value['basis_date']):
                 return None
-        return value
+        return _validate_classifications(connection, value, value['basis_date'])
     except (TypeError, ValueError, KeyError, AttributeError):
         return None
 
@@ -351,7 +510,7 @@ def _observation_summary(pool, selected):
         meta = item.get('automation') or {}
         basis = meta.get('basis_date')
         reason = ('所选日没有已发布事实投影；仅保留系统在' + str(basis) + '来源上的观察身份，当前阶段待核验。'
-                  if basis else '所选日没有已发布事实投影；保留研究身份，当前阶段待核验。')
+                  if basis else '候选已保存，等待worker评估；行情、行业概念、阶段与预案准备后自动显示。')
         result.append({**item, 'quote': None, 'facts': {'basis_date': None}, 'basis_date': None,
             'observation_priority': item.get('observation_priority', 'retained'),
             'analysis': {'stage': {'code': 'unknown', 'label': '待核验', 'state': 'pending',
@@ -394,7 +553,10 @@ def read_view(day=None):
         runtime_row=connection.execute("SELECT value_json FROM platform_setting WHERE key='core-observation-runtime-v1'").fetchone()
         preparation=json.loads(runtime_row[0]) if runtime_row else None
         revision=_revision(connection,selected,current)
+        attention=attention_candidates(connection,selected,pool=pool)
     from app.services.core_observation_sampling import read_status
+    from app.services.core_observation_auction import read_view as read_auction
+    auction=read_auction(selected)
     sampling = read_status(selected)
     sampling = {**sampling, 'minute_signals_verified': False,
                 'state': sampling.get('state') or (sampling.get('last_batch') or {}).get('status') or
@@ -403,11 +565,16 @@ def read_view(day=None):
                       if basis is not None else None)
     common = {'date': selected, 'today':current, 'revision':revision, 'available_dates': dates, 'available_date_count': date_count,
               'available_dates_complete': date_count <= len(dates), 'today_pool': today_pool,
-              'today_pool_date': current, 'research_pool': pool, 'sampling': sampling,
+              'today_pool_date': current, 'research_pool': pool, 'sampling': sampling, 'auction':auction,
+              'attention_selection':{'homepage_limit':5,'minute_limit':5,
+                'focus_count':sum(p.get('system_observation_priority')=='focus' for p in attention),
+                'candidate_count':sum(p.get('attention_assessment',{}).get('state')=='candidate' for p in attention),
+                'pending_count':sum(p.get('attention_assessment',{}).get('state')=='insufficient' for p in attention),
+                'risk_count':sum(p.get('attention_assessment',{}).get('state')=='risk' for p in attention)},
               'basis_snapshot': basis_snapshot,
               'session_plan': _snapshot_metadata(session, 'session_plan') if session is not None else None, 'discovery': discovery,
               'preparation':preparation, 'research_background':background,
-              'observation_summary':_observation_summary(pool,selected)}
+              'observation_summary':_observation_summary(attention,selected)}
     kind = 'daily_close' if row is not None else 'session_plan'
     chosen = row if row is not None else (session if not session_closed else None)
     from app.services.core_observation_engine import build_observation_briefing
@@ -430,10 +597,13 @@ def read_view(day=None):
         for item in value['observation_summary']:
             system = system_items.get(item['instrument_id'])
             if system is not None:
-                item['analysis']['selection']['thesis'] = system['why_watch']
-                item['analysis']['selection']['why_now'] = [system['assessment'], *system['watch_next'][:2]]
+                analysis = item.get('basis_analysis') if item.get('background_only') else item.get('analysis')
+                analysis.setdefault('selection', {})['thesis'] = system['why_watch']
+                analysis['selection']['why_now'] = [system['assessment'], *system['watch_next'][:2]]
         return value
-    value = json.loads(chosen['projection_json'])
+    with connect() as connection:
+        value = _validate_classifications(connection, json.loads(chosen['projection_json']),
+            chosen['trade_date'] if kind == 'daily_close' else chosen['basis_date'])
     result = {**value, **common, 'kind': kind, 'sampling_snapshot': value.get('sampling'), 'discovery_snapshot': value.get('discovery'),
               'snapshot': _snapshot_metadata(chosen, kind)}
     # The frozen three-period summary remains in the immutable projection.

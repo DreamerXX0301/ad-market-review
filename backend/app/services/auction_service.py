@@ -219,9 +219,9 @@ def read_view(day=None):
             'scope': '已留存的最多100只观察股票竞价样本；新采集仅来自每天自动计划，不代表全市场或策略跟踪信号。'}
 
 
-def create_capture(payload, *, automation=None):
+def create_capture(payload, *, automation=None, core_automation=None):
     from .auction_automation import require_worker_creation
-    require_worker_creation(automation)
+    require_worker_creation(core_automation if core_automation is not None else automation)
     if not isinstance(payload, dict) or set(payload) - {'date', 'request_key'}:
         raise HTTPException(422, '自动竞价只接受日期与请求标识，观察名单由worker自动冻结')
     day = day_value(payload.get('date', now_china().date().isoformat()))
@@ -236,9 +236,17 @@ def create_capture(payload, *, automation=None):
             from app.services.increment_access import require_business_unlocked
             require_business_unlocked(connection)
             automatic = None
+            core_automatic = None
+            if core_automation is not None:
+                from app.services.core_observation_auction import creation_authorization
+                core_automatic = creation_authorization(connection, core_automation, day)
             if automation is not None:
                 from app.services.auction_automation import creation_authorization
                 automatic = creation_authorization(connection, automation, day)
+                from app.services.core_observation_auction import capture_authorization
+                core_scope = capture_authorization(connection, day)
+                if core_scope:
+                    automatic['core_observation'] = core_scope
             prior = connection.execute('SELECT * FROM job WHERE request_key=?', (request_key,)).fetchone()
             if prior:
                 parameters = json.loads(prior['parameters_json'])
@@ -265,6 +273,9 @@ def create_capture(payload, *, automation=None):
                           'suspension_evidence': SUSPENSION_VERSION}
                 if automatic:
                     params.update(automatic=True, automation=automatic)
+                elif core_automatic:
+                    params.update(automatic=True, core_auction_authorization=core_automatic,
+                                  max_symbols=5)
                 identifier = new_id('job')
                 stamp = int(now_china().timestamp() * 1000)
                 logical = digest({'kind': 'source_check', 'target_date': day, 'parameters': params})
@@ -276,8 +287,12 @@ def create_capture(payload, *, automation=None):
                     from app.services.auction_automation import bind_created
                     connection.execute("UPDATE job SET requested_by='auction_automation' WHERE job_id=?", (identifier,))
                     bind_created(connection, identifier, automatic, day)
+                elif core_automatic:
+                    from app.services.core_observation_auction import bind_created
+                    connection.execute("UPDATE job SET requested_by='core_auction_automation' WHERE job_id=?", (identifier,))
+                    bind_created(connection, identifier, core_automatic, day, stamp)
                 tasks.append_event(connection, identifier, 'queued', '已开启的自动计划登记本日竞价，等待唯一worker核验终态'
-                                   if automatic else '盘前竞价已手动提交，等待唯一工作进程核验终态',
+                                   if automatic else '已开启独立核心竞价计划，仅采原冻结最多5只' if core_automatic else '盘前竞价已手动提交，等待唯一工作进程核验终态',
                                    details={'operation': 'auction_snapshot', 'target_date': day,
                                             'authorization': 'auction_automation' if automatic else 'manual',
                                             'automation_revision': automatic['revision'] if automatic else None})
@@ -300,6 +315,9 @@ def _guard_job(job, *, require_window=False):
         raise tasks.TaskPaused()
     if row['status'] != 'running' or row['lease_owner'] != job.get('lease_owner'):
         raise tasks.TaskCancelled()
+    if json.loads(job.get('parameters_json', '{}')).get('core_auction_authorization') is not None:
+        from app.services.core_observation_auction import guard_capture
+        guard_capture(job, require_window=require_window)
     if require_window and not capture_window(job['target_date'])['allowed']:
         raise WindowExpired('竞价来源请求仅可在当天北京时间09:25:30至09:30前执行')
 
@@ -314,7 +332,7 @@ def _previous_context(market, day, previous, known_at):
                 'gaps': ['严格前日材料未通过核验，未读取更早日期或今天题材替代。']}
 
 
-def _universe(market, explicit, previous, known_at, *, discovery_overflow=False):
+def _universe(market, explicit, previous, known_at, *, discovery_overflow=False, core_members=(), core_only=False):
     try:
         names = {row['instrument_id']: row.get('name') or row['instrument_id']
                  for row in market.instruments(limit=10000) if isinstance(row, dict) and isinstance(row.get('instrument_id'), str)}
@@ -380,6 +398,24 @@ def _universe(market, explicit, previous, known_at, *, discovery_overflow=False)
             'requested': min(len(values), MAX_SYMBOLS), 'total_candidates': len(values),
             'omitted': max(0, len(values) - MAX_SYMBOLS),
             'scope': '显式名单只使用所列代码；默认按前日复盘与主线、自选、前日涨停及炸板顺序冻结，最多100只。超额时给最多20只已核验前日高标和连板股保留名额；这里的统计只覆盖原名单。'}
+    # A newly authorized core scope can occupy spare places only. It never
+    # displaces the original 100 or mutates an already frozen task.
+    by_symbol = {item['instrument_id']: item for item in selected}
+    for member in core_members[:5]:
+        symbol = member['instrument_id']
+        if symbol not in by_symbol and len(selected) < MAX_SYMBOLS:
+            row = {'instrument_id': symbol, 'name': member['name'], 'reasons': ['已冻结核心竞价预案'],
+                   'previous_board_count': member.get('previous_board_count')}
+            selected.append(row); by_symbol[symbol] = row
+        if symbol in by_symbol:
+            by_symbol[symbol].update(core_plan_id=member['plan_id'], core_plan_sha256=member['plan_sha256'])
+    if core_members:
+        all_codes = {row['instrument_id'] for row in values} | {row['instrument_id'] for row in core_members}
+        result.update(requested=len(selected), total_candidates=len(all_codes), omitted=len(all_codes)-len(selected),
+            core_observation={'requested': len(core_members), 'included': [m['instrument_id'] for m in core_members if m['instrument_id'] in by_symbol],
+                              'omitted': [m['instrument_id'] for m in core_members if m['instrument_id'] not in by_symbol]})
+    if core_only:
+        result.update(mode='core_observation_five', scope='独立核心竞价授权仅采当期分钟名单且已有预案的最多5只；不启用全局竞价100只或补充发现。')
     if discovery_overflow and not explicit:
         selected_codes = {row['instrument_id'] for row in selected}
         result['discovery_overflow'] = [row for row in values if row['instrument_id'] not in selected_codes][:40]
@@ -428,7 +464,18 @@ def _freeze_inputs(job, market, previous, known_at, adapter):
                 discovery = discovery_authorized(connection, proof)
         except ValueError:
             discovery = False
-    universe = _universe(market, params.get('instrument_ids', []), context, known_at, discovery_overflow=discovery)
+    core_proof = params.get('core_auction_authorization') or (params.get('automation') or {}).get('core_observation')
+    core_members = []
+    if core_proof is not None:
+        from app.services.core_observation_auction import capture_members
+        with connect() as connection:
+            core_members = capture_members(connection, core_proof, job['target_date'], previous, known_at)
+    core_only = params.get('core_auction_authorization') is not None
+    if core_only and not core_members:
+        raise ValueError('独立核心竞价没有与严格前日一致的原冻结预案，不扩大为其他候选')
+    instruments = [m['instrument_id'] for m in core_members] if core_only else params.get('instrument_ids', [])
+    universe = _universe(market, instruments, context, known_at, discovery_overflow=discovery,
+                         core_members=core_members, core_only=core_only)
     frozen = {'previous_date': previous, 'known_at_ms': known_at, 'universe': universe,
               'previous_review': _compact_previous(context, universe)}
     if discovery:
@@ -479,24 +526,27 @@ def execute_capture(job, callback=None):
     if retained:
         return _execute_capture(job, callback)
     from app.services import auction_automation as automatic
-    enabled = automatic.begin_attempt(job)
+    controller = automatic
+    if json.loads(job['parameters_json']).get('core_auction_authorization') is not None:
+        from app.services import core_observation_auction as controller
+    enabled = controller.begin_attempt(job)
     try:
         result = _execute_capture(job, callback)
     except automatic.AuctionNonTradingDay:
         if not enabled:
             raise
-        automatic.record_outcome(job, 'skipped')
+        controller.record_outcome(job, 'skipped')
         return {'status': 'no_change', 'quality': 'partial', 'message': '来源交易日历确认今天非交易日，自动竞价已跳过'}
     except automatic.AuctionNotReady:
         if enabled:
-            automatic.record_outcome(job, 'not_ready')
+            controller.record_outcome(job, 'not_ready')
         raise
     except Exception:
         if enabled:
-            automatic.record_outcome(job, 'failed')
+            controller.record_outcome(job, 'failed')
         raise
     if enabled:
-        automatic.record_outcome(job, 'available')
+        controller.record_outcome(job, 'available')
         authorization = json.loads(job['parameters_json']).get('automation') or {}
         if isinstance(authorization.get('discovery'), dict):
             from app.services.auction_discovery import collect_after_primary
@@ -607,11 +657,14 @@ def _execute_capture(job, callback=None):
     for item in quotes.get('gaps') or []:
         collector.gap('auction', item if isinstance(item, str) else item.get('reason', '竞价报价存在缺口'))
     benchmark_body = None
-    try:
-        benchmark_body = collector.request('benchmark', '/api/a-share/auction/short-term-benchmark', {'date': day})
-    except WindowExpired:
-        collector.gap('benchmark', '已到09:30，基准未取得，仅保存此前窗口内已核验竞价终态')
+    if params.get('core_auction_authorization') is None:
+        try:
+            benchmark_body = collector.request('benchmark', '/api/a-share/auction/short-term-benchmark', {'date': day})
+        except WindowExpired:
+            collector.gap('benchmark', '已到09:30，基准未取得，仅保存此前窗口内已核验竞价终态')
     benchmark = normalize_benchmark(benchmark_body, day)
+    if params.get('core_auction_authorization') is not None:
+        benchmark['reason'] = '独立核心5只授权不额外请求市场短线基准'
     payload = {'version': VERSION, 'date': day, 'collected_start_at': collector.started_at,
                'collected_end_at': collector.last_accepted_at, 'previous_date': frozen['previous_date'],
                'universe': universe, 'quotes': quotes, 'benchmark': benchmark,

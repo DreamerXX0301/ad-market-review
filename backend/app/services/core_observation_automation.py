@@ -12,9 +12,10 @@ from app.core import connect, dumps, new_id, now_ms
 from app.services import core_observation as domain
 from app.services.increment_access import require_business_unlocked
 
-VERSION = 'core-observation-automation-v1'
-FOCUS_LIMITS = {'mainboard_core': 5, 'growth_arbitrage': 2}
-MAX_ACTIVE_AUTOMATIC = 20
+from app.services.core_observation_policy import MAX_DISCOVERY_ADOPTIONS, assess
+
+VERSION = 'core-observation-automation-v2'
+SCOPES = ('mainboard_core', 'growth_arbitrage')
 
 
 def _payload(row):
@@ -56,6 +57,7 @@ def synchronize(head, *, guard, date=None, adopt=True):
         pool = domain.pool_at(c, day)
         all_count = c.execute('SELECT count(*) FROM core_observation_candidate').fetchone()[0]
         sql_sha = worker._source_sql(c, head)
+        background = domain._read_research_background(c, day, day, pool, head)
     if discovery is None:
         return {'state': 'discovery_pending', 'changed': False}
     from app.services.core_observation_discovery import VERSION as discovery_version
@@ -86,28 +88,30 @@ def synchronize(head, *, guard, date=None, adopt=True):
                 'reason': '同源事实投影尚未通过本次发现与算法核验，未自动采纳旧发现。'}
     if payload.get('date') == day and projection['pool_sha256'] == domain.pool_fingerprint(pool):
         projected = {p['instrument_id']: p for p in payload.get('candidates', [])}
+    # A background is dated with today's knowledge but retains the real older
+    # basis. Its validated basis_analysis may inform attention; current quote
+    # and participation fields remain pending, never backfilled into history.
+    if background:
+        background_source = background.get('source') or {}
+        if (background_source.get('sql_inputs_sha256') == sql_sha
+                and background_source.get('engine_source_sha256') == hash_file(Path(__file__).with_name('core_observation_engine.py'))
+                and background_source.get('discovery_id') == discovery['discovery_id']
+                and background_source.get('discovery_source_fingerprint') == discovery['source_fingerprint']):
+            projected = {p['instrument_id']: p for p in background.get('candidates', [])}
     by_symbol = {p['instrument_id']: p for p in pool}
-    focus, counts = [], {s: 0 for s in FOCUS_LIMITS}
-    suggestions = discovery_value.get('suggestions', [])
-    for scope, limit in FOCUS_LIMITS.items():
-        eligible = [s for s in suggestions if s.get('scope') == scope
-                    and by_symbol.get(s.get('instrument_id'), {}).get('lifecycle') not in ('negative_feedback', 'ebb', 'archived')]
-        emotion = sorted([s for s in eligible if 'emotion' in s.get('paths', [])],
-                         key=lambda s: (-(s.get('board_count') or 0), s['instrument_id']))
-        trend = sorted([s for s in eligible if 'trend' in s.get('paths', [])],
-                       key=lambda s: (-(s.get('return_30d_pct') or 0), s['instrument_id']))
-        # Both paths retain a chance to be inspected; five emotion records at
-        # the front of discovery must not permanently crowd out trend research.
-        reserved = [*emotion[:3 if scope == 'mainboard_core' else 1],
-                    *trend[:2 if scope == 'mainboard_core' else 1], *emotion, *trend]
-        used = set()
-        for suggestion in reserved:
-            symbol = suggestion['instrument_id']
-            if symbol in used or counts[scope] >= limit:
-                continue
-            focus.append(suggestion); used.add(symbol); counts[scope] += 1
-    selected = {s['instrument_id'] for s in focus}
-    active = sum(p.get('management') == 'automatic' and p['lifecycle'] != 'archived' for p in pool)
+    # Discovery already verified identities, source prices and dated reasons.
+    # Admit the entire bounded materialization, not a 3/2 attention quota. The
+    # permanent ledger cap protects history; missing new seats never delete it.
+    admissions = []
+    admitted = set()
+    for suggestion in discovery_value.get('suggestions', []):
+        symbol = suggestion.get('instrument_id')
+        if suggestion.get('scope') not in SCOPES or symbol in admitted:
+            continue
+        admissions.append(suggestion); admitted.add(symbol)
+        if len(admissions) >= MAX_DISCOVERY_ADOPTIONS:
+            break
+    counts = {scope: 0 for scope in SCOPES}
     changes, created, skipped_capacity = [], [], 0
     for item in pool:
         if item.get('management') != 'automatic' or item['lifecycle'] == 'archived':
@@ -120,48 +124,53 @@ def synchronize(head, *, guard, date=None, adopt=True):
             continue
         value = _payload(item)
         candidate = projected.get(item['instrument_id'])
-        stage = (candidate or {}).get('analysis', {}).get('stage') or {}
         basis = head['business_date']
-        if stage.get('basis_date') != basis:
-            stage = {'code': 'unknown', 'state': 'pending', 'basis_date': basis,
-                     'reasons': ['当前会话没有可核验事实投影，保留来源身份，阶段待核验。'], 'evidence': [], 'failure': old.get('failure')}
         if old.get('basis_date', basis) > basis:
             continue
-        priority = 'focus' if item['instrument_id'] in selected and stage['code'] not in ('negative_feedback', 'ebb', 'archived') else 'retained'
+        priority, assessment, stage = assess(item, candidate, basis)
+        if stage is None:
+            stage = {'code': 'unknown', 'state': 'pending',
+                     'previous': old.get('previous') if old.get('basis_date') == basis else old.get('stage'),
+                     'reasons': assessment['reasons'], 'evidence': [],
+                     'failure': deepcopy(old.get('failure')),
+                     'failure_reference': deepcopy(old.get('failure_reference'))}
         meta = {'version': VERSION, 'basis_date': basis, 'source_fingerprint': discovery['source_fingerprint'],
                 'stage': stage['code'], 'state': stage['state'], 'previous': stage.get('previous'), 'reasons': stage.get('reasons', []),
                 'evidence': stage.get('evidence', []), 'failure': stage.get('failure'),
-                'failure_reference': stage.get('failure_reference'), 'priority': priority}
+                'failure_reference': stage.get('failure_reference'), 'priority': priority, 'assessment': assessment}
+        if priority == 'focus':
+            counts[item['scope']] += 1
         if old == meta:
             continue
         if stage['code'] in domain.LIFECYCLES:
             value['lifecycle'] = stage['code']
         value.update(management='automatic', automation=meta, observation_priority=priority, observed_date=day)
         changes.append((item, value))
-    active -= sum(value['lifecycle'] == 'archived' for _, value in changes)
     if adopt:
-        for suggestion in focus:
+        for suggestion in admissions:
             symbol = suggestion['instrument_id']
             if symbol in by_symbol:
                 continue
-            if active >= MAX_ACTIVE_AUTOMATIC or all_count >= domain.MAX_CANDIDATES:
+            if all_count >= domain.MAX_CANDIDATES:
                 skipped_capacity += 1
                 continue
             value = domain.validate_research({'name': suggestion['name'], 'observed_date': day,
                 'direction': suggestion['direction'], 'batch': '自动观察依据'+head['business_date'],
                 'paths': suggestion['paths'], 'lifecycle': 'trial', 'reason': suggestion['selection_reason'],
                 'evidence': suggestion['evidence'], 'falsification': suggestion['falsification']})
+            priority, assessment, _ = assess({'observation_priority': 'retained',
+                'instrument_id': symbol, 'lifecycle': 'trial'}, None, head['business_date'])
             meta = {'version': VERSION, 'basis_date': head['business_date'], 'source_fingerprint': discovery['source_fingerprint'],
-                    'stage': 'unknown', 'state': 'pending', 'priority': 'focus',
-                    'reasons': ['系统依据完整留存来源自动纳入；个股结构与当期阶段待本地事实核验。'],
-                    'evidence': deepcopy(suggestion['evidence']), 'failure': None}
-            value.update(management='automatic', automation=meta, observation_priority='focus')
+                    'stage': 'unknown', 'state': 'pending', 'priority': priority,
+                    'previous': None, 'reasons': assessment['reasons'], 'evidence': [],
+                    'failure': None, 'failure_reference': None, 'assessment': assessment}
+            value.update(management='automatic', automation=meta, observation_priority=priority)
             created.append((symbol, suggestion['scope'], value))
-            active += 1; all_count += 1
+            all_count += 1
     if not changes and not created:
-        return {'state': 'capacity_blocked' if skipped_capacity else 'unchanged', 'changed': False, 'focus_count': counts,
+        return {'state': 'capacity_blocked' if skipped_capacity else 'unchanged', 'changed': False, 'focus_count': counts, 'discovery_candidate_count': len(admissions),
                 'skipped_capacity_count': skipped_capacity, 'capacity_state': 'blocked' if skipped_capacity else 'available',
-                'reason': '自动活动观察达到20条或持续档案达到200条；未删除历史以腾位。' if skipped_capacity else None}
+                'reason': f'持续档案达到{domain.MAX_CANDIDATES}条；本轮候选未纳入，未删除历史以腾位。' if skipped_capacity else None}
     guard()
     with connect() as c:
         c.execute('BEGIN IMMEDIATE'); require_business_unlocked(c)
@@ -184,6 +193,6 @@ def synchronize(head, *, guard, date=None, adopt=True):
                 (new_id('coreevent'), identifier, 1, day, day, stamp, dumps(value)))
         after = {d: domain.pool_fingerprint(domain.pool_at(c, d)) for d in before}
     return {'state': 'synchronized', 'changed': True, 'created_count': len(created), 'revised_count': len(changes),
-            'basis_date': head['business_date'], 'focus_count': counts, 'before': before, 'after': after,
+            'basis_date': head['business_date'], 'focus_count': counts, 'discovery_candidate_count': len(admissions), 'before': before, 'after': after,
             'skipped_capacity_count': skipped_capacity, 'capacity_state': 'blocked' if skipped_capacity else 'available',
-            'reason': '自动活动观察达到20条或持续档案达到200条；未删除历史以腾位。' if skipped_capacity else None}
+            'reason': f'持续档案达到{domain.MAX_CANDIDATES}条；本轮候选未纳入，未删除历史以腾位。' if skipped_capacity else None}

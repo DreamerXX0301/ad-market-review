@@ -374,9 +374,12 @@ def _plan(item, day, basis, calendar, analysis, peers, source):
             'state': analysis['participation']['state'], 'status': analysis['participation']['state'],
             'action': action, 'handling': action, 'scenarios': scenarios,
             'confirm': ['先取得同股合法竞价终态，再检验开盘后保持；不能用日线高低回填分钟过程。'],
-            'invalidate': deepcopy(analysis['falsification']),
+            'falsification_reference': 'basis_analysis.falsification' if item.get('background_only') else 'analysis.falsification',
             'peers': [{'instrument_id': p['instrument_id'], 'name': p['name'],
-                       'relation': '同组已列研究对照，非完整成员或资金带动证明'} for p in peers if p['instrument_id'] != item['instrument_id']],
+                       'relation': '同组已列研究对照，非完整成员或资金带动证明'} for p in [p for p in peers if p['instrument_id'] != item['instrument_id']][:4]],
+            'peer_count':sum(p['instrument_id'] != item['instrument_id'] for p in peers),
+            'peers_truncated':len(peers)>5,
+            'peer_group':{'scope':item['scope'],'direction':item['direction'],'member_count':len(peers),'source':'directions'},
             'position_boundary': '未提供真实持仓与风险预算，不生成买卖数量；重点观察不默认获得仓位。',
             'execution_boundary': 'A股新买遵守T+1；封板或触及参照不证明可成交。本模块不自动下单。',
             'signal_status': 'not_verified', 'target_date_reason': None if target else '现有真实日历未列出下一交易日，不按星期猜测。'}
@@ -487,16 +490,21 @@ def build_observation_briefing(view, *, basis_snapshot=None, discovery=None, sam
             continue
         known.append(item)
     def focused(item):
-        return (item.get('lifecycle') != 'archived' and item.get('observation_priority') != 'retained'
+        return (item.get('lifecycle') != 'archived' and item.get('system_observation_priority',item.get('observation_priority')) != 'retained'
                 and item.get('background_role') != 'retained_risk')
     ordered = sorted([item for item in known if focused(item)],
-                     key=lambda item: (item.get('scope') != 'mainboard_core', item.get('management') != 'automatic',
-                                       item.get('instrument_id', '')))
+                     key=lambda item: (item.get('scope') != 'mainboard_core',
+                         tuple(item.get('attention_order') or (3,item.get('instrument_id','')))))
     selected, count = [], {'mainboard_core': 0, 'growth_arbitrage': 0}
     for item in ordered:
         scope = item['scope']
         if count[scope] < (5 if scope == 'mainboard_core' else 2):
             selected.append(item); count[scope] += 1
+    # A newly added candidate still receives a dated research summary while
+    # waiting for focus qualification. This does not grant a minute slot.
+    if not selected:
+        selected = sorted([item for item in known if item.get('lifecycle') not in BLOCKED_LIFECYCLES],
+            key=lambda item: tuple(item.get('attention_order') or (5,item['instrument_id'])))[:5]
     selected_ids = {item['instrument_id'] for item in selected}
     def risk_state(item):
         observed = (item.get('analysis') or {}).get('stage') or {}
@@ -624,7 +632,8 @@ def build_observation_briefing(view, *, basis_snapshot=None, discovery=None, sam
         if failure:
             watch.append('旧失败记录继续保留；后来的改善单独核验，不恢复原失败轮次。')
         base = {'instrument_id': symbol, 'name': name, 'scope': item['scope'], 'direction': direction,
-                'priority': item.get('observation_priority', 'focus'), 'assessment': assessment, 'why_watch': why,
+                'priority': item.get('system_observation_priority',item.get('observation_priority', 'focus')), 'assessment': assessment, 'why_watch': why,
+                'close_summary':deepcopy(item.get('close_summary')),
                 'repair': repair, 'downside': downside, 'stabilization': stabilization,
                 'watch_next': watch, 'levels': levels, 'peers': peers, 'evidence_date': evidence_day,
                 'current_evidence': current and basis == day, 'basis_evidence_verified': current, 'assessment_source': 'system', 'minute_signals_verified': False}
@@ -731,7 +740,7 @@ def build_observation_briefing(view, *, basis_snapshot=None, discovery=None, sam
             'state': 'data_gap' if no_snapshot or not any(item['basis_evidence_verified'] for item in [*items, *risk_items]) else 'ready',
             'headline': (f'先看{names}的修复、风险与止跌线索' if names else
                          '当前暂无主板重点，先复核已降级对象的旧失败与下跌风险' if risk_items else '等待有据核心观察对象'),
-            'focus': [{key: item[key] for key in ('instrument_id', 'name', 'scope', 'direction', 'priority')} for item in items],
+            'focus': [{key: item[key] for key in ('instrument_id', 'name', 'scope', 'direction', 'priority')} for item in items if item['priority']=='focus'],
             'directions': groups, 'sections': sections, 'gaps': gaps,
             'market_context': {'label': market_label, 'notice': '市场环境、研究方向和个股分别核验，不由少数对象推断全市场周期。'},
             'retained_risks': risk_items,
@@ -813,6 +822,12 @@ def build_observation_snapshot(day, candidates, market, calendar, *, source=None
         item['history_scope'] = '最近8个实际报价；完整K线从原不可变行情接口按basis_date打开。'
         item['lifecycle_label'] = LIFECYCLE_LABELS.get(item.get('lifecycle'), '待核验')
         item['participation_eligible'] = False
+        from app.services.core_observation_policy import assess, attention_order
+        priority, assessment, assessed_stage = assess(item,item,basis)
+        item['system_observation_priority'] = priority
+        item['attention_assessment'] = assessment
+        item['attention_order'] = list(attention_order({**item,'observation_priority':priority,
+            'automation':{'stage':(assessed_stage or {}).get('code'),'assessment':assessment}}))
     directions = _directions(bounded, day, basis)
     session = source.get('kind') == 'session_plan'
     target = day if session else next((d for d in days if d > day), None)

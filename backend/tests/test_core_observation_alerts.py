@@ -21,6 +21,16 @@ BASE='/api/v1/core-observation/alerts'
 @pytest.fixture
 def alert_env(pilot,monkeypatch):
     env=pilot;env.client.app.include_router(router)
+    # Explicit synthetic worker assessment, separate from a manual pool label.
+    env.assessed_focus=set()
+    original=domain.attention_candidates
+    def assessment(c,day,*,pool=None):
+        values=original(c,day,pool=pool)
+        for item in values:
+            if item['instrument_id'] in env.assessed_focus:
+                item['system_observation_priority']='focus'
+        return values
+    monkeypatch.setattr(domain,'attention_candidates',assessment)
     with core.connect() as c:c.execute("update provider_connection set credential_ref='encrypted:synthetic-fixture' where connection_id='fuyao'")
     monkeypatch.setattr(alerts,'now_china',lambda:env.clock[0])
     monkeypatch.setattr(alerts,'now_ms',lambda:int(env.clock[0].timestamp()*1000))
@@ -87,6 +97,8 @@ def test_first_baseline_never_reannounces_existing_members_or_restarts(alert_env
 def test_membership_change_once_per_revision_preserves_archive_and_failure(alert_env):
     env=alert_env;tick(env)
     domain.create_candidate(research(env.day,'002001.SZ'))
+    assert tick(env)['events_created']==0  # research creation is not focus qualification
+    env.assessed_focus.add('002001.SZ')
     assert tick(env)['events_created']==1
     assert read(env)['items'][0]['type']=='core_joined'
     assert tick(env)['events_created']==0
@@ -103,7 +115,7 @@ def test_membership_change_once_per_revision_preserves_archive_and_failure(alert
 
 
 def test_explicit_ack_is_idempotent_and_does_not_change_immutable_event(alert_env):
-    env=alert_env;tick(env);domain.create_candidate(research(env.day,'002001.SZ'));tick(env)
+    env=alert_env;tick(env);domain.create_candidate(research(env.day,'002001.SZ'));env.assessed_focus.add('002001.SZ');tick(env)
     event=read(env)['items'][0]
     assert event['unread'] and event['sequence']>0
     with core.connect() as c:
@@ -124,7 +136,7 @@ def test_explicit_ack_is_idempotent_and_does_not_change_immutable_event(alert_en
 
 def test_history_is_not_returned_as_today_and_restore_state_reset_baselines(alert_env):
     env=alert_env;tick(env);first_stream=read(env)['stream_id']
-    domain.create_candidate(research(env.day,'002001.SZ'));tick(env)
+    domain.create_candidate(research(env.day,'002001.SZ'));env.assessed_focus.add('002001.SZ');tick(env)
     event=read(env)['items'][0]
     env.client.post(BASE+'/read',json={'event_ids':[event['event_id']]})
     with core.connect() as c:c.execute('delete from core_observation_alert_state')

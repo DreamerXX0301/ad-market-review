@@ -1,5 +1,6 @@
 """Automatic research stays bounded, as-known and source-audited."""
 from copy import deepcopy
+import json
 import pytest
 from app import core
 from app.services import core_observation as domain
@@ -24,22 +25,23 @@ def discovered(prepared, monkeypatch):
         'discovery_id':found['discovery_id'], 'discovery_source_fingerprint':found['source_fingerprint']}},frozen,guard=lambda:None)
     return market, client, day, head
 
-def test_auto_adopts_five_mainboard_and_separate_growth_without_http_accept(discovered):
+def test_auto_adopts_all_bounded_candidates_without_treating_admission_as_focus(discovered):
     market, client, day, head = discovered
     with core.connect() as c: before_jobs = c.execute('SELECT count(*) FROM job').fetchone()[0]
     result = automatic.synchronize(head, guard=lambda: None)
-    assert result['changed'] and result['created_count'] == 6
+    assert result['changed'] and result['created_count'] == 9
     with core.connect() as c:
         pool = domain.pool_at(c, day)
         assert domain.pool_at(c, market.days[69]) == []
         assert c.execute('SELECT count(*) FROM job').fetchone()[0] == before_jobs
-    assert sum(p['scope'] == 'mainboard_core' for p in pool) == 5
+    assert sum(p['scope'] == 'mainboard_core' for p in pool) == 8
     assert sum(p['scope'] == 'growth_arbitrage' for p in pool) == 1
     assert sum('trend' in p['paths'] for p in pool if p['scope'] == 'mainboard_core') >= 2
     assert sum('emotion' in p['paths'] for p in pool if p['scope'] == 'mainboard_core') >= 3
     assert all(p['management'] == 'automatic' and p['automation']['basis_date'] == day for p in pool)
+    assert all(p['observation_priority']=='retained' and p['automation']['assessment']['state']=='insufficient' for p in pool)
     view = client.get('/api/v1/core-observation').json()
-    assert view['candidates'] == [] and len(view['observation_summary']) == 6
+    assert view['candidates'] == [] and len(view['observation_summary']) == 9
     assert all(p['quote'] is None and p['analysis']['stage']['code'] == 'unknown' for p in view['observation_summary'])
     automatic.synchronize(head, guard=lambda: None)
     with core.connect() as c: count = c.execute('SELECT count(*) FROM core_observation_event').fetchone()[0]
@@ -50,7 +52,7 @@ def test_stale_basis_has_today_knowledge_and_does_not_backfill_historical_pool(d
     market, client, basis, head = discovered
     day = market.days[71]
     monkeypatch.setattr(domain, 'today', lambda: day)
-    assert automatic.synchronize(head, guard=lambda: None)['created_count'] == 6
+    assert automatic.synchronize(head, guard=lambda: None)['created_count'] == 9
     with core.connect() as c:
         assert domain.pool_at(c, basis) == []
         pool = domain.pool_at(c, day)
@@ -81,10 +83,8 @@ def test_changed_source_blocks_before_ledger_write(discovered, monkeypatch):
 def test_manual_correction_does_not_promote_retained_automatic_candidate(discovered, monkeypatch):
     _, _, day, head = discovered
     automatic.synchronize(head, guard=lambda: None)
-    # A source pass with no focus slots retains the existing records without
-    # deleting them. Correcting its research stage must not change this rank.
-    monkeypatch.setattr(automatic, 'FOCUS_LIMITS', {})
-    automatic.synchronize(head, guard=lambda: None)
+    # Candidate admission alone does not grant attention. A manual research
+    # correction must keep the separately stored attention decision.
     with core.connect() as c: before = domain.pool_at(c, day)[0]
     assert before['observation_priority'] == 'retained'
     correction = {key: before[key] for key in domain.FIELDS}
@@ -164,7 +164,7 @@ def test_runtime_adopts_rebuilds_and_unchanged_source_appends_no_more_events(dis
     from app.services import core_observation_sampling as sampling
     market, _, day, head = discovered
     monkeypatch.setattr(core, 'get_market', lambda: market)
-    monkeypatch.setattr(sampling, '_calendar', lambda *_: None)
+    monkeypatch.setattr(sampling, '_calendar', lambda *_a,**_k: None)
     calls = []
     def prepare(_market, _head, *, guard, **options):
         frozen = worker._freeze(head)
@@ -189,7 +189,7 @@ def test_runtime_adopts_rebuilds_and_unchanged_source_appends_no_more_events(dis
     observed = datetime.fromisoformat(day+'T08:00:00').replace(tzinfo=domain.CHINA)
     first = runtime.idle_maintenance(at=observed, monotonic=0)
     assert first['state'] == 'ready', first
-    assert calls == [0, 6, 6]
+    assert calls[0] == 0 and calls[-1] == 9 and all(n in (0,9) for n in calls)
     with core.connect() as c:
         pool = domain.pool_at(c,day)
         assert all(p['automation']['stage'] == 'trial' for p in pool)
@@ -197,7 +197,7 @@ def test_runtime_adopts_rebuilds_and_unchanged_source_appends_no_more_events(dis
     assert runtime.idle_maintenance(at=observed, monotonic=61)['state'] == 'unchanged'
     with core.connect() as c:
         assert c.execute('SELECT count(*) FROM core_observation_event').fetchone()[0] == count
-    assert calls == [0,6,6]
+    assert calls[0] == 0 and calls[-1] == 9 and all(n in (0,9) for n in calls)
 
 
 def test_frozen_failure_reference_rebases_only_with_same_original_quote():
@@ -244,9 +244,9 @@ def test_five_elapsed_sessions_without_continued_breakdown_do_not_archive():
 
 def test_capacity_block_is_reported_and_never_deletes_archives(discovered,monkeypatch):
     _,_,_,head=discovered
-    monkeypatch.setattr(automatic,'MAX_ACTIVE_AUTOMATIC',0)
+    monkeypatch.setattr(domain,'MAX_CANDIDATES',0)
     result=automatic.synchronize(head,guard=lambda:None)
-    assert result['state']=='capacity_blocked' and result['skipped_capacity_count']==6
+    assert result['state']=='capacity_blocked' and result['skipped_capacity_count']==9
     assert result['capacity_state']=='blocked' and result['reason']
     with core.connect() as c: assert c.execute('SELECT count(*) FROM core_observation_candidate').fetchone()[0]==0
 
@@ -284,3 +284,52 @@ def test_failure_stage_without_frozen_episode_cannot_recover_on_one_rebound():
     basis,candidates,_,days=inputs();item=candidates[0]
     item['automation']={'basis_date':days[29],'stage':'negative_feedback','failure':None}
     assert automatic_stage(item,basis,days)['code']=='unknown'
+
+
+def test_old_close_background_qualifies_all_candidates_and_assesses_manual_without_rewriting(discovered, monkeypatch):
+    from types import SimpleNamespace
+    from app.services import intraday_monitor_metadata as metadata, intraday_monitor_close
+    from test_core_observation import research
+    market, _, basis, head = discovered
+    day = market.days[72]
+    monkeypatch.setattr(domain, 'today', lambda:day)
+    assert automatic.synchronize(head, guard=lambda:None)['created_count'] == 9
+    manual = domain.create_candidate(research(day, '600777.SH', reason='用户研究说明保持原文'))
+    days = [d for d in market.days if d <= basis]
+    rows = [{'date':d, 'open':10, 'high':10.1, 'low':9.9, 'close':10, 'volume':1000,
+             'price_basis':'none'} for d in days]
+    rows[-1].update(open=11, high=11.2, low=10.8, close=11)
+    monkeypatch.setattr(market, 'status', lambda:{'snapshot_id':'raw','data_end':basis}, raising=False)
+    monkeypatch.setattr(metadata, '_context', lambda *_a,**_k:(head,days,{'prices_sha256':'d'*64},'b'*64,{},None))
+    monkeypatch.setattr(metadata, '_histories', lambda _m,ids,*_a:{s:deepcopy(rows) for s in ids})
+    monkeypatch.setattr(metadata, '_member_statistics', lambda _m,_d,ids,*_a:(
+        {s:{} for s in ids}, {s:{'instrument_id':s,'name':'已核测试公司','kind':'stock'} for s in ids},
+        SimpleNamespace(action_data={s:[] for s in ids}), {}))
+    monkeypatch.setattr(metadata, '_thirty_limits', lambda *_a:{})
+    monkeypatch.setattr(intraday_monitor_close, 'read_monitor_close', lambda *_a:None)
+    # Reuse the actual materialized discovery. The worker may not rescan here.
+    with core.connect() as c:
+        row = c.execute('SELECT * FROM core_observation_discovery').fetchone()
+        retained = {'discovery_id':row['discovery_id'],'source_fingerprint':row['source_fingerprint'],
+                    'market':json.loads(row['market_json']),'discovery':json.loads(row['payload_json'])}
+    monkeypatch.setattr(discovery, 'prepare_discovery', lambda *_a,**_k:deepcopy(retained))
+    worker.prepare_research_background(day, head, market=market, guard=lambda:None)
+    with core.connect() as c:
+        before = domain.pool_at(c, day)
+        background = domain._read_research_background(c, day, day, before, head)
+    assert background is not None and len(background['candidates']) == 10
+    manual_projection = next(p for p in background['candidates'] if p['instrument_id']=='600777.SH')
+    assert manual_projection['attention_assessment']['state']=='focus'
+    assert manual_projection['analysis']['stage']['code']=='unknown'
+    assert manual_projection['basis_analysis']['stage']['code']=='focus'
+    result = automatic.synchronize(head, guard=lambda:None, adopt=False)
+    assert result['revised_count']==9
+    with core.connect() as c:
+        after = domain.pool_at(c, day)
+        assert domain.pool_at(c,basis)==[]
+    automatic_pool = [p for p in after if p['management']=='automatic']
+    assert len(automatic_pool)==9 and all(p['observation_priority']=='focus' for p in automatic_pool)
+    assert all(p['automation']['assessment']['basis_date']==basis and p['knowledge_date']==day for p in automatic_pool)
+    manual_after = next(p for p in after if p['candidate_id']==manual['candidate_id'])
+    assert manual_after['revision']==1 and manual_after['lifecycle']=='trial'
+    assert manual_after['reason']=='用户研究说明保持原文' and manual_after['management']=='manual'

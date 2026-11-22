@@ -17,6 +17,8 @@ def env(ws, monkeypatch):
     day = market.entry
     monkeypatch.setattr(service, 'today', lambda: day)
     head = {'primary_snapshot_id': 'raw', 'market_snapshot_id': 'raw', 'business_date': day}
+    monkeypatch.setattr(market, 'status', lambda:{'snapshot_id':head['market_snapshot_id'],
+        'data_end':head['business_date']}, raising=False)
     monkeypatch.setattr(worker, '_head', lambda _c: dict(head))
     from app.services import intraday_monitor
     monkeypatch.setattr(intraday_monitor, '_head', lambda _c: dict(head))
@@ -356,3 +358,34 @@ def test_bounded_metric_cache_requires_matching_full_source_fingerprint(env,monk
     worker.prepare_core_session_plan(day,head,receipt,**options)
     second=client.get(BASE,params={'date':day}).json()['candidates'][0]['facts']
     assert second['return_ytd_pct'] is None and second['preparation_state']=='pending_full_metrics'
+
+
+def test_protected_preparation_keeps_broad_pool_but_reads_only_five_priority_histories(env,monkeypatch):
+    from app.services import intraday_monitor_metadata as metadata
+    market,client,basis,head=env;day=market.days[71]
+    monkeypatch.setattr(service,'today',lambda:day)
+    symbols=[f'00300{i}.SZ' for i in range(8)]
+    for symbol in symbols:service.create_candidate(research(day,symbol))
+    rows=_local_sources(env,monkeypatch,with_actions=True)
+    days=[d for d in market.days if d<=basis]
+    history_calls=[];action_calls=[]
+    def histories(_m,ids,start,end,guard):
+        history_calls.append(ids)
+        assert start==days[-31] and end==basis
+        return {s:[r for r in rows if start<=r['date']<=end] for s in ids}
+    def actions(ids):
+        action_calls.append(ids)
+        return {s:[] for s in ids}
+    monkeypatch.setattr(metadata,'_histories',histories)
+    monkeypatch.setattr(metadata,'_member_statistics',lambda *_a:pytest.fail('protected preparation must defer long metrics'))
+    monkeypatch.setattr(metadata,'_master',lambda *_:{s:{'instrument_id':s,'name':'候选测试公司','kind':'stock'} for s in symbols})
+    monkeypatch.setattr(market,'actions_for_instruments',actions,raising=False)
+    receipt={'date':day,'state':'ready','source_id':'fuyao','source_sha256':'e'*64,'days':market.days}
+    worker.prepare_core_session_plan(day,head,receipt,guard=lambda:None,market=market,
+        allow_discovery_scan=False,bounded_session=True,priority_symbols=[symbols[-1]])
+    value=client.get(BASE,params={'date':day}).json()
+    assert len(value['candidates'])==8 and len(history_calls)==len(action_calls)==1
+    assert history_calls==action_calls and len(history_calls[0])==5 and history_calls[0][0]==symbols[-1]
+    pending=[p for p in value['candidates'] if p['instrument_id'] not in history_calls[0]]
+    assert len(pending)==3 and all(p['facts']['preparation_state']=='pending_candidate_evaluation' for p in pending)
+    assert all(p['quote'] is None and p['attention_assessment']['state']=='insufficient' for p in pending)
