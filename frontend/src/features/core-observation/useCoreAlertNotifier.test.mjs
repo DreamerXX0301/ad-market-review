@@ -220,6 +220,65 @@ render();
 assert.equal((state.toasts.at(-1).match(/测试对象/g) || []).length, 1);
 for (const f of winListeners.get("focus") || []) f();
 assert.ok(state.reloads.length > 0);
+await value.toggleSound();
+value = render();
+assert.equal(value.soundEnabled, true);
+const beforeCorrection = { toasts: state.toasts.length, beeps: state.beeps };
+const supersededBy = {
+  event_id: "correction-9",
+  title: "名单提醒已重新核验",
+  detail: "启动时系统资格待重算的临时提醒已按完整证据更正。",
+};
+state.input = summary(8, {
+  stream_id: "restored",
+  items: Array.from({ length: 5 }, (_, i) => ({
+    ...event(8 - i),
+    ...(i === 0 ? { superseded_by: supersededBy } : {}),
+  })),
+});
+value = render();
+assert.equal(
+  state.toasts.length,
+  beforeCorrection.toasts,
+  "a corrected unread event cannot trigger a toast",
+);
+assert.equal(
+  state.beeps,
+  beforeCorrection.beeps,
+  "a corrected unread event cannot trigger sound",
+);
+assert.equal(value.summary.total, 8);
+assert.equal(value.summary.unread_count, 8);
+assert.equal(value.summary.items[0].unread, true);
+state.input = summary(9, {
+  stream_id: "restored",
+  items: Array.from({ length: 5 }, (_, i) => ({
+    ...event(9 - i),
+    ...(i === 0
+      ? {
+          event_id: "correction-9",
+          type: "membership_reconciled",
+          title: supersededBy.title,
+          detail: supersededBy.detail,
+        }
+      : i === 1
+        ? { superseded_by: supersededBy }
+        : {}),
+  })),
+});
+value = render();
+assert.equal(state.toasts.length, beforeCorrection.toasts + 1);
+assert.equal(state.beeps, beforeCorrection.beeps + 1);
+assert.ok(state.toasts.at(-1).includes("名单提醒已重新核验"));
+assert.ok(!state.toasts.at(-1).includes("另有"));
+assert.equal(
+  value.summary.unread_count,
+  9,
+  "notification filtering cannot silently mark saved records as read",
+);
+assert.equal(value.summary.items[1].unread, true);
+render();
+assert.equal(state.toasts.length, beforeCorrection.toasts + 1);
 runtime.reset();
 assert.equal(timers.size, 0);
 console.log(

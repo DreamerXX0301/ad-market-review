@@ -29,6 +29,8 @@ def alert_env(pilot,monkeypatch):
         for item in values:
             if item['instrument_id'] in env.assessed_focus:
                 item['system_observation_priority']='focus'
+                item['attention_assessment']={**item.get('attention_assessment',{}),'state':'focus',
+                    'basis_date':env.head['business_date']}
         return values
     monkeypatch.setattr(domain,'attention_candidates',assessment)
     with core.connect() as c:c.execute("update provider_connection set credential_ref='encrypted:synthetic-fixture' where connection_id='fuyao'")

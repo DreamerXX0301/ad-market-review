@@ -153,3 +153,10 @@ list与summary包含 `date/today/server_now_ms/stream_id/latest_sequence/total/u
 - 完整价位证伪集中存analysis.falsification（背景为basis_analysis）；plan通过falsification_reference引用，不重复大段证据。plan.peers只列4个固定对照，peer_count/peers_truncated说明范围，完整组仍在directions及peer_group可查。
 - `auction`与独立`GET /auction`返回所选日plans/results及真实已生成的next_plans。`GET/PUT /auction/settings`使用独立配置和expected_revision/expected_auction_revision，默认关闭，最多跟随5只；不改原全局竞价开关。触发、确认、失效按有来源的price/percent/volume/direction/minute_hold/data_availability分类条件成对展示，终态对照保留met/not_met/unknown与原依据。
 - 具体竞价冻结、同股同形态真实历史Q25–Q75研究范围、无样本时结构门槛及结果提醒遵循[竞价契约](auction-snapshots.md)。历史不足不写固定+3/+6%预测；9:30开盘价不作为9:25终态，缺终态只提醒资料状态。标准恢复将核心竞价enabled置false并递增授权修订，原不可变预案和结果保留。
+
+
+### 名单重建与提醒更正
+
+提醒内部membership保存系统assessment状态。缺数insufficient且有既有资格时，保留此前的通知资格，不把投影准备中、算法升级或跨日缺档写成行情降级；新手工候选缺证据不纳入重点。只有新结构证据或明确退出才生成相应变化。
+
+已存在的临时错误通知不修改原件或代替用户标已读。唯一worker可基于同stream、无依据日且研究字段未变的旧通知结构，追加一次`membership_reconciled`数据说明，明确引用`evidence.supersedes_event_ids`。GET为对应旧项附`superseded_by:{event_id,title,detail}`，前端显示“已更正”及原因，避免以其为新的有效通知；原read_at_ms、unread、事件数量和历史时间保持原义。真实的新资格、风险、价格事件和无法证实的旧记录不得被更正机制自动撤销。

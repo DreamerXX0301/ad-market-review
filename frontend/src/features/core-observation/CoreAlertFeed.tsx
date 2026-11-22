@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { RefreshCw, Volume2, VolumeX } from "lucide-react";
+import { CircleCheck, RefreshCw, Volume2, VolumeX } from "lucide-react";
 import { api, useApi, usePageActive } from "../../lib/api";
 import { dateTime, num } from "../../lib/format";
 import { ErrorBox, Loading } from "../../components/UI";
@@ -9,7 +9,11 @@ import {
   coreAlertTarget,
   verifiedCoreAlertResponse,
 } from "./coreAlertPresentation";
-import type { CoreAlert, CoreAlertSummary } from "./coreAlertPresentation";
+import type {
+  CoreAlert,
+  CoreAlertNavigationTarget,
+  CoreAlertSummary,
+} from "./coreAlertPresentation";
 import "./CoreAlertFeed.css";
 
 const severityLabel = {
@@ -106,7 +110,7 @@ export function CoreAlertEvidence({ event }: { event: CoreAlert }) {
   );
 }
 export function openCoreAlert(
-  event: CoreAlert,
+  event: CoreAlertNavigationTarget,
   onNavigate?: (route: string) => void,
 ) {
   onNavigate?.("core-observation");
@@ -120,7 +124,7 @@ export function CoreAlertList({
   busy = false,
 }: {
   items: CoreAlert[];
-  onOpen: (event: CoreAlert) => void;
+  onOpen: (event: CoreAlertNavigationTarget) => void;
   onRead: (ids: string[]) => void;
   busy?: boolean;
 }) {
@@ -137,11 +141,13 @@ export function CoreAlertList({
         const batchOnly =
           (event.evidence_strength || event.evidence.evidence_strength) ===
           "batch_time_only";
+        const correction = event.superseded_by;
         return (
           <li
             key={event.event_id}
             data-severity={event.severity}
             data-unread={event.unread}
+            data-superseded={!!correction}
           >
             <time
               className="core-alert-time"
@@ -156,18 +162,49 @@ export function CoreAlertList({
               })}
             </time>
             <div className="core-alert-event-body">
+              {correction && (
+                <div className="core-alert-correction" role="note">
+                  <strong>
+                    <CircleCheck size={13} aria-hidden="true" />
+                    已更正
+                  </strong>
+                  <p>{correction.detail}</p>
+                  <button
+                    type="button"
+                    className="core-alert-link"
+                    title={correction.title}
+                    onClick={() =>
+                      onOpen({
+                        event_id: correction.event_id,
+                        trade_date: event.trade_date,
+                        instrument_id: null,
+                      })
+                    }
+                  >
+                    {correction.title} · 查看更正记录
+                  </button>
+                </div>
+              )}
               <div className="core-alert-event-heading">
-                <h4>{title}</h4>
+                <h4>{correction ? `原提醒 · ${title}` : title}</h4>
                 <small>{event.unread ? "未读" : "已读"}</small>
               </div>
-              <p className="core-alert-preview">{preview}</p>
+              {!correction && <p className="core-alert-preview">{preview}</p>}
               <div className="core-alert-event-meta">
-                <span>{severityLabel[event.severity]}</span>
+                <span>
+                  {correction
+                    ? "原记录保留"
+                    : event.type === "membership_reconciled"
+                      ? "数据状态"
+                      : severityLabel[event.severity]}
+                </span>
                 {batchOnly && <span>证券报价时刻未知</span>}
               </div>
               <div className="core-alert-event-tools">
                 <details className="core-alert-event-detail">
-                  <summary>详情与依据</summary>
+                  <summary>
+                    {correction ? "原提醒详情与依据" : "详情与依据"}
+                  </summary>
                   <div>
                     <p>{event.detail}</p>
                     <small className="core-alert-event-date">
@@ -241,7 +278,7 @@ export function CoreAlertPanel({
   error?: string;
   loading?: boolean;
   onReload: () => void;
-  onOpen: (event: CoreAlert) => void;
+  onOpen: (event: CoreAlertNavigationTarget) => void;
   sound?: { enabled: boolean; error: string; toggle: () => void };
 }) {
   const [busy, setBusy] = useState(false),

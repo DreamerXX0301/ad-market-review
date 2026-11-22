@@ -15,7 +15,16 @@ export type CoreAlert = {
   created_at_ms: number;
   read_at_ms: number | null;
   unread: boolean;
+  superseded_by?: {
+    event_id: string;
+    title: string;
+    detail: string;
+  } | null;
 };
+export type CoreAlertNavigationTarget = Pick<
+  CoreAlert,
+  "event_id" | "trade_date" | "instrument_id"
+>;
 export type CoreAlertSummary = {
   date: string;
   today: string;
@@ -85,7 +94,14 @@ export function verifiedCoreAlert(
     shanghaiAlertDay(value.created_at_ms) !== date ||
     !(value.read_at_ms === null || number(value.read_at_ms)) ||
     typeof value.unread !== "boolean" ||
-    value.unread !== (value.read_at_ms === null || value.read_at_ms === 0)
+    value.unread !== (value.read_at_ms === null || value.read_at_ms === 0) ||
+    (value.superseded_by !== undefined &&
+      value.superseded_by !== null &&
+      (!record(value.superseded_by) ||
+        !nonempty(value.superseded_by.event_id) ||
+        value.superseded_by.event_id === value.event_id ||
+        !nonempty(value.superseded_by.title) ||
+        !nonempty(value.superseded_by.detail)))
   )
     return null;
   return value as CoreAlert;
@@ -180,13 +196,12 @@ export function coreAlertArrivals(
   return {
     cursor,
     fresh: summary.items.filter(
-      (item) => item.sequence > previous.sequence && item.unread,
+      (item) =>
+        item.sequence > previous.sequence && item.unread && !item.superseded_by,
     ),
   };
 }
-export function coreAlertHash(
-  event: Pick<CoreAlert, "event_id" | "trade_date" | "instrument_id">,
-) {
+export function coreAlertHash(event: CoreAlertNavigationTarget) {
   const query = new URLSearchParams({
     date: event.trade_date,
     alert: event.event_id,

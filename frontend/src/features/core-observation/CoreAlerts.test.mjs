@@ -128,6 +128,74 @@ const hash = helper.coreAlertHash(event(2));
 assert.equal(helper.coreAlertTarget(hash).instrument_id, "600001.SH");
 assert.equal(helper.coreAlertTarget("#watchlist?date=" + day), null);
 assert.equal(helper.coreAlertTarget(hash.replace(day, "2026-02-30")), null);
+const correctedBy = {
+  event_id: "core-3",
+  title: "名单提醒已重新核验",
+  detail: "启动时系统资格待重算形成临时名单噪音；已按完整证据重新核验。",
+};
+const correctedUnread = event(2, {
+  severity: "risk",
+  type: "watch_downgraded",
+  title: "退出重点",
+  superseded_by: correctedBy,
+});
+const correctionResponse = summary(2, { items: [correctedUnread, event(1)] });
+assert.equal(
+  helper.verifiedCoreAlertResponse(correctionResponse, day, true),
+  correctionResponse,
+);
+assert.equal(correctionResponse.unread_count, 2);
+assert.equal(correctionResponse.items[0].unread, true);
+const correctedArrival = helper.coreAlertArrivals(
+  decision.cursor,
+  correctionResponse,
+);
+assert.equal(correctedArrival.fresh.length, 0);
+const mixedCorrection = summary(3, {
+  items: [
+    event(3, { type: "membership_reconciled", title: correctedBy.title }),
+    correctedUnread,
+    event(1),
+  ],
+});
+assert.deepEqual(
+  helper
+    .coreAlertArrivals(decision.cursor, mixedCorrection)
+    .fresh.map((item) => item.event_id),
+  ["core-3"],
+);
+const correctedRead = { ...correctedUnread, read_at_ms: now, unread: false };
+const correctedReadResponse = summary(2, {
+  items: [correctedRead, event(1)],
+  unread_count: 1,
+});
+assert.equal(
+  helper.verifiedCoreAlertResponse(correctedReadResponse, day, true),
+  correctedReadResponse,
+);
+assert.equal(
+  correctedArrival.cursor.sequence,
+  2,
+  "corrected arrivals advance the cursor without replaying or acknowledging them",
+);
+for (const bad of [
+  "core-3",
+  {},
+  { ...correctedBy, event_id: "core-1" },
+  { ...correctedBy, detail: "" },
+  { ...correctedBy, title: null },
+])
+  assert.equal(
+    helper.verifiedCoreAlertResponse(
+      summary(1, { items: [event(1, { superseded_by: bad })] }),
+      day,
+      true,
+    ),
+    null,
+  );
+assert.ok(
+  helper.verifiedCoreAlert(event(1, { superseded_by: null }), day, now),
+);
 const require = createRequire(import.meta.url),
   result = await build({
     configFile: false,
@@ -177,6 +245,61 @@ const namedTitle = renderToStaticMarkup(
 );
 assert.match(namedTitle, /<h4>测试对象出现采样线索<\/h4>/);
 assert.doesNotMatch(namedTitle, /测试对象 · 测试对象/);
+const correctedHtml = renderToStaticMarkup(
+  createElement(ui.CoreAlertList, {
+    items: [correctedUnread],
+    onOpen() {},
+    onRead() {},
+  }),
+);
+assert.match(correctedHtml, /data-superseded="true"/);
+assert.match(correctedHtml, /已更正/);
+assert.match(correctedHtml, /启动时系统资格待重算形成临时名单噪音/);
+assert.match(correctedHtml, /名单提醒已重新核验 · 查看更正记录/);
+assert.match(correctedHtml, /原提醒 · 测试对象 · 退出重点/);
+assert.match(correctedHtml, /原提醒详情与依据/);
+assert.match(correctedHtml, /未读/);
+assert.match(correctedHtml, /标为已读/);
+assert.doesNotMatch(correctedHtml, /class="core-alert-preview"/);
+assert.equal(correctedUnread.unread, true);
+const correctedReadHtml = renderToStaticMarkup(
+  createElement(ui.CoreAlertList, {
+    items: [correctedRead],
+    onOpen() {},
+    onRead() {},
+  }),
+);
+assert.match(correctedReadHtml, /已更正/);
+assert.match(correctedReadHtml, /data-unread="false"/);
+assert.doesNotMatch(correctedReadHtml, /标为已读/);
+const correctedCountsHtml = renderToStaticMarkup(
+  createElement(ui.CoreAlertPanel, {
+    summary: correctedReadResponse,
+    onReload() {},
+    onOpen() {},
+  }),
+);
+assert.match(correctedCountsHtml, /1 未读 \/ 2 条/);
+const correctionEntry = renderToStaticMarkup(
+  createElement(ui.CoreAlertList, {
+    items: [
+      event(3, {
+        instrument_id: null,
+        name: "",
+        type: "membership_reconciled",
+        title: correctedBy.title,
+        detail: correctedBy.detail,
+        severity: "info",
+        evidence: { supersedes_event_ids: ["core-2"] },
+      }),
+    ],
+    onOpen() {},
+    onRead() {},
+  }),
+);
+assert.match(correctionEntry, /名单提醒已重新核验/);
+assert.match(correctionEntry, /数据状态/);
+assert.doesNotMatch(correctionEntry, /data-superseded="true"/);
 const source = await fs.readFile(
   new URL("./CoreAlertFeed.tsx", import.meta.url),
   "utf8",
