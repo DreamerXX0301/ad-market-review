@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { RefreshCw, Volume2, VolumeX } from "lucide-react";
 import { api, useApi, usePageActive } from "../../lib/api";
 import { dateTime, num } from "../../lib/format";
 import { ErrorBox, Loading } from "../../components/UI";
@@ -125,68 +126,106 @@ export function CoreAlertList({
 }) {
   return (
     <ul className="core-alert-feed-list" aria-label="核心观察提醒记录">
-      {items.map((event) => (
-        <li
-          key={event.event_id}
-          data-severity={event.severity}
-          data-unread={event.unread}
-        >
-          <div className="core-alert-event-heading">
-            <strong>{event.name || event.instrument_id || "核心观察"}</strong>
-            <span>{severityLabel[event.severity]}</span>
-            <small>{event.unread ? "未读" : "已读"}</small>
-          </div>
-          <h4>{event.title}</h4>
-          <p>{event.detail}</p>
-          <small className="core-alert-event-date">
-            观察日 {event.trade_date} · 记录时间 {dateTime(event.created_at_ms)}
-          </small>
-          {(event.evidence_strength || event.evidence.evidence_strength) ===
-            "batch_time_only" && (
-            <p className="core-alert-clock-note">
-              证券报价时刻未知，仅为批次采样线索。
-            </p>
-          )}
-          {typeof event.evidence.summary === "string" && (
-            <p className="core-alert-evidence-copy">{event.evidence.summary}</p>
-          )}
-          {typeof event.evidence.quote_time_ms === "number" && (
-            <small>
-              来源证券报价时间 {dateTime(event.evidence.quote_time_ms)}
-            </small>
-          )}
-          {event.watch_next.length > 0 && (
-            <div className="core-alert-watch-next">
-              <b>接下来观察</b>
-              <ul>
-                {event.watch_next.map((line, i) => (
-                  <li key={i}>{line}</li>
-                ))}
-              </ul>
-            </div>
-          )}
-          <CoreAlertEvidence event={event} />
-          <div className="core-alert-event-actions">
-            <button
-              type="button"
-              className="btn small"
-              onClick={() => onOpen(event)}
+      {items.map((event) => {
+        const title =
+          event.name && !event.title.includes(event.name)
+            ? `${event.name} · ${event.title}`
+            : event.title;
+        const preview =
+          event.detail.split(/[。；]/).find((line) => line.trim()) ||
+          event.detail;
+        const batchOnly =
+          (event.evidence_strength || event.evidence.evidence_strength) ===
+          "batch_time_only";
+        return (
+          <li
+            key={event.event_id}
+            data-severity={event.severity}
+            data-unread={event.unread}
+          >
+            <time
+              className="core-alert-time"
+              dateTime={new Date(event.created_at_ms).toISOString()}
+              title={dateTime(event.created_at_ms)}
             >
-              查看对象与依据
-            </button>
-            {event.unread && (
-              <button
-                type="button"
-                className="btn small"
-                disabled={busy}
-                onClick={() => onRead([event.event_id])}
-              >
-                标为已读
-              </button>
-            )}
-          </div>
-        </li>
-      ))}
+              {new Date(event.created_at_ms).toLocaleTimeString("zh-CN", {
+                timeZone: "Asia/Shanghai",
+                hour: "2-digit",
+                minute: "2-digit",
+                hour12: false,
+              })}
+            </time>
+            <div className="core-alert-event-body">
+              <div className="core-alert-event-heading">
+                <h4>{title}</h4>
+                <small>{event.unread ? "未读" : "已读"}</small>
+              </div>
+              <p className="core-alert-preview">{preview}</p>
+              <div className="core-alert-event-meta">
+                <span>{severityLabel[event.severity]}</span>
+                {batchOnly && <span>证券报价时刻未知</span>}
+              </div>
+              <div className="core-alert-event-tools">
+                <details className="core-alert-event-detail">
+                  <summary>详情与依据</summary>
+                  <div>
+                    <p>{event.detail}</p>
+                    <small className="core-alert-event-date">
+                      观察日 {event.trade_date} · 记录时间{" "}
+                      {dateTime(event.created_at_ms)}
+                    </small>
+                    {batchOnly && (
+                      <p className="core-alert-clock-note">
+                        证券报价时刻未知，仅为批次采样线索。
+                      </p>
+                    )}
+                    {typeof event.evidence.summary === "string" && (
+                      <p>{event.evidence.summary}</p>
+                    )}
+                    {typeof event.evidence.quote_time_ms === "number" && (
+                      <small>
+                        来源证券报价时间{" "}
+                        {dateTime(event.evidence.quote_time_ms)}
+                      </small>
+                    )}
+                    {event.watch_next.length > 0 && (
+                      <div className="core-alert-watch-next">
+                        <b>接下来观察</b>
+                        <ul>
+                          {event.watch_next.map((line, i) => (
+                            <li key={i}>{line}</li>
+                          ))}
+                        </ul>
+                      </div>
+                    )}
+                    <CoreAlertEvidence event={event} />
+                  </div>
+                </details>
+                <div className="core-alert-event-actions">
+                  <button
+                    type="button"
+                    className="core-alert-link"
+                    aria-label="查看对象与依据"
+                    onClick={() => onOpen(event)}
+                  >
+                    查看对象
+                  </button>
+                  {event.unread && (
+                    <button
+                      type="button"
+                      className="core-alert-link"
+                      disabled={busy}
+                      onClick={() => onRead([event.event_id])}
+                    >
+                      标为已读
+                    </button>
+                  )}
+                </div>
+              </div>
+            </div>
+          </li>
+        );
+      })}
     </ul>
   );
 }
@@ -230,33 +269,49 @@ export function CoreAlertPanel({
       <div className="core-alert-toolbar">
         <span>
           {summary
-            ? `${summary.date} · ${summary.total}条记录，${summary.unread_count}条未读`
+            ? `${summary.date} · ${summary.unread_count} 未读 / ${summary.total} 条`
             : "提醒数量待核验"}
         </span>
-        <button type="button" className="btn small" onClick={onReload}>
-          重新读取
+        <button
+          type="button"
+          className="icon-btn core-alert-reload"
+          aria-label="重新读取核心提醒"
+          title="重新读取核心提醒"
+          onClick={onReload}
+        >
+          <RefreshCw size={14} />
         </button>
         {sound && (
           <button
             type="button"
-            className="btn small"
+            className="core-alert-sound"
             aria-pressed={sound.enabled}
+            aria-label={sound.enabled ? "关闭提醒声音" : "开启提醒声音"}
+            title={sound.enabled ? "关闭提醒声音" : "开启提醒声音"}
             onClick={sound.toggle}
           >
-            {sound.enabled ? "关闭提醒声音" : "开启提醒声音"}
+            {sound.enabled ? <Volume2 size={13} /> : <VolumeX size={13} />}
+            {sound.enabled ? "声音开" : "声音关"}
           </button>
         )}
       </div>
-      {summary?.health && (
-        <p
-          className={
-            summary.health.attention ? "core-alert-clock-note" : "core-note"
-          }
-          role="status"
-        >
-          当前状态：{summary.health.label}
-        </p>
-      )}
+      {summary?.health &&
+        (summary.health.attention ? (
+          <p
+            className="core-alert-clock-note core-alert-health-warning"
+            role="status"
+          >
+            {summary.health.label}
+          </p>
+        ) : (
+          <details className="core-alert-health-note">
+            <summary>
+              <i aria-hidden="true" />
+              {summary.health.label.split(/[；。]/)[0]}
+            </summary>
+            <p>{summary.health.label}</p>
+          </details>
+        ))}
       {sound?.error && (
         <p className="core-alert-clock-note" role="status">
           {sound.error}
@@ -283,33 +338,39 @@ export function CoreAlertPanel({
             onRead={mark}
             busy={busy}
           />
-          <div className="core-alert-toolbar">
-            <small>
-              已显示最近{summary.items.length}条；记录与证据日期分别保留。
-            </small>
-            {summary.items.some((item) => item.unread) && (
-              <button
-                type="button"
-                className="btn small"
-                disabled={busy}
-                onClick={() =>
-                  mark(
-                    summary.items
-                      .filter((item) => item.unread)
-                      .map((item) => item.event_id),
-                  )
-                }
-              >
-                将当前显示的未读标为已读
-              </button>
-            )}
-          </div>
+          {(summary.total > summary.items.length ||
+            summary.items.some((item) => item.unread)) && (
+            <div className="core-alert-toolbar">
+              {summary.total > summary.items.length && (
+                <small>
+                  最近 {summary.items.length} 条 / 共 {summary.total} 条
+                </small>
+              )}
+              {summary.items.some((item) => item.unread) && (
+                <button
+                  type="button"
+                  className="btn small"
+                  disabled={busy}
+                  onClick={() =>
+                    mark(
+                      summary.items
+                        .filter((item) => item.unread)
+                        .map((item) => item.event_id),
+                    )
+                  }
+                >
+                  已读当前列表
+                </button>
+              )}
+            </div>
+          )}
         </>
       )}
       {saveError && <ErrorBox message={saveError} />}
-      <p className="core-alert-boundary">
-        价格提醒仅是采样线索，不能据此确认旧结构修复、连续承接或买点。
-      </p>
+      <details className="core-alert-boundary">
+        <summary>价格提醒仅为采样线索</summary>
+        <p>不能据此确认旧结构修复、连续承接或买点。记录与证据日期分别保留。</p>
+      </details>
     </div>
   );
 }

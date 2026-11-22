@@ -251,8 +251,8 @@
 .line-alert-notice-tabs {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 5px;
-  padding: 5px;
+  gap: 3px;
+  padding: 3px;
   margin-top: 12px;
   border: 1px solid var(--border);
   border-radius: 9px;
@@ -262,14 +262,22 @@
   display: flex;
   align-items: center;
   justify-content: center;
-  flex-wrap: wrap;
-  gap: 4px 9px;
-  padding: 7px;
+  flex-direction: column;
+  flex-wrap: nowrap;
+  gap: 1px;
+  padding: 5px 3px;
   border: 1px solid transparent;
   border-radius: 6px;
   background: transparent;
   color: var(--muted);
   cursor: pointer;
+  font-size: 12px;
+  line-height: 1.5;
+}
+.line-alert-notice-popover > .line-alert-notice-tabs small {
+  font-size: 10px;
+  line-height: 1.4;
+  white-space: nowrap;
 }
 .line-alert-notice-tabs button[aria-selected="true"] {
   border-color: var(--border);

@@ -215,50 +215,103 @@ function CandidateMetrics({
 export function CoreFalsification({ candidate }: { candidate: Candidate }) {
   const analysis = record(candidate.analysis);
   const conditions = rows(analysis.falsification);
+  const priority = ["原失败修复", "修复", "结构", "趋势", "突破"];
+  const highlights = conditions
+    .map((condition, index) => ({ condition, index }))
+    .sort((a, b) => {
+      const rank = (item: CoreRecord) => {
+        const p = priority.indexOf(text(item.scope));
+        return (
+          (finite(item.price) && item.price > 0 ? 0 : 20) + (p < 0 ? 10 : p)
+        );
+      };
+      return rank(a.condition) - rank(b.condition) || a.index - b.index;
+    })
+    .slice(0, 3);
+  const fallback = lines(candidate.falsification);
+  const fullCondition = (condition: CoreRecord, index: number) => (
+    <article key={index}>
+      <div>
+        <strong>{text(condition.scope) || "研究假设"}</strong>
+        <span>{text(condition.status)}</span>
+      </div>
+      <p>{text(condition.condition) || "具体条件待核验"}</p>
+      <footer>
+        {text(condition.reference_date) && (
+          <span>
+            参照 {text(condition.reference_date)}
+            {finite(condition.price) ? ` · ${num(condition.price)}元` : ""}
+          </span>
+        )}
+        <b>{text(condition.consequence)}</b>
+      </footer>
+      {text(condition.confirmation) && (
+        <small>{text(condition.confirmation)}</small>
+      )}
+    </article>
+  );
   return (
     <ResearchBlock
       title={
         <>
           <ShieldCheck size={16} />
-          证伪条件
+          证伪条件{" "}
+          <small className="core-condition-count">
+            {conditions.length || fallback.length} 项
+          </small>
         </>
       }
       className="core-falsification"
     >
-      <p className="core-note">
-        核对哪条假设被推翻，以及影响哪一参与分支。观察优先级不会替代价格条件。
-      </p>
       {conditions.length ? (
-        <div className="core-falsification-list">
-          {conditions.map((condition, i) => (
-            <article key={i}>
-              <div>
-                <strong>{text(condition.scope) || "研究假设"}</strong>
-                <span>{text(condition.status)}</span>
-              </div>
-              <p>{text(condition.condition) || "具体条件待核验"}</p>
-              <footer>
-                {text(condition.reference_date) && (
-                  <span>
-                    参照 {text(condition.reference_date)}
-                    {finite(condition.price)
-                      ? ` · ${num(condition.price)}元`
-                      : ""}
-                  </span>
-                )}
-                <b>{text(condition.consequence)}</b>
-              </footer>
-              {text(condition.confirmation) && (
-                <small>{text(condition.confirmation)}</small>
-              )}
-            </article>
-          ))}
-        </div>
+        <>
+          <ol className="core-falsification-summary" aria-label="关键证伪参照">
+            {highlights.map(({ condition, index }) => (
+              <li key={index}>
+                <div className="core-condition-summary-top">
+                  <strong>{text(condition.scope) || "研究假设"}</strong>
+                  <b>
+                    {finite(condition.price) && condition.price > 0
+                      ? `${num(condition.price)} 元`
+                      : "—"}
+                  </b>
+                  <span>{text(condition.status) || "待核验"}</span>
+                </div>
+                <p>{text(condition.condition) || "具体条件待核验"}</p>
+              </li>
+            ))}
+          </ol>
+          <details className="core-falsification-details">
+            <summary>
+              查看全部 {conditions.length} 项依据
+              {conditions.length > highlights.length
+                ? ` · 另 ${conditions.length - highlights.length} 项`
+                : "与确认条件"}
+            </summary>
+            <p className="core-note">
+              核对哪条假设被推翻，以及影响哪一参与分支；原参照、后果与确认条件分别保留。
+            </p>
+            <div className="core-falsification-list">
+              {conditions.map(fullCondition)}
+            </div>
+          </details>
+        </>
+      ) : fallback.length ? (
+        <>
+          <ul className="core-falsification-fallback">
+            {fallback.slice(0, 2).map((line, i) => (
+              <li key={i}>{line}</li>
+            ))}
+          </ul>
+          {fallback.length > 2 && (
+            <details className="core-falsification-details">
+              <summary>查看全部 {fallback.length} 项研究证伪</summary>
+              <ReadingLines value={fallback} />
+            </details>
+          )}
+        </>
       ) : (
-        <ReadingLines
-          value={candidate.falsification}
-          empty="尚无明确证伪依据，不形成参与资格。"
-        />
+        <p className="core-note">尚无明确证伪依据，不形成参与资格。</p>
       )}
       {candidate.lifecycle === "archived" && (
         <p className="core-warning">
@@ -1739,8 +1792,8 @@ export default function CoreObservation({
           <p>先看少数核心，再展开判断依据与对照。</p>
         </div>
         <div className="core-page-dates">
-          <span className="core-date-label">观察日期</span>
-          <div className="core-page-date-actions">
+          <div className="core-page-date-actions" aria-label="核心观察日期控制">
+            <span className="core-date-label">观察日</span>
             <MarketDatePicker
               value={date}
               dates={calendar}

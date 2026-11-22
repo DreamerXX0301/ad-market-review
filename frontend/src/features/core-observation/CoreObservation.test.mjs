@@ -166,6 +166,35 @@ assert.match(details, /已确认≥2次/);
 assert.match(details, /0\.00%/);
 assert.doesNotMatch(details, /不应提前展示|未来资料/);
 assert.match(details, /MA、MACD、KDJ、BOLL/);
+// Compact first view must retain every original condition behind disclosure.
+const fiveConditions = ["突破", "结构", "趋势", "修复", "原失败修复"].map(
+  (scope, index) => ({
+    scope,
+    condition: `完整触发条件${index}`,
+    price: index + 10,
+    reference_date: day,
+    consequence: `原始后果${index}`,
+    confirmation: `确认依据${index}`,
+    status: `状态${index}`,
+  }),
+);
+const compactFalsification = render(ui.CoreFalsification, {
+  candidate: { ...candidate, analysis: { falsification: fiveConditions } },
+});
+const firstView = compactFalsification.split(
+  '<details class="core-falsification-details"',
+)[0];
+assert.equal((firstView.match(/<li>/g) || []).length, 3);
+assert.match(firstView, /原失败修复/);
+assert.match(firstView, /修复/);
+assert.match(firstView, /结构/);
+assert.match(compactFalsification, /查看全部 5 项依据 · 另 2 项/);
+assert.doesNotMatch(compactFalsification, /<details[^>]* open/);
+for (let index = 0; index < fiveConditions.length; index++) {
+  assert.match(compactFalsification, new RegExp(`完整触发条件${index}`));
+  assert.match(compactFalsification, new RegExp(`原始后果${index}`));
+  assert.match(compactFalsification, new RegExp(`确认依据${index}`));
+}
 const sourceTextCandidate = {
   ...candidate,
   board_status: {

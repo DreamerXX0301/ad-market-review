@@ -165,6 +165,18 @@ assert.match(html, /接下来观察/);
 assert.match(html, /标为已读/);
 assert.match(html, /等待有效采样时段/);
 assert.doesNotMatch(html, /<pre/);
+assert.match(html, /<time[^>]*title="2026\/11\/22 02:29:59"/);
+assert.match(html, /详情与依据/);
+assert.doesNotMatch(html, /<details[^>]* open/);
+const namedTitle = renderToStaticMarkup(
+  createElement(ui.CoreAlertList, {
+    items: [event(1, { title: "测试对象出现采样线索" })],
+    onOpen() {},
+    onRead() {},
+  }),
+);
+assert.match(namedTitle, /<h4>测试对象出现采样线索<\/h4>/);
+assert.doesNotMatch(namedTitle, /测试对象 · 测试对象/);
 const source = await fs.readFile(
   new URL("./CoreAlertFeed.tsx", import.meta.url),
   "utf8",
