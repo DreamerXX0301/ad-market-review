@@ -113,9 +113,9 @@ def test_bell_stock_and_event_totals_share_the_same_read_transaction(monitored, 
         insert_event(connection, 'before-read', '600001.SH', env.day, stamp)
     original = service._events
 
-    def after_events(connection, day, limit):
+    def after_events(connection, day, limit, event_type=None):
         assert connection.in_transaction
-        result = original(connection, day, limit)
+        result = original(connection, day, limit, event_type)
         with core.connect() as writer:
             insert_event(writer, 'concurrent', '600002.SH', env.day, stamp + 1)
         return result

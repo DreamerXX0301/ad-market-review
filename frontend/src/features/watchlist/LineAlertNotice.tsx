@@ -18,6 +18,7 @@ import {
   CoreAlertPanel,
   openCoreAlert,
 } from "../core-observation/CoreAlertFeed";
+import { MONITOR_EVENTS_OPEN } from "../monitor/monitorTypes";
 import "./LineAlertNotice.css";
 
 export function currentIntradayNoticeSummary(
@@ -208,6 +209,7 @@ export default function LineAlertNotice({
   const [tabChoice, setTabChoice] = useState<
     "core" | "intraday" | "daily" | null
   >(null);
+  const [eventScope, setEventScope] = useState<"strength" | "all">("strength");
   const [visible, setVisible] = useState(
     () =>
       typeof document === "undefined" || document.visibilityState === "visible",
@@ -220,6 +222,7 @@ export default function LineAlertNotice({
   const coreAlerts = useCoreAlertNotifier(today);
   const coreUnread = coreAlerts.summary?.unread_count || 0;
   const seen = useRef({
+    scope: eventScope,
     date: "",
     ids: new Set<string>(),
     needsBaseline: true,
@@ -229,7 +232,9 @@ export default function LineAlertNotice({
   const root = useRef<HTMLDivElement>(null);
   const result = useApi<Row>("/watchlist/line-alerts/summary", [businessDate]);
   const intraday = useApi<Row>(
-    active && visible ? "/intraday-monitor/summary" : null,
+    active && visible
+      ? `/intraday-monitor/summary${eventScope === "strength" ? "?type=strength" : ""}`
+      : null,
     [today],
   );
   useEffect(() => {
@@ -285,7 +290,13 @@ export default function LineAlertNotice({
     window.dispatchEvent(new Event(LINE_ALERTS_OPEN));
   };
   const summary = currentLineAlertSummary(result.data, businessDate);
-  const liveSummary = currentIntradayNoticeSummary(intraday.data, today);
+  const scopedSummary =
+    (intraday.data?.type ?? null) ===
+    (eventScope === "strength" ? "strength" : null)
+      ? intraday.data
+      : null;
+  const liveSummary = currentIntradayNoticeSummary(scopedSummary, today);
+  const scopeLabel = eventScope === "strength" ? "走强提醒" : "全部提醒";
   const liveReady = !!liveSummary && !intraday.error;
   const stockSummary = groupedIntradayNoticeSummary(liveSummary);
   const stockGroupingPending =
@@ -297,6 +308,12 @@ export default function LineAlertNotice({
   const liveUnit = stockSummary ? "只" : "条";
   useEffect(() => {
     const state = seen.current;
+    if (state.scope !== eventScope) {
+      state.scope = eventScope;
+      state.needsBaseline = true;
+      state.ids = new Set<string>();
+      state.pausedSummary = null;
+    }
     if (!active || !visible || document.visibilityState !== "visible") {
       state.needsBaseline = true;
       state.pausedSummary = state.lastSummary;
@@ -323,7 +340,7 @@ export default function LineAlertNotice({
       setArrivalId((value) => value + 1);
       toast(`新增盘中提醒 ${fresh.length} 条，点击铃铛查看。`);
     }
-  }, [active, visible, liveReady, liveSummary, toast]);
+  }, [active, visible, liveReady, liveSummary, eventScope, toast]);
   const hasLiveUnread = liveReady && liveSummary.unread_count > 0;
   const hasUnread = hasLiveUnread || coreUnread > 0;
   useEffect(() => {
@@ -354,7 +371,7 @@ export default function LineAlertNotice({
     ? "盘中未读读取失败"
     : !liveSummary
       ? "盘中未读状态待确认"
-      : `盘中未读 ${liveCount} ${liveUnit}（${liveSummary.date} · ${liveSummary.enabled ? "已开启" : "未开启"}）${stockGroupingPending ? "；股票分组待核验，暂按原始事件条数" : ""}`;
+      : `盘中未读 ${liveCount} ${liveUnit}（${liveSummary.date} · ${liveSummary.enabled ? "已开启" : "未开启"}）· ${scopeLabel}${stockGroupingPending ? "；股票分组待核验，暂按原始事件条数" : ""}`;
   const dailyLabel = result.error
     ? "盘后提醒读取失败"
     : !summary
@@ -512,9 +529,30 @@ export default function LineAlertNotice({
             />
           ) : tab === "intraday" ? (
             <>
+              <div
+                className="line-alert-notice-tabs"
+                role="group"
+                aria-label="盘中提醒范围"
+              >
+                {(
+                  [
+                    ["strength", "走强提醒"],
+                    ["all", "全部提醒"],
+                  ] as const
+                ).map(([key, label]) => (
+                  <button
+                    key={key}
+                    type="button"
+                    aria-pressed={eventScope === key}
+                    onClick={() => setEventScope(key)}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
               <p>
                 {liveReady
-                  ? `${liveSummary.enabled ? "监控已开启" : "监控未开启"} · ${stockSummary ? `今日涉及 ${stockSummary.stock_total} 只股票，未读 ${stockSummary.unread_stock_count} 只；` : ""}原始事件 ${liveSummary.total} 条，未读 ${liveSummary.unread_count} 条。`
+                  ? `${scopeLabel} · ${liveSummary.enabled ? "监控已开启" : "监控未开启"} · ${stockSummary ? `今日涉及 ${stockSummary.stock_total} 只股票，未读 ${stockSummary.unread_stock_count} 只；` : ""}原始事件 ${liveSummary.total} 条，未读 ${liveSummary.unread_count} 条。`
                   : "盘中摘要尚未核验，当前未读数量未知。"}
               </p>
               {liveReady && stockGroupingPending && (
@@ -617,7 +655,20 @@ export default function LineAlertNotice({
                   className="btn primary small"
                   onClick={() => {
                     setOpen(false);
+                    const params = new URLSearchParams(window.location.search);
+                    params.set("monitor_view", "events");
+                    params.set("monitor_type", eventScope);
+                    window.history.replaceState(
+                      null,
+                      "",
+                      `${window.location.pathname}?${params}#monitor`,
+                    );
                     onNavigate("monitor");
+                    window.dispatchEvent(
+                      new CustomEvent(MONITOR_EVENTS_OPEN, {
+                        detail: { type: eventScope },
+                      }),
+                    );
                   }}
                 >
                   查看盘中监控

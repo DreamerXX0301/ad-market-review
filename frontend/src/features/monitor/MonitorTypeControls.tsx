@@ -1,4 +1,8 @@
-import { monitorType, monitorTypeOptions } from "./monitorTypes";
+import {
+  MONITOR_STRENGTH_TYPES,
+  monitorType,
+  monitorTypeOptions,
+} from "./monitorTypes";
 import type { MonitorTypeDomain } from "./monitorTypes";
 import "./MonitorTypeControls.css";
 
@@ -54,6 +58,21 @@ export function MonitorTypeFilter({
     ? types.map((item) => ({ ...item, count: counts[item.key] ?? 0 }))
     : types;
   const options = [
+    ...(domain === "event"
+      ? [
+          {
+            key: "strength",
+            label: "走强提醒",
+            tone: "up",
+            count: counted.reduce(
+              (total, item) =>
+                total +
+                (MONITOR_STRENGTH_TYPES.includes(item.key) ? item.count : 0),
+              0,
+            ),
+          },
+        ]
+      : []),
     {
       key: "all",
       label: "全部",

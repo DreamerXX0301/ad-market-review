@@ -294,7 +294,7 @@ test("tracking and sector views opt in while generic Table keeps legacy single s
   assert.ok(
     table.indexOf("sortTableRowsByLevels(") < table.indexOf("sorted.slice("),
   );
-  assert.match(table, /onStockNavigate\(r.instrument_id, sorted, r\)/);
+  assert.match(table, /onStockNavigate\(\s*r\.instrument_id,\s*sorted,\s*r,?\s*\)/);
   const tracking = await fs.readFile(
     new URL("../features/tracking/Tracking.tsx", import.meta.url),
     "utf8",

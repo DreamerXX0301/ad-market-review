@@ -8,6 +8,27 @@ export type MonitorType = {
 
 export type MonitorTypeOption = MonitorType & { count: number };
 
+export const MONITOR_EVENTS_OPEN = "workbench-open-monitor-events";
+export const MONITOR_STRENGTH_TYPES = ["support_reclaim", "pressure_breakout"];
+
+export function matchesMonitorEventType(value: unknown, filter: string) {
+  return (
+    filter === "all" ||
+    (filter === "strength"
+      ? typeof value === "string" && MONITOR_STRENGTH_TYPES.includes(value)
+      : monitorTypeKey("event", value) === filter)
+  );
+}
+
+export function monitorEventFilter(value: unknown): string {
+  return value === "all" ||
+    value === "strength" ||
+    (typeof value === "string" &&
+      types.event.some((item) => item.key === value))
+    ? value
+    : "strength";
+}
+
 // Market-direction colors use A-share up/red and down/green consistently.
 // These labels describe saved observations. They do not evaluate signals or
 // turn a sampling state into a confirmed trade recommendation.

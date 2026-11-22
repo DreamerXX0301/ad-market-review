@@ -1,5 +1,5 @@
 """Verified same-day official close data, independent of intraday observations."""
-from datetime import datetime
+from datetime import datetime, time
 import re
 
 from app.services.noon_collection import CHINA, finite
@@ -10,7 +10,7 @@ _POOL_TYPES = {'limit_up': 'sealed', 'limit_break': 'broken', 'limit_down': 'lim
 
 
 def monitor_close_generations(connection, day, head=None):
-    """Bind at most the archived close and the exact-date published head."""
+    """Bind the archived close and one exact-date official publication."""
     anchor = connection.execute('''SELECT json_extract(body_json,'$.anchor.id')
         FROM market_intraday_brief WHERE trade_date=? AND slot='close'
           AND length(CAST(body_json AS BLOB))<=? AND length(source_sha256)=64
@@ -20,6 +20,16 @@ def monitor_close_generations(connection, day, head=None):
         from app.services.intraday_monitor import _head
         head = _head(connection)
     published = head.get('market_snapshot_id') if head and head.get('business_date') == day else None
+    if not isinstance(published, str) or not _GENERATION.fullmatch(published):
+        close_at = datetime.combine(datetime.fromisoformat(day).date(), time(15), CHINA)
+        original = connection.execute('''SELECT coalesce(nullif(json_extract(s.lineage_json,'$.market_snapshot_id'),''),
+                   s.snapshot_id) AS generation FROM dataset_snapshot s
+            LEFT JOIN snapshot_gc gc USING(snapshot_id)
+            WHERE s.module='daily_raw' AND s.state='published' AND s.data_end=? AND s.price_basis='none'
+              AND s.published_at_ms>=? AND (gc.state IS NULL OR gc.state='available')
+              AND coalesce(nullif(json_extract(s.lineage_json,'$.market_snapshot_id'),''), s.snapshot_id) GLOB 'market-*'
+            ORDER BY s.published_at_ms,s.snapshot_id LIMIT 1''', (day, int(close_at.timestamp() * 1000))).fetchone()
+        published = original['generation'] if original else None
     return tuple(dict.fromkeys(value for value in (anchor[0] if anchor else None, published)
                               if isinstance(value, str) and _GENERATION.fullmatch(value)))
 
@@ -35,7 +45,7 @@ def read_monitor_close(day, generations, *, now=None):
 
     for generation in generations:
         try:
-            source = closing_data(day, generation)
+            source = closing_data(day, generation, allow_missing_pool=True)
             published = datetime.fromisoformat(source['published_at'])
             if (source['date'] != day or source['generation'] != generation
                     or published.tzinfo is None or published > now):
@@ -82,9 +92,11 @@ def close_board_observations(closing):
         evidence = close_for_stock(closing, code)
         if evidence and evidence['board_type'] in _POOL_TYPES.values():
             items.append({'instrument_id': code, 'type': evidence['board_type'], 'close': evidence})
-    if not items and not closing['all_pools_complete']:
-        return None
+    notice = '显示正式收盘已核验的封板、炸板和跌停。首板须有收盘高度1板的证据。'
+    if not closing['all_pools_complete']:
+        notice = ('正式收盘板况来源未完整核验，仅列出已核验条目。' if items
+                  else '正式行情已发布，暂无可核验的收盘板况。')
     return {'date': closing['date'], 'phase': 'close', 'mode': 'auto',
             'snapshot_id': closing['generation'], 'observed_at': None,
             'published_at': closing['published_at'], 'source_label': '扶摇 · 正式收盘', 'items': items,
-            'notice': '显示正式收盘已核验的封板、炸板和跌停。首板须有收盘高度1板的证据。'}
+            'notice': notice}

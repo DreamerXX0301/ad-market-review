@@ -512,8 +512,107 @@ def prepare_core_candidate_facts(*, guard):
                                                 if plan['trade_date'] in cache})
 
 
-def read_core_plan(day=None, *, now=None):
+def _preview_session(head, receipts, today):
+    basis = head['business_date']
+    unknown = {'state': 'unknown', 'receipt_date': None, 'source_sha256': None,
+               'reason': '已保存日历尚未核验依据日之后的下一交易日。'}
+    for receipt in receipts:
+        if not isinstance(receipt, dict):
+            continue
+        days = receipt.get('days')
+        receipt_date = receipt.get('date')
+        if (not isinstance(receipt_date, str) or not basis <= receipt_date <= today
+                or not isinstance(days, list) or basis not in days):
+            continue
+        position = days.index(basis)
+        if position + 1 >= len(days):
+            continue
+        following = days[position + 1]
+        try:
+            valid_dates = all(isinstance(day, str) and date.fromisoformat(day).isoformat() == day for day in days)
+            valid_receipt = date.fromisoformat(receipt_date).isoformat() == receipt_date
+        except ValueError:
+            continue
+        if valid_dates and valid_receipt and _previous_day(following, receipt) == basis:
+            return following, {'state': 'ready', 'receipt_date': receipt_date,
+                               'source_sha256': receipt['source_sha256'], 'reason': None}
+    return None, unknown
+
+
+def read_next_core_plan(*, now=None):
+    """Project the worker's saved close-based candidates before a dated session exists."""
+    from app.services.intraday_monitor import _config, _head, _json, CALENDAR_KEY
+    from app.services.intraday_monitor_metadata import SYMBOL, read_metadata
+    from app.services.intraday_service import AUTOMATION_CALENDAR_KEY
+
+    now = now or datetime.now(CHINA)
+    today = now.astimezone(CHINA).date().isoformat()
+    with connect() as connection:
+        connection.execute('BEGIN')
+        head = _head(connection)
+        config = _config(connection)
+        enabled = config['enabled'] and config['legacy_core_plan']
+        dates = [row[0] for row in connection.execute('''SELECT trade_date FROM intraday_core_plan
+            ORDER BY trade_date DESC LIMIT ?''', (HISTORY_DATES,))]
+        result = {'view': 'next', 'stage': 'preview', 'date': None, 'available_dates': dates, 'plan': None,
+                  'preparation': {'state': 'preparing' if enabled else 'disabled',
+                      'basis_date': head['business_date'] if head else None,
+                      'source_snapshot_id': head['market_snapshot_id'] if head else None,
+                      'prepared_at_ms': None,
+                      'reason': ('等待唯一工作进程保存最新正式盘面的候选摘要。' if enabled
+                                 else '旧双股核心计划尚未开启，候选摘要由唯一工作进程在明确开启后准备。')},
+                  'calendar': {'state': 'unknown', 'receipt_date': None, 'source_sha256': None,
+                               'reason': '下一交易日尚待已保存日历核验。'}, 'reason': None}
+        if not head or head['business_date'] > today:
+            result['preparation'].update(state='unavailable', reason='暂无可核验的已发布盘面依据日。')
+        else:
+            receipts = [_json(connection, key, {}) for key in (CALENDAR_KEY, AUTOMATION_CALENDAR_KEY)]
+            result['date'], result['calendar'] = _preview_session(head, receipts, today)
+            saved = connection.execute('''SELECT value_json,updated_at_ms FROM platform_setting
+                WHERE key=? AND length(CAST(value_json AS BLOB))<=?''', (SEED_KEY, 64 * 1024)).fetchone()
+            try:
+                value = json.loads(saved['value_json']) if saved else None
+                payload = value.get('payload') if isinstance(value, dict) else None
+                candidates = payload.get('candidates') if isinstance(payload, dict) else None
+                valid = (isinstance(payload, dict) and value.get('head') == head
+                         and payload.get('version') == VERSION and payload.get('basis_date') == head['business_date']
+                         and payload.get('source_snapshot_id') == head['market_snapshot_id']
+                         and type(saved['updated_at_ms']) is int and 0 < saved['updated_at_ms'] <= int(now.timestamp() * 1000)
+                         and isinstance(candidates, list) and len(candidates) <= LIMIT
+                         and all(isinstance(item, dict) and isinstance(item.get('instrument_id'), str)
+                                 and SYMBOL.fullmatch(item['instrument_id']) for item in candidates)
+                         and len({item['instrument_id'] for item in candidates}) == len(candidates))
+            except (ValueError, TypeError):
+                valid = False
+            if valid:
+                metrics = read_metadata(connection, head)
+                plan = {**payload, 'stage': 'preview', 'date': result['date'],
+                        'prepared_at_ms': saved['updated_at_ms'], 'created_at_ms': None, 'candidates': []}
+                for item in candidates:
+                    history = metrics.get(item['instrument_id'])
+                    plan['candidates'].append({**item, 'review': None, 'close': None,
+                        'status': {'state': 'unknown', 'label': '待开盘确认',
+                                   'reason': '候选和参考价已保存，等待适用交易日的个股与题材采样。',
+                                   'quote': None, 'topic': None},
+                        'history': {'basis_date': head['business_date'],
+                            **_candidate_facts(history if isinstance(history, dict) else {}, head['business_date']),
+                            'reason': None if history is not None else '依据日的历史指标待工作进程准备。'}})
+                result['plan'] = plan
+                result['preparation'].update(state='ready', prepared_at_ms=saved['updated_at_ms'], reason=None)
+                result['reason'] = payload.get('reason')
+    if result['plan'] is None:
+        result['reason'] = result['preparation']['reason']
+    return result
+
+
+def read_core_plan(day=None, *, now=None, view='today'):
     """Read the saved plan and same-day published close evidence."""
+    if view == 'next':
+        if day is not None:
+            raise HTTPException(422, '下一交易日候选预览由已发布盘面确定，请勿同时指定日期')
+        return read_next_core_plan(now=now)
+    if view != 'today':
+        raise HTTPException(422, '请选择当日计划或下一交易日候选预览')
     from app.services.intraday_core_rules import evaluate_core_status
     from app.services.intraday_monitor_close import close_for_stock, monitor_close_generations, read_monitor_close
 

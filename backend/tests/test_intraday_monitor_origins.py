@@ -3,6 +3,7 @@ from app import core
 from app.services import intraday_monitor as service
 from test_intraday_monitor import BASE, monitored
 from test_intraday_monitor_summary import insert_event
+from test_intraday_monitor_today_quotes import quote, save_state
 from test_workspace import ws
 
 
@@ -95,3 +96,77 @@ def test_origins_use_first_evidence_batch_and_filter_before_limit(monitored, mon
 def test_unknown_origin_parameter_is_rejected(monitored):
     for origin in ('', 'all', 'automatic_zone', 'new-source'):
         assert monitored.client.get(BASE + '/events', params={'origin': origin}).status_code == 422
+
+
+def test_day_scope_reaches_oldest_matching_reminder_and_keeps_read_versions(monitored, monkeypatch):
+    env = monitored
+    stamp = int(env.clock[0].timestamp() * 1000)
+    symbol, fastest, other = '600001.SH', '600002.SH', '600003.SH'
+    decoration_calls = []
+
+    def decorate(items, head):
+        decoration_calls.append([row['instrument_id'] for row in items])
+        return [{**row, 'limit_up_ytd': 1} for row in items]
+
+    monkeypatch.setattr(service, '_decorate', decorate)
+    with core.connect() as connection:
+        save_batch(connection, 'day-scope', env.day, '09:40', [
+            {'instrument_id': symbol, 'origins': ['watchlist']},
+            {'instrument_id': fastest, 'origins': ['watchlist']},
+            {'instrument_id': other, 'origins': ['tracking']},
+        ])
+        for index in range(510):
+            identifier = f'newer-{index:03d}'
+            insert_event(connection, identifier, symbol, env.day, stamp - index, kind='pressure_breakout')
+            save_proof(connection, identifier, 'day-scope', stamp - index)
+        for identifier, stock, kind, event_stamp in (
+            ('old-fastest', fastest, 'pressure_breakout', stamp - 2000),
+            ('wrong-type', symbol, 'support_reclaim', stamp - 3000),
+            ('wrong-origin', other, 'pressure_breakout', stamp - 3000),
+        ):
+            insert_event(connection, identifier, stock, env.day, event_stamp, kind=kind, name='股票名')
+            save_proof(connection, identifier, 'day-scope', event_stamp)
+        save_state(connection, env.day, quote(env.day, stamp, symbol, change_pct=1), symbol)
+        save_state(connection, env.day, quote(env.day, stamp, fastest, change_pct=9), fastest)
+
+    pathname = BASE + '/events'
+    params = {'date': env.day, 'type': 'pressure_breakout', 'origin': 'watchlist'}
+    recent = env.client.get(pathname, params={**params, 'limit': 500}).json()
+    assert recent['filtered_total'] == 511 and len(recent['items']) == 500
+    assert 'stock_facts' not in recent and 'complete' not in recent
+    assert all(row['instrument_id'] == symbol for row in recent['items'])
+    decoration_calls.clear()
+
+    response = env.client.get(pathname, params={**params, 'scope': 'day'})
+    assert response.status_code == 200
+    result = response.json()
+    assert result['scope'] == 'day' and result['complete'] is True
+    assert result['total'] == 513
+    assert len(result['items']) == result['filtered_total'] == result['filtered_unread_count'] == 511
+    matches = result['items']
+    oldest = matches[-1]
+    assert oldest['event_id'] == 'old-fastest' and oldest['search_pinyin'] == 'gupiaoming'
+    assert oldest['sources'][0]['rule_key'] == 'old-fastest-line'
+    assert oldest['monitor_origins'] == ['watchlist'] and 'today_change_pct' not in oldest
+    assert decoration_calls == [[symbol, fastest]]
+    assert set(result['stock_facts']) == {symbol, fastest}
+    assert result['stock_facts'][fastest]['today_change_pct'] == 9
+    assert result['stock_facts'][fastest]['limit_up_ytd'] == 1
+
+    with core.connect() as connection:
+        connection.execute("UPDATE intraday_monitor_event SET last_seen_at_ms=? WHERE event_id='old-fastest'", (stamp,))
+
+    def mark(rows):
+        versions = {row['event_id']: row['last_seen_at_ms'] for row in rows}
+        response = env.client.post(pathname + '/read', json={'event_ids': list(versions), 'expected_last_seen_at_ms': versions})
+        assert response.status_code == 200
+        return response.json()
+
+    responses = [mark(matches[start:start + 200]) for start in range(0, len(matches), 200)]
+    assert sum(row['updated'] for row in responses) == 510 and sum(row['stale'] for row in responses) == 1
+    all_events = env.client.get(pathname, params={'date': env.day, 'scope': 'day'}).json()
+    unread = [row for row in all_events['items'] if row['unread']]
+    assert {row['event_id'] for row in unread} == {'old-fastest', 'wrong-type', 'wrong-origin'}
+    assert mark(unread)['updated'] == 3
+    assert env.client.get(BASE + '/summary').json()['unread_stock_count'] == 0
+    assert env.client.get(pathname, params={'scope': 'day', 'limit': 501}).status_code == 422

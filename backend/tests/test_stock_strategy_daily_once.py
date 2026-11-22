@@ -25,6 +25,11 @@ def control_counts():
                      for table in ('job', 'selection_run', 'selection_candidate'))
 
 
+def saved_evidence(result):
+    """Admission is current request metadata; every saved evidence field stays exact."""
+    return {key: value for key, value in result.items() if key != 'tracking_admission'}
+
+
 def test_completed_rule_reuses_saved_result_and_keeps_idempotent_replay(ws, monkeypatch):
     market, client = ws
     strategy = make_strategy(client)
@@ -189,7 +194,7 @@ def test_changed_evaluator_can_run_without_editing_old_results(ws, monkeypatch):
     assert second.status_code == 200, second.text
     assert second.json()['strategy_version'] > first['strategy_version']
     assert state(client, strategy)['state'] == 'completed'
-    assert client.get('/api/v1/strategy-runs/' + first['run_id']).json() == first
+    assert saved_evidence(client.get('/api/v1/strategy-runs/' + first['run_id']).json()) == saved_evidence(first)
 
 
 def test_list_admission_is_one_sqlite_context_without_market_access(ws, monkeypatch):

@@ -11,9 +11,16 @@ let cursor = 0,
   scheduled = [];
 const listeners = new Map();
 globalThis.window = {
-  addEventListener(type, listener) { if (!listeners.has(type)) listeners.set(type, new Set()); listeners.get(type).add(listener); },
-  removeEventListener(type, listener) { listeners.get(type)?.delete(listener); },
-  dispatchEvent(event) { for (const listener of listeners.get(event.type) || []) listener(event); },
+  addEventListener(type, listener) {
+    if (!listeners.has(type)) listeners.set(type, new Set());
+    listeners.get(type).add(listener);
+  },
+  removeEventListener(type, listener) {
+    listeners.get(type)?.delete(listener);
+  },
+  dispatchEvent(event) {
+    for (const listener of listeners.get(event.type) || []) listener(event);
+  },
 };
 const same = (a, b) =>
   a?.length === b?.length && a.every((value, i) => Object.is(value, b[i]));
@@ -184,6 +191,56 @@ assert.equal(
   reads,
   "returning to a cached decision needs no large GET",
 );
+const completed = {
+  ...a,
+  run_availability: {
+    state: "completed",
+    can_run: false,
+    business_date: view.input,
+    completed_run_id: "run-a",
+  },
+};
+render({ strategy: completed });
+await respond("/strategies/a", completed);
+await respond("/strategy-runs/run-a?decision=matched", run("run-a"));
+const inputChanged = {
+  ...completed,
+  run_availability: {
+    ...completed.run_availability,
+    state: "ready",
+    can_run: true,
+    completed_run_id: null,
+  },
+};
+render({ strategy: inputChanged });
+assert.equal(
+  render().candidatesReady,
+  false,
+  "same-day availability change retires cached admission immediately",
+);
+await respond("/strategies/a", inputChanged);
+const refreshedAdmission = {
+  ...run("run-a"),
+  tracking_admission: { can_add: false, reason: "输入已变化" },
+};
+await respond("/strategy-runs/run-a?decision=matched", refreshedAdmission);
+assert.equal(
+  render().run.tracking_admission.can_add,
+  false,
+  "fresh admission arrives from GET instead of old cached metadata",
+);
+render({ strategy: a });
+await respond("/strategies/a", a);
+await respond(
+  "/strategy-runs/run-a?decision=matched",
+  run("run-a", "matched", [row("matched", "one")]),
+);
+render({ decision: "unknown" });
+await respond(
+  "/strategy-runs/run-a?decision=unknown",
+  run("run-a", "unknown", unknownRows),
+);
+render({ decision: "matched" });
 render({ decision: "unmatched" });
 const departedTab = pending("/strategy-runs/run-a?decision=unmatched");
 render({ decision: "unknown" });
@@ -301,18 +358,34 @@ assert.ok(
   ),
 );
 pending("/sector-strategy-runs/sector-saved?decision=matched").reject(
-  Object.assign(Error("increment locked"), { status: 409, incrementLocked: true }),
+  Object.assign(Error("increment locked"), {
+    status: 409,
+    incrementLocked: true,
+  }),
 );
 await tick();
 assert.match(render().error, /increment locked/);
 const lockedReads = requested.length;
-window.dispatchEvent(new Event("workbench-increment-unlocked")); render();
-assert.equal(requested.length, lockedReads + 1, "confirmed unlock retries the failed saved-result GET once");
+window.dispatchEvent(new Event("workbench-increment-unlocked"));
+render();
+assert.equal(
+  requested.length,
+  lockedReads + 1,
+  "confirmed unlock retries the failed saved-result GET once",
+);
 assert.equal(requested.at(-1).path, "/sector-strategies/a");
-window.dispatchEvent(new Event("workbench-increment-unlocked")); render();
-assert.equal(requested.length, lockedReads + 1, "a repeated unlock cannot refetch an already consumed failure");
+window.dispatchEvent(new Event("workbench-increment-unlocked"));
+render();
+assert.equal(
+  requested.length,
+  lockedReads + 1,
+  "a repeated unlock cannot refetch an already consumed failure",
+);
 await respond("/sector-strategies/a", sector);
-await respond("/sector-strategy-runs/sector-saved?decision=matched", run("sector-saved"));
+await respond(
+  "/sector-strategy-runs/sector-saved?decision=matched",
+  run("sector-saved"),
+);
 assert.equal(render().error, "");
 assert.equal(
   requested.every((request) => !request.options.method),

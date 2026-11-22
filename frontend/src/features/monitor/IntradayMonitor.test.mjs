@@ -20,7 +20,7 @@ export function useEffect(callback,deps){const i=cursor++,old=cells[i];if(!old||
 const api = encode(`
 export function usePageActive(){return globalThis.__monitor.active;}
 export function useApi(path){const s=globalThis.__monitor;(s.readPaths??=[]).push(path);const key=path?.replace(/\\?view=(full|summary)$/,'');let value=path?s.data[key]||null:null;if(value&&path.endsWith('?view=summary')){const {stocks,...rest}=value;value={...rest,view:'summary',stocks_deferred:true};}return{data:value,error:path?s.errors[key]||'':'',loading:false,reload(){s.reloads.push(path);},setData(value){if(path)s.data[key]={...s.data[key],...value};}};}
-export async function api(path,options){const s=globalThis.__monitor;s.calls.push({path,method:options.method,body:JSON.parse(options.body)});if(s.failure)throw new Error(s.failure);return s.response;}
+export async function api(path,options){const s=globalThis.__monitor;const call={path,method:options.method,body:JSON.parse(options.body)};s.calls.push(call);if(s.failure)throw new Error(s.failure);return typeof s.response==='function'?s.response(call):s.response;}
 `);
 const ui = encode(`
 import{jsx,jsxs}from ${JSON.stringify(runtime)};
@@ -45,6 +45,9 @@ const heat = encode(
   `import{jsx}from ${JSON.stringify(runtime)};export default function Heat(props){globalThis.__monitor.heat=props;return jsx('div',{children:'池内热点视图'});}`,
 );
 const topicSearch = encode(`import{jsx}from ${JSON.stringify(runtime)};export default function TopicSearch(props){globalThis.__monitor.topicSearch=props;return jsx('input',{'aria-label':'搜索行业或概念',value:props.value,onChange:event=>props.onQueryChange(event.target.value)});}`);
+const topicSummary = encode(`
+export const isMonitorTradingAttribute = topic => topic.kind==="concept" && topic.source==="fuyao" && topic.name==="融资融券";
+export default function TopicSummary(props){globalThis.__monitor.topicSummary=props;return null;}`);
 const groupsView = encode(`import{jsx}from ${JSON.stringify(runtime)};export default function Groups(props){globalThis.__monitor.groupProps=props;return jsx('div',{children:'按股票汇总视图'});}`);
 const {default: TopicSearch} = await import(topicSearch);
 const navSource = ts.transpileModule(
@@ -60,6 +63,10 @@ const navSource = ts.transpileModule(
   },
 ).outputText;
 const navigation = encode(navSource);
+const { sortTableRows } = await import(encode(ts.transpileModule(
+  await fs.readFile(new URL("../../components/tableSort.ts", import.meta.url), "utf8"),
+  { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ES2022 } },
+).outputText));
 let source = ts
   .transpileModule(
     await fs.readFile(
@@ -87,6 +94,7 @@ const modules = {
   "./IntradayMonitorHeat": heat,
   "./MonitorTopicSearch": topicSearch,
   "./MonitorEventGroups": groupsView,
+  "./MonitorEventTopicSummary": topicSummary,
   "lucide-react": icons,
   "react/jsx-runtime": runtime,
 };
@@ -471,7 +479,8 @@ assert.deepEqual(
   beforeFilters,
   "view filters do not mutate source facts",
 );
-const eventPath = `/intraday-monitor/events?date=${day}&limit=200`;
+const eventPath = `/intraday-monitor/events?date=${day}&scope=day`;
+const heatEventPath = `/intraday-monitor/events?date=${day}&limit=200`;
 const revisionPath = "/intraday-monitor/revision";
 const overview = {
   revision: "batch-one",
@@ -515,19 +524,29 @@ const overview = {
 const oldWindow = globalThis.window,
   oldDocument = globalThis.document;
 const timers = [];
+const windowListeners = new Map();
 const oldPerformance = globalThis.performance;
 let testClock=0;
 Object.defineProperty(globalThis,"performance",{configurable:true,value:{now:()=>testClock}});
 globalThis.window = {
+  location: { search: "?monitor_type=all", pathname: "/", hash: "#monitor" },
+  history: { replaceState(_state, _title, value) {
+    const url = new URL(value, "http://127.0.0.1");
+    Object.assign(globalThis.window.location, { search: url.search, pathname: url.pathname, hash: url.hash });
+  } },
   setInterval(callback, interval) {
     timers.push({ callback:()=>{testClock+=interval;callback();}, interval });
     return timers.length;
   },
   clearInterval() {},
-  addEventListener() {},
-  removeEventListener() {},
+  addEventListener(type, callback) {
+    if (!windowListeners.has(type)) windowListeners.set(type, new Set());
+    windowListeners.get(type).add(callback);
+  },
+  removeEventListener(type, callback) { windowListeners.get(type)?.delete(callback); },
   dispatchEvent(event) {
     globalThis.__monitor.notifications.push(event.type);
+    for (const listener of windowListeners.get(event.type) || []) listener(event);
     return true;
   },
 };
@@ -538,6 +557,16 @@ globalThis.__monitor = {
     "/intraday-monitor": overview,
     [revisionPath]: { date: day, revision: "batch-one" },
     [eventPath]: {
+      date: day,
+      chart_as_of: chartDay,
+      items: [event, eventB],
+      scope: "day",
+      complete: true,
+      filtered_total: 2,
+      total: 2,
+      unread_count: 2,
+    },
+    [heatEventPath]: {
       date: day,
       chart_as_of: chartDay,
       items: [event, eventB],
@@ -590,17 +619,25 @@ try {
   let result = render();
   assert.equal(button(result.tree,"按股票汇总").props["aria-pressed"],true);
   assert.equal(state.groupProps.rows.length,2);
+  assert.deepEqual(state.topicSummary.rows.map(row => row.event_id), state.groupProps.rows.map(row => row.event_id));
+  state.topicSummary.onLocate(eventB.instrument_id);
+  result = render();
+  assert.deepEqual(state.groupProps.rowJump, { instrumentId: eventB.instrument_id });
   button(result.tree,"逐条记录").props.onClick();
   result = render();
   assert.match(result.html, /尚未采样/);
-  assert.match(result.html, /已加载 2 \/ 234/);
+  assert.match(result.html, /当前来源和类型共 2 条 · 今日全部 2 条/);
   assert.doesNotMatch(
     result.html,
     /<details/,
     "table cells do not expand row height",
   );
   assert.doesNotMatch(result.html, /来源批次时间/);
+  assert.equal(state.tables.at(-1).rowJump, undefined);
+  state.topicSummary.onLocate(eventB.instrument_id);
+  result = render();
   const eventTable = state.tables.at(-1);
+  assert.deepEqual(eventTable.rowJump, { instrumentId: eventB.instrument_id });
   assert.equal(eventTable.columns[1].key, "today_change_pct");
   assert.equal(eventTable.columns[1].title, "今日涨幅");
   assert.equal(eventTable.columns[1].sortable, true);
@@ -662,7 +699,7 @@ try {
   );
   const starTopics = find(result.tree, (node) => node.type === TopicSearch).props;
   assert.deepEqual(starTopics.topics.map(({ name, count }) => [name, count]), [["芯片", 1]]);
-  assert.match(starTopics.countHint, /当前筛选、已加载/);
+  assert.match(starTopics.countHint, /当前筛选的全天提醒/);
   starTopics.onQueryChange("机器人");
   result = render();
   assert.equal(state.tables.at(-1).rows.length, 0);
@@ -727,6 +764,7 @@ try {
     code: "688002",
     board: "star",
     change_30d_pct: 5,
+    state: "ready",
   };
   const stockC = {
     ...stockA,
@@ -755,9 +793,15 @@ try {
     state.heat.stocks.map((row) => row.instrument_id),
     [stockA.instrument_id, stockC.instrument_id],
   );
+  assert.equal(
+    find(result.tree, (node) => node.type === TopicSearch).props.topics
+      .find((topic) => topic.topic_id === "concept-robot").count,
+    1,
+    "heat suggestions count stocks remaining under the selected board filter",
+  );
   assert.equal(state.heat.topicDate, chartDay);
   assert.equal(state.heat.tradeDate, day);
-  assert.equal(state.heat.events, state.data[eventPath].items);
+  assert.equal(state.heat.events, state.data[heatEventPath].items);
   assert.equal(state.heat.eventsTotal, 234);
   find(
     result.tree,
@@ -785,7 +829,20 @@ try {
     state.tables.at(-1).rows.map((row) => row.instrument_id),
     [stockA.instrument_id],
   );
+  assert.equal(state.topicSummary.stock, true);
+  assert.deepEqual(state.topicSummary.rows, state.tables.at(-1).rows);
+  state.topicSummary.onLocate(stockA.instrument_id);
+  result = render();
+  assert.deepEqual(state.tables.at(-1).rowJump, { instrumentId: stockA.instrument_id });
   const stockColumns = state.tables.at(-1).columns;
+  const featured = { ...stockA, current_topics: [
+    { topic_id: "broad", name: "融资融券", kind: "concept", source: "fuyao" },
+    { topic_id: "energy", name: "储能", kind: "concept" },
+    { topic_id: "battery", name: "电池", kind: "industry" },
+  ] };
+  const featuredCell = stockColumns.find((column) => column.key === "current_topics").render(featured.current_topics, featured);
+  assert.match(text(featuredCell), /行业 电池概念 储能/);
+  assert.doesNotMatch(text(featuredCell), /融资融券/);
   assert.deepEqual(
     stockColumns.slice(0, 4).map((column) => column.key),
     ["name", "change_pct", "latest_price", "last_observed_at_ms"],
@@ -807,6 +864,17 @@ try {
     beforeHeatCalls,
     "heat and group drilldown never create network or tracking mutations",
   );
+  button(result.tree, "重置筛选").props.onClick();
+  result = render();
+  const stockType = (node) => node.type === MonitorTypeFilter && node.props.domain === "stock";
+  find(result.tree, stockType).props.onChange("ready");
+  result = render();
+  const stockTopics = find(result.tree, (node) => node.type === TopicSearch).props;
+  const robotTopic = stockTopics.topics.find((topic) => topic.topic_id === "concept-robot");
+  assert.equal(robotTopic.count, 1, "stock suggestions respect sampling state");
+  stockTopics.onChoose(robotTopic);
+  result = render();
+  assert.deepEqual(state.tables.at(-1).rows.map((row) => row.instrument_id), [stockB.instrument_id]);
   button(result.tree, "重置筛选").props.onClick();
   const boardPath = `/intraday-monitor/board-observations?date=${day}`;
   state.data[boardPath] = {
@@ -838,6 +906,12 @@ try {
   assert.deepEqual(
     state.tables.at(-1).rows.map((row) => row.instrument_id),
     [stockB.instrument_id],
+  );
+  assert.deepEqual(
+    find(result.tree, (node) => node.type === TopicSearch).props.topics
+      .map(({ topic_id, count }) => [topic_id, count]),
+    [["industry-defence", 1], ["concept-robot", 1]],
+    "board suggestions count only monitored stocks with the selected verified board status",
   );
   const beforeBoardRefresh = state.reloads.length;
   for(let i=0;i<6;i++)timers.at(-1).callback();
@@ -904,6 +978,16 @@ try {
     true,
     "gainers scope is read from API without enabling the collector",
   );
+  state.data["/intraday-monitor"] = {
+    ...state.data["/intraday-monitor"],
+    status: { ...overview.status, worker_alive: false, can_enable: false },
+  };
+  result = render();
+  const checkboxInputs = walk(result.tree, node => node.type === "input" && node.props.type === "checkbox");
+  assert.equal(checkboxInputs[0].props.disabled, true);
+  assert.equal(checkboxInputs[4].props.disabled, undefined);
+  assert.match(result.html, /采集进程未在线。可以保存股票范围和提醒依据。/);
+  state.data["/intraday-monitor"] = { ...state.data["/intraday-monitor"], status: overview.status };
   // Eligibility describes the saved scope. A user may repair that scope in
   // this draft; the server must validate the complete submitted payload.
   state.data["/intraday-monitor"] = {
@@ -961,7 +1045,7 @@ try {
   assert.match(result.html, /提醒日期、类型或监控来源与当前选择不一致/);
   assert.doesNotMatch(result.html, /回踩水平支撑区后收回/);
   assert.equal(button(result.tree, "一键已读 · 0 条（当前筛选）").props.disabled, true);
-  assert.equal(state.tables.at(-1).rows.length, 0);
+  assert.equal(state.tables.length, 0);
   button(result.tree, "监控股票").props.onClick();
   result = render();
   const stocksTable = state.tables.at(-1);
@@ -1134,38 +1218,119 @@ try {
     plan: { ...plan.plan, topic: null, candidates: [] },
   };
   result = render();
-  assert.match(result.html, /当日无旧版计划候选没有具备原始成员证据的方向/);
+  assert.match(result.html, /当日无核心候选没有具备原始成员证据的方向/);
   assert.doesNotMatch(result.html, /12\.40 元|昨日题材内领涨/);
-  // Type selection is sent to the server so older matching rows beyond the
-  // first 200 can be read; a late response for another type cannot appear.
+  core = find(result.tree, (node) => node.type === CorePlan);
+  core.props.onView("next");
+  result = render();
+  assert.equal(find(result.tree, (node) => node.type === CorePlan).props.view, "next");
+  assert.ok(state.readPaths.includes(corePath + "?view=next"));
+  assert.doesNotMatch(result.html, /earlier-close/);
+  state.data[corePath + "?view=next"] = {
+    ...plan,
+    view: "next",
+    stage: "preview",
+    date: null,
+    calendar: { state: "unknown", reason: "下一交易日尚未核验" },
+    preparation: { state: "ready", prepared_at_ms: Date.parse(day + "T09:05:00Z") },
+    plan: { ...plan.plan, created_at_ms: null, prepared_at_ms: Date.parse(day + "T09:05:00Z") },
+  };
+  result = render();
+  assert.match(result.html, /下次开盘预案/);
+  assert.match(result.html, /适用交易日待日历核验/);
+  assert.doesNotMatch(result.html, /正式收盘结果|盘后复查|盘中观察快照/);
+  state.reloads.length = 0;
+  for (let tick = 0; tick < 6; tick++) timers.at(-1).callback();
+  assert.ok(state.reloads.includes(corePath + "?view=next"), "next-session preview keeps refreshing while earlier historical view stays fixed");
+  core = find(result.tree, (node) => node.type === CorePlan);
+  core.props.onView("today");
+  result = render();
+  assert.equal(find(result.tree, (node) => node.type === CorePlan).props.view, "today");
+  assert.match(result.html, /original-close/);
+
+  // The first ranking includes older rows, and bulk read covers every page.
   reset();
-  globalThis.window.location = { search: "?monitor_view=events" };
+  globalThis.window.location = { search: "?monitor_view=events&monitor_type=all", pathname: "/", hash: "#monitor" };
   state.data["/intraday-monitor"] = overview;
-  state.data[eventPath] = { date: day, type: null, total: 600, filtered_total: 600,
-    unread_count: 600, type_counts: { support_reclaim: 599, risk_breakdown: 1 },
-    items: [{ ...event, type: "support_reclaim" }] };
+  const olderRisk = {
+    ...eventB,
+    event_id: "older-risk",
+    type: "risk_breakdown",
+    title: "盘中采样风险线失守",
+    last_seen_at_ms: eventB.last_seen_at_ms - 10_000,
+  };
+  const newerReminders = Array.from({ length: 600 }, (_, index) => ({
+    ...event,
+    event_id: `newer-${index}`,
+    type: "support_reclaim",
+  }));
+  const wholeDay = {
+    date: day,
+    type: null,
+    scope: "day",
+    complete: true,
+    total: 601,
+    filtered_total: 601,
+    unread_count: 601,
+    type_counts: { support_reclaim: 600, risk_breakdown: 1 },
+    stock_facts: {
+      [olderRisk.instrument_id]: { close: { date: day, change_pct: 12 } },
+    },
+    items: [...newerReminders, olderRisk],
+  };
+  state.data[eventPath] = wholeDay;
   result = render();
-  button(result.tree,"逐条记录").props.onClick();
+  assert.equal(state.groupProps.rows.length, 601);
+  button(result.tree, "逐条记录").props.onClick();
   result = render();
+  const fullTable = state.tables.at(-1);
+  assert.deepEqual(fullTable.initialSort, { key: "today_change_pct", order: "desc" });
+  const fullPriceSort = fullTable.columns.find((column) => column.key === "today_change_pct").sortValue;
+  const ranked = sortTableRows(fullTable.rows, fullTable.initialSort, fullPriceSort);
+  assert.equal(ranked[0].event_id, "older-risk", "an older event in a stock with stronger closing gain ranks first");
+  const beforeBulk = state.calls.length;
+  const beforeBell = state.notifications.length;
+  state.response = ({ body }) => body.event_ids.includes("older-risk")
+    ? { updated: 0, stale: 1 }
+    : { updated: body.event_ids.length };
+  button(result.tree, "一键已读 · 601 条（当前筛选）").props.onClick();
+  await new Promise(setImmediate);
+  const bulkCalls = state.calls.slice(beforeBulk);
+  assert.deepEqual(bulkCalls.map(({ body }) => body.event_ids.length), [200, 200, 200, 1]);
+  assert.deepEqual(bulkCalls.at(-1).body, {
+    event_ids: ["older-risk"],
+    expected_last_seen_at_ms: { "older-risk": olderRisk.last_seen_at_ms },
+  });
+  assert.deepEqual(state.notifications.slice(beforeBell), ["intraday-monitor-changed"]);
+  result = render();
+  assert.match(result.html, /已更新 600 条.*有 1 条发生新变化，仍保留未读/);
+  state.data[eventPath] = { ...wholeDay, complete: false, items: newerReminders.slice(0, 200) };
+  result = render();
+  assert.match(result.html, /全天提醒尚未完整读取/);
+  assert.equal(state.tables.length, 0);
+  assert.equal(button(result.tree, "一键已读 · 0 条（当前筛选）").props.disabled, true);
+  state.data[eventPath] = wholeDay;
+  result = render();
+
+  // Type and origin choices remain server scoped; late responses cannot appear.
   let typeControl = find(result.tree, node => node.type === MonitorTypeFilter && node.props.domain === "event");
   assert.equal(typeControl.props.counts.risk_breakdown, 1);
   typeControl.props.onChange("risk_breakdown");
   const riskPath = eventPath + "&type=risk_breakdown";
-  const olderRisk = {...eventB,event_id:"older-risk",type:"risk_breakdown",title:"盘中采样风险线失守"};
-  state.data[riskPath] = {date:day,type:"risk_breakdown",total:600,filtered_total:1,
-    unread_count:600,filtered_unread_count:1,type_counts:{support_reclaim:599,risk_breakdown:1},items:[olderRisk]};
+  state.data[riskPath] = { ...wholeDay, type: "risk_breakdown",
+    filtered_total: 1, filtered_unread_count: 1, items: [olderRisk] };
   result = render();
   assert.ok(state.readPaths.includes(riskPath));
   assert.deepEqual(state.tables.at(-1).rows.map(row=>row.event_id),["older-risk"]);
   assert.match(result.html,/monitor-type-badge monitor-type-tone-down/);
-  assert.match(result.html,/今日全部 600 条/);
+  assert.match(result.html,/今日全部 601 条/);
   const beforeRead = state.calls.length;
   state.response={updated:1};
   await button(result.tree,"一键已读 · 1 条（当前筛选）").props.onClick();
   assert.deepEqual(state.calls[beforeRead].body.event_ids,["older-risk"]);
   state.data[riskPath] = {...state.data[riskPath],type:null};
   result=render();
-  assert.equal(state.tables.at(-1).rows.length,0);
+  assert.equal(state.tables.length, 0);
   assert.match(result.html,/提醒日期、类型或监控来源与当前选择不一致/);
   const originControl = (tree) => find(tree, (node) => node.type === "select" && node.props["aria-label"] === "筛选提醒监控来源");
   originControl(result.tree).props.onChange({ target: { value: "gainers_30d" } });
@@ -1185,7 +1350,7 @@ try {
   assert.equal(find(result.tree, node => node.type === MonitorTypeFilter && node.props.domain === "event").props.counts.support_reclaim, 6);
   state.data[groupedRiskPath] = { ...state.data[groupedRiskPath], origin: "tracking" };
   result = render();
-  assert.equal(state.tables.at(-1).rows.length, 0, "mismatched monitor origin must not leak into the selected scope");
+  assert.equal(state.tables.length, 0, "mismatched monitor origin must not leak into the selected scope");
   button(result.tree,"重置筛选").props.onClick();
   result=render();
   assert.equal(originControl(result.tree).props.value, "all");
@@ -1232,6 +1397,54 @@ try {
   await button(result.tree, "保存采集设置").props.onClick();
   assert.equal(state.calls.at(-1).body.legacy_core_plan, false);
   assert.equal(state.data["/intraday-monitor"].settings.legacy_core_plan, false);
+  reset();
+  windowListeners.clear();
+  globalThis.window.location = { search: "?monitor_view=events", pathname: "/", hash: "#monitor" };
+  const rebound = { ...event, type: "support_reclaim", event_id: "strength-rebound" };
+  const breakout = { ...eventB, type: "pressure_breakout", event_id: "strength-breakout" };
+  const touch = { ...event, type: "touch_support", event_id: "observation-touch" };
+  const risk = { ...eventB, type: "risk_breakdown", event_id: "risk-hidden-default" };
+  const strengthPath = eventPath + "&type=strength";
+  const scopeCounts = { support_reclaim: 1, pressure_breakout: 1, touch_support: 1, risk_breakdown: 1 };
+  state.data[eventPath] = { ...wholeDay, type: null, total: 4, filtered_total: 4, unread_count: 4, filtered_unread_count: 4,
+    type_counts: scopeCounts, items: [rebound, breakout, touch, risk] };
+  state.data[strengthPath] = { ...state.data[eventPath], type: "strength", filtered_total: 2, filtered_unread_count: 2,
+    items: [rebound, breakout] };
+  result = render();
+  let strengthControl = find(result.tree, node => node.type === MonitorTypeFilter && node.props.domain === "event");
+  assert.equal(strengthControl.props.value, "strength");
+  assert.ok(state.readPaths.includes(strengthPath));
+  assert.match(result.html, /走强未读提醒（条）2/);
+  assert.deepEqual(state.groupProps.rows.map(row => row.event_id), [rebound.event_id, breakout.event_id]);
+  const strengthChips = strengthControl.type(strengthControl.props);
+  const chip = (label) => find(strengthChips, node => node.props["aria-label"] === label);
+  assert.equal(chip("走强提醒（2）").props["aria-pressed"], true);
+  assert.equal(chip("全部（4）").props["aria-pressed"], false);
+  assert.equal(chip("风险线失守（1）").props["aria-pressed"], false);
+  const beforeStrengthRead = state.calls.length;
+  state.response = { updated: 2 };
+  button(result.tree, "一键已读 · 2 条（当前筛选）").props.onClick();
+  await new Promise(setImmediate);
+  assert.deepEqual(state.calls[beforeStrengthRead].body.event_ids, [rebound.event_id, breakout.event_id]);
+  strengthControl.props.onChange("all");
+  result = render();
+  assert.match(result.html, /今日未读提醒（条）4/);
+  assert.deepEqual(state.groupProps.rows.map(row => row.event_id), [rebound.event_id, breakout.event_id, touch.event_id, risk.event_id]);
+  find(result.tree, node => node.props["aria-label"] === "筛选股票板型").props.onChange({ target: { value: "star" } });
+  result = render();
+  const monitorOpen = (await import(modules["./monitorTypes"])).MONITOR_EVENTS_OPEN;
+  globalThis.window.dispatchEvent({ type: monitorOpen, detail: { type: "strength" } });
+  result = render();
+  assert.equal(find(result.tree, node => node.props["aria-label"] === "筛选股票板型").props.value, "all");
+  assert.equal(find(result.tree, node => node.type === MonitorTypeFilter && node.props.domain === "event").props.value, "strength");
+  assert.deepEqual(state.groupProps.rows.map(row => row.event_id), [rebound.event_id, breakout.event_id]);
+  state.active = false;
+  render();
+  globalThis.window.location.search = "?monitor_view=events&monitor_type=all";
+  state.active = true;
+  result = render();
+  assert.equal(find(result.tree, node => node.type === MonitorTypeFilter && node.props.domain === "event").props.value, "all");
+  assert.equal(globalThis.window.location.search, "?monitor_view=events", "explicit focus is consumed when retained page becomes active");
 
   console.log(
     "intraday monitor: saved-read polling, date isolation, published chart navigation, multi-source evidence, explicit read mutation and revision-confirmed settings passed",

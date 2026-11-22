@@ -17,8 +17,10 @@ from app.domain.history_events import HistoryContext, nodes as history_nodes, re
 from app.services.tracking_quotes import tracking_quotes
 from app.services.strategy_periods import add_period_metrics
 from app.services.selection_candidate_storage import candidate_evidence
+from app.services import stock_daily_once
 
 TRACKING_BROWSE_VERSION = 'tracking-browse-v1'
+RESULT_REUSE_CONTRACT = 'stock-tracking-result-reuse-v1'
 CURRENT_TOPICS_SCOPE = '当前业务日有效的本地来源成员与人工修改；不是历史归属，未完整分类的缺席不能判为不属于。'
 _ROUND_COLUMNS = ('round_id', 'strategy_id', 'entry_strategy_version', 'origin_run_id', 'instrument_id',
                   'entry_business_date', 'entry_price_e8', 'entry_snapshot_id', 'entry_policy_version',
@@ -81,6 +83,54 @@ def _comparison_metrics(round_, day, price, price_context, generation):
             'tracking_comparison_scope': '同观察日前复权价格变化；不含分红到账、送转股数或配股权益记账'}
 
 
+def _reused_tracking_run(connection, selected, strategy, prepared_inputs):
+    """Materialize a current-version receipt without claiming a new evaluation.
+
+    The caller owns the same short transaction as the tracking insert. Sharing
+    the original computation job is deliberate; job lookups exclude receipts.
+    Completed source rows, all candidate bytes and input lineage stay intact.
+    """
+    source = selected
+    previous = obj(selected['universe_definition_json'], {}).get('result_reuse')
+    if previous:
+        if previous.get('contract') != RESULT_REUSE_CONTRACT:
+            fail('保存结果的复用来源无效，请重新运行策略。', 409)
+        source = one(connection, 'SELECT * FROM selection_run WHERE run_id=?',
+                     (previous.get('source_run_id'),), '保存结果的原始运行不存在')
+        if obj(source['universe_definition_json'], {}).get('result_reuse'):
+            fail('保存结果的原始来源无效，请重新运行策略。', 409)
+    if not stock_daily_once.selected_result_is_current(
+            connection, strategy, source, prepared_inputs=prepared_inputs):
+        fail('所选结果的规则、行情或补充数据已变化，请重新运行后加入跟踪。', 409)
+    marker = {'contract': RESULT_REUSE_CONTRACT, 'source_run_id': source['run_id'],
+              'source_strategy_version': source['strategy_version'],
+              'target_strategy_version': strategy['version'],
+              'input_fingerprint': source['input_sha256']}
+    rid = 'run_reuse_' + digest([RESULT_REUSE_CONTRACT, source['run_id'], strategy['version']])
+    universe = obj(source['universe_definition_json'], {}) | {'result_reuse': marker}
+    saved = {key: source[key] for key in ('job_id', 'strategy_id', 'business_date',
+             'primary_snapshot_id', 'input_snapshots_json', 'input_sha256')}
+    saved.update(run_id=rid, strategy_version=strategy['version'],
+                 universe_definition_json=js(universe))
+    existing = connection.execute('SELECT * FROM selection_run WHERE run_id=?', (rid,)).fetchone()
+    if existing:
+        if existing['status'] != 'completed' or any(existing[key] != value for key, value in saved.items()):
+            fail('保存结果的复用回执不一致，请刷新后重试。', 409)
+        return dict(existing)
+    insert(connection, 'selection_run', saved | {'status': 'running', 'created_at_ms': now_ms()})
+    # Schema 47's packed frame contains the exact original JSON text. Do not
+    # decode/repack it or omit unmatched/unknown rows from this full receipt.
+    connection.execute('''INSERT INTO selection_candidate
+        (run_id,instrument_id,decision,close_price_e8,checks_json,metrics_json,topic_snapshot_json,packed_evidence)
+        SELECT ?,instrument_id,decision,close_price_e8,checks_json,metrics_json,topic_snapshot_json,packed_evidence
+        FROM selection_candidate WHERE run_id=?''', (rid, source['run_id']))
+    connection.execute("UPDATE selection_run SET status='completed',completed_at_ms=? WHERE run_id=?",
+                       (now_ms(), rid))
+    for snapshot in set(obj(source['input_snapshots_json'], {}).values()):
+        pin(connection, snapshot, 'selection', rid)
+    return one(connection, 'SELECT * FROM selection_run WHERE run_id=?', (rid,))
+
+
 def add_tracking(payload, *, automatic=False, transaction_guard=None, on_commit=None):
     rid=payload.get('run_id');ids=payload.get('instrument_ids',[])
     if not isinstance(ids,list) or not ids or len(ids)>500:fail('请选择1至500只已命中股票')
@@ -96,6 +146,7 @@ def add_tracking(payload, *, automatic=False, transaction_guard=None, on_commit=
                 prepared.append({'entry_snapshot_id':prepared_run['primary_snapshot_id'],'instrument_id':ident,'entry_business_date':prepared_run['business_date'],'entry_price_e8':candidate['close_price_e8'],'entry_basis_json':js({'price_basis':prepared_snapshot['price_basis']})})
     entry_highs=load_entry_highs(prepared)
     entry_lows=load_entry_lows(prepared)
+    prepared_inputs=stock_daily_once.prepare_inputs([prepared_run['strategy_id']]) if not automatic else None
     added=[];skipped=[]
     with connect() as c:
         c.execute("BEGIN IMMEDIATE")
@@ -105,7 +156,11 @@ def add_tracking(payload, *, automatic=False, transaction_guard=None, on_commit=
         require_strategy_present(c,run['strategy_id'])
         if run['business_date']!=day:fail('只能从当前业务日的运行结果入池，请重新运行策略。',409)
         strategy=strategy_view(c,run['strategy_id'])
-        if strategy['version']!=run['strategy_version']:fail('策略已修改，请重新运行后加入跟踪。',409)
+        needs_receipt=strategy['version']!=run['strategy_version']
+        cross_version=needs_receipt
+        if needs_receipt and (automatic or not stock_daily_once.selected_result_is_current(
+                c,strategy,run,prepared_inputs=prepared_inputs)):
+            fail('策略或所选结果的输入已修改，请重新运行后加入跟踪。',409)
         snapshot=one(c,'SELECT * FROM dataset_snapshot WHERE snapshot_id=?',(run['primary_snapshot_id'],))
         for ident in dict.fromkeys(str(x).upper() for x in ids):
             found=c.execute('SELECT * FROM selection_candidate WHERE run_id=? AND instrument_id=?',(rid,ident)).fetchone()
@@ -117,6 +172,9 @@ def add_tracking(payload, *, automatic=False, transaction_guard=None, on_commit=
                 skipped.append({'instrument_id':ident,'reason':'已手动忽略，再次入池前先解除忽略','reason_code':'ignored'});continue
             if automatic and c.execute('SELECT 1 FROM tracking_round WHERE origin_run_id=? AND instrument_id=?',(rid,ident)).fetchone():
                 skipped.append({'instrument_id':ident,'reason':'本次运行已生成过跟踪轮次，保留原结束状态','reason_code':'already_recorded'});continue
+            if needs_receipt:
+                run=_reused_tracking_run(c,run,strategy,prepared_inputs)
+                rid=run['run_id'];needs_receipt=False
             checks, metrics, topics = candidate_evidence(found)
             tid=new_id('tracking');basis={'comparison_basis_id':snapshot['snapshot_id']+':'+snapshot['price_basis']+':'+str(snapshot['adjustment_anchor']),'price_basis':snapshot['price_basis'],'adjustment_anchor':snapshot['adjustment_anchor'],'algorithm_version':snapshot['algorithm_version'],'entry_snapshot_id':snapshot['snapshot_id'],'source_lineage':obj(snapshot['lineage_json'],{}),'entry_topics':topics,'entry_checks':checks,'entry_complete_topic_ids':metrics.get('_complete_topic_ids',[]),'entry_price_date':day,'signal_date':metrics.get('signal_date',day),'signal_price':metrics.get('signal_close',money(found['close_price_e8'])),'signal_period':metrics.get('indicator_period','D')}
             basis['signal_price_basis']=strategy.get('price_basis','none')
@@ -129,7 +187,18 @@ def add_tracking(payload, *, automatic=False, transaction_guard=None, on_commit=
             insert(c,'tracking_event',dict(event_id=new_id('event'),event_key=tid+':'+day+':entry',round_id=tid,event_type='entry',business_date=day,data_snapshot_id=snapshot['snapshot_id'],data_state='ready',outcome='not_applicable',trading_age=0,evidence_json=js({'entry_price_e8':found['close_price_e8'],'policy_version':strategy['current_policy_version'],'basis':basis}),recorded_at_ms=now_ms()))
             for snapid in set(obj(run['input_snapshots_json'],{}).values()):pin(c,snapid,'tracking',tid)
             added.append({'round_id':tid,'instrument_id':ident,'status':'tracking','entry_business_date':day,'entry_price':money(found['close_price_e8'])})
-        result={'items':added,'added_count':len(added),'skipped':skipped}
+        if needs_receipt:
+            original=obj(run['universe_definition_json'],{}).get('result_reuse') or {}
+            receipt_id='run_reuse_'+digest([RESULT_REUSE_CONTRACT,original.get('source_run_id',rid),strategy['version']])
+            if c.execute('SELECT 1 FROM selection_run WHERE run_id=?',(receipt_id,)).fetchone():
+                run=_reused_tracking_run(c,run,strategy,prepared_inputs);rid=run['run_id']
+        if cross_version and not stock_daily_once.selected_result_is_current(
+                c,strategy,run,prepared_inputs=prepared_inputs):
+            fail('所选结果的补充输入在入池期间已变化，本次未保存混合来源跟踪；请重新运行策略。',409)
+        reuse=obj(run['universe_definition_json'],{}).get('result_reuse')
+        result={'items':added,'added_count':len(added),'skipped':skipped,
+                'tracking_run_id':rid,'source_run_id':reuse['source_run_id'] if reuse else rid,
+                'result_reused':bool(reuse)}
         if on_commit: on_commit(c,result)
     return result
 

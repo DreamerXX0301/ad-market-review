@@ -10,7 +10,11 @@ import "./MonitorEventGroups.css";
 
 type Props = Pick<
   ComponentProps<typeof Table>,
-  "emptyTitle" | "emptyDescription" | "emptyAction" | "onStockNavigate"
+  | "emptyTitle"
+  | "emptyDescription"
+  | "emptyAction"
+  | "onStockNavigate"
+  | "rowJump"
 > & {
   rows: Row[];
   metadataColumns: ComponentProps<typeof Table>["columns"];
@@ -54,6 +58,7 @@ export default function MonitorEventGroups({
         rows={groups}
         rowKey="instrument_id"
         pageSize={15}
+        initialSort={{ key: "today_change_pct", order: "desc" }}
         showStockCode
         rowProps={(row) => ({
           className: "monitor-event-group-row",
@@ -161,7 +166,7 @@ export default function MonitorEventGroups({
               aria-label={`${row.name}的提醒记录`}
             >
               <p>
-                同股同类在回落后再次越过、或对应不同价位时会分别留存；以下仅含当前筛选的已加载记录。
+                同股同类在回落后再次越过、或对应不同价位时会分别留存。以下是当前筛选的记录。
               </p>
               {row.events.map((event: Row) => (
                 <article key={event.event_id} data-event-id={event.event_id}>

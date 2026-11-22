@@ -37,7 +37,8 @@ def test_same_day_generation_switch_rejects_new_run_and_preserves_saved_run(ws,m
     monkeypatch.setattr(strategies,'evaluate',evaluate)
     response=client.post('/api/v1/strategies/'+strategy['strategy_id']+'/runs',json={})
     assert response.status_code==409 and '代际' in response.json()['detail']
-    assert client.get('/api/v1/strategy-runs/'+saved['run_id']).json()==before
+    after=client.get('/api/v1/strategy-runs/'+saved['run_id']).json()
+    assert {key:value for key,value in after.items() if key!='tracking_admission'}=={key:value for key,value in before.items() if key!='tracking_admission'}
     with core.connect() as connection:
         assert connection.execute('SELECT count(*) FROM selection_run').fetchone()[0]==1
         assert connection.execute('SELECT count(*) FROM selection_candidate').fetchone()[0]==len(saved['items'])

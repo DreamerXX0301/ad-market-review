@@ -541,6 +541,7 @@ export function Table({
   multiDefaultSort = [],
   renderExpandedRow,
   rowProps,
+  rowJump,
 }: {
   rows: Row[];
   columns: Column[];
@@ -565,6 +566,8 @@ export function Table({
   renderExpandedRow?: (row: Row, orderedRows: Row[]) => ReactNode;
   /** Optional attributes and interactions for data rows, excluding expanded content. */
   rowProps?: (row: Row) => HTMLAttributes<HTMLTableRowElement>;
+  /** A fresh request locates the first matching instrument under the active sort. */
+  rowJump?: { instrumentId: string };
 }) {
   const pageVisible = useWorkspacePageVisible();
   const rows = useMemo(
@@ -576,6 +579,8 @@ export function Table({
     [inputColumns],
   );
   const [page, setPage] = useState(0);
+  const lastJump = useRef<typeof rowJump>(undefined);
+  const jumpRow = useRef<HTMLTableRowElement>(null);
   const [sort, setSort] = useState<TableSort | null>(initialSort ?? null);
   const [sortLevels, setSortLevels] = useState<TableSort[]>(() => [
     ...multiDefaultSort,
@@ -702,12 +707,24 @@ export function Table({
     [rows, rowKey],
   );
   useEffect(() => setPage(0), [rowSignature, sortSignature]);
-  const safePage = Math.min(
-    page,
-    Math.max(0, Math.ceil(rows.length / pageSize) - 1),
-  );
+  const jumpIndex = rowJump
+    ? sorted.findIndex((row) => row.instrument_id === rowJump.instrumentId)
+    : -1;
+  const pendingJump = rowJump !== lastJump.current && jumpIndex >= 0;
+  const safePage = pendingJump
+    ? Math.floor(jumpIndex / pageSize)
+    : Math.min(page, Math.max(0, Math.ceil(rows.length / pageSize) - 1));
   const start = safePage * pageSize,
     part = sorted.slice(start, start + pageSize);
+  useEffect(() => {
+    if (!display || !rowJump || rowJump === lastJump.current) return;
+    lastJump.current = rowJump;
+    const target = jumpRow.current;
+    if (!target) return;
+    setPage(safePage);
+    target.focus({ preventScroll: true });
+    target.scrollIntoView({ block: "center", inline: "nearest" });
+  }, [display, rowJump, safePage]);
   if (!display) return null;
   if (!rows.length)
     return (
@@ -830,6 +847,8 @@ export function Table({
                 String(start + i);
               const expanded = renderExpandedRow?.(r, sorted);
               const key = rowKey ? r[rowKey] : undefined;
+              const suppliedRowProps = rowProps?.(r);
+              const located = start + i === jumpIndex;
               return (
                 <Fragment
                   key={
@@ -838,7 +857,12 @@ export function Table({
                       : `fallback:${id}:${start + i}`
                   }
                 >
-                  <tr {...rowProps?.(r)}>
+                  <tr
+                    {...suppliedRowProps}
+                    ref={located ? jumpRow : undefined}
+                    tabIndex={located ? -1 : suppliedRowProps?.tabIndex}
+                    data-table-jump-target={located || undefined}
+                  >
                     {onSelect && (
                       <td>
                         <input

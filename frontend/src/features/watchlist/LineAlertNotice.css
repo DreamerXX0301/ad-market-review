@@ -279,7 +279,8 @@
   line-height: 1.4;
   white-space: nowrap;
 }
-.line-alert-notice-tabs button[aria-selected="true"] {
+.line-alert-notice-tabs button[aria-selected="true"],
+.line-alert-notice-tabs button[aria-pressed="true"] {
   border-color: var(--border);
   background: var(--surface);
   color: var(--text);

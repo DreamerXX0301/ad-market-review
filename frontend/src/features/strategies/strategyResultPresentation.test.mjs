@@ -16,6 +16,8 @@ const {
   rememberStrategySelection: remember,
   resolvedStrategyId: resolve,
   savedRunNotice: notice,
+  stockTrackingAdmission: admission,
+  strategyResultReuseMessage: reuseMessage,
   strategyDecisionCounts,
   nextDecisionTab,
 } = await import(
@@ -73,6 +75,119 @@ assert.match(
   /上次已保存/,
 );
 assert.equal(dated.attention, true);
+const chosen = {
+  strategy_id: "stock-2",
+  version: 9,
+  run_availability: { business_date: "2026-10-20" },
+};
+const oldEquivalent = {
+  ...run,
+  strategy_version: 6,
+  status: "completed",
+  tracking_admission: {
+    can_add: true,
+    reason: null,
+    current_strategy_version: 9,
+    current_business_date: "2026-10-20",
+    result_reused: true,
+    source_run_id: "original-v6",
+    source_strategy_version: 6,
+  },
+};
+const reuseSnapshot = structuredClone(oldEquivalent);
+assert.equal(admission(oldEquivalent, chosen, "2026-10-20").canAdd, true);
+assert.equal(
+  reuseMessage(oldEquivalent, chosen, "2026-10-20"),
+  "沿用 V6 已保存结果，已按当前 V9 规则核验",
+);
+assert.equal(notice(oldEquivalent, chosen, "2026-10-20").stale, false);
+assert.equal(notice(oldEquivalent, chosen, "2026-10-20").attention, true);
+assert.match(
+  notice(oldEquivalent, chosen, "2026-10-20").message,
+  /沿用 V6.*当前 V9.*核验/,
+);
+assert.equal(
+  admission(oldEquivalent, chosen, "2026-10-19").canAdd,
+  true,
+  "server business day remains independent of the market view date",
+);
+assert.equal(notice(oldEquivalent, chosen, "2026-10-19").stale, false);
+assert.match(
+  notice(oldEquivalent, chosen, "2026-10-19").message,
+  /沿用 V6.*当前 V9.*核验/,
+);
+const changed = {
+  ...oldEquivalent,
+  tracking_admission: {
+    ...oldEquivalent.tracking_admission,
+    can_add: false,
+    result_reused: false,
+    reason: "选股规则已变化，请运行当前规则。",
+  },
+};
+assert.equal(admission(changed, chosen).canAdd, false);
+assert.match(admission(changed, chosen).reason, /规则已变化/);
+assert.equal(
+  reuseMessage(changed, chosen),
+  "",
+  "numeric versions never prove rule equivalence",
+);
+assert.equal(notice(changed, chosen, "2026-10-20").stale, true);
+assert.equal(
+  admission(oldEquivalent, { ...chosen, version: 10 }).canAdd,
+  false,
+  "late old-version admission cannot enable tracking",
+);
+assert.equal(
+  admission(oldEquivalent, {
+    ...chosen,
+    run_availability: { business_date: "2026-10-21" },
+  }).canAdd,
+  false,
+  "late old-day admission cannot enable tracking",
+);
+assert.equal(
+  admission({ ...oldEquivalent, strategy_id: "other" }, chosen).canAdd,
+  false,
+);
+const legacy = { ...run, status: "completed", strategy_version: 9 };
+assert.equal(
+  admission(legacy, chosen).canAdd,
+  true,
+  "older API fallback accepts the exact current completed version/day only",
+);
+assert.equal(
+  admission({ ...legacy, strategy_version: 6 }, chosen).canAdd,
+  false,
+);
+assert.equal(
+  admission({ ...legacy, business_date: "2026-10-19" }, chosen).canAdd,
+  false,
+);
+assert.equal(
+  admission(
+    { ...legacy, tracking_admission: { ...changed.tracking_admission } },
+    chosen,
+  ).canAdd,
+  false,
+  "explicit server rejection cannot fall back to matching version/day",
+);
+const receipt = {
+  ...oldEquivalent,
+  strategy_version: 9,
+  result_reuse: {
+    source_run_id: "original-v6",
+    source_strategy_version: 6,
+    target_strategy_version: 9,
+  },
+};
+assert.match(notice(receipt, chosen, "2026-10-20").message, /沿用 V6.*当前 V9/);
+assert.equal(reuseMessage(receipt, { ...chosen, version: 10 }), "");
+assert.deepEqual(
+  oldEquivalent,
+  reuseSnapshot,
+  "presentation keeps original run evidence unchanged",
+);
 assert.deepEqual(
   strategyDecisionCounts({
     matched_count: 0,

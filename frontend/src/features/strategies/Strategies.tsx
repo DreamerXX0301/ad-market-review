@@ -85,6 +85,8 @@ import {
   rememberStrategySelection,
   resolvedStrategyId,
   savedRunNotice,
+  stockTrackingAdmission,
+  strategyResultReuseMessage,
 } from "./strategyResultPresentation";
 import useSavedStrategyRun from "./useSavedStrategyRun";
 import {
@@ -278,7 +280,7 @@ function StrategyEditor({
     <Modal
       title={
         editing
-          ? "编辑策略 · 创建新版本"
+          ? "编辑策略"
           : strategy
             ? "复制策略 · 保存为新策略"
             : "创建选股策略"
@@ -474,6 +476,17 @@ function StockStrategies({
   const saved = useSavedStrategyRun("stock", chosen, decision, dataDate);
   const { run, setRun } = saved;
   const runGate = stockRunGate(chosen, dataDate, run);
+  const trackingGate = stockTrackingAdmission(run, chosen, dataDate);
+  const currentRunScope = JSON.stringify([
+    chosen?.strategy_id,
+    chosen?.version,
+    chosen?.run_availability?.business_date || dataDate,
+    chosen?.run_availability?.state,
+    chosen?.run_availability?.can_run,
+    chosen?.run_availability?.completed_run_id,
+  ]);
+  const runScopeRef = useRef(currentRunScope);
+  runScopeRef.current = currentRunScope;
   const runSubmitting = useRef(false);
   const taskActivity = useTaskActivity();
   const runningChosen = strategyTaskBusy(taskActivity, chosen?.strategy_id);
@@ -578,6 +591,7 @@ function StockStrategies({
     runSubmitting.current = true;
     const key = requestKey();
     const strategyId = chosen.strategy_id;
+    const requestedScope = currentRunScope;
     const readingSaved = runGate.completed;
     setBusy(readingSaved ? "read-run" : "run");
     setError("");
@@ -597,6 +611,11 @@ function StockStrategies({
           request_key: key,
         },
       );
+      if (runScopeRef.current !== requestedScope) {
+        result.reload();
+        history.reload();
+        return;
+      }
       setRun(data);
       setDecision("matched");
       setSelected(new Set());
@@ -633,13 +652,14 @@ function StockStrategies({
       const matched =
         data.matched_count ??
         list(data).filter((x) => x.decision === "matched").length;
+      const reuseMessage = strategyResultReuseMessage(data, chosen, dataDate);
       toast(
         data.result_reused === true
-          ? `已读取今日结果：${matched} 只满足，未重新计算`
+          ? `已读取今日结果：${matched} 只满足${reuseMessage ? " · " + reuseMessage : ""}`
           : `运行完成：${matched} 只满足`,
       );
     } catch (e: any) {
-      setError(e.message);
+      if (runScopeRef.current === requestedScope) setError(e.message);
       if (e.status === 409) result.reload();
     } finally {
       runSubmitting.current = false;
@@ -648,21 +668,36 @@ function StockStrategies({
     }
   }
   async function join() {
-    if (!run || !selected.size) return;
+    if (!run || !selected.size || !trackingGate.canAdd) return;
+    const requestedScope = currentRunScope;
     setBusy("join");
+    setError("");
     try {
       const data = await post("/tracking-rounds", {
         run_id: run.run_id,
         instrument_ids: [...selected],
       });
+      if (runScopeRef.current !== requestedScope) {
+        result.reload();
+        history.reload();
+        onRefresh?.();
+        return;
+      }
       toast(
-        `已加入 ${data.added_count ?? list(data).length} 只${data.skipped?.length ? "，跳过 " + data.skipped.length + " 只" : ""}`,
+        `已加入 ${data.added_count ?? list(data).length} 只${data.skipped?.length ? "，跳过 " + data.skipped.length + " 只" : ""}${data.result_reused === true ? " · 已沿用已保存结果并核验当前规则" : ""}`,
       );
       setSelected(new Set());
+      if (data.tracking_run_id && data.tracking_run_id !== run.run_id)
+        saved.loadRun(data.tracking_run_id);
+      history.reload();
       result.reload();
       onRefresh?.();
     } catch (e: any) {
-      setError(e.message);
+      if (runScopeRef.current === requestedScope) {
+        setError(e.message);
+        if (e.status === 409) saved.retry();
+      }
+      if (e.status === 409) result.reload();
     } finally {
       setBusy("");
     }
@@ -1006,8 +1041,10 @@ function StockStrategies({
                           !selected.size ||
                           !!busy ||
                           saved.restoring ||
-                          !saved.candidatesReady
+                          !saved.candidatesReady ||
+                          !trackingGate.canAdd
                         }
+                        title={trackingGate.reason || undefined}
                         onClick={join}
                       >
                         {busy === "join" ? <Spinner /> : <Plus size={14} />}
@@ -1016,6 +1053,23 @@ function StockStrategies({
                     </div>
                   )}
                 </div>
+                {!trackingGate.canAdd && (
+                  <div className="panel-footnote">
+                    <span>{trackingGate.reason}</span>{" "}
+                    <button
+                      className="btn small"
+                      disabled={
+                        !!busy ||
+                        runGate.blocked ||
+                        (!runGate.completed &&
+                          (runningChosen || runningElsewhere || batchBusy))
+                      }
+                      onClick={runStrategy}
+                    >
+                      {runGate.completed ? "读取当前规则结果" : "运行当前规则"}
+                    </button>
+                  </div>
+                )}
                 {saved.restoring ? (
                   <div className="saved-run-loading" role="status">
                     <Spinner />

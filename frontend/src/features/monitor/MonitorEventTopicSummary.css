@@ -1,0 +1,123 @@
+.monitor-event-topic-summary {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+  padding: 10px 18px;
+  border-bottom: 1px solid var(--border-soft);
+  font-size: var(--workbench-type-label, 13px);
+}
+.monitor-event-topic-summary p {
+  margin: 0;
+  color: var(--muted);
+  font-size: var(--workbench-type-caption, 11px);
+}
+.monitor-event-topic-lane {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: center;
+  gap: 8px;
+}
+.monitor-event-topic-lane > span {
+  color: var(--muted);
+  white-space: nowrap;
+}
+.monitor-event-topic-chips {
+  display: flex;
+  gap: 6px;
+  min-width: 0;
+  overflow-x: auto;
+  padding: 3px;
+  scrollbar-width: thin;
+}
+.monitor-event-topic-summary button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 32px;
+  padding: 4px 8px;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  background: var(--surface2);
+  color: var(--text);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.monitor-event-topic-summary .monitor-event-topic-chip {
+  flex: 0 1 auto;
+  gap: 4px;
+  min-width: 5.6rem;
+  max-width: 12rem;
+  padding-inline: 6px;
+}
+.monitor-event-topic-summary button:hover,
+.monitor-event-topic-chip[aria-expanded="true"] {
+  border-color: var(--accent);
+}
+.monitor-event-topic-summary button:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+.monitor-event-topic-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.monitor-event-topic-summary :is(small, strong) {
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+.monitor-event-topic-summary small {
+  color: var(--muted);
+}
+.monitor-event-topic-members {
+  min-width: 0;
+  margin: 4px 0;
+  padding: 8px 10px;
+  border: 1px solid var(--border-soft);
+  border-radius: 8px;
+  background: var(--surface);
+}
+.monitor-event-topic-members p {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 10px;
+  margin-bottom: 5px;
+}
+.monitor-event-topic-members p strong {
+  color: var(--text);
+  white-space: normal;
+}
+.monitor-event-topic-members ul {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 175px), 1fr));
+  gap: 5px;
+  max-height: 12rem;
+  margin: 0;
+  padding: 3px;
+  overflow: auto;
+  list-style: none;
+}
+.monitor-event-topic-members li {
+  min-width: 0;
+}
+.monitor-event-topic-members button {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 2px 8px;
+  width: 100%;
+}
+.monitor-event-topic-members .monitor-event-topic-name {
+  grid-column: 1;
+  overflow: visible;
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+.monitor-event-topic-members li small {
+  grid-area: 2 / 1;
+}
+.monitor-event-topic-members li strong {
+  grid-area: 1 / 2 / span 2;
+}

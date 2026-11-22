@@ -34,6 +34,8 @@ CAPTURE_SECONDS = 120
 CREATION_SECONDS = 60
 SYMBOL = re.compile(r'\d{6}\.(?:SH|SZ|BJ)\Z')
 SCOPES = ('tracking', 'watchlist', 'manual_lines', 'gainers_30d')
+STRENGTH_TYPES = frozenset(('support_reclaim', 'pressure_breakout'))
+EVENT_FILTER_TYPES = TYPES | {'unknown', 'strength'}
 EVENT_ORIGINS = (*SCOPES, 'core_plan', 'unknown')
 CORE_PLAN_VERSION = 'intraday-core-plan-v1'
 logger = logging.getLogger(__name__)
@@ -237,15 +239,16 @@ def _names(universe, market):
     return [{**row, 'name': identities.get(row['instrument_id'], {}).get('name') or row['code']} for row in universe]
 
 
+def _search_fields(name):
+    pinyin, initials = phonetic_keys(name) if isinstance(name, str) and not name.isdecimal() else ('', '')
+    return {'search_pinyin': pinyin, 'search_initials': initials}
+
+
 def _decorate(items, head):
     """Current classifications are reread; fixed-generation numeric facts reuse a small worker projection."""
     if not items:
         return items
-    named_items = []
-    for item in items:
-        name = item.get('name')
-        pinyin, initials = phonetic_keys(name) if isinstance(name, str) and not name.isdecimal() else ('', '')
-        named_items.append({**item, 'search_pinyin': pinyin, 'search_initials': initials})
+    named_items = [{**item, **_search_fields(item.get('name'))} for item in items]
     if not head:
         return named_items
     from .intraday_monitor_metadata import read_metadata
@@ -279,19 +282,17 @@ def _public_metrics(value):
     return result
 
 
-def _event_view(connection, row):
+def _event_view(row, receipts):
     item = dict(row)
     item['code'] = item['instrument_id'].split('.')[0]
     item['title'] = TITLES.get(item['type'], item['type'])
     item['unread'] = item['last_seen_at_ms'] > item.pop('read_at_ms')
     item['sampling_only'] = True
-    receipts = connection.execute('''SELECT evidence_json FROM intraday_monitor_evidence
-        WHERE event_id=? ORDER BY observed_at_ms,receipt_id''', (item['event_id'],)).fetchall()
     # A source's first sighting and holding receipt are both retained, while
     # one visible source entry keeps its own original time and later phase.
     sources = {}
     for receipt in receipts:
-        source = json.loads(receipt[0])
+        source = json.loads(receipt)
         key = source['rule_key']
         if key not in sources:
             sources[key] = source
@@ -303,6 +304,18 @@ def _event_view(connection, row):
                             'receipts': [*first.get('receipts', [first]), source]}
     item['sources'] = list(sources.values())
     return item
+
+
+def _event_views(connection, rows):
+    identifiers = [row['event_id'] for row in rows]
+    if not identifiers:
+        return []
+    proofs = {}
+    for row in connection.execute('''SELECT proof.event_id,proof.evidence_json FROM json_each(?) ids
+        CROSS JOIN intraday_monitor_evidence proof ON proof.event_id=ids.value
+        ORDER BY proof.event_id,proof.observed_at_ms,proof.receipt_id''', (dumps(identifiers),)):
+        proofs.setdefault(row['event_id'], []).append(row['evidence_json'])
+    return [_event_view(row, proofs.get(row['event_id'], ())) for row in rows]
 
 
 def _event_origin_index(connection, day):
@@ -350,6 +363,28 @@ def _event_origin_index(connection, day):
             for row in rows]
 
 
+def _event_where(day, event_type):
+    if event_type == 'unknown':
+        return 'trade_date=? AND type NOT IN (' + ','.join('?' for _ in TYPES) + ')', [day, *sorted(TYPES)]
+    if event_type == 'strength':
+        return 'trade_date=? AND type IN (?,?)', [day, *sorted(STRENGTH_TYPES)]
+    if event_type is not None:
+        return 'trade_date=? AND type=?', [day, event_type]
+    return 'trade_date=?', [day]
+
+
+def _event_matches(kind, event_type):
+    if event_type == 'strength':
+        return kind in STRENGTH_TYPES
+    return event_type is None or kind == event_type
+
+
+def _event_count(counts, event_type):
+    if event_type == 'strength':
+        return sum(counts[kind] for kind in STRENGTH_TYPES)
+    return sum(counts.values()) if event_type is None else counts[event_type]
+
+
 def _events(connection, day, limit, event_type=None, *, with_origins=False, origin=None):
     type_counts = {kind: 0 for kind in (*sorted(TYPES), 'unknown')}
     unread_counts = dict(type_counts)
@@ -360,21 +395,15 @@ def _events(connection, day, limit, event_type=None, *, with_origins=False, orig
         type_counts[kind] += row['total']
         unread_counts[kind] += row['unread_count']
     total, unread = sum(type_counts.values()), sum(unread_counts.values())
-    where, parameters = 'trade_date=?', [day]
-    if event_type == 'unknown':
-        where += ' AND type NOT IN (' + ','.join('?' for _ in TYPES) + ')'
-        parameters.extend(sorted(TYPES))
-    elif event_type is not None:
-        where += ' AND type=?'
-        parameters.append(event_type)
-    rows = [] if origin is not None else connection.execute(f'''SELECT * FROM intraday_monitor_event WHERE {where}
-        ORDER BY last_seen_at_ms DESC,event_id LIMIT ?''', (*parameters, limit)).fetchall()
+    where, parameters = _event_where(day, event_type)
     result = {'date': day, 'items': [],
             'total': total, 'unread_count': unread, 'type': event_type, 'type_counts': type_counts,
-            'filtered_total': total if event_type is None else type_counts[event_type],
-            'filtered_unread_count': unread if event_type is None else unread_counts[event_type]}
+            'filtered_total': _event_count(type_counts, event_type),
+            'filtered_unread_count': _event_count(unread_counts, event_type)}
     if not with_origins:
-        return {**result, 'items': [_event_view(connection, row) for row in rows]}
+        rows = connection.execute(f'''SELECT * FROM intraday_monitor_event WHERE {where}
+            ORDER BY last_seen_at_ms DESC,event_id LIMIT ?''', (*parameters, limit)).fetchall()
+        return {**result, 'items': _event_views(connection, rows)}
 
     indexed = _event_origin_index(connection, day)
     origin_counts = dict.fromkeys(EVENT_ORIGINS, 0)
@@ -389,17 +418,16 @@ def _events(connection, day, limit, event_type=None, *, with_origins=False, orig
         kind = row['type'] if row['type'] in TYPES else 'unknown'
         scoped_type_counts[kind] += 1
         scoped_unread_counts[kind] += row['unread']
-        if (event_type is None or kind == event_type) and len(selected) < limit:
+        if _event_matches(kind, event_type) and (limit is None or len(selected) < limit):
             selected[row['event_id']] = origins
-    if origin is not None:
-        placeholders = ','.join('?' for _ in selected)
-        rows = connection.execute(f'''SELECT * FROM intraday_monitor_event WHERE event_id IN ({placeholders})
-            ORDER BY last_seen_at_ms DESC,event_id''', tuple(selected)).fetchall() if selected else []
+    rows = connection.execute('''SELECT event.* FROM json_each(?) ids
+        CROSS JOIN intraday_monitor_event event ON event.event_id=ids.value
+        ORDER BY CAST(ids.key AS INTEGER)''', (dumps(list(selected)),)).fetchall() if selected else []
     return {**result, 'origin': origin, 'origin_counts': origin_counts,
             'origin_type_counts': scoped_type_counts,
-            'filtered_total': sum(scoped_type_counts.values()) if event_type is None else scoped_type_counts[event_type],
-            'filtered_unread_count': sum(scoped_unread_counts.values()) if event_type is None else scoped_unread_counts[event_type],
-            'items': [{**_event_view(connection, row), 'monitor_origins': selected[row['event_id']]} for row in rows]}
+            'filtered_total': _event_count(scoped_type_counts, event_type),
+            'filtered_unread_count': _event_count(scoped_unread_counts, event_type),
+            'items': [{**row, 'monitor_origins': selected[row['event_id']]} for row in _event_views(connection, rows)]}
 
 
 def _event_today_quote(saved, day, observed_now_ms):
@@ -450,36 +478,45 @@ def _event_today_quotes(connection, day, items, observed_now_ms):
     identifiers = tuple(dict.fromkeys(item['instrument_id'] for item in items))
     if not identifiers:
         return items
-    placeholders = ','.join('?' for _ in identifiers)
     states = {row['instrument_id']: row for row in connection.execute(
-        f'SELECT instrument_id,trade_date,quote_json FROM intraday_monitor_state WHERE instrument_id IN ({placeholders})',
-        identifiers)}
+        '''SELECT instrument_id,trade_date,quote_json FROM intraday_monitor_state
+            WHERE instrument_id IN (SELECT value FROM json_each(?))''', (dumps(identifiers),))}
     quotes = {identifier: _event_today_quote(states.get(identifier), day, observed_now_ms)
               for identifier in identifiers}
     return [{**item, **quotes[item['instrument_id']]} for item in items]
 
 
-def read_events(day=None, limit=200, event_type=None, origin=None):
+def read_events(day=None, limit=200, event_type=None, origin=None, *, scope='recent'):
     from .intraday_monitor_close import close_for_stock, monitor_close_generations, read_monitor_close
 
     at = now_china()
     day = day or at.date().isoformat()
     if not _day(day) or type(limit) is not int or not 1 <= limit <= 500:
         raise HTTPException(422, '提醒日期或数量范围无效')
-    if event_type is not None and (not isinstance(event_type, str) or event_type not in TYPES | {'unknown'}):
+    if event_type is not None and (not isinstance(event_type, str) or event_type not in EVENT_FILTER_TYPES):
         raise HTTPException(422, '盘中提醒类型无效')
     if origin is not None and (not isinstance(origin, str) or origin not in EVENT_ORIGINS):
         raise HTTPException(422, '盘中提醒监控来源无效')
+    if scope not in ('recent', 'day'):
+        raise HTTPException(422, '盘中提醒读取范围无效')
+    complete_day = scope == 'day'
     with connect() as connection:
         connection.execute('BEGIN')
-        result = _events(connection, day, limit, event_type, with_origins=True, origin=origin)
-        result['items'] = _event_today_quotes(connection, day, result['items'], int(at.timestamp() * 1000))
+        result = _events(connection, day, None if complete_day else limit, event_type, with_origins=True, origin=origin)
+        items = result['items']
+        quote_rows = ([{'instrument_id': symbol} for symbol in dict.fromkeys(row['instrument_id'] for row in items)]
+                      if complete_day else items)
+        rows = _event_today_quotes(connection, day, quote_rows, int(at.timestamp() * 1000))
         head = _head(connection)
         generations = monitor_close_generations(connection, day, head)
     closing = read_monitor_close(day, generations, now=at)
-    rows = [{**item, 'close': close_for_stock(closing, item['instrument_id'])} for item in result['items']]
-    return {**result, 'items': _decorate(rows, head), 'close_date': day if closing else None,
-            'chart_as_of': head['business_date'] if head else None}
+    decorated = _decorate([{**row, 'close': close_for_stock(closing, row['instrument_id'])} for row in rows], head)
+    result.update(close_date=day if closing else None, chart_as_of=head['business_date'] if head else None)
+    if complete_day:
+        return {**result, 'scope': scope, 'complete': len(items) == result['filtered_total'],
+                'items': [{**row, **_search_fields(row['name'])} for row in items],
+                'stock_facts': {row['instrument_id']: row for row in decorated}}
+    return {**result, 'items': decorated}
 
 
 def mark_read(payload):
@@ -518,12 +555,13 @@ def mark_read(payload):
     return result if versioned else {'updated': result['updated']}
 
 
-def _stock_event_summary(connection, day):
+def _stock_event_summary(connection, day, event_type=None):
     """Aggregate all saved events for the day; expand only the latest five stocks."""
-    groups = connection.execute('''SELECT instrument_id,count(*) event_count,
+    where, parameters = _event_where(day, event_type)
+    groups = connection.execute(f'''SELECT instrument_id,count(*) event_count,
         sum(last_seen_at_ms>read_at_ms) unread_count,max(last_seen_at_ms) last_seen_at_ms
-        FROM intraday_monitor_event WHERE trade_date=? GROUP BY instrument_id
-        ORDER BY last_seen_at_ms DESC,instrument_id''', (day,)).fetchall()
+        FROM intraday_monitor_event WHERE {where} GROUP BY instrument_id
+        ORDER BY last_seen_at_ms DESC,instrument_id''', parameters).fetchall()
     result = {'stock_total': len(groups),
               'unread_stock_count': sum(row['unread_count'] > 0 for row in groups),
               'stock_items': []}
@@ -538,8 +576,8 @@ def _stock_event_summary(connection, day):
     placeholders = ','.join('?' for _ in selected)
     rows = connection.execute(f'''SELECT instrument_id,name,event_id,type,last_seen_at_ms,
         last_seen_at_ms>read_at_ms unread FROM intraday_monitor_event
-        WHERE trade_date=? AND instrument_id IN ({placeholders})
-        ORDER BY last_seen_at_ms DESC,event_id''', (day, *selected))
+        WHERE {where} AND instrument_id IN ({placeholders})
+        ORDER BY last_seen_at_ms DESC,event_id''', (*parameters, *selected))
     for row in rows:
         stock = selected[row['instrument_id']]
         if stock['latest_event_id'] is None:
@@ -557,15 +595,22 @@ def _stock_event_summary(connection, day):
     return result
 
 
-def read_summary():
+def read_summary(event_type=None):
+    if event_type is not None and event_type not in EVENT_FILTER_TYPES:
+        raise HTTPException(422, '盘中提醒类型无效')
     at = now_china()
     day = at.date().isoformat()
     with connect() as connection:
         connection.execute('BEGIN')
         config = _config(connection)
         head = _head(connection)
-        result = _events(connection, day, 5)
-        stocks = _stock_event_summary(connection, day)
+        result = _events(connection, day, 5, event_type)
+        stocks = _stock_event_summary(connection, day, event_type)
+    if event_type is not None:
+        result = {**result, 'all_total': result['total'], 'all_unread_count': result['unread_count'],
+                  'total': result['filtered_total'], 'unread_count': result['filtered_unread_count'],
+                  'type_counts': {kind: count if _event_matches(kind, event_type) else 0
+                                  for kind, count in result['type_counts'].items()}}
     return {**result, **stocks, 'enabled': config['enabled'], 'server_now_ms': int(at.timestamp() * 1000),
             'chart_as_of': head['business_date'] if head else None,
             'notice': '盘中采样提醒，与盘后收盘确认分别保存'}
@@ -636,6 +681,7 @@ def read_view(view='full'):
         revision = _view_revision(connection, at, config, head, latest, worker_alive, scheduler, busy)
         generations = monitor_close_generations(connection, day, head) if detailed else ()
     closing = read_monitor_close(day, generations, now=at)
+    events['items'] = [{**item, 'close': close_for_stock(closing, item['instrument_id'])} for item in events['items']]
     if head and detailed:
         universe = _names(universe, get_market())
     stocks = []

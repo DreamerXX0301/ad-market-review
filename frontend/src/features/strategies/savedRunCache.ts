@@ -41,6 +41,14 @@ export function savedStrategyScope(
     strategy?.deleted_at_ms,
     strategy?.archived,
     inputKey,
+    ...(target === "stock"
+      ? [
+          strategy?.run_availability?.state,
+          strategy?.run_availability?.can_run,
+          strategy?.run_availability?.business_date,
+          strategy?.run_availability?.completed_run_id,
+        ]
+      : []),
   ]);
 }
 

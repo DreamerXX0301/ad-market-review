@@ -11,8 +11,8 @@ def view(view: str = Query('full', pattern='^(full|summary)$')):
 
 
 @router.get('/summary')
-def summary():
-    return service.read_summary()
+def summary(event_type: str | None = Query(None, alias='type')):
+    return service.read_summary(event_type)
 
 
 @router.get('/revision')
@@ -28,16 +28,17 @@ def board_observations(date: str | None = None, mode: str = 'auto'):
 
 
 @router.get('/core-plan')
-def core_plan(date: str | None = None):
+def core_plan(date: str | None = None, view: str = Query('today', pattern='^(today|next)$')):
     from app.services.intraday_core_plan import read_core_plan
 
-    return read_core_plan(date)
+    return read_core_plan(date, view=view)
 
 
 @router.get('/events')
 def events(date: str | None = None, limit: int = Query(200, ge=1, le=500),
-           event_type: str | None = Query(None, alias='type'), origin: str | None = None):
-    return service.read_events(date, limit, event_type, origin)
+           event_type: str | None = Query(None, alias='type'), origin: str | None = None,
+           scope: str = Query('recent', pattern='^(recent|day)$')):
+    return service.read_events(date, limit, event_type, origin, scope=scope)
 
 
 @router.put('/settings')

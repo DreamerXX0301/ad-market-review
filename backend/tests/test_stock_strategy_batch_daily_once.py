@@ -108,7 +108,7 @@ def test_noop_rule_save_does_not_unlock_but_parameter_change_and_new_day_do(ws):
         'definition': strategy['definition'], 'name': '只修改名称',
     })
     assert unchanged.status_code == 200
-    assert unchanged.json()['version'] > strategy['version']
+    assert unchanged.json()['version'] == strategy['version']
     unchanged_receipt = raw_start(client, [strategy['strategy_id']], 'no-op-save')
     assert unchanged_receipt.status_code == 200 and unchanged_receipt.json()['receipt_only'] is True
 

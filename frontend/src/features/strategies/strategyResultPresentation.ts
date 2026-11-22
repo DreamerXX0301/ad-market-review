@@ -59,6 +59,68 @@ export function nextDecisionTab(index: number, key: string) {
           ? 2
           : null;
 }
+export function stockTrackingAdmission(
+  run: Row | null,
+  strategy?: Row,
+  dataDate?: string,
+) {
+  const admission = run?.tracking_admission;
+  const currentDay = strategy?.run_availability?.business_date || dataDate;
+  if (!run || !strategy || run.strategy_id !== strategy.strategy_id)
+    return {
+      canAdd: false,
+      reason: "尚未核验入池资格，请重新读取当前结果。",
+    };
+  if (!admission) {
+    const canAdd =
+      !!currentDay &&
+      run.status === "completed" &&
+      run.strategy_version === strategy.version &&
+      run.business_date === currentDay;
+    return {
+      canAdd,
+      reason: canAdd ? "" : "请读取当前规则的结果后加入跟踪。",
+    };
+  }
+  if (
+    typeof admission.can_add !== "boolean" ||
+    admission.current_strategy_version !== strategy.version ||
+    (currentDay && admission.current_business_date !== currentDay)
+  )
+    return {
+      canAdd: false,
+      reason: "规则或行情日已更新，请读取当前规则的结果后加入跟踪。",
+    };
+  return {
+    canAdd: admission.can_add,
+    reason: admission.can_add
+      ? ""
+      : admission.reason || "此结果暂不能入池，请读取当前规则的结果。",
+  };
+}
+export function strategyResultReuseMessage(
+  run: Row | null,
+  strategy?: Row,
+  dataDate?: string,
+) {
+  const admission = run?.tracking_admission;
+  const reuse =
+    admission?.result_reused === true &&
+    stockTrackingAdmission(run, strategy, dataDate).canAdd
+      ? {
+          source_strategy_version: admission.source_strategy_version,
+          target_strategy_version: admission.current_strategy_version,
+        }
+      : run?.result_reuse || run?.universe_definition?.result_reuse;
+  if (
+    !reuse ||
+    !Number.isInteger(reuse.source_strategy_version) ||
+    !Number.isInteger(reuse.target_strategy_version) ||
+    (strategy && reuse.target_strategy_version !== strategy.version)
+  )
+    return "";
+  return `沿用 V${reuse.source_strategy_version} 已保存结果，已按当前 V${reuse.target_strategy_version} 规则核验`;
+}
 export function savedRunNotice(
   run: Row | null,
   strategy: Row | undefined,
@@ -66,22 +128,27 @@ export function savedRunNotice(
   running = false,
 ) {
   if (!run) return null;
-  const dateChanged = !!dataDate && run.business_date !== dataDate;
+  const businessDate = strategy?.run_availability?.business_date || dataDate;
+  const dateChanged = !!businessDate && run.business_date !== businessDate;
   const versionChanged =
     !!strategy && run.strategy_version !== strategy.version;
+  const reuseMessage = !dateChanged
+    ? strategyResultReuseMessage(run, strategy, businessDate)
+    : "";
   const context = `已保存结果 · ${run.business_date} · 规则 V${run.strategy_version}`;
   const differences = [
-    dateChanged ? `当前行情日 ${dataDate}` : "",
+    dateChanged ? `当前行情日 ${businessDate}` : "",
     versionChanged ? `当前规则 V${strategy?.version}` : "",
   ].filter(Boolean);
   return {
-    stale: dateChanged || versionChanged,
-    attention: running || dateChanged || versionChanged,
+    stale: dateChanged || (versionChanged && !reuseMessage),
+    attention: running || dateChanged || versionChanged || !!reuseMessage,
     context,
     message: running
       ? "正在更新结果，当前继续显示上次已保存结果。"
-      : differences.length
-        ? `${differences.join("；")}，当前保留原结果。`
-        : "结果已保存，可随时返回查看。",
+      : reuseMessage ||
+        (differences.length
+          ? `${differences.join("；")}，当前保留原结果。`
+          : "结果已保存，可随时返回查看。"),
   };
 }

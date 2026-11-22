@@ -12,7 +12,7 @@ from app import core
 from app.services import market_supplement, stock_daily_once, strategies, supplement_storage
 from app.services import strategy_batches as batches
 from test_workspace import ws, make_strategy
-from test_stock_strategy_daily_once import run, state, control_counts
+from test_stock_strategy_daily_once import run, state, control_counts, saved_evidence
 from test_strategy_batches import start, drain
 from test_strategy_limits import pool, event
 
@@ -68,7 +68,7 @@ def test_missing_then_published_pool_unlocks_without_sql_head_change_and_keeps_o
     second = run(client, strategy, 'after-pools').json()
     assert second['run_id'] != first['run_id'] and second['input_sha256'] != first['input_sha256']
     assert candidate_states(second)['600001.SH'] == 'matched'
-    assert client.get('/api/v1/strategy-runs/' + first['run_id']).json() == first
+    assert saved_evidence(client.get('/api/v1/strategy-runs/' + first['run_id']).json()) == saved_evidence(first)
     assert run(client, strategy, 'before-pools').json()['run_id'] == first['run_id']
     assert run(client, strategy).json()['run_id'] == second['run_id']
     with core.connect() as connection:
@@ -164,7 +164,7 @@ def test_supplement_change_during_compute_rejects_mixed_result(pools, monkeypatc
     assert response.status_code == 409 and '补充数据已变化' in response.json()['detail']
     with core.connect() as connection:
         assert connection.execute('SELECT count(*) FROM selection_run').fetchone()[0] == 1
-    assert client.get('/api/v1/strategy-runs/' + saved['run_id']).json() == saved
+    assert saved_evidence(client.get('/api/v1/strategy-runs/' + saved['run_id']).json()) == saved_evidence(saved)
 
 
 def test_batch_rechecks_new_pool_head_and_retains_original_request_intent(pools):
@@ -184,7 +184,7 @@ def test_batch_rechecks_new_pool_head_and_retains_original_request_intent(pools)
     assert fresh['input_sha256'] != old['input_sha256']
     publish()
     assert start(client, [strategy], key='new-evidence')['batch_id'] == queued['batch_id']
-    assert client.get('/api/v1/strategy-runs/' + old['run_id']).json() == old
+    assert saved_evidence(client.get('/api/v1/strategy-runs/' + old['run_id']).json()) == saved_evidence(old)
 
 
 def test_new_batch_binds_pool_proof_and_rejects_later_rebase(pools):
