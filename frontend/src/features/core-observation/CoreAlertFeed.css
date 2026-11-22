@@ -28,6 +28,7 @@
 .core-alert-panel {
   min-width: 0;
   padding: 12px 14px;
+  font-weight: 400;
 }
 .core-alert-toolbar {
   display: flex;
@@ -51,6 +52,8 @@
   overscroll-behavior: contain;
 }
 .core-alert-feed-list > li {
+  display: block;
+  min-width: 0;
   padding: 12px;
   border: 1px solid var(--border);
   border-left: 3px solid var(--blue);
@@ -120,6 +123,9 @@
   list-style: disc;
 }
 .core-alert-watch-next li {
+  display: list-item;
+  padding: 0;
+  border: 0;
   margin-top: 3px;
   line-height: 1.6;
 }
@@ -183,4 +189,23 @@
   .core-alert-samples {
     grid-template-columns: 1fr;
   }
+}
+
+/* The bell's legacy rows are separate from this nested, scrolling event feed. */
+.line-alert-notice-popover > .core-alert-panel {
+  display: flex;
+  flex-direction: column;
+  flex: 0 1 auto;
+  min-height: 0;
+  padding: 12px 0 0;
+  overflow: hidden;
+}
+.line-alert-notice-popover > .core-alert-panel > * {
+  flex-shrink: 0;
+}
+.line-alert-notice-popover > .core-alert-panel > .core-alert-feed-list {
+  flex: 0 1 auto;
+  min-height: 80px;
+  max-height: 480px;
+  scrollbar-gutter: stable;
 }
