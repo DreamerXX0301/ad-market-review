@@ -13,6 +13,11 @@ import {
 } from "./lineAlertNotification";
 import { lineAlertSource, lineAlertView } from "./lineAlertPresentation";
 import { MonitorTypeBadge } from "../monitor/MonitorTypeControls";
+import { useCoreAlertNotifier } from "../core-observation/useCoreAlertNotifier";
+import {
+  CoreAlertPanel,
+  openCoreAlert,
+} from "../core-observation/CoreAlertFeed";
 import "./LineAlertNotice.css";
 
 export function currentIntradayNoticeSummary(
@@ -200,7 +205,9 @@ export default function LineAlertNotice({
   onNavigate: (route: string) => void;
 }) {
   const [open, setOpen] = useState(false);
-  const [tabChoice, setTabChoice] = useState<"intraday" | "daily" | null>(null);
+  const [tabChoice, setTabChoice] = useState<
+    "core" | "intraday" | "daily" | null
+  >(null);
   const [visible, setVisible] = useState(
     () =>
       typeof document === "undefined" || document.visibilityState === "visible",
@@ -210,6 +217,8 @@ export default function LineAlertNotice({
   const accentedArrival = useRef(0);
   const active = usePageActive();
   const toast = useToast();
+  const coreAlerts = useCoreAlertNotifier(today);
+  const coreUnread = coreAlerts.summary?.unread_count || 0;
   const seen = useRef({
     date: "",
     ids: new Set<string>(),
@@ -315,7 +324,11 @@ export default function LineAlertNotice({
       toast(`新增盘中提醒 ${fresh.length} 条，点击铃铛查看。`);
     }
   }, [active, visible, liveReady, liveSummary, toast]);
-  const hasUnread = liveReady && liveSummary.unread_count > 0;
+  const hasLiveUnread = liveReady && liveSummary.unread_count > 0;
+  const hasUnread = hasLiveUnread || coreUnread > 0;
+  useEffect(() => {
+    if (coreAlerts.arrival) setArrivalId((value) => value + 1);
+  }, [coreAlerts.arrival]);
   const canAnimate = hasUnread && !open && active && visible;
   useEffect(() => {
     if (!canAnimate) {
@@ -330,7 +343,12 @@ export default function LineAlertNotice({
     return () => window.clearTimeout(timeout);
   }, [arrivalId, canAnimate]);
   const tab =
-    tabChoice || (hasUnread || liveSummary?.enabled ? "intraday" : "daily");
+    tabChoice ||
+    (coreUnread > 0 || coreAlerts.summary?.health?.attention
+      ? "core"
+      : hasLiveUnread || liveSummary?.enabled
+        ? "intraday"
+        : "daily");
   const total = summary?.total;
   const liveLabel = intraday.error
     ? "盘中未读读取失败"
@@ -342,19 +360,35 @@ export default function LineAlertNotice({
     : !summary
       ? "盘后提醒状态待确认"
       : `盘后行情提醒 ${total} 条（业务日 ${summary.business_date}）`;
-  const noticeLabel = `${liveLabel}；${dailyLabel}`;
-  const primaryCount = liveReady
-    ? hasUnread || liveSummary.enabled
-      ? liveCount
-      : total
-    : undefined;
+  const coreLabel = coreAlerts.error
+    ? "核心提醒读取失败"
+    : coreAlerts.summary
+      ? `核心观察未读 ${coreUnread} 条（${coreAlerts.summary.date}）`
+      : "核心提醒状态待确认";
+  const noticeLabel = `${coreLabel}${coreAlerts.summary?.health?.label ? ` · ${coreAlerts.summary.health.label}` : ""}；${liveLabel}；${dailyLabel}`;
+  const primaryCount =
+    coreUnread > 0
+      ? coreUnread + (liveReady ? liveSummary.unread_count : 0)
+      : liveReady
+        ? hasUnread || liveSummary.enabled
+          ? liveCount
+          : total
+        : undefined;
   const primaryUnit =
-    liveReady && (hasUnread || liveSummary.enabled) ? liveUnit : "条";
+    coreUnread > 0
+      ? "条"
+      : liveReady && (hasUnread || liveSummary.enabled)
+        ? liveUnit
+        : "条";
   const badgeError =
-    !!intraday.error ||
-    (!hasUnread && liveReady && !liveSummary.enabled && !!result.error);
+    coreUnread > 0
+      ? false
+      : !!intraday.error ||
+        (!hasUnread && liveReady && !liveSummary.enabled && !!result.error);
   const badgePending =
-    !liveReady || (!hasUnread && !liveSummary.enabled && !summary);
+    coreUnread > 0
+      ? false
+      : !liveReady || (!hasUnread && !liveSummary.enabled && !summary);
   const badge = badgeError
     ? "!"
     : badgePending
@@ -372,6 +406,7 @@ export default function LineAlertNotice({
           setOpen(!open);
           if (!open) {
             result.reload();
+            coreAlerts.reload();
             if (active && visible) intraday.reload();
           }
         }}
@@ -409,7 +444,7 @@ export default function LineAlertNotice({
         <section
           id="today-line-alerts-popover"
           className="line-alert-notice-popover"
-          aria-label="盘中与盘后行情提醒"
+          aria-label="核心观察、盘中与盘后行情提醒"
         >
           <header>
             <strong>
@@ -435,6 +470,15 @@ export default function LineAlertNotice({
             <button
               type="button"
               role="tab"
+              aria-selected={tab === "core"}
+              onClick={() => setTabChoice("core")}
+            >
+              核心观察{" "}
+              <small>{coreAlerts.summary ? coreUnread : "—"} 条未读</small>
+            </button>
+            <button
+              type="button"
+              role="tab"
               aria-selected={tab === "intraday"}
               onClick={() => setTabChoice("intraday")}
             >
@@ -450,7 +494,23 @@ export default function LineAlertNotice({
               盘后 <small>{summary && !result.error ? total : "—"} 条</small>
             </button>
           </div>
-          {tab === "intraday" ? (
+          {tab === "core" ? (
+            <CoreAlertPanel
+              summary={coreAlerts.summary}
+              error={coreAlerts.error}
+              loading={coreAlerts.loading}
+              onReload={coreAlerts.reload}
+              onOpen={(event) => {
+                setOpen(false);
+                openCoreAlert(event, onNavigate);
+              }}
+              sound={{
+                enabled: coreAlerts.soundEnabled,
+                error: coreAlerts.soundError,
+                toggle: coreAlerts.toggleSound,
+              }}
+            />
+          ) : tab === "intraday" ? (
             <>
               <p>
                 {liveReady

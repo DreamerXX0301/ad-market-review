@@ -118,3 +118,26 @@ worker冻结池成员修订、行情head、发布回执与来源指纹，事务�
 HTTP读取、刷新、展开、检查revision均不取行情或标记成交。没有真实来源、正式日历、完整统计窗口、指定日成员、竞价/分钟、监管原文、筹码或持仓成交证据时对应字段保持unknown/未核验；不从当前题材回填历史、不由名称相似建立同题材、不把成交额当资金净流入、不将试采质量升级为盈利或可执行证明。
 
 启用试采且查看今日时，版本摘要同时覆盖当前分钟槽和交易时段边界。即使新批次没有到达，旧样本也会在下一分钟重新显示缺档；历史查看及已关闭试采不随分钟反复重载。原始样本的当时核验结果不改写。
+
+
+## 核心观察主动提醒（schema50）
+
+`core_observation_alert_event` 是独立不可变追加台账，递增 `sequence`、唯一 `event_id/dedupe_key`；正文、原始证据、观察时间与记录时间不因后续行情改变。`core_observation_alert_read` 单独保存显式已读，`core_observation_alert_state` 仅为唯一worker的可替换状态。提醒不是交易指令，不改变候选参与资格或 `minute_signals_verified=false`。
+
+唯一worker每轮任务登记前及dispatch收尾调用 `core_observation_alerts.worker_tick()`，仅访问SQLite。首次升级/恢复或首次启动建立已有名单、已完成批次及开关状态的baseline，不把原有5只各自重放成新纳入，也不追放旧价位线索；queued/running批次不被基线提前消费。普通重启保留游标与去重状态。后续观察档案发生有据的纳入、降级、归档时分别产生 `core_joined/core_downgraded/core_exited`；明确的采样开关off→on、on→off产生 `watch_enabled/watch_disabled`。每个档案修订/配置授权只留一条，不按每分钟重复发。跨日仅清理旧 `price:*` 可替换状态，事件和已读不删。
+
+价格提醒为 `price_reclaim_clue/price_loss_clue/price_low_risk_clue`，只描述同日、同来源、未复权原价的相邻两批已保存采样读数与该会话内冻结的前收/开盘/首次已采样高低点。消费层严格核对当前minute、配置与研究修订、head、正式日历、来源签名及任务参数SHA；过期批次只推进游标，不追发旧信号。批次时钟不冒充逐股时刻：缺 `quote_time_ms` 时 `evidence_strength=batch_time_only`，标题和正文注明待核验/证券时刻未知，不称旧日线结构修复、连续承接或可成交买点。配置、来源、原价锚、重复/乱序、缺档与午休断开连续条件；每股、来源、日期、类型至多一条线索，服务端唯一键再次幂等。
+
+`data_gap/data_recovered` 只在采样已启用、正式日历已核交易日、有效采样时段与同一当前名单上下文内核验；两个严格相邻60秒的完整应采档均未取得覆盖名单的有效报价才记一次缺档。午休不连接11:29和13:00，启用或名单/研究修订变更之前的档不归咎于新范围。恢复需新的连续两档完整有效采样，旧缺失记录保留。逐股时刻缺失本身不当作无行情故障。
+
+| 方法/路径 | 作用 |
+| --- | --- |
+| `GET /alerts?date=&limit=100` | 只读指定日提醒，limit为1—200；默认上海今日 |
+| `GET /alerts/summary` | 今日总数、未读数和最新5条；没有worker建立的stream时返回空摘要，不由GET激活 |
+| `POST /alerts/read` | 显式 `{event_ids:[...]}`，1—100个身份；幂等返回updated/already_read/missing，不修改原事件 |
+
+list与summary包含 `date/today/server_now_ms/stream_id/latest_sequence/total/unread_count/items/health`。item含event_id、sequence、trade_date、可空instrument_id、name、type、severity(info/watch/risk/data)、title、detail、watch_next、evidence、evidence_strength、source_key、dedupe_key、observed_at_ms、created_at_ms、read_at_ms、unread。历史查询返回实际查询日，不伪装今日通知；打开列表不自动已读。
+
+`health:{state,label,attention,worker_alive,enabled}` 为纯SQLite当前状态，不写成历史事件、不计未读。正式交易窗口内worker心跳过期可立即显示中断状态；当前来源开关/凭据引用、严格前一交易日、日历和名单未就绪分别等待。非采样时段保持待命，未知日历不猜测交易日。只解最多两档当前参数并与实际成员修订比较，不能用同数量旧名单冒称新范围正常。
+
+恢复保留事件与显式已读，清空worker可替换状态并撤销自动采样授权；下一worker建立新stream与baseline，不重放旧通知。页面首次读取、换日期或换stream仅建立通知基线；后续新sequence才可轻提示，铃铛未读与完整历史仍可查看。声音是可选本地偏好，默认静音，不要求逐股设置。

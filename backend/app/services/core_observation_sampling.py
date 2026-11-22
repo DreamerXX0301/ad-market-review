@@ -565,7 +565,8 @@ def tick_automatic(*, at=None, monotonic=None):
         params = {'operation': OPERATION, 'version': VERSION, 'batch_id': batch_id, 'date': day,
             'slot_key': slot['key'], 'scheduled_at_ms': int(slot['scheduled_at'].timestamp() * 1000),
             'deadline_at_ms': int(slot['deadline_at'].timestamp() * 1000), 'config': config, 'head': head,
-            'members': members, 'plan_signature': digest(members), 'calendar_sha256': calendar['source_sha256']}
+            'members': members, 'plan_signature': digest(members), 'calendar_sha256': calendar['source_sha256'],
+            'source_signature': _source_signature(connection)}
         request_key = f'core-observation-sample:{day}:{slot["key"]}'
         if connection.execute('SELECT 1 FROM job WHERE request_key=?', (request_key,)).fetchone():
             return None
@@ -590,6 +591,8 @@ def _guard(connection, job, params, *, window=True):
     config = _config(connection)
     if config != params['config'] or not config['enabled'] or monitor._head(connection) != params['head']:
         raise ValueError('核心验证配置或已发布代际已变化，本轮不发布旧结果')
+    if 'source_signature' in params and params['source_signature'] != _source_signature(connection):
+        raise ValueError('核心采样来源授权已变化，本轮不发布旧结果')
     if _members(connection, config, params['date']) != params['members']:
         raise ValueError('核心候选研究修订已变化，本轮不发布旧结果')
     calendar = _calendar(connection, params['date'])
@@ -633,6 +636,8 @@ def claim_rejection(connection, job, *, at_ms):
         head, calendar, members = _preflight(connection, observed, config)
         if head != params['head'] or members != params['members'] or calendar['source_sha256'] != params['calendar_sha256']:
             return '原核心研究、行情或日历冻结已变化'
+        if 'source_signature' in params and params['source_signature'] != _source_signature(connection):
+            return '原核心采样来源授权已变化'
     except (KeyError, TypeError, ValueError, HTTPException):
         return '核心采样原登记或冻结证据无效，不重新取数'
     return None

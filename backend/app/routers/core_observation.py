@@ -63,3 +63,21 @@ def accept_discovery(discovery_id: str, payload: dict = Body(...)):
 @router.get('/revision')
 def revision(date: str | None = Query(None, min_length=10, max_length=10, pattern=r'^\d{4}-\d{2}-\d{2}$')):
     return service.read_revision(date)
+
+
+@router.get('/alerts')
+def alerts(date: str | None = None, limit: int = Query(100, ge=1, le=200)):
+    from app.services.core_observation_alerts import read_events
+    return read_events(date, limit)
+
+
+@router.get('/alerts/summary')
+def alert_summary():
+    from app.services.core_observation_alerts import read_summary
+    return read_summary()
+
+
+@router.post('/alerts/read')
+def read_alerts(payload: dict = Body(...)):
+    from app.services.core_observation_alerts import mark_read
+    return mark_read(payload)

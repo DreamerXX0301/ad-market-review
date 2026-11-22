@@ -540,6 +540,15 @@ def dispatch(job):
     else:raise ValueError('该任务类型尚未实现工作进程执行，请通过对应模块手动运行')
 
 
+def _tick_core_alerts():
+    """Persist local observations without turning notification failure into a failed quote job."""
+    try:
+        from app.services.core_observation_alerts import worker_tick
+        worker_tick()
+    except Exception as error:
+        logger.warning('核心观察提醒稍后核验 %s', type(error).__name__)
+
+
 def run(once=False):
     ensure_ready(); stop=threading.Event();owner='worker-'+str(os.getpid())
     lock_path=work_dir()/'worker.lock'
@@ -581,6 +590,7 @@ def run(once=False):
             if time.monotonic() >= next_idle_heartbeat:
                 set_setting('worker_heartbeat', {'owner': owner, 'at_ms': now_ms()})
                 next_idle_heartbeat = time.monotonic() + IDLE_HEARTBEAT_SECONDS
+            _tick_core_alerts()
             if time.monotonic()>=next_research_cleanup:
                 try:
                     from app.services.research_service import cleanup_expired
@@ -680,6 +690,7 @@ def run(once=False):
             finally:
                 heartbeat_stop.set();thread.join(timeout=2)
                 worker_released(job['job_id'])
+                _tick_core_alerts()
                 next_idle_heartbeat = 0
             if once:return
 

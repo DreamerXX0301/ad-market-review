@@ -162,3 +162,77 @@ def test_core_does_not_register_ahead_of_an_existing_due_auction(independent, mo
     assert independent.source.calls == []
     with core.connect() as c:
         assert c.execute('select count(*) from core_observation_sample_batch').fetchone()[0] == 0
+
+
+def test_real_worker_consumes_saved_sample_in_post_dispatch_alert_hook(independent, monkeypatch):
+    from app.services import core_observation_alerts as alerts
+    monkeypatch.setattr(worker, "now_ms", lambda:int(independent.clock[0].timestamp()*1000))
+    calendar(independent)
+    sampling.save_settings(settings())
+    identifier = enqueue(independent)
+    observed = []
+    def observe():
+        with core.connect() as c:
+            status = c.execute('SELECT status FROM job WHERE job_id=?', (identifier,)).fetchone()[0]
+            observed.append((status,c.execute('SELECT count(*) FROM core_observation_sample').fetchone()[0]))
+    monkeypatch.setattr(alerts, 'worker_tick', observe)
+    handlers = {n:signal.getsignal(n) for n in (signal.SIGINT,signal.SIGTERM)}
+    try:
+        worker.run(once=True)
+    finally:
+        for number, handler in handlers.items():signal.signal(number,handler)
+    assert observed[0] == ('queued',0)
+    assert observed[-1] == ('succeeded',1)
+    assert len(independent.source.calls) == 1
+
+
+def test_notification_failure_cannot_fail_a_successful_market_capture(independent, monkeypatch):
+    from app.services import core_observation_alerts as alerts
+    monkeypatch.setattr(worker, "now_ms", lambda:int(independent.clock[0].timestamp()*1000))
+    calendar(independent)
+    sampling.save_settings(settings())
+    identifier = enqueue(independent)
+    def failed_notice():raise ValueError('isolated notification failure')
+    monkeypatch.setattr(alerts, 'worker_tick', failed_notice)
+    handlers = {n:signal.getsignal(n) for n in (signal.SIGINT,signal.SIGTERM)}
+    try:
+        worker.run(once=True)
+    finally:
+        for number, handler in handlers.items():signal.signal(number,handler)
+    with core.connect() as c:
+        assert c.execute('SELECT status FROM job WHERE job_id=?',(identifier,)).fetchone()[0]=='succeeded'
+        assert c.execute('SELECT count(*) FROM core_observation_sample').fetchone()[0]==1
+    assert len(independent.source.calls)==1
+
+
+def test_new_sample_source_revision_is_frozen_and_checked_before_claim(independent):
+    calendar(independent);sampling.save_settings(settings());identifier=enqueue(independent)
+    with core.connect() as c:
+        frozen=json.loads(c.execute('select parameters_json from job where job_id=?',(identifier,)).fetchone()[0])
+        assert len(frozen['source_signature'])==64
+        monitor._save(c,'source-credential-revision:fuyao','changed-after-registration')
+    assert tasks.claim_next('changed-source') is None
+    assert independent.source.calls==[]
+    with core.connect() as c:
+        assert json.loads(c.execute('select parameters_json from job where job_id=?',(identifier,)).fetchone()[0])==frozen
+
+
+def test_new_sample_source_revision_is_rechecked_after_claim_before_transport(independent):
+    calendar(independent);sampling.save_settings(settings());enqueue(independent)
+    job=tasks.claim_next('changed-source')
+    with core.connect() as c:monitor._save(c,'source-credential-revision:fuyao','changed-after-claim')
+    with pytest.raises(ValueError,match='来源授权已变化'):sampling.execute_capture(job)
+    assert independent.source.calls==[]
+
+
+def test_legacy_minute_parameters_without_source_signature_remain_unchanged(independent):
+    calendar(independent);sampling.save_settings(settings());identifier=enqueue(independent)
+    with core.connect() as c:
+        frozen=json.loads(c.execute('select parameters_json from job where job_id=?',(identifier,)).fetchone()[0]);frozen.pop('source_signature')
+        c.execute('update job set parameters_json=?,parameters_hash=? where job_id=?',(core.dumps(frozen),core.digest(frozen),identifier))
+    job=tasks.claim_next('legacy-minute');assert job
+    sampling.execute_capture(job)
+    with core.connect() as c:
+        assert json.loads(c.execute('select parameters_json from job where job_id=?',(identifier,)).fetchone()[0])==frozen
+        assert c.execute('select status from job where job_id=?',(identifier,)).fetchone()[0]=='succeeded'
+    assert len(independent.source.calls)==1

@@ -94,6 +94,18 @@ def disable_core_sampling(connection, now):
     return {'configuration_disabled': disabled, 'stopped_jobs': stopped}
 
 
+def reset_core_alerts(connection):
+    """Retain notifications and acknowledgements, revoke transient delivery/price cursors."""
+    tables = {row[0] for row in connection.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+    if 'core_observation_alert_state' not in tables:
+        return None
+    states = connection.execute('DELETE FROM core_observation_alert_state').rowcount
+    events = connection.execute('SELECT count(*) FROM core_observation_alert_event').fetchone()[0]
+    reads = connection.execute('SELECT count(*) FROM core_observation_alert_read').fetchone()[0]
+    return {'cleared_worker_states': states, 'events_preserved': events,
+            'acknowledgements_preserved': reads, 'delivery_stream_requires_baseline': True}
+
+
 def disable_intraday_monitor(connection, now):
     """Keep immutable observations, but remove permission and rolling state."""
     disabled = disable_switch_automation(connection, now, 'intraday-monitor-config-v1')
@@ -239,6 +251,7 @@ def perform_restore(bundle,target):
             intraday_automation_disabled=disable_intraday_automation(c,now)
             intraday_monitor_disabled=disable_intraday_monitor(c,now)
             core_sampling_disabled=disable_core_sampling(c,now)
+            core_alerts_reset=reset_core_alerts(c)
             automatic_price_alerts_disabled=disable_automatic_price_alerts(c,now)
             auction_discovery_disabled=disable_switch_automation(c,now,'auction-discovery-automation-v1')
             event_calendar_default_disabled=False
@@ -274,6 +287,8 @@ def perform_restore(bundle,target):
         if core_sampling_disabled:
             result['core_observation_sampling_disabled'] = True
             result['core_observation_sampling_reset'] = core_sampling_disabled
+        if core_alerts_reset is not None:
+            result['core_observation_alerts_reset'] = core_alerts_reset
         if automatic_price_alerts_disabled is not None:
             result['automatic_price_alerts_disabled'] = True
             result['automatic_price_alert_reset'] = automatic_price_alerts_disabled

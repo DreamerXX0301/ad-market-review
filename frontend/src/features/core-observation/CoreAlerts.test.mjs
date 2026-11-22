@@ -1,0 +1,233 @@
+import assert from "node:assert/strict";
+import fs from "node:fs/promises";
+import ts from "typescript";
+import { createRequire } from "node:module";
+import { pathToFileURL } from "node:url";
+import { build } from "vite";
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+const encoded = (s) =>
+  "data:text/javascript;base64," + Buffer.from(s).toString("base64");
+const helper = await import(
+  encoded(
+    ts.transpileModule(
+      await fs.readFile(
+        new URL("./coreAlertPresentation.ts", import.meta.url),
+        "utf8",
+      ),
+      {
+        compilerOptions: {
+          target: ts.ScriptTarget.ES2022,
+          module: ts.ModuleKind.ES2022,
+        },
+      },
+    ).outputText,
+  )
+);
+const now = Date.parse("2026-11-22T02:30:00+08:00"),
+  day = "2026-11-22";
+const event = (seq, extra = {}) => ({
+  event_id: "core-" + seq,
+  sequence: seq,
+  trade_date: day,
+  instrument_id: "600001.SH",
+  name: "测试对象",
+  type: "price_reclaim_clue",
+  severity: "watch",
+  title: "采样收复参照线索",
+  detail: "仅为两批采样线索，证券时刻未知。",
+  watch_next: ["核对下一次有效报价是否仍守住参照。"],
+  evidence: { reference_price: 10, evidence_strength: "batch_time_only" },
+  created_at_ms: now - 1000,
+  read_at_ms: 0,
+  unread: true,
+  ...extra,
+});
+const summary = (seq = 1, extra = {}) => ({
+  date: day,
+  today: day,
+  server_now_ms: now,
+  stream_id: "core-stream",
+  latest_sequence: seq,
+  total: seq,
+  unread_count: seq,
+  items: Array.from({ length: Math.min(5, seq) }, (_, i) => event(seq - i)),
+  health: {
+    state: "standby",
+    label: "等待有效采样时段",
+    attention: false,
+    worker_alive: true,
+    enabled: true,
+  },
+  ...extra,
+});
+assert.equal(helper.coreAlertDay("2026-02-30"), null);
+assert.equal(
+  helper.verifiedCoreAlertResponse(summary(), day, true)?.items[0].name,
+  "测试对象",
+);
+for (const bad of [
+  summary(1, { date: "2026-11-21" }),
+  summary(1, { today: "2026-11-21" }),
+  summary(1, { server_now_ms: NaN }),
+  summary(1, { unread_count: 2 }),
+  summary(1, { stream_id: null }),
+  summary(1, { items: [event(2)] }),
+  summary(1, { items: [event(1, { created_at_ms: now + 6000 })] }),
+  summary(1, { items: [event(1, { trade_date: "2026-11-21" })] }),
+  summary(1, { health: { attention: true } }),
+  summary(1, { items: [event(1, { created_at_ms: now - 86400000 })] }),
+  summary(1, { items: [event(1, { read_at_ms: now, unread: true })] }),
+  summary(2, { items: [event(2)] }),
+])
+  assert.equal(helper.verifiedCoreAlertResponse(bad, day, true), null);
+assert.ok(
+  helper.verifiedCoreAlertResponse(
+    summary(0, { stream_id: null, items: [], unread_count: 0 }),
+    day,
+    true,
+  ),
+);
+assert.equal(helper.coreAlertArrivals(null, summary()).fresh.length, 0);
+let decision = helper.coreAlertArrivals(null, summary());
+assert.equal(
+  helper.coreAlertArrivals(decision.cursor, summary()).fresh.length,
+  0,
+);
+assert.equal(
+  helper.coreAlertArrivals(decision.cursor, summary(2)).fresh.length,
+  1,
+);
+assert.equal(
+  helper.coreAlertArrivals(decision.cursor, summary(2), true).fresh.length,
+  0,
+);
+assert.equal(
+  helper.coreAlertArrivals(
+    decision.cursor,
+    summary(2, { stream_id: "restored" }),
+  ).fresh.length,
+  0,
+);
+assert.equal(
+  helper.coreAlertArrivals(decision.cursor, summary(2, { date: "2026-11-23" }))
+    .fresh.length,
+  0,
+);
+assert.equal(
+  helper.coreAlertArrivals(
+    decision.cursor,
+    summary(2, {
+      items: [event(2, { unread: false, read_at_ms: now }), event(1)],
+      unread_count: 1,
+    }),
+  ).fresh.length,
+  0,
+);
+const hash = helper.coreAlertHash(event(2));
+assert.equal(helper.coreAlertTarget(hash).instrument_id, "600001.SH");
+assert.equal(helper.coreAlertTarget("#watchlist?date=" + day), null);
+assert.equal(helper.coreAlertTarget(hash.replace(day, "2026-02-30")), null);
+const require = createRequire(import.meta.url),
+  result = await build({
+    configFile: false,
+    root: new URL("../../../", import.meta.url).pathname,
+    logLevel: "silent",
+    build: {
+      write: false,
+      ssr: new URL("./CoreAlertFeed.tsx", import.meta.url).pathname,
+      minify: false,
+    },
+  });
+const code = result.output
+  .find((e) => e.type === "chunk" && e.isEntry)
+  .code.replace(
+    /from "([^".][^"]*)"/g,
+    (_, id) =>
+      "from " + JSON.stringify(pathToFileURL(require.resolve(id)).href),
+  );
+const ui = await import(encoded(code));
+const html = renderToStaticMarkup(
+  createElement(ui.CoreAlertPanel, {
+    summary: summary(),
+    onReload() {
+      throw Error("SSR cannot fetch");
+    },
+    onOpen() {
+      throw Error("SSR cannot navigate");
+    },
+  }),
+);
+assert.match(html, /测试对象/);
+assert.match(html, /采样收复参照线索/);
+assert.match(html, /证券报价时刻未知/);
+assert.match(html, /接下来观察/);
+assert.match(html, /标为已读/);
+assert.match(html, /等待有效采样时段/);
+assert.doesNotMatch(html, /<pre/);
+const source = await fs.readFile(
+  new URL("./CoreAlertFeed.tsx", import.meta.url),
+  "utf8",
+);
+assert.match(source, /method: "POST"/);
+assert.match(source, /event_ids/);
+assert.doesNotMatch(source, /Notification\./);
+console.log(
+  "核心提醒检查通过：当前服务器日期、时序及流隔离、首读不重放、重载/重复/历史过滤、证据及显式已读展示。",
+);
+const sampleEvidence = renderToStaticMarkup(
+  createElement(ui.CoreAlertEvidence, {
+    event: event(1, {
+      evidence: {
+        source_label: "同日原价采样",
+        basis_date: day,
+        reference_price: 10,
+        reference_at_ms: now - 120000,
+        samples: [
+          {
+            latest_price: 9.99,
+            scheduled_at_ms: now - 60000,
+            source_time_ms: now - 59000,
+            received_at_ms: now - 58000,
+            quote_time_ms: null,
+          },
+          {
+            latest_price: 10.02,
+            scheduled_at_ms: now,
+            source_time_ms: null,
+            received_at_ms: now,
+            quote_time_ms: now - 500,
+          },
+        ],
+      },
+    }),
+  }),
+);
+assert.match(sampleEvidence, /查看采样依据/);
+assert.doesNotMatch(sampleEvidence, /<details[^>]* open/);
+assert.match(sampleEvidence, /同日原价采样/);
+assert.match(sampleEvidence, /形成时间/);
+assert.match(sampleEvidence, /10\.00 元/);
+assert.match(sampleEvidence, /第1批采样/);
+assert.match(sampleEvidence, /第2批采样/);
+assert.match(sampleEvidence, /9\.99 元/);
+assert.match(sampleEvidence, /10\.02 元/);
+assert.equal((sampleEvidence.match(/批次来源时间/g) || []).length, 2);
+assert.equal((sampleEvidence.match(/应用接收时间/g) || []).length, 2);
+assert.equal((sampleEvidence.match(/证券报价时间/g) || []).length, 2);
+assert.match(sampleEvidence, /<dd>未知<\/dd>/);
+assert.doesNotMatch(sampleEvidence, /<pre/);
+const gapEvidence = renderToStaticMarkup(
+  createElement(ui.CoreAlertEvidence, {
+    event: event(1, {
+      evidence: {
+        source_label: "核心分钟采样台账",
+        basis_date: day,
+        missing_slots: ["09:30", "09:31"],
+        valid_slots: ["09:32", "09:33"],
+      },
+    }),
+  }),
+);
+assert.match(gapEvidence, /缺少有效采样的分钟：09:30、09:31/);
+assert.match(gapEvidence, /已恢复有效采样的分钟：09:32、09:33/);

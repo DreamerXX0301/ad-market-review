@@ -64,6 +64,15 @@ let source = ts
   })
   .outputText.replace(/import "[^"]+\.css";/g, "");
 for (const [name, url] of Object.entries({
+  "../monitor/MonitorTypeControls": encoded(
+    "export const MonitorTypeBadge=()=>null;",
+  ),
+  "../core-observation/useCoreAlertNotifier": encoded(
+    "export const useCoreAlertNotifier=()=>({summary:null,error:'',loading:false,reload:()=>{},arrival:0,soundEnabled:false,soundError:'',toggleSound:()=>{}});",
+  ),
+  "../core-observation/CoreAlertFeed": encoded(
+    "export const CoreAlertPanel=()=>null;export const openCoreAlert=()=>{};",
+  ),
   react: import.meta.resolve("react"),
   "react/jsx-runtime": import.meta.resolve("react/jsx-runtime"),
   "lucide-react": import.meta.resolve("lucide-react"),

@@ -2,6 +2,7 @@
 from copy import deepcopy
 import hashlib
 import json
+import sqlite3
 from pathlib import Path
 
 import pytest
@@ -178,3 +179,28 @@ def test_restore_revokes_calendar_prepare_job_but_retains_its_known_receipt_and_
         assert values[CONFIG]['enabled'] is False and values[CONFIG]['revision'] == 5
         assert connection.execute("SELECT status FROM job WHERE job_id='old-calendar'").fetchone()[0] == 'failed'
         assert json.loads(connection.execute("SELECT details_json FROM job_event WHERE job_id='old-calendar' AND stage='core_calendar_receipt'").fetchone()[0]) == {'calendar': receipt}
+
+
+def test_standard_restore_retains_alert_events_and_reads_but_resets_delivery_state(source,tmp_path):
+    setup_core(source)
+    with connect_sqlite(source/'business/app.sqlite3') as c:
+        c.executescript((ROOT/'backend/app/migrations/050_core_observation_alerts.sql').read_text())
+        c.execute('''INSERT INTO core_observation_alert_event(event_id,trade_date,name,type,severity,title,detail,
+            watch_next_json,evidence_json,source_key,dedupe_key,observed_at_ms,created_at_ms)
+            VALUES('kept-alert','2026-10-19','','data_gap','data','测试采样缺档','仅供独立恢复测试',
+            '[]','{}','fixture-source','fixture-dedupe',1000,1000)''')
+        c.execute("INSERT INTO core_observation_alert_read VALUES('kept-alert',2000)")
+        c.execute('INSERT INTO core_observation_alert_state VALUES(?,?,?)',('meta',dumps({'stream_id':'old-stream','date':'2026-10-19'}),2000))
+        c.execute('INSERT INTO core_observation_alert_state VALUES(?,?,?)',('price:600001.SH',dumps({'pending':2}),2000))
+        before_events=[tuple(r) for r in c.execute('select * from core_observation_alert_event')]
+        before_reads=[tuple(r) for r in c.execute('select * from core_observation_alert_read')]
+    bundle=tmp_path/'alert-bundle';perform_backup(source,bundle)
+    restored=tmp_path/'alert-restored';receipt=perform_restore(bundle,restored)
+    assert receipt['core_observation_alerts_reset']=={'cleared_worker_states':2,'events_preserved':1,
+        'acknowledgements_preserved':1,'delivery_stream_requires_baseline':True}
+    with connect_sqlite(restored/'business/app.sqlite3') as c:
+        assert [tuple(r) for r in c.execute('select * from core_observation_alert_event')]==before_events
+        assert [tuple(r) for r in c.execute('select * from core_observation_alert_read')]==before_reads
+        assert c.execute('select count(*) from core_observation_alert_state').fetchone()[0]==0
+        assert json.loads(c.execute('select value_json from platform_setting where key=?',(CONFIG,)).fetchone()[0])['enabled'] is False
+        with pytest.raises(sqlite3.IntegrityError,match='immutable'):c.execute("update core_observation_alert_event set title='changed'")

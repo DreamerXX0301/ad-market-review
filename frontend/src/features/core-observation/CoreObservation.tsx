@@ -60,6 +60,8 @@ import {
   text,
   visibleEvidence,
 } from "./coreObservationPresentation";
+import { CoreAlertDisclosure } from "./CoreAlertFeed";
+import { coreAlertTarget } from "./coreAlertPresentation";
 import "./CoreObservation.css";
 
 type OnStock = (instrumentId: string, navigation?: StockNavigation) => void;
@@ -1258,6 +1260,7 @@ export function CoreObservationContent({
     [query, setQuery] = useState(""),
     [archived, setArchived] = useState(false),
     [selectedId, setSelectedId] = useState("");
+  const [alertTargetId, setAlertTargetId] = useState<string | null>(null);
   const background = coreResearchBackground(view, date);
   const knownCandidates: Candidate[] = view.observation_summary?.length
     ? view.observation_summary
@@ -1272,6 +1275,36 @@ export function CoreObservationContent({
             ? []
             : [candidate];
       });
+  useEffect(() => {
+    const selectAlert = () => {
+      const target = coreAlertTarget(window.location.hash);
+      if (!target || target.date !== date) {
+        setAlertTargetId(null);
+        return;
+      }
+      setAlertTargetId(target.instrument_id);
+      const candidate = candidates.find(
+        (item) => item.instrument_id === target.instrument_id,
+      );
+      if (candidate) {
+        setDirection("");
+        setPath("");
+        setQuery("");
+        setArchived(
+          candidate.lifecycle === "archived" ||
+            candidate.observation_priority === "retained",
+        );
+        setSelectedId(candidate.candidate_id);
+      }
+    };
+    selectAlert();
+    window.addEventListener("hashchange", selectAlert);
+    window.addEventListener("core-observation-alert-open", selectAlert);
+    return () => {
+      window.removeEventListener("hashchange", selectAlert);
+      window.removeEventListener("core-observation-alert-open", selectAlert);
+    };
+  }, [date, view.revision]);
   const basisDate =
     view.kind === "session_plan"
       ? text(view.snapshot?.basis_date)
@@ -1294,8 +1327,12 @@ export function CoreObservationContent({
       : focusedCandidates(mainboardPool, 5),
     growth = archived ? growthPool : focusedCandidates(growthPool, 2);
   const visible = [...mainboard, ...growth];
-  const selected =
-    visible.find((row) => row.candidate_id === selectedId) || visible[0];
+  const missingAlertTarget =
+    !!alertTargetId &&
+    !candidates.some((item) => item.instrument_id === alertTargetId);
+  const selected = missingAlertTarget
+    ? undefined
+    : visible.find((row) => row.candidate_id === selectedId) || visible[0];
   const navigation = useMemo(
     () => (chartDate ? coreChartNavigation(visible, chartDate) : undefined),
     [visible, chartDate],
@@ -1353,7 +1390,16 @@ export function CoreObservationContent({
                 type="button"
                 className="core-candidate-button"
                 aria-pressed={selected?.candidate_id === candidate.candidate_id}
-                onClick={() => setSelectedId(candidate.candidate_id)}
+                onClick={() => {
+                  setAlertTargetId(null);
+                  setSelectedId(candidate.candidate_id);
+                  if (coreAlertTarget(window.location.hash))
+                    window.history.replaceState(
+                      window.history.state,
+                      "",
+                      `#core-observation?${new URLSearchParams({ date })}`,
+                    );
+                }}
               >
                 <div>
                   <span className="core-candidate-identity">
@@ -1449,6 +1495,14 @@ export function CoreObservationContent({
       )}
       <CoreDirectionOverview view={view} />
       <CoreObservationBriefsDisclosure view={view} />
+      <CoreAlertDisclosure date={date} />
+      {alertTargetId &&
+        !candidates.some((item) => item.instrument_id === alertTargetId) && (
+          <p className="core-alert-target-note" role="status">
+            提醒对象 {alertTargetId}{" "}
+            不在所选日可见研究池；提醒证据仍可在“核心观察提醒”展开查看，不用其他股票替代。
+          </p>
+        )}
       {candidates.length ? (
         <div className="core-workbench">
           <aside className="core-candidate-list" aria-label="持续观察池">
@@ -1572,8 +1626,16 @@ export function CoreObservationContent({
             />
           ) : (
             <Empty
-              title="当前筛选没有候选"
-              description="调整方向、研究路径或显示退出重点档案。"
+              title={
+                missingAlertTarget
+                  ? "提醒对象暂无该日研究卡片"
+                  : "当前筛选没有候选"
+              }
+              description={
+                missingAlertTarget
+                  ? "查看上方提醒的原始证据；选择左侧其他对象后再显示其研究卡片。"
+                  : "调整方向、研究路径或显示退出重点档案。"
+              }
             />
           )}
         </div>
