@@ -5,6 +5,7 @@ import { dateTime, num } from "../../lib/format";
 import { ErrorBox, Loading } from "../../components/UI";
 import {
   CORE_ALERTS_CHANGED,
+  coreAlertCorrectionTarget,
   coreAlertHash,
   coreAlertTarget,
   verifiedCoreAlertResponse,
@@ -168,18 +169,19 @@ export function CoreAlertList({
                     <CircleCheck size={13} aria-hidden="true" />
                     已更正
                   </strong>
+                  <small className="core-alert-correction-time">
+                    {correction.observed_at_ms
+                      ? `于 ${dateTime(correction.observed_at_ms)} 更正`
+                      : correction.date
+                        ? `于 ${correction.date} 更正`
+                        : "后补更正 · 更正时间未留存"}
+                  </small>
                   <p>{correction.detail}</p>
                   <button
                     type="button"
                     className="core-alert-link"
                     title={correction.title}
-                    onClick={() =>
-                      onOpen({
-                        event_id: correction.event_id,
-                        trade_date: event.trade_date,
-                        instrument_id: null,
-                      })
-                    }
+                    onClick={() => onOpen(coreAlertCorrectionTarget(event)!)}
                   >
                     {correction.title} · 查看更正记录
                   </button>

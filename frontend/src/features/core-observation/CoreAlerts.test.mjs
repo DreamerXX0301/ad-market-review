@@ -196,6 +196,51 @@ for (const bad of [
 assert.ok(
   helper.verifiedCoreAlert(event(1, { superseded_by: null }), day, now),
 );
+const nextNow = Date.parse("2026-11-23T00:10:00+08:00");
+const nextDayCorrection = {
+  ...correctedBy,
+  date: "2026-11-23",
+  observed_at_ms: nextNow - 1000,
+};
+const correctedNextDay = {
+  ...correctedUnread,
+  superseded_by: nextDayCorrection,
+};
+const historicalCorrected = summary(2, {
+  today: "2026-11-23",
+  server_now_ms: nextNow,
+  items: [correctedNextDay, event(1)],
+});
+assert.equal(
+  helper.verifiedCoreAlertResponse(historicalCorrected, day),
+  historicalCorrected,
+);
+assert.equal(correctedNextDay.trade_date, day);
+assert.equal(
+  helper.coreAlertCorrectionTarget(correctedNextDay).trade_date,
+  "2026-11-23",
+);
+assert.equal(
+  helper.coreAlertTarget(
+    helper.coreAlertHash(helper.coreAlertCorrectionTarget(correctedNextDay)),
+  ).date,
+  "2026-11-23",
+);
+for (const bad of [
+  { ...nextDayCorrection, date: "2026-11-24" },
+  { ...nextDayCorrection, date: "2026-11-21" },
+  { ...nextDayCorrection, date: "2026-11-22" },
+  { ...nextDayCorrection, observed_at_ms: nextNow + 6000 },
+  { ...nextDayCorrection, observed_at_ms: correctedUnread.created_at_ms - 1 },
+])
+  assert.equal(
+    helper.verifiedCoreAlert(
+      { ...correctedUnread, superseded_by: bad },
+      day,
+      nextNow,
+    ),
+    null,
+  );
 const require = createRequire(import.meta.url),
   result = await build({
     configFile: false,
@@ -261,6 +306,15 @@ assert.match(correctedHtml, /原提醒详情与依据/);
 assert.match(correctedHtml, /未读/);
 assert.match(correctedHtml, /标为已读/);
 assert.doesNotMatch(correctedHtml, /class="core-alert-preview"/);
+const nextDayHtml = renderToStaticMarkup(
+  createElement(ui.CoreAlertList, {
+    items: [correctedNextDay],
+    onOpen() {},
+    onRead() {},
+  }),
+);
+assert.match(nextDayHtml, /于 2026\/11\/23 00:09:59 更正/);
+assert.match(nextDayHtml, /观察日 2026-11-22/);
 assert.equal(correctedUnread.unread, true);
 const correctedReadHtml = renderToStaticMarkup(
   createElement(ui.CoreAlertList, {

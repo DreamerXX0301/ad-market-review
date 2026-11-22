@@ -19,6 +19,8 @@ export type CoreAlert = {
     event_id: string;
     title: string;
     detail: string;
+    date?: string;
+    observed_at_ms?: number;
   } | null;
 };
 export type CoreAlertNavigationTarget = Pick<
@@ -101,7 +103,19 @@ export function verifiedCoreAlert(
         !nonempty(value.superseded_by.event_id) ||
         value.superseded_by.event_id === value.event_id ||
         !nonempty(value.superseded_by.title) ||
-        !nonempty(value.superseded_by.detail)))
+        !nonempty(value.superseded_by.detail) ||
+        (value.superseded_by.date !== undefined &&
+          (!coreAlertDay(value.superseded_by.date) ||
+            (value.superseded_by.date as string) < date ||
+            (value.superseded_by.date as string) >
+              (shanghaiAlertDay(now) || ""))) ||
+        (value.superseded_by.observed_at_ms !== undefined &&
+          (!number(value.superseded_by.observed_at_ms) ||
+            value.superseded_by.observed_at_ms < value.created_at_ms ||
+            value.superseded_by.observed_at_ms > now + 5_000 ||
+            (value.superseded_by.date !== undefined &&
+              shanghaiAlertDay(value.superseded_by.observed_at_ms) !==
+                value.superseded_by.date)))))
   )
     return null;
   return value as CoreAlert;
@@ -208,6 +222,22 @@ export function coreAlertHash(event: CoreAlertNavigationTarget) {
   });
   if (event.instrument_id) query.set("instrument_id", event.instrument_id);
   return "#core-observation?" + query;
+}
+/** Later audit corrections open their actual date, preserving the old event's date. */
+export function coreAlertCorrectionTarget(
+  event: CoreAlert,
+): CoreAlertNavigationTarget | null {
+  const correction = event.superseded_by;
+  return correction
+    ? {
+        event_id: correction.event_id,
+        trade_date:
+          correction.date ||
+          shanghaiAlertDay(correction.observed_at_ms) ||
+          event.trade_date,
+        instrument_id: null,
+      }
+    : null;
 }
 export function coreAlertTarget(hash: string) {
   if (!hash.startsWith("#core-observation?")) return null;
