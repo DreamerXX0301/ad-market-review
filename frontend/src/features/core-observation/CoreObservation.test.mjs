@@ -471,12 +471,26 @@ const completeMarket = marketCountsHtml(completeCounts);
 assert.match(completeMarket, />76<\/strong>/);
 assert.match(completeMarket, />0<\/strong>/);
 assert.match(completeMarket, /不是主板专属统计/);
-assert.match(completeMarket, /尚无同口径封板率来源/);
+assert.match(completeMarket, /未提供同范围涨停、炸板的逐股核验结果/);
 const missingMarket = marketCountsHtml({
   ...completeCounts,
   down: { complete: false, confirmed_count: 0 },
 });
 assert.doesNotMatch(missingMarket, />0<\/strong>/);
+assert.match(missingMarket, />已核0<\/strong>/);
+assert.match(missingMarket, /部分覆盖/);
+const partialMarket = marketCountsHtml({
+  ...completeCounts,
+  up: {
+    complete: false,
+    confirmed_count: 88,
+    candidate_count: 151,
+    unknown_count: 63,
+  },
+});
+assert.match(partialMarket, />已核88<\/strong>/);
+assert.match(partialMarket, /151个来源候选 · 63个未核/);
+assert.doesNotMatch(partialMarket, />88<\/strong>/);
 assert.doesNotMatch(
   marketCountsHtml({ ...completeCounts, date: "2026-11-20" }),
   />76<\/strong>/,
@@ -970,6 +984,7 @@ assert.match(actualSessionHtml, /2026-11-20 当日条件计划/);
 assert.doesNotMatch(actualSessionHtml, /2026-11-20 收盘 · 元/);
 // Render the system-written three-period briefing from the real reducer.
 const briefs = await load("./CoreObservationBriefs.tsx");
+const primaryHelper = await load("./corePrimaryJudgment.ts");
 assert.ok(engineRun.daily.briefing, "the frozen reducer supplies the briefing");
 for (const period of ["intraday", "after_close", "next_session"]) {
   const briefingHtml = render(briefs.default, {
@@ -978,10 +993,9 @@ for (const period of ["intraday", "after_close", "next_session"]) {
   });
   assert.match(briefingHtml, /系统观察与预案/);
   assert.match(briefingHtml, /无需手写观察内容/);
-  assert.match(briefingHtml, /修复预期/);
-  assert.match(briefingHtml, /下跌风险/);
-  assert.match(briefingHtml, /止跌迹象/);
-  assert.match(briefingHtml, /下一步看/);
+  assert.match(briefingHtml, /core-primary-summary/);
+  assert.match(briefingHtml, /失效条件/);
+  assert.match(briefingHtml, /其他情形与原始观察记录/);
   assert.match(briefingHtml, /测试主板样本/);
   const firstVisibleBrief =
     briefingHtml.match(
@@ -989,8 +1003,8 @@ for (const period of ["intraday", "after_close", "next_session"]) {
     )?.[1] || "";
   assert.match(
     firstVisibleBrief,
-    /下一步看/,
-    "the useful next verification cannot require opening every detail first",
+    /后续重点|次日重点看|观察条件/,
+    "the primary condition cannot require opening every detail first",
   );
   assert.doesNotMatch(briefingHtml, /\[object Object\]|undefined|NaN/);
 }
@@ -1042,6 +1056,16 @@ boundedBrief.briefing.retained_risks = [
     observation_role: "retained_risk",
     evidence_date: day,
     summary: "原失败参照仍未收复，继续下跌风险待核验。",
+    primary_judgment: {
+      ...nextSystemItem.primary_judgment,
+      scenario: "risk_defense",
+      label: "风险防守",
+      summary: "原失败参照仍未收复，继续下跌风险待核验。",
+      key_condition: {
+        ...nextSystemItem.primary_judgment.key_condition,
+        text: "核对原失败参照与最新低点，未收复前保留风险。",
+      },
+    },
     watch_next: ["核对原失败参照与最新低点，未收复前保留风险。"],
   },
 ];
@@ -1087,7 +1111,10 @@ const disclosureSummary =
 assert.match(disclosureSummary, /系统三时段总结/);
 assert.ok(
   disclosureSummary.includes(
-    boundedBrief.briefing.sections.next_session.summary,
+    primaryHelper.primaryOverview(
+      boundedBrief.briefing.sections.next_session.items,
+      day,
+    ),
   ),
 );
 assert.match(disclosureSummary, /2026-11-19/);
@@ -1117,6 +1144,8 @@ const periodNames = {
 const selectedPeriods = structuredClone(engineRun.daily);
 for (const [period, assessment] of Object.entries(periodNames)) {
   selectedPeriods.briefing.sections[period].items[0].assessment = assessment;
+  selectedPeriods.briefing.sections[period].items[0].primary_judgment.summary =
+    assessment;
 }
 for (const [period, assessment] of Object.entries(periodNames)) {
   const selectedHtml = render(briefs.CoreCandidateBrief, {
@@ -1124,21 +1153,18 @@ for (const [period, assessment] of Object.entries(periodNames)) {
     instrumentId: nextSystemItem.instrument_id,
     period,
   });
-  assert.match(selectedHtml, /接下来观察什么/);
-  assert.match(selectedHtml, /修复预期/);
-  assert.match(selectedHtml, /下跌风险/);
-  assert.match(selectedHtml, /止跌迹象/);
+  assert.match(selectedHtml, /失效条件/);
+  assert.match(selectedHtml, /展开判断依据与原始观察记录/);
   assert.ok(selectedHtml.includes(assessment));
   for (const other of Object.values(periodNames).filter(
     (value) => value !== assessment,
   ))
     assert.ok(!selectedHtml.includes(other));
-  for (const line of selectedPeriods.briefing.sections[period].items[0]
-    .watch_next)
-    assert.ok(
-      visibleText(selectedHtml).includes(line),
-      "next verification is directly visible for the selected stock",
-    );
+  const selectedSummary = selectedHtml.split(
+    '<details class="core-selected-evidence">',
+  )[0];
+  assert.doesNotMatch(selectedSummary, /修复预期|下跌风险|止跌迹象/);
+  assert.match(selectedSummary, /core-primary-conditions/);
 }
 assert.equal(
   render(briefs.CoreCandidateBrief, {
@@ -1157,6 +1183,14 @@ assert.match(
   }),
   /已降级或退出重点.*原失败与风险/,
   "opening a retained stock keeps its system risk review available",
+);
+assert.match(
+  render(briefs.default, {
+    view: engineRun.session,
+    initialPeriod: "after_close",
+  }),
+  /所选日收盘尚未形成/,
+  "a primary overview must not hide that the selected day's close is still unavailable",
 );
 const selectedSession = render(briefs.CoreCandidateBrief, {
   view: engineRun.session,

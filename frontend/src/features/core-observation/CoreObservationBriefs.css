@@ -149,6 +149,83 @@
   padding: 0 20px 18px;
   min-width: 0;
 }
+.core-primary-summary {
+  margin-top: 10px;
+  font-size: 13px;
+  line-height: 1.7;
+  overflow-wrap: anywhere;
+}
+.core-primary-conclusion {
+  margin: 0 0 10px;
+  font-size: 14px;
+}
+.core-primary-conclusion > .core-status-mark {
+  display: inline-flex;
+  margin-right: 8px;
+  padding: 2px 7px;
+  border-radius: 4px;
+  background: var(--surface2);
+  font-size: 12px;
+  font-weight: 600;
+}
+.core-primary-conditions {
+  display: grid;
+  gap: 7px;
+  margin: 0;
+}
+.core-primary-conditions > div {
+  display: grid;
+  grid-template-columns: 76px minmax(0, 1fr);
+  gap: 8px;
+}
+.core-primary-conditions dt {
+  color: var(--muted);
+  font-size: 12px;
+}
+.core-primary-conditions dd {
+  margin: 0;
+}
+.core-primary-conditions dd small {
+  display: block;
+  color: var(--muted);
+  font-size: 10px;
+}
+.core-primary-conditions [data-kind="invalidation"] dt {
+  color: var(--amber);
+}
+.core-primary-conditions [data-state="unavailable"] dd,
+.core-primary-basis-note,
+.core-primary-live-state {
+  color: var(--muted);
+}
+.core-primary-live-state {
+  margin: 10px 0 0;
+  padding-top: 8px;
+  border-top: 1px solid var(--border);
+  font-size: 12px;
+}
+.core-primary-live-state b {
+  font-weight: 400;
+}
+.core-brief-original {
+  margin-top: 14px;
+}
+.core-brief-original > summary,
+.core-brief-source-notice > summary {
+  cursor: pointer;
+  color: var(--muted);
+  font-size: 12px;
+}
+.core-brief-original > p {
+  margin: 10px 0;
+}
+.core-brief-source-notice {
+  margin-top: 9px;
+}
+.core-brief-source-notice[open] > small {
+  display: block;
+  margin-top: 5px;
+}
 .core-brief-why {
   font-size: 14px;
   margin: 0 0 13px;
@@ -323,8 +400,8 @@
     gap: 5px;
   }
   .core-brief-tabs button {
-    padding: 7px 9px;
-    font-size: 13px;
+    padding: 7px 6px;
+    font-size: 12px;
     flex: 1;
   }
   .core-brief-summary,
@@ -497,6 +574,9 @@
   border: 0;
   border-top: 1px solid var(--border);
   border-radius: 0;
+}
+.core-brief-disclosure[open] > summary .core-brief-disclosure-copy {
+  display: none;
 }
 .core-selected-brief {
   margin: 18px;

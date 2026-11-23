@@ -1,6 +1,7 @@
 import { useId, useState } from "react";
-import { num } from "../../lib/format";
-import { CoreSemanticText, CoreStatusMark } from "./CoreSemanticText";
+import { CoreSemanticText } from "./CoreSemanticText";
+import { CoreBriefEvidence, CorePrimarySummary } from "./CoreBriefJudgment";
+import { primaryOverview } from "./corePrimaryJudgment";
 import type {
   CoreBriefingPeriod,
   CoreObservationView,
@@ -8,11 +9,9 @@ import type {
 } from "./coreObservationApi";
 import {
   coreBriefingForView,
-  finite,
   lines,
   record,
   rows,
-  signalTone,
   text,
 } from "./coreObservationPresentation";
 import "./CoreObservationBriefs.css";
@@ -83,13 +82,6 @@ export function CoreCandidateBrief({
   const evidenceDate = text(item.evidence_date);
   const current = item.current_evidence === true && evidenceDate === view.date;
   const section = coreBriefingForView(view)?.sections[period];
-  const signals = [
-    { key: "repair", title: "修复预期" },
-    { key: "downside", title: "下跌风险" },
-    { key: "stabilization", title: "止跌迹象" },
-  ] as const;
-  const levels = rows(item.levels).filter((level) => finite(level.price));
-  const peers = rows(item.peers);
   return (
     <section
       className="core-selected-brief"
@@ -110,82 +102,18 @@ export function CoreCandidateBrief({
       </header>
       {section?.status === "awaiting_close" && (
         <p className="core-selected-risk-note">
-          所选日收盘尚未形成；下列按原始依据列观察条件，不是当日收盘结论。
+          所选日收盘尚未形成，下列仍是依据日观察方案。
         </p>
       )}
-      <p className="core-selected-assessment">
-        <CoreSemanticText value={text(item.assessment) || text(item.summary)} />
-      </p>
       {item.observation_role === "retained_risk" && (
         <p className="core-selected-risk-note">
           已降级或退出重点，继续复核原失败与风险；不恢复重点身份。
         </p>
       )}
-      <div className="core-selected-signals">
-        {signals.map(({ key, title }) => {
-          const signal = record(item[key]);
-          return (
-            <section key={key} data-kind={key} data-state={text(signal.state)}>
-              <h4>{title}</h4>
-              <CoreStatusMark tone={signalTone(key, text(signal.state))}>
-                {text(signal.label) || "待核验"}
-              </CoreStatusMark>
-              {text(signal.reason) && (
-                <p>
-                  <CoreSemanticText
-                    value={text(signal.reason)}
-                    tone={signalTone(key, text(signal.state))}
-                  />
-                </p>
-              )}
-            </section>
-          );
-        })}
-      </div>
-      <section className="core-selected-next">
-        <h4>接下来观察什么</h4>
-        <BriefLines value={item.watch_next} />
-      </section>
+      <CorePrimarySummary item={item} date={view.date} period={period} />
       <details className="core-selected-evidence">
-        <summary>展开确认条件、参照价位与方向对照</summary>
-        <div className="core-brief-evidence-grid">
-          {signals.map(({ key, title }) => (
-            <section key={key} data-kind={key}>
-              <h4>{title}确认条件</h4>
-              <BriefLines
-                value={record(item[key]).confirm}
-                tone={key === "downside" ? "negative" : "caution"}
-              />
-            </section>
-          ))}
-        </div>
-        {levels.length > 0 && (
-          <div className="core-brief-levels" aria-label="冻结观察价位">
-            {levels.map((level, index) => (
-              <div key={index}>
-                <span>{text(level.scope) || "观察参照"}</span>
-                <strong>{num(level.price)} 元</strong>
-                <small>
-                  {text(level.reference_date)} ·{" "}
-                  {text(level.status) || "待核验"}
-                </small>
-              </div>
-            ))}
-          </div>
-        )}
-        {peers.length > 0 && (
-          <section className="core-brief-peers">
-            <h4>同方向与核心对照</h4>
-            <ul>
-              {peers.map((peer, index) => (
-                <li key={index}>
-                  <b>{text(peer.name) || text(peer.instrument_id)}</b>
-                  {text(peer.relation) && `：${text(peer.relation)}`}
-                </li>
-              ))}
-            </ul>
-          </section>
-        )}
+        <summary>展开判断依据与原始观察记录</summary>
+        <CoreBriefEvidence item={item} date={view.date} />
       </details>
     </section>
   );
@@ -210,7 +138,8 @@ export function CoreObservationBriefsDisclosure({
       <summary>
         <strong>系统三时段总结</strong>
         <span className="core-brief-disclosure-copy">
-          {next?.summary ||
+          {primaryOverview(next?.items || [], view.date) ||
+            next?.summary ||
             briefing?.headline ||
             "观察内容由系统生成；当前资料不足，先核验来源与核心对象。"}
         </span>
@@ -235,21 +164,16 @@ export function CoreObservationBriefsDisclosure({
 function BriefItem({
   item,
   date,
+  period,
   risk = false,
 }: {
   item: CoreRecord;
   date: string;
+  period: CoreBriefingPeriod;
   risk?: boolean;
 }) {
-  const signals = [
-    { key: "repair", title: "修复预期" },
-    { key: "downside", title: "下跌风险" },
-    { key: "stabilization", title: "止跌迹象" },
-  ] as const;
   const evidenceDate = text(item.evidence_date);
   const current = item.current_evidence === true && evidenceDate === date;
-  const levels = rows(item.levels).filter((level) => finite(level.price));
-  const peers = rows(item.peers);
   return (
     <details
       className={
@@ -272,117 +196,13 @@ function BriefItem({
             </span>
           )}
         </div>
-        {!risk && text(item.why_watch) && (
-          <p className="core-brief-why-preview">{text(item.why_watch)}</p>
-        )}
-        <p className="core-brief-assessment">
-          {(risk ? text(item.summary) : "") ||
-            text(item.assessment) ||
-            text(item.why_watch) ||
-            "当前证据待核验。"}
-        </p>
-        {!risk && (
-          <div className="core-brief-signal-tags">
-            {signals.map(({ key, title }) => {
-              const signal = record(item[key]);
-              return (
-                <span key={key} data-kind={key} data-state={text(signal.state)}>
-                  <CoreStatusMark tone={signalTone(key, text(signal.state))}>
-                    {title}：{text(signal.label) || "待核验"}
-                  </CoreStatusMark>
-                </span>
-              );
-            })}
-          </div>
-        )}
-        {!!lines(item.watch_next).length && (
-          <p className="core-brief-next-preview">
-            <b>下一步看：</b>
-            {lines(item.watch_next)[0]}
-          </p>
-        )}
+        <CorePrimarySummary item={item} date={date} period={period} />
         <span className="core-brief-expand">
-          {risk ? "展开风险复核依据与失效价位" : "展开判断依据与下一观察条件"}
+          {risk ? "展开风险判断依据" : "展开判断依据"}
         </span>
       </summary>
       <div className="core-brief-item-body">
-        {text(item.why_watch) && (
-          <p className="core-brief-why">
-            <b>为什么继续观察：</b>
-            {text(item.why_watch)}
-          </p>
-        )}
-        <div className="core-brief-evidence-grid">
-          {signals.map(({ key, title }) => {
-            const signal = record(item[key]);
-            return (
-              <section
-                key={key}
-                data-kind={key}
-                data-state={text(signal.state)}
-              >
-                <h4>
-                  <CoreStatusMark tone={signalTone(key, text(signal.state))}>
-                    {title} · {text(signal.label) || "待核验"}
-                  </CoreStatusMark>
-                </h4>
-                {text(signal.reason) && (
-                  <p>
-                    <CoreSemanticText
-                      value={text(signal.reason)}
-                      tone={signalTone(key, text(signal.state))}
-                    />
-                  </p>
-                )}
-                <BriefLines
-                  value={signal.confirm}
-                  tone={key === "downside" ? "negative" : "caution"}
-                />
-              </section>
-            );
-          })}
-        </div>
-        <section className="core-brief-watch-next">
-          <h4>接下来具体看什么</h4>
-          <BriefLines value={item.watch_next} />
-        </section>
-        {levels.length > 0 && (
-          <div className="core-brief-levels" aria-label="冻结观察价位">
-            {levels.map((level, index) => (
-              <div key={index}>
-                <span>{text(level.scope) || "观察参照"}</span>
-                <strong>{num(level.price)} 元</strong>
-                <small>
-                  {text(level.reference_date)} ·{" "}
-                  {text(level.status) || "待核验"}
-                </small>
-              </div>
-            ))}
-          </div>
-        )}
-        {peers.length > 0 && (
-          <section className="core-brief-peers">
-            <h4>同方向与核心对照</h4>
-            <ul>
-              {peers.map((peer, index) => (
-                <li key={index}>
-                  <b>{text(peer.name) || text(peer.instrument_id)}</b>
-                  {text(peer.relation)
-                    ? `：${text(peer.relation)}`
-                    : " · 比较各自结构及同档反馈"}
-                </li>
-              ))}
-            </ul>
-          </section>
-        )}
-        <p className="core-brief-source">
-          {current
-            ? `已核依据 ${evidenceDate}`
-            : evidenceDate
-              ? `原始依据 ${evidenceDate} · 所选日仍需核验`
-              : "所选日依据待核验"}
-          ；价格条件、盘中过程与最终收盘分别确认。
-        </p>
+        <CoreBriefEvidence item={item} date={date} />
       </div>
     </details>
   );
@@ -421,6 +241,10 @@ export default function CoreObservationBriefs({
     )
     .slice(0, 3);
   const directions = rows(briefing?.directions).slice(0, 7);
+  const overview = primaryOverview(items, view.date);
+  const gaps = [
+    ...new Set([...lines(section?.gaps), ...lines(briefing?.gaps)]),
+  ];
   return (
     <section className="core-system-briefing" aria-label="系统观察与预案">
       <header className="core-brief-header">
@@ -488,13 +312,16 @@ export default function CoreObservationBriefs({
             {section?.target_date && <span>{section.target_date}</span>}
           </h3>
           <p>
-            {section?.summary ||
+            {overview ||
+              section?.summary ||
               briefing?.headline ||
               "尚无已发布的自动总结；资料更新后由系统生成，观察内容不需要你填写。"}
           </p>
-          {briefing?.source_notice && <small>{briefing.source_notice}</small>}
+          {overview && section?.status === "awaiting_close" && (
+            <small>所选日收盘尚未形成；下列仅是依据日观察方案。</small>
+          )}
         </div>
-        {directions.length > 0 && (
+        {!overview && directions.length > 0 && (
           <div className="core-brief-directions" aria-label="系统观察方向">
             {directions.map((direction, index) => (
               <span
@@ -515,6 +342,7 @@ export default function CoreObservationBriefs({
                 key={text(item.instrument_id) || index}
                 item={item}
                 date={view.date}
+                period={period}
               />
             ))}
           </div>
@@ -535,6 +363,7 @@ export default function CoreObservationBriefs({
                   key={text(item.instrument_id) || index}
                   item={item}
                   date={view.date}
+                  period={period}
                 />
               ))}
             </div>
@@ -548,6 +377,7 @@ export default function CoreObservationBriefs({
                 key={text(item.instrument_id) || index}
                 item={item}
                 date={view.date}
+                period={period}
               />
             ))}
           </details>
@@ -564,16 +394,20 @@ export default function CoreObservationBriefs({
                   key={text(item.instrument_id) || index}
                   item={item}
                   date={view.date}
+                  period={period}
                   risk
                 />
               ))}
             </div>
           </div>
         )}
-        {!!briefing?.gaps?.length && (
+        {(!!gaps.length || !!briefing?.source_notice) && (
           <details className="core-brief-gaps">
-            <summary>当前证据缺口与下一步核验</summary>
-            <BriefLines value={briefing.gaps} />
+            <summary>依据与资料缺口</summary>
+            {briefing?.source_notice && (
+              <p className="core-brief-source">{briefing.source_notice}</p>
+            )}
+            <BriefLines value={gaps} />
           </details>
         )}
       </div>

@@ -49,6 +49,30 @@ export type CoreClassification = {
   scope?: string;
 };
 export type CoreBriefingPeriod = "intraday" | "after_close" | "next_session";
+export type CorePrimaryCondition = {
+  state: "conditional" | "unavailable";
+  text: string;
+  price: number | null;
+  reference_date: string | null;
+  confirmation: "daily_close" | "evidence_required";
+};
+export type CorePrimaryJudgment = {
+  version: "core-primary-judgment-v1";
+  scenario:
+    | "repair_holding"
+    | "strength_continuation"
+    | "risk_defense"
+    | "stabilization_watch"
+    | "unverified";
+  label: string;
+  summary: string;
+  reason: string;
+  basis_date: string | null;
+  evidence_state: "verified_daily" | "background_only" | "unknown";
+  interpretation: "frozen_evidence" | "retained_evidence";
+  key_condition: CorePrimaryCondition;
+  invalidation: CorePrimaryCondition;
+};
 export type CoreBriefingSection = {
   title: string;
   status: string;
@@ -56,6 +80,7 @@ export type CoreBriefingSection = {
   items: CoreRecord[];
   target_date?: string | null;
   basis_date?: string | null;
+  gaps?: string[];
 };
 export type CoreBriefing = {
   version: string;

@@ -1410,6 +1410,25 @@
   font-variant-numeric: tabular-nums;
   color: var(--text);
 }
+.core-market-stat[data-state="partial"] strong {
+  color: var(--amber);
+  font-size: 20px;
+}
+.core-market-stat[data-state="unknown"] strong {
+  color: var(--muted);
+  font-size: 17px;
+}
+.core-market-stat em {
+  margin-left: 5px;
+  font-size: 10px;
+  font-style: normal;
+  color: var(--amber);
+}
+.core-market-stat small {
+  max-width: 160px;
+  font-size: 10px;
+  line-height: 1.5;
+}
 .core-market-foot {
   display: flex;
   flex-wrap: wrap;

@@ -1033,12 +1033,30 @@ export function CoreDirectionOverview({ view }: { view: CoreObservationView }) {
   const basisDate = background?.basis_date || view.basis_date || view.date;
   function eventCount(kind: "up" | "down") {
     const count = record(eventCounts[kind]);
-    return eventCounts.date === basisDate &&
-      count.complete === true &&
+    const known =
+      eventCounts.date === basisDate &&
       finite(count.confirmed_count) &&
-      count.confirmed_count >= 0
-      ? String(count.confirmed_count)
-      : "—";
+      Number.isInteger(count.confirmed_count) &&
+      count.confirmed_count >= 0;
+    const complete = known && count.complete === true;
+    const partial = known && count.complete === false;
+    const coverage =
+      partial &&
+      finite(count.candidate_count) &&
+      Number.isInteger(count.candidate_count) &&
+      count.candidate_count >= 0
+        ? `${count.candidate_count}个来源候选${finite(count.unknown_count) && Number.isInteger(count.unknown_count) && count.unknown_count >= 0 ? ` · ${count.unknown_count}个未核` : ""}`
+        : "";
+    return {
+      value: complete
+        ? String(count.confirmed_count)
+        : partial
+          ? `已核${count.confirmed_count}`
+          : "待核验",
+      state: complete ? "complete" : partial ? "partial" : "unknown",
+      coverage,
+      reason: text(count.reason) || "未取得所选依据日的完整同范围核验结果。",
+    };
   }
   return (
     <div className="core-environment-stack">
@@ -1077,21 +1095,34 @@ export function CoreDirectionOverview({ view }: { view: CoreObservationView }) {
                   background ? `${basisDate}收盘来源统计` : "所选日来源统计"
                 }
               >
-                <div className="core-market-stat">
-                  <span>涨停</span>
-                  <strong title={text(record(eventCounts.up).reason)}>
-                    {eventCount("up")}
-                  </strong>
-                </div>
-                <div className="core-market-stat">
-                  <span>跌停</span>
-                  <strong title={text(record(eventCounts.down).reason)}>
-                    {eventCount("down")}
-                  </strong>
-                </div>
-                <div className="core-market-stat">
+                {(
+                  [
+                    ["up", "涨停"],
+                    ["down", "跌停"],
+                  ] as const
+                ).map(([kind, label]) => {
+                  const count = eventCount(kind);
+                  return (
+                    <div
+                      className="core-market-stat"
+                      key={kind}
+                      data-state={count.state}
+                    >
+                      <span>
+                        {label}
+                        {count.state === "partial" && <em>部分覆盖</em>}
+                      </span>
+                      <strong title={count.reason}>{count.value}</strong>
+                      {count.coverage && <small>{count.coverage}</small>}
+                    </div>
+                  );
+                })}
+                <div className="core-market-stat" data-state="unknown">
                   <span>封板率</span>
-                  <strong title="尚无同口径封板率来源，保持未知">—</strong>
+                  <strong title="未提供同范围涨停、炸板的逐股核验结果，暂不计算封板率">
+                    待核验
+                  </strong>
+                  <small>缺同范围核验结果</small>
                 </div>
               </div>
             </div>

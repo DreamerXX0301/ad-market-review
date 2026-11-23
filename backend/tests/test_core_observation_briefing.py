@@ -78,8 +78,8 @@ def test_missing_today_has_named_watch_but_never_adopts_old_quote_or_stage():
     assert '旧来源' in item['why_watch'] and '不代表当日走势' in item['why_watch']
     assert item['watch_next'] and item['levels']
     assert briefing['basis_date'] == view['basis_snapshot']['date']
-    assert '严格前一市场日' in briefing['sections']['next_session']['items'][0]['watch_next'][0]
-    assert '旧依据仅作研究背景' in briefing['sections']['next_session']['items'][0]['watch_next'][0]
+    assert '严格前一市场日' in briefing['sections']['next_session']['gaps'][0]
+    assert '旧依据仅作研究背景' in briefing['sections']['next_session']['gaps'][0]
     assert briefing['sections']['next_session']['target_date'] is None
     assert 'quote' not in item and 'latest_price' not in json.dumps(briefing)
 
@@ -125,7 +125,7 @@ def test_session_close_pending_and_tomorrow_uses_future_calendar_only():
     assert briefing['sections']['next_session']['target_date'] == values[3][32]
     item = briefing['sections']['after_close']['items'][0]
     assert item['current_evidence'] is False and item['basis_evidence_verified'] is True and item['evidence_date'] == basis
-    assert '严格前一市场日' in briefing['sections']['next_session']['items'][0]['watch_next'][0]
+    assert '严格前一市场日' in briefing['sections']['next_session']['gaps'][0]
 
 
 def test_manual_stage_correction_is_not_presented_as_system_evidence():
@@ -151,7 +151,10 @@ def test_legacy_projection_adds_summary_without_overwriting_source(env):
     add(env);freeze=frozen(env);legacy=payload(env,freeze);worker.publish_observation_snapshot(legacy,freeze,guard=lambda:None)
     with core.connect() as c:before=c.execute('SELECT projection_json FROM core_observation_snapshot').fetchone()[0]
     assert 'briefing' not in json.loads(before)
-    assert env[1].get('/api/v1/core-observation').json()['briefing']['requires_manual_writing'] is False
+    briefing = env[1].get('/api/v1/core-observation').json()['briefing']
+    assert briefing['requires_manual_writing'] is False
+    assert all(item['primary_judgment']['interpretation'] == 'retained_evidence'
+        for section in briefing['sections'].values() for item in section['items'])
     with core.connect() as c:assert c.execute('SELECT projection_json FROM core_observation_snapshot').fetchone()[0]==before
 
 
@@ -192,7 +195,8 @@ def test_real_retained_negative_feedback_keeps_concrete_risk_and_repair_evidence
     assert risk['downside']['state']=='elevated' and '跌停' in risk['downside']['reason']
     assert risk['repair']['state']=='unconfirmed' and risk['repair']['confirm']
     assert risk['levels'] and risk['summary']==risk['assessment']
-    assert any('结构低点' in line for line in risk['watch_next'])
+    assert risk['primary_judgment']['scenario'] == 'risk_defense'
+    assert '重评风险防守' in risk['primary_judgment']['invalidation']['text']
     assert any('不恢复重点身份' in line for line in risk['watch_next'])
     assert '测试研究股' in brief['sections']['after_close']['summary']
     assert result['candidates'][0]['observation_priority']=='retained'

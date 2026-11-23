@@ -73,11 +73,27 @@ worker冻结池成员修订、行情head、发布回执与来源指纹，事务�
 
 首屏以少数重点侧栏和详情标签阅读，判断与证伪、K线、次日计划、盘中处理、价位对照和历史路径分别展开；其余档案、发现与人工纠正可展开。完整K线仅点击该标签后加载，沿用冻结依据日上限及本地前复权。不能因切换标签或旧依据摘要生成新行情或新计划。
 
-市场卡展示现有market.event_counts，要求date与依据日一致、对应complete=true且confirmed_count为有效非负数；完整零值显示0，其他显示未知「—」。此字段保留原scope，不冒称主板专属统计；封板率缺同口径来源时未知，不自行拼分母。来源日、原口径和所选日缺结果说明随卡展示。内容区按回放版的标题/日期、市场卡、次日预案、侧栏/详情顺序排布，方向队列与本地刷新状态移至工作台后；行情和判断契约不变。
+市场卡展示现有market.event_counts，要求date与依据日一致、confirmed_count为有效非负整数。complete=true时显示确认数，完整零值显示0；complete=false时仅显示「已核N · 部分覆盖」，有有效candidate_count/unknown_count时附来源候选及未核数量，明确是已核下界，不冒充完整数量。错日、缺计数或完整性状态未知时显示「待核验」。此字段保留原scope，不冒称主板专属统计；封板率缺同范围逐股核验结果时显示「待核验」及原因，不自行拼分母。来源日、原口径和所选日缺结果说明随卡展示。内容区按回放版的标题/日期、市场卡、次日预案、侧栏/详情顺序排布，方向队列与本地刷新状态移至工作台后；行情和判断契约不变。
 
 ## 系统总结与下一交易日预案
 
-顶层 `briefing` 为系统基于冻结事实生成的有界说明，用户不需要填写观察理由、阶段或预案。包含version/date/basis_date/state/headline/focus/directions/sections/gaps/source_notice以及requires_manual_writing=false；sections为intraday、after_close、next_session，每项有title/status/summary/items。next_session只使用严格下一交易日next_trade_date，旧当日计划target_date保持原义；竞价必须取得目标日严格前日收盘及公司行动，旧依据不自动充当前收。个股item点名instrument_id/name/direction，给assessment、repair/downside/stabilization、watch_next、levels、peers、evidence_date/current_evidence/priority。修复、下跌风险、止跌分别列证据状态、原因及下一核验条件；可比价位保留原形成日与口径，不把规则参照说成已验证买卖阈值。
+顶层 `briefing` 为系统基于冻结事实生成的有界说明，用户不需要填写观察理由、阶段或预案。包含version/date/basis_date/state/headline/focus/directions/sections/gaps/source_notice以及requires_manual_writing=false；sections为intraday、after_close、next_session，每项有title/status/summary/items。next_session只使用严格下一交易日next_trade_date，旧当日计划target_date保持原义；竞价必须取得目标日严格前日收盘及公司行动，旧依据不自动充当前收，该共同说明只列在 `sections.next_session.gaps`，不逐股占据首条观察条件。个股item点名instrument_id/name/direction，给assessment、primary_judgment、watch_next、levels、peers、evidence_date/current_evidence/priority；旧repair/downside/stabilization保留兼容与完整证据阅读，不再作为每只股票默认并列的三种主判断。
+
+每个 `primary_judgment` 只表达一个主要研究问题，版本 `core-primary-judgment-v1`：
+
+| 字段 | 约定 |
+| --- | --- |
+| `scenario/label` | 固定五种：`repair_holding`修复保持、`strength_continuation`强势延续、`risk_defense`风险防守、`stabilization_watch`等待止跌、`unverified`待核验 |
+| `summary/reason` | 一句主判断、其依据；首屏以summary为主，reason按需展开，不把修复、风险、止跌的相反可能性机械重列 |
+| `basis_date/evidence_state` | 明确依据日；`verified_daily/background_only/unknown`区分该日完整事实、较早日线背景与缺资料。背景不宣称当日仍强或已修复 |
+| `interpretation` | 新冻结说明为 `frozen_evidence`；旧投影只读追加的解释为 `retained_evidence`，不冒称历史当时已写出的新观点 |
+| `key_condition/invalidation` | 各一个 `{state,text,price,reference_date,confirmation}`；前者支持继续观察主判断，后者取消或重评该判断。state为 `conditional/unavailable`，confirmation为 `daily_close/evidence_required`；缺资料时price/reference_date为null，不填虚拟阈值 |
+
+决策先核对同依据日完整日线、同锚覆盖与系统stage；人工纠正只使用另存的automatic_assessment，不能代替系统事实。正式收盘跌停、结构失守及未解除的旧失败优先风险防守；正式独立修复后改为修复保持，不因保留失败档案而永远判风险。无旧失败的focus/acceleration为强势延续，优先使用实际已守住的突破、趋势或结构参照；即使同时收复前日高点也不把正常强势改叫止跌。只有已核此前转弱背景的divergence/trial才列等待止跌，使用该日真实低点观察后续完整低点与收盘改善；其他缺证状态为待核验。
+
+原失败已核冻结参照优先于新一日较低参照。风险防守的失效条件是此后两个连续完整市场日收盘均高于原参照及本次同锚MA10后重新评估，不是继续下跌条件，也不表示风险消失或原轮次恢复。修复保持/强势延续以有效参照继续保持为观察条件、后续完整收盘不再保持为取消条件；等待止跌以低点不再下移且收盘改善为观察条件、新低为取消本轮低点保持观察的条件。数值仅来自该依据日已核且可比的冻结来源，保留原形成日期；不是已验证买卖阈值。
+
+新生成next_session的assessment直接采用该股primary.summary，section.summary按实际scenario分组点名，避免全部股票同一句模板。当前有效采样的真实读数与三时刻只在intraday单列，不改变日线主判断，也不把未核当日公司行动的旧复权参照与分钟原价硬比较；单次报价不能证明持续承接或修复成功。五类主要判断均不改变参与资格、选股、策略、跟踪、回测或采样调度。
 
 当今日新建研究身份尚无当日事实投影，但已发布旧行情可核验时，唯一worker可生成顶层 `research_background:{version,date,basis_date,candidates,market,briefing,source,source_fingerprint,content_sha256,...}`。它只存业务SQLite的 `core-observation-background-v1` 运行投影，最大4MiB、全部已知非归档候选及最多3只归档风险（全档案上限200）；不写daily/session/discovery CAS、不回填依据日已知池，也不作为历史计划。候选 `background_only=true`、`quote.date=basis_date`、`facts.basis_date=basis_date`；严格来源分析放 `basis_analysis`，`analysis.stage` 仍为当前unknown。当前 `no_snapshot/candidates=[]` 不变，`observation_summary` 可携带这些明确标日期的背景候选；三时段总结使用其可核价位和结构说明后续条件，`current_evidence=false`，盘中报价仍须独立的当前有效采样。
 
@@ -85,7 +101,7 @@ worker冻结池成员修订、行情head、发布回执与来源指纹，事务�
 
 日线 `source.next_session_calendar_version=core-next-session-calendar-v1`，可选 `next_session_calendar_receipt` 冻结收盘观察日当天已核的正式日历摘要（date/state/source_id/source_sha256/days）。价格日历截至收盘时，该证据仅补充严格下一交易日计划目标，不扩展价格、指标或历史信号日期。receipt进入来源指纹、缓存版本及最终原子核验；准备期间变化则不发布混合结果。跨日重建仅可复用该日已冻结且通过CAS核验的同源证据，不能读取后来运行日的新receipt补写过去；旧历史投影没有当时日历时继续保留未知。休市回执或未覆盖下一日的来源不能授予收盘计划目标。
 
-正常日线与session由唯一worker计算并冻结总结；旧projection缺字段时，只使用其已留存projection作纯函数兼容解释，不重写旧快照或读取未来行情。当前有效采样线索单列来源/接收/逐股时刻与报价，不能由最新一批或批次连续性推出持续承接、弱转强或修复成功，也不直接把分钟原价与未核当日公司行动的旧复权参照比较。
+正常日线与session由唯一worker计算并冻结总结；旧projection缺字段时，只使用其已留存projection作纯函数兼容解释，不重写旧快照或读取未来行情。旧总结已有正文时，只追加缺失的primary_judgment及共同gaps，保留原assessment、watch_next、section.summary和历史原观点；解释的对象及依据日不匹配时保留待核验，不借其他日期或对象的价位。HTTP读取不写库、建任务或打开行情库。
 
 `no_snapshot`仍无今日行情与正式计划，但总结会使用所选日已知池、已留存旧依据与发现投影，列出现在先核验哪些对象、来源为何、哪些修复/下跌/止跌证据缺失。旧依据明确标日期，不能据旧涨幅声称今日偏强或继续下跌；缺价不生成数值关键位，下一交易日未核验不猜日期。方向只对比有据研究分组，不把名称相似、单股涨跌或小样本当完整题材和资金带动。另以retained_risks单列最多3只已降级/归档的风险复核项，保留具体风险、原失败参照及下一核验；不占5只重点、不进入分钟名单、不恢复旧档案。
 
