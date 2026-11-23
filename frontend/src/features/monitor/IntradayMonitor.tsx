@@ -681,6 +681,7 @@ export default function IntradayMonitor({
   const [rowJump, setRowJump] = useState<{ instrumentId: string }>();
   const [filters, setFilters] = useState<MonitorListFilters>(() => ({
     ...emptyFilters,
+    board: "main",
   }));
   const [draft, setDraft] = useState<Row | null>(null);
   const [dirty, setDirty] = useState(false);

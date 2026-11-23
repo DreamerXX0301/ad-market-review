@@ -688,6 +688,12 @@ try {
   );
   button(result.tree, "重置筛选").props.onClick();
   result = render();
+  assert.equal(
+    find(result.tree, (node) => node.props["aria-label"] === "筛选股票板型")
+      .props.value,
+    "all",
+    "explicit reset removes the listing-board restriction",
+  );
   find(
     result.tree,
     (node) => node.props["aria-label"] === "筛选股票板型",
@@ -1410,6 +1416,19 @@ try {
     type_counts: scopeCounts, items: [rebound, breakout, touch, risk] };
   state.data[strengthPath] = { ...state.data[eventPath], type: "strength", filtered_total: 2, filtered_unread_count: 2,
     items: [rebound, breakout] };
+  result = render();
+  const listingBoard = () => find(result.tree, node => node.props["aria-label"] === "筛选股票板型");
+  assert.equal(listingBoard().props.value, "main", "normal entry starts with the main-board filter");
+  assert.deepEqual(state.groupProps.rows.map(row => row.event_id), [rebound.event_id], "default board restricts displayed reminders, not the saved pool");
+  assert.deepEqual(
+    walk(listingBoard(), node => node.type === "option").map(node => node.props.value),
+    ["all", "main", "chinext", "star", "beijing", "unknown"],
+    "all existing board choices remain available",
+  );
+  listingBoard().props.onChange({ target: { value: "star" } });
+  result = render();
+  assert.deepEqual(state.groupProps.rows.map(row => row.event_id), [breakout.event_id], "another board can be selected manually");
+  listingBoard().props.onChange({ target: { value: "all" } });
   result = render();
   let strengthControl = find(result.tree, node => node.type === MonitorTypeFilter && node.props.domain === "event");
   assert.equal(strengthControl.props.value, "strength");

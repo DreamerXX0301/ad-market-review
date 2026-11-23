@@ -11,6 +11,7 @@ from datetime import date, datetime
 import math
 import re
 from zoneinfo import ZoneInfo
+from app.services.core_observation_sample_clock import SOURCE_BOUNDARY_TOLERANCE_MS, source_clock_lower_bound
 
 VERSION = 'core-observation-price-clues-v1'
 CHINA = ZoneInfo('Asia/Shanghai')
@@ -91,9 +92,9 @@ def _safe_reference(value, identity, observed):
             return None
         start = _slot_start(identity['trade_date'], formed.strftime('%H:%M'))
         if (start is None or not start <= value['formed_at_ms'] < start + 20000
-                or not start <= value['source_time_ms'] < start + 20000
-                or value['source_time_ms'] > value['formed_at_ms'] + 5000
-                or value.get('quote_time_ms') is not None and (not start <= value['quote_time_ms'] < start + 20000
+                or not source_clock_lower_bound(start) <= value['source_time_ms'] < start + 20000
+                or value['source_time_ms'] > value['formed_at_ms'] + SOURCE_BOUNDARY_TOLERANCE_MS
+                or value.get('quote_time_ms') is not None and (not source_clock_lower_bound(start) <= value['quote_time_ms'] < start + 20000
                     or value['quote_time_ms'] > min(value['source_time_ms'], value['formed_at_ms']))):
             return None
     except (ValueError, OverflowError, OSError):
@@ -115,9 +116,9 @@ def _safe_proof(value, identity, slot):
     if scheduled is None or value.get('scheduled_at_ms') != scheduled or not _price(value.get('latest_price')):
         return None
     source, received, own = (value.get(k) for k in ('source_time_ms', 'received_at_ms', 'quote_time_ms'))
-    if (not _stamp(source) or not _stamp(received) or not scheduled <= source < scheduled + 20000
-            or not scheduled <= received < scheduled + 20000 or source > received + 5000
-            or own is not None and (not _stamp(own) or not scheduled <= own < scheduled + 20000
+    if (not _stamp(source) or not _stamp(received) or not source_clock_lower_bound(scheduled) <= source < scheduled + 20000
+            or not scheduled <= received < scheduled + 20000 or source > received + SOURCE_BOUNDARY_TOLERANCE_MS
+            or own is not None and (not _stamp(own) or not source_clock_lower_bound(scheduled) <= own < scheduled + 20000
                 or own > min(source, received))):
         return None
     return {key: value.get(key) for key in ('latest_price', 'scheduled_at_ms', 'source_time_ms', 'received_at_ms', 'quote_time_ms')}
@@ -211,10 +212,10 @@ def evaluate_alert_sample(quote, sample_state, previous_state=None, *, context=N
         reason = 'invalid_quote'
     source, received, own = (quote.get(key) for key in ('source_time_ms', 'received_at_ms', 'quote_time_ms'))
     if reason is None and (not _stamp(source) or not _stamp(received)
-            or not scheduled <= source < scheduled + 20000 or not scheduled <= received < scheduled + 20000
-            or source > min(received + 5000, observed + 5000) or received > observed):
+            or not source_clock_lower_bound(scheduled) <= source < scheduled + 20000 or not scheduled <= received < scheduled + 20000
+            or source > min(received + SOURCE_BOUNDARY_TOLERANCE_MS, observed + SOURCE_BOUNDARY_TOLERANCE_MS) or received > observed):
         reason = 'invalid_batch_clock'
-    if reason is None and own is not None and (not _stamp(own) or not scheduled <= own < scheduled + 20000
+    if reason is None and own is not None and (not _stamp(own) or not source_clock_lower_bound(scheduled) <= own < scheduled + 20000
             or own > min(source, received, observed)):
         reason = 'invalid_security_clock'
     if reason is None and any(sample.get(key) != quote.get(key)

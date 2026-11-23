@@ -570,6 +570,13 @@ const processHtml = render(ui.CoreProcessAndClose, {
     sampling: {
       settings: { enabled: true },
       acceptance: { minute_signals_verified: false },
+      execution: {
+        date: day,
+        batch_count: 1,
+        sample_count: 1,
+        valid_sample_count: 1,
+        succeeded_batch_count: 1,
+      },
       samples: [
         {
           quote: {
@@ -594,6 +601,10 @@ const processHtml = render(ui.CoreProcessAndClose, {
   },
 });
 assert.match(processHtml, /批次来源/);
+assert.match(processHtml, /已执行采样/);
+assert.match(processHtml, /信号未核验/);
+assert.match(processHtml, /全池当日有效样本（按当时核验）1 \/ 1 条/);
+assert.doesNotMatch(processHtml, /竞价 \/ 分钟信号未核验/);
 assert.match(processHtml, /逐股报价时刻.*未核验/);
 assert.match(processHtml, /已重新计样/);
 assert.match(processHtml, /不等于弱转强/);

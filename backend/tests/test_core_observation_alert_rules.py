@@ -73,6 +73,40 @@ def test_batch_only_clue_requires_price_change_and_labels_unknown_security_clock
     assert [s['latest_price'] for s in event['evidence']['samples']] == [10.1, 10.2]
 
 
+@pytest.mark.parametrize('batch', [True, False])
+@pytest.mark.parametrize('lag_ms', [1000, 5000])
+def test_boundary_lag_is_shared_by_new_samples_saved_references_and_pair_proofs(batch, lag_ms):
+    state = None
+    for slot, price in [('09:31', 9.8), ('09:32', 10.1), ('09:33', 10.2)]:
+        source = stamp(slot) - lag_ms
+        result = step(slot, price, state, batch=batch, changes={
+            'source_time_ms': source, 'quote_time_ms': None if batch else source})
+        assert result['state']['valid'] is True
+        state = result['state']
+    event, = result['events']
+    assert event['type'] == 'price_reclaim_clue'
+    assert event['evidence']['reference_at_ms'] == stamp('09:31', 7)
+    assert event['evidence']['samples'][0]['source_time_ms'] == stamp('09:32') - lag_ms
+    assert event['evidence']['samples'][1]['source_time_ms'] == stamp('09:33') - lag_ms
+    assert event['evidence']['minute_signals_verified'] is False
+    assert event['evidence']['evidence_strength'] == ('batch_time_only' if batch else 'security_time')
+
+
+@pytest.mark.parametrize('slot,changes,reason', [
+    ('09:31', {'source_time_ms': stamp('09:31') - 5001}, 'invalid_batch_clock'),
+    ('09:31', {'quote_time_ms': stamp('09:31') - 5001}, 'invalid_security_clock'),
+    ('09:30', {'source_time_ms': stamp('09:30') - 1}, 'invalid_batch_clock'),
+    ('13:00', {'source_time_ms': stamp('13:00') - 1}, 'invalid_batch_clock'),
+    ('09:30', {'quote_time_ms': stamp('09:30') - 1}, 'invalid_security_clock'),
+    ('13:00', {'quote_time_ms': stamp('13:00') - 1}, 'invalid_security_clock'),
+    ('09:31', {'received_at_ms': stamp('09:31') - 1}, 'invalid_batch_clock'),
+    ('09:31', {'source_time_ms': stamp('09:31', 13)}, 'invalid_batch_clock'),
+])
+def test_alert_revalidation_keeps_strict_receipt_session_freshness_and_future_bounds(slot, changes, reason):
+    result = step(slot, 10.2, changes=changes, state_changes={'valid': True})
+    assert result['events'] == [] and result['state']['reason'] == reason
+
+
 def test_reclaim_loss_and_low_risk_are_independent_but_each_only_once_per_security_day():
     values = [('09:30', 9.8), ('09:31', 10.1), ('09:32', 10.2),
               ('09:33', 9.9), ('09:34', 9.8), ('09:35', 9.4), ('09:36', 9.3),

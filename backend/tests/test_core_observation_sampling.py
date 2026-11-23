@@ -57,7 +57,42 @@ def test_distinct_source_batches_preserve_three_clocks_but_never_confirm_a_trade
     assert held['signal_status'] == 'not_evaluated' and held['minute_signals_verified'] is False
     assert held['source_time_ms'] != held['received_at_ms'] and held['source_age_ms'] == 1000
     lunch = evaluate('13:00', previous=evaluate('11:29'))
-    assert lunch['continuity'] == 'continuous_batch_samples'
+    assert lunch['continuity'] == 'reseeded' and lunch['distinct_batch_samples'] == 1
+
+
+@pytest.mark.parametrize('lag_ms', [1, 1000, 3000, 5000])
+def test_second_precision_clocks_may_trail_an_in_session_minute_by_at_most_five_seconds(lag_ms):
+    source = stamp('09:31') - lag_ms
+    result = evaluate('09:31', quote('09:31', source_time_ms=source,
+        received_at_ms=stamp('09:31') + 622, quote_time_ms=source))
+    assert result['valid'] is True and result['source_age_ms'] == lag_ms + 622
+    assert result['source_time_ms'] == source and result['quote_time_ms'] == source
+    assert result['minute_signals_verified'] is False
+
+
+@pytest.mark.parametrize('slot,changes,reason', [
+    ('09:31', {'source_time_ms': stamp('09:31') - 5001}, 'stale_or_future_source'),
+    ('09:31', {'quote_time_ms': stamp('09:31') - 5001}, 'stale_or_invalid_security_clock'),
+    ('09:30', {'source_time_ms': stamp('09:30') - 1}, 'stale_or_future_source'),
+    ('09:30', {'quote_time_ms': stamp('09:30') - 1}, 'stale_or_invalid_security_clock'),
+    ('13:00', {'source_time_ms': stamp('13:00') - 1}, 'stale_or_future_source'),
+    ('13:00', {'quote_time_ms': stamp('13:00') - 1}, 'stale_or_invalid_security_clock'),
+    ('09:31', {'received_at_ms': stamp('09:31') - 1}, 'outside_capture_window'),
+])
+def test_boundary_tolerance_never_accepts_old_source_auction_lunch_or_early_receipt(slot, changes, reason):
+    result = evaluate(slot, quote(slot, **changes))
+    assert result['valid'] is False and result['reason'] == reason
+
+
+def test_boundary_tolerance_does_not_bypass_replay_high_water_or_rewrite_earlier_state():
+    original = evaluate('09:31', quote('09:31', source_time_ms=stamp('09:31') - 5001))
+    prior = deepcopy(original)
+    # The reducer must still reject a replay even when it fits the new bound.
+    prior['last_source_time_ms'] = stamp('09:32') - 1000
+    prior_before = deepcopy(prior)
+    result = evaluate('09:32', quote('09:32', source_time_ms=stamp('09:32') - 1000), prior)
+    assert result['valid'] is False and result['reason'] in ('duplicate_or_reordered_source', 'same_time_conflict')
+    assert prior == prior_before and original['valid'] is False
 
 
 @pytest.mark.parametrize('changes,reason', [
@@ -254,6 +289,116 @@ def test_stale_batch_is_persisted_as_unknown_and_next_minute_reseeds(pilot, monk
     enqueue(env, '09:31:05')
     sampling.execute_capture(tasks.claim_next('synthetic-core-worker'))
     assert sampling.read_status(env.day)['samples'][0]['state']['distinct_batch_samples'] == 1
+
+
+def test_execution_summary_counts_saved_day_only_without_requests_or_revalidating_history(pilot, monkeypatch):
+    env = pilot
+    calendar(env)
+    set_clock(env, '08:30:00')
+    sampling.save_settings(settings())
+    enqueue(env)
+    sampling.execute_capture(tasks.claim_next('summary-worker'))
+    original = env.source.request
+    def stale(*args, **kwargs):
+        value = original(*args, **kwargs)
+        value['data']['timestamp'] -= 11_000
+        return value
+    monkeypatch.setattr(env.source, 'request', stale)
+    enqueue(env, '09:31:05')
+    sampling.execute_capture(tasks.claim_next('summary-worker'))
+    partial = sampling.read_status(env.day)
+    assert partial['last_batch']['requested_count'] == 1 and partial['last_batch']['valid_count'] == 0
+    assert partial['execution']['last_reason'] == 'stale_or_future_source'
+    cancelled = enqueue(env, '09:32:05')
+    tasks.change_task(cancelled, 'cancel')
+    enqueue(env, '09:33:05')  # registered but not executed
+    set_clock(env, '09:34:21')
+    with core.connect() as connection:
+        before = [tuple(row) for row in connection.execute('SELECT * FROM core_observation_sample ORDER BY sample_id')]
+    def forbidden(*_args, **_kwargs):
+        pytest.fail('execution reads must not request data or open the market')
+    monkeypatch.setattr(env.source, 'request', forbidden)
+    monkeypatch.setattr(core, 'get_market', forbidden)
+    status = sampling.read_status(env.day)
+    execution = status['execution']
+    assert execution.pop('scope') == 'authorized_current_day'
+    assert '本次配置授权生效后' in execution.pop('reason')
+    assert execution == {'date': env.day, 'batch_count': 4, 'succeeded_batch_count': 1,
+        'partial_batch_count': 1, 'failed_batch_count': 0, 'skipped_batch_count': 1,
+        'pending_batch_count': 1, 'sample_count': 2, 'valid_sample_count': 1,
+        'last_received_at_ms': int(datetime.fromisoformat(env.day + 'T09:31:05+08:00').timestamp() * 1000),
+        'last_source_time_ms': int(datetime.fromisoformat(env.day + 'T09:30:54+08:00').timestamp() * 1000),
+        'elapsed_slot_count': 5, 'missing_slot_count': 1, 'last_reason': None}
+    # A historical read reports that date's complete slot range, no future day
+    # borrows the saved samples, and none of these reads rewrite past states.
+    next_day = (datetime.fromisoformat(env.day) + timedelta(days=1)).date().isoformat()
+    assert sampling.read_status(next_day)['execution']['batch_count'] == 0
+    assert sampling.read_status(next_day)['execution']['elapsed_slot_count'] is None
+    set_clock(env, '15:01:00')
+    assert sampling.read_status(env.day)['execution']['elapsed_slot_count'] == 240
+    with core.connect() as connection:
+        assert [tuple(row) for row in connection.execute('SELECT * FROM core_observation_sample ORDER BY sample_id')] == before
+    assert len(env.source.calls) == 2
+
+
+def test_execution_slots_need_current_calendar_and_current_authorization_start(pilot):
+    env = pilot
+    set_clock(env, '14:59:30')
+    unknown = sampling.read_status(env.day)['execution']
+    assert unknown['scope'] == 'calendar_unknown' and unknown['elapsed_slot_count'] is None
+    calendar(env)
+    disabled = sampling.read_status(env.day)['execution']
+    assert disabled['scope'] == 'disabled' and disabled['missing_slot_count'] is None
+    # Enabling late in the day does not invent missing authorized morning slots.
+    set_clock(env, '14:58:30')
+    sampling.save_settings(settings())
+    set_clock(env, '14:59:30')
+    active = sampling.read_status(env.day)['execution']
+    assert active['scope'] == 'authorized_current_day'
+    assert active['elapsed_slot_count'] == active['missing_slot_count'] == 1
+    from app.services import intraday_monitor as monitor
+    with core.connect() as connection:
+        monitor._save(connection, sampling.CALENDAR_KEY, {'date': env.day, 'state': 'ready', 'source_id': 'fuyao',
+            'source_sha256': 'b' * 64, 'days': [d for d in env.market.days if d != env.day]})
+    closed = sampling.read_status(env.day)['execution']
+    assert closed['scope'] == 'closed_day' and closed['elapsed_slot_count'] == closed['missing_slot_count'] == 0
+    env.clock[0] += timedelta(days=1)
+    history = sampling.read_status(env.day)['execution']
+    assert history['scope'] == 'historical_authorization_unknown'
+    assert history['elapsed_slot_count'] is history['missing_slot_count'] is None
+    assert env.source.calls == []
+
+
+def test_reading_an_old_boundary_rejection_never_reclassifies_its_immutable_state(pilot):
+    env = pilot
+    calendar(env)
+    sampling.save_settings(settings())
+    identifier = enqueue(env, '09:31:05')
+    with core.connect() as connection:
+        batch = connection.execute('SELECT * FROM core_observation_sample_batch WHERE job_id=?', (identifier,)).fetchone()
+        scheduled = batch['scheduled_at_ms']
+        q = {'instrument_id': SYMBOL, 'source_id': 'fuyao', 'trade_date': env.day,
+            'price_basis': 'none', 'valid': True, 'latest_price': 10,
+            'source_time_ms': scheduled - 1000, 'received_at_ms': scheduled + 622, 'quote_time_ms': None}
+        new_state = sampling.evaluate_sample(q, trade_date=env.day, slot_key='09:31',
+            scheduled_at_ms=scheduled, deadline_at_ms=batch['deadline_at_ms'], config_revision=1,
+            plan_signature='fixture-plan')
+        assert new_state['valid'] is True
+        old_state = {**new_state, 'valid': False, 'reason': 'stale_or_future_source',
+            'continuity': 'unknown', 'distinct_batch_samples': 0}
+        original = core.dumps(old_state)
+        connection.execute('''INSERT INTO core_observation_sample VALUES(?,?,?,?,?,?,?,?,?)''',
+            ('old-boundary-fixture', batch['batch_id'], SYMBOL, q['source_time_ms'], q['received_at_ms'],
+             None, core.dumps(q), original, scheduled + 623))
+        connection.execute("UPDATE core_observation_sample_batch SET status='partial',completed_at_ms=? WHERE batch_id=?",
+            (scheduled + 623, batch['batch_id']))
+    saved = sampling.read_status(env.day)
+    assert saved['execution']['sample_count'] == 1 and saved['execution']['valid_sample_count'] == 0
+    assert saved['samples'][0]['state']['reason'] == 'stale_or_future_source'
+    assert saved['samples'][0]['current_valid'] is False and saved['last_batch']['valid_count'] == 0
+    with core.connect() as connection:
+        assert connection.execute('SELECT state_json FROM core_observation_sample').fetchone()[0] == original
+    assert env.source.calls == []
 
 
 def test_forged_batch_identity_cannot_change_another_jobs_batch(pilot):

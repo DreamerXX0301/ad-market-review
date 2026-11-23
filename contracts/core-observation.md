@@ -107,6 +107,22 @@ worker冻结池成员修订、行情head、发布回执与来源指纹，事务�
 
 试采时隙为09:30—11:29及13:00—14:59，共240档，每60秒。只在当前分钟00—14秒登记，接收限计划时刻起20秒内；不补历史、不抢占正在运行任务，不因失败/暂停/取消复制批次。每档最多一个小批、一次股票快照请求，独立batch/sample表，三时刻 `source_time_ms/received_at_ms/quote_time_ms` 分开；单股时刻缺失保持unknown。相邻批次不同时间戳只验证采样质量，不证明连续交易或买卖触发；重复、乱序、迟到及无效报价不累计保持。
 
+分钟质量核验与价格线索复核共用纯时钟下界：来源批次及已有逐股时刻可早于计划分钟边界最多5秒，但不得早于本日09:30或13:00对应会话起点；不借用竞价或午间报价。接收仍必须在原20秒窗口，来源仍须早于截止且不能晚于接收5秒；逐股时刻、线索形成时刻、回放防重及单调高水位保留原门禁。11:29与13:00不累计连续批次。容差只应用于新采样及新线索核验，已留存的 `state.valid/reason/continuity`、历史批次终态和提醒证据不重算或改写，不补采。
+
+主视图 `sampling.execution` 是所选日只读执行摘要：最多读取240个批次小字段及1200条样本时钟/原核验状态，不解析 `capture_json`、不扫描全历史、不打开行情库或联网。字段为：
+
+| 字段 | 含义 |
+| --- | --- |
+| `date`、`batch_count` | 所选日、已有批次总数 |
+| `succeeded_batch_count/partial_batch_count/failed_batch_count/skipped_batch_count/pending_batch_count` | 原台账各终态及queued/running总数；完成请求不等于报价通过核验 |
+| `sample_count/valid_sample_count` | 已保存单股样本总数、原 `state.valid=true` 数；不按新规则重评历史 |
+| `elapsed_slot_count/missing_slot_count` | 仅当前日、开关开启且已核日历为交易日时，计算本次配置更新时间之后已过20秒接收截止的标准分钟档数、其中未登记批次的档数，最多240；已核休市为0。日历未知、关闭开关、历史授权不明或未来日为null；不按星期推算，不把本次开启前的全天分钟算漏采 |
+| `scope/reason` | 档数统计范围及中文说明；scope为 `authorized_current_day/calendar_unknown/closed_day/disabled/historical_authorization_unknown/future_day`。原始批次/样本计数始终按所选日保留，档数统计不能解释为采集失败或补跑要求 |
+| `last_received_at_ms/last_source_time_ms` | 该日实际保存样本的最近接收/来源批次时间，毫秒；无样本为null，不能据此称当前报价有效 |
+| `last_reason` | 最新批次原单股核验原因，缺失时使用原批次原因，否则null |
+
+`sampling.last_batch` 追加原冻结 `requested_count` 与该批原有效样本 `valid_count`；既有 `slot_key/status/completed_at_ms/reason` 保留。`sampling.samples` 仍只列最新批次，`quote.latest_price/change_pct` 可作为明确标时刻、原核验结果的留存读数展示；无效或过期读数不覆盖候选日线 `quote.close`，不冒充当前价、修复或参与信号。最新名单与旧批次名单可能不同，未覆盖对象单独说明。
+
 当前 `minute_signals_verified=false`、`signal_status='not_evaluated'`，`soft_confirmation_enabled=false`。只验证时效与批次连续性，未完成真实盘中验收，不产生弱转强或参与信号。应实测schedule/provider/source-age/persistence耗时、漏档与限流，不把CPU样例当生产验收。
 
 `POST /sampling/prepare` 保留高级兼容入口，只登记当前日历任务，开关可保持关闭。自动模式由原总开关授权唯一worker登记当日任务，不要求每天手动点击。任务冻结head、配置revision、来源授权及最长30秒接受期限；同日已核回执可复用，否则仅一次真实日历请求，各httpx阶段超时不超过5秒，不宣称硬总墙钟中断。请求前持久化尝试授权，崩溃不增加重试许可；失败不重复联网、不把休市当交易日。日历任务不采股票，分钟快路径只读其own或既有正式回执。通用任务创建不能绕过两类operation授权；pause/retry/resume拒绝，cancel和过期批次终止，已提交样本只补任务收尾不重采。

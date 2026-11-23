@@ -23,6 +23,10 @@ import { dateTime, num } from "../../lib/format";
 import CorePoolEditor from "./CorePoolEditor";
 import CoreDiscoverySuggestions from "./CoreDiscoverySuggestions";
 import CoreSamplingSettings from "./CoreSamplingSettings";
+import CoreSamplingStatus, {
+  coreSamplingExecution,
+  coreSamplingReason,
+} from "./CoreSamplingStatus";
 import {
   CoreClassificationTags,
   CoreClassificationDetails,
@@ -1246,11 +1250,11 @@ export function CoreDirectionGroups({ view }: { view: CoreObservationView }) {
 }
 
 export function CoreProcessAndClose({ view }: { view: CoreObservationView }) {
-  const sampling = record(view.sampling),
+  const execution = coreSamplingExecution(view.sampling, view.date);
+  const sampling = execution.sampling,
     closing = record(view.close_result);
-  const acceptance = record(sampling.acceptance),
-    settings = record(sampling.settings);
-  const samples = rows(sampling.samples);
+  const settings = record(sampling.settings);
+  const samples = execution.samples;
   return (
     <div className="core-process-grid">
       <ResearchBlock
@@ -1261,12 +1265,18 @@ export function CoreProcessAndClose({ view }: { view: CoreObservationView }) {
           </>
         }
       >
-        <span className="core-process-state">
-          {acceptance.minute_signals_verified === true ||
-          sampling.minute_signals_verified === true
-            ? "已有采样，按来源时间核验"
-            : "竞价 / 分钟信号未核验"}
-        </span>
+        <div className="core-process-sampling-state">
+          <CoreStatusMark tone={execution.statusTone}>
+            {execution.label}
+          </CoreStatusMark>
+          <CoreStatusMark tone="unknown">信号未核验</CoreStatusMark>
+        </div>
+        {execution.sampleCount !== null && (
+          <p className="core-note">
+            全池当日有效样本（按当时核验）{num(execution.validSamples, 0)} /{" "}
+            {num(execution.sampleCount, 0)} 条
+          </p>
+        )}
         <p>
           {text(sampling.reason) ||
             (settings.enabled === true
@@ -1294,11 +1304,21 @@ export function CoreProcessAndClose({ view }: { view: CoreObservationView }) {
                       ? "当前分钟样本有效"
                       : "当前样本待核验"}
                   </strong>
-                  <p>
-                    {text(sample.current_reason) ||
+                  <p
+                    title={
+                      text(sample.current_reason) ||
                       text(state.reason) ||
                       text(quote.reason) ||
-                      text(sample.detail)}
+                      undefined
+                    }
+                  >
+                    {coreSamplingReason(sample.current_reason) ||
+                      coreSamplingReason(state.reason) ||
+                      coreSamplingReason(quote.reason) ||
+                      text(sample.detail) ||
+                      (state.valid === true
+                        ? "已通过当时采样核验"
+                        : "当时采样有效性与具体原因待核验。")}
                   </p>
                   <small>
                     原留存核验：
@@ -1700,6 +1720,7 @@ export function CoreObservationContent({
         </details>
       )}
       <CoreDirectionOverview view={view} />
+      <CoreSamplingStatus view={view} />
       <CoreObservationBriefsDisclosure view={view} />
       <CoreAlertDisclosure date={date} />
       <CoreAuctionDisclosure view={view} />

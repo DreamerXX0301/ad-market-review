@@ -21,6 +21,7 @@ from app.services import intraday_monitor as monitor
 from app.services.increment_access import require_business_unlocked
 from app.services.intraday_monitor_capture import collect_quotes
 from app.services.noon_collection import CHINA
+from app.services.core_observation_sample_clock import SOURCE_BOUNDARY_TOLERANCE_MS, source_clock_lower_bound
 
 VERSION = 'core-observation-sampling-pilot-v1'
 OPERATION = 'core_observation_sample'
@@ -497,6 +498,9 @@ def evaluate_sample(quote, previous=None, *, trade_date, slot_key, scheduled_at_
     scheduled = datetime.fromtimestamp(scheduled_at_ms / 1000, CHINA)
     if scheduled.date().isoformat() != trade_date or scheduled.strftime('%H:%M') != slot_key or scheduled.second or scheduled.microsecond:
         raise ValueError('核心验证日期与分钟时段不一致')
+    # Provider batch clocks have second precision and may trail the minute
+    # boundary slightly. Never borrow auction/lunch clocks into a new session.
+    source_lower = source_clock_lower_bound(scheduled_at_ms)
     quote = quote if isinstance(quote, dict) else {}
     previous = previous if isinstance(previous, dict) else {}
     source = quote.get('source_id', 'fuyao')
@@ -516,16 +520,17 @@ def evaluate_sample(quote, previous=None, *, trade_date, slot_key, scheduled_at_
         reason = 'missing_source_clock'
     elif not scheduled_at_ms <= received < deadline_at_ms:
         reason = 'outside_capture_window'
-    elif not scheduled_at_ms <= stamp < deadline_at_ms or stamp > received + 5000:
+    elif not source_lower <= stamp < deadline_at_ms or stamp > received + SOURCE_BOUNDARY_TOLERANCE_MS:
         reason = 'stale_or_future_source'
-    elif own is not None and (type(own) is not int or not scheduled_at_ms <= own < deadline_at_ms or own > min(stamp, received) + 5000):
+    elif own is not None and (type(own) is not int or not source_lower <= own < deadline_at_ms
+            or own > min(stamp, received) + SOURCE_BOUNDARY_TOLERANCE_MS):
         reason = 'stale_or_invalid_security_clock'
     elif type(prior.get('last_source_time_ms')) is int and stamp <= prior['last_source_time_ms']:
         reason = 'same_time_conflict' if stamp == prior['last_source_time_ms'] and fingerprint != prior.get('last_sample_fingerprint') else 'duplicate_or_reordered_source'
     valid = reason is None
     continuous = (valid and prior.get('valid') is True and prior.get('config_revision') == config_revision
         and prior.get('plan_signature') == plan_signature and prior.get('slot_key') in SLOT_POSITIONS
-        and SLOT_POSITIONS[slot_key] == SLOT_POSITIONS[prior['slot_key']] + 1)
+        and SLOT_POSITIONS[slot_key] == SLOT_POSITIONS[prior['slot_key']] + 1 and slot_key != '13:00')
     return {'version': VERSION, 'trade_date': trade_date, 'slot_key': slot_key,
         'instrument_id': quote.get('instrument_id'), 'source_id': source, 'config_revision': config_revision,
         'plan_signature': plan_signature, 'valid': valid, 'reason': reason,
@@ -720,6 +725,53 @@ def execute_capture(job):
         raise
 
 
+def _execution_summary(connection, day, observed, latest_samples, *, enabled, calendar_state):
+    """Read at most one day's 240 batches/1200 immutable sample projections."""
+    batches = connection.execute('''SELECT slot_key,status,reason FROM core_observation_sample_batch
+        WHERE trade_date=? ORDER BY slot_key LIMIT ?''', (day, len(SLOTS))).fetchall()
+    totals = connection.execute('''SELECT count(*) AS sample_count,
+        coalesce(sum(json_type(state_json,'$.valid')='true'),0) AS valid_sample_count,
+        max(received_at_ms) AS last_received_at_ms,max(source_time_ms) AS last_source_time_ms
+        FROM (SELECT s.state_json,s.received_at_ms,s.source_time_ms FROM core_observation_sample_batch b
+            JOIN core_observation_sample s USING(batch_id) WHERE b.trade_date=?
+            ORDER BY b.slot_key,s.instrument_id LIMIT ?)''', (day, len(SLOTS) * MAX_STOCKS)).fetchone()
+    current = observed.date().isoformat()
+    authorization = connection.execute('SELECT updated_at_ms FROM platform_setting WHERE key=?', (CONFIG_KEY,)).fetchone()
+    authorized_at = authorization['updated_at_ms'] if authorization else None
+    elapsed = None
+    if day > current:
+        scope, reason = 'future_day', '未来日期没有已到期的当日授权采样档。'
+    elif day < current:
+        scope, reason = 'historical_authorization_unknown', '历史只统计原留存执行；不能用当前开关与日历推断历史应采或缺档。'
+    elif calendar_state == 'closed':
+        scope, reason, elapsed = 'closed_day', '已核日历确认休市，无应采分钟档。', set()
+    elif calendar_state != 'ready':
+        scope, reason = 'calendar_unknown', '当日日历未核验，不按星期推断应采或缺档。'
+    elif not enabled or authorized_at is None:
+        scope, reason = 'disabled', '当前采样未开启，不将全天未登记分钟归为缺档。'
+    else:
+        scope, reason = 'authorized_current_day', '只统计本次配置授权生效后已过20秒接收截止的标准档；未登记不等于采集失败。'
+        elapsed = set()
+        selected = datetime.fromisoformat(day).replace(tzinfo=CHINA)
+        for slot in SLOTS:
+            hour, minute = map(int, slot.split(':'))
+            scheduled = selected.replace(hour=hour, minute=minute)
+            if (int(scheduled.timestamp() * 1000) >= authorized_at
+                    and scheduled + timedelta(seconds=CAPTURE_SECONDS) <= observed):
+                elapsed.add(slot)
+    counts = {status: sum(row['status'] == status for row in batches)
+        for status in ('succeeded', 'partial', 'failed', 'skipped', 'queued', 'running')}
+    last_reason = next((json.loads(row['state_json']).get('reason') for row in latest_samples
+        if json.loads(row['state_json']).get('reason')), None)
+    return {'date': day, 'batch_count': len(batches),
+        **{status + '_batch_count': counts[status] for status in ('succeeded', 'partial', 'failed', 'skipped')},
+        'pending_batch_count': counts['queued'] + counts['running'], **dict(totals),
+        'elapsed_slot_count': len(elapsed) if elapsed is not None else None,
+        'missing_slot_count': len(elapsed - {row['slot_key'] for row in batches}) if elapsed is not None else None,
+        'scope': scope, 'reason': reason,
+        'last_reason': last_reason or (batches[-1]['reason'] if batches else None)}
+
+
 def read_status(day=None):
     day = domain.valid_day(day or now_china().date().isoformat())
     observed = _local(now_china())
@@ -731,6 +783,8 @@ def read_status(day=None):
         samples = connection.execute('SELECT quote_json,state_json FROM core_observation_sample WHERE batch_id=? ORDER BY instrument_id', (latest['batch_id'],)).fetchall() if latest else []
         calendar_ready = _calendar(connection, day) is not None
         calendar_state = 'ready' if calendar_ready else 'closed' if _calendar(connection, day, include_closed=True) else 'unknown'
+        execution = _execution_summary(connection, day, observed, samples,
+            enabled=config['enabled'], calendar_state=calendar_state)
         calendar_auth = monitor._json(connection, CALENDAR_AUTH_KEY, {})
         attempt = monitor._json(connection, CALENDAR_ATTEMPT_KEY, {})
         state, reason = 'disabled', '核心分钟验证未启用；读取页面不采集行情'
@@ -773,5 +827,7 @@ def read_status(day=None):
         'calendar_preparation': {'task_id': calendar_auth.get('job_id'), 'state': calendar_auth.get('state'),
             'request_count': attempt.get('request_count', 0) if attempt.get('date') == day else 0}
             if calendar_auth.get('date') == day else None,
-        'last_batch': {k: latest[k] for k in ('batch_id', 'slot_key', 'status', 'completed_at_ms', 'reason')} if latest else None,
+        'execution': execution,
+        'last_batch': {**{k: latest[k] for k in ('batch_id', 'slot_key', 'status', 'completed_at_ms', 'reason', 'requested_count')},
+            'valid_count': sum(json.loads(row['state_json']).get('valid') is True for row in samples)} if latest else None,
         'samples': public_samples}
