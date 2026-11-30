@@ -8,14 +8,22 @@ from .support_resistance import _consecutive, _number, _valid_bar, confirmed_piv
 
 VERSION = 'strategy-confirmed-trendlines-v1'
 HORIZONTAL_VERSION = 'strategy-confirmed-horizontal-zones-v1'
+HORIZONTAL_TOUCH_VERSION = 'strategy-confirmed-horizontal-zone-touch-v1'
 MIN_HISTORY = 12
+STOCK_ONLY_ZONE_FIELDS = {
+    'horizontal_resistance_rejection': 'resistance',
+    'horizontal_support_test': 'support',
+}
 ZONE_FIELDS = {'horizontal_support_close_near': 'support',
-               'horizontal_resistance_breakout': 'resistance'}
+               'horizontal_resistance_breakout': 'resistance',
+               **STOCK_ONLY_ZONE_FIELDS}
 LABELS = {
     'trendline_pullback': '回踩上升支撑（容差%）',
     'trendline_breakout': '收盘突破压力（缓冲%）',
     'horizontal_support_close_near': '收盘靠近水平支撑区（容差%）',
     'horizontal_resistance_breakout': '收盘突破水平压力区（缓冲%）',
+    'horizontal_resistance_rejection': '冲高触碰水平压力区后回落（容差%）',
+    'horizontal_support_test': '盘中回踩水平支撑区后收回（容差%）',
 }
 FIELDS = {field: {'type': 'number', 'operators': ['matches'], 'constant_only': True,
                   'selection_only': True, 'min': 0, 'max': 10, 'step': 0.1, 'default': 0.5}
@@ -23,7 +31,10 @@ FIELDS = {field: {'type': 'number', 'operators': ['matches'], 'constant_only': T
 
 
 def version_for(fields):
-    return HORIZONTAL_VERSION if ZONE_FIELDS.keys() & set(fields) else VERSION
+    fields = set(fields)
+    if STOCK_ONLY_ZONE_FIELDS.keys() & fields:
+        return HORIZONTAL_TOUCH_VERSION
+    return HORIZONTAL_VERSION if ZONE_FIELDS.keys() & fields else VERSION
 
 
 def validate_threshold(value):
@@ -34,8 +45,10 @@ def validate_threshold(value):
 
 
 def requested_fields(tree, default):
-    if tree.get('field') in FIELDS:
-        return {tree.get('period', default): {tree['field']}}
+    field = tree.get('field')
+    if field in FIELDS:
+        period = 'D' if field in STOCK_ONLY_ZONE_FIELDS else tree.get('period', default)
+        return {period: {field}}
     result = defaultdict(set)
     for child in tree.get('all', tree.get('any', [])):
         for period, fields in requested_fields(child, default).items():
@@ -96,7 +109,11 @@ def _summary(by_day, groups, period, fields, basis):
     result = {**result, 'previous_close': history[-1]['close'], 'signal_low': signal['low'],
               'signal_close': signal['close'], 'lines': lines}
     if fields & ZONE_FIELDS.keys():
-        result['zones'] = {zone['line_type']: zone for zone in _observation_zones(history, pivots, positions)}
+        include_anchors = bool(fields & STOCK_ONLY_ZONE_FIELDS.keys())
+        zones = _observation_zones(history, pivots, positions, include_anchors=include_anchors)
+        result['zones'] = {zone['line_type']: zone for zone in zones}
+        if include_anchors:
+            result.update(signal_high=signal['high'], signal_open=signal['open'])
     return result
 
 
@@ -114,8 +131,18 @@ def evaluate(node, metrics):
         if zone:
             lower, upper = zone['lower_price'], zone['upper_price']
             close = state['signal_close']
-            result = (lower <= close <= upper*(1+tolerance) if zone_kind == 'support'
-                      else state['previous_close'] <= upper and close > upper*(1+tolerance))
+            if field == 'horizontal_resistance_rejection':
+                result = (state['previous_close'] <= upper
+                          and state['signal_high'] >= lower * (1 - tolerance)
+                          and close < lower)
+            elif field == 'horizontal_support_test':
+                low = state['signal_low']
+                result = (state['previous_close'] >= lower
+                          and lower * (1 - tolerance) <= low <= upper * (1 + tolerance)
+                          and close >= upper)
+            else:
+                result = (lower <= close <= upper*(1+tolerance) if zone_kind == 'support'
+                          else state['previous_close'] <= upper and close > upper*(1+tolerance))
     elif not zone_kind and 'lines' in state:
         result = False
         if line:

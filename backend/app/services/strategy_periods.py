@@ -5,7 +5,7 @@ from dataclasses import dataclass
 from threading import RLock
 
 from app.core import data_dir
-from app.domain.conditions import DAILY_ONLY_FIELDS, metrics_for, names, normalized_metric_rows
+from app.domain.conditions import DAILY_ONLY_FIELDS, DAILY_SELECTION_FIELDS, metrics_for, names, normalized_metric_rows
 
 # One complete same-day D/W/M cohort must fit together. 5578 securities need
 # 16734 summaries; a 16384-entry LRU would otherwise evict itself during an
@@ -85,7 +85,8 @@ def periods_for(node, default='D'):
         if 'field' in node:
             # Identity and entry/day event fields are supplied by the caller's
             # daily evidence, not a second technical-indicator calculation.
-            if node['field'] not in DAILY_ONLY_FIELDS:result.add(node.get('period',default))
+            if node['field'] in DAILY_SELECTION_FIELDS:result.add('D')
+            elif node['field'] not in DAILY_ONLY_FIELDS:result.add(node.get('period',default))
         else:
             for group in ('all','any'):
                 for child in node.get(group,[]):result.update(periods_for(child,default))

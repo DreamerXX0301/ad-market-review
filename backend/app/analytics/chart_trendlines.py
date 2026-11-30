@@ -90,7 +90,7 @@ def _line_groups(bars, pivots, positions):
     return main, near
 
 
-def _observation_zones(bars, pivots, positions):
+def _observation_zones(bars, pivots, positions, *, include_anchors=False):
     close, end_date = bars[-1]['close'], bars[-1]['date']
     recent = sorted(
         (p for p in pivots if positions[p['date']] >= len(bars) - 60),
@@ -110,10 +110,13 @@ def _observation_zones(bars, pivots, positions):
         kind = 'support' if close >= midpoint else 'resistance'
         rank = (abs(close - midpoint), -len(dates), dates[0])
         if kind not in nearest or rank < nearest[kind][0]:
-            nearest[kind] = (rank, {
+            zone = {
                 'line_type': kind, 'lower_price': low, 'upper_price': high,
                 'start_date': dates[0], 'end_date': end_date, 'touches': len(dates),
-            })
+            }
+            if include_anchors:
+                zone.update(anchor_dates=dates, confirmed_on=max(p['confirmed_on'] for p in group))
+            nearest[kind] = (rank, zone)
     return [entry[1] for entry in nearest.values()]
 
 

@@ -1,7 +1,14 @@
 export type RuleNode = Record<string, any>;
 const horizontalZoneConditions: Record<
   string,
-  { label: string; parameter: string; hint: string }
+  {
+    label: string;
+    parameter: string;
+    hint: string;
+    fixedPeriod?: "D";
+    showPreviousClose?: boolean;
+    touchPrice?: "high" | "low";
+  }
 > = {
   horizontal_support_close_near: {
     label: "收盘靠近水平支撑区",
@@ -12,6 +19,23 @@ const horizontalZoneConditions: Record<
     label: "收盘突破水平压力区",
     parameter: "缓冲",
     hint: "使用上一完整周期的压力区。前一收盘在上沿或以下，本期收盘须高于上沿加缓冲后的价位。",
+    showPreviousClose: true,
+  },
+  horizontal_resistance_rejection: {
+    label: "触碰水平压力区后回落",
+    parameter: "容差",
+    hint: "压力区以昨收前已知的价区为准。昨收不高于上沿，当日最高达到下沿或其下方容差内，收盘回到下沿以下。",
+    fixedPeriod: "D",
+    showPreviousClose: true,
+    touchPrice: "high",
+  },
+  horizontal_support_test: {
+    label: "回踩水平支撑区",
+    parameter: "容差",
+    hint: "支撑区以前一交易日已知的价区为准。昨收不低于下沿，当日最低落入区间或其两侧容差内，收盘至少回到上沿。",
+    fixedPeriod: "D",
+    showPreviousClose: true,
+    touchPrice: "low",
   },
 };
 export const horizontalZoneCondition = (field: string) =>
@@ -20,12 +44,19 @@ export const horizontalZoneCondition = (field: string) =>
     : undefined;
 
 export function horizontalZoneEvidenceText(check: RuleNode): string {
-  const { zone, previous_close, signal_close } = check.evidence || {};
+  const rule = horizontalZoneCondition(check.field);
+  const { zone, previous_close, signal_close, signal_high, signal_low } =
+    check.evidence || {};
   const previous =
-    check.field === "horizontal_resistance_breakout" &&
-    Number.isFinite(previous_close)
+    rule?.showPreviousClose && Number.isFinite(previous_close)
       ? `前一收盘 ${previous_close.toFixed(4)}`
       : "";
+  const touch =
+    rule?.touchPrice === "high" && Number.isFinite(signal_high)
+      ? `本期最高 ${signal_high.toFixed(4)}`
+      : rule?.touchPrice === "low" && Number.isFinite(signal_low)
+        ? `本期最低 ${signal_low.toFixed(4)}`
+        : "";
   const close = Number.isFinite(signal_close)
     ? `本期收盘 ${signal_close.toFixed(4)}`
     : "";
@@ -35,7 +66,7 @@ export function horizontalZoneEvidenceText(check: RuleNode): string {
       : check.result === false
         ? "事前未找到符合条件的区间"
         : "";
-  return [range, previous, close].filter(Boolean).join(" · ");
+  return [range, previous, touch, close].filter(Boolean).join(" · ");
 }
 
 export const HIDDEN_CONDITION_TEXT = "已隐藏的指标条件（保留原配置）";
@@ -675,11 +706,12 @@ export function historyRuleSummary(
     contains: "包含",
     not_contains: "不包含",
   };
-  const cycle =
-    node.period && !node.right_event_field
-      ? `${({ D: "日K", W: "完整周K", M: "完整月K" } as Record<string, string>)[node.period] || node.period} · `
-      : "";
   const zone = horizontalZoneCondition(node.field);
+  const period = zone?.fixedPeriod || node.period;
+  const cycle =
+    period && !node.right_event_field
+      ? `${({ D: "日K", W: "完整周K", M: "完整月K" } as Record<string, string>)[period] || period} · `
+      : "";
   if (zone)
     return `${cycle}${zone.label} · ${zone.parameter} ${Number.isFinite(node.value) ? `${node.value}%` : "未填写"}`;
   return `${cycle}${node.right_event_field ? "观察日收盘价（日K）" : label(node.field)} ${operators[node.op] || node.op} ${value}${node.field === "close_breakout_high" ? "个交易日" : ""}`;
@@ -739,6 +771,8 @@ export function validateVisualRule(
   const zone = horizontalZoneCondition(node.field);
   if (zone) {
     if (context !== "current") return `${zone.label}仅用于选股条件`;
+    if (zone.fixedPeriod && node.period && node.period !== zone.fixedPeriod)
+      return `${zone.label}固定使用日K`;
     if (
       node.op !== "matches" ||
       !Number.isFinite(node.value) ||

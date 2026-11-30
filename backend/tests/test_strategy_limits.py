@@ -56,6 +56,35 @@ def adapter(monkeypatch, supplement=None, reference=None):
     return LimitConditionEvidence(EvidenceMarket(reference))
 
 
+def test_year_watch_includes_signal_close_and_uses_count_bounds(monkeypatch):
+    third = '600002.SH'
+    verified_days = (DAYS[0], DAYS[1], DAYS[-1])
+    document = {'annual_pools': {
+        day: pool(day, [event(day)] + ([event(day, third)] if day == DAYS[0] else []))
+        for day in verified_days
+    }}
+    calls = []
+
+    def load(snapshot, *, dates, fields):
+        calls.append((snapshot, dates, fields))
+        return document, ('proof', '', snapshot, 'a' * 64)
+
+    monkeypatch.setattr(strategy_limits, 'load_supplement_with_fingerprint', load)
+    market = EvidenceMarket()
+    calendar = ['2025-12-31', *DAYS, '2026-01-14']
+    result = strategy_limits.year_limit_up_watch(
+        market, [SYMBOL, OTHER, third], DAYS[-1], calendar)
+    assert calls[0][1] == DAYS and result['supplement_index_sha256'] == 'a' * 64
+    assert result['start_date'] == '2026-01-01' and result['end_date'] == DAYS[-1]
+    rows = {row['instrument_id']: row for row in result['items']}
+    assert (rows[SYMBOL]['confirmed_count'], rows[SYMBOL]['possible_count'],
+            rows[SYMBOL]['state']) == (3, 4, 'qualified')
+    assert rows[OTHER]['state'] == rows[third]['state'] == 'below_threshold'
+    partial = strategy_limits.year_limit_up_watch(market, [OTHER], DAYS[-1], DAYS)
+    assert partial['items'][0]['state'] == 'unknown'
+    assert partial['items'][0]['possible_count'] is None
+
+
 def test_two_boolean_fields_have_one_today_entry_and_real_yes_no_values():
     fields = specs()
     assert sum(row['field'] == 'limit_up' for row in fields) == 1

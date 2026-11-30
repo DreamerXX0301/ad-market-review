@@ -1223,6 +1223,21 @@ function StockTracking({
                 }
               />
             </div>
+            {Array.isArray(detail.entry_zone_observations) &&
+              detail.entry_zone_observations.length > 0 && (
+                <div className="page-stack">
+                  {detail.entry_zone_observations.map((note: Row) => (
+                    <section className="panel" key={note.key}>
+                      <div className="panel-body">
+                        <strong>入池价区观察 · {note.label}</strong>
+                        <p>{note.observe}</p>
+                        <p>确认条件 · {note.confirm}</p>
+                        <p className="muted">失效条件 · {note.invalidate}</p>
+                      </div>
+                    </section>
+                  ))}
+                </div>
+              )}
             <div className="panel-footnote">
               {trackingPriceContext(detail).forward && (
                 <div>

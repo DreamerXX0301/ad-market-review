@@ -11,7 +11,7 @@ from hashlib import sha256
 from threading import RLock
 
 from app.services.chart_limits import _combine, _evidence
-from app.services.market_supplement import load_supplement
+from app.services.market_supplement import load_supplement, load_supplement_with_fingerprint
 
 DAILY_LIMIT_FIELDS = {'limit_up', 'prev_limit_up'}
 COUNT_FIELD = 'limit_up_count_1y'
@@ -91,21 +91,28 @@ class LimitConditionEvidence:
     A proof consumes the target day's raw close and actual traded volume; no
     percent-change threshold, current ST label, or later source day is inferred.
     """
-    def __init__(self, market):
+    def __init__(self, market, *, dates=None):
         reference = getattr(market, 'reference', None)
         self.reference = reference() if callable(reference) else {}
         status = getattr(market, 'status', None)
         self.snapshot_id = status().get('snapshot_id') if callable(status) else None
+        self.supplement_index_sha256 = None
+        fields = ('public_pools', 'annual_pools', 'annual_down_pools')
+        self.supplement = {}
         try:
             # Evidence can span historical events and rolling natural years.
-            # Retain every saved date, but do not expand unrelated fund/sector
-            # objects whose availability cannot prove a closing-pool event.
-            self.supplement = load_supplement(self.snapshot_id,
-                fields=('public_pools', 'annual_pools', 'annual_down_pools')) if self.snapshot_id else {}
+            if self.snapshot_id and dates is None:
+                self.supplement = load_supplement(self.snapshot_id, fields=fields)
+            elif self.snapshot_id:
+                self.supplement, proof = load_supplement_with_fingerprint(
+                    self.snapshot_id, dates=dates, fields=fields)
+                if proof is not None:
+                    self.supplement_index_sha256 = proof[3]
         except (OSError, ValueError):
             self.supplement = {'failure_reason': '补充索引缺失或未通过完整性校验'}
         if self.supplement.get('snapshot_id') not in (None, self.snapshot_id):
             self.supplement = {}
+            self.supplement_index_sha256 = None
         self._sources = {}
         self._count_days = {}
 
@@ -344,3 +351,45 @@ def batch_quote_indexes(market, symbols, day, calendar, histories=None):
     if not callable(method):
         return {}
     return {symbol: quote_index(rows) for symbol, rows in method(symbols, start=start, end=day).items()}
+
+
+def year_limit_up_watch(market, symbols, day, calendar, *, check_cancel=None):
+    """Freeze an optional watch view over matched names using closing-pool proof."""
+    start = day[:4] + '-01-01'
+    dates = sorted({session for session in calendar if start <= session <= day})
+    complete_calendar = bool(calendar and min(calendar) <= start and day in dates)
+    minimum = 3
+    proof = {
+        'minimum_count': minimum, 'start_date': start, 'end_date': day,
+        'sessions': len(dates), 'calendar_complete': complete_calendar,
+        'items': [],
+    }
+    symbols = sorted(set(symbols))
+    if not symbols:
+        return proof
+
+    source = LimitConditionEvidence(market, dates=dates)
+    proof.update(market_snapshot_id=source.snapshot_id,
+                 supplement_index_sha256=source.supplement_index_sha256,
+                 basis='同日来源收盘涨停池、未复权收盘及正成交量')
+    method = getattr(market, 'history_for_instruments', None)
+    for offset in range(0, len(symbols), BATCH_SIZE):
+        if check_cancel is not None:
+            check_cancel()
+        batch = symbols[offset:offset + BATCH_SIZE]
+        histories = method(batch, start=dates[0], end=day) if dates and callable(method) else {}
+        for symbol in batch:
+            quotes = quote_index(histories.get(symbol, []))
+            confirmed = covered = 0
+            for session in dates:
+                state, _ = source._count_state(symbol, session, quotes.get(session))
+                confirmed += state is True
+                covered += state is not None
+            possible = confirmed + len(dates) - covered if complete_calendar else None
+            state = ('qualified' if confirmed >= minimum else
+                     'below_threshold' if possible is not None and possible < minimum else 'unknown')
+            proof['items'].append({
+                'instrument_id': symbol, 'confirmed_count': confirmed,
+                'possible_count': possible, 'covered_sessions': covered, 'state': state,
+            })
+    return proof

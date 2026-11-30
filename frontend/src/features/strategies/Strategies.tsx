@@ -102,6 +102,14 @@ import StrategyBatchToolbar, {
   useBatchStrategySelection,
 } from "./StrategyBatchToolbar";
 import StrategyResultTabs, { StrategyRunNotice } from "./StrategyResultTabs";
+import StrategyZoneWatch, {
+  defaultZoneWatchFilter,
+  strategyZoneWatch,
+  type ZoneWatchFilter,
+  ZoneWatchAnnualLimitEvidence,
+  ZoneWatchEvidence,
+  zoneWatchTableRows,
+} from "./StrategyZoneWatch";
 import { strategyCopyDraft } from "./strategyCopy";
 import { stockRunGate } from "./stockRunAvailability";
 import { useTabList } from "../../components/useTabList";
@@ -465,6 +473,7 @@ function StockStrategies({
     [decision, setDecision] = useState("matched"),
     [selected, setSelected] = useState<Set<string>>(new Set()),
     [error, setError] = useState("");
+  const [zoneFilter, setZoneFilter] = useState(defaultZoneWatchFilter);
   const batchSelection = useBatchStrategySelection(strategies, "stock");
   const [batchBusy, setBatchBusy] = useState(false);
   const [batchRunRequest, setBatchRunRequest] = useState<Row | null>(null);
@@ -511,6 +520,7 @@ function StockStrategies({
   useEffect(() => {
     setSelected(new Set());
     setError("");
+    setZoneFilter(defaultZoneWatchFilter);
   }, [chosen?.strategy_id, run?.run_id, decision]);
   useEffect(() => {
     if (!batchRunRequest || chosen?.strategy_id !== batchRunRequest.strategy_id)
@@ -710,6 +720,30 @@ function StockStrategies({
   const candidates = (run?.items || run?.candidates || []).filter(
     (r: Row) => r.decision === decision,
   );
+  const zoneWatch =
+    decision === "matched" ? strategyZoneWatch(run, candidates) : null;
+  const tableCandidates = zoneWatchTableRows(candidates, zoneWatch, zoneFilter);
+  const annualLimitOnly =
+    !!zoneWatch?.annualLimit && zoneFilter.annualLimitOnly;
+  const zoneScope =
+    zoneWatch &&
+    (zoneFilter.branch || zoneFilter.priorityOnly || annualLimitOnly)
+      ? `:zone:${zoneFilter.branch || "all"}:${zoneFilter.priorityOnly}:${annualLimitOnly}`
+      : "";
+  function changeZoneFilter(filter: ZoneWatchFilter) {
+    setZoneFilter(filter);
+    setSelected(new Set());
+  }
+  function selectAllMatches() {
+    setSelected(new Set(tableCandidates.map((row) => row.instrument_id)));
+  }
+  const toggleSelected = (id: string) =>
+    setSelected((current) => {
+      const next = new Set(current);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
   return (
     <div className="page-stack strategy-workspace">
       <div className="section-intro">
@@ -1024,16 +1058,14 @@ function StockStrategies({
                     <div className="button-group">
                       <button
                         className="btn small"
-                        disabled={saved.restoring || !saved.candidatesReady}
-                        onClick={() =>
-                          setSelected(
-                            new Set(
-                              candidates.map((r: Row) => r.instrument_id),
-                            ),
-                          )
+                        disabled={
+                          saved.restoring ||
+                          !saved.candidatesReady ||
+                          !tableCandidates.length
                         }
+                        onClick={selectAllMatches}
                       >
-                        全选命中
+                        {zoneScope ? "全选筛选结果" : "全选命中"}
                       </button>
                       <button
                         className="btn primary"
@@ -1076,72 +1108,91 @@ function StockStrategies({
                     <span>正在读取当前分类的已保存结果</span>
                   </div>
                 ) : saved.candidatesReady ? (
-                  <Table
-                    rows={candidates.map((r: Row) => ({
-                      ...r,
-                      close: r.close_price ?? r.close,
-                      volume_ratio: r.metrics?.volume_ratio,
-                      change_pct: r.metrics?.change_pct,
-                      signal_date:
-                        r.metrics?.signal_date ?? r.metrics?.observed_date,
-                    }))}
-                    columns={[
-                      { key: "name" },
-                      { key: "close" },
-                      { key: "signal_date", title: "默认周期信号日" },
-                      { key: "change_pct", title: "默认周期涨幅" },
-                      { key: "volume_ratio", title: "默认周期量能倍数" },
-                      {
-                        key: "actual_price_basis",
-                        title: "本股实际价格口径",
-                        sortValue: (row) => row.metrics?.price_basis || null,
-                        render: (_value, row) => (
-                          <CandidatePriceBasis row={row} run={run} />
-                        ),
-                      },
-                      {
-                        key: "topics",
-                        sortValue: (row) =>
-                          Array.isArray(row.topics) && row.topics.length
-                            ? textValue(row.topics)
-                            : null,
-                      },
-                      {
-                        key: "checks",
-                        title: "命中依据",
-                        render: (v) => <RuleEvidence value={v} />,
-                      },
-                    ]}
-                    onStock={onStock}
-                    onStockNavigate={(id, orderedRows) =>
-                      onStock(
-                        id,
-                        createStockNavigation(orderedRows, {
-                          scopeKey: `${run.run_id}:${decision}`,
-                          label: `${chosen?.name || "选股结果"} · ${decision === "matched" ? "满足条件" : decision === "unknown" ? "待核验" : "未满足"}`,
-                          asOf: run.business_date || undefined,
-                        }),
-                      )
-                    }
-                    selection={selected}
-                    onSelect={
-                      decision === "matched"
-                        ? (id) =>
-                            setSelected((v) => {
-                              const n = new Set(v);
-                              n.has(id) ? n.delete(id) : n.add(id);
-                              return n;
-                            })
-                        : undefined
-                    }
-                    emptyTitle={
-                      decision === "matched"
-                        ? "本次没有满足条件的标的"
-                        : decision === "unknown"
-                          ? "无待核验标的"
-                          : "无未满足标的"
-                    }
-                  />
+                  <>
+                    {zoneWatch && (
+                      <StrategyZoneWatch
+                        watch={zoneWatch}
+                        filter={zoneFilter}
+                        onFilter={changeZoneFilter}
+                      />
+                    )}
+                    <Table
+                      rows={tableCandidates.map((r: Row) => ({
+                        ...r,
+                        close: r.close_price ?? r.close,
+                        volume_ratio: r.metrics?.volume_ratio,
+                        change_pct: r.metrics?.change_pct,
+                        signal_date:
+                          r.metrics?.signal_date ?? r.metrics?.observed_date,
+                      }))}
+                      columns={[
+                        { key: "name" },
+                        { key: "close" },
+                        { key: "signal_date", title: "默认周期信号日" },
+                        { key: "change_pct", title: "默认周期涨幅" },
+                        { key: "volume_ratio", title: "默认周期量能倍数" },
+                        {
+                          key: "actual_price_basis",
+                          title: "本股实际价格口径",
+                          sortValue: (row) => row.metrics?.price_basis || null,
+                          render: (_value, row) => (
+                            <CandidatePriceBasis row={row} run={run} />
+                          ),
+                        },
+                        {
+                          key: "topics",
+                          sortValue: (row) =>
+                            Array.isArray(row.topics) && row.topics.length
+                              ? textValue(row.topics)
+                              : null,
+                        },
+                        {
+                          key: "checks",
+                          title: "命中依据",
+                          render: (value, row) => {
+                            const notes = zoneWatch?.notes.get(
+                              row.instrument_id,
+                            );
+                            return (
+                              <RuleEvidence value={value}>
+                                {notes && <ZoneWatchEvidence notes={notes} />}
+                                {zoneWatch?.annualLimit && (
+                                  <ZoneWatchAnnualLimitEvidence
+                                    watch={zoneWatch}
+                                    instrumentId={row.instrument_id}
+                                  />
+                                )}
+                              </RuleEvidence>
+                            );
+                          },
+                        },
+                      ]}
+                      onStock={onStock}
+                      onStockNavigate={(id, orderedRows) =>
+                        onStock(
+                          id,
+                          createStockNavigation(orderedRows, {
+                            scopeKey: `${run.run_id}:${decision}${zoneScope}`,
+                            label: `${chosen?.name || "选股结果"} · ${decision === "matched" ? "满足条件" : decision === "unknown" ? "待核验" : "未满足"}`,
+                            asOf: run.business_date || undefined,
+                          }),
+                        )
+                      }
+                      selection={selected}
+                      onSelect={
+                        decision === "matched" ? toggleSelected : undefined
+                      }
+                      emptyTitle={
+                        zoneScope
+                          ? "此筛选范围内没有命中"
+                          : decision === "matched"
+                            ? "本次没有满足条件的标的"
+                            : decision === "unknown"
+                              ? "无待核验标的"
+                              : "无未满足标的"
+                      }
+                    />
+                  </>
                 ) : (
                   <Empty
                     title="当前分类的已保存结果暂未读出"

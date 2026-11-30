@@ -44,6 +44,22 @@ function handler(name, scope) {
     `with(scope){${compile(declaration.getText(ast))};return ${name};}`,
   )(scope);
 }
+const filteredIds = Array.from({ length: 57 }, (_, index) => `stock-${index}`);
+const selections = [];
+const filters = [];
+const setSelected = (value) => selections.push([...value]);
+handler("selectAllMatches", {
+  tableCandidates: filteredIds.map((instrument_id) => ({ instrument_id })),
+  setSelected,
+})();
+assert.deepEqual(selections, [filteredIds], "select all spans filtered pages");
+const filter = { branch: "", priorityOnly: false, annualLimitOnly: true };
+handler("changeZoneFilter", {
+  setZoneFilter: (value) => filters.push(value),
+  setSelected,
+})(filter);
+assert.deepEqual(filters, [filter]);
+assert.deepEqual(selections, [filteredIds, []], "changing filters clears picks");
 const chosen = {
   strategy_id: "strategy",
   version: 9,

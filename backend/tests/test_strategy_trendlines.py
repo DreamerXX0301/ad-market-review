@@ -74,3 +74,54 @@ def test_horizontal_setup_uses_only_prior_confirmed_zones():
     assert evaluate(breakout, 12.05)['result'] is False
     assert evaluate(breakout, 12.08, method='sector')['result'] is True
     assert evaluate(breakout, 12.08, delete_signal=True)['result'] is None
+
+
+def test_horizontal_contact_checks_directional_extreme_and_close_against_prior_zone():
+    start = date(2026, 1, 5)
+    days = [start + timedelta(days=i) for i in range(30)]
+    calendar = [day.isoformat() for day in days if day.weekday() < 5]
+    rejection = 'horizontal_resistance_rejection'
+    support = 'horizontal_support_test'
+    requested = {'D': {rejection, support}}
+    signal_day = calendar[17]
+    windows = trend.windows_for(calendar, signal_day, requested)
+    rows = [{'date': day, 'open': 11, 'close': 11, 'volume': 100,
+             'low': 10 if index in (3, 8) else 10.2,
+             'high': 12 if index in (5, 12) else 11.8,
+             'corporate_action': False, 'corporate_action_coverage_known': True}
+            for index, day in enumerate(calendar[:17])]
+
+    def evaluate(field, *, high, low, open_, close, extra_rows=()):
+        signal = {**rows[-1], 'date': signal_day, 'open': open_, 'high': high, 'low': low, 'close': close}
+        state = trend.summaries([*rows, signal, *extra_rows], windows, requested)['D']
+        node = {'field': field, 'op': 'matches', 'value': 0.5, 'period': 'D'}
+        return trend.evaluate(node, {'trendline_state': state})
+
+    rejection_bar = {'open_': 11.2, 'high': 12.02, 'low': 11.0, 'close': 11.7}
+    matched = evaluate(rejection, **rejection_bar)
+    assert matched['result'] is True
+    evidence = matched['evidence']
+    assert evidence['version'] == trend.HORIZONTAL_TOUCH_VERSION
+    assert [evidence[k] for k in ('previous_close', 'signal_open', 'signal_high', 'signal_low', 'signal_close')] == [
+        11, 11.2, 12.02, 11.0, 11.7]
+    assert evidence['zone']['anchor_dates'] == [calendar[5], calendar[12]]
+    assert evidence['zone']['confirmed_on'] == calendar[14]
+    assert evidence['zone']['end_date'] == calendar[16]
+    assert evaluate(rejection, **{**rejection_bar, 'high': 11.94})['result'] is True
+    assert evaluate(rejection, **{**rejection_bar, 'high': 11.92})['result'] is False
+    assert evaluate(rejection, **{**rejection_bar, 'high': 12.1, 'close': 12.1})['result'] is False
+    assert evaluate(rejection, **rejection_bar, extra_rows=[{**rows[-1], 'date': calendar[18], 'high': 40}]) == matched
+
+    support_bar = {'open_': 10.20, 'high': 10.30, 'low': 10, 'close': 10.15}
+    matched = evaluate(support, **support_bar)
+    assert matched['result'] is True
+    assert matched['evidence']['zone']['anchor_dates'] == [calendar[3], calendar[8]]
+    assert evaluate(support, **{**support_bar, 'low': 10.04})['result'] is True
+    assert evaluate(support, **{**support_bar, 'low': 10.07})['result'] is False
+    assert evaluate(support, **{**support_bar, 'low': 9.93})['result'] is False
+    assert evaluate(support, **{**support_bar, 'close': 10.00})['result'] is False
+
+    missing = trend.summaries(rows, windows, requested)['D']
+    check = trend.evaluate({'field': support, 'op': 'matches', 'value': 0.5}, {'trendline_state': missing})
+    assert check['result'] is None
+    assert check['reason']

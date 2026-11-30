@@ -5,7 +5,7 @@ from decimal import Decimal, ROUND_HALF_UP
 from math import isfinite
 import re
 
-from app.domain.conditions import evaluate, names, validate, metrics_from_enriched
+from app.domain.conditions import DAILY_SELECTION_FIELDS, evaluate, names, validate, metrics_from_enriched
 from app.domain.universe import identity_flags
 from app.domain.trade_rules import strategy_predicates
 from app.domain.history_events import HistoryContext, nodes as history_nodes, current_names, warmup as event_warmup, retain_start as history_retain_start
@@ -28,6 +28,7 @@ WARNINGS=['受限研究样本：当前证券名单、区间内完整正成交日
 UNSUPPORTED={'topic_ids':'缺少历史题材成员版本','limit_up':'缺少完整历史限价身份与涨停证据','prev_limit_up':'昨日涨停条件尚未接入回测的完整历史限价证据，不能按上一条报价或未来来源补算','limit_up_count_1y':'截至昨日近一年涨停次数尚未接入回测的完整滚动历史来源证据，不能用年内次数或未来来源补算','limit_up_1y':'缺少完整一年历史涨停证据','turnover_ratio_pct':'换手率数据未覆盖','trading_age':'跟踪字段不是选股历史特征','tracking_change_pct':'跟踪字段不是选股历史特征','close_below_entry':'选股时尚无事件日价格'}
 UNSUPPORTED.update(trendline_pullback='趋势线回踩首版仅支持选股', trendline_breakout='趋势线突破首版仅支持选股')
 UNSUPPORTED.update({field: '水平区条件当前仅支持个股和板块筛选' for field in ZONE_FIELDS})
+UNSUPPORTED.update({field: '当日价区与K线形态条件当前仅支持个股筛选' for field in DAILY_SELECTION_FIELDS})
 UNSUPPORTED['close_below_entry_low']='事件日最低价属于跟踪结束基准，回测没有本轮入池基准'
 UNSUPPORTED['close_above_entry_high']='本轮事件日最高价属于跟踪提醒基准，选股回测没有该跟踪轮次，不能作为回测条件'
 

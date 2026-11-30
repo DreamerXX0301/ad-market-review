@@ -1,3 +1,4 @@
+import type { ReactNode } from "react";
 import type { Row } from "../../lib/api";
 import { num } from "../../lib/format";
 import { Badge } from "../../components/UI";
@@ -491,7 +492,13 @@ export function BollEvidence({ value }: { value: Row }) {
     </section>
   );
 }
-export default function RuleEvidence({ value }: { value: any }) {
+export default function RuleEvidence({
+  value,
+  children,
+}: {
+  value: any;
+  children?: ReactNode;
+}) {
   const events = eventChecks(value);
   const lows = higherLowsChecks(value);
   const bolls = bollChecks(value);
@@ -507,6 +514,7 @@ export default function RuleEvidence({ value }: { value: any }) {
               : "查看条件依据"}
       </summary>
       <div>
+        {children}
         <p>{summarizeChecks(value, false, Infinity)}</p>
         {bolls.map((check, index) => (
           <BollEvidence key={`boll-${index}`} value={check} />

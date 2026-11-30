@@ -4,6 +4,7 @@ import hashlib,json,sqlite3
 from datetime import date
 from decimal import Decimal,ROUND_HALF_UP
 from fastapi import HTTPException
+from app.analytics import zone_watch
 from app.core import connect,get_market,now_ms,new_id
 from app.domain.conditions import validate,evaluate,metrics_for,names,specs,topic_dependencies,finite,past_limit_up_metrics
 from app.services.strategy_limits import LIMIT_FIELDS, DAILY_LIMIT_FIELDS, COUNT_FIELD, LimitConditionEvidence, quote_index
@@ -412,7 +413,18 @@ def get_tracking(tid):
     valuation_date=r['end_business_date'] if r['status']!='tracking' else day
     with connect() as c:
         prepared=_browse_inputs(c,[r],day,with_events=True)
-        return _round_view(c,r,master,calendar,[],day,True,entry_high=entry_high_for(r,entry_highs),entry_low=entry_low_for(r,entry_lows),quote=quotes[(r['instrument_id'],valuation_date)],market=market,browse=prepared[r['round_id']])
+        result=_round_view(c,r,master,calendar,[],day,True,entry_high=entry_high_for(r,entry_highs),entry_low=entry_low_for(r,entry_lows),quote=quotes[(r['instrument_id'],valuation_date)],market=market,browse=prepared[r['round_id']])
+        basis=result['entry_basis']
+        checks=basis.get('entry_checks')
+        if basis.get('price_basis')=='none' and zone_watch.has_touch_checks(checks):
+            origin=c.execute('SELECT checks_json,metrics_json,topic_snapshot_json,packed_evidence FROM selection_candidate WHERE run_id=? AND instrument_id=? AND decision=?',
+                             (r['origin_run_id'],r['instrument_id'],'matched')).fetchone()
+            if origin:
+                origin_checks,metrics,_=candidate_evidence(origin)
+                if origin_checks==checks:
+                    result['entry_zone_observations']=zone_watch.tracking_notes(
+                        r['instrument_id'],checks,metrics,r['entry_business_date'])
+        return result
 
 
 def get_entry_evidence(round_id, as_of=None):

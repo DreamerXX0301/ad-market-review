@@ -1,0 +1,38 @@
+.strategy-zone-filters {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 16px;
+  padding: 8px 15px;
+  border-bottom: 1px solid var(--border-soft);
+}
+
+.strategy-zone-filters label {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  margin: 0;
+}
+
+.strategy-zone-filters select {
+  width: auto;
+  min-height: 30px;
+}
+
+.strategy-zone-annual-filter {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px 8px;
+}
+
+.strategy-zone-evidence dl {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: 4px 8px;
+  margin: 4px 0 8px;
+}
+
+.strategy-zone-evidence dd {
+  margin: 0;
+}

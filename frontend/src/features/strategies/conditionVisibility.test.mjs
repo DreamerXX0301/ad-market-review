@@ -124,6 +124,31 @@ assert.equal(
   }),
   "完整周K · 收盘突破水平压力区 · 缓冲 0.5% · 满足 · 2026-10-30 · 事前区间 11.0389–11.0610 · 截至 2026-10-23 · 前一收盘 10.8800 · 本期收盘 11.6300",
 );
+for (const [field, label, touchField, touchText, close] of [
+  ["horizontal_resistance_rejection", "触碰水平压力区后回落", "signal_high", "本期最高", 15.18],
+  ["horizontal_support_test", "回踩水平支撑区", "signal_low", "本期最低", 15.38],
+]) {
+  const dailyField = { ...zoneField, field, fixed_period: "D", supported_periods: ["D"] };
+  const condition = { field, op: "matches", value: 0.5 };
+  const renderDailyZone = (scope, rule) =>
+    renderToStaticMarkup(createElement(conditions.default, {
+      conditions: [rule], fields: [...fields, dailyField], period: "W", scope, onChange,
+    }));
+  const html = renderDailyZone("selection", condition);
+  assert.ok(html.includes(label));
+  assert.match(html, /<option value="D" selected="">日K · 固定<\/option>/);
+  assert.match(html, /aria-label="容差 \(%\)" type="number"/);
+  assert.doesNotMatch(renderDailyZone("alert", { field: "close", op: ">", value: 1 }), new RegExp(label));
+  const result = conditions.summarizeChecks({
+    ...condition, observed_date: "2026-11-30", result: true,
+    evidence: {
+      zone: { lower_price: 15.22, upper_price: 15.33, end_date: "2026-11-27" },
+      previous_close: 15.3, [touchField]: 15.25, signal_close: close,
+    },
+  });
+  assert.ok(result.startsWith(`日K · ${label} · 容差 0.5%`));
+  assert.ok(result.includes(`事前区间 15.2200–15.3300 · 截至 2026-11-27 · 前一收盘 15.3000 · ${touchText} 15.2500 · 本期收盘 ${close.toFixed(4)}`));
+}
 for (const period of ["D", "W", "M"])
   for (const scope of [
     "selection",

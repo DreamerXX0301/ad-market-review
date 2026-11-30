@@ -3,7 +3,7 @@ from __future__ import annotations
 from datetime import date
 from math import isfinite
 from typing import Any
-from app.analytics import strategy_trendlines
+from app.analytics import selection_candles, strategy_trendlines
 from app.analytics.boll_conditions import field_spec as boll_field_spec
 
 NUMERIC_FIELDS = ['close','change_pct','volume','amount','volume_ratio','turnover_ratio_pct','macd_dif','macd_dea','macd_hist','kdj_k','kdj_d','kdj_j','tracking_change_pct','trading_age','limit_up_count_1y'] + [f'ma{n}' for n in (5,10,20,30,60,250)]
@@ -21,6 +21,7 @@ FIELDS['close_breakout_high']={'type':'number','operators':['new_high'],'integer
 FIELDS['higher_lows']={'type':'number','operators':['confirmed_rising_lows'],'integer':True,'min':8,'max':750,'step':1,'constant_only':True,'parameter_kind':'lookback_periods','default':60,'structure_version':'higher-lows-v1','left_bars':2,'right_bars':2}
 FIELDS['boll_signal']=boll_field_spec()
 FIELDS.update(strategy_trendlines.FIELDS)
+FIELDS.update(selection_candles.FIELDS)
 FIELDS['close']['event_price_comparison']={'scope':'event_then','right_fields':['close','high','low'],
     'change_pct':{'min_exclusive':-100,'max':10000,'default':0}}
 FIELDS['topic_ids']={'type':'topic','operators':['contains','not_contains']}
@@ -37,11 +38,13 @@ LABELS['higher_lows']='底部抬高（最近两个已确认低点）'
 LABELS['boll_signal']='BOLL收口与方向'
 LABELS['intraday_high_change_pct']='当日最高涨幅（相对前收，%）'
 LABELS.update(strategy_trendlines.LABELS)
+LABELS.update(selection_candles.LABELS)
 LABELS.update(open='开盘价', high='最高价', low='最低价')
+DAILY_SELECTION_FIELDS = set(strategy_trendlines.STOCK_ONLY_ZONE_FIELDS) | set(selection_candles.FIELDS)
 DAILY_ONLY_FIELDS = {'limit_up','prev_limit_up','limit_up_1y','limit_up_count_1y',
                      'close_breakout_high','intraday_high_change_pct','turnover_ratio_pct','board','is_st','topic_ids',
                      'tracking_change_pct','trading_age','close_below_entry',
-                     'close_above_entry_high','close_below_entry_low'}
+                     'close_above_entry_high','close_below_entry_low'} | DAILY_SELECTION_FIELDS
 INDICATOR_NUMERIC_FIELDS = ('macd_dif','macd_dea','macd_hist','kdj_k','kdj_d','kdj_j')
 INDICATOR_CROSS_FIELDS = ('macd_cross','kd_cross','macd_dead_cross','kd_dead_cross')
 INDICATOR_DIAGNOSTIC_FIELDS = ('indicator_warmup_bars','indicator_reset_reason','indicator_warmup_reason')
@@ -52,7 +55,7 @@ def specs():
     for key,spec in FIELDS.items():
         hidden=key.startswith(('close_above_ma','close_below_ma')) or key in ('volume_expand','volume_shrink','board','is_st','close_above_entry_high','close_below_entry_low') or (key.startswith('ma') and key[2:].isdigit())
         category='趋势线' if key in strategy_trendlines.FIELDS else 'BOLL收口与方向' if key=='boll_signal' else '趋势状态' if key in ('bullish_ma_alignment','close_breakout_high','higher_lows') else '事件信号' if key in ('macd_cross','kd_cross','macd_dead_cross','kd_dead_cross','limit_up','prev_limit_up') or key.startswith('cross_above_ma') else '题材归属' if key=='topic_ids' else '跟踪状态' if key in ('tracking_change_pct','trading_age','close_below_entry','close_above_entry_high','close_below_entry_low') else '数值比较'
-        result.append({'field':key,'label':LABELS.get(key,key),'category':category,'hidden_in_builder':hidden,'historical_event_supported':supported_field(key),'supported_periods':['D'] if key in DAILY_ONLY_FIELDS else ['D','W','M'],**({'fixed_period':'D'} if key in DAILY_ONLY_FIELDS else {}),**spec})
+        result.append({'field':key,'label':LABELS.get(key,key),'category':category,'hidden_in_builder':hidden,'historical_event_supported':key not in DAILY_SELECTION_FIELDS and supported_field(key),'supported_periods':['D'] if key in DAILY_ONLY_FIELDS else ['D','W','M'],**({'fixed_period':'D'} if key in DAILY_ONLY_FIELDS else {}),**spec})
     return result
 
 def validate(node:dict, depth=0, counter=None, scope=None)->dict:
@@ -95,6 +98,15 @@ def validate(node:dict, depth=0, counter=None, scope=None)->dict:
     field=node.get('field');op=node.get('op');value=node.get('value')
     if field not in FIELDS:raise ValueError('不支持的策略字段：'+str(field))
     spec=FIELDS[field]
+    if field in DAILY_SELECTION_FIELDS:
+        if scope is not None:
+            raise ValueError('日K价区和影线条件只支持外层个股筛选')
+        if field in selection_candles.FIELDS:
+            if (op not in spec['operators'] or 'right_field' in node or 'right_event_field' in node
+                    or not selection_candles.finite(value) or value < 0
+                    or field.startswith('candle_') and value > 100):
+                raise ValueError('日K形态需使用有效的非负数值阈值，实体和影线比例不得大于100%')
+            return {'field':field,'op':op,'value':value}
     if field in strategy_trendlines.FIELDS:
         if scope is not None or op != 'matches' or 'right_field' in node or 'right_event_field' in node:
             raise ValueError('趋势线只支持外层选股条件和百分数阈值')
@@ -131,6 +143,13 @@ def validate(node:dict, depth=0, counter=None, scope=None)->dict:
     return {'field':field,'op':op,'value':value}
 
 def evaluate(node:dict, metrics:dict, history=None)->dict:
+    if node.get('field') in DAILY_SELECTION_FIELDS:
+        daily=metrics.get('_period_metrics',{}).get('D')
+        if daily is None:
+            daily=metrics if metrics.get('indicator_period','D')=='D' else {}
+        field=node['field']
+        evaluator=selection_candles.evaluate if field in selection_candles.FIELDS else strategy_trendlines.evaluate
+        return {**evaluator(node,daily),'period':'D'}
     if 'period' in node and 'field' in node:
         period=node['period'];clean={key:value for key,value in node.items() if key!='period'}
         if node['field'] in DAILY_ONLY_FIELDS or node.get('right_field') in DAILY_ONLY_FIELDS:

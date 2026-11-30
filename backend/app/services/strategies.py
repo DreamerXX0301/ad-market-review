@@ -3,15 +3,15 @@ from __future__ import annotations
 import hashlib,json,sqlite3,time
 from decimal import Decimal,ROUND_HALF_UP
 from fastapi import HTTPException
-from app.analytics import strategy_trendlines as trend
+from app.analytics import strategy_trendlines as trend, zone_watch
 from app.services.selection_trendlines import stock_batch as trend_stock_batch
 from app.core import connect,get_market,now_ms,new_id
-from app.domain.conditions import validate,evaluate,metrics_for,metrics_from_enriched,names,specs,topic_dependencies,past_limit_up_metrics,prepare_metric_bars
+from app.domain.conditions import DAILY_SELECTION_FIELDS,validate,evaluate,metrics_for,metrics_from_enriched,names,specs,topic_dependencies,past_limit_up_metrics,prepare_metric_bars
 from app.domain.universe import identity_flags
 from app.domain.tracking import trading_age
 from app.services.workspace_common import *
 from app.services.topics import topic_map, seed_topics, complete_topic_ids
-from app.services.strategy_limits import LIMIT_FIELDS, DAILY_LIMIT_FIELDS, COUNT_FIELD, LimitConditionEvidence, batch_quote_indexes
+from app.services.strategy_limits import LIMIT_FIELDS, DAILY_LIMIT_FIELDS, COUNT_FIELD, LimitConditionEvidence, batch_quote_indexes, year_limit_up_watch
 from app.domain.trade_rules import normalize_trade_rules
 from app.domain.history_events import nodes as history_nodes, current_names
 from app.services.history_events import contexts_for_batch, prepare_shared, batch_size as history_batch_size
@@ -45,7 +45,13 @@ def stored_period(period):
 
 
 def evaluator_for(definition,period,trade_rules=None,hot_filter=None,price_basis='none'):
-    trend_fields = names(definition) & trend.FIELDS.keys()
+    fields = names(definition)
+    trend_fields = fields & trend.FIELDS.keys()
+    if fields & zone_watch.TOUCH_FIELDS:
+        return 'workspace-v19-zone-year-limit-up-v1'
+    if fields & DAILY_SELECTION_FIELDS:
+        return ('workspace-v18-daily-zone-candle-v1' if trend_fields
+                else 'workspace-v18-daily-candle-shape-v1')
     if trend_fields:return trend.version_for(trend_fields)
     if price_basis=='forward':return FORWARD_ENGINE_VERSION
     trees=[definition]+[tree for tree in (trade_rules or {}).values() if tree is not None]
@@ -80,7 +86,7 @@ def policy_normalized(payload=None):
         if not isinstance(values,list) or len(values)>50:fail('提醒/结束条件需为最多50项的数组')
         try:result[key]=[validate(x) for x in values]
         except ValueError as e:fail(str(e))
-        if any(names(node) & trend.FIELDS.keys() for node in result[key]):fail('趋势线首版仅用于选股')
+        if any(names(node) & (trend.FIELDS.keys() | DAILY_SELECTION_FIELDS) for node in result[key]):fail('趋势线、价区和日K形态条件仅用于选股')
         if key=='exits' and any('close_above_entry_high' in names(node) for node in result[key]):fail('收盘价高于本轮事件日最高价仅用于跟踪提醒，触发后继续跟踪，不能配置为结束条件')
     return result
 
@@ -573,6 +579,12 @@ def run_strategy(sid,payload=None,*,queued_job=None,response_decision=None):
                 report('核验个股条件',min(95,round((sequence+1)/max(1,len(ordered))*95)),
                     f'已核验 {sequence+1}/{len(ordered)} 只证券',
                     {'actual_completed_batches':sequence+1,'actual_total_batches':len(ordered)})
+        year_watch = None
+        if required & zone_watch.TOUCH_FIELDS:
+            report('核验年内收盘涨停',96,'按原始成交与留存涨停池核验命中标的')
+            year_watch = year_limit_up_watch(
+                market, [row['instrument_id'] for row in result if row['decision']=='matched'],
+                day, calendar, check_cancel=check_task)
         report('保存策略结果',97,'条件已核验，正在保存本次运行与候选依据')
         final_inputs=stock_daily_once.prepare_inputs([sid])
         with connect() as c:
@@ -591,6 +603,9 @@ def run_strategy(sid,payload=None,*,queued_job=None,response_decision=None):
             signature=[deps,st['definition'],day]+([hot_evidence] if hot_evidence is not None else [])
             signature+=[{'price_basis':price_basis,'price_contract':PRICE_CONTRACT}]
             if 'supplement_input' in run_context:signature+=[{'supplement_input':run_context['supplement_input']}]
+            if year_watch is not None:
+                universe_definition['zone_watch_year_limit_up'] = year_watch
+                signature.append({'zone_watch_year_limit_up_sha256': digest(year_watch)})
             insert(c,'selection_run',dict(run_id=rid,job_id=job_id,strategy_id=sid,strategy_version=st['version'],business_date=day,primary_snapshot_id=primary,input_snapshots_json=js(deps),input_sha256=digest(signature),status='running',universe_definition_json=js(universe_definition),created_at_ms=now_ms()))
             for row in result:insert(c,'selection_candidate',row)
             c.execute("UPDATE selection_run SET status='completed',completed_at_ms=? WHERE run_id=?",(now_ms(),rid))
@@ -614,7 +629,7 @@ def get_run(rid,decision=None):
                      if selected['strategy_version']!=selected['current_version'] else None)
     with connect() as c:
         c.execute('BEGIN')
-        run=one(c,'SELECT r.*,s.name strategy_name,v.price_basis requested_price_basis FROM selection_run r JOIN strategy s USING(strategy_id) JOIN strategy_version v ON v.strategy_id=r.strategy_id AND v.version=r.strategy_version WHERE run_id=?',(rid,),'策略运行不存在')
+        run=one(c,'SELECT r.*,s.name strategy_name,v.price_basis requested_price_basis,v.definition_json strategy_definition_json FROM selection_run r JOIN strategy s USING(strategy_id) JOIN strategy_version v ON v.strategy_id=r.strategy_id AND v.version=r.strategy_version WHERE run_id=?',(rid,),'策略运行不存在')
         counts={r['decision']:r['n'] for r in rows(c,'SELECT decision,count(*) n FROM selection_candidate WHERE run_id=? GROUP BY decision',(rid,))}
         selected=rows(c,'SELECT * FROM selection_candidate WHERE run_id=?'+(' AND decision=?' if decision is not None else '')+' ORDER BY decision,instrument_id',(rid,decision) if decision is not None else (rid,))
         current_strategy=one(c,'''SELECT s.strategy_id,s.archived,v.* FROM strategy s
@@ -623,8 +638,15 @@ def get_run(rid,decision=None):
         strategy={key:current_strategy[key] for key in ('strategy_id','version','archived')}|stock_daily_once._configuration(current_strategy,stored=True)
         admission=stock_daily_once.tracking_admission(c,strategy,run,prepared_inputs=prepared_inputs)
         universe=obj(run['universe_definition_json'],{})
+    year_watch = universe.pop('zone_watch_year_limit_up', None)
     master=identities(run['business_date'])
-    return {k:v for k,v in run.items() if not k.endswith('_json')}|{'input_snapshots':obj(run['input_snapshots_json'],{}),'universe_definition':universe,'matched_count':counts.get('matched',0),'unmatched_count':counts.get('unmatched',0),'unknown_count':counts.get('unknown',0),'items':[_candidate(r,master) for r in selected],'tracking_admission':admission}|({'result_reuse':universe['result_reuse']} if universe.get('result_reuse') else {})
+    items=[_candidate(r,master) for r in selected]
+    result={k:v for k,v in run.items() if not k.endswith('_json')}|{'input_snapshots':obj(run['input_snapshots_json'],{}),'universe_definition':universe,'matched_count':counts.get('matched',0),'unmatched_count':counts.get('unmatched',0),'unknown_count':counts.get('unknown',0),'items':items,'tracking_admission':admission}|({'result_reuse':universe['result_reuse']} if universe.get('result_reuse') else {})
+    if decision in (None,'matched') and names(obj(run['strategy_definition_json'],{})) & zone_watch.TOUCH_FIELDS:
+        result['zone_watch']=zone_watch.project(items,run['business_date'])
+        if year_watch is not None:
+            result['zone_watch']['year_limit_up'] = year_watch
+    return result
 
 def list_runs(sid=None,limit=50):
     with connect() as c:

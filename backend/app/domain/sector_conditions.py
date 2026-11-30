@@ -24,7 +24,8 @@ FIELDS['higher_lows'] = {'type': 'number', 'operators': ['confirmed_rising_lows'
     'constant_only': True, 'parameter_kind': 'lookback_periods',
     'structure_version': 'higher-lows-v1', 'left_bars': 2, 'right_bars': 2}
 FIELDS['boll_signal'] = boll_field_spec()
-FIELDS.update(strategy_trendlines.FIELDS)
+FIELDS.update({key: spec for key, spec in strategy_trendlines.FIELDS.items()
+               if key not in strategy_trendlines.STOCK_ONLY_ZONE_FIELDS})
 FIELDS['intraday_high_change_pct'] = {'type': 'number', 'operators': ['>=', '>', '<=', '<', '==', '!='],
                                       'fixed_period': 'D', 'default': 3}
 for key in ('tracking_change_pct', 'trading_age'):
