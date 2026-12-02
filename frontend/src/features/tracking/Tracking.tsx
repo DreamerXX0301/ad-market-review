@@ -1305,9 +1305,6 @@ function StockTracking({
                   >
                     {num(detail.entry_high)}
                   </span>
-            <button className="btn" disabled={busy === "remove"} onClick={closeRemove}>
-              取消
-            </button>
                 }
               />
               <Stat
@@ -1412,6 +1409,9 @@ function StockTracking({
             {removeError && <ErrorBox message={removeError} />}
           </div>
           <div className="modal-footer">
+            <button className="btn" disabled={busy === "remove"} onClick={closeRemove}>
+              取消
+            </button>
             <button
               className="btn danger"
               disabled={!!busy}
