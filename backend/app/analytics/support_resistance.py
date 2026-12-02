@@ -58,7 +58,7 @@ def confirmed_pivots(bars, period, sessions):
             yield {'line_type': kind, 'price': value, 'date': center['date'], 'confirmed_on': window[-1]['date']}
 
 
-def local_levels(chart, calendar, lookback=120):
+def local_levels(chart, calendar, lookback=120, *, include_resistance_containing_close=False):
     """Return at most six levels from this already-published chart only."""
     period, as_of = chart.get('period'), chart.get('as_of')
     if period not in ('D', 'W', 'M') or not _day(as_of):
@@ -96,7 +96,8 @@ def local_levels(chart, calendar, lookback=120):
     if not latest or len(completed) < WING * 2 + 1:
         return {**result, 'reason': '完整可比报价不足，暂不能形成已确认支撑压力候选'}
     pivots = [pivot for pivot in confirmed_pivots(bars, period, sessions)
-              if (pivot['price'] <= latest['close'] if pivot['line_type'] == 'support' else pivot['price'] >= latest['close'])]
+              if (pivot['price'] <= latest['close'] if pivot['line_type'] == 'support'
+                  else include_resistance_containing_close or pivot['price'] >= latest['close'])]
     levels = []
     for kind in ('support', 'resistance'):
         clusters = []
@@ -109,6 +110,8 @@ def local_levels(chart, calendar, lookback=120):
                 cluster.append(pivot)
         candidates = []
         for group in clusters:
+            if kind == 'resistance' and group[-1]['price'] < latest['close']:
+                continue
             price = round(sum(p['price'] for p in group) / len(group), 4)
             if price <= 0:
                 continue
@@ -117,7 +120,12 @@ def local_levels(chart, calendar, lookback=120):
                                'touches': len(group), 'last_pivot_date': max(p['date'] for p in group),
                                'confirmed_on': max(p['confirmed_on'] for p in group),
                                'evidence': group})
-        candidates.sort(key=lambda row: (abs(row['distance_pct']), -row['touches'], -date.fromisoformat(row['last_pivot_date']).toordinal()))
+        def proximity(row):
+            if include_resistance_containing_close:
+                edge = row['evidence'][-1 if kind == 'support' else 0]['price']
+                return max(0, edge - latest['close']) if kind == 'resistance' else latest['close'] - edge
+            return abs(row['distance_pct'])
+        candidates.sort(key=lambda row: (proximity(row), -row['touches'], -date.fromisoformat(row['last_pivot_date']).toordinal()))
         levels.extend(candidates[:PER_SIDE])
     return {**result, 'items': levels,
             'reason': None if levels else '窗口内未形成位于当前完整收盘两侧的已确认分型；可增加回看范围或手动划线'}

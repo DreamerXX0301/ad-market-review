@@ -111,7 +111,7 @@ def _universe(connection, config, *, day=None, head=None):
     result = {}
     counts = {}
     pools = {
-        'tracking': connection.execute("SELECT instrument_id,count(DISTINCT strategy_id) n FROM tracking_round WHERE status='tracking' GROUP BY instrument_id").fetchall(),
+        'tracking': connection.execute("SELECT instrument_id,count(DISTINCT strategy_id) n FROM tracking_round WHERE status='tracking' AND level_prune_silent=0 GROUP BY instrument_id").fetchall(),
         'watchlist': connection.execute('SELECT instrument_id,1 n FROM watchlist_item').fetchall(),
         'manual_lines': connection.execute("SELECT instrument_id,count(*) n FROM chart_annotation WHERE instrument_kind='stock' AND line_type!='reference' AND json_array_length(alert_modes_json)>0 GROUP BY instrument_id").fetchall(),
     }

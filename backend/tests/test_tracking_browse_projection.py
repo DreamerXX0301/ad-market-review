@@ -55,7 +55,7 @@ def event(connection, table, rid, kind, day, stamp, evidence, suffix='', revisio
     number = connection.execute('SELECT count(*) FROM ' + table).fetchone()[0]
     identifier = f'{table}:{number}:{suffix}'
     if table == 'tracking_event':
-        connection.execute('INSERT INTO tracking_event VALUES(?,?,?,?,?,?,?,?,?,?,?)',
+        connection.execute('INSERT INTO tracking_event(event_id,event_key,round_id,event_type,business_date,data_snapshot_id,data_state,outcome,trading_age,evidence_json,recorded_at_ms) VALUES(?,?,?,?,?,?,?,?,?,?,?)',
             (identifier, identifier, rid, kind, day, 'snapshot', 'ready', 'not_applicable', 1, js(evidence), stamp))
     else:
         connection.execute('INSERT INTO sector_tracking_event VALUES(?,?,?,?,?,?,?,?,?,?,?)',

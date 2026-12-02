@@ -31,6 +31,7 @@ const universeHelpers = await load("./Universe.tsx");
 const ruleHelpers = await load("./historicalRules.ts");
 const priceHelpers = await load("./strategyPriceBasis.ts");
 const hotHelpers = await load("./HotUniverse.tsx");
+const levelHelpers = await load("../tracking/LevelPruneFields.tsx");
 const source = {
   strategy_id: "fixture-original",
   name: "倍量测试",
@@ -89,6 +90,7 @@ const source = {
     exit_logic: "OR",
     alerts: [{ field: "tracking_change_pct", op: ">=", value: 5 }],
     exits: [{ field: "close_below_entry", op: "==", value: true }],
+    level_prune: levelHelpers.levelPrunePayload({ breakdown_pct: 5 }),
   },
   latest_run: { run_id: "original-run", matched_count: 20 },
   tracking_count: 35,
@@ -128,6 +130,7 @@ edited.definition.all[3].history_event.window.to = 40;
 edited.hot_universe.top_n = 5;
 edited.trade_rules.entry.value = false;
 edited.policy.alerts[0].value = 10;
+edited.policy.level_prune.breakdown_pct = 2;
 edited.policy.exits.push({ field: "trading_age", op: ">", value: 30 });
 assert.deepEqual(
   source,
@@ -250,6 +253,8 @@ async function editorCase(
     ...ruleHelpers,
     ...priceHelpers,
     validateHotUniverse: hotHelpers.validateHotUniverse,
+    LevelPruneFields: levelHelpers.default,
+    levelPrunePayload: levelHelpers.levelPrunePayload,
     useState(initial) {
       const index = cursor++;
       if (!(index in values))
