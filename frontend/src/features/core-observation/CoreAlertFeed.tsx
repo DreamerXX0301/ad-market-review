@@ -1,3 +1,4 @@
+import { record, rows, text } from "./coreObservationPresentation";
 import { useEffect, useState } from "react";
 import { CircleCheck, RefreshCw, Volume2, VolumeX } from "lucide-react";
 import { api, useApi, usePageActive } from "../../lib/api";
@@ -33,14 +34,21 @@ const evidencePrice = (value: unknown) =>
     : "未知";
 export function CoreAlertEvidence({ event }: { event: CoreAlert }) {
   const evidence = event.evidence;
-  const samples = Array.isArray(evidence.samples)
-    ? evidence.samples
-        .filter(
-          (row): row is Record<string, unknown> =>
-            !!row && typeof row === "object" && !Array.isArray(row),
-        )
-        .slice(0, 2)
-    : [];
+  const windows = rows(evidence.windows).slice(0, 2);
+  const reference = record(evidence.reference);
+  const samples: Record<string, unknown>[] = windows.length
+    ? windows.map((window) => ({
+        ...record(window.sample),
+        window_end: window.window_end,
+      }))
+    : Array.isArray(evidence.samples)
+      ? evidence.samples
+          .filter(
+            (row): row is Record<string, unknown> =>
+              !!row && typeof row === "object" && !Array.isArray(row),
+          )
+          .slice(0, 2)
+      : [];
   const slots = (value: unknown) =>
     Array.isArray(value)
       ? value
@@ -70,6 +78,12 @@ export function CoreAlertEvidence({ event }: { event: CoreAlert }) {
           ? evidence.source_label
           : "未知"}
       </p>
+      {windows.length > 0 && (
+        <p>
+          {text(reference.source)} · {text(reference.reference_date)} ·{" "}
+          <b>{evidencePrice(reference.price)}</b>
+        </p>
+      )}
       {Object.hasOwn(evidence, "reference_price") && (
         <p>
           同日价格参照：<b>{evidencePrice(evidence.reference_price)}</b> ·
@@ -81,7 +95,10 @@ export function CoreAlertEvidence({ event }: { event: CoreAlert }) {
           {samples.map((sample, index) => (
             <section key={index}>
               <h5>
-                第{index + 1}批采样 · {evidencePrice(sample.latest_price)}
+                {text(sample.window_end)
+                  ? `${text(sample.window_end)} 窗口`
+                  : `第${index + 1}批采样`}{" "}
+                · {evidencePrice(sample.latest_price)}
               </h5>
               <dl>
                 <div>

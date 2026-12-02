@@ -969,7 +969,7 @@ def worker_results(*, at=None):
                 (identifier, plan['plan_id'], day, plan['instrument_id'], result['source_snapshot_id'], result['source_sha256'],
                  result['state'], result['observed_at_ms'] or stamp, stamp, digest(result), dumps(result)))
             event = {'type': 'auction_comparison' if result['comparison_allowed'] else 'auction_data_status',
-                'severity': 'risk' if result['state'] in ('below_reference', 'negative_open') else 'watch' if result['comparison_allowed'] else 'data',
+                'severity': 'risk' if result['state'] in ('below_reference', 'negative_open') else 'watch' if result['state'] in ('above_reference', 'positive_open') else 'info' if result['comparison_allowed'] else 'data',
                 'title': f'{plan["name"]} · {result["label"]}', 'detail': result['summary'], 'watch_next': result['watch_next'],
                 'evidence': {'plan_id': plan['plan_id'], 'plan_sha256': plan['content_sha256'], 'basis_date': plan['basis_date'],
                     'source_snapshot_id': result['source_snapshot_id'], 'source_sha256': result['source_sha256'],

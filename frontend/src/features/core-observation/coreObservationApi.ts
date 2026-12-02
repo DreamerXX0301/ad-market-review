@@ -189,6 +189,23 @@ export type CoreAuctionView = {
   run?: CoreRecord | null;
   reason?: string;
 };
+export type CoreIntradayItem = {
+  candidate_id: string;
+  instrument_id: string;
+  name: string;
+  primary_judgment: string | null;
+  mode: "breakout" | "holding" | null;
+  key_level: { price: number; source: string; reference_date: string } | null;
+  defense_level: {
+    price: number;
+    source: string;
+    reference_date: string;
+  } | null;
+  latest_sample: { latest_price: number; slot_key: string } | null;
+  distance_pct: number | null;
+  state: "waiting" | "triggered" | "invalidated_today" | "unverified";
+  reason: string | null;
+};
 export type CoreObservationView = {
   version: string;
   date: string;
@@ -239,6 +256,11 @@ export type CoreObservationView = {
   source?: CoreRecord;
   reason?: string;
   briefing?: CoreBriefing;
+  intraday_5m?: {
+    date: string;
+    latest_window_end: string | null;
+    items: CoreIntradayItem[];
+  };
   auction?: CoreAuctionView;
 };
 export type PoolResponse = {

@@ -295,6 +295,10 @@ def test_default_engine_session_binds_today_target_and_yesterday_facts(env,monke
     view=client.get(BASE,params={'date':day}).json();candidate=view['candidates'][0]
     assert view['kind']=='session_plan' and view['date']==day and view['basis_date']==basis
     assert candidate['quote']['date']==candidate['facts']['basis_date']==candidate['analysis']['basis_date']==basis
+    assert candidate['primary_judgment']['basis_date'] == basis
+    assert candidate['intraday_5m_action_check'] == {
+        'basis_date': basis, 'trade_date': day, 'coverage_known': True, 'action_dates': []}
+
     assert candidate['plan']['generated_date']==candidate['plan']['target_date']==day
     assert candidate['plan']['source_date']==basis and view['close_result'] is None
     assert all(row['date']<=basis for row in candidate['history'])

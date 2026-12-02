@@ -257,12 +257,10 @@ def _revision(connection, selected, current):
         WHERE key='core-observation-sampling-v1' AND json_valid(value_json)''').fetchone()
     if selected==current and enabled and enabled[0]==1:
         stamp=now_ms()
-        # Even when a new batch never arrives, the previous minute must expire
-        # in the browser. This is a clock transition, not a market quote read.
-        from app.services.core_observation_sampling import SLOT_POSITIONS
+        from app.services.core_observation_intraday import windows_at
         observed=datetime.fromtimestamp(stamp/1000,CHINA)
-        clock_key=(observed.strftime('%H:%M') if observed.date().isoformat()==selected
-                   and observed.weekday()<5 and observed.strftime('%H:%M') in SLOT_POSITIONS else None)
+        windows=windows_at(connection,selected,observed) if observed.weekday()<5 else []
+        clock_key=windows[-1][0] if windows else None
         alive=connection.execute('''SELECT CASE WHEN json_type(value_json,'$.at_ms') IN ('integer','real')
             AND json_extract(value_json,'$.at_ms') BETWEEN ? AND ? THEN 1 ELSE 0 END
             FROM platform_setting WHERE key='worker_heartbeat' AND json_valid(value_json)''',(stamp-90000,stamp)).fetchone()
@@ -286,7 +284,9 @@ def _revision(connection, selected, current):
         'basis':basis,'discovery':discovery,'today_pool':_revision_pool(connection,current),
         'selected_pool':_revision_pool(connection,selected) if selected!=current else None,
         'settings':settings,'calendar':calendar,'batches':batches,'last_batch':list(last) if last else None,
-        'samples':samples,'session_closed':session_closed,'sampling_liveness':liveness})
+        'samples':samples,'alerts':connection.execute('''SELECT coalesce(max(sequence),0)
+            FROM core_observation_alert_event WHERE trade_date=? AND type='core_5m_trigger' ''',(selected,)).fetchone()[0],
+        'session_closed':session_closed,'sampling_liveness':liveness})
 
 
 def read_revision(day=None):
@@ -530,6 +530,10 @@ def read_view(day=None):
     current = today()
     selected = valid_day(day) if day is not None else current
     from app.services.intraday_monitor import _head
+    from app.services import core_observation_intraday as intraday
+    from app.services import core_observation_sampling as sampling_service
+    from app.services.core_observation_alerts import _source_db_ready
+    observed = datetime.fromtimestamp(now_ms()/1000, CHINA)
     with connect() as connection:
         connection.execute('BEGIN')
         date_sql = 'SELECT trade_date AS day FROM core_observation_snapshot UNION SELECT session_date AS day FROM core_observation_session_plan'
@@ -554,6 +558,31 @@ def read_view(day=None):
         preparation=json.loads(runtime_row[0]) if runtime_row else None
         revision=_revision(connection,selected,current)
         attention=attention_candidates(connection,selected,pool=pool)
+        active = unavailable = None
+        members = []
+        if selected == current:
+            config = sampling_service._config(connection)
+            selection = sampling_service._selection_projection(connection, config, selected)
+            members = selection['selection_members']
+            if not config['enabled'] or not members:
+                members = [p for p in attention if p['scope'] == 'mainboard_core'
+                           and p.get('system_observation_priority') == 'focus'][:sampling_service.MAX_STOCKS]
+            if not session_closed:
+                calendar = sampling_service._calendar(connection, selected)
+                if not config['enabled']:
+                    unavailable = '盘中采样未开启'
+                elif not calendar:
+                    unavailable = ('今日休市' if sampling_service._calendar(connection, selected, include_closed=True)
+                                   else '当日交易日历待核验')
+                elif not _source_db_ready(connection):
+                    unavailable = '采样来源待就绪'
+                elif session and (not head or (head['market_snapshot_id'], head['primary_snapshot_id']) !=
+                                  (session['market_snapshot_id'], session['primary_snapshot_id'])):
+                    unavailable = '冻结计划的行情依据已变化'
+                else:
+                    frozen_members = [{k: v for k, v in member.items() if k != 'name'} for member in selection['selection_members']]
+                    active = (config, sampling_service._source_signature(connection), calendar['source_sha256'], frozen_members)
+        intraday_5m = intraday.project(connection, selected, observed, session, members, active=active, unavailable=unavailable)
     from app.services.core_observation_sampling import read_status
     from app.services.core_observation_auction import read_view as read_auction
     auction=read_auction(selected)
@@ -566,6 +595,7 @@ def read_view(day=None):
     common = {'date': selected, 'today':current, 'revision':revision, 'available_dates': dates, 'available_date_count': date_count,
               'available_dates_complete': date_count <= len(dates), 'today_pool': today_pool,
               'today_pool_date': current, 'research_pool': pool, 'sampling': sampling, 'auction':auction,
+              'intraday_5m': intraday_5m,
               'attention_selection':{'homepage_limit':5,'minute_limit':5,
                 'focus_count':sum(p.get('system_observation_priority')=='focus' for p in attention),
                 'candidate_count':sum(p.get('attention_assessment',{}).get('state')=='candidate' for p in attention),

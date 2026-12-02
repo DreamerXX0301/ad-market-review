@@ -322,6 +322,7 @@ def prepare_core_observation(market, head, *, guard, reasoner=None, allow_discov
     frozen['discovery_source_guard'] = discovery_context.get('source_guard')
     day, observed_day = head['business_date'], frozen['date']
     session = frozen.get('kind') == 'session_plan'
+    from app.services.core_observation_alert_rules import VERSION as intraday_version
     plan_calendar = (frozen.get('next_session_calendar_proof') or {}).get('receipt')
     engine_file = Path(__file__).with_name('core_observation_engine.py')
     from app.core import hash_file
@@ -353,6 +354,8 @@ def prepare_core_observation(market, head, *, guard, reasoner=None, allow_discov
                                  'metadata_cache_sha256':metadata_sha, 'evaluation_version':EVALUATION_VERSION,
                                  'attention_policy_version':attention_version,'attention_policy_sha256':attention_sha,
                                  'classification':classification_source,'auction_summary_sha256':auction_sha})
+    if session:
+        source_fingerprint = digest({'source': source_fingerprint, 'intraday_version': intraday_version})
     if reasoner is None and not _projection_only:
         # Source SHA closure is verified first; no history/metrics work on hits.
         with connect() as connection:
@@ -462,6 +465,11 @@ def prepare_core_observation(market, head, *, guard, reasoner=None, allow_discov
             'evidence_scope': '人工研究身份与固定行情事实分开；当前ST身份不能当指定日历史身份。',
             'participation_eligible': False,
             'participation_reason': '尚未冻结真实交易计划；没有竞价/分钟确认与持仓成交资料。'})
+        if session:
+            candidates[-1]['intraday_5m_action_check'] = {
+                'basis_date': day, 'trade_date': observed_day, 'coverage_known': action_known,
+                'action_dates': sorted({a['date'] for a in actions if day < a['date'] <= observed_day}) if action_known else None,
+            }
     payload = {'version': domain.VERSION, 'date': observed_day, 'basis_date': day, 'market_snapshot_id': selected['market_snapshot_id'],
         'source_fingerprint': source_fingerprint, 'candidates': candidates,
         'mainboard_core': [c['instrument_id'] for c in candidates if c['scope'] == 'mainboard_core'],

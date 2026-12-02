@@ -141,7 +141,7 @@ export default function CoreSamplingStatus({
         <CoreStatusMark tone={summary.statusTone}>
           {summary.label}
         </CoreStatusMark>
-        <CoreStatusMark tone="unknown">信号未核验</CoreStatusMark>
+        <span>最近收口 {view.intraday_5m?.latest_window_end || "—"}</span>
         {text(sampling.state) === "historical" && <span>历史留存</span>}
         {["disabled", "not_enabled"].includes(text(sampling.state)) &&
           summary.executed && <span>当前采样已关闭</span>}
@@ -232,7 +232,7 @@ export default function CoreSamplingStatus({
                         }
                       >
                         {sample.current_valid === true
-                          ? "当前分钟样本有效"
+                          ? "最近窗口内样本有效"
                           : "当前样本待核验"}
                       </CoreStatusMark>
                     </div>

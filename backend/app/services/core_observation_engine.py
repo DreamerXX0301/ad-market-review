@@ -465,6 +465,22 @@ def _judgment_condition(text, level=None):
         'confirmation': 'daily_close' if level else 'evidence_required'}
 
 
+def _frozen_levels(analysis, evidence_day, stage_for_levels):
+    levels = []
+    for level in (analysis.get('falsification') or [])[:32]:
+        if (isinstance(level, dict) and _positive(level.get('price')) and _day(level.get('reference_date'))
+                and evidence_day is not None and level['reference_date'] <= evidence_day):
+            levels.append({key: deepcopy(level.get(key)) for key in ('scope', 'price', 'reference_date', 'status', 'condition')})
+    failure_reference = stage_for_levels.get('failure_reference') or {}
+    if (failure_reference.get('state') == 'verified' and failure_reference.get('anchor') == evidence_day
+            and _positive(failure_reference.get('price')) and _day(failure_reference.get('source_date'))
+            and failure_reference['source_date'] <= evidence_day):
+        levels.insert(0, {'scope': '原失败修复', 'price': failure_reference['price'],
+            'reference_date': failure_reference['source_date'], 'status': '原轮次冻结参照，修复保持另验',
+            'condition': '旧失败后须取得独立收复保持证据；不以新一日较低参照替换原失败价位。'})
+    return levels
+
+
 def _primary_judgment(item, analysis, levels, basis, day, *, verified):
     """Choose one daily research question; never compare live raw/old adjusted prices."""
     quote = _quote(item.get('quote'), basis) if verified else None
@@ -679,19 +695,8 @@ def build_observation_briefing(view, *, basis_snapshot=None, discovery=None, sam
             stage_code = 'unknown'
         else:
             suggested = {}
-        levels = []
-        for level in (analysis.get('falsification') or [])[:32]:
-            if (isinstance(level, dict) and _positive(level.get('price')) and _day(level.get('reference_date'))
-                    and evidence_day is not None and level['reference_date'] <= evidence_day):
-                levels.append({key: deepcopy(level.get(key)) for key in ('scope', 'price', 'reference_date', 'status', 'condition')})
         stage_for_levels = (analysis.get('stage') or {}) if no_snapshot else system_stage
-        failure_reference = stage_for_levels.get('failure_reference') or {}
-        if (failure_reference.get('state') == 'verified' and failure_reference.get('anchor') == evidence_day
-                and _positive(failure_reference.get('price')) and _day(failure_reference.get('source_date'))
-                and failure_reference['source_date'] <= evidence_day):
-            levels.insert(0, {'scope': '原失败修复', 'price': failure_reference['price'],
-                'reference_date': failure_reference['source_date'], 'status': '原轮次冻结参照，修复保持另验',
-                'condition': '旧失败后须取得独立收复保持证据；不以新一日较低参照替换原失败价位。'})
+        levels = _frozen_levels(analysis, evidence_day, stage_for_levels)
         by_scope = {level['scope']: level for level in levels}
         repair_level, floor, trend = by_scope.get('原失败修复') or by_scope.get('修复'), by_scope.get('结构'), by_scope.get('趋势')
         peers = [{'instrument_id': p['instrument_id'], 'name': p.get('name') or p['instrument_id'],
@@ -951,6 +956,9 @@ def build_observation_snapshot(day, candidates, market, calendar, *, source=None
         analysis['stage'] = stage
         analysis['stabilization'] = _stabilization_observation(item, basis, days, stage)
         item['analysis'] = analysis
+        if source.get('kind') == 'session_plan':
+            levels = _frozen_levels(analysis, basis, stage.get('automatic_assessment') or stage)
+            item['primary_judgment'] = _primary_judgment(item, analysis, levels, basis, day, verified=True)
         item['plan'] = _plan(item, day, basis, days, analysis, peers, source)
         item['history'] = [history[d] for d in sorted(history)][-8:]
         item['history_scope'] = '最近8个实际报价；完整K线从原不可变行情接口按basis_date打开。'

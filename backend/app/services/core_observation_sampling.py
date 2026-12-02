@@ -785,6 +785,8 @@ def read_status(day=None):
         calendar_state = 'ready' if calendar_ready else 'closed' if _calendar(connection, day, include_closed=True) else 'unknown'
         execution = _execution_summary(connection, day, observed, samples,
             enabled=config['enabled'], calendar_state=calendar_state)
+        from app.services.core_observation_intraday import windows_at
+        windows = windows_at(connection, day, observed)
         calendar_auth = monitor._json(connection, CALENDAR_AUTH_KEY, {})
         attempt = monitor._json(connection, CALENDAR_ATTEMPT_KEY, {})
         state, reason = 'disabled', '核心分钟验证未启用；读取页面不采集行情'
@@ -799,21 +801,21 @@ def read_status(day=None):
                     state, reason = 'validation_only', acceptance()['reason']
                 except ValueError as error:
                     state, reason = 'blocked', str(error)
-    expected_slot = observed.strftime('%H:%M') if observed.weekday() < 5 and observed.strftime('%H:%M') in SLOT_POSITIONS else None
     if state == 'historical':
         fresh, fresh_label = 'historical', '历史证据，不表示当前行情'
     elif state in ('disabled', 'blocked', 'waiting_pool'):
         fresh, fresh_label = state, reason
-    elif expected_slot is None:
-        fresh, fresh_label = 'outside_sampling_minute', '当前不在核心采样分钟，保留原样本'
-    elif not latest or latest['slot_key'] != expected_slot:
-        fresh, fresh_label = 'missing_current_minute', '缺少当前分钟样本，不能沿用旧价作连续确认'
+    elif not latest:
+        fresh, fresh_label = 'waiting_sample', '尚无采样批次'
     elif latest['status'] in ('queued', 'running'):
-        fresh, fresh_label = 'pending', '当前分钟仍待采样核验'
+        fresh, fresh_label = 'pending', '最近批次等待接收'
     elif latest['status'] in ('succeeded', 'partial'):
-        fresh, fresh_label = 'current', '当前分钟已留存样本，逐股核验状态另列'
+        fresh, fresh_label = 'current', '最近批次已留存'
     else:
-        fresh, fresh_label = 'unknown', '当前分钟采样未完成，保持未知'
+        fresh, fresh_label = 'unknown', '最近批次未取得有效采样'
+    current_window = not windows or (latest and latest['slot_key'] >= windows[-1][1][0])
+    if fresh == 'current' and not current_window:
+        fresh, fresh_label = 'retained', '最近收口窗口缺有效批次，保留原样本'
     public_samples = []
     for row in samples:
         quote, original_state = json.loads(row['quote_json']), json.loads(row['state_json'])
@@ -821,7 +823,7 @@ def read_status(day=None):
             'current_valid': fresh == 'current' and original_state.get('valid') is True,
             'current_reason': original_state.get('reason') if fresh == 'current' else fresh_label})
     return {'date': day, 'state': state, 'reason': reason, 'settings': config, **selection, 'acceptance': acceptance(),
-        'freshness': {'state': fresh, 'label': fresh_label, 'expected_slot_key': expected_slot,
+        'freshness': {'state': fresh, 'label': fresh_label, 'expected_slot_key': None,
             'last_slot_key': latest['slot_key'] if latest else None},
         'calendar_ready': calendar_ready, 'calendar_state': calendar_state,
         'calendar_preparation': {'task_id': calendar_auth.get('job_id'), 'state': calendar_auth.get('state'),
