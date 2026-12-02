@@ -9,6 +9,7 @@ export type MonitorType = {
 export type MonitorTypeOption = MonitorType & { count: number };
 
 export const MONITOR_EVENTS_OPEN = "workbench-open-monitor-events";
+export const MONITOR_BELL_READ = "workbench-monitor-bell-read";
 export const MONITOR_STRENGTH_TYPES = ["support_reclaim", "pressure_breakout"];
 
 export const MONITOR_LEGACY_TYPES = [

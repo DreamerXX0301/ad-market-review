@@ -164,7 +164,7 @@ const StockCompactMetrics = new Function(
   "tone",
   compactComponent + ";return StockCompactMetrics;",
 )(jsx, jsxs, stockExtraMetrics, stockHeaderQuote, num, percent, tone);
-const { stockNavigationPosition } = await import(
+const { stockChartDates, stockNavigationPosition } = await import(
   module(await readTs("./stockNavigation.ts"))
 );
 let loaded = null,
@@ -193,6 +193,7 @@ const scopeValues = {
     payload?.instrument?.instrument_id === symbol &&
     (payload.as_of || payload.data_date) === observed,
   stockNavigationPosition,
+  stockChartDates,
   useStockEventBaseline: () => ({}),
   StockHeaderQuote,
   CandleChart: ({ controlledPeriod }) =>

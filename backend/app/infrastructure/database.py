@@ -9,6 +9,7 @@ from typing import Iterator
 from .config import data_dir, sqlite_path, published_dir, raw_dir, work_dir
 from .storage import hash_file, now_ms
 MIGRATIONS_DIR = Path(__file__).resolve().parents[1] / "migrations"
+SCHEMA_VERSION = max(int(path.name.split("_", 1)[0]) for path in MIGRATIONS_DIR.glob("[0-9]*.sql"))
 EVENT_CALENDAR_INSTALL_DEFAULT = "official-event-calendar-install-default-v1"
 _ready = {}
 _ready_lock = threading.RLock()
