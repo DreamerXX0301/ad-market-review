@@ -134,6 +134,7 @@ const openStockFromList = evaluate(openStockExpression, {
   createStockNavigation,
   trackingEventBaseline,
   tab: "active",
+  substate: "resistance_watch",
   strategyId: "",
   triggered: false,
   topicIds: [],
@@ -310,6 +311,7 @@ const contaminatedGroups = orderedGroups.map((group) => ({
 const untouchedGroups = structuredClone(contaminatedGroups);
 const parentChartHandler = evaluate(parentChartExpression.getText(ast), {
   createStockNavigation,
+  substate: "resistance_watch",
   browseData: { business_date: businessDate },
   onStock(id, selectedRound, navigation) {
     opened = { id, round: selectedRound, navigation };
@@ -338,6 +340,7 @@ assert.deepEqual(
 );
 const parentScope = JSON.parse(parentOpened.navigation.scopeKey);
 assert.equal(parentScope.view, "stocks");
+assert.equal(parentScope.substate, "resistance_watch");
 assert.equal(parentScope.businessDate, businessDate);
 assert.deepEqual(
   parentScope.ids,

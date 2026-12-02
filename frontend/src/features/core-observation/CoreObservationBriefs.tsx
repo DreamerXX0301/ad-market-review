@@ -72,10 +72,12 @@ export function CoreCandidateBrief({
   view,
   instrumentId,
   period,
+  showSummary = true,
 }: {
   view: CoreObservationView;
   instrumentId: string;
   period: CoreBriefingPeriod;
+  showSummary?: boolean;
 }) {
   const item = systemObservationFor(view, instrumentId, period);
   if (!text(item.instrument_id)) return null;
@@ -110,7 +112,9 @@ export function CoreCandidateBrief({
           已降级或退出重点，继续复核原失败与风险；不恢复重点身份。
         </p>
       )}
-      <CorePrimarySummary item={item} date={view.date} period={period} />
+      {showSummary && (
+        <CorePrimarySummary item={item} date={view.date} period={period} />
+      )}
       <details className="core-selected-evidence">
         <summary>展开判断依据与原始观察记录</summary>
         <CoreBriefEvidence item={item} date={view.date} />

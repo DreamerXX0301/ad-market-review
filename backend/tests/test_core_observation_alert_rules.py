@@ -58,6 +58,16 @@ def test_unknown_actions_or_disagreeing_raw_prior_close_are_unverified(change, p
     assert state['distance_pct'] is None
 
 
+@pytest.mark.parametrize('previous,verified', [(10, True), (10.005, True), (9.995, True),
+    (9.994, False), (10.006, False), (None, False), (0, False)])
+def test_legacy_action_check_requires_matching_raw_previous_close(previous, verified):
+    result = evaluate('09:40', {'09:34': 11.2, '09:39': 11.3}, action=None, previous=previous)
+    assert result['state'] == ('triggered' if verified else 'unverified')
+    assert result['action_verification'] == ('previous_close_agreement' if verified else None)
+    assert result['reason'] == (None if verified else rules.ACTION_REASON)
+    assert evaluate('09:40', {'09:39': 11.3}, action={})['reason'] == rules.ACTION_REASON
+
+
 def test_breakout_uses_closest_unreclaimed_reference_and_latest_sample_in_window():
     values = {'09:30': 11.8, '09:34': 11.005, '09:39': 11.6, '09:44': 11.7}
     assert evaluate('09:35', values)['close_5m'] == 11.005

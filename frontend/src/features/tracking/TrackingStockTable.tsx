@@ -4,12 +4,21 @@ import { ChevronDown, ChevronRight } from "lucide-react";
 import type { Row } from "../../lib/api";
 import { num, percent, tone } from "../../lib/format";
 import { Badge, Table } from "../../components/UI";
+import type { TrackingSubstate } from "./trackingStockGroups";
 import "./TrackingStockTable.css";
+
+function formatRange(values: number[], digits: number) {
+  const [lower, upper] = values;
+  return lower === upper
+    ? num(lower, digits)
+    : `${num(lower, digits)}–${num(upper, digits)}`;
+}
 
 /** An observation row never chooses one strategy's entry price or policy. */
 export default function TrackingStockTable({
   groups,
   businessDate,
+  substate = "normal",
   renderRoundTable,
   hasFilters,
   onResetFilters,
@@ -17,6 +26,7 @@ export default function TrackingStockTable({
 }: {
   groups: Row[];
   businessDate?: string;
+  substate?: TrackingSubstate;
   renderRoundTable: (rounds: Row[], orderedGroups: Row[]) => ReactNode;
   hasFilters: boolean;
   onResetFilters?: () => void;
@@ -98,6 +108,13 @@ export default function TrackingStockTable({
                     </span>
                   )}
                 </div>
+                {row.other_substates?.map(
+                  ({ label, count }: { label: string; count: number }) => (
+                    <small className="muted" key={label}>
+                      另有 {count} 轮{label}
+                    </small>
+                  ),
+                )}
               </div>
             ),
           },
@@ -146,18 +163,41 @@ export default function TrackingStockTable({
               </div>
             ),
           },
-          {
-            key: "triggered_round_count",
-            title: "今日提醒轮次",
-            render: (value, row) =>
-              value > 0 ? (
-                <Badge tone="warn">
-                  {value} / {row.round_count} 轮有记录
-                </Badge>
-              ) : (
-                <span className="muted">0 / {row.round_count} 轮有记录</span>
-              ),
-          },
+          substate === "normal"
+            ? {
+                key: "triggered_round_count",
+                title: "今日提醒轮次",
+                render: (value, row) =>
+                  value > 0 ? (
+                    <Badge tone="warn">
+                      {value} / {row.round_count} 轮有记录
+                    </Badge>
+                  ) : (
+                    <span className="muted">
+                      0 / {row.round_count} 轮有记录
+                    </span>
+                  ),
+              }
+            : {
+                key: "silent_range",
+                title: "冻结价区 / 剩余期限",
+                sortable: false,
+                render: (range) => (
+                  <div className="tracking-stock-entry-range">
+                    <span>
+                      冻结{substate === "level_watch" ? "支撑" : "压力"}{" "}
+                      {range?.zone
+                        ? `${formatRange(range.zone, 2)} 元${range.zone_partial ? "（部分轮次）" : ""}`
+                        : "待核验"}
+                    </span>
+                    <small>
+                      {range?.sessions
+                        ? `剩余 ${formatRange(range.sessions, 0)} 日${range.sessions_partial ? "（部分轮次）" : ""}`
+                        : "剩余跟踪交易日未知"}
+                    </small>
+                  </div>
+                ),
+              },
           {
             key: "actions",
             title: "策略轮次",
@@ -201,9 +241,17 @@ export default function TrackingStockTable({
           ) : null
         }
         emptyTitle={hasFilters ? "没有匹配的跟踪股票" : "还没有跟踪中的股票"}
-        emptyAction={onResetFilters && (
-          <button type="button" className="btn small" onClick={onResetFilters}>清空跟踪筛选</button>
-        )}
+        emptyAction={
+          onResetFilters && (
+            <button
+              type="button"
+              className="btn small"
+              onClick={onResetFilters}
+            >
+              清空跟踪筛选
+            </button>
+          )
+        }
         emptyDescription={
           hasFilters
             ? "可切换策略或调整搜索及筛选条件。"

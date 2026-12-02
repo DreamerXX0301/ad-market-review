@@ -47,7 +47,12 @@ import { trackingPriceContext } from "./trackingPricePresentation";
 import { trackingBrowseRows } from "./trackingBrowseView";
 import TrackingTabs from "./TrackingTabs";
 import TrackingStockTable from "./TrackingStockTable";
-import { groupTrackingStocks } from "./trackingStockGroups";
+import {
+  groupTrackingStocks,
+  trackingSubstates,
+  trackingSubstateStats,
+} from "./trackingStockGroups";
+import type { TrackingSubstate } from "./trackingStockGroups";
 import WatchlistButton from "../watchlist/WatchlistButton";
 import HotBrowseFilter, {
   HotBrowseBadge,
@@ -160,13 +165,6 @@ const policyFields = [
     operators: [">=", "<=", ">", "<"],
   },
 ];
-const trackingSubstates = [
-  ["normal", "正常"],
-  ["level_watch", "破位观察"],
-  ["resistance_watch", "压力震荡"],
-] as const;
-type TrackingSubstate = (typeof trackingSubstates)[number][0];
-
 function TrackingSubstateBadge({ row }: { row: Row }) {
   const watch = row.silent_watch;
   const kind = row.tracking_substate;
@@ -523,7 +521,6 @@ function StockTracking({
   const query = new URLSearchParams({
     view: "browse",
     status: tab === "active" ? "tracking" : "history",
-    triggered_only: String(tab === "active" && triggered),
   });
   if (strategyId) query.set("strategy_id", strategyId);
   const roundPath = tab === "alerts" ? null : `/tracking-rounds?${query}`;
@@ -548,21 +545,24 @@ function StockTracking({
     () => new Map(projection.rows.map((row) => [row[navigationId], row])),
     [projection.rows, navigationId],
   );
-  let records = projection.rows;
-  if (tab !== "alerts")
-    records = records.filter(
-      (row) => (row.status === "tracking") === (tab === "active"),
-    );
-  const substateCounts = Object.fromEntries(
-    trackingSubstates.map(([kind]) => [
-      kind,
-      records.filter((row) => (row.tracking_substate || "normal") === kind)
-        .length,
-    ]),
+  const scopedRecords = useMemo(
+    () => tab === "alerts"
+      ? projection.rows
+      : projection.rows.filter(
+          (row) => (row.status === "tracking") === (tab === "active"),
+        ),
+    [tab, projection.rows],
   );
+  const substateStats = useMemo(
+    () => trackingSubstateStats(tab === "active" ? scopedRecords : []),
+    [tab, scopedRecords],
+  );
+  let records = scopedRecords;
   if (tab === "active")
     records = records.filter(
-      (row) => (row.tracking_substate || "normal") === substate,
+      (row) =>
+        (row.tracking_substate || "normal") === substate &&
+        (!triggered || substate !== "normal" || row.alerts?.length > 0),
     );
   records = records.filter((row) => matchesTrackingText(row, stockQuery));
   const checked = records.map((row) => ({
@@ -588,8 +588,11 @@ function StockTracking({
   );
   const rows = hotFilter.rows;
   const stockGroups = useMemo(
-    () => groupTrackingStocks(rows, browseData?.business_date),
-    [rows, browseData?.business_date],
+    () =>
+      tab === "active"
+        ? groupTrackingStocks(rows, browseData?.business_date, substate, substateStats.byStock)
+        : [],
+    [tab, rows, browseData?.business_date, substate, substateStats.byStock],
   );
   const hasFilters = Boolean(
     strategyId ||
@@ -677,6 +680,7 @@ function StockTracking({
       source: "tracking",
       scopeKey: JSON.stringify({
         view: "stocks",
+        substate,
         businessDate: browseData?.business_date,
         ids: chartRows.map((row) => row.instrument_id),
       }),
@@ -706,6 +710,7 @@ function StockTracking({
         source: "tracking",
         scopeKey: JSON.stringify({
           tab,
+          substate: tab === "active" ? substate : null,
           strategyId,
           navigationStrategyId: navigationStrategyId || null,
           triggered,
@@ -1043,7 +1048,7 @@ function StockTracking({
               history: browseData?.counts?.history,
             }}
           />
-          {tab === "active" && substate === "normal" && (
+          {tab === "active" && (
             <div
               className="tracking-list-mode"
               role="group"
@@ -1067,7 +1072,7 @@ function StockTracking({
               </button>
             </div>
           )}
-          {tab === "active" && (
+          {tab === "active" && substate === "normal" && (
             <label className="checkbox-label">
               <input
                 type="checkbox"
@@ -1087,13 +1092,17 @@ function StockTracking({
                   key={kind}
                   type="button"
                   aria-pressed={substate === kind}
+                  title={`${substateStats.stocks[kind].size} 只股票 · ${substateStats.counts[kind]} 轮`}
                   className={`btn small ${substate === kind ? "primary" : ""}`}
                   onClick={() => {
                     setSubstate(kind);
                     setTriggered(false);
                   }}
                 >
-                  {label} {substateCounts[kind]}
+                  {label}{" "}
+                  {listMode === "stocks"
+                    ? `${substateStats.stocks[kind].size} 只`
+                    : `${substateStats.counts[kind]} 轮`}
                 </button>
               ))}
             </div>
@@ -1243,9 +1252,10 @@ function StockTracking({
             }
             onStockNavigate={openStockFromList}
           />
-        ) : tab === "active" && substate === "normal" && listMode === "stocks" ? (
+        ) : tab === "active" && listMode === "stocks" ? (
           <TrackingStockTable
             groups={stockGroups}
+            substate={substate}
             businessDate={browseData?.business_date}
             hasFilters={hasFilters}
             onResetFilters={hasFilters ? resetFilters : undefined}

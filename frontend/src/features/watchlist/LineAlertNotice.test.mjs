@@ -320,7 +320,41 @@ test("badge units stay in stocks and the daily badge appears only with both swit
   assert.equal(button(s.render(), "盘中机会")["aria-pressed"], true);
   assert.equal(button(s.render(), "全部标已读").disabled, true);
   s.data[BELL] = { ...live, unread_stock_count: 105 };
-  assert.match(renderToStaticMarkup(s.render()), /is-unread[^>]*>99\+只/);
+  assert.match(
+    renderToStaticMarkup(s.render()),
+    /line-alert-notice-label[^>]*>未读<\/span><b class="line-alert-notice-badge is-unread"[^>]*>99\+只/,
+  );
+});
+
+test("the trigger reserves inline space for the badge and the popover aligns the read action", async (t) => {
+  const css = await fs.readFile(
+    new URL("./LineAlertNotice.css", import.meta.url),
+    "utf8",
+  );
+  assert.match(
+    css,
+    /\.has-daily\s*\{\s*width: auto;\s*min-width: unset;\s*height: 34px;\s*padding: 0 10px;\s*gap: 6px;/,
+  );
+  const badge = css.match(
+    /\.line-alert-notice-trigger > \.line-alert-notice-badge\s*\{([^}]+)\}/,
+  )?.[1];
+  assert.match(badge, /position: static;\s*display: inline-flex;/);
+  assert.doesNotMatch(badge, /(?:right|top):/);
+  assert.match(
+    css,
+    /button\[aria-pressed="true"\][^}]+background: var\(--blue-bg\)/,
+  );
+  assert.match(
+    css,
+    /\.line-alert-stock-heading > \.btn\s*\{[^}]+margin-left: auto;/,
+  );
+  const s = fixture(t);
+  button(s.render(), "行情提醒 · 未读盘中机会 1 只").onClick();
+  const html = renderToStaticMarkup(s.render());
+  assert.match(
+    html,
+    /line-alert-stock-heading.*line-alert-stock-link.*合成甲.*合成甲标已读.*line-alert-stock-sources/,
+  );
 });
 
 test("individual and all-day acknowledgement send precise payloads and refresh both sources", async (t) => {

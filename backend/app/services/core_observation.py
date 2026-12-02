@@ -560,29 +560,34 @@ def read_view(day=None):
         attention=attention_candidates(connection,selected,pool=pool)
         active = unavailable = None
         members = []
-        if selected == current:
+        replay = (intraday.replay_context(connection, selected, observed, session, VERSION)
+                  if session_closed or selected < current else None)
+        intraday_session = session
+        if replay is not None:
+            intraday_session, members = replay
+        elif selected == current and not session_closed:
             config = sampling_service._config(connection)
             selection = sampling_service._selection_projection(connection, config, selected)
             members = selection['selection_members']
             if not config['enabled'] or not members:
                 members = [p for p in attention if p['scope'] == 'mainboard_core'
                            and p.get('system_observation_priority') == 'focus'][:sampling_service.MAX_STOCKS]
-            if not session_closed:
-                calendar = sampling_service._calendar(connection, selected)
-                if not config['enabled']:
-                    unavailable = '盘中采样未开启'
-                elif not calendar:
-                    unavailable = ('今日休市' if sampling_service._calendar(connection, selected, include_closed=True)
-                                   else '当日交易日历待核验')
-                elif not _source_db_ready(connection):
-                    unavailable = '采样来源待就绪'
-                elif session and (not head or (head['market_snapshot_id'], head['primary_snapshot_id']) !=
-                                  (session['market_snapshot_id'], session['primary_snapshot_id'])):
-                    unavailable = '冻结计划的行情依据已变化'
-                else:
-                    frozen_members = [{k: v for k, v in member.items() if k != 'name'} for member in selection['selection_members']]
-                    active = (config, sampling_service._source_signature(connection), calendar['source_sha256'], frozen_members)
-        intraday_5m = intraday.project(connection, selected, observed, session, members, active=active, unavailable=unavailable)
+            calendar = sampling_service._calendar(connection, selected)
+            if not config['enabled']:
+                unavailable = '盘中采样未开启'
+            elif not calendar:
+                unavailable = ('今日休市' if sampling_service._calendar(connection, selected, include_closed=True)
+                               else '当日交易日历待核验')
+            elif not _source_db_ready(connection):
+                unavailable = '采样来源待就绪'
+            elif session and (not head or (head['market_snapshot_id'], head['primary_snapshot_id']) !=
+                              (session['market_snapshot_id'], session['primary_snapshot_id'])):
+                unavailable = '冻结计划的行情依据已变化'
+            else:
+                frozen_members = [{k: v for k, v in member.items() if k != 'name'} for member in selection['selection_members']]
+                active = (config, sampling_service._source_signature(connection), calendar['source_sha256'], frozen_members)
+        intraday_5m = intraday.project(connection, selected, observed, intraday_session, members,
+                                       active=active, unavailable=unavailable, replay=replay is not None)
     from app.services.core_observation_sampling import read_status
     from app.services.core_observation_auction import read_view as read_auction
     auction=read_auction(selected)
