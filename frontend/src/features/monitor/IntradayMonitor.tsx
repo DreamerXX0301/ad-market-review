@@ -35,6 +35,7 @@ import {
   matchesMonitorEventType,
   monitorEventFilter,
   monitorTypeKey,
+  monitorVolumePace,
 } from "./monitorTypes";
 import { useMonitorRefresh } from "./useMonitorRefresh";
 import { MonitorTypeBadge, MonitorTypeFilter } from "./MonitorTypeControls";
@@ -468,14 +469,19 @@ function Evidence({ event }: { event: Row }) {
           value={event.type}
           label={event.title || "盘中提醒"}
         />{" "}
-        · {event.phase === "holding" ? "再次采样仍满足" : "首次观察"}
+        ·{" "}
+        {monitorVolumePace(event.volume_pace)
+          ? "连续两档确认"
+          : event.phase === "holding"
+            ? "再次采样仍满足"
+            : "首次观察"}
       </p>
       <p>
         采样价 {num(event.latest_price, 4)} · 盘中涨幅{" "}
         {percent(event.change_pct)}
       </p>
       <p>
-        首次观察 {monitorTime(event.first_seen_at_ms)} · 再次采样{" "}
+        首次触发 {monitorTime(event.first_seen_at_ms)} · 确认时间{" "}
         {monitorTime(event.confirmed_at_ms)} · 最近观察{" "}
         {monitorTime(event.last_seen_at_ms)}
       </p>
@@ -497,6 +503,19 @@ function Evidence({ event }: { event: Row }) {
               来源批次时间 {monitorTime(source.source_time_ms)} ·
               单股成交时间未知
             </span>
+            {monitorVolumePace(source.evidence?.volume_pace) && (
+              <span>
+                {monitorVolumePace(source.evidence.volume_pace)} · 累计{" "}
+                {num(source.evidence.cumulative_volume, 0)} 股 · 近5日均量{" "}
+                {num(source.evidence.prev_5d_avg_volume, 0)} 股 · 日量占比{" "}
+                {percent(
+                  source.evidence.daily_volume_share == null
+                    ? null
+                    : source.evidence.daily_volume_share * 100,
+                )}{" "}
+                · 交易时段进度 {percent(source.evidence.elapsed_ratio * 100)}
+              </span>
+            )}
             {typeof source.evidence?.reason === "string" && (
               <p>{source.evidence.reason}</p>
             )}
@@ -629,13 +648,16 @@ export default function IntradayMonitor({
   onSector: (group: HeatGroup, asOf: string) => void;
 }) {
   const active = usePageActive();
-  const [view, setView] = useState(initialMonitorView);
-  const needsStocks = ["stocks", "boards", "heat"].includes(view);
-  const needsEvents = view === "events" || view === "heat";
+  const [selectedView, setView] = useState(initialMonitorView);
+  const needsStocks = ["stocks", "boards", "heat"].includes(selectedView);
   const overview = useApi<Row>(
     `${PATH}?view=${needsStocks ? "full" : "summary"}`,
   );
   const data = overview.data;
+  const legacyCoreEnabled = data?.settings?.legacy_core_plan === true;
+  const view =
+    selectedView === "core" && !legacyCoreEnabled ? "events" : selectedView;
+  const needsEvents = view === "events" || view === "heat";
   const day =
     typeof data?.date === "string" && /^\d{4}-\d{2}-\d{2}$/.test(data.date)
       ? data.date
@@ -1214,7 +1236,7 @@ export default function IntradayMonitor({
             <Stat
               label={
                 view === "events" && eventType === "strength"
-                  ? "走强未读提醒（条）"
+                  ? "机会未读提醒（条）"
                   : view === "events" &&
                       (eventType !== "all" || eventOrigin !== "all")
                     ? "当前范围未读提醒（条）"
@@ -1267,25 +1289,27 @@ export default function IntradayMonitor({
                 ["boards", "板况观察"],
                 ["heat", "行业概念"],
                 ["settings", "采集设置"],
-              ].map(([key, title]) => (
-                <button
-                  type="button"
-                  key={key}
-                  className={view === key ? "selected" : ""}
-                  aria-pressed={view === key}
-                  onClick={() => {
-                    setView(key);
-                    setRowJump(undefined);
-                    if (
-                      key !== "heat" &&
-                      !(view === "heat" && key === "stocks")
-                    )
-                      setQuery("");
-                  }}
-                >
-                  {title}
-                </button>
-              ))}
+              ]
+                .filter(([key]) => key !== "core" || legacyCoreEnabled)
+                .map(([key, title]) => (
+                  <button
+                    type="button"
+                    key={key}
+                    className={view === key ? "selected" : ""}
+                    aria-pressed={view === key}
+                    onClick={() => {
+                      setView(key);
+                      setRowJump(undefined);
+                      if (
+                        key !== "heat" &&
+                        !(view === "heat" && key === "stocks")
+                      )
+                        setQuery("");
+                    }}
+                  >
+                    {title}
+                  </button>
+                ))}
               <a className="btn small" href="#core-observation">
                 独立核心观察
               </a>
@@ -1469,6 +1493,7 @@ export default function IntradayMonitor({
                       events.data?.type_counts)
                     : undefined
                 }
+                dayCounts={eventsReady ? events.data?.type_counts : undefined}
                 label="提醒类型"
                 scopeLabel="类型数量按所选监控来源的全天提醒统计。"
               />
@@ -1701,7 +1726,7 @@ export default function IntradayMonitor({
                         rowKey="event_id"
                         rowJump={rowJump}
                         pageSize={20}
-                        initialSort={{ key: "today_change_pct", order: "desc" }}
+                        initialSort={{ key: "first_seen_at_ms", order: "desc" }}
                         showStockCode
                         onStockNavigate={chartAsOf ? openStock : undefined}
                         columns={[
@@ -1716,7 +1741,6 @@ export default function IntradayMonitor({
                                 <MonitorTypeBadge
                                   domain="event"
                                   value={event.type}
-                                  label={event.title}
                                 />
                                 <span className="intraday-monitor-meta-line">
                                   <Badge
@@ -1725,9 +1749,10 @@ export default function IntradayMonitor({
                                     {event.unread ? "未读" : "已读"}
                                   </Badge>{" "}
                                   <Badge>
-                                    {event.phase === "holding"
-                                      ? "再次采样仍满足"
-                                      : "首次观察"}
+                                    {monitorVolumePace(event.volume_pace) ||
+                                      (event.phase === "holding"
+                                        ? "再次采样仍满足"
+                                        : "首次观察")}
                                   </Badge>
                                 </span>
                               </div>
@@ -1749,13 +1774,13 @@ export default function IntradayMonitor({
                           },
                           {
                             key: "first_seen_at_ms",
-                            title: "首次观察",
+                            title: "触发时间",
                             render: (value) => <TableTime value={value} />,
                           },
                           factsColumn,
                           {
                             key: "confirmed_at_ms",
-                            title: "再次满足",
+                            title: "确认时间",
                             render: (value) => <TableTime value={value} />,
                           },
                           {
@@ -1903,6 +1928,14 @@ export default function IntradayMonitor({
                               domain="stock"
                               value={row.state}
                             />
+                            {row.intraday_weakness?.label && (
+                              <span
+                                className="intraday-monitor-meta-line muted"
+                                title="仅作盘中走弱标记，不发提醒；盘后由跟踪价区复核统一处理"
+                              >
+                                <Badge>{row.intraday_weakness.label}</Badge>
+                              </span>
+                            )}
                             {row.reason && (
                               <button
                                 className="intraday-monitor-detail-link intraday-monitor-state-reason"
@@ -2164,7 +2197,7 @@ export default function IntradayMonitor({
                         默认支撑 / 压力价位
                       </label>
                       <p>
-                        两类依据同时满足时合并展示，保留各自的价位、版本与观察时间。
+                        同方向的手动画线与自动区间重叠时，优先采用手动画线。
                       </p>
                     </fieldset>
                     {settingsChanged && (

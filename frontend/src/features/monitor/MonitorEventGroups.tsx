@@ -4,6 +4,7 @@ import { Badge, Table } from "../../components/UI";
 import type { Row } from "../../lib/api";
 import { num, percent, tone } from "../../lib/format";
 import { MonitorTypeBadge } from "./MonitorTypeControls";
+import { monitorVolumePace } from "./monitorTypes";
 import { groupMonitorEvents } from "./monitorEventGrouping";
 import { monitorTodayChangeColumn } from "./MonitorTodayChange";
 import "./MonitorEventGroups.css";
@@ -58,7 +59,7 @@ export default function MonitorEventGroups({
         rows={groups}
         rowKey="instrument_id"
         pageSize={15}
-        initialSort={{ key: "today_change_pct", order: "desc" }}
+        initialSort={{ key: "first_seen_at_ms", order: "desc" }}
         showStockCode
         rowProps={(row) => ({
           className: "monitor-event-group-row",
@@ -93,11 +94,7 @@ export default function MonitorEventGroups({
                 <div>
                   {row.types.map((item: Row) => (
                     <span key={item.type}>
-                      <MonitorTypeBadge
-                        domain="event"
-                        value={item.type}
-                        label={item.title}
-                      />
+                      <MonitorTypeBadge domain="event" value={item.type} />
                       <small>{item.count} 条</small>
                     </span>
                   ))}
@@ -122,13 +119,13 @@ export default function MonitorEventGroups({
                 <span className={tone(row.change_pct)}>
                   {percent(row.change_pct)}
                 </span>
-                <small>{when(row.last_seen_at_ms)} · 提醒时点</small>
+                <small>{monitorVolumePace(row.volume_pace)}</small>
               </div>
             ),
           },
           {
-            key: "last_seen_at_ms",
-            title: "最近记录",
+            key: "first_seen_at_ms",
+            title: "最新触发",
             render: (value) => when(value),
           },
           {
@@ -165,24 +162,18 @@ export default function MonitorEventGroups({
               className="monitor-event-history"
               aria-label={`${row.name}的提醒记录`}
             >
-              <p>
-                同股同类在回落后再次越过、或对应不同价位时会分别留存。以下是当前筛选的记录。
-              </p>
               {row.events.map((event: Row) => (
                 <article key={event.event_id} data-event-id={event.event_id}>
                   <header>
-                    <MonitorTypeBadge
-                      domain="event"
-                      value={event.type}
-                      label={event.title}
-                    />
+                    <MonitorTypeBadge domain="event" value={event.type} />
                     <Badge tone={event.unread ? "warn" : "neutral"}>
                       {event.unread ? "未读" : "已读"}
                     </Badge>
                     <span>
-                      {event.phase === "holding"
-                        ? "再次采样仍满足"
-                        : "首次观察"}
+                      {monitorVolumePace(event.volume_pace) ||
+                        (event.phase === "holding"
+                          ? "再次采样仍满足"
+                          : "首次观察")}
                     </span>
                   </header>
                   <div className="monitor-event-history-facts">

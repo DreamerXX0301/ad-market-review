@@ -1,7 +1,6 @@
 """Review regressions using isolated synthetic state and sampling evidence."""
 from datetime import date, datetime, timedelta
 import errno
-from itertools import count
 import json
 import os
 from pathlib import Path
@@ -60,9 +59,9 @@ def test_same_manual_rule_and_clock_on_next_day_creates_new_card(isolated_monito
     batch('monitor-previous-day', previous)
     batch('monitor-current-day', DAY)
     with core.connect() as connection:
-        first = monitor._persist_observation(connection, observation(previous), 'monitor-previous-day',
+        first = monitor._persist_observation(connection, merge_observations([observation(previous)])[0], 'monitor-previous-day',
                                               {'instrument_id': SYMBOL, 'name': 'fixture'}, quote(10.2, previous))
-        second = monitor._persist_observation(connection, observation(DAY), 'monitor-current-day',
+        second = monitor._persist_observation(connection, merge_observations([observation(DAY)])[0], 'monitor-current-day',
                                                {'instrument_id': SYMBOL, 'name': 'fixture'}, quote(10.2, DAY))
         assert first and second and first != second
         assert [row[0] for row in connection.execute('SELECT trade_date FROM intraday_monitor_event ORDER BY trade_date')] == [previous, DAY]
@@ -75,25 +74,24 @@ def level(key, lower, upper):
                 baseline_date='2026-11-12', price_basis='none', evidence={})
 
 
-def test_holding_wide_zone_with_a_different_point_does_not_invert_existing_card_bounds(isolated_monitor, monkeypatch):
-    sequence = count(1)
-    monkeypatch.setattr(monitor, 'new_id', lambda prefix: f'{prefix}-{next(sequence):05d}')
-    levels = [level('wide', 10, 12), level('upper-manual', 11.5, 11.5), level('lower-manual', 10.5, 10.5)]
+def test_disjoint_levels_confirming_in_same_slot_create_only_one_card(isolated_monitor):
+    levels = [level('wide', 10, 12), level('lower-manual', 10.5, 10.5), level('upper-manual', 11.5, 11.5)]
     state = None
-    for index, (slot, price) in enumerate([('09:30', 12.5), ('09:40', 11.5), ('09:50', 10.5), ('10:00', 10.5)]):
-        identifier = f'monitor-step-{index}'
+    for slot, price in [('09:30', 10.5), ('09:40', 11.5), ('09:50', 10.25), ('10:00', 12.5), ('10:10', 12.5)]:
+        identifier = 'monitor-step-' + slot.replace(':', '')
         batch(identifier, slot=slot)
         current_quote = quote(price, slot=slot)
         result = evaluate_snapshot(levels, current_quote, state, trade_date=DAY, slot_key=slot)
         state = result['state']
         with core.connect() as connection:
+            connection.execute('BEGIN IMMEDIATE')
             for item in merge_observations(result['observations']):
                 monitor._persist_observation(connection, item, identifier,
-                                               {'instrument_id': SYMBOL, 'name': 'fixture'}, current_quote)
+                                             {'instrument_id': SYMBOL, 'name': 'fixture'}, current_quote)
     with core.connect() as connection:
-        assert connection.execute('SELECT count(*) FROM intraday_monitor_event').fetchone()[0] >= 2
-        assert not connection.execute('SELECT 1 FROM intraday_monitor_event WHERE upper_price<lower_price').fetchall()
-        assert connection.execute('SELECT count(DISTINCT rule_key) FROM intraday_monitor_evidence').fetchone()[0] == 3
+        row, = connection.execute('SELECT * FROM intraday_monitor_event').fetchall()
+        assert row['lower_price'] == row['upper_price'] == 10.5
+        assert connection.execute('SELECT count(*) FROM intraday_monitor_evidence').fetchone()[0] == 2
 
 
 def test_cleanup_resumes_exact_batch_after_one_file_was_unlinked(isolated_monitor, monkeypatch):
@@ -206,40 +204,23 @@ def test_prepared_capture_recovers_exact_original_without_recollection(isolated_
     assert not storage._staging(identifier).exists()
 
 
-def test_new_manual_source_cannot_join_a_finished_automatic_reclaim_episode(isolated_monitor):
-    """A recent overlapping card is insufficient once its original episode ended."""
-    def level(key, lower, upper, source_kind):
-        return dict(key=key, kind='support', source_kind=source_kind, source_id=key,
-                    revision=1, label=key, lower=lower, upper=upper,
-                    baseline_date='2026-11-12', price_basis='none', evidence={})
-
-    automatic = level('auto-wide-support', 10., 12., 'automatic_zone')
-    manual = level('manual-new-support', 11., 11., 'manual_line')
-    state = None
-    stock = {'instrument_id': SYMBOL, 'name': 'fixture'}
-    for slot, price, levels in (
-        ('09:30', 11., [automatic]),
-        ('09:40', 13., [automatic]),
-        # The old automatic reclaim ends. A newly enabled manual line only
-        # seeds below its price on this sample, and has not reclaimed yet.
-        ('09:50', 10.5, [automatic, manual]),
-        ('10:00', 11.5, [automatic, manual]),
-    ):
-        current = quote(price, slot=slot)
-        evaluated = evaluate_snapshot(levels, current, state, trade_date=DAY, slot_key=slot)
-        state = evaluated['state']
-        identifier = 'monitor-ended-episode-' + slot.replace(':', '')
-        batch(identifier, slot=slot)
-        with core.connect() as connection:
-            for observation in merge_observations(evaluated['observations']):
-                monitor._persist_observation(connection, observation, identifier, stock, current,
-                                             current_state=state)
+@pytest.mark.parametrize('kind', ['touch_support', 'pressure_fallback', 'support_breakdown', 'risk_breakdown'])
+def test_legacy_event_remains_readable_but_new_weakness_never_writes_a_card(isolated_monitor, monkeypatch, kind):
+    batch('monitor-legacy')
+    monkeypatch.setattr(monitor, 'now_china', lambda: datetime(2026, 11, 13, 10, 0, tzinfo=CHINA))
+    current = quote(10.2)
+    stamp = current['received_at_ms']
     with core.connect() as connection:
-        reclaims = connection.execute('''SELECT event_id,first_seen_at_ms FROM intraday_monitor_event
-            WHERE type='support_reclaim' ORDER BY first_seen_at_ms''').fetchall()
-        assert len(reclaims) == 2, 'the new manual reclaim must not reuse the ended automatic card'
-        assert reclaims[0]['first_seen_at_ms'] == quote(13., slot='09:40')['received_at_ms']
-        assert reclaims[1]['first_seen_at_ms'] == quote(11.5, slot='10:00')['received_at_ms']
-        original = connection.execute('SELECT rule_key FROM intraday_monitor_evidence WHERE event_id=?',
-                                      (reclaims[0]['event_id'],)).fetchall()
-        assert {row[0] for row in original} == {'auto-wide-support'}
+        connection.execute('BEGIN IMMEDIATE')
+        connection.execute("""INSERT INTO intraday_monitor_event(event_id,instrument_id,name,trade_date,
+            type,phase,lower_price,upper_price,first_seen_at_ms,last_seen_at_ms,latest_price)
+            VALUES('legacy',?,'fixture',?,?,'holding',10,10,?,?,10.2)""", (SYMBOL, DAY, kind, stamp, stamp))
+        observation_group = {**observation(DAY), 'type': kind, 'sources': []}
+        assert monitor._persist_observation(connection, observation_group, 'monitor-legacy',
+                                            {'instrument_id': SYMBOL, 'name': 'fixture'}, current) is None
+        assert connection.execute('SELECT count(*) FROM intraday_monitor_evidence').fetchone()[0] == 0
+    items = monitor.read_events(DAY, event_type=kind)
+    assert items['total'] == items['unread_count'] == items['type_counts'][kind] == 1
+    item, = items['items']
+    assert item['event_id'] == 'legacy' and item['title'] == monitor.TITLES[kind]
+    assert item['phase'] == 'holding' and item['volume_pace'] is None

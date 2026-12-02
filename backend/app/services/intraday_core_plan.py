@@ -77,10 +77,10 @@ def _selection(outlook, original_topics):
 def _levels(baseline, stock):
     result = {'observation_price': None, 'maximum_price': None, 'invalidation_price': None,
               'levels_reason': None, 'levels_fingerprint': None, 'setup': None}
-    levels = {line.get('source_id'): line for line in baseline.get('levels', ())}
-    support, stop = levels.get('level:support', {}), levels.get('level:stop', {})
-    observe, invalid, close = support.get('upper'), stop.get('lower'), baseline.get('previous_close')
-    if (not positive(invalid) or not positive(close) or abs(close - stock['close']) > .005 or invalid >= close):
+    levels = (baseline.get('monitoring_baseline') or {}).get('levels', {})
+    support, stop = levels.get('support') or {}, levels.get('stop') or {}
+    observe, invalid, close = support.get('price'), stop.get('price'), baseline.get('previous_close')
+    if (stop.get('state') == 'breached' or not positive(invalid) or not positive(close) or abs(close - stock['close']) > .005 or invalid >= close):
         result['levels_reason'] = '缺少与冻结前收一致的有效短线风险线，保留候选观察。'
         return result
     near_support = positive(observe) and invalid < observe < close

@@ -5,8 +5,8 @@ const code=ts.transpileModule(await fs.readFile(new URL('./monitorEventGrouping.
 const {groupMonitorEvents}=await import('data:text/javascript;base64,'+Buffer.from(code).toString('base64'));
 const base={instrument_id:'600885.SH',name:'宏发股份',type:'pressure_breakout',title:'越过压力',last_seen_at_ms:100,latest_price:33.29,unread:true};
 const early={...base,event_id:'earlier',first_seen_at_ms:90,sources:[{episode:'0940',lower:32.98,upper:33.21}]};
-const later={...base,event_id:'later',last_seen_at_ms:200,latest_price:33.35,sources:[{episode:'1040',lower:32.98,upper:33.21}]};
-const other={...base,event_id:'other',instrument_id:'600001.SH',last_seen_at_ms:150,unread:false};
+const later={...base,event_id:'later',first_seen_at_ms:120,last_seen_at_ms:200,latest_price:33.35,sources:[{episode:'1040',lower:32.98,upper:33.21}]};
+const other={...base,event_id:'other',instrument_id:'600001.SH',first_seen_at_ms:110,last_seen_at_ms:500,unread:false};
 const rows=[early,later,other];
 const before=structuredClone(rows),groups=groupMonitorEvents(rows);
 assert.equal(groups.length,2);

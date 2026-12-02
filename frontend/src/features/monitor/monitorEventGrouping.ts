@@ -7,13 +7,11 @@ export type MonitorEventGroup = Row & {
   unread_count: number;
   types: { type: string; title: string; count: number }[];
 };
-const stamp = (row: Row) =>
-  typeof row.last_seen_at_ms === "number" &&
-  Number.isFinite(row.last_seen_at_ms)
-    ? row.last_seen_at_ms
-    : 0;
+const stamp = (value: unknown) =>
+  typeof value === "number" && Number.isFinite(value) ? value : 0;
 const compare = (a: Row, b: Row) =>
-  stamp(b) - stamp(a) || String(a.event_id).localeCompare(String(b.event_id));
+  stamp(b.first_seen_at_ms) - stamp(a.first_seen_at_ms) ||
+  String(a.event_id).localeCompare(String(b.event_id));
 
 /** Group the reminders that match the caller's filters. */
 export function groupMonitorEvents(rows: Row[]): MonitorEventGroup[] {
@@ -26,7 +24,11 @@ export function groupMonitorEvents(rows: Row[]): MonitorEventGroup[] {
     )
       continue;
     const previous = events.get(row.event_id);
-    if (!previous || compare(row, previous) < 0) events.set(row.event_id, row);
+    if (
+      !previous ||
+      stamp(row.last_seen_at_ms) > stamp(previous.last_seen_at_ms)
+    )
+      events.set(row.event_id, row);
   }
   const groups = new Map<string, Row[]>();
   for (const row of events.values()) {

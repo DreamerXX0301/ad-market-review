@@ -23,11 +23,13 @@ def bar(day, *, close=105, low=None, high=None, volume=100):
 def series(count=40):
     days = [(date(2026, 1, 5) + timedelta(days=i)).isoformat() for i in range(count)]
     bars = [bar(day) for day in days]
-    bars[3] = bar(days[3], low=100, high=120)
+    for index in (2, 5):
+        bars[index] = bar(days[index], low=100)
+    bars[3] = bar(days[3], high=120)
     return days, bars
 
 
-def evaluate(days, bars, *indices, policy=None, entry=6, state=None):
+def evaluate(days, bars, *indices, policy=None, entry=7, state=None):
     quotes = levels.Quotes(bars, days, action_dates=[])
     state = state or {}
     results = []
@@ -39,45 +41,45 @@ def evaluate(days, bars, *indices, policy=None, entry=6, state=None):
 
 def test_percentage_break_and_repeated_recovery_without_reset():
     days, bars = series()
-    bars[7] = bar(days[7], close=96)
-    bars[8] = bar(days[8], close=100)
-    bars[9] = bar(days[9], close=94)
-    bars[10] = bar(days[10], close=100)
-    results = evaluate(days,bars,7,8,9,10)
+    bars[8] = bar(days[8], close=96)
+    bars[9] = bar(days[9], close=100)
+    bars[10] = bar(days[10], close=94)
+    bars[11] = bar(days[11], close=100)
+    results = evaluate(days,bars,8,9,10,11)
     assert [event for _, event, _ in results] == [
         'level_watch_started','level_recovered','level_watch_started','level_recovered']
     assert results[0][2]['watch']['trigger_methods'] == ['percentage']
-    assert results[2][2]['watch']['trigger_date'] == days[9]
+    assert results[2][2]['watch']['trigger_date'] == days[10]
     assert 'watch' not in results[-1][0]
 
 
 def test_same_support_consecutive_valid_closes_and_threshold_not_reached():
     days, bars = series()
-    bars[7] = bar(days[7], close=99)
-    bars[8] = bar(days[8], close=98)
-    first, second = evaluate(days,bars,7,8)
+    bars[8] = bar(days[8], close=99)
+    bars[9] = bar(days[9], close=98)
+    first, second = evaluate(days,bars,8,9)
     assert first[1] is None
     assert second[1] == 'level_watch_started'
     assert second[2]['watch']['trigger_methods'] == ['consecutive']
-    assert [row['date'] for row in second[2]['watch']['breaches']] == days[7:9]
+    assert [row['date'] for row in second[2]['watch']['breaches']] == days[8:10]
 
 
 def test_consecutive_depth_requires_every_close_and_accepts_equal_depth():
     days, bars = series()
-    for index, close in ((7, 99), (8, 99.5), (9, 105), (10, 99), (11, 98)):
+    for index, close in ((8, 99), (9, 99.5), (10, 105), (11, 99), (12, 98)):
         bars[index] = bar(days[index], close=close)
-    reviews = evaluate(days, bars, 7, 8, 9, 10, 11, policy={'breakdown_min_depth_pct': 1})
+    reviews = evaluate(days, bars, 8, 9, 10, 11, 12, policy={'breakdown_min_depth_pct': 1})
     assert [event for _, event, _ in reviews] == [None, None, None, None, 'level_watch_started']
     assert 'pending' not in reviews[1][0]
     assert reviews[-1][2]['watch']['trigger_methods'] == ['consecutive']
-    assert [row['date'] for row in reviews[-1][2]['watch']['breaches']] == days[10:12]
+    assert [row['date'] for row in reviews[-1][2]['watch']['breaches']] == days[11:13]
 
 
 @pytest.mark.parametrize('consecutive', [0, 2])
 def test_minimum_depth_and_disable_leave_single_day_rule_independent(consecutive):
     days, bars = series()
-    bars[7] = bar(days[7], close=96)
-    state, event, proof = evaluate(days, bars, 7, policy={
+    bars[8] = bar(days[8], close=96)
+    state, event, proof = evaluate(days, bars, 8, policy={
         'breakdown_min_depth_pct': 5, 'breakdown_consecutive_closes': consecutive})[0]
     assert event == 'level_watch_started' and state['watch']['breaches'] == []
     assert proof['watch']['trigger_methods'] == ['percentage']
@@ -85,9 +87,9 @@ def test_minimum_depth_and_disable_leave_single_day_rule_independent(consecutive
 
 def test_percentage_only_does_not_accumulate_shallow_breaches():
     days, bars = series()
-    bars[7] = bar(days[7], close=99)
-    bars[8] = bar(days[8], close=98)
-    reviews = evaluate(days, bars, 7, 8, policy={'breakdown_consecutive_closes': 0})
+    bars[8] = bar(days[8], close=99)
+    bars[9] = bar(days[9], close=98)
+    reviews = evaluate(days, bars, 8, 9, policy={'breakdown_consecutive_closes': 0})
     assert all(event is None and 'pending' not in state for state, event, _ in reviews)
 
 
@@ -97,7 +99,7 @@ def test_minimum_support_touches_searches_beyond_three_nearer_clusters():
     for index, low in ((5, 100), (11, 100.5), (17, 102), (23, 103), (29, 104), (35, 104.9)):
         bars[index]['low'] = low
     bars[39] = bar(days[39], close=95)
-    near, = evaluate(days, bars, 39, entry=38)
+    near, = evaluate(days, bars, 39, entry=38, policy={'support_min_touches': 1})
     lower, = evaluate(days, bars, 39, entry=38, policy={'support_min_touches': 2})
     unknown, = evaluate(days, bars, 39, entry=38, policy={'support_min_touches': 3})
     assert near[2]['watch']['zone']['lower'] == 104.9
@@ -108,12 +110,23 @@ def test_minimum_support_touches_searches_beyond_three_nearer_clusters():
 
 def test_policy_depth_or_pivot_change_does_not_carry_old_pending_breaches():
     days, bars = series()
-    bars[7] = bar(days[7], close=99.5)
-    bars[8] = bar(days[8], close=98)
-    pending, _, _ = evaluate(days, bars, 7)[0]
-    for policy in ({'breakdown_min_depth_pct': 1}, {'support_min_touches': 2}):
-        state, event, proof = evaluate(days, bars, 8, policy=policy, state=pending)[0]
+    bars[8] = bar(days[8], close=99.5)
+    bars[9] = bar(days[9], close=98)
+    legacy = {'breakdown_min_depth_pct': 0, 'support_min_touches': 1}
+    pending, _, _ = evaluate(days, bars, 8, policy=legacy)[0]
+    assert 'pending' in pending
+    assert evaluate(days, bars, 9, policy=legacy, state=pending)[0][1] == 'level_watch_started'
+    for override in ({'breakdown_min_depth_pct': 1}, {'support_min_touches': 2}):
+        state, event, proof = evaluate(days, bars, 9, policy=legacy | override, state=pending)[0]
         assert event is None and 'pending' not in state and proof['unknown_reasons']['support']
+
+
+def test_default_breakdown_policy():
+    assert levels.normalize({}) == {
+        'breakdown_pct': 3, 'breakdown_consecutive_closes': 2, 'breakdown_min_depth_pct': 1,
+        'support_min_touches': 2, 'oscillation_window': 15, 'oscillation_touches': 3,
+        'touch_tolerance_pct': 0.5,
+    }
 
 
 @pytest.mark.parametrize('policy', [
@@ -128,24 +141,23 @@ def test_breakdown_calibration_parameter_validation(policy):
 
 def test_gaps_preserve_watch_and_missing_previous_market_day_is_unknown():
     days, bars = series()
-    bars[7] = bar(days[7], close=96)
-    bars[8] = bar(days[8], volume=0)
-    del bars[9]
-    _, suspended, missing, recovered = evaluate(days,bars,7,8,9,10)
+    bars[8] = bar(days[8], close=96)
+    bars[9] = bar(days[9], volume=0)
+    del bars[10]
+    _, suspended, missing, recovered = evaluate(days,bars,8,9,10,11)
     for state,event,proof in (suspended,missing):
-        assert event is None and state['watch']['trigger_date'] == days[7]
+        assert event is None and state['watch']['trigger_date'] == days[8]
         assert proof['unknown_reasons']['prices']
     assert recovered[1] == 'level_recovered'
-    other, = evaluate(days,bars,10)
+    other, = evaluate(days,bars,11)
     assert other[1] is None and '前一市场交易日' in other[2]['unknown_reasons']['support']
 
 
 def test_entry_day_and_pivot_first_confirmed_today_are_unavailable():
     days, bars = series()
-    bars[3] = bar(days[3])
-    bars[5] = bar(days[5], low=100)
+    bars[2] = bar(days[2])
     bars[7] = bar(days[7], close=102, low=101)
-    day_zero, result = evaluate(days,bars,6,7)
+    day_zero, result = evaluate(days,bars,6,7,entry=6,policy={'support_min_touches': 1})
     assert day_zero == ({}, None, None)
     assert result[1] is None and 'support' in result[2]['unknown_reasons']
     quotes = levels.Quotes(bars,days,action_dates=[])
@@ -166,7 +178,7 @@ def test_three_pressure_touches_freeze_then_strict_breakout_recovers():
     days,bars = pressure_bars()
     bars[22] = bar(days[22],close=120.6)
     bars[23] = bar(days[23],close=121)
-    short, start, equal, recovery = evaluate(days,bars,20,21,22,23)
+    short, start, equal, recovery = evaluate(days,bars,20,21,22,23,entry=6)
     assert short[1] is None and 'resistance' in short[2]['unknown_reasons']
     assert start[1] == 'resistance_watch_started'
     assert start[0]['watch']['touches'] == [[days[i]] for i in (8,11,14)]
@@ -181,7 +193,7 @@ def test_three_pressure_touches_freeze_then_strict_breakout_recovers():
 ])
 def test_pressure_consecutive_merge_breakout_veto_and_entry_boundary(touch_days,breakout_day,expected):
     days,bars = pressure_bars(touch_days,breakout_day=breakout_day)
-    result, = evaluate(days,bars,21)
+    result, = evaluate(days,bars,21,entry=6)
     assert result[1] is None
     assert result[2]['resistance']['touches'] == [[days[i] for i in group] for group in expected]
     if breakout_day is not None:
@@ -191,12 +203,12 @@ def test_pressure_consecutive_merge_breakout_veto_and_entry_boundary(touch_days,
 def test_pressure_to_support_transition_and_same_day_breakdown_priority():
     days,bars = pressure_bars()
     bars[21] = bar(days[21],close=96)
-    on_same_day, = evaluate(days,bars,21)
+    on_same_day, = evaluate(days,bars,21,entry=6)
     assert on_same_day[1] == 'level_watch_started'
     assert 'resistance' not in on_same_day[2]
     bars[21] = bar(days[21])
     bars[22] = bar(days[22],close=96)
-    started,converted = evaluate(days,bars,21,22)
+    started,converted = evaluate(days,bars,21,22,entry=6)
     assert started[1] == 'resistance_watch_started'
     assert converted[1] == 'resistance_watch_to_level_watch'
     assert converted[2]['previous_watch']['kind'] == 'resistance_watch'
@@ -209,10 +221,10 @@ def test_validation_and_raw_ex_rights_does_not_reclaim_frozen_support():
     with pytest.raises(ValueError,match='独立'):
         levels.normalize({'oscillation_window': 2})
     days,bars = series()
-    bars[7] = bar(days[7],close=96)
-    state,_,_ = evaluate(days,bars,7)[0]
-    quotes = levels.Quotes(bars,days,action_dates=[days[8]])
-    state,event,proof = levels.evaluate(state,levels.DEFAULTS,days[6],days[9],quotes)
+    bars[8] = bar(days[8],close=96)
+    state,_,_ = evaluate(days,bars,8)[0]
+    quotes = levels.Quotes(bars,days,action_dates=[days[9]])
+    state,event,proof = levels.evaluate(state,levels.DEFAULTS,days[7],days[10],quotes)
     assert event is None and state['watch']['kind'] == 'level_watch'
     assert '除权' in proof['unknown_reasons']['support']
 
@@ -230,16 +242,16 @@ def test_pressure_zone_can_contain_previous_close():
 
 def test_forward_action_reprojects_frozen_support_for_same_basis_recovery():
     days,bars = series()
-    bars[7] = bar(days[7],close=96)
-    bars[8] = bar(days[8],close=51)
-    bars[8]['corporate_action'] = True
-    action = {'date':days[8],'dividend_per_share':0,'per_share_bonus':1,'allotment_ratio':0,
+    bars[8] = bar(days[8],close=96)
+    bars[9] = bar(days[9],close=51)
+    bars[9]['corporate_action'] = True
+    action = {'date':days[9],'dividend_per_share':0,'per_share_bonus':1,'allotment_ratio':0,
               'allotment_price':0}
-    context = prepare_condition_prices(bars,[action],days,days[8],'forward',actions_coverage=True)
-    _,event,proof = evaluate(days,bars,7)[0]
+    context = prepare_condition_prices(bars,[action],days,days[9],'forward',actions_coverage=True)
+    _,event,proof = evaluate(days,bars,8)[0]
     watch = {**proof['watch'],'zone':{**proof['watch']['zone'],'basis':'forward_event_affine'}}
     assert event == 'level_watch_started'
-    state,event,proof = levels.evaluate({'watch':watch},levels.DEFAULTS,days[6],days[8],
+    state,event,proof = levels.evaluate({'watch':watch},levels.DEFAULTS,days[7],days[9],
         levels.Quotes(context['price_rows'],days),context=context)
     assert event == 'level_recovered' and 'watch' not in state
     assert proof['bounds_at_review']['lower'] == 50
@@ -249,6 +261,7 @@ def service_bars(market):
     rows = market.data['600001.SH']
     for i in range(50,len(rows)):
         rows[i].update(bar(market.days[i],volume=400 if i==70 else 100))
+    rows[60]['low'] = 100
     rows[65]['low'] = 100
     rows[65]['high'] = 120
     return rows
@@ -362,7 +375,7 @@ def test_legacy_round_starts_on_current_review_day_and_keeps_policy_history(ws):
                                 'breakdown_pct':1, 'breakdown_min_depth_pct':4, 'support_min_touches':1}}})
     assert response.status_code == 200,response.text
     assert response.json()['policy']['level_prune'] == levels.DEFAULTS | {
-        'breakdown_pct':1, 'breakdown_min_depth_pct':4}
+        'breakdown_pct':1, 'breakdown_min_depth_pct':4, 'support_min_touches':1}
     review(client)
     saved = round_detail(client,track)
     assert saved['tracking_substate'] == 'level_watch'

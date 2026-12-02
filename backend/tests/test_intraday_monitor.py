@@ -440,7 +440,7 @@ def test_scope_change_while_response_returns_cannot_commit_frozen_old_universe(m
     assert not list(core.raw_dir().glob('intraday-monitor/**/*.json.gz'))
 
 
-def test_real_worker_three_slots_persist_sha_states_and_merge_source_events_without_old_mutations(monitored, monkeypatch):
+def test_worker_confirms_once_and_weakness_and_later_recross_leave_read_card_unchanged(monitored, monkeypatch):
     env = monitored
     original_instruments = env.market.instruments
 
@@ -460,7 +460,9 @@ def test_real_worker_three_slots_persist_sha_states_and_merge_source_events_with
     seed_revision = env.client.get(BASE + '/revision').json()
     assert seed_revision['date'] == env.day
     assert seed_revision['revision'] == env.client.get(BASE).json()['revision']
-    _, breakout = run_slot(env, '09:40:05', zone['upper'] + .5)
+    _, pulse = run_slot(env, '09:40:05', zone['upper'] + .5)
+    assert pulse['event_count'] == 0
+    _, breakout = run_slot(env, '09:50:05', zone['upper'] + .7)
     events = env.client.get(BASE + '/events').json()
     assert events['date'] == env.day and events['chart_as_of'] == env.market.entry
     assert events['total'] == events['unread_count'] == 1
@@ -473,8 +475,12 @@ def test_real_worker_three_slots_persist_sha_states_and_merge_source_events_with
         assert item['instrument_id'] == SYMBOL and item['name'] == '日出东方'
         assert (item['search_pinyin'], item['search_initials']) == ('richudongfang', 'rcdf')
     assert event['type'] == 'pressure_breakout' and event['sampling_only'] is True
-    assert {source['source_kind'] for source in event['sources']} == {'manual_line', 'automatic_zone'}
+    assert {source['source_kind'] for source in event['sources']} == {'manual_line'}
     assert all(source['source_time_ms'] and source['observed_at_ms'] for source in event['sources'])
+    assert event['phase'] == 'observed' and event['confirmed_at_ms'] == event['first_seen_at_ms']
+    assert event['volume_pace'] == 'pace_matched'
+    evidence = event['sources'][0]['evidence']
+    assert evidence['prev_5d_avg_volume'] and evidence['elapsed_ratio'] == 20 / 240
     assert breakout['event_count'] == 1
     assert env.client.get(BASE + '/events').json()['unread_count'] == 1
     assert env.client.get(BASE + '/events/read').status_code == 405
@@ -482,20 +488,31 @@ def test_real_worker_three_slots_persist_sha_states_and_merge_source_events_with
     read = env.client.post(BASE + '/events/read', json={'event_ids': [event['event_id']]})
     assert read.status_code == 200 and read.json()['updated'] == 1
     assert env.client.get(BASE + '/summary').json()['unread_count'] == 0
-    _, held = run_slot(env, '09:50:05', zone['upper'] + .7)
+    _, held = run_slot(env, '10:00:05', zone['upper'] + .8)
+    assert held['event_count'] == 0
+    _, fell = run_slot(env, '10:10:05', zone['lower'] - .5)
+    assert fell['event_count'] == 0
+    assert env.client.get(BASE).json()['stocks'][0]['intraday_weakness'] == {
+        'code': 'pressure_fallback', 'label': '盘中冲高回落', 'slot_key': '10:10',
+        'level_label': '合成人工压力', 'reference_price': zone['upper'],
+    }
+    run_slot(env, '10:20:05', zone['upper'] + .5)
+    assert env.client.get(BASE).json()['stocks'][0]['intraday_weakness'] is None
+    _, recrossed = run_slot(env, '10:30:05', zone['upper'] + .6)
+    assert recrossed['event_count'] == 0
     later = env.client.get(BASE + '/events').json()
-    assert later['total'] == 1 and later['unread_count'] == 1
-    assert later['items'][0]['phase'] == 'holding' and later['items'][0]['confirmed_at_ms']
-    assert all(source.get('confirmed_at_ms') for source in later['items'][0]['sources'])
-    assert held['event_count'] == 1 and count('intraday_monitor_evidence') == 4
+    assert later['total'] == 1 and later['unread_count'] == 0
+    assert later['items'][0]['last_seen_at_ms'] == event['last_seen_at_ms']
+    assert later['items'][0]['sources'] == event['sources']
+    assert count('intraday_monitor_evidence') == 1
     assert len(env.market.history_calls) == 1  # Daily level preparation is reused.
     assert all(count(table) == before for table, before in preserved.items())
-    assert count('intraday_monitor_state') == 1 and len(monitor_jobs()) == 3
+    assert count('intraday_monitor_state') == 1 and len(monitor_jobs()) == 7
     assert len([call for call in env.source.calls if call['endpoint'].endswith('/calendar/trading-days')]) == 1
-    assert len([call for call in env.source.calls if call['endpoint'].endswith('/prices/snapshot')]) == 3
+    assert len([call for call in env.source.calls if call['endpoint'].endswith('/prices/snapshot')]) == 7
     with core.connect() as connection:
         batches = [dict(row) for row in connection.execute('SELECT * FROM intraday_monitor_batch ORDER BY slot_key')]
-        assert connection.execute('SELECT count(*) FROM retention_pin WHERE owner_id LIKE ?', ('intraday-monitor:%',)).fetchone()[0] == 3
+        assert connection.execute('SELECT count(*) FROM retention_pin WHERE owner_id LIKE ?', ('intraday-monitor:%',)).fetchone()[0] == 7
     for batch in batches:
         manifest = json.loads(batch['manifest_json'])
         assert manifest['publication_state'] == 'published'

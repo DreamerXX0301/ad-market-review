@@ -47,24 +47,46 @@ def following(rows, days, close):
             'open': close, 'close': close, 'low': close - .2, 'high': close + .2}], [*days, day.isoformat()]
 
 
-def test_actual_builder_price_shape_and_true_structure_are_distinct_from_risk_floor():
+def test_only_nearest_confirmed_zones_enter_sampling_and_closing_baseline_is_retained():
     rows, days = history()
     result = freeze(rows, days)
+    assert result['previous_close'] == rows[-1]['close'] == 15
+    assert {item['kind'] for item in result['levels']} == {'support', 'resistance'}
+    assert len(result['levels']) == 2
+    assert all(item['source_kind'] == 'automatic_zone' and item['evidence']['zone']['touches'] >= 2
+               for item in result['levels'])
     direct = closing.build_baseline(SYMBOL, rows, days[-1], days, 'market-old', 'daily-old',
                                     profile='short_week_v1', max_risk_pct=5)
-    expected = direct['levels']['stop']['price']
-    risk = candidates(result, 'risk')
-    assert len(risk) == 1 and risk[0]['lower'] == expected
-    assert risk[0]['upper'] == expected and risk[0]['label'] == '短线风险线'
-    assert risk[0]['evidence']['candidate']['source'] == 'short_risk_boundary'
-    assert result['previous_close'] == rows[-1]['close'] == 15
-    assert direct['levels']['support'] is None  # Real support is farther than 5%.
-    genuine = [item for item in candidates(result, 'support') if item['source_id'] == 'level:display_support']
-    assert len(genuine) == 1 and genuine[0]['lower'] == pytest.approx(10.1)
-    assert genuine[0]['evidence']['candidate']['source'] == 'confirmed_pivot_low'
-    assert risk[0]['lower'] != genuine[0]['lower']
-    assert all(item['lower'] != expected for item in candidates(result, 'support'))
-    assert any(item['source_kind'] == 'automatic_zone' for item in result['levels'])
+    assert stop(result)['price'] == direct['levels']['stop']['price']
+    assert result['prev_5d_avg_volume'] == 1000
+
+
+def test_five_bar_volume_skips_zero_and_provisional_bars_with_no_future_fill():
+    rows, days = history()
+    rows[-7]['volume'] = 100
+    rows[-6]['volume'] = 200
+    rows[-5]['volume'] = 0
+    rows[-4]['volume'] = 300
+    rows[-3]['noon_provisional'] = True
+    rows[-2]['volume'] = 400
+    rows[-1]['volume'] = 500
+    assert freeze(rows, days)['prev_5d_avg_volume'] == 300
+    assert freeze(rows[-6:], days)['prev_5d_avg_volume'] is None
+
+
+def test_manual_line_wins_only_for_same_direction_buffered_overlap():
+    rows, days = history()
+    zones = freeze(rows, days)['levels']
+    support = candidates({'levels': zones}, 'support')[0]
+    price = support['upper'] + .015
+    manual, unknowns = levels.manual_levels([
+        line(price=price),
+        line(price=price, line_type='resistance', annotation_id='other-direction'),
+        line(price=99, annotation_id='separate'),
+    ], previous_day=days[-1], actions=[])
+    assert not unknowns
+    assert levels.prefer_manual_levels(zones, manual) == [*candidates({'levels': zones}, 'resistance'), *manual]
+    assert levels.prefer_manual_levels(zones, manual[1:]) == [*zones, *manual[1:]]
 
 
 def test_today_and_future_quotes_cannot_change_prior_day_reference_or_confirmation():
@@ -121,7 +143,7 @@ def test_recent_gap_does_not_bridge_old_pivots_or_atr(change):
     result = freeze(rows, days)
     assert result['previous_close'] == 15
     assert result['levels'] == []
-    assert result['risk_reason'] and result['reason']
+    assert result['reason']
 
 
 @pytest.mark.parametrize('change', ['duplicate', 'unsorted', 'calendar_missing', 'calendar_duplicate', 'snapshot'])
@@ -145,19 +167,20 @@ def test_ambiguous_history_calendar_or_snapshot_is_unknown(change):
     assert result['levels'] == [] and result['reason']
 
 
+def stop(result):
+    return result['monitoring_baseline']['levels']['stop']
+
+
 def test_existing_per_stock_profile_and_risk_distance_are_respected():
     rows, days = history()
     short_rule = {'rule_id': 'saved-stock-rule', 'revision': 3, 'profile': 'short_week_v1', 'max_risk_pct': 10}
     short = freeze(rows, days, rule=short_rule)
     assert short['monitoring_baseline']['max_risk_pct'] == 10
-    assert candidates(short, 'risk')[0]['evidence']['max_risk_pct'] == 10
-    assert candidates(short, 'risk')[0]['lower'] < candidates(freeze(rows, days), 'risk')[0]['lower']
+    assert stop(short)['price'] < stop(freeze(rows, days))['price']
     structural_rule = {**short_rule, 'profile': 'structure'}
     structural = freeze(rows, days, rule=structural_rule)
     assert structural['monitoring_baseline']['profile'] == 'structure'
-    assert candidates(structural, 'risk')[0]['label'] == '结构失效参考'
-    assert all(item['label'] != '短线风险线' for item in structural['levels'])
-    assert any(item['source_id'] == 'level:support' for item in candidates(structural, 'support'))
+    assert short['levels'] == structural['levels']
 
 
 def test_default_and_existing_short_monitors_preserve_their_higher_saved_anchor():
@@ -167,8 +190,8 @@ def test_default_and_existing_short_monitors_preserve_their_higher_saved_anchor(
         later_rows, later_days = following(rows, days, 14.8)
         fresh = freeze(later_rows, later_days, rule=rule)
         carried = freeze(later_rows, later_days, rule=rule, saved_baseline=original)
-        assert candidates(fresh, 'risk')[0]['lower'] < candidates(original, 'risk')[0]['lower']
-        assert candidates(carried, 'risk')[0]['lower'] == candidates(original, 'risk')[0]['lower']
+        assert stop(fresh)['price'] < stop(original)['price']
+        assert stop(carried)['price'] == stop(original)['price']
         assert carried['monitoring_baseline']['risk_anchor'] == original['monitoring_baseline']['risk_anchor']
         assert 'risk_anchor' not in carried['monitoring_baseline']['risk_anchor']
 
@@ -183,7 +206,7 @@ def test_official_current_revision_baseline_can_be_passed_with_sqlite_metadata()
     repaired = deepcopy(rows)
     repaired[-1].update(close=14.8, open=14.8)
     result = freeze(repaired, days, rule=rule, saved_baseline=official)
-    assert candidates(result, 'risk')[0]['lower'] == official['levels']['stop']['price']
+    assert stop(result)['price'] == official['levels']['stop']['price']
     assert result['monitoring_baseline']['risk_anchor']['primary_snapshot_id'] == 'original-raw'
 
 
@@ -193,13 +216,13 @@ def test_breached_risk_is_not_rearmed_after_rebound_but_explicit_new_revision_st
     original = freeze(rows, days, rule=rule)
     lost_rows, lost_days = following(rows, days, 13)
     breached = freeze(lost_rows, lost_days, rule=rule, saved_baseline=original)
-    assert candidates(breached, 'risk') == [] and '已失守' in breached['risk_reason']
-    assert breached['monitoring_baseline']['levels']['stop']['price'] == candidates(original, 'risk')[0]['lower']
+    assert stop(breached)['state'] == 'breached' and '已失守' in breached['risk_reason']
+    assert breached['monitoring_baseline']['levels']['stop']['price'] == stop(original)['price']
     recovered_rows, recovered_days = following(lost_rows, lost_days, 15)
     recovered = freeze(recovered_rows, recovered_days, rule=rule, saved_baseline=breached)
-    assert candidates(recovered, 'risk') == [] and '已失守' in recovered['risk_reason']
+    assert stop(recovered)['state'] == 'breached' and '已失守' in recovered['risk_reason']
     reset = freeze(recovered_rows, recovered_days, rule={**rule, 'revision': 3}, saved_baseline=recovered)
-    assert candidates(reset, 'risk') and reset['monitoring_baseline']['levels']['stop']['state'] == 'monitoring'
+    assert stop(reset)['state'] == 'monitoring'
 
 
 def test_unproven_saved_anchor_is_suspended_instead_of_silently_lowered():
@@ -208,11 +231,11 @@ def test_unproven_saved_anchor_is_suspended_instead_of_silently_lowered():
     unknown_owner = deepcopy(original['monitoring_baseline'])
     unknown_owner.pop('rule_revision')
     result = freeze(rows, days, saved_baseline=unknown_owner)
-    assert candidates(result, 'risk') == [] and '版本' in result['risk_reason']
+    assert stop(result) is None and '版本' in result['risk_reason']
     assert result['monitoring_baseline']['risk_anchor']['suspended'] is True
     later_rows, later_days = following(rows, days, 14.8)
     later = freeze(later_rows, later_days, saved_baseline=result)
-    assert candidates(later, 'risk') == [] and later['risk_reason']
+    assert stop(later) is None and later['risk_reason']
 
 
 def test_saved_anchor_cannot_cross_stock_future_date_or_missing_continuity():
@@ -221,12 +244,12 @@ def test_saved_anchor_cannot_cross_stock_future_date_or_missing_continuity():
     for patch in ({'instrument_id': '600001.SH'}, {'as_of': '2026-12-31'}):
         saved = {**deepcopy(original['monitoring_baseline']), **patch}
         result = freeze(rows, days, saved_baseline=saved)
-        assert candidates(result, 'risk') == [] and result['risk_reason']
+        assert stop(result) is None and result['risk_reason']
     later_rows, later_days = following(rows, days, 14.8)
     missing_before = later_rows[1:]
     missing_before = [row for row in missing_before if row['date'] != days[-1]]
     result = freeze(missing_before, later_days, saved_baseline=original)
-    assert candidates(result, 'risk') == []
+    assert stop(result) is None
     assert result['monitoring_baseline']['risk_anchor']['suspended'] is True
 
 

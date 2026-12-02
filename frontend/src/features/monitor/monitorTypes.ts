@@ -11,6 +11,26 @@ export type MonitorTypeOption = MonitorType & { count: number };
 export const MONITOR_EVENTS_OPEN = "workbench-open-monitor-events";
 export const MONITOR_STRENGTH_TYPES = ["support_reclaim", "pressure_breakout"];
 
+export const MONITOR_LEGACY_TYPES = [
+  "touch_support",
+  "pressure_fallback",
+  "support_breakdown",
+  "risk_breakdown",
+];
+
+export function monitorVolumePace(value: unknown) {
+  switch (value) {
+    case "pace_matched":
+      return "量能达近5日均量节奏";
+    case "pace_below":
+      return "缩量待察";
+    case "unknown":
+      return "近5日均量待核验";
+    default:
+      return null;
+  }
+}
+
 export function matchesMonitorEventType(value: unknown, filter: string) {
   return (
     filter === "all" ||
@@ -37,8 +57,8 @@ const types: Record<MonitorTypeDomain, readonly MonitorType[]> = {
     { key: "risk_breakdown", label: "风险线失守", tone: "down" },
     { key: "support_breakdown", label: "支撑失守", tone: "down" },
     { key: "touch_support", label: "触及支撑", tone: "warn" },
-    { key: "support_reclaim", label: "站回支撑上方", tone: "up" },
-    { key: "pressure_breakout", label: "越过压力", tone: "up" },
+    { key: "support_reclaim", label: "回踩企稳", tone: "up" },
+    { key: "pressure_breakout", label: "突破压力", tone: "up" },
     { key: "pressure_fallback", label: "回落压力区", tone: "warn" },
     { key: "unknown", label: "类型待核验", tone: "neutral" },
   ],

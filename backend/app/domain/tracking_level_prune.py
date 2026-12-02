@@ -10,8 +10,8 @@ LOOKBACK = 120
 DEFAULTS = {
     'breakdown_pct': 3,
     'breakdown_consecutive_closes': 2,
-    'breakdown_min_depth_pct': 0,
-    'support_min_touches': 1,
+    'breakdown_min_depth_pct': 1,
+    'support_min_touches': 2,
     'oscillation_window': 15,
     'oscillation_touches': 3,
     'touch_tolerance_pct': 0.5,

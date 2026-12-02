@@ -13,7 +13,7 @@ import math
 import re
 
 
-VERSION = 'intraday-monitor-rules-v1'
+VERSION = 'intraday-monitor-rules-v2'
 CHINA = timezone(timedelta(hours=8))
 SLOTS = tuple(
     f'{minute // 60:02d}:{minute % 60:02d}'
@@ -21,18 +21,23 @@ SLOTS = tuple(
     for minute in range(start, end + 1, 10)
 )
 SLOT_POSITIONS = {slot: index for index, slot in enumerate(SLOTS)}
+CONTINUOUS_SAMPLES = 2
 BUFFER_ABSOLUTE = 0.01
 BUFFER_RATIO = 0.001
 SOURCE_CLOCK_SKEW_MS = 5000
-KINDS = {'support', 'resistance', 'risk'}
-SOURCES = {'manual_line', 'automatic_zone', 'automatic_level'}
-TYPES = {'touch_support', 'support_reclaim', 'support_breakdown',
-         'pressure_breakout', 'pressure_fallback', 'risk_breakdown'}
+KINDS = {'support', 'resistance'}
+SOURCES = {'manual_line', 'automatic_zone'}
+OPPORTUNITY_TYPES = frozenset(('support_reclaim', 'pressure_breakout'))
+TYPES = OPPORTUNITY_TYPES | {'touch_support', 'support_breakdown', 'pressure_fallback', 'risk_breakdown'}
+WEAKNESS = {
+    'support': ('support_breakdown', '盘中跌破支撑', 'lower'),
+    'resistance': ('pressure_fallback', '盘中冲高回落', 'upper'),
+}
 TITLES = {
     'touch_support': '盘中采样触及支撑',
-    'support_reclaim': '盘中采样站回支撑上方',
+    'support_reclaim': '盘中回踩支撑后连续站回',
     'support_breakdown': '盘中采样支撑失守',
-    'pressure_breakout': '盘中采样越过压力',
+    'pressure_breakout': '盘中连续两档站上压力',
     'pressure_fallback': '盘中采样回落压力区',
     'risk_breakdown': '盘中采样风险线失守',
 }
@@ -61,7 +66,7 @@ def _stamp_day(value):
 
 def _empty_state(trade_date, slot_key):
     return {'version': VERSION, 'trade_date': trade_date, 'slot_key': slot_key,
-            'levels': {}, 'last_quote': None}
+            'levels': {}, 'last_quote': None, 'weakness': None}
 
 
 def _quote_view(quote):
@@ -102,74 +107,42 @@ def _signature(level):
     return hashlib.sha256(json.dumps(values, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
 
 
-def _position(price, lower, upper):
-    """Keep the actual zone intact; only crossings use an exterior buffer.
+def level_buffer(lower, upper):
+    return max(BUFFER_ABSOLUTE, (lower + upper) / 2 * BUFFER_RATIO)
 
-    The buffer is max(0.01 yuan, 0.1% of the zone midpoint). A quote within the
-    actual [lower, upper] is always inside, even if the zone is very narrow.
-    The exterior buffer bands are neutral: no new event and no rearming.
-    """
-    buffer = max(BUFFER_ABSOLUTE, (lower + upper) / 2 * BUFFER_RATIO)
+
+def _position(price, lower, upper, buffer):
     if lower <= price <= upper:
-        return 'inside', buffer
+        return 'inside'
     if price < lower - buffer:
-        return 'below', buffer
+        return 'below'
     if price > upper + buffer:
-        return 'above', buffer
-    return 'buffer', buffer
+        return 'above'
+    return 'buffer'
 
 
-def _transition(kind, previous, position, slot_key):
-    before = previous.get('position')
-    current = deepcopy(previous)
-    current['observed_position'] = position
-    if position == 'buffer':
-        return current, None, None
-    current['position'] = position
-    if before == position:
-        return current, previous.get('last_type'), 'holding'
-
-    event, phase = None, 'observed'
-    if kind == 'support':
-        if position == 'inside':
-            current.update(episode=slot_key, touched_in_episode=True, approach=before)
-            event = 'touch_support'
-        elif position == 'above' and before in ('inside', 'below'):
-            if before == 'below':
-                current.update(episode=slot_key, touched_in_episode=False, approach=before)
-            event = 'support_reclaim'
-        elif position == 'below' and before in ('inside', 'above'):
-            if before == 'above':
-                current.update(episode=slot_key, touched_in_episode=False, approach=before)
-            event = 'support_breakdown'
-    elif kind == 'resistance':
-        if position == 'above' and before in ('inside', 'below'):
-            if before == 'below' or previous.get('last_type') == 'pressure_fallback':
-                current.update(episode=slot_key, touched_in_episode=before == 'inside', approach=before)
-            event = 'pressure_breakout'
-        elif before == 'above' and position in ('inside', 'below'):
-            event = 'pressure_fallback'
-        elif position == 'inside':
-            current.update(episode=slot_key, touched_in_episode=True, approach=before)
-        elif before == 'inside' and position == 'below' and previous.get('last_type') == 'pressure_fallback':
-            event = 'pressure_fallback'
-            phase = 'holding'
-    elif kind == 'risk' and position == 'below' and before in ('inside', 'above'):
-        current.update(episode=slot_key, touched_in_episode=False, approach=before)
-        event = 'risk_breakdown'
-
-    current['last_type'] = event
-    return current, event, phase
+def _volume_evidence(quote, slot_key, average):
+    cumulative = quote.get('volume')
+    if type(cumulative) not in (int, float) or not math.isfinite(cumulative) or cumulative < 0:
+        cumulative = None
+    average = average if _number(average) else None
+    elapsed = SLOT_POSITIONS[slot_key] * 10 / 240
+    share = cumulative / average if cumulative is not None and average else None
+    pace = 'unknown' if share is None else 'pace_matched' if share >= elapsed else 'pace_below'
+    return {'cumulative_volume': cumulative, 'prev_5d_avg_volume': average,
+            'daily_volume_share': share, 'elapsed_ratio': elapsed, 'volume_pace': pace}
 
 
-def evaluate_snapshot(levels, quote, previous_state=None, *, trade_date, slot_key):
-    """Return a new JSON-safe state, sampled observations and explicit unknowns.
+def _weakening(kind, before, position):
+    return (kind == 'support' and before in ('inside', 'above') and position == 'below'
+            or kind == 'resistance' and before == 'above' and position in ('inside', 'below'))
 
-    First samples, changed level identities, and a missed trading slot seed a
-    fresh position. They do not retroactively manufacture crossings. 11:30 to
-    13:10 is a continuous pair of trading slots. An invalid/replayed sample
-    leaves the last valid state intact; a later gap therefore cannot confirm a
-    path through the missing interval.
+
+def evaluate_snapshot(levels, quote, previous_state=None, *, trade_date, slot_key, prev_5d_avg_volume=None):
+    """Evaluate valid raw-price samples in trading-slot order.
+
+    A gap or buffer sample interrupts the two-slot confirmation. Earlier
+    qualifying samples still count within the same day and level identity.
     """
     prior = deepcopy(previous_state) if isinstance(previous_state, dict) else _empty_state(trade_date, slot_key)
     symbol = quote.get('instrument_id') if isinstance(quote, dict) else None
@@ -213,7 +186,10 @@ def evaluate_snapshot(levels, quote, previous_state=None, *, trade_date, slot_ke
             return unknown('来源时间重复或倒退，不能把旧报价当作新采样')
     continuous = bool(same_day and same_stock and old_slot is not None
                       and SLOT_POSITIONS[slot_key] == old_slot + 1)
-    old_levels = prior.get('levels') if continuous and isinstance(prior.get('levels'), dict) else {}
+    same_session = same_day and same_stock
+    old_levels = prior.get('levels') if same_session and isinstance(prior.get('levels'), dict) else {}
+    weakness = prior.get('weakness') if same_session else None
+    weakness_key = prior.get('weakness_rule_key') if weakness else None
     state = _empty_state(trade_date, slot_key)
     state['last_quote'] = _quote_view(quote)
     state['continuity'] = 'continuous' if continuous else 'reseeded'
@@ -231,49 +207,69 @@ def evaluate_snapshot(levels, quote, previous_state=None, *, trade_date, slot_ke
                 unknowns.append({'instrument_id': symbol, 'rule_key': key, 'slot_key': slot_key, 'reason': error})
             seen.add(key)
             continue
-        position, buffer = _position(quote['latest_price'], level['lower'], level['upper'])
+        lower, upper = level['lower'], level['upper']
+        buffer = level_buffer(lower, upper)
+        position = _position(quote['latest_price'], lower, upper, buffer)
         signature = _signature(level)
-        old = old_levels.get(key)
-        seeded = not isinstance(old, dict) or old.get('signature') != signature
-        if seeded:
-            current = {'position': position, 'observed_position': position, 'episode': slot_key,
-                       'touched_in_episode': position == 'inside', 'approach': None, 'last_type': None}
-            event, phase = None, None
-        else:
-            current, event, phase = _transition(level['kind'], old, position, slot_key)
-        current.update(signature=signature, last_price=quote['latest_price'],
-                       last_observed_at_ms=quote['received_at_ms'], buffer=buffer)
+        old = old_levels.get(key, {})
+        if not isinstance(old, dict) or old.get('signature') != signature:
+            old = {}
+        kind = level['kind']
+        before = old.get('position')
+        if weakness_key == key and (not old or position == 'above'):
+            weakness, weakness_key = None, None
+        if _weakening(kind, before, position):
+            code, label, reference = WEAKNESS[kind]
+            weakness = {'code': code, 'label': label, 'slot_key': slot_key,
+                        'level_label': level.get('label') or label, 'reference_price': level[reference]}
+            weakness_key = key
+        qualifying = old.get('qualifying_sample')
+        if position == 'inside' or kind == 'resistance' and position == 'below':
+            qualifying = {'slot_key': slot_key, 'position': position, 'quote': state['last_quote']}
+        streak = 0
+        if position == 'above':
+            streak = 1 + (old['above_streak'] if continuous and old else 0)
+        current = {
+            'signature': signature, 'position': before if position == 'buffer' else position,
+            'observed_position': position, 'qualifying_sample': qualifying, 'above_streak': streak,
+        }
         state['levels'][key] = current
-        if event:
+        if qualifying and streak == CONTINUOUS_SAMPLES:
+            event = 'support_reclaim' if kind == 'support' else 'pressure_breakout'
             evidence = {
-                'sampling_only': True, 'quality': quote['quality'], 'baseline_date': level['baseline_date'],
-                'price_basis': 'none', 'level_evidence': deepcopy(level.get('evidence', {})),
-                'previous_sample': deepcopy(last), 'current_sample': _quote_view(quote),
-                'previous_position': old.get('position'), 'position': position,
-                'touch_observed': bool(current.get('touched_in_episode')),
-                'approach': current.get('approach'),
+                'rules_version': VERSION, 'sampling_only': True, 'quality': quote['quality'],
+                'baseline_date': level['baseline_date'], 'price_basis': 'none',
+                'level_evidence': deepcopy(level.get('evidence', {})),
+                'qualifying_sample': deepcopy(qualifying),
+                'previous_slot_key': prior['slot_key'],
+                'previous_sample': deepcopy(last), 'current_sample': deepcopy(state['last_quote']),
+                'previous_position': before, 'position': position,
+                'touch_observed': qualifying['position'] == 'inside',
+                'approach': qualifying['position'],
                 'parameters': {'buffer_absolute': BUFFER_ABSOLUTE, 'buffer_ratio': BUFFER_RATIO,
                                'applied_buffer': buffer, 'inside_uses_original_bounds': True,
-                               'source_clock_skew_ms': SOURCE_CLOCK_SKEW_MS},
+                               'source_clock_skew_ms': SOURCE_CLOCK_SKEW_MS,
+                               'continuous_samples': CONTINUOUS_SAMPLES},
+                **_volume_evidence(quote, slot_key, prev_5d_avg_volume),
             }
             observations.append({
                 'instrument_id': symbol, 'trade_date': trade_date, 'slot_key': slot_key,
-                'type': event, 'phase': phase, 'episode': current['episode'],
+                'type': event, 'phase': 'observed', 'episode': slot_key,
                 'observed_at_ms': quote['received_at_ms'], 'source_time_ms': source_time,
                 'price': quote['latest_price'], 'lower': level['lower'], 'upper': level['upper'],
                 'source_kind': level['source_kind'], 'source_id': level['source_id'],
                 'rule_key': key, 'label': level.get('label') or TITLES[event], 'title': TITLES[event],
                 'revision': level['revision'], 'sampling_only': True, 'evidence': evidence,
             })
+    if weakness_key in state['levels']:
+        state.update(weakness=weakness, weakness_rule_key=weakness_key)
     return {'state': state, 'observations': observations, 'unknowns': unknowns}
 
 
 def merge_observations(observations):
     """Group compatible sampled reasons without discarding any source evidence.
 
-    Group bounds are the shared intersection, not an expanding union. This
-    prevents A-overlaps-B-overlaps-C from merging unrelated A and C levels.
-    Persistent merging across later slots belongs to the caller's event store.
+    Intersecting bounds keep unrelated price levels in separate groups.
     """
     valid, seen = [], set()
     for item in observations:
