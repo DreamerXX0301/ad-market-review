@@ -12,9 +12,14 @@ const compiled = ts.transpileModule(source, {
     module: ts.ModuleKind.ES2022,
   },
 }).outputText;
-const { monitorType, monitorTypeKey, monitorTypeOptions, monitorEventFilter, matchesMonitorEventType } = await import(
+const { monitorType, monitorTypeKey, monitorTypeOptions, monitorEventFilter, matchesMonitorEventType, monitorVolumePace } = await import(
   "data:text/javascript;base64," + Buffer.from(compiled).toString("base64")
 );
+
+assert.equal(monitorVolumePace("pace_matched"), "量能达近5日均量节奏");
+assert.equal(monitorVolumePace("pace_below"), "缩量待察");
+assert.equal(monitorVolumePace("unknown"), "近5日均量待核验");
+assert.equal(monitorVolumePace(null), null);
 
 for (const type of ["support_reclaim", "pressure_breakout"]) {
   assert.equal(matchesMonitorEventType(type, "strength"), true);

@@ -31,8 +31,8 @@ def test_plan_freezes_once_then_replays_observed_and_missing_facts(monitored, mo
     monkeypatch.setattr(market_service, 'market_page', lambda *_, **__: {'market_outlook': data})
     monkeypatch.setattr(plans, 'get_market', lambda: env.market)
     monkeypatch.setattr(plans, 'automatic_baseline', lambda *_, **__: {
-        'previous_close': 15, 'levels': [{'source_id': 'level:support', 'upper': 14},
-                                         {'source_id': 'level:stop', 'lower': 13.5}]})
+        'previous_close': 15, 'monitoring_baseline': {'levels': {
+            'support': {'price': 14}, 'stop': {'price': 13.5}}}})
     set_clock(env, '09:30:05')
     assert env.client.get(BASE + '/core-plan', params={'date': env.day}).json()['plan'] is None
     assert env.client.get(BASE + '/core-plan', params={'date': 'tomorrow'}).status_code == 422
@@ -163,8 +163,8 @@ def test_live_view_will_not_keep_showing_an_earlier_confirmed_quote_after_a_miss
 
 
 def test_previous_close_reclaim_keeps_its_own_reference_and_requires_real_risk_line():
-    source = {'previous_close': 15, 'levels': [{'source_id': 'level:support', 'upper': 10},
-                                               {'source_id': 'level:stop', 'lower': 14.25}]}
+    source = {'previous_close': 15, 'monitoring_baseline': {'levels': {
+        'support': {'price': 10}, 'stop': {'price': 14.25}}}}
     plan = plans._levels(source, {'close': 15})
     assert plan['setup'] == 'prior_close_reclaim'
     assert (plan['observation_price'], plan['maximum_price'], plan['invalidation_price']) == (15, 15.75, 14.25)

@@ -4,11 +4,12 @@ from __future__ import annotations
 from copy import deepcopy
 from decimal import Decimal
 import math
-from app.analytics.chart_price_volume import _active, _level, _segment
+from app.analytics.chart_price_volume import _segment
 from app.analytics.chart_trendlines import VERSION as ZONE_ALGORITHM, _observation_zones
 from app.analytics.support_resistance import _day, confirmed_pivots
 from app.core import digest
 from app.services.automatic_price_alerts import _quote, advance_short_baseline, build_baseline
+from app.services.intraday_monitor_rules import level_buffer
 from app.services.line_alerts import _affine, _events
 
 DEFAULT_RULE_ID = 'intraday-default-short-week-v1'
@@ -95,7 +96,7 @@ def automatic_baseline(symbol, rows, *, previous_day, calendar, snapshot,
     well, and pass it back next session to keep their risk line raise-only.
     """
     result = {'instrument_id': symbol, 'baseline_date': previous_day, 'snapshot_id': snapshot,
-              'previous_close': None, 'levels': [], 'reason': None, 'risk_reason': None,
+              'previous_close': None, 'prev_5d_avg_volume': None, 'levels': [], 'reason': None, 'risk_reason': None,
               'monitoring_baseline': None}
     if (not _day(previous_day) or not snapshot or not isinstance(calendar, (list, tuple))
             or not calendar or any(not _day(day) for day in calendar)
@@ -107,6 +108,11 @@ def automatic_baseline(symbol, rows, *, previous_day, calendar, snapshot,
     dates = [row['date'] for row in selected]
     if dates != sorted(set(dates)):
         return {**result, 'reason': '前日历史报价存在重复或乱序，不能任取一条冻结'}
+    sessions = set(calendar)
+    volumes = [row['volume'] for row in selected if row['date'] in sessions and _quote(row)
+               and row.get('noon_provisional') is not True and positive(row.get('volume'))][-5:]
+    if len(volumes) == 5:
+        result['prev_5d_avg_volume'] = math.fsum(volume / 5 for volume in volumes)
     if (not selected or selected[-1]['date'] != previous_day or not _quote(selected[-1])
             or selected[-1].get('noon_provisional') is True or not positive(selected[-1].get('volume'))
             or selected[-1].get('corporate_action_coverage_known') is not True
@@ -153,46 +159,31 @@ def automatic_baseline(symbol, rows, *, previous_day, calendar, snapshot,
             monitor['risk_anchor'] = {'suspended': True, 'reason': str(error)}
     monitor.update(rule_id=configuration['rule_id'], rule_revision=configuration['revision'], instrument_id=symbol)
     result['monitoring_baseline'] = monitor
-    levels = monitor['levels']
-    short = configuration['profile'] == 'short_week_v1'
-    candidates = [('support', 'support', '自动近端支撑' if short else '自动结构支撑'),
-                  ('breakout', 'resistance', '自动突破参考'),
-                  ('stop', 'risk', '短线风险线' if short else '结构失效参考')]
-    # The monitoring builder intentionally omits graph-only display_support.
-    # Recover the same genuine structural pivot for this independent intraday
-    # scope; the 5% risk-distance filter must never turn a risk line into support.
-    display_segment = segment[-120:]
-    display_pivots = list(confirmed_pivots(display_segment, 'D', sessions))
-    display = _active(display_pivots, display_segment, 'support')
-    if display and (not isinstance(levels.get('support'), dict)
-                    or display['price'] != levels['support'].get('price')):
-        levels = {**levels, 'display_support': _level(display, result['previous_close'])}
-        cutoff = display_segment[max(0, len(display_segment) - 20)]['date']
-        label = '自动结构支撑（近20日）' if display['date'] >= cutoff else '自动结构支撑（历史120日）'
-        candidates.append(('display_support', 'support', label))
-    for key, kind, label in candidates:
-        candidate = levels.get(key)
-        if not isinstance(candidate, dict) or not positive(candidate.get('price')):
-            continue
-        if key == 'stop' and short and candidate.get('state') == 'breached':
+    stop = monitor['levels'].get('stop') or {}
+    if configuration['profile'] == 'short_week_v1':
+        if stop.get('state') == 'breached':
             result['risk_reason'] = '已保存短线风险线已失守，保留原风险锚；明确重设配置后才开始新一轮'
-            continue
-        proof = {'algorithm': monitor['algorithm'], 'profile': configuration['profile'],
-                 'max_risk_pct': configuration['max_risk_pct'], 'snapshot_id': snapshot,
-                 'rule_id': configuration['rule_id'], 'rule_revision': configuration['revision'],
-                 'candidate': deepcopy(candidate), 'risk_anchor': deepcopy(monitor.get('risk_anchor')) if key == 'stop' else None,
-                 'scope': 'independent_intraday_reference', 'changes_existing_close_rules': False}
-        result['levels'].append({
-            'key': 'auto:' + digest([symbol, previous_day, key, proof]), 'kind': kind,
-            'source_kind': 'automatic_level', 'source_id': f'level:{key}', 'revision': configuration['revision'],
-            'label': label, 'lower': candidate['price'], 'upper': candidate['price'],
-            'baseline_date': previous_day, 'price_basis': 'none', 'evidence': proof,
-        })
-    if short and not positive((monitor['levels'].get('stop') or {}).get('price')):
-        result['risk_reason'] = result['risk_reason'] or monitor['levels'].get('reason') or '短线风险基准不足，未生成风险提醒线'
+        elif not positive(stop.get('price')):
+            result['risk_reason'] = result['risk_reason'] or monitor['levels'].get('reason') or '短线风险基准不足'
     if not result['levels']:
-        result['reason'] = '前日完整可比样本内暂无已确认的自动支撑、压力或风险参考'
+        result['reason'] = '前日完整可比样本内暂无至少两个已确认拐点构成的水平支撑或压力区'
     return result
+
+
+def prefer_manual_levels(zones, manual):
+    """Keep same-direction manual lines in preference to overlapping zones."""
+    def bounds(level):
+        buffer = level_buffer(level['lower'], level['upper'])
+        return level['lower'] - buffer, level['upper'] + buffer
+
+    manual_bounds = [(line['kind'], *bounds(line)) for line in manual]
+    levels = []
+    for zone in zones:
+        lower, upper = bounds(zone)
+        if not any(kind == zone['kind'] and max(lower, start) <= min(upper, end)
+                   for kind, start, end in manual_bounds):
+            levels.append(zone)
+    return [*levels, *manual]
 
 
 def manual_levels(lines, *, previous_day, actions):

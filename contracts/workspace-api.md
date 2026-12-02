@@ -267,8 +267,8 @@ worker在业务事务内重新核对冻结范围、自选保护和任务租约�
 | --- | ---: | --- |
 | `breakdown_pct` | 3 | 0.1–30（百分数） |
 | `breakdown_consecutive_closes` | 2 | 0–20（有效交易日），0 关闭连续规则 |
-| `breakdown_min_depth_pct` | 0 | 0–30（百分数），仅约束连续规则中的每一次收盘 |
-| `support_min_touches` | 1 | 1–20（已确认拐点数），同时约束两种破位规则的支撑区 |
+| `breakdown_min_depth_pct` | 1 | 0–30（百分数），仅约束连续规则中的每一次收盘 |
+| `support_min_touches` | 2 | 1–20（已确认拐点数），同时约束两种破位规则的支撑区 |
 | `oscillation_window` | 15 | 1–120（有效交易日） |
 | `oscillation_touches` | 3 | 1–60（次），且不超过窗口可容纳的独立回落次数 |
 | `touch_tolerance_pct` | 0.5 | 0–10（百分数） |

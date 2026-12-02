@@ -32,6 +32,16 @@ const ruleHelpers = await load("./historicalRules.ts");
 const priceHelpers = await load("./strategyPriceBasis.ts");
 const hotHelpers = await load("./HotUniverse.tsx");
 const levelHelpers = await load("../tracking/LevelPruneFields.tsx");
+const pruneDefaults = levelHelpers.levelPrunePayload({});
+assert.equal(pruneDefaults.breakdown_min_depth_pct, 1);
+assert.equal(pruneDefaults.support_min_touches, 2);
+const previousDefaults = levelHelpers.levelPrunePayload({
+  breakdown_min_depth_pct: 0,
+  support_min_touches: 1,
+});
+assert.equal(previousDefaults.breakdown_min_depth_pct, 0);
+assert.equal(previousDefaults.support_min_touches, 1);
+
 const source = {
   strategy_id: "fixture-original",
   name: "倍量测试",

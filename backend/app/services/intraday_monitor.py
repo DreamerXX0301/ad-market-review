@@ -20,8 +20,12 @@ from app.services.noon_collection import CHINA, finite
 from app.services.noon_service import _configured
 from app.services.search_matching import phonetic_keys
 from app.services.intraday_monitor_capture import collect_quotes
-from app.services.intraday_monitor_rules import SLOTS, TITLES, TYPES, evaluate_snapshot, merge_observations
-from app.services.intraday_monitor_levels import automatic_baseline, manual_levels, comparable_quote, annotate_action_coverage
+from app.services.intraday_monitor_rules import (
+    OPPORTUNITY_TYPES, SLOTS, TITLES, TYPES, VERSION as RULES_VERSION, evaluate_snapshot, merge_observations,
+)
+from app.services.intraday_monitor_levels import (
+    annotate_action_coverage, automatic_baseline, comparable_quote, manual_levels, prefer_manual_levels,
+)
 from app.services import intraday_monitor_storage as storage
 
 VERSION = 'intraday-monitor-v1'
@@ -34,7 +38,6 @@ CAPTURE_SECONDS = 120
 CREATION_SECONDS = 60
 SYMBOL = re.compile(r'\d{6}\.(?:SH|SZ|BJ)\Z')
 SCOPES = ('tracking', 'watchlist', 'manual_lines', 'gainers_30d')
-STRENGTH_TYPES = frozenset(('support_reclaim', 'pressure_breakout'))
 EVENT_FILTER_TYPES = TYPES | {'unknown', 'strength'}
 EVENT_ORIGINS = (*SCOPES, 'core_plan', 'unknown')
 CORE_PLAN_VERSION = 'intraday-core-plan-v1'
@@ -285,7 +288,6 @@ def _public_metrics(value):
 def _event_view(row, receipts):
     item = dict(row)
     item['code'] = item['instrument_id'].split('.')[0]
-    item['title'] = TITLES.get(item['type'], item['type'])
     item['unread'] = item['last_seen_at_ms'] > item.pop('read_at_ms')
     item['sampling_only'] = True
     # A source's first sighting and holding receipt are both retained, while
@@ -303,6 +305,11 @@ def _event_view(row, receipts):
                             'confirmed_at_ms': source['observed_at_ms'] if source['phase'] == 'holding' else first.get('confirmed_at_ms'),
                             'receipts': [*first.get('receipts', [first]), source]}
     item['sources'] = list(sources.values())
+    item['volume_pace'] = next((source.get('evidence', {}).get('volume_pace') for source in sources.values()
+                                if source.get('evidence', {}).get('rules_version') == RULES_VERSION), None)
+    kind = item['type']
+    legacy_titles = {'pressure_breakout': '盘中采样越过压力', 'support_reclaim': '盘中采样站回支撑上方'}
+    item['title'] = (legacy_titles.get(kind) if item['volume_pace'] is None else None) or TITLES.get(kind, kind)
     return item
 
 
@@ -318,12 +325,13 @@ def _event_views(connection, rows):
     return [_event_view(row, proofs.get(row['event_id'], ())) for row in rows]
 
 
-def _event_origin_index(connection, day):
+def _event_origin_index(connection, day, *, by_first_seen=False):
     """Resolve first-sample membership from retained batch jobs, not current settings."""
-    rows = connection.execute('''SELECT e.event_id,e.instrument_id,e.type,e.last_seen_at_ms>e.read_at_ms unread,
+    sort_column = 'first_seen_at_ms' if by_first_seen else 'last_seen_at_ms'
+    rows = connection.execute(f'''SELECT e.event_id,e.instrument_id,e.type,e.last_seen_at_ms>e.read_at_ms unread,
             (SELECT proof.batch_id FROM intraday_monitor_evidence proof WHERE proof.event_id=e.event_id
              ORDER BY proof.observed_at_ms,proof.receipt_id LIMIT 1) first_batch_id
-        FROM intraday_monitor_event e WHERE e.trade_date=? ORDER BY e.last_seen_at_ms DESC,e.event_id''', (day,)).fetchall()
+        FROM intraday_monitor_event e WHERE e.trade_date=? ORDER BY e.{sort_column} DESC,e.event_id''', (day,)).fetchall()
     symbols_by_batch = {}
     for row in rows:
         if row['first_batch_id']:
@@ -367,7 +375,7 @@ def _event_where(day, event_type):
     if event_type == 'unknown':
         return 'trade_date=? AND type NOT IN (' + ','.join('?' for _ in TYPES) + ')', [day, *sorted(TYPES)]
     if event_type == 'strength':
-        return 'trade_date=? AND type IN (?,?)', [day, *sorted(STRENGTH_TYPES)]
+        return 'trade_date=? AND type IN (?,?)', [day, *sorted(OPPORTUNITY_TYPES)]
     if event_type is not None:
         return 'trade_date=? AND type=?', [day, event_type]
     return 'trade_date=?', [day]
@@ -375,13 +383,13 @@ def _event_where(day, event_type):
 
 def _event_matches(kind, event_type):
     if event_type == 'strength':
-        return kind in STRENGTH_TYPES
+        return kind in OPPORTUNITY_TYPES
     return event_type is None or kind == event_type
 
 
 def _event_count(counts, event_type):
     if event_type == 'strength':
-        return sum(counts[kind] for kind in STRENGTH_TYPES)
+        return sum(counts[kind] for kind in OPPORTUNITY_TYPES)
     return sum(counts.values()) if event_type is None else counts[event_type]
 
 
@@ -401,11 +409,12 @@ def _events(connection, day, limit, event_type=None, *, with_origins=False, orig
             'filtered_total': _event_count(type_counts, event_type),
             'filtered_unread_count': _event_count(unread_counts, event_type)}
     if not with_origins:
+        sort_column = 'first_seen_at_ms' if event_type in OPPORTUNITY_TYPES | {'strength'} else 'last_seen_at_ms'
         rows = connection.execute(f'''SELECT * FROM intraday_monitor_event WHERE {where}
-            ORDER BY last_seen_at_ms DESC,event_id LIMIT ?''', (*parameters, limit)).fetchall()
+            ORDER BY {sort_column} DESC,event_id LIMIT ?''', (*parameters, limit)).fetchall()
         return {**result, 'items': _event_views(connection, rows)}
 
-    indexed = _event_origin_index(connection, day)
+    indexed = _event_origin_index(connection, day, by_first_seen=limit is None or event_type in OPPORTUNITY_TYPES | {'strength'})
     origin_counts = dict.fromkeys(EVENT_ORIGINS, 0)
     scoped_type_counts = dict.fromkeys(type_counts, 0)
     scoped_unread_counts = dict.fromkeys(type_counts, 0)
@@ -689,6 +698,7 @@ def read_view(view='full'):
         saved = states.get(row['instrument_id'])
         quote = json.loads(saved['quote_json']) if saved else {}
         levels = json.loads(saved['levels_json']) if saved else []
+        weakness = json.loads(saved['state_json']).get('weakness') if saved else None
         valid = quote.get('valid') is True
         public_levels = [{key: level.get(key) for key in (
             'key', 'kind', 'source_kind', 'source_id', 'revision', 'label', 'lower', 'upper', 'baseline_date', 'price_basis')}
@@ -701,7 +711,7 @@ def read_view(view='full'):
                        'source_time_ms': quote.get('source_time_ms'), 'quote_time_ms': None,
                        'state': 'ready' if valid and levels and not quote.get('monitoring_reason') else 'unknown' if saved else 'pending',
                        'reason': (quote.get('reason') or quote.get('monitoring_reason') or ('暂无可用提醒价位' if not levels else None)) if saved else '尚未取得本交易日盘中采样',
-                       'level_count': len(levels), 'levels': public_levels})
+                       'level_count': len(levels), 'levels': public_levels, 'intraday_weakness': weakness})
     state = 'disabled' if not config['enabled'] else 'blocked' if not allowed else 'waiting'
     if not config['enabled']:
         reason = '盘中监控未启用；查看或刷新页面不会采集行情'
@@ -953,71 +963,30 @@ def _guard(connection, job, parameters, *, window=True):
     return calendar
 
 
-def _persist_observation(connection, observation, batch_id, stock, quote, current_state=None):
-    """Assign each immutable source to its own episode before merging cards.
+def _persist_observation(connection, observation, batch_id, stock, quote):
+    """Create one card per stock, day and opportunity inside the capture write transaction."""
+    day, kind = observation['trade_date'], observation['type']
+    symbol = stock['instrument_id']
+    if kind not in OPPORTUNITY_TYPES or connection.execute("""
+        SELECT 1 FROM intraday_monitor_event WHERE instrument_id=? AND trade_date=? AND type=? LIMIT 1
+        """, (symbol, day, kind)).fetchone():
+        return None
 
-    A wide zone can participate in several price intersections over time. Its
-    existing episode must never drag another card into a disjoint intersection.
-    """
-    changed = set()
-    for original in observation.get('sources', [observation]):
-        source = {**original, 'episode': f'{observation["trade_date"]}:{original["episode"]}',
+    identifier = new_id('monitor-event')
+    stamp = observation['observed_at_ms']
+    connection.execute("""INSERT INTO intraday_monitor_event(event_id,instrument_id,name,trade_date,type,phase,
+        lower_price,upper_price,first_seen_at_ms,last_seen_at_ms,confirmed_at_ms,latest_price,change_pct)
+        VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+        (identifier, symbol, stock['name'], day, kind, 'observed', observation['lower'], observation['upper'],
+         stamp, stamp, stamp, quote['latest_price'], quote.get('change_pct')))
+    for original in observation['sources']:
+        source = {**original, 'episode': f'{day}:{symbol}:{original["episode"]}',
                   'sampling_only': True, 'batch_id': batch_id, 'change_pct': quote.get('change_pct')}
-        old_phase = connection.execute(
-            'SELECT 1 FROM intraday_monitor_evidence WHERE rule_key=? AND episode=? AND type=? AND phase=?',
-            (source['rule_key'], source['episode'], source['type'], source['phase'])).fetchone()
-        if old_phase:
-            continue
-        found = connection.execute(
-            'SELECT event_id FROM intraday_monitor_evidence WHERE rule_key=? AND episode=? AND type=? LIMIT 1',
-            (source['rule_key'], source['episode'], source['type'])).fetchone()
-        identifier = found[0] if found else None
-        stamp = source['observed_at_ms']
-        if identifier is None:
-            candidates = connection.execute("""SELECT * FROM intraday_monitor_event
-                WHERE trade_date=? AND instrument_id=? AND type=? AND lower_price<=? AND upper_price>=?
-                AND last_seen_at_ms>=? ORDER BY last_seen_at_ms DESC,event_id""",
-                (observation['trade_date'], stock['instrument_id'], source['type'], source['upper'],
-                 source['lower'], stamp - 20 * 60_000)).fetchall()
-            for candidate in candidates:
-                if candidate['last_seen_at_ms'] != stamp:
-                    active = current_state.get('levels', {}) if isinstance(current_state, dict) else {}
-                    receipts = connection.execute('''SELECT rule_key,episode,type FROM intraday_monitor_evidence
-                        WHERE event_id=?''', (candidate['event_id'],)).fetchall()
-                    if not any(
-                        isinstance(active.get(row['rule_key']), dict)
-                        and f'{observation["trade_date"]}:{active[row["rule_key"]].get("episode")}' == row['episode']
-                        and active[row['rule_key']].get('last_type') == row['type'] == candidate['type']
-                        for row in receipts
-                    ):
-                        continue
-                # A recross by this rule belongs to a new card, even seconds later.
-                if not connection.execute(
-                    'SELECT 1 FROM intraday_monitor_evidence WHERE event_id=? AND rule_key=?',
-                    (candidate['event_id'], source['rule_key'])).fetchone():
-                    identifier = candidate['event_id']
-                    break
-        if identifier is None:
-            identifier = new_id('monitor-event')
-            connection.execute("""INSERT INTO intraday_monitor_event(event_id,instrument_id,name,trade_date,type,phase,
-                lower_price,upper_price,first_seen_at_ms,last_seen_at_ms,confirmed_at_ms,latest_price,change_pct)
-                VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)""",
-                (identifier, stock['instrument_id'], stock['name'], observation['trade_date'], source['type'], source['phase'],
-                 source['lower'], source['upper'], stamp, stamp, stamp if source['phase'] == 'holding' else None,
-                 quote['latest_price'], quote.get('change_pct')))
         connection.execute("""INSERT INTO intraday_monitor_evidence(receipt_id,event_id,batch_id,rule_key,
             episode,type,phase,observed_at_ms,evidence_json) VALUES(?,?,?,?,?,?,?,?,?)""",
-            (new_id('monitor-proof'), identifier, batch_id, source['rule_key'], source['episode'], source['type'],
-             source['phase'], stamp, dumps(source)))
-        connection.execute("""UPDATE intraday_monitor_event SET last_seen_at_ms=?,latest_price=?,change_pct=?,
-            lower_price=max(lower_price,?),upper_price=min(upper_price,?),
-            phase=CASE WHEN ?='holding' THEN 'holding' ELSE phase END,
-            confirmed_at_ms=CASE WHEN ?='holding' THEN coalesce(confirmed_at_ms,?) ELSE confirmed_at_ms END
-            WHERE event_id=?""",
-            (stamp, quote['latest_price'], quote.get('change_pct'), source['lower'], source['upper'],
-             source['phase'], source['phase'], stamp, identifier))
-        changed.add(identifier)
-    return changed
+            (new_id('monitor-proof'), identifier, batch_id, source['rule_key'], source['episode'], kind,
+             'observed', source['observed_at_ms'], dumps(source)))
+    return identifier
 
 
 def execute_capture(job):
@@ -1072,7 +1041,8 @@ def execute_capture(job):
                                                    'rule_revision': row['rule_revision']}
         rules = parameters.get('automatic_rules', {})
         cached = {symbol: value for symbol, value in cached.items()
-                  if value.get('configuration_signature') == digest(rules.get(symbol))}
+                  if value.get('rules_version') == RULES_VERSION
+                  and value.get('configuration_signature') == digest(rules.get(symbol))}
         missing = [symbol for symbol in symbols if symbol not in cached]
         start = calendar[max(0, position - 130)]
         histories = market.history_for_instruments(missing, start=start, end=previous) if missing else {}
@@ -1085,6 +1055,7 @@ def execute_capture(job):
                 calendar=calendar, snapshot=parameters['head']['market_snapshot_id'], rule=rules.get(symbol),
                 saved_baseline=official.get(symbol) or earlier.get(symbol),
                 primary_snapshot=parameters['head']['primary_snapshot_id'])
+            cached[symbol]['rules_version'] = RULES_VERSION
             cached[symbol]['configuration_signature'] = digest(rules.get(symbol))
         guard()
         prepared, level_unknowns = {}, {}
@@ -1092,12 +1063,12 @@ def execute_capture(job):
             symbol = stock['instrument_id']
             baseline = cached[symbol]
             levels = list(baseline['levels']) if parameters['config']['automatic_enabled'] else []
-            reasons = [baseline.get(key) for key in ('reason', 'risk_reason') if baseline.get(key)] if parameters['config']['automatic_enabled'] else []
+            reasons = [baseline['reason']] if parameters['config']['automatic_enabled'] and baseline['reason'] else []
             if parameters['config']['manual_enabled']:
                 selected = [line for line in parameters['lines'] if line['instrument_id'] == symbol]
                 manual, unknowns = manual_levels(selected, previous_day=previous,
                                            actions=actions.get(symbol) if isinstance(actions, dict) else None)
-                levels.extend(manual)
+                levels = prefer_manual_levels(levels, manual)
                 reasons.extend(item['reason'] for item in unknowns)
             prepared[symbol] = levels
             level_unknowns[symbol] = list(dict.fromkeys(reasons or ([] if levels else ['暂无可用的手动线或已确认自动价位'])))
@@ -1139,7 +1110,8 @@ def execute_capture(job):
             valid += int(quote.get('valid') is True)
             old = old_states.get(symbol)
             state = json.loads(old['state_json']) if old and old['config_revision'] == parameters['config']['revision'] else None
-            evaluated = evaluate_snapshot(prepared[symbol], quote, state, trade_date=day, slot_key=parameters['slot_key'])
+            evaluated = evaluate_snapshot(prepared[symbol], quote, state, trade_date=day, slot_key=parameters['slot_key'],
+                                          prev_5d_avg_volume=cached[symbol].get('prev_5d_avg_volume'))
             if evaluated['unknowns']:
                 reasons = [item.get('reason', '盘中规则状态待核验') for item in evaluated['unknowns']]
                 level_unknowns[symbol] = list(dict.fromkeys([*level_unknowns[symbol], *reasons]))
@@ -1155,7 +1127,7 @@ def execute_capture(job):
                 topic_evidence = read_core_topic(day, parameters['head'])
             except Exception as error:
                 logger.warning('核心方向留存证据暂不可读取 %s', type(error).__name__)
-        new_events = set()
+        new_events = 0
         with connect() as connection:
             connection.execute('BEGIN IMMEDIATE')
             _guard(connection, job, parameters)
@@ -1182,12 +1154,12 @@ def execute_capture(job):
                     (symbol, day, parameters['slot_key'], parameters['config']['revision'], dumps(evaluated['state']),
                      dumps(quote), dumps(prepared[symbol]), now_ms()))
                 for observation in merge_observations(evaluated['observations']):
-                    new_events.update(_persist_observation(connection, observation, batch_id, stock, quote, evaluated['state']))
+                    new_events += int(_persist_observation(connection, observation, batch_id, stock, quote) is not None)
             unknown = len(universe) - valid
             status = 'succeeded' if unknown == 0 else 'partial'
             connection.execute('''UPDATE intraday_monitor_batch SET status=?,valid_count=?,unknown_count=?,event_count=?,
                 level_unknown_count=?,completed_at_ms=?,reason=? WHERE batch_id=?''',
-                (status, valid, unknown, len(new_events), sum(bool(value) for value in level_unknowns.values()), now_ms(),
+                (status, valid, unknown, new_events, sum(bool(value) for value in level_unknowns.values()), now_ms(),
                  '部分报价或提醒价位待核验' if unknown or any(level_unknowns.values()) else None, batch_id))
             if core_quotes:
                 from .intraday_core_plan import retain_core_quotes
@@ -1200,7 +1172,7 @@ def execute_capture(job):
                     logger.warning('核心计划采样证据未留存，原盘中结果仍保留 %s', type(error).__name__)
                 finally:
                     connection.execute('RELEASE core_plan_evidence')
-        tasks.finish(job['job_id'], status, f'盘中采样完成：{valid}/{len(universe)}只报价可用，{len(new_events)}条提醒更新', lease_owner=job['lease_owner'])
+        tasks.finish(job['job_id'], status, f'盘中采样完成：{valid}/{len(universe)}只报价可用，{new_events}张机会卡', lease_owner=job['lease_owner'])
         try:
             storage.cleanup(calendar, day)
         except (OSError, ValueError):

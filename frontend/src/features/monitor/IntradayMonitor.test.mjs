@@ -1054,6 +1054,20 @@ try {
   assert.equal(state.tables.length, 0);
   button(result.tree, "监控股票").props.onClick();
   result = render();
+  const normalOverview = state.data["/intraday-monitor"];
+  state.data["/intraday-monitor"] = {
+    ...normalOverview,
+    stocks: normalOverview.stocks.map(row => ({
+      ...row,
+      intraday_weakness: { code: "support_breakdown", label: "盘中跌破支撑" },
+    })),
+  };
+  result = render();
+  assert.match(result.html, /盘中跌破支撑/);
+  assert.match(result.html, /仅作盘中走弱标记，不发提醒；盘后由跟踪价区复核统一处理/);
+  state.data["/intraday-monitor"] = normalOverview;
+  result = render();
+  assert.doesNotMatch(result.html, /盘中跌破支撑/);
   const stocksTable = state.tables.at(-1);
   assert.deepEqual(stocksTable.initialSort, { key: "change_pct", order: "desc" });
   assert.equal(stocksTable.showStockCode, true);
@@ -1290,7 +1304,7 @@ try {
   button(result.tree, "逐条记录").props.onClick();
   result = render();
   const fullTable = state.tables.at(-1);
-  assert.deepEqual(fullTable.initialSort, { key: "today_change_pct", order: "desc" });
+  assert.deepEqual(fullTable.initialSort, { key: "first_seen_at_ms", order: "desc" });
   const fullPriceSort = fullTable.columns.find((column) => column.key === "today_change_pct").sortValue;
   const ranked = sortTableRows(fullTable.rows, fullTable.initialSort, fullPriceSort);
   assert.equal(ranked[0].event_id, "older-risk", "an older event in a stock with stronger closing gain ranks first");
@@ -1385,6 +1399,8 @@ try {
   state.data["/intraday-monitor"] = { ...overview, settings: freshSettings };
   const initialWrites = state.calls.length;
   result = render();
+  assert.ok(!walk(result.tree, node => node.type === "button")
+    .some(node => node.props.children === "旧版当日计划"));
   let legacySwitch = find(result.tree, node => node.props["aria-label"] === "沿用旧版两只当日计划");
   assert.equal(legacySwitch.props.checked, false);
   assert.match(result.html, /新用户默认关闭/);
@@ -1433,13 +1449,17 @@ try {
   let strengthControl = find(result.tree, node => node.type === MonitorTypeFilter && node.props.domain === "event");
   assert.equal(strengthControl.props.value, "strength");
   assert.ok(state.readPaths.includes(strengthPath));
-  assert.match(result.html, /走强未读提醒（条）2/);
+  assert.match(result.html, /机会未读提醒（条）2/);
   assert.deepEqual(state.groupProps.rows.map(row => row.event_id), [rebound.event_id, breakout.event_id]);
   const strengthChips = strengthControl.type(strengthControl.props);
   const chip = (label) => find(strengthChips, node => node.props["aria-label"] === label);
-  assert.equal(chip("走强提醒（2）").props["aria-pressed"], true);
+  assert.equal(chip("今日机会（2）").props["aria-pressed"], true);
   assert.equal(chip("全部（4）").props["aria-pressed"], false);
   assert.equal(chip("风险线失守（1）").props["aria-pressed"], false);
+  assert.ok(!chip("支撑失守（0）"));
+  assert.ok(!chip("回落压力区（0）"));
+  assert.ok(chip("突破压力（1）"));
+  assert.ok(chip("回踩企稳（1）"));
   const beforeStrengthRead = state.calls.length;
   state.response = { updated: 2 };
   button(result.tree, "一键已读 · 2 条（当前筛选）").props.onClick();

@@ -1,4 +1,5 @@
 import {
+  MONITOR_LEGACY_TYPES,
   MONITOR_STRENGTH_TYPES,
   monitorType,
   monitorTypeOptions,
@@ -34,6 +35,7 @@ export function MonitorTypeFilter({
   onChange,
   values,
   counts,
+  dayCounts,
   label,
   scopeLabel = "仅筛选当前已加载列表",
 }: {
@@ -42,6 +44,7 @@ export function MonitorTypeFilter({
   onChange: (value: string) => void;
   values: unknown[];
   counts?: Record<string, number>;
+  dayCounts?: Record<string, number>;
   label: string;
   scopeLabel?: string;
 }) {
@@ -62,7 +65,7 @@ export function MonitorTypeFilter({
       ? [
           {
             key: "strength",
-            label: "走强提醒",
+            label: "今日机会",
             tone: "up",
             count: counted.reduce(
               (total, item) =>
@@ -79,7 +82,12 @@ export function MonitorTypeFilter({
       tone: "neutral",
       count: counted.reduce((total, item) => total + item.count, 0),
     },
-    ...counted,
+    ...counted.filter(
+      (item) =>
+        domain !== "event" ||
+        !MONITOR_LEGACY_TYPES.includes(item.key) ||
+        (dayCounts?.[item.key] ?? item.count) > 0,
+    ),
   ];
   return (
     <div className="monitor-type-filter" role="group" aria-label={label}>

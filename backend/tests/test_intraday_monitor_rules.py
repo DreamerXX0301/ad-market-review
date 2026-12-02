@@ -29,9 +29,9 @@ def level(kind='support', lower=9.95, upper=10.05, **extra):
             'price_basis': 'none', 'evidence': {'saved_price': 10}, **extra}
 
 
-def step(levels, price, slot, state=None, **extra):
+def step(levels, price, slot, state=None, *, average=None, **extra):
     return rules.evaluate_snapshot(levels, quote(price, slot, **extra), state,
-                                   trade_date=DAY, slot_key=slot)
+                                   trade_date=DAY, slot_key=slot, prev_5d_avg_volume=average)
 
 
 def types(result):
@@ -50,90 +50,76 @@ def test_first_sample_seeds_without_using_cumulative_high_low_or_claiming_a_cros
     assert levels == original
 
 
-def test_support_touch_then_reclaim_and_holding_keep_one_episode_and_full_evidence():
+def test_support_requires_inside_then_two_above_even_after_a_breakdown():
     levels = [level()]
     first = step(levels, 10.2, '09:30')
-    touched = step(levels, 10, '09:40', first['state'])
-    assert types(touched) == [('touch_support', 'observed')]
-    reclaimed = step(levels, 10.1, '09:50', touched['state'])
-    assert types(reclaimed) == [('support_reclaim', 'observed')]
-    held = step(levels, 10.2, '10:00', reclaimed['state'])
-    assert types(held) == [('support_reclaim', 'holding')]
-    assert {item['episode'] for result in (touched, reclaimed, held) for item in result['observations']} == {'09:40'}
-    event = reclaimed['observations'][0]
-    assert event['sampling_only'] is True
+    second = step(levels, 10.3, '09:40', first['state'])
+    assert types(second) == []
+    touch = step(levels, 10, '09:50', second['state'])
+    assert types(touch) == []
+    lost = step(levels, 9.8, '10:00', touch['state'])
+    assert types(lost) == []
+    assert lost['state']['weakness']['code'] == 'support_breakdown'
+    recovered = step(levels, 10.1, '10:10', lost['state'])
+    assert types(recovered) == [] and recovered['state']['weakness'] is None
+    held = step(levels, 10.2, '10:20', recovered['state'])
+    assert types(held) == [('support_reclaim', 'observed')]
+    event = held['observations'][0]
+    assert event['sampling_only'] is True and event['slot_key'] == '10:20'
+    assert event['evidence']['qualifying_sample']['slot_key'] == '09:50'
     assert event['evidence']['touch_observed'] is True
-    assert event['evidence']['approach'] == 'above'
-    assert event['evidence']['previous_sample']['latest_price'] == 10
-    assert event['evidence']['current_sample']['latest_price'] == 10.1
-    assert event['source_time_ms'] == stamp('09:50')
-    assert event['observed_at_ms'] == stamp('09:50') + 1000
+    assert event['evidence']['previous_slot_key'] == '10:10'
+    assert event['evidence']['previous_sample']['latest_price'] == 10.1
+    assert event['evidence']['current_sample']['latest_price'] == 10.2
     assert event['evidence']['level_evidence'] == {'saved_price': 10}
 
 
-def test_direct_breakdown_then_jump_reclaim_does_not_invent_an_observed_touch():
-    levels = [level()]
-    first = step(levels, 10.2, '09:30')
-    lost = step(levels, 9.8, '09:40', first['state'])
-    assert types(lost) == [('support_breakdown', 'observed')]
-    recovered = step(levels, 10.2, '09:50', lost['state'])
-    assert types(recovered) == [('support_reclaim', 'observed')]
-    assert recovered['observations'][0]['evidence']['touch_observed'] is False
-    assert recovered['observations'][0]['evidence']['approach'] == 'below'
+def test_jump_from_below_support_and_legacy_risk_level_never_emit():
+    levels = [level(), level('risk', lower=9.9, upper=9.9, key='legacy-risk')]
+    current = None
+    for slot, price in [('09:30', 10.2), ('09:40', 9.8), ('09:50', 10.2), ('10:00', 10.3)]:
+        result = step(levels, price, slot, current)
+        assert types(result) == []
+        current = result['state']
 
 
-def test_pressure_breakout_holding_fallback_and_new_breakout_episode():
-    levels = [level('resistance', lower=10, upper=10)]
-    current = step(levels, 9.8, '09:30')
-    expected = [
-        (10.2, '09:40', 'pressure_breakout', 'observed', '09:40'),
-        (10.3, '09:50', 'pressure_breakout', 'holding', '09:40'),
-        (9.8, '10:00', 'pressure_fallback', 'observed', '09:40'),
-        (10.2, '10:10', 'pressure_breakout', 'observed', '10:10'),
-    ]
-    for price, slot, kind, phase, episode in expected:
-        current = step(levels, price, slot, current['state'])
-        assert types(current) == [(kind, phase)]
-        assert current['observations'][0]['episode'] == episode
-
-
-def test_risk_has_only_breakdown_observations_and_rearms_after_recovery():
-    levels = [level('risk', lower=9.5, upper=9.5)]
-    current = step(levels, 10.2, '09:30')
-    current = step(levels, 9.4, '09:40', current['state'])
-    assert types(current) == [('risk_breakdown', 'observed')]
-    current = step(levels, 9.3, '09:50', current['state'])
-    assert types(current) == [('risk_breakdown', 'holding')]
-    current = step(levels, 9.6, '10:00', current['state'])
-    assert current['observations'] == []
-    current = step(levels, 9.4, '10:10', current['state'])
-    assert types(current) == [('risk_breakdown', 'observed')]
-    assert current['observations'][0]['episode'] == '10:10'
-
-
-def test_pressure_fallback_inside_then_breakout_starts_a_new_episode():
+def test_pressure_pulse_has_no_card_and_fallback_is_silent_until_recovery():
     levels = [level('resistance')]
-    current = step(levels, 9.8, '09:30')
-    current = step(levels, 10.2, '09:40', current['state'])
-    assert current['observations'][0]['episode'] == '09:40'
-    current = step(levels, 10, '09:50', current['state'])
-    assert types(current) == [('pressure_fallback', 'observed')]
-    current = step(levels, 10.2, '10:00', current['state'])
-    assert types(current) == [('pressure_breakout', 'observed')]
-    assert current['observations'][0]['episode'] == '10:00'
+    first = step(levels, 9.8, '09:30')
+    pulse = step(levels, 10.2, '09:40', first['state'])
+    assert types(pulse) == []
+    fallback = step(levels, 10, '09:50', pulse['state'])
+    assert types(fallback) == []
+    assert fallback['state']['weakness']['code'] == 'pressure_fallback'
+    recovered = step(levels, 10.2, '10:00', fallback['state'])
+    assert types(recovered) == [] and recovered['state']['weakness'] is None
+    confirmed = step(levels, 10.3, '10:10', recovered['state'])
+    assert types(confirmed) == [('pressure_breakout', 'observed')]
+    assert confirmed['observations'][0]['title'] == '盘中连续两档站上压力'
+    assert types(step(levels, 10.4, '10:20', confirmed['state'])) == []
 
 
-def test_lunch_slots_are_continuous_but_a_missed_slot_reseeds_without_false_cross():
+def test_latest_valid_sample_can_mark_weakness_after_gap_without_confirming_opportunity():
+    levels = [level('resistance')]
+    first = step(levels, 10.2, '09:30')
+    lost = step(levels, 10, '09:50', first['state'])
+    assert lost['state']['weakness']['code'] == 'pressure_fallback'
+    assert lost['state']['continuity'] == 'reseeded' and types(lost) == []
+    recovered = step(levels, 10.2, '10:10', lost['state'])
+    assert recovered['state']['weakness'] is None and types(recovered) == []
+
+
+def test_lunch_slots_are_adjacent_and_a_missed_slot_interrupts_an_above_streak():
     assert len(rules.SLOTS) == 25
     levels = [level('resistance', lower=10, upper=10)]
-    morning = step(levels, 9.8, '11:30')
+    below = step(levels, 9.8, '11:20')
+    morning = step(levels, 10.2, '11:30', below['state'])
     afternoon = step(levels, 10.2, '13:10', morning['state'])
     assert types(afternoon) == [('pressure_breakout', 'observed')]
     assert afternoon['state']['continuity'] == 'continuous'
-    first = step(levels, 9.8, '09:30')
-    missed = step(levels, 10.2, '09:50', first['state'])
-    assert missed['observations'] == []
-    assert missed['state']['continuity'] == 'reseeded'
+    gap = step(levels, 10.2, '13:20', morning['state'])
+    assert types(gap) == [] and gap['state']['continuity'] == 'reseeded'
+    assert types(step(levels, 10.2, '13:30', gap['state'])) == [('pressure_breakout', 'observed')]
 
 
 def test_changed_level_is_initialized_while_unchanged_levels_continue():
@@ -141,26 +127,47 @@ def test_changed_level_is_initialized_while_unchanged_levels_continue():
     automatic = level('resistance', lower=10, upper=10, key='auto:one:1',
                       source_kind='automatic_zone', source_id='zone-one')
     first = step([manual, automatic], 9.8, '09:30')
-    changed = {**manual, 'key': 'manual:one:2', 'revision': 2}
-    result = step([changed, automatic], 10.2, '09:40', first['state'])
+    second = step([manual, automatic], 10.2, '09:40', first['state'])
+    changed = {**manual, 'lower': 9.9, 'upper': 9.9, 'revision': 2}
+    result = step([changed, automatic], 10.2, '09:50', second['state'])
     assert [item['rule_key'] for item in result['observations']] == ['auto:one:1']
-    assert set(result['state']['levels']) == {'manual:one:2', 'auto:one:1'}
-    same_key_changed_price = step([{**manual, 'lower': 9.9, 'upper': 9.9}], 10.2, '09:40', first['state'])
-    assert same_key_changed_price['observations'] == []
 
 
-def test_narrow_zones_still_have_inside_positions_and_exterior_buffer_is_neutral():
+def test_narrow_zone_keeps_original_inside_and_buffer_interrupts_the_streak():
     levels = [level(lower=10, upper=10.001)]
-    first = step(levels, 10.2, '09:30')
-    inside = step(levels, 10.0005, '09:40', first['state'])
-    assert types(inside) == [('touch_support', 'observed')]
-    neutral = step(levels, 10.005, '09:50', inside['state'])
-    assert neutral['observations'] == []
-    current = neutral['state']['levels'][levels[0]['key']]
-    assert current['position'] == 'inside' and current['observed_position'] == 'buffer'
-    assert current['buffer'] == pytest.approx(10.0005 * 0.001)
-    clear = step(levels, 10.02, '10:00', neutral['state'])
-    assert types(clear) == [('support_reclaim', 'observed')]
+    inside = step(levels, 10.0005, '09:30')
+    assert inside['state']['levels'][levels[0]['key']]['observed_position'] == 'inside'
+    first = step(levels, 10.02, '09:40', inside['state'])
+    neutral = step(levels, 10.005, '09:50', first['state'])
+    assert neutral['state']['levels'][levels[0]['key']]['observed_position'] == 'buffer'
+    again = step(levels, 10.02, '10:00', neutral['state'])
+    assert types(again) == []
+    confirmed = step(levels, 10.02, '10:10', again['state'])
+    assert types(confirmed) == [('support_reclaim', 'observed')]
+    assert confirmed['observations'][0]['evidence']['parameters']['applied_buffer'] == pytest.approx(10.0005 * .001)
+
+
+@pytest.mark.parametrize('slot,minutes', [('09:40', 10), ('11:30', 120), ('13:10', 130), ('15:00', 240)])
+def test_volume_clock_excludes_lunch(slot, minutes):
+    assert rules._volume_evidence({'volume': 100}, slot, 200)['elapsed_ratio'] == minutes / 240
+
+
+@pytest.mark.parametrize('volume,average,pace,share', [
+    (20, 240, 'pace_matched', 20 / 240),
+    (19, 240, 'pace_below', 19 / 240),
+    (20, None, 'unknown', None),
+    (None, 240, 'unknown', None),
+])
+def test_volume_pace_is_evidence_even_when_missing_or_below_average(volume, average, pace, share):
+    levels = [level('resistance')]
+    first = step(levels, 9.8, '09:30')
+    second = step(levels, 10.2, '09:40', first['state'])
+    third = step(levels, 10.3, '09:50', second['state'], average=average, volume=volume)
+    evidence = third['observations'][0]['evidence']
+    assert evidence['volume_pace'] == pace
+    assert evidence['cumulative_volume'] == volume
+    assert evidence['prev_5d_avg_volume'] == average
+    assert evidence['daily_volume_share'] == share
 
 
 @pytest.mark.parametrize('patch', [
@@ -189,19 +196,21 @@ def test_batch_only_time_can_be_null_but_quote_time_is_retained_when_available()
     levels = [level('resistance', lower=10, upper=10)]
     first = step(levels, 9.8, '09:30', source_time_ms=None)
     second = step(levels, 10.2, '09:40', first['state'], source_time_ms=None)
-    assert types(second) == [('pressure_breakout', 'observed')]
-    assert second['observations'][0]['source_time_ms'] is None
-    assert second['observations'][0]['evidence']['quality'] == 'batch_time_only'
-    third = step(levels, 10.3, '09:50', second['state'], quality='quote_time')
-    assert third['observations'][0]['evidence']['quality'] == 'quote_time'
+    third = step(levels, 10.3, '09:50', second['state'], source_time_ms=None)
+    assert types(third) == [('pressure_breakout', 'observed')]
+    assert third['observations'][0]['source_time_ms'] is None
+    assert third['observations'][0]['evidence']['quality'] == 'batch_time_only'
+    timed = step(levels, 10.3, '09:50', second['state'], quality='quote_time')
+    assert timed['observations'][0]['evidence']['quality'] == 'quote_time'
 
 
 @pytest.mark.parametrize('skew,accepted', [(0, True), (5000, True), (5001, False)])
 def test_batch_clock_skew_matches_capture_tolerance_without_rewriting_source_time(skew, accepted):
     levels = [level('resistance', lower=10, upper=10)]
     first = step(levels, 9.8, '09:30')
-    received = stamp('09:40') + 1000
-    result = step(levels, 10.2, '09:40', first['state'], source_time_ms=received + skew)
+    second = step(levels, 10.2, '09:40', first['state'])
+    received = stamp('09:50') + 1000
+    result = step(levels, 10.2, '09:50', second['state'], source_time_ms=received + skew)
     if accepted:
         assert types(result) == [('pressure_breakout', 'observed')]
         assert result['observations'][0]['source_time_ms'] == received + skew
@@ -233,7 +242,8 @@ def test_invalid_duplicate_and_incomparable_levels_are_unknown_without_losing_va
                level(key='adjusted', price_basis='forward_event_affine')]
     duplicated = level(key='duplicated')
     first = step([good], 9.8, '09:30')
-    result = step([good, *invalid, duplicated, duplicated], 10.2, '09:40', first['state'])
+    second = step([good], 10.2, '09:40', first['state'])
+    result = step([good, *invalid, duplicated, duplicated], 10.2, '09:50', second['state'])
     assert [item['rule_key'] for item in result['observations']] == ['good']
     assert {item['rule_key'] for item in result['unknowns']} == {None, 'bad-range', 'future', 'adjusted', 'duplicated'}
     assert set(result['state']['levels']) == {'good'}
@@ -288,11 +298,12 @@ def test_merge_cannot_grow_a_chain_into_one_unrelated_price_zone():
 
 def test_input_quotes_states_and_levels_are_not_mutated():
     levels = [level()]
-    first = step(levels, 10.2, '09:30')
-    current_quote = quote(10, '09:40')
-    inputs = deepcopy([levels, current_quote, first['state']])
-    result = rules.evaluate_snapshot(levels, current_quote, first['state'], trade_date=DAY, slot_key='09:40')
-    assert [levels, current_quote, first['state']] == inputs
+    first = step(levels, 10, '09:30')
+    prior = step(levels, 10.2, '09:40', first['state'])
+    current_quote = quote(10.3, '09:50')
+    inputs = deepcopy([levels, current_quote, prior['state']])
+    result = rules.evaluate_snapshot(levels, current_quote, prior['state'], trade_date=DAY, slot_key='09:50')
+    assert [levels, current_quote, prior['state']] == inputs
     result['observations'][0]['evidence']['level_evidence']['changed'] = True
     result['state']['last_quote']['latest_price'] = 0
-    assert [levels, current_quote, first['state']] == inputs
+    assert [levels, current_quote, prior['state']] == inputs
