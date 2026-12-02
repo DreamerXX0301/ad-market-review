@@ -28,6 +28,18 @@ def line_alert_summary():
     return alert_summary()
 
 
+@router.get('/bell-summary')
+def bell_summary():
+    from app.services.market_alerts import bell_summary
+    return bell_summary()
+
+
+@router.post('/bell-read')
+def bell_read(payload: dict = Body(...)):
+    from app.services.market_alerts import bell_read
+    return bell_read(payload)
+
+
 @router.post('/line-alerts/evaluate')
 def evaluate_lines(payload: dict = Body(default={})):
     from app.services.line_alerts import create_check

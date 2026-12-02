@@ -142,7 +142,10 @@ def test_union_remains_valid_before_first_publication_without_business_clock(tmp
     assert result['business_date'] is None
     assert result['items'] == [] and result['total'] == 0
     assert result['latest_checks'] == {'manual_line': None, 'automatic_price_volume': None}
-    assert market_alerts.alert_summary() == {'business_date': None, 'total': 0, 'limit': 5, 'items': []}
+    assert market_alerts.alert_summary() == {
+        'business_date': None, 'total': 0, 'limit': 5, 'items': [],
+        'stock_total': 0, 'stock_items': [], 'tracking_digest': None,
+    }
 
 
 def test_config_read_uses_one_snapshot_during_concurrent_revision_commit(automatic, monkeypatch):

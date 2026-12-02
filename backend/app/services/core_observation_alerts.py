@@ -16,6 +16,9 @@ from app.services.noon_collection import CHINA
 VERSION = 'core-observation-alerts-v1'
 RISK_STAGES = {'negative_feedback', 'ebb', 'archived'}
 MEMBERSHIP_FORMAT = 'core-observation-membership-v3'
+OPPORTUNITY_FILTER = """e.severity='watch'
+    AND (e.type='core_5m_trigger' OR (e.type='auction_comparison'
+      AND json_extract(e.evidence_json,'$.state') IN ('above_reference','positive_open')))"""
 
 
 def now_china():
@@ -67,9 +70,7 @@ def _read(day, limit, *, summary=False):
     observed = now_china().astimezone(CHINA)
     current = observed.date().isoformat()
     selected = domain.valid_day(day) if day is not None else current
-    opportunity = (""" AND e.severity='watch'
-        AND (e.type='core_5m_trigger' OR (e.type='auction_comparison'
-          AND json_extract(e.evidence_json,'$.state') IN ('above_reference','positive_open')))""" if summary else '')
+    opportunity = ' AND ' + OPPORTUNITY_FILTER if summary else ''
     with connect() as c:
         c.execute('BEGIN')
         meta = _load(c, 'meta')

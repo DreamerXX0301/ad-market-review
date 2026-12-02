@@ -433,7 +433,23 @@ PUT保留完整`noon/after_close={enabled,time}`与可选`expected_revision`；�
 
 `GET /watchlist/line-alerts?as_of=&limit=100&scope=all` 返回所有股票（包括尚未自选）的已存事件、total、business_date、as_of、scope、today_total、history_total、当前rules_total、latest_check和unknowns。`scope` 为 `all`（兼容默认）、`today`（trade_date等于最新已发布business_date）、`history`（早于business_date且不晚于as_of）；今日不接受更早as_of，历史补跑按事件trade_date归档，不按created_at误归今日。total按当前scope完整计数，不受limit影响（1至1000）；today_total按业务日，history_total按截至日期统计更早事件。不从当前行情反推旧事件。latest_check含job_id、checked_at_ms、market_snapshot_id、checked_rules（本次rule/day结果数）、trigger_count、unknown_count，以及 `is_current/stale/stale_reason`，行情日、head或规则改变后不能将旧完成回执冒充当前完成。
 
-`GET /watchlist/line-alerts/summary` 是全局小提醒入口的有界只读摘要：business_date、当日total、limit=5与items，只含event_id、证券名称代码、rule/state/title、trade_date、created_at_ms。按line_alert_by_day索引读取，不取行情、解密凭据、创建任务或更新提醒；缺业务日返回null/0/空数组。读取或浏览器内去重不修改服务端历史记录，也不改变首次提醒后60交易日的清理规则。
+### 行情提醒铃铛与盘后日报
+
+`GET /watchlist/bell-summary`（`version=bell-opportunity-summary-v1`）在单个 SQLite 只读事务读取上海当天 `date`。盘中监控机会为 `pressure_breakout/support_reclaim`，未读为 `last_seen_at_ms>read_at_ms`。核心观察须已建立提醒流基线，只含 `watch` 级的 `core_5m_trigger` 和 `auction_comparison` 中证据状态为 `above_reference/positive_open` 的证券事件，未读由已读表判断。恢复副本等待 worker 建立基线期间，核心机会不纳入统计。返回 `monitor_enabled/core_sampling_enabled/core_health/core_stream_id`，健康状态独立于未读。
+
+`stock_total` 和 `unread_stock_count` 按 `instrument_id` 对全天两类机会去重；`unread_stock_ids` 为完整去重未读股票 ID，供前端判断新增股票。最多返回 20 个 `stock_items`，按未读优先、`latest_at_ms` 降序和证券 ID 升序排列。每股含 `instrument_id/code/name/unread/unread_count/latest_at_ms/latest_price/change_pct/sources/signals/ack_tokens`，价、涨幅分别取最新已知的已保存信号证据，缺值为 null。每条信号含 `event_id/source/type/label/detail/at_ms/unread`；来源为 `core_observation` 或 `intraday_monitor`。
+
+`POST /watchlist/bell-read` 使用 `ack_tokens` 中的一项或两项，`monitor_events` 为事件 ID 到已查看的 `last_seen_at_ms` 映射，`core_event_ids` 为不可变核心事件 ID。仅确认当天有效机会，版本变化计入 `stale` 并保留新版本。另支持 `{"scope":"all_today","date":"YYYY-MM-DD"}`，确认写事务开始时该日全部机会，包括预览外已留存的机会；服务日期变化返回 409。两种请求均经过工作台写入门禁，使用单个短事务，返回 `updated/stale/missing/already_read`（计量单位为事件）。
+
+`GET /watchlist/line-alerts/summary` 为「盘后日报」。保留 `business_date/total/limit=5/items`，旧 `items` 包含最新五条事件的 ID、证券名称代码、规则、状态、标题、交易日和创建时间。新增 `stock_total` 以及最近 20 只的 `stock_items`，合并业务日内已保存的手动画线与自动量价提醒。每股含 `instrument_id/code/name/event_count/latest_at_ms/sources/rules`，规则按来源、规则和标题去重。另查同日个股跟踪事件，`tracking_digest` 按下述类别分别返回去重 `_stocks` 和 `_rounds` 数量：
+
+| 统计字段前缀 | 跟踪事件 |
+| --- | --- |
+| `entered_level_watch` | `level_watch_started`、`resistance_watch_to_level_watch` |
+| `entered_resistance_watch` | `resistance_watch_started` |
+| `recovered_normal` | `level_recovered`、`resistance_recovered` |
+
+同一证券或轮次可在不同类别各计一次。缺业务日时日报日期及 `tracking_digest` 为 null，计数为 0，列表为空。两份摘要均读取已保存记录，不请求行情、更新规则或创建任务。
 
 事件保存event_id、instrument_id/name/code、annotation_id/revision、line_type/rule、trade_date、原价与判定价、price_basis/anchor_date、raw OHLC、严格前收/转换前收、转换依据、state/title/reason、创建时间和冻结market_snapshot_id/input_snapshots；引用快照以manual retention pin保存，手动删除水平线不即时删除历史证据；首次实际提醒后的到期清理规则见下。`/watchlist`每行latest_line_alert通过按股票分组的批量SQLite摘要返回，不依赖提醒列表limit或逐股GET。
 
@@ -463,7 +479,7 @@ PUT可额外传 `reset_monitoring:true` 显式重新设定已启用的一周短�
 
 `POST /watchlist/automatic-price-alerts/evaluate {request_key?}` 显式排队 `operation=automatic_price_alert_check`。新同步冻结 `automatic_price_alert_check_version=automatic-price-alert-v1`，在完整数据链和已授权策略/跟踪之后接续；无启用规则不创建任务，旧冻结任务不扩大范围。冻结head、业务日和自动配置clock，提交前重验lease，rule_id/revision/mode/trade_date去重；暂停取消不自动继续。读取不联网，不修改手动画线。
 
-原 `/watchlist/line-alerts`、`/summary` 与自选 `latest_line_alert` 合并两类独立事件，增加 `source_kind=manual_line|automatic_price_volume`。按事件日排序后有界截断，持久计数相加；摘要仍只读当日总数和最近5条。列表另含 `latest_checks:{manual_line,automatic_price_volume}`，不把手动完成当成自动已检查。`latest_check` 保留手动兼容值，无手动检查时取自动检查。自动事件兼容证券、日期、rule/state、价格和OHLC字段，另含 `level_date/level_evidence/volume_evidence/algorithm`；界面分别展示算法基准与手动画线依据。只提供应用内提醒，不发外部通知或执行交易。
+原 `/watchlist/line-alerts`、`/summary` 与自选 `latest_line_alert` 合并两类独立事件，增加 `source_kind=manual_line|automatic_price_volume`。按事件日排序后有界截断，持久计数相加；摘要保留当日总数和最近 5 条的兼容投影，并提供按股票分组及跟踪变化。列表另含 `latest_checks:{manual_line,automatic_price_volume}`，不把手动完成当成自动已检查。`latest_check` 保留手动兼容值，无手动检查时取自动检查。自动事件兼容证券、日期、rule/state、价格和OHLC字段，另含 `level_date/level_evidence/volume_evidence/algorithm`；界面分别展示算法基准与手动画线依据。只提供应用内提醒，不发外部通知或执行交易。
 
 配置读取在一个短只读SQLite事务中取得规则、baseline及核验回执；合并提醒列表和摘要也在同一个SQLite读快照中读取两类来源的总数、记录、业务日和检查状态。并发保存或worker提交不能使同一响应混入不同提交时点的数据；事务内不读取行情文件或联网。
 

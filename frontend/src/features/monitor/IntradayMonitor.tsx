@@ -31,6 +31,7 @@ import IntradayMonitorCorePlan, {
 } from "./IntradayMonitorCorePlan";
 import type { CorePlanView } from "./IntradayMonitorCorePlan";
 import {
+  MONITOR_BELL_READ,
   MONITOR_EVENTS_OPEN,
   matchesMonitorEventType,
   monitorEventFilter,
@@ -721,18 +722,23 @@ export default function IntradayMonitor({
   }, []);
   useEffect(() => {
     if (!active) return;
-    const openEvents = (type: unknown) => {
+    const openEvents = (type: unknown, instrument: unknown) => {
+      const instrumentId =
+        typeof instrument === "string" && /^\d{6}\.(SH|SZ|BJ)$/.test(instrument)
+          ? instrument
+          : null;
       setView("events");
       setEventType(monitorEventFilter(type));
       setEventOrigin("all");
       setFilters({ ...emptyFilters });
-      setQuery("");
+      setQuery(instrumentId?.split(".")[0] ?? "");
       setPhase("all");
       setReadFilter("all");
-      setRowJump(undefined);
+      setRowJump(instrumentId ? { instrumentId } : undefined);
       const params = new URLSearchParams(window.location.search);
       if (params.has("monitor_type")) {
         params.delete("monitor_type");
+        params.delete("monitor_stock");
         const search = params.toString();
         window.history.replaceState(
           null,
@@ -741,15 +747,24 @@ export default function IntradayMonitor({
         );
       }
     };
-    const onOpen = (event: Event) =>
-      openEvents((event as CustomEvent).detail?.type);
+    const onOpen = (event: Event) => {
+      const detail = (event as CustomEvent).detail;
+      openEvents(detail?.type, detail?.instrumentId);
+    };
     window.addEventListener(MONITOR_EVENTS_OPEN, onOpen);
-    const requested = new URLSearchParams(window.location.search).get(
-      "monitor_type",
-    );
-    if (requested !== null) openEvents(requested);
+    const params = new URLSearchParams(window.location.search);
+    if (params.has("monitor_type"))
+      openEvents(params.get("monitor_type"), params.get("monitor_stock"));
     return () => window.removeEventListener(MONITOR_EVENTS_OPEN, onOpen);
   }, [active]);
+  useEffect(() => {
+    const refresh = () => {
+      overview.reload();
+      if (needsEvents) events.reload();
+    };
+    window.addEventListener(MONITOR_BELL_READ, refresh);
+    return () => window.removeEventListener(MONITOR_BELL_READ, refresh);
+  }, [overview.reload, events.reload, needsEvents]);
   useEffect(() => {
     if (!dirty) setDraft(monitorSettingsValue(data?.settings));
   }, [data?.settings, dirty]);
