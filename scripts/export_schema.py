@@ -66,12 +66,18 @@ def build_schema():
         row["sql"].rstrip(";") + ";" for row in objects
     ) + "\n\nCOMMIT;\n"
     tables = {}
+    def column_info(column):
+        result = dict(column)
+        if not result['hidden']:
+            del result['hidden']
+        return result
+
     for row in objects:
         if row['type'] != 'table':
             continue
         name = row['name']
         tables[name] = {
-            "columns": [dict(column) for column in conn.execute(f'PRAGMA table_info("{name}")')],
+            "columns": [column_info(column) for column in conn.execute(f'PRAGMA table_xinfo("{name}")')],
             "foreign_keys": [dict(key) for key in conn.execute(f'PRAGMA foreign_key_list("{name}")')],
             "triggers": [x['name'] for x in objects if x['type'] == 'trigger' and x['tbl_name'] == name],
         }

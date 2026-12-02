@@ -64,6 +64,10 @@ import HotUniverseEditor, {
 } from "./HotUniverse";
 import type { HotUniverseValue } from "./HotUniverse";
 import PolicyScope from "./PolicyScope";
+import LevelPruneFields, {
+  levelPrunePayload,
+} from "../tracking/LevelPruneFields";
+import type { LevelPruneValue } from "../tracking/LevelPruneFields";
 import TradeRulesEditor, {
   emptyTradeRules,
   TradeRuleSummary,
@@ -206,6 +210,9 @@ function StrategyEditor({
     [duration, setDuration] = useState(
       strategy?.policy?.duration_sessions || 30,
     ),
+    [levelPrune, setLevelPrune] = useState<LevelPruneValue>(
+      strategy?.policy?.level_prune || {},
+    ),
     [applyActive, setApplyActive] = useState(true),
     [error, setError] = useState("");
   const saving = useRef(false);
@@ -264,6 +271,7 @@ function StrategyEditor({
         policy: {
           ...(strategy?.policy || {}),
           duration_sessions: Number(duration),
+          level_prune: levelPrunePayload(levelPrune),
         },
         ...(editing ? { apply_to_active_tracking: applyActive } : {}),
       };
@@ -406,6 +414,7 @@ function StrategyEditor({
             日，重复命中不重置价格与期限。提醒与提前结束可在跟踪池单独设置。
           </div>
         </div>
+        <LevelPruneFields value={levelPrune} onChange={setLevelPrune} />
         {editing && (
           <PolicyScope
             strategy={strategy}

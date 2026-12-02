@@ -52,6 +52,7 @@
 -- 049_core_observation.sql sha256=d0e97a98cd6ec270bb6e47e7ab8de7e075a4791d1996ea3818195aa5bbc8abe3
 -- 050_core_observation_alerts.sql sha256=17eca070f201eb023c123941581a09343232bdb42acb0fbc1e910fc23f95cdae
 -- 051_core_observation_auction.sql sha256=3b38a193c337e857b860975e6d110a7007065d4eb8a68964ae5c1b2cb46fdc1c
+-- 052_tracking_level_prune.sql sha256=a5b6b3d942324bf45489cab09ff99d61c75748082967dd28064c4b9c102e07e5
 PRAGMA foreign_keys=ON;
 PRAGMA recursive_triggers=ON;
 BEGIN IMMEDIATE;
@@ -1281,7 +1282,9 @@ CREATE TABLE tracking_event (
   trading_age INTEGER NOT NULL CHECK(trading_age>=0), -- 入池日0；按市场交易日历，不按有K线日计时
   evidence_json TEXT NOT NULL CHECK(json_valid(evidence_json)), -- 价格/政策/条件值/最新题材及引用，未知保留null
   recorded_at_ms INTEGER NOT NULL CHECK(recorded_at_ms>0)
-) STRICT;
+, event_code TEXT CHECK(event_code IS NULL OR
+  (event_type='note' AND event_code IN ('level_prune_started','level_watch_started','level_recovered',
+    'resistance_watch_started','resistance_recovered','resistance_watch_to_level_watch')))) STRICT;
 
 CREATE TABLE tracking_ignore (
   strategy_id TEXT NOT NULL REFERENCES strategy(strategy_id),
@@ -1316,7 +1319,8 @@ CREATE TABLE tracking_policy_version (
   alerts_json TEXT NOT NULL DEFAULT '[]' CHECK(json_valid(alerts_json) AND json_type(alerts_json)='array'),
   exit_logic TEXT NOT NULL DEFAULT 'OR' CHECK(exit_logic IN ('AND','OR')),
   exits_json TEXT NOT NULL DEFAULT '[]' CHECK(json_valid(exits_json) AND json_type(exits_json)='array'),
-  recorded_at_ms INTEGER NOT NULL CHECK(recorded_at_ms>0),
+  recorded_at_ms INTEGER NOT NULL CHECK(recorded_at_ms>0), level_prune_json TEXT NOT NULL DEFAULT '{}'
+  CHECK(json_valid(level_prune_json) AND json_type(level_prune_json)='object'),
   PRIMARY KEY(strategy_id,policy_version)
 ) STRICT;
 
@@ -1335,7 +1339,9 @@ CREATE TABLE tracking_round (
   status TEXT NOT NULL DEFAULT 'tracking' CHECK(status IN ('tracking','expired','condition_ended','manual_removed')),
   end_business_date TEXT CHECK(end_business_date IS NULL OR date(end_business_date,'+0 days') IS end_business_date),
   end_reason TEXT,
-  created_at_ms INTEGER NOT NULL CHECK(created_at_ms>0),
+  created_at_ms INTEGER NOT NULL CHECK(created_at_ms>0), level_prune_state_json TEXT
+  CHECK(level_prune_state_json IS NULL OR (json_valid(level_prune_state_json) AND json_type(level_prune_state_json)='object')), level_prune_silent INTEGER GENERATED ALWAYS AS
+  (json_type(coalesce(level_prune_state_json,'{}'),'$.watch') IS 'object') VIRTUAL,
   FOREIGN KEY(strategy_id,entry_strategy_version) REFERENCES strategy_version(strategy_id,version),
   FOREIGN KEY(origin_run_id,instrument_id) REFERENCES selection_candidate(run_id,instrument_id),
   FOREIGN KEY(strategy_id,entry_policy_version) REFERENCES tracking_policy_version(strategy_id,policy_version),

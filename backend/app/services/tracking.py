@@ -5,12 +5,14 @@ from datetime import date
 from decimal import Decimal,ROUND_HALF_UP
 from fastapi import HTTPException
 from app.analytics import zone_watch
+from app.analytics.support_resistance import _day as valid_quote_date
 from app.core import connect,get_market,now_ms,new_id
 from app.domain.conditions import validate,evaluate,metrics_for,names,specs,topic_dependencies,finite,past_limit_up_metrics
 from app.services.strategy_limits import LIMIT_FIELDS, DAILY_LIMIT_FIELDS, COUNT_FIELD, LimitConditionEvidence, quote_index
 from app.services.workspace_common import *
 from app.services.topics import topic_map,complete_topic_ids
-from app.domain.tracking import trading_age,condition_decisions
+from app.domain.tracking import trading_age,condition_decisions,terminal_status
+from app.domain import tracking_level_prune as level_prune
 from app.services.strategies import policy_view, strategy_view, save_policy, policy_normalized, apply_tracking_policy
 from app.services.entry_high import FIELD as ENTRY_HIGH_FIELD, load_entry_highs, entry_high_for, condition_metrics as entry_high_metrics, load_action_evidence
 from app.services.entry_high import LOW_FIELD as ENTRY_LOW_FIELD, load_entry_lows, entry_low_for, low_condition_metrics as entry_low_metrics
@@ -21,11 +23,14 @@ from app.services.selection_candidate_storage import candidate_evidence
 from app.services import stock_daily_once
 
 TRACKING_BROWSE_VERSION = 'tracking-browse-v1'
+LEVEL_EVENT_TYPES = {'level_prune_started', 'level_watch_started', 'level_recovered', 'resistance_watch_started',
+                     'resistance_recovered', 'resistance_watch_to_level_watch'}
 RESULT_REUSE_CONTRACT = 'stock-tracking-result-reuse-v1'
 CURRENT_TOPICS_SCOPE = '当前业务日有效的本地来源成员与人工修改；不是历史归属，未完整分类的缺席不能判为不属于。'
 _ROUND_COLUMNS = ('round_id', 'strategy_id', 'entry_strategy_version', 'origin_run_id', 'instrument_id',
                   'entry_business_date', 'entry_price_e8', 'entry_snapshot_id', 'entry_policy_version',
-                  'current_policy_version', 'status', 'end_business_date', 'end_reason', 'created_at_ms')
+                  'current_policy_version', 'status', 'end_business_date', 'end_reason', 'created_at_ms',
+                  'level_prune_state_json')
 
 
 def _entry_basis_columns(keys):
@@ -184,7 +189,7 @@ def add_tracking(payload, *, automatic=False, transaction_guard=None, on_commit=
                 basis['signal_price_contract']=price_version
             basis['entry_high']=entry_high_for({'entry_snapshot_id':snapshot['snapshot_id'],'instrument_id':ident,'entry_business_date':day,'entry_price_e8':found['close_price_e8']},entry_highs)
             basis['entry_low']=entry_low_for({'entry_snapshot_id':snapshot['snapshot_id'],'instrument_id':ident,'entry_business_date':day,'entry_price_e8':found['close_price_e8']},entry_lows)
-            insert(c,'tracking_round',dict(round_id=tid,strategy_id=run['strategy_id'],entry_strategy_version=run['strategy_version'],origin_run_id=rid,instrument_id=ident,entry_business_date=day,entry_price_e8=found['close_price_e8'],entry_snapshot_id=snapshot['snapshot_id'],entry_policy_version=strategy['current_policy_version'],current_policy_version=strategy['current_policy_version'],entry_basis_json=js(basis),created_at_ms=now_ms()))
+            insert(c,'tracking_round',dict(round_id=tid,strategy_id=run['strategy_id'],entry_strategy_version=run['strategy_version'],origin_run_id=rid,instrument_id=ident,entry_business_date=day,entry_price_e8=found['close_price_e8'],entry_snapshot_id=snapshot['snapshot_id'],entry_policy_version=strategy['current_policy_version'],current_policy_version=strategy['current_policy_version'],entry_basis_json=js(basis),level_prune_state_json='{}',created_at_ms=now_ms()))
             insert(c,'tracking_event',dict(event_id=new_id('event'),event_key=tid+':'+day+':entry',round_id=tid,event_type='entry',business_date=day,data_snapshot_id=snapshot['snapshot_id'],data_state='ready',outcome='not_applicable',trading_age=0,evidence_json=js({'entry_price_e8':found['close_price_e8'],'policy_version':strategy['current_policy_version'],'basis':basis}),recorded_at_ms=now_ms()))
             for snapid in set(obj(run['input_snapshots_json'],{}).values()):pin(c,snapid,'tracking',tid)
             added.append({'round_id':tid,'instrument_id':ident,'status':'tracking','entry_business_date':day,'entry_price':money(found['close_price_e8'])})
@@ -341,7 +346,7 @@ def _round_view(c,r,master,calendar,bars,day,with_events=False,current_membershi
                     and (not lightweight or latest_review['business_date']==valuation_date) else None)
     topics=(review_payload or {}).get('topics') if not lightweight else None
     if topics is None:topics=basis.get('entry_topics',[])
-    item={**{k:v for k,v in r.items() if k not in ('entry_basis_json','entry_price_e8')},**code_info(r['instrument_id'],master),'valuation_date':valuation_date,'entry_price':money(r['entry_price_e8']),'entry_basis':basis,'latest_price':price,'today_change_pct':ms.get('change_pct'),'tracking_change_pct':(normalized/money(r['entry_price_e8'])-1)*100 if normalized is not None else None,'comparison_state':state,'comparison_reason':reason,'trading_age':age,'remaining_sessions':max(0,p['duration_sessions']-age) if age is not None else None,'policy':p,'topics':topics,'latest_event':_event_view(dict(latest),payloads,summary=summary) if latest else None,'alerts':[_event_view(a,payloads,summary=summary) for a in alerts]}
+    item={**{k:v for k,v in r.items() if k not in ('entry_basis_json','entry_price_e8','level_prune_state_json','level_prune_silent')},**code_info(r['instrument_id'],master),'valuation_date':valuation_date,'entry_price':money(r['entry_price_e8']),'entry_basis':basis,'latest_price':price,'today_change_pct':ms.get('change_pct'),'tracking_change_pct':(normalized/money(r['entry_price_e8'])-1)*100 if normalized is not None else None,'comparison_state':state,'comparison_reason':reason,'trading_age':age,'remaining_sessions':max(0,p['duration_sessions']-age) if age is not None else None,'policy':p,'topics':topics,'latest_event':_event_view(dict(latest),payloads,summary=summary) if latest else None,'alerts':[_event_view(a,payloads,summary=summary) for a in alerts]}
     if frozen_comparison is not None:
         item.update(tracking_change_pct=frozen_comparison.get('tracking_change_pct'),
                     tracking_reference_price=frozen_comparison.get('tracking_reference_price'),
@@ -360,6 +365,19 @@ def _round_view(c,r,master,calendar,bars,day,with_events=False,current_membershi
     reviewed_policy=review_payload.get('policy_version') if latest_review and latest_review['business_date']==valuation_date else None
     item['policy_review_pending']=r['status']=='tracking' and reviewed_policy!=p['policy_version']
     item['duration_reached']=r['status']=='tracking' and age is not None and age>0 and age>=p['duration_sessions']
+    level_state=obj(r.get('level_prune_state_json'),{})
+    watch=level_state.get('watch') if r['status']=='tracking' else None
+    item['tracking_substate']=watch['kind'] if watch else 'normal' if r['status']=='tracking' else None
+    if watch:
+        zone=watch['zone']
+        item['silent_watch']={'trigger_date':watch['trigger_date'],'trigger_close':watch['trigger_close'],
+                             'zone':{key:zone[key] for key in ('lower','upper','basis','anchor_date','algorithm')},
+                             'remaining_sessions':item['remaining_sessions']}
+    else:
+        item['silent_watch']=None
+    item.update(level_unknown_date=level_state.get('last_unknown_date'),
+                level_unknown_reason=level_state.get('last_unknown_reason'),
+                ended_in_tracking_substate=level_state.get('ended_in_watch'))
     if summary:
         # Keep full checks for chart navigation and policy for direct editing.
         # Duplicated provenance belongs to the explicit round-detail response.
@@ -492,7 +510,7 @@ def list_events(strategy_id=None,event_type=None,business_date=None,limit=100,vi
     with connect() as c:
         entry_projection=_BROWSE_EVENT_ENTRY_COLUMNS if lightweight else 'r.entry_basis_json'
         sql='SELECT e.*,r.instrument_id,r.strategy_id,r.entry_business_date,r.entry_price_e8,'+entry_projection+',s.name strategy_name FROM tracking_event e JOIN tracking_round r USING(round_id) JOIN strategy s USING(strategy_id) WHERE 1=1';args=[]
-        for col,value in [('r.strategy_id',strategy_id),('e.event_type',event_type),('e.business_date',business_date)]:
+        for col,value in [('r.strategy_id',strategy_id),('e.event_code' if event_type in LEVEL_EVENT_TYPES else 'e.event_type',event_type),('e.business_date',business_date)]:
             if value:sql+=' AND '+col+'=?';args.append(value)
         total=c.execute('SELECT count(*) FROM ('+sql+')',args).fetchone()[0]
         sql+=' ORDER BY e.business_date DESC,e.recorded_at_ms DESC,e.event_id DESC LIMIT ?';args.append(min(max(limit,1),1000));day=current(c);data=rows(c,sql,args)
@@ -509,7 +527,8 @@ def list_events(strategy_id=None,event_type=None,business_date=None,limit=100,vi
     quotes=tracking_quotes(market,quote_rows,calendar,day)
     items=[]
     for row in data:
-        event=_event_view({key:value for key,value in row.items() if key not in ('entry_price_e8','entry_basis_json')})
+        event=_event_view({key:value for key,value in row.items() if key not in ('entry_price_e8','entry_basis_json')},
+                          summary=lightweight and bool(row.get('event_code')))
         quote=quotes[(row['instrument_id'],row['business_date'])]
         items.append({**event,**code_info(row['instrument_id'],master),'entry_price':money(row['entry_price_e8']),'entry_basis':obj(row['entry_basis_json'],{}),'valuation_date':row['business_date'],'observed_close':quote.get('close'),'today_change_pct':quote.get('change_pct')})
     result={'items':items,'total':total,'business_date':day,'quote_scope':'逐条提醒业务日与其前一市场交易日的可比涨幅；不使用最新报价回填。'}
@@ -523,6 +542,55 @@ def _historical_topics(c,round_row,day,current_day,current_topics):
     if day==round_row['entry_business_date']:return obj(round_row['entry_basis_json'],{}).get('entry_topics',[])
     # No provider PIT archive is assumed. Saved past reviews are immutable and reused on reruns.
     return None
+
+
+def _level_replay(round_, policy, date_, review_day, quotes, context, prior_context=None):
+    raw = round_['level_prune_state_json']
+    adopt = raw is None and date_ == review_day
+    state = obj(raw,{})
+    if raw is None and not adopt:
+        return state, None, None, False
+    if context is not None:
+        quotes = level_prune.Quotes(context['price_rows'],quotes.calendar)
+    prior_quotes = level_prune.Quotes(prior_context['price_rows'],quotes.calendar) if prior_context is not None else None
+    age = _age(quotes.calendar,round_['entry_business_date'],date_)
+    if age is not None and age < policy['duration_sessions']:
+        state,event,evidence = level_prune.evaluate(state,policy['level_prune'],round_['entry_business_date'],
+                                                  date_,quotes,prior_quotes=prior_quotes,context=context)
+    else:
+        event,evidence = None,None
+    return state,event,evidence,adopt
+
+
+def _record_level_replay(c, round_, policy, date_, age, primary, replay, *, ended=None):
+    state,event,proof,adopt = replay
+    policy_version = policy['policy_version']
+    rid = round_['round_id']
+    def append(code, evidence):
+        transition=code!='level_prune_started'
+        insert(c,'tracking_event',dict(event_id=new_id('event'),event_key=f'{rid}:{date_}:{code}:{policy_version}',
+               round_id=rid,event_type='note',event_code=code,business_date=date_,data_snapshot_id=primary,
+               data_state='ready' if transition else 'not_applicable',
+               outcome='satisfied' if transition else 'not_applicable',trading_age=age,
+               evidence_json=js({'contract':level_prune.VERSION,'policy_version':policy_version,**evidence}),recorded_at_ms=now_ms()))
+
+    if adopt:
+        append('level_prune_started',{'effective_business_date':date_,'parameters':policy['level_prune'],
+                                      'unknown_reasons':(proof or {}).get('unknown_reasons',{})})
+    if ended:
+        state=obj(round_['level_prune_state_json'],{})
+        watch=state.pop('watch',None)
+        if watch:
+            state['ended_in_watch']=watch['kind']
+        state.pop('pending',None)
+        if round_['level_prune_state_json'] is not None or adopt:
+            c.execute('UPDATE tracking_round SET level_prune_state_json=? WHERE round_id=?',(js(state),rid))
+        return None
+    if event:
+        append(event,proof)
+    if proof is not None or adopt:
+        c.execute('UPDATE tracking_round SET level_prune_state_json=? WHERE round_id=?',(js(state),rid))
+
 
 def _review_tracking_impl(payload=None,job_id=None,expected_inputs=None):
     payload=payload or {};stats={'reviewed':0,'alerts':0,'ended':0,'expired':0,'unknown':0,'skipped':0}
@@ -558,6 +626,11 @@ def _review_tracking_impl(payload=None,job_id=None,expected_inputs=None):
     for original in active:
         bars=market.bars(original['instrument_id'],as_of=day)
         signal_basis=_signal_price_basis(original)
+        action_reader=getattr(market,'corporate_actions_between',None)
+        raw_actions=action_reader(original['instrument_id'],bars[0]['date'],day) if signal_basis=='none' and bars and callable(action_reader) else None
+        action_dates=sorted({event['date'] for event in raw_actions}) if isinstance(raw_actions,list) and all(
+            isinstance(event,dict) and valid_quote_date(event.get('date')) for event in raw_actions) else None
+        level_quotes=level_prune.Quotes(bars,calendar,action_dates=action_dates)
         # Already-loaded bars carry the immutable generation's action flags.
         # Build outside BEGIN IMMEDIATE; never persist the full context.
         history_trees=[node for policy in policies_for_history if policy['strategy_id']==original['strategy_id'] for node in obj(policy['alerts_json'],[])+obj(policy['exits_json'],[])]
@@ -582,6 +655,7 @@ def _review_tracking_impl(payload=None,job_id=None,expected_inputs=None):
                 if prepared_round['status']!='tracking':break
                 prepared_policy=_policy_at(checked,prepared_round,date_)
             price_context=None
+            prior_price_context=None
             prepared_history=history_context
             if signal_basis=='forward':
                 from app.domain.strategy_prices import prepare_condition_prices
@@ -591,6 +665,12 @@ def _review_tracking_impl(payload=None,job_id=None,expected_inputs=None):
                 price_context=prepare_condition_prices(bars,actions,calendar,date_,'forward',instrument_id=symbol,
                     actions_coverage={'known':forward_source is not None and isinstance(actions,list),
                                       'source_token':forward_source,'snapshot_id':generation})
+                index=level_quotes.positions[date_]
+                if (index and date_>original['entry_business_date'] and
+                        (prepared_round['level_prune_state_json'] is not None or date_==day)
+                        and any(event['date']==date_ for event in price_context['adjustment']['events'])):
+                    prior_price_context=prepare_condition_prices(bars,actions,calendar,calendar[index-1],'forward',
+                        instrument_id=symbol,actions_coverage={'known':True,'source_token':forward_source,'snapshot_id':generation})
                 if original['strategy_id'] in history_strategies:
                     prepared_history=HistoryContext(bars,calendar,date_,generation,retain_start=historical_start,price_context=price_context)
                     from app.services.history_events import attach_limit_events
@@ -609,6 +689,7 @@ def _review_tracking_impl(payload=None,job_id=None,expected_inputs=None):
                     state=boll_series[cache_key].get(observed)
                     if state is not None:prepared_boll.setdefault(selected,{})[cache_key[1]]=state
             prepared_metrics=None
+            level_replay=_level_replay(prepared_round,prepared_policy,date_,day,level_quotes,price_context,prior_price_context)
             if price_context is not None:
                 prepared_metrics=metrics_for(bars,date_,calendar,'D',
                     include_higher_lows=any('higher_lows' in names(node) for node in prepared_policy['alerts']+prepared_policy['exits']),
@@ -629,7 +710,15 @@ def _review_tracking_impl(payload=None,job_id=None,expected_inputs=None):
                 if p['policy_version']!=prepared_policy['policy_version']:
                     fail('跟踪政策在指标核验期间已变化，请重新核对；未使用旧参数保存结果。',409)
                 previous_reviews=rows(c,"SELECT evidence_json FROM tracking_event WHERE round_id=? AND event_type='review' AND business_date=?",(r['round_id'],date_))
-                if any(obj(event['evidence_json'],{}).get('policy_version')==p['policy_version'] for event in previous_reviews):stats['skipped']+=1;continue
+                if r['level_prune_state_json']!=prepared_round['level_prune_state_json']:
+                    fail('跟踪静默状态在核对期间已变化，请重新核对。',409)
+                saved_level_state=obj(r['level_prune_state_json'],{})
+                old_watch=saved_level_state.get('watch')
+                if any(obj(event['evidence_json'],{}).get('policy_version')==p['policy_version'] for event in previous_reviews):
+                    if level_replay[3] and age is not None:
+                        _record_level_replay(c,r,p,date_,age,primary,level_replay)
+                        for snap in set(deps.values()):pin(c,snap,'tracking',r['round_id'])
+                    stats['skipped']+=1;continue
                 key=r['round_id']+':'+date_+':review'+(':policy:'+str(p['policy_version']) if previous_reviews else '')
                 if age is None:stats['unknown']+=1;continue
                 current_topics=_historical_topics(c,r,date_,day,topics)
@@ -666,14 +755,27 @@ def _review_tracking_impl(payload=None,job_id=None,expected_inputs=None):
                 raw_state='ready' if ms.get('close') is not None else 'unknown'
                 outcome='satisfied' if alert['result'] is True or exit_['result'] is True else 'unknown' if alert['result'] is None or exit_['result'] is None or raw_state!='ready' else 'not_satisfied'
                 evidence={'policy_version':p['policy_version'],'alerts':alert,'exits':exit_,'metrics':ms,'topics':current_topics,'comparison_state':nstate,'comparison_reason':nreason,'source_snapshot_id':primary,'historical_replay':date_!=day}
+                terminal=terminal_status(exit_['result'],age,p['duration_sessions'])
+                level_proof=level_replay[2]
+                if level_proof and not terminal:
+                    reasons=level_proof['unknown_reasons']
+                    evidence['level_prune']={'contract':level_prune.VERSION,'unknown_reasons':reasons,
+                                            'state':'transition' if level_replay[1] else 'unknown' if reasons else 'unchanged',
+                                            'quote':level_proof.get('quote')}
+                if old_watch and terminal:
+                    evidence.update(ended_in_tracking_substate=old_watch['kind'],silent_watch=old_watch)
+                silent_today=old_watch or saved_level_state.get('last_silent_date')==date_ or (
+                    not terminal and level_replay[1] in ('level_watch_started','resistance_watch_started'))
+                if silent_today and alert['result'] is True:
+                    evidence['tracking_alert_suppressed']='silent_watch'
                 insert(c,'tracking_event',dict(event_id=new_id('event'),event_key=key,round_id=r['round_id'],event_type='review',business_date=date_,data_snapshot_id=primary,data_state=raw_state,outcome=outcome,trading_age=age,evidence_json=js(evidence),recorded_at_ms=now_ms()))
                 for snap in set(deps.values()):pin(c,snap,'tracking',r['round_id'])
                 stats['reviewed']+=1
                 if outcome=='unknown':stats['unknown']+=1
-                if alert['result'] is True:
+                if alert['result'] is True and not silent_today:
                     insert(c,'tracking_event',dict(event_id=new_id('event'),event_key=r['round_id']+':'+date_+':alert:'+str(p['policy_version']),round_id=r['round_id'],event_type='alert',business_date=date_,data_snapshot_id=primary,data_state='ready',outcome='satisfied',trading_age=age,evidence_json=js(evidence),recorded_at_ms=now_ms()));stats['alerts']+=1
                 ended=None;reason=None
-                if exit_['result'] is True:
+                if terminal=='condition_ended':
                     exit_evidence=dict(evidence)
                     if any('close_below_entry' in names(x) for x in p['exits']) and ms['close_below_entry'] is True:
                         exit_evidence.update(condition_key='close_below_entry',provider_observed_close_e8=e8(ms['close']),normalized_observed_close_e8=e8(normalized),reference_entry_e8=r['entry_price_e8'],reference_entry_date=r['entry_business_date'],comparison_basis_id=obj(r['entry_basis_json'],{})['comparison_basis_id'],normalization_state=nstate,adjustment_snapshot_id=primary)
@@ -681,8 +783,9 @@ def _review_tracking_impl(payload=None,job_id=None,expected_inputs=None):
                         low=entry_low_for(r,entry_lows)
                         exit_evidence.update(condition_key=ENTRY_LOW_FIELD,provider_observed_close_e8=e8(ms['close']),normalized_observed_close_e8=e8(normalized),reference_entry_low_e8=low['raw_low_e8'],reference_entry_date=r['entry_business_date'],comparison_basis_id=obj(r['entry_basis_json'],{}).get('comparison_basis_id'),normalization_state=nstate,adjustment_snapshot_id=primary)
                     insert(c,'tracking_event',dict(event_id=new_id('event'),event_key=r['round_id']+':'+date_+':condition_end:'+str(p['policy_version']),round_id=r['round_id'],event_type='condition_end',business_date=date_,data_snapshot_id=primary,data_state='ready',outcome='satisfied',trading_age=age,evidence_json=js(exit_evidence),recorded_at_ms=now_ms()));ended='condition_ended';reason='触发用户配置的结束条件';stats['ended']+=1
-                elif age>=p['duration_sessions'] and age>0:
+                elif terminal=='expired':
                     insert(c,'tracking_event',dict(event_id=new_id('event'),event_key=r['round_id']+':'+date_+':expire',round_id=r['round_id'],event_type='expire',business_date=date_,data_snapshot_id=primary,data_state=raw_state,outcome='not_applicable',trading_age=age,evidence_json=js(evidence),recorded_at_ms=now_ms()));ended='expired';reason=f"达到{p['duration_sessions']}个市场交易日";stats['expired']+=1
+                _record_level_replay(c,r,p,date_,age,primary,level_replay,ended=ended)
                 if ended:c.execute('UPDATE tracking_round SET status=?,end_business_date=?,end_reason=? WHERE round_id=?',(ended,date_,reason,r['round_id']))
     return {'business_date':day,**stats}
 

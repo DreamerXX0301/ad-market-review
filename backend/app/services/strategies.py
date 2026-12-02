@@ -6,6 +6,7 @@ from fastapi import HTTPException
 from app.analytics import strategy_trendlines as trend, zone_watch
 from app.services.selection_trendlines import stock_batch as trend_stock_batch
 from app.core import connect,get_market,now_ms,new_id
+from app.domain import tracking_level_prune
 from app.domain.conditions import DAILY_SELECTION_FIELDS,validate,evaluate,metrics_for,metrics_from_enriched,names,specs,topic_dependencies,past_limit_up_metrics,prepare_metric_bars
 from app.domain.universe import identity_flags
 from app.domain.tracking import trading_age
@@ -88,13 +89,15 @@ def policy_normalized(payload=None):
         except ValueError as e:fail(str(e))
         if any(names(node) & (trend.FIELDS.keys() | DAILY_SELECTION_FIELDS) for node in result[key]):fail('趋势线、价区和日K形态条件仅用于选股')
         if key=='exits' and any('close_above_entry_high' in names(node) for node in result[key]):fail('收盘价高于本轮事件日最高价仅用于跟踪提醒，触发后继续跟踪，不能配置为结束条件')
+    try:result['level_prune']=tracking_level_prune.normalize(p.get('level_prune',{}))
+    except ValueError as error:fail(str(error))
     return result
 
 def save_policy(c,sid,version,policy):
-    insert(c,'tracking_policy_version',dict(strategy_id=sid,policy_version=version,duration_sessions=policy['duration_sessions'],allow_entry_day_alerts=int(policy['allow_entry_day_alerts']),allow_entry_day_exits=int(policy['allow_entry_day_exits']),alert_logic=policy['alert_logic'],alerts_json=js(policy['alerts']),exit_logic=policy['exit_logic'],exits_json=js(policy['exits']),recorded_at_ms=now_ms()))
+    insert(c,'tracking_policy_version',dict(strategy_id=sid,policy_version=version,duration_sessions=policy['duration_sessions'],allow_entry_day_alerts=int(policy['allow_entry_day_alerts']),allow_entry_day_exits=int(policy['allow_entry_day_exits']),alert_logic=policy['alert_logic'],alerts_json=js(policy['alerts']),exit_logic=policy['exit_logic'],exits_json=js(policy['exits']),level_prune_json=js(policy['level_prune']),recorded_at_ms=now_ms()))
 
 def policy_view(r):
-    return {**{k:v for k,v in r.items() if k not in ('alerts_json','exits_json')},'alerts':obj(r.get('alerts_json'),[]),'exits':obj(r.get('exits_json'),[]),'allow_entry_day_alerts':bool(r['allow_entry_day_alerts']),'allow_entry_day_exits':bool(r['allow_entry_day_exits'])}
+    return {**{k:v for k,v in r.items() if k not in ('alerts_json','exits_json','level_prune_json')},'level_prune':tracking_level_prune.DEFAULTS|obj(r.get('level_prune_json'),{}),'alerts':obj(r.get('alerts_json'),[]),'exits':obj(r.get('exits_json'),[]),'allow_entry_day_alerts':bool(r['allow_entry_day_alerts']),'allow_entry_day_exits':bool(r['allow_entry_day_exits'])}
 
 def active_policy_scope(c,sid,*,facts=None):
     """Entry defaults keep following defaults; an explicit round edit opts out.

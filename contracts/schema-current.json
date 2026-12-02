@@ -1,7 +1,7 @@
 {
   "source": "repository migrations applied to disposable in-memory SQLite",
   "runtime_initialization": "python -m app.cli migrate",
-  "migration_version": 51,
+  "migration_version": 52,
   "migrations": [
     {
       "name": "001_initial.sql",
@@ -202,6 +202,10 @@
     {
       "name": "051_core_observation_auction.sql",
       "sha256": "3b38a193c337e857b860975e6d110a7007065d4eb8a68964ae5c1b2cb46fdc1c"
+    },
+    {
+      "name": "052_tracking_level_prune.sql",
+      "sha256": "a5b6b3d942324bf45489cab09ff99d61c75748082967dd28064c4b9c102e07e5"
     }
   ],
   "counts": {
@@ -210,7 +214,7 @@
     "view": 1,
     "trigger": 180
   },
-  "schema_sha256": "5aaf0c718ebbcd3ad6e6117d074ecfc37cc8a6d4d1fcd0d2830d4ace640ce045",
+  "schema_sha256": "955a7155e5946c33f0ce9d6c03ee0a5776e1e2094303d38d615e6e4257d4d88f",
   "tables": {
     "_schema_migration": {
       "columns": [
@@ -9119,6 +9123,14 @@
           "notnull": 1,
           "dflt_value": null,
           "pk": 0
+        },
+        {
+          "cid": 11,
+          "name": "event_code",
+          "type": "TEXT",
+          "notnull": 0,
+          "dflt_value": null,
+          "pk": 0
         }
       ],
       "foreign_keys": [
@@ -9415,6 +9427,14 @@
           "notnull": 1,
           "dflt_value": null,
           "pk": 0
+        },
+        {
+          "cid": 10,
+          "name": "level_prune_json",
+          "type": "TEXT",
+          "notnull": 1,
+          "dflt_value": "'{}'",
+          "pk": 0
         }
       ],
       "foreign_keys": [
@@ -9555,6 +9575,23 @@
           "notnull": 1,
           "dflt_value": null,
           "pk": 0
+        },
+        {
+          "cid": 15,
+          "name": "level_prune_state_json",
+          "type": "TEXT",
+          "notnull": 0,
+          "dflt_value": null,
+          "pk": 0
+        },
+        {
+          "cid": 16,
+          "name": "level_prune_silent",
+          "type": "INTEGER",
+          "notnull": 0,
+          "dflt_value": null,
+          "pk": 0,
+          "hidden": 2
         }
       ],
       "foreign_keys": [

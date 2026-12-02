@@ -39,6 +39,8 @@ import RuleTreeEditor from "../strategies/RuleTreeEditor";
 import { validateVisualRule } from "../strategies/historicalRules";
 import { policyRuleTree, policyGroupFromTree } from "./policyRuleTree";
 import PolicyScope from "../strategies/PolicyScope";
+import LevelPruneFields, { levelPrunePayload } from "./LevelPruneFields";
+import type { LevelPruneValue } from "./LevelPruneFields";
 import TrackingFilters from "./TrackingFilters";
 import StrategyPicker from "./StrategyPicker";
 import { trackingPriceContext } from "./trackingPricePresentation";
@@ -158,6 +160,49 @@ const policyFields = [
     operators: [">=", "<=", ">", "<"],
   },
 ];
+const trackingSubstates = [
+  ["normal", "正常"],
+  ["level_watch", "破位观察"],
+  ["resistance_watch", "压力震荡"],
+] as const;
+type TrackingSubstate = (typeof trackingSubstates)[number][0];
+
+function TrackingSubstateBadge({ row }: { row: Row }) {
+  const watch = row.silent_watch;
+  const kind = row.tracking_substate;
+  const ended = row.ended_in_tracking_substate;
+  return (
+    <>
+      {watch && (
+        <>
+          <Badge tone="warn">{statusText[kind]}</Badge>
+          <small className="tracking-price-context">
+            冻结{kind === "level_watch" ? "支撑" : "压力"}{" "}
+            {num(watch.zone.lower)} ～ {num(watch.zone.upper)}
+            {" · "}
+            {watch.remaining_sessions == null
+              ? "剩余跟踪交易日未知"
+              : `剩余跟踪 ${watch.remaining_sessions} 个交易日`}
+          </small>
+        </>
+      )}
+      {ended && (
+        <small className="tracking-price-context">
+          {row.status === "expired" ? "到期" : "结束"}时仍处{statusText[ended]}
+        </small>
+      )}
+      {row.level_unknown_reason && (
+        <small
+          className="tracking-price-context"
+          title={row.level_unknown_reason}
+        >
+          {row.level_unknown_date} 价区待核验 · {row.level_unknown_reason}
+        </small>
+      )}
+    </>
+  );
+}
+
 function PolicyEditor({
   row,
   strategies,
@@ -177,6 +222,9 @@ function PolicyEditor({
   const initial = row.policy || strategy?.policy || {};
   const [duration, setDuration] = useState(initial.duration_sessions || 30),
     [alerts, setAlerts] = useState<Row[]>(initial.alerts || []),
+    [levelPrune, setLevelPrune] = useState<LevelPruneValue>(
+      initial.level_prune || {},
+    ),
     [exits, setExits] = useState<Row[]>(initial.exits || []),
     [alertLogic, setAlertLogic] = useState(initial.alert_logic || "OR"),
     [exitLogic, setExitLogic] = useState(initial.exit_logic || "OR"),
@@ -220,6 +268,7 @@ function PolicyEditor({
       const policy = {
         ...initial,
         duration_sessions: Number(duration),
+        level_prune: levelPrunePayload(levelPrune),
         alert_logic: alertLogic,
         alerts,
         exit_logic: exitLogic,
@@ -276,6 +325,7 @@ function PolicyEditor({
             onChange={(e) => setDuration(e.target.value)}
           />
         </label>
+        <LevelPruneFields value={levelPrune} onChange={setLevelPrune} />
         {!row.round_id && (
           <PolicyScope
             strategy={strategy}
@@ -456,6 +506,7 @@ function StockTracking({
     topicsResult = useApi<Row>("/topics");
   const [strategyId, setStrategyId] = useState(""),
     [tab, setTab] = useState("active"),
+    [substate, setSubstate] = useState<TrackingSubstate>("normal"),
     [listMode, setListMode] = useState<"stocks" | "rounds">("stocks"),
     [triggered, setTriggered] = useState(false),
     [topicIds, setTopicIds] = useState<string[]>([]),
@@ -499,7 +550,20 @@ function StockTracking({
   );
   let records = projection.rows;
   if (tab !== "alerts")
-    records = records.filter((row) => (row.status === "tracking") === (tab === "active"));
+    records = records.filter(
+      (row) => (row.status === "tracking") === (tab === "active"),
+    );
+  const substateCounts = Object.fromEntries(
+    trackingSubstates.map(([kind]) => [
+      kind,
+      records.filter((row) => (row.tracking_substate || "normal") === kind)
+        .length,
+    ]),
+  );
+  if (tab === "active")
+    records = records.filter(
+      (row) => (row.tracking_substate || "normal") === substate,
+    );
   records = records.filter((row) => matchesTrackingText(row, stockQuery));
   const checked = records.map((row) => ({
     ...row,
@@ -537,6 +601,7 @@ function StockTracking({
   function resetFilters() {
     setStrategyId("");
     setTriggered(false);
+    setSubstate("normal");
     setTopicIds([]);
     setTopicMatch("any");
     setStockQuery("");
@@ -821,13 +886,21 @@ function StockTracking({
           render: (v, r) => (
             <button className="link" onClick={() => openDetail(r)}>
               {v
-                ? statusText[v.event_type] ||
+                ? statusText[v.event_code || v.event_type] ||
                   textValue(v.event_type || v.message || v)
                 : "查看记录"}
             </button>
           ),
         },
-        { key: "status", render: (v) => <Status value={v} /> },
+        {
+          key: "status",
+          render: (v, r) => (
+            <>
+              {!r.silent_watch && <Status value={v} />}
+              <TrackingSubstateBadge row={r} />
+            </>
+          ),
+        },
         {
           key: "actions",
           title: "操作",
@@ -970,7 +1043,7 @@ function StockTracking({
               history: browseData?.counts?.history,
             }}
           />
-          {tab === "active" && (
+          {tab === "active" && substate === "normal" && (
             <div
               className="tracking-list-mode"
               role="group"
@@ -1006,6 +1079,31 @@ function StockTracking({
             </label>
           )}
         </div>
+        {tab === "active" && (
+          <div className="result-toolbar">
+            <div className="button-group" role="group" aria-label="跟踪子状态">
+              {trackingSubstates.map(([kind, label]) => (
+                <button
+                  key={kind}
+                  type="button"
+                  aria-pressed={substate === kind}
+                  className={`btn small ${substate === kind ? "primary" : ""}`}
+                  onClick={() => {
+                    setSubstate(kind);
+                    setTriggered(false);
+                  }}
+                >
+                  {label} {substateCounts[kind]}
+                </button>
+              ))}
+            </div>
+            {substate !== "normal" && (
+              <span className="muted">
+                静默轮次不参与盘中监控，盘后增量后更新。
+              </span>
+            )}
+          </div>
+        )}
         <TrackingFilters
           topics={topics}
           selected={topicIds}
@@ -1145,7 +1243,7 @@ function StockTracking({
             }
             onStockNavigate={openStockFromList}
           />
-        ) : tab === "active" && listMode === "stocks" ? (
+        ) : tab === "active" && substate === "normal" && listMode === "stocks" ? (
           <TrackingStockTable
             groups={stockGroups}
             businessDate={browseData?.business_date}
@@ -1255,11 +1353,15 @@ function StockTracking({
               )}
               。当前筛选使用当前业务日关系，入池快照与历史判断保留。
             </div>
+            <TrackingSubstateBadge row={detail} />
             <Table
               rows={detail.events || []}
               columns={[
                 { key: "business_date" },
-                { key: "event_type", render: (v) => <Status value={v} /> },
+                {
+                  key: "event_type",
+                  render: (v, r) => <Status value={r.event_code || v} />,
+                },
                 { key: "trading_age" },
                 {
                   key: "outcome",
@@ -1272,7 +1374,9 @@ function StockTracking({
                   render: (v) => (
                     <details className="evidence-details">
                       <summary>
-                        {v?.comparison_reason || "查看指标与判断依据"}
+                        {v?.ended_in_tracking_substate
+                          ? `结束时仍处${statusText[v.ended_in_tracking_substate]}`
+                          : v?.comparison_reason || "查看指标与判断依据"}
                       </summary>
                       <pre className="material-json">
                         {JSON.stringify(visibleIndicatorData(v), null, 2)}

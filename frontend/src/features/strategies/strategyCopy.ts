@@ -15,6 +15,7 @@ const policyFields = [
   "exit_logic",
   "alerts",
   "exits",
+  "level_prune",
 ];
 
 /** Copy editable configuration only. Persistence and runs belong to the source. */
