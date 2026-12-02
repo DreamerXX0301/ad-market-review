@@ -2433,3 +2433,70 @@
     margin-inline: 13px;
   }
 }
+
+.core-intraday-board {
+  padding: 12px 14px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+}
+
+.core-intraday-board header {
+  display: flex;
+  align-items: baseline;
+  gap: 16px;
+  margin-bottom: 8px;
+}
+
+.core-intraday-board h2 {
+  margin: 0;
+  font-size: 16px;
+}
+
+.core-intraday-table {
+  overflow-x: auto;
+}
+
+.core-intraday-table table {
+  width: 100%;
+  min-width: 610px;
+  border-collapse: collapse;
+}
+
+.core-intraday-table th,
+.core-intraday-table td {
+  padding: 7px 8px;
+  border-bottom: 1px solid var(--border);
+  text-align: left;
+  white-space: nowrap;
+}
+
+.core-intraday-table tbody tr {
+  cursor: pointer;
+}
+
+.core-intraday-table tr[data-selected="true"],
+.core-intraday-table tbody tr:hover {
+  background: var(--surface-hover, var(--surface-2, var(--surface)));
+}
+
+.core-intraday-table button {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+
+.core-intraday-table small {
+  color: var(--muted);
+}
+
+.core-intraday-reason {
+  margin-left: 8px;
+  display: inline-block;
+  max-width: 12em;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  vertical-align: middle;
+}

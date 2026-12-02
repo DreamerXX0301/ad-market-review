@@ -621,7 +621,7 @@ assert.match(processHtml, /全池当日有效样本（按当时核验）1 \/ 1 �
 assert.doesNotMatch(processHtml, /竞价 \/ 分钟信号未核验/);
 assert.match(processHtml, /逐股报价时刻.*未核验/);
 assert.match(processHtml, /已重新计样/);
-assert.match(processHtml, /不等于弱转强/);
+assert.match(processHtml, /采样已开启/);
 assert.match(processHtml, /收盘结果/);
 assert.match(processHtml, /当前样本待核验/);
 assert.match(processHtml, /当时批次通过/);
@@ -643,7 +643,7 @@ const staleProcessHtml = render(ui.CoreProcessAndClose, {
 });
 assert.match(staleProcessHtml, /已过当前分钟，尚无新鲜样本/);
 assert.match(staleProcessHtml, /当前样本待核验/);
-assert.doesNotMatch(staleProcessHtml, /当前分钟样本有效/);
+assert.doesNotMatch(staleProcessHtml, /最近窗口内样本有效/);
 assert.match(staleProcessHtml, /原留存连续性/);
 
 const input = helper.researchInput(candidate);
@@ -1641,3 +1641,37 @@ assert.equal(
 console.log(
   "核心观察展示检查通过：真实pure engine日线/当日计划适配、生命周期枚举、空池、未知、未来证据、主板/套利、证伪、采样时刻、自动阶段未知、五只重点与详情分栏。",
 );
+
+const boardHtml = render(ui.CoreIntradayBoard, {
+  data: {
+    date: day,
+    latest_window_end: "09:45",
+    items: [
+      {
+        candidate_id: candidate.candidate_id,
+        instrument_id: candidate.instrument_id,
+        name: candidate.name,
+        primary_judgment: "修复保持",
+        key_level: { price: 12.35, source: "日线主判断", reference_date: day },
+        defense_level: { price: 11.45, source: "结构", reference_date: day },
+        latest_sample: { latest_price: 12.6, slot_key: "09:44" },
+        distance_pct: 2.0243,
+        state: "triggered",
+      },
+      {
+        candidate_id: "pending-action",
+        instrument_id: "600002.SH",
+        name: "待核验股",
+        state: "unverified",
+        reason: "除权或公司行动待核验",
+      },
+    ],
+  },
+  selectedId: candidate.candidate_id,
+  onSelect: () => {},
+});
+assert.match(boardHtml, /今日重点 5 分钟看板/);
+assert.match(boardHtml, /09:45 窗口已收口/);
+assert.match(boardHtml, /aria-pressed="true"/);
+assert.match(boardHtml, /修复保持.*12.35.*11.45.*12.60.*\+2.02%.*已触发/);
+assert.match(boardHtml, /除权或公司行动待核验/);

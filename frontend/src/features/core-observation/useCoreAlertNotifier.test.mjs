@@ -104,9 +104,9 @@ const event = (n) => ({
   trade_date: day,
   instrument_id: null,
   name: "",
-  type: "watch_enabled",
-  severity: "info",
-  title: "核心自动观察已开启",
+  type: "core_5m_trigger",
+  severity: "watch",
+  title: "5分钟观察已触发",
   detail: "当前跟随5只",
   watch_next: [],
   evidence: {},
@@ -179,10 +179,10 @@ state.input = summary(3, {
   },
 });
 value = render();
-assert.equal(state.toasts.length, 3);
+assert.equal(state.toasts.length, 2);
 assert.equal(state.beeps, 1, "health status does not add another saved event");
 render();
-assert.equal(state.toasts.length, 3);
+assert.equal(state.toasts.length, 2);
 document.visibilityState = "hidden";
 for (const f of docListeners.get("visibilitychange") || []) f();
 render();
@@ -192,19 +192,19 @@ state.input = summary(4);
 document.visibilityState = "visible";
 for (const f of docListeners.get("visibilitychange") || []) f();
 render();
-assert.equal(state.toasts.length, 3);
+assert.equal(state.toasts.length, 2);
 state.input = summary(4);
 render();
-assert.equal(state.toasts.length, 3);
+assert.equal(state.toasts.length, 2);
 state.input = summary(5, { stream_id: "restored" });
 render();
-assert.equal(state.toasts.length, 3);
+assert.equal(state.toasts.length, 2);
 runtime.reset();
 state.input = summary(6, { stream_id: "restored" });
 value = render();
 assert.equal(
   state.toasts.length,
-  3,
+  2,
   "reload builds a baseline despite saved unread",
 );
 assert.equal(value.soundEnabled, false);
@@ -250,35 +250,6 @@ assert.equal(
 assert.equal(value.summary.total, 8);
 assert.equal(value.summary.unread_count, 8);
 assert.equal(value.summary.items[0].unread, true);
-state.input = summary(9, {
-  stream_id: "restored",
-  items: Array.from({ length: 5 }, (_, i) => ({
-    ...event(9 - i),
-    ...(i === 0
-      ? {
-          event_id: "correction-9",
-          type: "membership_reconciled",
-          title: supersededBy.title,
-          detail: supersededBy.detail,
-        }
-      : i === 1
-        ? { superseded_by: supersededBy }
-        : {}),
-  })),
-});
-value = render();
-assert.equal(state.toasts.length, beforeCorrection.toasts + 1);
-assert.equal(state.beeps, beforeCorrection.beeps + 1);
-assert.ok(state.toasts.at(-1).includes("名单提醒已重新核验"));
-assert.ok(!state.toasts.at(-1).includes("另有"));
-assert.equal(
-  value.summary.unread_count,
-  9,
-  "notification filtering cannot silently mark saved records as read",
-);
-assert.equal(value.summary.items[1].unread, true);
-render();
-assert.equal(state.toasts.length, beforeCorrection.toasts + 1);
 runtime.reset();
 assert.equal(timers.size, 0);
 console.log(

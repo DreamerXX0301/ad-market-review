@@ -100,7 +100,7 @@ def test_advancing_calendar_pointer_does_not_lose_the_original_jobs_source_evide
         assert connection.execute("SELECT details_json FROM job_event WHERE job_id=? AND stage='core_calendar_receipt'", (identifier,)).fetchone()[0] == original
 
 
-def test_missing_current_minute_is_unknown_without_rewriting_the_last_valid_evidence(independent):
+def test_retained_minute_does_not_expire_until_new_empty_window_closes(independent):
     calendar(independent)
     sampling.save_settings(settings())
     enqueue(independent)
@@ -111,7 +111,11 @@ def test_missing_current_minute_is_unknown_without_rewriting_the_last_valid_evid
         original = connection.execute('SELECT state_json FROM core_observation_sample').fetchone()[0]
     set_clock(independent, '09:31:05')  # no tick and no invented missing sample
     after = sampling.read_status(independent.day)
-    assert after['freshness']['state'] == 'missing_current_minute'
+    assert after['freshness'] == before['freshness']
+    assert after['samples'][0]['current_valid'] is True
+    set_clock(independent, '09:40:00')
+    after = sampling.read_status(independent.day)
+    assert after['freshness']['state'] == 'retained'
     assert after['samples'][0]['current_valid'] is False
     assert after['samples'][0]['state']['valid'] is True
     assert len(independent.source.calls) == 1

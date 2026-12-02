@@ -128,7 +128,7 @@ def test_basis_snapshot_change_refreshes_session_date_without_future_leak(env):
     assert revision(env,basis)==old
 
 
-def test_enabled_current_sample_clock_expires_without_a_new_batch(env,monkeypatch):
+def test_only_closed_windows_change_enabled_clock_without_a_new_batch(env,monkeypatch):
     from datetime import datetime
     moment=[datetime.fromisoformat(env[2]+'T09:30:05').replace(tzinfo=service.CHINA)]
     monkeypatch.setattr(service,'now_ms',lambda:int(moment[0].timestamp()*1000))
@@ -139,10 +139,12 @@ def test_enabled_current_sample_clock_expires_without_a_new_batch(env,monkeypatc
     moment[0]=moment[0].replace(second=55)
     assert revision(env)==first
     moment[0]=moment[0].replace(minute=31,second=0)
+    assert revision(env)==first
+    moment[0]=moment[0].replace(minute=35)
     assert revision(env)!=first
     assert revision(env,env[0].days[69])==historical
     with core.connect() as c:
         c.execute("UPDATE platform_setting SET value_json='{\"enabled\":false}' WHERE key='core-observation-sampling-v1'")
     disabled=revision(env)
-    moment[0]=moment[0].replace(minute=32)
+    moment[0]=moment[0].replace(minute=40)
     assert revision(env)==disabled

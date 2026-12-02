@@ -19,7 +19,7 @@ import { CandleChart } from "../../components/DeferredCharts";
 import { Empty, ErrorBox, Loading } from "../../components/UI";
 import type { StockNavigation } from "../../components/stockNavigation";
 import { useApi, usePageActive } from "../../lib/api";
-import { dateTime, num } from "../../lib/format";
+import { dateTime, num, percent } from "../../lib/format";
 import CorePoolEditor from "./CorePoolEditor";
 import CoreDiscoverySuggestions from "./CoreDiscoverySuggestions";
 import CoreSamplingSettings from "./CoreSamplingSettings";
@@ -50,6 +50,7 @@ import type {
   DiscoveryItem,
   CoreObservationView,
   CoreRecord,
+  CoreIntradayItem,
   Lifecycle,
   PoolHistory,
 } from "./coreObservationApi";
@@ -356,7 +357,7 @@ export function CoreFalsification({ candidate }: { candidate: Candidate }) {
           )}
         </>
       ) : (
-        <p className="core-note">尚无明确证伪依据，不形成参与资格。</p>
+        <p className="core-note">尚无明确证伪依据。</p>
       )}
       {candidate.lifecycle === "archived" && (
         <p className="core-warning">
@@ -396,7 +397,7 @@ export function CoreNextPlan({
           text(plan.summary) ||
           text(plan.reason) ||
           candidate?.participation_reason ||
-          "未取得已冻结的条件计划，暂不形成新参与资格。"}
+          "尚无冻结的条件计划。"}
       </p>
       <span className="core-plan-status">
         {text(plan.action) || "条件研究 · 信号未核验"}
@@ -685,7 +686,7 @@ export function CoreCandidateDetails({
         <p>
           {lines(participation.reasons).join("；") ||
             candidate.participation_reason ||
-            "观察优先级不等于新参与资格；尚无已核验的竞价、分钟与个人计划。"}
+            "参与条件待核验。"}
         </p>
       </div>
       <div
@@ -1187,8 +1188,7 @@ export function CoreDirectionOverview({ view }: { view: CoreObservationView }) {
             empty="不能用少数自选股推断完整市场情绪周期。"
           />
           <p className="core-note">
-            {text(summary.handling) ||
-              "方向、个股结构、参与确认分别核验；研究判断不等于已触发买点。"}
+            {text(summary.handling) || "核对方向与个股结构。"}
           </p>
         </details>
       </section>
@@ -1311,7 +1311,7 @@ export function CoreProcessAndClose({ view }: { view: CoreObservationView }) {
         <p>
           {text(sampling.reason) ||
             (settings.enabled === true
-              ? "采样验证已开启；有效批次连续性不等于弱转强或新参与信号。"
+              ? "采样已开启。"
               : "尚未启用本模块分钟采样；日线无法重建盘中先后顺序。")}
         </p>
         {text(record(sampling.freshness).label) && (
@@ -1332,7 +1332,7 @@ export function CoreProcessAndClose({ view }: { view: CoreObservationView }) {
                       "已接收样本"}{" "}
                     ·{" "}
                     {sample.current_valid === true
-                      ? "当前分钟样本有效"
+                      ? "最近窗口内样本有效"
                       : "当前样本待核验"}
                   </strong>
                   <p
@@ -1353,8 +1353,7 @@ export function CoreProcessAndClose({ view }: { view: CoreObservationView }) {
                   </p>
                   <small>
                     原留存核验：
-                    {state.valid === true ? "当时批次通过" : "当时待核验"}
-                    ；此记录不替代当前分钟有效性。
+                    {state.valid === true ? "当时批次通过" : "当时待核验"}。
                   </small>
                   <small>
                     应用接收 {dateTime(quote.received_at_ms)} · 批次来源{" "}
@@ -1406,6 +1405,115 @@ export function CoreProcessAndClose({ view }: { view: CoreObservationView }) {
   );
 }
 
+const intradayStatus: Record<CoreIntradayItem["state"], [string, CoreTone]> = {
+  waiting: ["等待", "info"],
+  triggered: ["已触发", "positive"],
+  invalidated_today: ["今日走弱", "negative"],
+  unverified: ["待核验", "unknown"],
+};
+
+export function CoreIntradayBoard({
+  data,
+  selectedId,
+  onSelect,
+}: {
+  data: NonNullable<CoreObservationView["intraday_5m"]>;
+  selectedId?: string;
+  onSelect: (item: CoreIntradayItem) => void;
+}) {
+  return (
+    <section className="core-intraday-board" aria-label="今日重点 5 分钟看板">
+      <header>
+        <h2>今日重点 5 分钟看板</h2>
+        {data.latest_window_end && (
+          <span>{data.latest_window_end} 窗口已收口</span>
+        )}
+      </header>
+      {data.items.length ? (
+        <div className="core-intraday-table">
+          <table>
+            <thead>
+              <tr>
+                <th scope="col">股票</th>
+                <th scope="col">主判断</th>
+                <th scope="col">关键位 / 防守位</th>
+                <th scope="col">最新价（距关键位）</th>
+                <th scope="col">5分钟状态</th>
+              </tr>
+            </thead>
+            <tbody>
+              {data.items.map((item) => {
+                const [label, tone] = intradayStatus[item.state];
+                return (
+                  <tr
+                    key={item.candidate_id}
+                    data-selected={selectedId === item.candidate_id}
+                    onClick={() => onSelect(item)}
+                  >
+                    <th scope="row">
+                      <button
+                        type="button"
+                        aria-pressed={selectedId === item.candidate_id}
+                        onClick={(event) => {
+                          event.stopPropagation();
+                          onSelect(item);
+                        }}
+                      >
+                        {item.name} <small>{item.instrument_id}</small>
+                      </button>
+                    </th>
+                    <td>{item.primary_judgment || "待核验"}</td>
+                    <td>
+                      <b
+                        title={
+                          item.key_level
+                            ? `${item.key_level.source} · ${item.key_level.reference_date || "依据日待核验"}`
+                            : undefined
+                        }
+                      >
+                        {num(item.key_level?.price, 2)}
+                      </b>
+                      {" / "}
+                      <span title={item.defense_level?.source}>
+                        {num(item.defense_level?.price, 2)}
+                      </span>
+                    </td>
+                    <td
+                      title={
+                        item.latest_sample
+                          ? `留存分钟 ${item.latest_sample.slot_key}`
+                          : "尚无有效样本"
+                      }
+                    >
+                      {num(item.latest_sample?.latest_price, 2)}
+                      {finite(item.distance_pct) && (
+                        <small> {percent(item.distance_pct)}</small>
+                      )}
+                    </td>
+                    <td>
+                      <CoreStatusMark tone={tone}>{label}</CoreStatusMark>
+                      {item.reason && (
+                        <small
+                          className="core-intraday-reason"
+                          title={item.reason}
+                        >
+                          {item.reason}
+                        </small>
+                      )}
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+      ) : (
+        <p className="core-note">当前没有可展示的主板重点。</p>
+      )}
+    </section>
+  );
+}
+
 export function CoreObservationContent({
   view,
   date,
@@ -1433,6 +1541,7 @@ export function CoreObservationContent({
     [expandedFocus, setExpandedFocus] = useState(initialExpandedFocus),
     [selectedId, setSelectedId] = useState("");
   const [alertTargetId, setAlertTargetId] = useState<string | null>(null);
+  const detailId = useId();
   const background = coreResearchBackground(view, date);
   const knownCandidates: Candidate[] = view.observation_summary?.length
     ? view.observation_summary
@@ -1522,7 +1631,11 @@ export function CoreObservationContent({
     !candidates.some((item) => item.instrument_id === alertTargetId);
   const selected = missingAlertTarget
     ? undefined
-    : visible.find((row) => row.candidate_id === selectedId) || visible[0];
+    : visible.find((row) => row.candidate_id === selectedId) ||
+      (view.intraday_5m?.items.some((item) => item.candidate_id === selectedId)
+        ? knownCandidates.find((row) => row.candidate_id === selectedId)
+        : undefined) ||
+      visible[0];
   const navigation = useMemo(
     () => (chartDate ? coreChartNavigation(visible, chartDate) : undefined),
     [visible, chartDate],
@@ -1713,15 +1826,39 @@ export function CoreObservationContent({
   }
   return (
     <>
+      {view.today === date && view.intraday_5m?.date === date && (
+        <CoreIntradayBoard
+          data={view.intraday_5m}
+          selectedId={selected?.candidate_id}
+          onSelect={(item) => {
+            const candidate =
+              candidates.find(
+                (value) => value.candidate_id === item.candidate_id,
+              ) ||
+              knownCandidates.find(
+                (value) => value.candidate_id === item.candidate_id,
+              );
+            if (!candidate) return;
+            setAlertTargetId(null);
+            setDirection("");
+            setPath("");
+            setQuery("");
+            setPoolStatus("all");
+            setArchived(observationPriority(candidate) !== "focus");
+            setExpandedFocus(true);
+            setSelectedId(candidate.candidate_id);
+            document
+              .getElementById(detailId)
+              ?.scrollIntoView({ block: "nearest" });
+          }}
+        />
+      )}
       {view.kind === "session_plan" && (
         <div className="core-session-notice">
           <FileClock size={18} />
           <div>
             <strong>{date} 当日条件计划</strong>
-            <p>
-              行情、涨幅与图表依据 {basisDate || "待核验日期"}{" "}
-              的已发布收盘；观察池是所选日已知名单。没有把昨日行情写成今日收盘，竞价与盘中确认另待真实采样。
-            </p>
+            <p>日线与图表依据 {basisDate || "待核验日期"} 收盘。</p>
           </div>
         </div>
       )}
@@ -1750,11 +1887,6 @@ export function CoreObservationContent({
           </div>
         </details>
       )}
-      <CoreDirectionOverview view={view} />
-      <CoreSamplingStatus view={view} />
-      <CoreObservationBriefsDisclosure view={view} />
-      <CoreAlertDisclosure date={date} />
-      <CoreAuctionDisclosure view={view} />
       {alertTargetId &&
         !candidates.some((item) => item.instrument_id === alertTargetId) && (
           <p className="core-alert-target-note" role="status">
@@ -1912,19 +2044,23 @@ export function CoreObservationContent({
             </details>
           </aside>
           {selected ? (
-            <CoreCandidateDetails
-              key={`${selected.candidate_id}:${date}`}
-              candidate={selected}
-              date={date}
-              view={view}
-              chartDate={chartDate || undefined}
-              basisDate={basisDate || undefined}
-              navigation={navigation}
-              onStock={chartDate ? onStock : undefined}
-              onMaintain={
-                onMaintain ? () => onMaintain(selected.candidate_id) : undefined
-              }
-            />
+            <div id={detailId}>
+              <CoreCandidateDetails
+                key={`${selected.candidate_id}:${date}`}
+                candidate={selected}
+                date={date}
+                view={view}
+                chartDate={chartDate || undefined}
+                basisDate={basisDate || undefined}
+                navigation={navigation}
+                onStock={chartDate ? onStock : undefined}
+                onMaintain={
+                  onMaintain
+                    ? () => onMaintain(selected.candidate_id)
+                    : undefined
+                }
+              />
+            </div>
           ) : (
             <Empty
               title={
@@ -1954,6 +2090,11 @@ export function CoreObservationContent({
           }
         />
       )}
+      <CoreSamplingStatus view={view} />
+      <CoreDirectionOverview view={view} />
+      <CoreObservationBriefsDisclosure view={view} />
+      <CoreAlertDisclosure date={date} />
+      <CoreAuctionDisclosure view={view} />
       <CoreDirectionGroups view={view} />
       <details className="core-discovery-disclosure">
         <summary>
@@ -1984,11 +2125,10 @@ export function CoreObservationContent({
           观察日 {date} · 规则 {view.version} · 快照{" "}
           {text(view.snapshot?.snapshot_id) || "尚未冻结"}
         </p>
-        <p>
-          读取页面只访问留存数据，不发起取数；年内、30交易日、涨停与连板的未知项不补零。研究路径与观察优先级不是永久品种分类或交易资格。
-        </p>
-        {text(view.source?.notice) && <p>{text(view.source?.notice)}</p>}
       </details>
+      <p className="core-note">
+        5分钟状态来自留存采样。缺档保持未知，窗口确认仅用于研究观察。
+      </p>
     </>
   );
 }

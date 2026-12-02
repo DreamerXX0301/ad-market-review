@@ -50,12 +50,6 @@ export function useCoreAlertNotifier(today?: string) {
     first = useRef(true);
   const paused = useRef(false),
     pausedData = useRef<unknown>(null);
-  const health = useRef<{
-    stream: string;
-    date: string;
-    state: string;
-    attention: boolean;
-  } | null>(null);
   const summary = !result.error
     ? verifiedCoreAlertResponse(result.data, today, true)
     : null;
@@ -102,25 +96,6 @@ export function useCoreAlertNotifier(today?: string) {
     const previous = cursor.current || storedCursor();
     const baseline = first.current || paused.current;
     const decision = coreAlertArrivals(previous, summary, baseline);
-    const priorHealth = health.current;
-    if (summary.health) {
-      const nextHealth = {
-        stream: summary.stream_id || "",
-        date: summary.date,
-        state: summary.health.state,
-        attention: summary.health.attention,
-      };
-      if (
-        !baseline &&
-        priorHealth &&
-        priorHealth.stream === nextHealth.stream &&
-        priorHealth.date === nextHealth.date &&
-        nextHealth.attention &&
-        (!priorHealth.attention || nextHealth.state !== priorHealth.state)
-      )
-        toast(`核心观察状态：${summary.health.label}。请打开铃铛核对。`);
-      health.current = nextHealth;
-    }
     first.current = false;
     paused.current = false;
     cursor.current = decision.cursor;

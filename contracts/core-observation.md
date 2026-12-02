@@ -123,7 +123,7 @@ worker冻结池成员修订、行情head、发布回执与来源指纹，事务�
 
 试采时隙为09:30—11:29及13:00—14:59，共240档，每60秒。只在当前分钟00—14秒登记，接收限计划时刻起20秒内；不补历史、不抢占正在运行任务，不因失败/暂停/取消复制批次。每档最多一个小批、一次股票快照请求，独立batch/sample表，三时刻 `source_time_ms/received_at_ms/quote_time_ms` 分开；单股时刻缺失保持unknown。相邻批次不同时间戳只验证采样质量，不证明连续交易或买卖触发；重复、乱序、迟到及无效报价不累计保持。
 
-分钟质量核验与价格线索复核共用纯时钟下界：来源批次及已有逐股时刻可早于计划分钟边界最多5秒，但不得早于本日09:30或13:00对应会话起点；不借用竞价或午间报价。接收仍必须在原20秒窗口，来源仍须早于截止且不能晚于接收5秒；逐股时刻、线索形成时刻、回放防重及单调高水位保留原门禁。11:29与13:00不累计连续批次。容差只应用于新采样及新线索核验，已留存的 `state.valid/reason/continuity`、历史批次终态和提醒证据不重算或改写，不补采。
+一分钟采样质量核验使用固定时钟下界：来源批次及已有逐股时刻可早于计划分钟边界最多5秒，但不得早于本日09:30或13:00对应会话起点；不借用竞价或午间报价。接收仍必须在原20秒窗口，来源仍须早于截止且不能晚于接收5秒；逐股时刻、回放防重及单调高水位保留原门禁。11:29与13:00不累计连续批次。容差应用于新采样核验，已留存的 `state.valid/reason/continuity`、历史批次终态和提醒证据不重算或改写，不补采。
 
 主视图 `sampling.execution` 是所选日只读执行摘要：最多读取240个批次小字段及1200条样本时钟/原核验状态，不解析 `capture_json`、不扫描全历史、不打开行情库或联网。字段为：
 
@@ -139,7 +139,7 @@ worker冻结池成员修订、行情head、发布回执与来源指纹，事务�
 
 `sampling.last_batch` 追加原冻结 `requested_count` 与该批原有效样本 `valid_count`；既有 `slot_key/status/completed_at_ms/reason` 保留。`sampling.samples` 仍只列最新批次，`quote.latest_price/change_pct` 可作为明确标时刻、原核验结果的留存读数展示；无效或过期读数不覆盖候选日线 `quote.close`，不冒充当前价、修复或参与信号。最新名单与旧批次名单可能不同，未覆盖对象单独说明。
 
-当前 `minute_signals_verified=false`、`signal_status='not_evaluated'`，`soft_confirmation_enabled=false`。只验证时效与批次连续性，未完成真实盘中验收，不产生弱转强或参与信号。应实测schedule/provider/source-age/persistence耗时、漏档与限流，不把CPU样例当生产验收。
+当前 `minute_signals_verified=false`、`signal_status='not_evaluated'`，`soft_confirmation_enabled=false`。原分钟质量层继续验证时效与批次连续性。独立的5分钟观察状态见下节。应实测schedule/provider/source-age/persistence耗时、漏档与限流，不把CPU样例当生产验收。
 
 `POST /sampling/prepare` 保留高级兼容入口，只登记当前日历任务，开关可保持关闭。自动模式由原总开关授权唯一worker登记当日任务，不要求每天手动点击。任务冻结head、配置revision、来源授权及最长30秒接受期限；同日已核回执可复用，否则仅一次真实日历请求，各httpx阶段超时不超过5秒，不宣称硬总墙钟中断。请求前持久化尝试授权，崩溃不增加重试许可；失败不重复联网、不把休市当交易日。日历任务不采股票，分钟快路径只读其own或既有正式回执。通用任务创建不能绕过两类operation授权；pause/retry/resume拒绝，cancel和过期批次终止，已提交样本只补任务收尾不重采。
 
@@ -149,23 +149,31 @@ worker冻结池成员修订、行情head、发布回执与来源指纹，事务�
 
 HTTP读取、刷新、展开、检查revision均不取行情或标记成交。没有真实来源、正式日历、完整统计窗口、指定日成员、竞价/分钟、监管原文、筹码或持仓成交证据时对应字段保持unknown/未核验；不从当前题材回填历史、不由名称相似建立同题材、不把成交额当资金净流入、不将试采质量升级为盈利或可执行证明。
 
-启用试采且查看今日时，版本摘要同时覆盖当前分钟槽和交易时段边界。即使新批次没有到达，旧样本也会在下一分钟重新显示缺档；历史查看及已关闭试采不随分钟反复重载。原始样本的当时核验结果不改写。
+启用采样且查看今日时，版本摘要覆盖最近收口的5分钟窗口、实际批次及样本、快照和机会事件序号。同一窗口内无新增记录或其他语义变化时，整分钟跨越保持相同版本。
 
 
 ## 核心观察主动提醒（schema50）
 
 `core_observation_alert_event` 是独立不可变追加台账，递增 `sequence`、唯一 `event_id/dedupe_key`；正文、原始证据、观察时间与记录时间不因后续行情改变。`core_observation_alert_read` 单独保存显式已读，`core_observation_alert_state` 仅为唯一worker的可替换状态。提醒不是交易指令，不改变候选参与资格或 `minute_signals_verified=false`。
 
-唯一worker每轮任务登记前及dispatch收尾调用 `core_observation_alerts.worker_tick()`，仅访问SQLite。首次升级/恢复或首次启动建立已有名单、已完成批次及开关状态的baseline，不把原有5只各自重放成新纳入，也不追放旧价位线索；queued/running批次不被基线提前消费。普通重启保留游标与去重状态。后续观察档案发生有据的纳入、降级、归档时分别产生 `core_joined/core_downgraded/core_exited`；明确的采样开关off→on、on→off产生 `watch_enabled/watch_disabled`。每个档案修订/配置授权只留一条，不按每分钟重复发。跨日仅清理旧 `price:*` 可替换状态，事件和已读不删。
+## 5分钟日线关键位观察（`core-observation-5m-v1`）
 
-价格提醒为 `price_reclaim_clue/price_loss_clue/price_low_risk_clue`，只描述同日、同来源、未复权原价的相邻两批已保存采样读数与该会话内冻结的前收/开盘/首次已采样高低点。消费层严格核对当前minute、配置与研究修订、head、正式日历、来源签名及任务参数SHA；过期批次只推进游标，不追发旧信号。批次时钟不冒充逐股时刻：缺 `quote_time_ms` 时 `evidence_strength=batch_time_only`，标题和正文注明待核验/证券时刻未知，不称旧日线结构修复、连续承接或可成交买点。配置、来源、原价锚、重复/乱序、缺档与午休断开连续条件；每股、来源、日期、类型至多一条线索，服务端唯一键再次幂等。
+`GET /core-observation` 顶层 `intraday_5m` 返回 `version,date,basis_date,session_plan_id,latest_window_end,items`。每项含 `candidate_id,instrument_id,name,primary_judgment,mode,key_level,defense_level,prior_high,latest_sample,distance_pct,window_end,window_state,close_5m,state,reason,confirmation`，查看今日时最多5只当日采样对象，采样关闭或名单为空时取最多5只主板重点。历史日期仍通过采样台账查询原记录。价位为元，`distance_pct` 是百分数。参照包含 `price,source,reference_date`。该投影只读当日 SQLite 计划与样本。
 
-`data_gap/data_recovered` 只在采样已启用、正式日历已核交易日、有效采样时段与同一当前名单上下文内核验；两个严格相邻60秒的完整应采档均未取得覆盖名单的有效报价才记一次缺档。午休不连接11:29和13:00，启用或名单/研究修订变更之前的档不归咎于新范围。恢复需新的连续两档完整有效采样，旧缺失记录保留。逐股时刻缺失本身不当作无行情故障。
+- 48个窗口结束于09:35至11:30和13:05至15:00，每5分钟一个。窗口按结束时刻或最后一分钟批次采样成功/部分成功时收口。取窗口内最后一条有效原价；无样本的收口窗为 `unknown`，`close_5m=null`，中断连续确认。午休前后分开计连续窗口。
+- 日线锚来自严格前一交易日的 `session_plan`。冻结依据日至观察日区间的公司行动检查，复用该代际本地行动表，并将分钟样本的扶摇原价前收与冻结收盘在0.005元内对账。行动资料未知、区间出现行动或原价前收不一致时显示「除权或公司行动待核验」。旧计划缺行动检查时保持未知。
+- `breakout` 取依据日收盘尚未站过且最近的修复、原失败修复或突破参照。依据日收盘或此前收口读数不高于参照后，连续两个收口价严格高于参照加0.005元即确认。日线主判断已有保持参照时走 `holding`，可按同样方法突破依据日前高，或先触及保持位乘1.005及以下，再由连续两个收口价严格站回保持位加0.005元。平开持续高于保持位而无上述动作时等待。
+- 防守位依次取主判断失效价、5日结构低点或依据日低点。最近收口价严格小于防守位减0.005元时为 `invalidated_today`。可比且有效但尚未确认时为 `waiting`，已确认时为 `triggered`，关闭采样、未收口、缺样本或缺可比依据时为 `unverified`，保留单行原因。
+- 唯一worker在任务登记前和dispatch收尾按同一投影计算。核对计划发布时间、正式前日代际、采样成员修订、配置、日历、来源授权和任务参数SHA。最新窗口确认时写 `core_5m_trigger`（`watch`），按日期、股票、来源和类型幂等，同股同日最多1条。证据保留两个窗口的收口价和样本标识、三个时刻、参照来源，回踩分支保留触及样本。任一确认样本缺逐股时刻，合并标记 `batch_time_only`；两条均有逐股时刻才标记 `security_time`。今日走弱只更新看板状态。
+
+## 核心观察主动提醒（续）
+
+唯一worker以正式 `daily_close` 投影评估 `core_joined/core_downgraded/core_exited`。旧分钟价格线索、开关、缺档恢复和名单更正保留在历史台账。新开关及采样健康变化通过 `health` 展示。首次启动或恢复建立工作基线，避免重放基线前的观察；普通重启复用去重键。
 
 | 方法/路径 | 作用 |
 | --- | --- |
 | `GET /alerts?date=&limit=100` | 只读指定日提醒，limit为1—200；默认上海今日 |
-| `GET /alerts/summary` | 今日总数、未读数和最新5条；没有worker建立的stream时返回空摘要，不由GET激活 |
+| `GET /alerts/summary` | 仅计今日机会，返回该范围总数、未读数和最新5条。机会为 `watch` 的 `core_5m_trigger` 或正向竞价 `above_reference/positive_open`。无worker提醒流时返回空摘要 |
 | `POST /alerts/read` | 显式 `{event_ids:[...]}`，1—100个身份；幂等返回updated/already_read/missing，不修改原事件 |
 
 list与summary包含 `date/today/server_now_ms/stream_id/latest_sequence/total/unread_count/items/health`。item含event_id、sequence、trade_date、可空instrument_id、name、type、severity(info/watch/risk/data)、title、detail、watch_next、evidence、evidence_strength、source_key、dedupe_key、observed_at_ms、created_at_ms、read_at_ms、unread。历史查询返回实际查询日，不伪装今日通知；打开列表不自动已读。
@@ -191,4 +199,4 @@ list与summary包含 `date/today/server_now_ms/stream_id/latest_sequence/total/u
 
 提醒内部membership保存系统assessment状态。缺数insufficient且有既有资格时，保留此前的通知资格，不把投影准备中、算法升级或跨日缺档写成行情降级；新手工候选缺证据不纳入重点。只有新结构证据或明确退出才生成相应变化。
 
-已存在的临时错误通知不修改原件或代替用户标已读。唯一worker可基于同stream、无依据日且研究字段未变的旧通知结构，追加一次`membership_reconciled`数据说明，明确引用`evidence.supersedes_event_ids`。GET为对应旧项附`superseded_by:{event_id,title,detail}`，前端显示“已更正”及原因，避免以其为新的有效通知；原read_at_ms、unread、事件数量和历史时间保持原义。真实的新资格、风险、价格事件和无法证实的旧记录不得被更正机制自动撤销。
+历史已存在的 `membership_reconciled` 继续通过 `evidence.supersedes_event_ids` 附加 `superseded_by`，按旧日读取更正内容、时间和原已读状态。

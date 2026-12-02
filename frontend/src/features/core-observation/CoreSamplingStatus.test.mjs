@@ -63,6 +63,7 @@ const execution = {
 const base = {
   date: day,
   version: "core-observation-v1",
+  intraday_5m: { date: day, latest_window_end: "15:00", items: [] },
   candidates: [
     {
       instrument_id: "600001.SH",
@@ -92,7 +93,7 @@ const before = structuredClone(base);
 const html = render(base);
 const text = visible(html);
 assert.match(html, /aria-label="盘中采样执行"/);
-assert.match(text, /盘中采样已执行采样信号未核验/);
+assert.match(text, /盘中采样已执行采样最近收口 15:00/);
 assert.match(
   text,
   /全日批次 86成功 0部分 82失败 1跳过 2等待 1有效样本（按当时核验）3 \/ 410 条/,
@@ -115,7 +116,7 @@ assert.match(alwaysVisible, /class="up">20.35元/);
 assert.match(text, /当时未通过当前样本待核验逐股报价时间缺失/);
 assert.match(text, /批次来源 .*应用接收 .*逐股报价时刻 未核验/);
 assert.match(html, /data-tone="caution"[^>]*>.*?当时未通过/);
-assert.doesNotMatch(text, /998.87|-9.99|当前分钟样本有效/);
+assert.doesNotMatch(text, /998.87|-9.99|最近窗口内样本有效/);
 assert.match(text, /分钟留存独立于收盘依据/);
 assert.deepEqual(
   base,
@@ -131,13 +132,13 @@ const stale = render({
     samples: [{ ...sample, state: { valid: true, reason: "原采样核验通过" } }],
   },
 });
-assert.match(visible(stale), /已执行采样信号未核验历史留存/);
+assert.match(visible(stale), /已执行采样最近收口 15:00历史留存/);
 assert.match(visible(stale), /当时批次通过当前样本待核验/);
-assert.doesNotMatch(stale, /当前分钟样本有效/);
+assert.doesNotMatch(stale, /最近窗口内样本有效/);
 const disabled = visible(
   render({ ...base, sampling: { ...base.sampling, state: "disabled" } }),
 );
-assert.match(disabled, /已执行采样信号未核验当前采样已关闭/);
+assert.match(disabled, /已执行采样最近收口 15:00当前采样已关闭/);
 
 for (const [sampling, expected] of [
   [undefined, "采样台账待核验"],
@@ -184,7 +185,7 @@ for (const [sampling, expected] of [
 ]) {
   const empty = render({ ...base, sampling });
   assert.match(visible(empty), new RegExp(expected));
-  assert.match(visible(empty), /信号未核验/);
+  assert.match(visible(empty), /最近收口 15:00/);
   assert.doesNotMatch(empty, /<details/);
 }
 
@@ -253,7 +254,7 @@ assert.match(visible(numericHtml), /分钟留存价 10.000.00%/);
 assert.match(visible(numericHtml), /600002.SH分钟留存价 ——/);
 assert.match(visible(numericHtml), /600003.SH分钟留存价 ——/);
 assert.match(visible(numericHtml), /原有效性待核验/);
-assert.match(visible(numericHtml), /当前分钟样本有效/);
+assert.match(visible(numericHtml), /最近窗口内样本有效/);
 assert.doesNotMatch(numericHtml, /600006.SH|88.88|Infinity|NaN/);
 const wrongSampleDay = render({
   ...base,
