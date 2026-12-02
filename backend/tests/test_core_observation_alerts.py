@@ -95,7 +95,7 @@ def test_first_baseline_never_reannounces_existing_members_or_restarts(alert_env
     assert read(env)['items']==[]
 
 
-def freeze_plan(env, *, actions=None):
+def freeze_plan(env, *, actions=None, legacy_holding=False):
     stamp = int(env.clock[0].timestamp() * 1000)
     basis = env.head['business_date']
     previous = env.market.bars(SYMBOL, env.market.entry)[-1]['close']
@@ -109,6 +109,12 @@ def freeze_plan(env, *, actions=None):
                   'analysis': {'basis_date': basis, 'falsification': [
                       {'scope': '修复', 'price': key, 'reference_date': basis},
                       {'scope': '结构', 'price': defense, 'reference_date': basis}]}}
+        if legacy_holding:
+            del frozen['intraday_5m_action_check'], frozen['primary_judgment']
+            frozen['history'] = [quote]
+            frozen['history_quality'] = {'comparable': True, 'anchor': basis, 'price_basis': 'forward_event_affine'}
+            frozen['analysis'].update(stage={'state': 'observed', 'code': 'repair', 'basis_date': basis},
+                falsification=[{'scope': '修复', 'price': defense, 'reference_date': basis}])
         projection = {'version': domain.VERSION, 'date': env.day, 'basis_date': basis, 'candidates': [frozen]}
         c.execute('''INSERT INTO core_observation_session_plan(snapshot_id,session_date,version,market_snapshot_id,
                   primary_snapshot_id,pool_sha256,input_sha256,source_fingerprint,file_json,projection_json,
@@ -188,6 +194,46 @@ def test_known_ex_date_blocks_both_read_and_worker(alert_env):
     capture(env, '09:39', key + .2)
     assert board(env)['reason'] == '除权或公司行动待核验'
     assert read(env)['items'] == []
+
+
+def test_post_close_and_historical_replay_follow_the_sampled_roster(alert_env, monkeypatch):
+    env = alert_env
+    start_enabled(env)
+    key, _ = freeze_plan(env, legacy_holding=True)
+    capture(env, '09:34', key + .2)
+    capture(env, '09:39', key + .3)
+    live = board(env)
+    assert live['name'] == research(env.day)['name']
+    assert live['primary_judgment'] == '修复保持'
+    assert live['mode'] == 'holding' and live['state'] == 'triggered'
+    assert live['action_verification'] == 'previous_close_agreement'
+    assert read(env)['items'][0]['evidence']['action_verification'] == 'previous_close_agreement'
+
+    set_clock(env, '18:00:00')
+    env.head.update(business_date=env.day, market_snapshot_id='closing-market', primary_snapshot_id='closing-primary')
+    # Retire the sampled member and disable the live roster after sampling.
+    revise(env, 'archived')
+    sampling.save_settings(settings(enabled=False, revision=sampling.read_status(env.day)['settings']['revision']))
+    freeze_close(env)
+    # A plan published after the samples cannot become their daily reference.
+    with core.connect() as c:
+        c.execute('''INSERT INTO core_observation_session_plan(snapshot_id,session_date,version,market_snapshot_id,
+            primary_snapshot_id,pool_sha256,input_sha256,source_fingerprint,file_json,projection_json,
+            published_at_ms,basis_date,created_at_ms) SELECT 'later-plan',session_date,version,
+            market_snapshot_id,primary_snapshot_id,pool_sha256,?,source_fingerprint,file_json,?,
+            ?,basis_date,? FROM core_observation_session_plan WHERE snapshot_id='synthetic-plan' ''',
+            ('d'*64, core.dumps({'candidates': []}), domain.now_ms(), domain.now_ms()))
+    post_close = env.client.get('/api/v1/core-observation').json()
+    assert post_close['kind'] == 'daily_close'
+    recap = post_close['intraday_5m']
+    assert recap['replay'] and recap['session_plan_id'] == 'synthetic-plan'
+    assert recap['latest_window_end'] == '09:40'
+    assert recap['items'] == [live]
+
+    monkeypatch.setattr(domain, 'today', lambda: '2026-11-23')
+    env.clock[0] = env.clock[0].replace(day=23)
+    historical = env.client.get('/api/v1/core-observation', params={'date': env.day}).json()
+    assert historical['intraday_5m'] == recap
 
 
 def test_source_rotation_and_revocation_cannot_bridge_confirmations(alert_env):

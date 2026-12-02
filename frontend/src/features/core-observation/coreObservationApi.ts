@@ -201,6 +201,11 @@ export type CoreIntradayItem = {
     source: string;
     reference_date: string;
   } | null;
+  prior_high: CoreIntradayItem["key_level"];
+  window_end: string | null;
+  action_verification:
+    "previous_close_agreement" | "company_action_coverage" | null;
+  confirmation?: CoreRecord | null;
   latest_sample: { latest_price: number; slot_key: string } | null;
   distance_pct: number | null;
   state: "waiting" | "triggered" | "invalidated_today" | "unverified";
@@ -258,6 +263,7 @@ export type CoreObservationView = {
   briefing?: CoreBriefing;
   intraday_5m?: {
     date: string;
+    replay?: boolean;
     latest_window_end: string | null;
     items: CoreIntradayItem[];
   };

@@ -783,7 +783,8 @@ const summaryHtml = render(ui.CoreObservationContent, {
 assert.match(summaryHtml, /系统持续观察/);
 assert.match(summaryHtml, /data-stage="unknown"/);
 assert.match(summaryHtml, /报价未知/);
-assert.match(summaryHtml, /core-participation" data-state="pending"/);
+assert.match(summaryHtml, /主判断与关键价位.*关键观察位.*待核验/);
+assert.doesNotMatch(summaryHtml, /core-participation/);
 assert.match(summaryHtml, /行情依据日待核验/);
 assert.match(summaryHtml, /原始观察依据日 2026-11-19/);
 assert.doesNotMatch(summaryHtml, /data-stage="focus"/);
@@ -794,7 +795,7 @@ const negativeHtml = render(ui.CoreCandidateDetails, {
   },
   date: day,
 });
-assert.match(negativeHtml, /core-participation" data-state="none"/);
+assert.match(negativeHtml, /参与条件.*暂不参与原计划/);
 
 const queue = Array.from({ length: 10 }, (_, index) => ({
   ...candidate,
@@ -1498,9 +1499,9 @@ assert.equal(
 assert.ok(
   fullEvaluated.includes("10.80") &&
     fullEvaluated.includes("+8.00%") &&
-    fullEvaluated.includes("11/19 收盘价"),
+    fullEvaluated.includes("2026-11-19 收盘价"),
 );
-assert.ok(backgroundHtml.includes("11/19 依据价"));
+assert.ok(backgroundHtml.includes("2026-11-19 依据价"));
 assert.equal(helper.signalTone("repair", "daily_observed"), "positive");
 assert.equal(helper.signalTone("stabilization", "not_observed"), "negative");
 assert.equal(helper.signalTone("repair", "unconfirmed"), "caution");
@@ -1652,6 +1653,7 @@ const boardHtml = render(ui.CoreIntradayBoard, {
         instrument_id: candidate.instrument_id,
         name: candidate.name,
         primary_judgment: "修复保持",
+        mode: "breakout",
         key_level: { price: 12.35, source: "日线主判断", reference_date: day },
         defense_level: { price: 11.45, source: "结构", reference_date: day },
         latest_sample: { latest_price: 12.6, slot_key: "09:44" },
@@ -1673,5 +1675,107 @@ const boardHtml = render(ui.CoreIntradayBoard, {
 assert.match(boardHtml, /今日重点 5 分钟看板/);
 assert.match(boardHtml, /09:45 窗口已收口/);
 assert.match(boardHtml, /aria-pressed="true"/);
-assert.match(boardHtml, /修复保持.*12.35.*11.45.*12.60.*\+2.02%.*已触发/);
+assert.match(
+  visibleText(boardHtml),
+  /修复保持突破 12\.35 \/ 防守 11\.4512\.60 \+2\.02%已触发/,
+);
 assert.match(boardHtml, /除权或公司行动待核验/);
+
+const level = (price) => ({
+  price,
+  source: "冻结日线依据",
+  reference_date: day,
+});
+const holding = {
+  candidate_id: candidate.candidate_id,
+  instrument_id: candidate.instrument_id,
+  name: candidate.name,
+  primary_judgment: "修复保持",
+  mode: "holding",
+  prior_high: level(17.35),
+  key_level: level(16.8),
+  defense_level: level(16.8),
+  latest_sample: { latest_price: 16.91, slot_key: "09:44" },
+  state: "triggered",
+};
+const intraday = { date: day, latest_window_end: "09:45", items: [holding] };
+const held = render(ui.CoreIntradayBoard, { data: intraday, onSelect() {} });
+assert.match(visibleText(held), /前高 17\.35 · 保持 16\.80/);
+assert.doesNotMatch(visibleText(held), /防守 16\.80/);
+const distinct = render(ui.CoreIntradayBoard, {
+  data: { ...intraday, items: [{ ...holding, defense_level: level(16.3) }] },
+  onSelect() {},
+});
+assert.match(visibleText(distinct), /前高 17\.35 · 保持 16\.80 · 防守 16\.30/);
+const layoutCandidate = {
+  ...classified,
+  direction: "测试方向（题材归属待核验）",
+  board_status: { date: day, state: "none" },
+  primary_judgment: {
+    ...nextSystemItem.primary_judgment,
+    basis_date: day,
+    label: "修复保持",
+    key_condition: {
+      text: "观察收盘是否守住保持位",
+      state: "conditional",
+      price: 16.8,
+      reference_date: day,
+      confirmation: "daily_close",
+    },
+    invalidation: {
+      text: "失守后重新评估",
+      state: "conditional",
+      price: 16.3,
+      reference_date: day,
+      confirmation: "daily_close",
+    },
+  },
+};
+const layoutView = {
+  ...empty,
+  snapshot: { snapshot_id: "test-layout", basis_date: day },
+  candidates: [layoutCandidate],
+  today: day,
+  intraday_5m: intraday,
+};
+const liveLayout = render(ui.CoreObservationContent, {
+  view: { ...layoutView, kind: "session_plan" },
+  date: day,
+});
+assert.match(liveLayout, /^<section class="core-intraday-board"/);
+assert.doesNotMatch(liveLayout, /class="core-intraday-recap"/);
+const closedLayout = render(ui.CoreObservationContent, {
+  view: { ...layoutView, kind: "daily_close", today: "2026-11-20" },
+  date: day,
+  onMaintain() {},
+});
+assert.match(
+  closedLayout,
+  /^<details class="core-intraday-recap"><summary>.*当日盘中 5 分钟采样复盘.*采样 1 只 · 已触发 1 只/,
+);
+assert.match(
+  closedLayout,
+  /<select aria-label="筛选研究方向">.*>测试方向<\/option>/,
+);
+const sidebar = closedLayout.split("</aside>")[0];
+assert.match(
+  sidebar,
+  /core-candidate-card.*core-candidate-identity.*core-candidate-quote.*修复保持/,
+);
+assert.doesNotMatch(
+  sidebar,
+  /core-classification-details|core-candidate-evaluation|完整行业 \/ 概念/,
+);
+assert.doesNotMatch(closedLayout, /未确认特殊板况|core-participation/);
+assert.match(
+  closedLayout,
+  /core-detail-classification.*class="core-classification-details"[^]*?>\+2<\/summary>/,
+);
+assert.match(
+  closedLayout,
+  /近30交易日.*年内涨幅.*年内收盘涨停.*主判断与关键价位.*修复保持.*关键观察位.*16\.80 元.*观察收盘是否守住保持位.*失效 \/ 防守位.*16\.30 元/,
+);
+assert.match(
+  closedLayout,
+  /class="core-auxiliary".*采样状态.*市场与方向概览.*三时段总结.*核心观察提醒.*竞价预案与结果.*方向对照.*自动发现.*人工补充.*数据来源与边界/,
+);

@@ -1,5 +1,12 @@
 import type { Row } from "../../lib/api";
 
+export const trackingSubstates = [
+  ["normal", "正常"],
+  ["level_watch", "破位观察"],
+  ["resistance_watch", "压力震荡"],
+] as const;
+export type TrackingSubstate = (typeof trackingSubstates)[number][0];
+
 const text = (value: unknown): string =>
   typeof value === "string" ? value.trim() : "";
 const day = (value: unknown): value is string => {
@@ -13,6 +20,55 @@ const day = (value: unknown): value is string => {
 };
 const finite = (value: unknown): value is number =>
   typeof value === "number" && Number.isFinite(value);
+
+export function trackingSubstateStats(rows: Row[]) {
+  const counts = { normal: 0, level_watch: 0, resistance_watch: 0 };
+  const stocks = {
+    normal: new Set<string>(),
+    level_watch: new Set<string>(),
+    resistance_watch: new Set<string>(),
+  };
+  const byStock = new Map<string, Partial<Record<TrackingSubstate, number>>>();
+  for (const row of rows) {
+    const state = (row.tracking_substate || "normal") as TrackingSubstate;
+    if (!Object.hasOwn(counts, state)) continue;
+    counts[state]++;
+    const id = text(row.instrument_id);
+    if (!id) continue;
+    stocks[state].add(id);
+    const stock = byStock.get(id) ?? {};
+    stock[state] = (stock[state] ?? 0) + 1;
+    byStock.set(id, stock);
+  }
+  return { counts, stocks, byStock };
+}
+
+function silentWatchRange(rounds: Row[]) {
+  const zones = rounds.map((row) => row.silent_watch?.zone);
+  const validZones = zones.filter(
+    (zone) =>
+      finite(zone?.lower) &&
+      finite(zone?.upper) &&
+      zone.lower > 0 &&
+      zone.lower <= zone.upper,
+  );
+  const sessions = rounds
+    .map((row) => row.silent_watch?.remaining_sessions)
+    .filter((value) => finite(value) && Number.isInteger(value) && value >= 0);
+  return {
+    zone: validZones.length
+      ? [
+          Math.min(...validZones.map((zone) => zone.lower)),
+          Math.max(...validZones.map((zone) => zone.upper)),
+        ]
+      : null,
+    zone_partial: validZones.length < rounds.length,
+    sessions: sessions.length
+      ? [Math.min(...sessions), Math.max(...sessions)]
+      : null,
+    sessions_partial: sessions.length < rounds.length,
+  };
+}
 
 function commonQuote(rounds: Row[], businessDate?: string) {
   if (
@@ -51,7 +107,12 @@ function commonQuote(rounds: Row[], businessDate?: string) {
 }
 
 /** Group only the already-matching rounds; each child keeps its own evidence. */
-export function groupTrackingStocks(rows: Row[], businessDate?: string): Row[] {
+export function groupTrackingStocks(
+  rows: Row[],
+  businessDate?: string,
+  substate: TrackingSubstate = "normal",
+  byStock?: ReturnType<typeof trackingSubstateStats>["byStock"],
+): Row[] {
   const grouped = new Map<string, Row[]>();
   for (const row of rows) {
     const instrumentId = text(row?.instrument_id);
@@ -102,6 +163,11 @@ export function groupTrackingStocks(rows: Row[], businessDate?: string): Row[] {
       triggered_round_count: triggeredRounds.size,
       earliest_entry_date: sortedDates[0] ?? null,
       last_entry_date: sortedDates.at(-1) ?? null,
+      silent_range: substate === "normal" ? null : silentWatchRange(rounds),
+      other_substates: trackingSubstates.flatMap(([kind, label]) => {
+        const count = byStock?.get(instrumentId)?.[kind];
+        return kind !== substate && count ? [{ label, count }] : [];
+      }),
       ...commonQuote(rounds, businessDate),
     };
   });

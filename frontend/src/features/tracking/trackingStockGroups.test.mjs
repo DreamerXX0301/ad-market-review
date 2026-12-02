@@ -12,7 +12,7 @@ const compiled = ts.transpileModule(source, {
     module: ts.ModuleKind.ES2022,
   },
 }).outputText;
-const { groupTrackingStocks } = await import(
+const { groupTrackingStocks, trackingSubstateStats } = await import(
   "data:text/javascript;base64," + Buffer.from(compiled).toString("base64")
 );
 
@@ -268,6 +268,81 @@ assert.deepEqual(unnamed.strategy_names, [
   first.strategy_id,
   second.strategy_name,
 ]);
+
+const silentRounds = [
+  {
+    ...first,
+    tracking_substate: "level_watch",
+    silent_watch: { zone: { lower: 10, upper: 10.2 }, remaining_sessions: 0 },
+  },
+  {
+    ...second,
+    tracking_substate: "level_watch",
+    silent_watch: { zone: { lower: 9.8, upper: 10 }, remaining_sessions: 2 },
+  },
+  {
+    ...first,
+    round_id: "round-d",
+    tracking_substate: "resistance_watch",
+    silent_watch: {
+      zone: { lower: 10.93, upper: 10.93 },
+      remaining_sessions: 17,
+    },
+  },
+  {
+    ...second,
+    round_id: "round-e",
+    tracking_substate: "resistance_watch",
+    silent_watch: { zone: { lower: 11, upper: 10 }, remaining_sessions: null },
+  },
+];
+const stats = trackingSubstateStats([first, other, ...silentRounds]);
+assert.deepEqual(stats.counts, {
+  normal: 2,
+  level_watch: 2,
+  resistance_watch: 2,
+});
+assert.deepEqual(
+  Object.values(stats.stocks).map((set) => set.size),
+  [2, 1, 1],
+);
+const [support] = groupTrackingStocks(
+  silentRounds.slice(0, 2),
+  businessDate,
+  "level_watch",
+  stats.byStock,
+);
+assert.deepEqual(support.silent_range, {
+  zone: [9.8, 10.2],
+  zone_partial: false,
+  sessions: [0, 2],
+  sessions_partial: false,
+});
+assert.deepEqual(support.other_substates, [
+  { label: "正常", count: 1 },
+  { label: "压力震荡", count: 2 },
+]);
+const [resistance] = groupTrackingStocks(
+  silentRounds.slice(2),
+  businessDate,
+  "resistance_watch",
+  stats.byStock,
+);
+assert.deepEqual(resistance.silent_range, {
+  zone: [10.93, 10.93],
+  zone_partial: true,
+  sessions: [17, 17],
+  sessions_partial: true,
+});
+assert.equal(resistance.rounds.length, 2);
+assert.deepEqual(
+  groupTrackingStocks([first], businessDate, "normal", stats.byStock)[0]
+    .other_substates,
+  [
+    { label: "破位观察", count: 2 },
+    { label: "压力震荡", count: 2 },
+  ],
+);
 
 console.log(
   "tracking stock groups: filtered identity grouping, untouched round evidence, scoped counts, exact quote consensus and unknowns passed",

@@ -158,10 +158,10 @@ HTTP读取、刷新、展开、检查revision均不取行情或标记成交。�
 
 ## 5分钟日线关键位观察（`core-observation-5m-v1`）
 
-`GET /core-observation` 顶层 `intraday_5m` 返回 `version,date,basis_date,session_plan_id,latest_window_end,items`。每项含 `candidate_id,instrument_id,name,primary_judgment,mode,key_level,defense_level,prior_high,latest_sample,distance_pct,window_end,window_state,close_5m,state,reason,confirmation`，查看今日时最多5只当日采样对象，采样关闭或名单为空时取最多5只主板重点。历史日期仍通过采样台账查询原记录。价位为元，`distance_pct` 是百分数。参照包含 `price,source,reference_date`。该投影只读当日 SQLite 计划与样本。
+`GET /core-observation` 顶层 `intraday_5m` 返回 `version,date,basis_date,session_plan_id,latest_window_end,replay,items`。每项含 `candidate_id,instrument_id,name,primary_judgment,mode,key_level,defense_level,prior_high,latest_sample,distance_pct,window_end,window_state,close_5m,state,reason,confirmation,action_verification`。实时看板最多5只当日采样对象，采样关闭或名单为空时取最多5只主板重点。收盘已发布或查看历史日时，使用该日最后一个通过冻结参数核验的成功/部分成功批次名单，并匹配采样时已发布且行情代际相同的当日计划。历史回放不套用现行配置。此时 `replay=true`，每股取该日截至该股最后一个有有效留存样本的已收口窗口，仍保留中间缺档。看板的 `latest_window_end` 取各股最大值。价位为元，`distance_pct` 是百分数。参照包含 `price,source,reference_date`。该投影只读当日 SQLite 计划与样本。
 
 - 48个窗口结束于09:35至11:30和13:05至15:00，每5分钟一个。窗口按结束时刻或最后一分钟批次采样成功/部分成功时收口。取窗口内最后一条有效原价；无样本的收口窗为 `unknown`，`close_5m=null`，中断连续确认。午休前后分开计连续窗口。
-- 日线锚来自严格前一交易日的 `session_plan`。冻结依据日至观察日区间的公司行动检查，复用该代际本地行动表，并将分钟样本的扶摇原价前收与冻结收盘在0.005元内对账。行动资料未知、区间出现行动或原价前收不一致时显示「除权或公司行动待核验」。旧计划缺行动检查时保持未知。
+- 日线锚来自严格前一交易日的 `session_plan`。冻结依据日至观察日区间的公司行动检查，复用该代际本地行动表，并将分钟样本的扶摇原价前收与冻结收盘在0.005元内对账。行动资料未知、区间出现行动或原价前收不一致时显示「除权或公司行动待核验」。显式有检查的计划须核验日期、行动覆盖与行动列表。`action_verification=company_action_coverage` 表示检查及报价前收核验通过。旧计划缺少该字段时，仅在原价前收与冻结收盘对账通过后评估，标记 `previous_close_agreement`；不匹配或缺有效前收时保持待核验。计划候选和摘要均未保存对应主判断时，使用该候选留存的同日证据重新派生。
 - `breakout` 取依据日收盘尚未站过且最近的修复、原失败修复或突破参照。依据日收盘或此前收口读数不高于参照后，连续两个收口价严格高于参照加0.005元即确认。日线主判断已有保持参照时走 `holding`，可按同样方法突破依据日前高，或先触及保持位乘1.005及以下，再由连续两个收口价严格站回保持位加0.005元。平开持续高于保持位而无上述动作时等待。
 - 防守位依次取主判断失效价、5日结构低点或依据日低点。最近收口价严格小于防守位减0.005元时为 `invalidated_today`。可比且有效但尚未确认时为 `waiting`，已确认时为 `triggered`，关闭采样、未收口、缺样本或缺可比依据时为 `unverified`，保留单行原因。
 - 唯一worker在任务登记前和dispatch收尾按同一投影计算。核对计划发布时间、正式前日代际、采样成员修订、配置、日历、来源授权和任务参数SHA。最新窗口确认时写 `core_5m_trigger`（`watch`），按日期、股票、来源和类型幂等，同股同日最多1条。证据保留两个窗口的收口价和样本标识、三个时刻、参照来源，回踩分支保留触及样本。任一确认样本缺逐股时刻，合并标记 `batch_time_only`；两条均有逐股时刻才标记 `security_time`。今日走弱只更新看板状态。

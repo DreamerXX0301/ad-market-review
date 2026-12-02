@@ -572,6 +572,14 @@ def _primary_judgment(item, analysis, levels, basis, day, *, verified):
         'key_condition': _judgment_condition(watch, level), 'invalidation': _judgment_condition(invalidation, level)}
 
 
+def candidate_primary_judgment(item, basis, day):
+    """Derive a session judgment from the candidate's retained daily evidence."""
+    analysis = item.get('analysis') or {}
+    stage = analysis.get('stage') or {}
+    levels = _frozen_levels(analysis, basis, stage.get('automatic_assessment') or stage)
+    return _primary_judgment(item, analysis, levels, basis, day, verified=True)
+
+
 def append_primary_judgment_compat(stored, derived):
     """Append a dated explanation to old text; never rewrite its historical view."""
     result = deepcopy(stored)
@@ -957,8 +965,7 @@ def build_observation_snapshot(day, candidates, market, calendar, *, source=None
         analysis['stabilization'] = _stabilization_observation(item, basis, days, stage)
         item['analysis'] = analysis
         if source.get('kind') == 'session_plan':
-            levels = _frozen_levels(analysis, basis, stage.get('automatic_assessment') or stage)
-            item['primary_judgment'] = _primary_judgment(item, analysis, levels, basis, day, verified=True)
+            item['primary_judgment'] = candidate_primary_judgment(item, basis, day)
         item['plan'] = _plan(item, day, basis, days, analysis, peers, source)
         item['history'] = [history[d] for d in sorted(history)][-8:]
         item['history_scope'] = '最近8个实际报价；完整K线从原不可变行情接口按basis_date打开。'

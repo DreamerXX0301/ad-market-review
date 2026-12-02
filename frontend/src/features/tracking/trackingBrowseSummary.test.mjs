@@ -53,19 +53,17 @@ function evaluate(expression, scope) {
     compile("const value = " + expression + ";") + "\nreturn value;",
   )(...Object.values(scope));
 }
-for (const [tab, triggered, status, only] of [
-  ["active", false, "tracking", "false"],
-  ["active", true, "tracking", "true"],
-  ["history", true, "history", "false"],
-  ["alerts", true, "history", "false"],
+for (const [tab, status] of [
+  ["active", "tracking"],
+  ["history", "history"],
+  ["alerts", "history"],
 ]) {
   const query = evaluate(declarations.get("query").getText(ast), {
     tab,
-    triggered,
   });
   assert.equal(query.get("view"), "browse");
   assert.equal(query.get("status"), status);
-  assert.equal(query.get("triggered_only"), only);
+  assert.equal(query.has("triggered_only"), false, "the full active pool remains available for substate counts");
   const roundPath = evaluate(declarations.get("roundPath").getText(ast), { tab, query });
   if (tab === "alerts") assert.equal(roundPath, null, "alert tab does not load rounds");
   else assert.equal(roundPath, `/tracking-rounds?${query}`);
@@ -220,6 +218,7 @@ function navigate(row) {
     createStockNavigation,
     trackingEventBaseline,
     tab: "active",
+    substate: "normal",
     strategyId: "strategy-one",
     triggered: false,
     topicIds: ["t"],

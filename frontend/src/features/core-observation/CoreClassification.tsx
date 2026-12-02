@@ -47,12 +47,19 @@ export function CoreClassificationDetails({
   const items = classificationItems(candidate, basis);
   const value = candidate.classification;
   const valid = value?.date === basis && value.quote_date === basis;
+  const hiddenCount = items.length - featuredClassifications(items).length;
   return (
     <details className="core-classification-details">
-      <summary>
-        {items.length
-          ? `完整行业 / 概念 · ${items.length}项${value?.truncated ? "（部分）" : ""}`
-          : "查看归属来源与缺口"}
+      <summary
+        aria-label={
+          items.length ? `查看 ${items.length} 项行业与概念归属详情` : undefined
+        }
+      >
+        {hiddenCount
+          ? `+${hiddenCount}`
+          : items.length
+            ? "归属来源"
+            : "查看归属来源与缺口"}
       </summary>
       <div className="core-classification-body">
         <p>

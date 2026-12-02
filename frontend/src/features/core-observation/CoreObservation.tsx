@@ -45,6 +45,7 @@ import {
 import { useCoreRevisionRefresh } from "./useCoreRevisionRefresh";
 import { coreViewChartDate } from "./coreObservationNavigation";
 import { coreObservationPath } from "./coreObservationApi";
+import { primaryJudgmentFor, primaryJudgmentTone } from "./corePrimaryJudgment";
 import type {
   Candidate,
   DiscoveryItem,
@@ -159,15 +160,15 @@ function ClosingBoardBadge({
     sealed: "收盘涨停",
     limit_down: "收盘跌停",
     broken: "触板未封",
-    none: "未确认特殊板况",
   };
+  if (!Object.hasOwn(labels, state)) return null;
   return (
     <span
       className="core-board-status"
       data-state={state}
       title={text(candidate.board_status?.reason)}
     >
-      {labels[state] || "板况待核验"}
+      {labels[state]}
     </span>
   );
 }
@@ -495,6 +496,26 @@ function CoreCandidateHistory({
   );
 }
 
+function candidateJudgment(
+  view: CoreObservationView | undefined,
+  candidate: Candidate,
+  factDate: string,
+) {
+  const judgment = [
+    candidate,
+    systemObservationFor(view, candidate.instrument_id, "after_close"),
+  ]
+    .map((item) => primaryJudgmentFor(item, factDate))
+    .find((value) => value?.basis_date === factDate);
+  return judgment ?? null;
+}
+
+function shortDirection(value: string) {
+  return value
+    .replace(/(?:（题材归属待核验）|\s*·\s*归属待核验|（旧依据待更新）)+$/g, "")
+    .trim();
+}
+
 export function CoreCandidateDetails({
   candidate: inputCandidate,
   date,
@@ -554,6 +575,7 @@ export function CoreCandidateDetails({
   const metrics = observationMetrics(metricCandidate, factDate);
   const analysisCandidate = { ...candidate, analysis };
   const systemObservation = systemObservationFor(view, candidate.instrument_id);
+  const primary = candidateJudgment(view, candidate, factDate);
   const thesis =
     text(systemObservation.why_watch) ||
     text(selection.thesis) ||
@@ -633,8 +655,10 @@ export function CoreCandidateDetails({
               <span key={path}>{pathLabels[path]}</span>
             ))}
           </div>
-          <CoreClassificationTags candidate={candidate} basis={factDate} />
-          <CoreClassificationDetails candidate={candidate} basis={factDate} />
+          <div className="core-detail-classification">
+            <CoreClassificationTags candidate={candidate} basis={factDate} />
+            <CoreClassificationDetails candidate={candidate} basis={factDate} />
+          </div>
           {candidate.board_status?.date === factDate && (
             <div className="core-tags core-board-tags">
               {finite(candidate.board_status.consecutive) && (
@@ -677,17 +701,43 @@ export function CoreCandidateDetails({
       </header>
       <CandidateMetrics candidate={metricCandidate} date={factDate} />
       <div
-        className="core-participation"
-        data-state={
-          candidate.summary_only ? "pending" : text(participation.state)
-        }
+        className="core-metrics core-conclusions"
+        aria-label="主判断与关键价位"
       >
-        <strong>{text(participation.label) || "当前仅为研究候选"}</strong>
-        <p>
-          {lines(participation.reasons).join("；") ||
-            candidate.participation_reason ||
-            "参与条件待核验。"}
-        </p>
+        <div>
+          <span>主判断</span>
+          <strong>
+            <CoreStatusMark
+              tone={primary ? primaryJudgmentTone(primary) : "unknown"}
+            >
+              {primary?.label || "待核验"}
+            </CoreStatusMark>
+          </strong>
+          {primary && <small title={primary.summary}>{primary.summary}</small>}
+        </div>
+        {(
+          [
+            ["关键观察位", primary?.key_condition],
+            ["失效 / 防守位", primary?.invalidation],
+          ] as const
+        ).map(([label, condition]) => (
+          <div
+            key={label}
+            title={
+              condition?.reference_date
+                ? `参照形成日 ${condition.reference_date}`
+                : undefined
+            }
+          >
+            <span>{label}</span>
+            <strong>
+              {finite(condition?.price)
+                ? `${num(condition.price)} 元`
+                : "待核验"}
+            </strong>
+            {condition?.text && <small title={condition.text}>{condition.text}</small>}
+          </div>
+        ))}
       </div>
       <div
         className="core-detail-tabs"
@@ -761,6 +811,7 @@ export function CoreCandidateDetails({
               view={view}
               instrumentId={candidate.instrument_id}
               period="after_close"
+              showSummary={!primary}
             />
           )}
           <ResearchBlock
@@ -850,6 +901,17 @@ export function CoreCandidateDetails({
             />
           )}
           <CoreNextPlan plan={record(candidate.plan)} candidate={candidate} />
+          {(text(participation.label) || candidate.participation_reason) && (
+            <ResearchBlock title="参与条件">
+              {text(participation.label) && (
+                <strong>{text(participation.label)}</strong>
+              )}
+              <ReadingLines
+                value={participation.reasons || candidate.participation_reason}
+                empty=""
+              />
+            </ResearchBlock>
+          )}
           <ResearchBlock title="方向与核心对照">
             {peers.length ? (
               <div className="core-peer-grid">
@@ -1416,15 +1478,17 @@ export function CoreIntradayBoard({
   data,
   selectedId,
   onSelect,
+  recap = false,
 }: {
   data: NonNullable<CoreObservationView["intraday_5m"]>;
   selectedId?: string;
   onSelect: (item: CoreIntradayItem) => void;
+  recap?: boolean;
 }) {
   return (
     <section className="core-intraday-board" aria-label="今日重点 5 分钟看板">
       <header>
-        <h2>今日重点 5 分钟看板</h2>
+        {!recap && <h2>今日重点 5 分钟看板</h2>}
         {data.latest_window_end && (
           <span>{data.latest_window_end} 窗口已收口</span>
         )}
@@ -1444,6 +1508,8 @@ export function CoreIntradayBoard({
             <tbody>
               {data.items.map((item) => {
                 const [label, tone] = intradayStatus[item.state];
+                const key = item.key_level;
+                const defense = item.defense_level;
                 return (
                   <tr
                     key={item.candidate_id}
@@ -1463,20 +1529,34 @@ export function CoreIntradayBoard({
                       </button>
                     </th>
                     <td>{item.primary_judgment || "待核验"}</td>
-                    <td>
-                      <b
-                        title={
-                          item.key_level
-                            ? `${item.key_level.source} · ${item.key_level.reference_date || "依据日待核验"}`
-                            : undefined
-                        }
-                      >
-                        {num(item.key_level?.price, 2)}
-                      </b>
-                      {" / "}
-                      <span title={item.defense_level?.source}>
-                        {num(item.defense_level?.price, 2)}
-                      </span>
+                    <td className="core-intraday-levels">
+                      {item.mode === "holding" && (
+                        <>
+                          <span title={item.prior_high?.source}>
+                            前高 {num(item.prior_high?.price)}
+                          </span>
+                          {" · "}
+                        </>
+                      )}
+                      {key ? (
+                        <b
+                          title={`${key.source} · ${key.reference_date || "依据日待核验"}`}
+                        >
+                          {item.mode === "holding" ? "保持" : "突破"}{" "}
+                          {num(key.price)}
+                        </b>
+                      ) : (
+                        <span className="muted">关键位待核验</span>
+                      )}
+                      {(item.mode === "breakout" ||
+                        (defense && defense.price !== key?.price)) && (
+                        <>
+                          {item.mode === "holding" ? " · " : " / "}
+                          <span title={defense?.source}>
+                            防守 {num(defense?.price)}
+                          </span>
+                        </>
+                      )}
                     </td>
                     <td
                       title={
@@ -1492,6 +1572,13 @@ export function CoreIntradayBoard({
                     </td>
                     <td>
                       <CoreStatusMark tone={tone}>{label}</CoreStatusMark>
+                      {recap &&
+                        item.window_end &&
+                        item.window_end !== data.latest_window_end && (
+                          <small className="core-intraday-reason">
+                            {item.window_end} 窗口
+                          </small>
+                        )}
                       {item.reason && (
                         <small
                           className="core-intraday-reason"
@@ -1523,6 +1610,7 @@ export function CoreObservationContent({
   publishedDates = [],
   initialPoolStatus = "focus",
   initialExpandedFocus = false,
+  samplingSettings,
 }: {
   view: CoreObservationView;
   date: string;
@@ -1532,6 +1620,7 @@ export function CoreObservationContent({
   publishedDates?: string[];
   initialPoolStatus?: CorePoolStatus;
   initialExpandedFocus?: boolean;
+  samplingSettings?: ReactNode;
 }) {
   const [direction, setDirection] = useState(""),
     [path, setPath] = useState(""),
@@ -1670,8 +1759,12 @@ export function CoreObservationContent({
           items.map((candidate) => {
             const quote = candidateQuote(candidate, factDate);
             const change = quote?.change_pct;
-            const assessment = attentionAssessment(candidate);
-            const sample = samplingStatus(candidate, view.sampling, date);
+            const primary = candidateJudgment(view, candidate, factDate);
+            const assessment = archived ? attentionAssessment(candidate) : null;
+            const sample = archived
+              ? samplingStatus(candidate, view.sampling, date)
+              : null;
+            const directionLabel = shortDirection(candidate.direction);
             const basisAnalysis = record(candidate.basis_analysis);
             const useBackground = !!coreBackgroundCandidate(view, candidate);
             const basisStage = candidateStage(
@@ -1687,18 +1780,12 @@ export function CoreObservationContent({
                   label: `${basisStage.label}（${factDate.slice(5).replace("-", "/")}依据）`,
                 }
               : basisStage;
-            const selection = record(
-              record(
-                useBackground ? candidate.basis_analysis : candidate.analysis,
-              ).selection,
-            );
             return (
               <article
                 className="core-candidate-card"
                 key={candidate.candidate_id}
               >
                 <button
-                  key={candidate.candidate_id}
                   type="button"
                   className="core-candidate-button"
                   aria-pressed={
@@ -1722,7 +1809,14 @@ export function CoreObservationContent({
                         {candidate.instrument_id.split(".")[0]}
                       </small>
                     </span>
-                    <span className="core-candidate-quote">
+                    <span
+                      className="core-candidate-quote"
+                      title={
+                        quote
+                          ? `${factDate} ${factDate !== date ? "依据价" : "收盘价"} · 元`
+                          : "同日行情待核验"
+                      }
+                    >
                       <strong
                         className={
                           finite(change)
@@ -1752,11 +1846,6 @@ export function CoreObservationContent({
                           ? `${change > 0 ? "+" : ""}${num(change)}%`
                           : "涨幅未知"}
                       </span>
-                      <small>
-                        {quote
-                          ? `${factDate.slice(5).replace("-", "/")} ${factDate !== date ? "依据价" : "收盘价"}`
-                          : "同日行情待核验"}
-                      </small>
                     </span>
                   </div>
                   <div className="core-tags">
@@ -1769,52 +1858,31 @@ export function CoreObservationContent({
                         {stage.label}
                       </CoreStatusMark>
                     </span>
-                    <span>{candidate.direction}</span>
-                    {candidate.paths.map((p) => (
-                      <span key={p}>{pathLabels[p]}</span>
-                    ))}
-                  </div>
-                  <CoreClassificationTags
-                    candidate={candidate}
-                    basis={factDate}
-                  />
-                  {archived && (
-                    <span className="core-candidate-assessment">
-                      <CoreStatusMark tone={assessment.tone}>
-                        {assessment.label}
-                      </CoreStatusMark>
-                    </span>
-                  )}
-                  <p>
-                    <CoreSemanticText
-                      value={
-                        text(
-                          systemObservationFor(view, candidate.instrument_id)
-                            .why_watch,
-                        ) ||
-                        text(selection.thesis) ||
-                        candidate.reason
+                    <CoreStatusMark
+                      tone={
+                        primary
+                          ? primaryJudgmentTone(primary)
+                          : assessment?.tone || "unknown"
                       }
-                      tone={stageTone(stage.code)}
-                    />
-                  </p>
-                </button>
-                <CoreClassificationDetails
-                  candidate={candidate}
-                  basis={factDate}
-                />
-                {archived && (
-                  <div className="core-candidate-evaluation">
-                    <p>
-                      {assessment.reasons[0] ||
-                        "已纳入持续候选评估，唯一worker准备来源并完成结构核验后自动更新。"}
-                    </p>
-                    <CoreStatusMark tone={sample.tone} title={sample.reason}>
-                      {sample.label}
+                      title={[
+                        primary?.summary || assessment?.reasons[0],
+                        sample?.reason,
+                      ]
+                        .filter(Boolean)
+                        .join(" · ")}
+                    >
+                      {primary?.label || assessment?.label || "主判断待核验"}
                     </CoreStatusMark>
-                    <small>{sample.reason}</small>
+                    {directionLabel && (
+                      <span
+                        className="core-candidate-direction"
+                        title={candidate.direction}
+                      >
+                        {directionLabel}
+                      </span>
+                    )}
                   </div>
-                )}
+                </button>
               </article>
             );
           })
@@ -1824,34 +1892,64 @@ export function CoreObservationContent({
       </section>
     );
   }
+  const data = view.intraday_5m;
+  const recap = view.kind === "daily_close" || data?.replay === true;
+  const board =
+    data?.date === date &&
+    (view.today === date ||
+      view.kind === "session_plan" ||
+      (recap && data.items.length > 0)) ? (
+      <CoreIntradayBoard
+        data={data}
+        recap={recap}
+        selectedId={selected?.candidate_id}
+        onSelect={(item) => {
+          const candidate =
+            candidates.find(
+              (value) => value.candidate_id === item.candidate_id,
+            ) ||
+            knownCandidates.find(
+              (value) => value.candidate_id === item.candidate_id,
+            );
+          if (!candidate) return;
+          setAlertTargetId(null);
+          setDirection("");
+          setPath("");
+          setQuery("");
+          setPoolStatus("all");
+          setArchived(observationPriority(candidate) !== "focus");
+          setExpandedFocus(true);
+          setSelectedId(candidate.candidate_id);
+          document
+            .getElementById(detailId)
+            ?.scrollIntoView({ block: "nearest" });
+        }}
+      />
+    ) : null;
   return (
     <>
-      {view.today === date && view.intraday_5m?.date === date && (
-        <CoreIntradayBoard
-          data={view.intraday_5m}
-          selectedId={selected?.candidate_id}
-          onSelect={(item) => {
-            const candidate =
-              candidates.find(
-                (value) => value.candidate_id === item.candidate_id,
-              ) ||
-              knownCandidates.find(
-                (value) => value.candidate_id === item.candidate_id,
-              );
-            if (!candidate) return;
-            setAlertTargetId(null);
-            setDirection("");
-            setPath("");
-            setQuery("");
-            setPoolStatus("all");
-            setArchived(observationPriority(candidate) !== "focus");
-            setExpandedFocus(true);
-            setSelectedId(candidate.candidate_id);
-            document
-              .getElementById(detailId)
-              ?.scrollIntoView({ block: "nearest" });
-          }}
-        />
+      {board && recap && data ? (
+        <details className="core-intraday-recap">
+          <summary>
+            <strong>
+              {view.today && view.today !== date ? "当日" : "今日"}盘中 5
+              分钟采样复盘
+            </strong>
+            <span>
+              采样 {data.items.filter((item) => item.latest_sample).length} 只 ·
+              已触发{" "}
+              {
+                data.items.filter(
+                  (item) => item.confirmation || item.state === "triggered",
+                ).length
+              }{" "}
+              只
+            </span>
+          </summary>
+          {board}
+        </details>
+      ) : (
+        board
       )}
       {view.kind === "session_plan" && (
         <div className="core-session-notice">
@@ -1899,7 +1997,9 @@ export function CoreObservationContent({
           <aside className="core-candidate-list" aria-label="持续观察池">
             <section className="core-candidate-group core-focus-group">
               <header className="core-focus-header">
-                <h3>
+                <h3
+                  title={`${background ? `${basisDate}收盘依据 · ${date}观察名单；` : ""}按当日关注优先级展示。首页先显示5只重点，分钟采样另限5只。`}
+                >
                   {archived ? "候选评估池" : "重点观察"}
                   <span>
                     {archived ? mainboard.length : allFocus.length}只 / 已纳入
@@ -1936,46 +2036,39 @@ export function CoreObservationContent({
                     ))}
                   </div>
                 )}
-                <div
-                  className="core-filter-chips"
-                  role="group"
-                  aria-label="筛选研究方向"
-                >
-                  {["", ...directions].map((name) => (
-                    <button
-                      key={name}
-                      type="button"
-                      title={name || "全部方向"}
-                      aria-pressed={direction === name}
-                      onClick={() => setDirection(name)}
-                    >
-                      {name
-                        ? name
-                            .replace("（题材归属待核验）", " · 归属待核验")
-                            .replace(/（旧依据待更新）$/, "")
-                        : "全部方向"}
-                    </button>
-                  ))}
-                </div>
-                <div
-                  className="core-filter-chips"
-                  role="group"
-                  aria-label="筛选研究路径"
-                >
-                  {[
-                    ["", "全部走势"],
-                    ["trend", "趋势"],
-                    ["emotion", "情绪"],
-                  ].map(([value, label]) => (
-                    <button
-                      key={value}
-                      type="button"
-                      aria-pressed={path === value}
-                      onClick={() => setPath(value)}
-                    >
-                      {label}
-                    </button>
-                  ))}
+                <div className="core-focus-filters">
+                  <select
+                    aria-label="筛选研究方向"
+                    value={direction}
+                    onChange={(event) => setDirection(event.target.value)}
+                  >
+                    <option value="">全部方向</option>
+                    {directions.filter(Boolean).map((name) => (
+                      <option key={name} value={name}>
+                        {shortDirection(name) || name}
+                      </option>
+                    ))}
+                  </select>
+                  <div
+                    className="core-filter-chips"
+                    role="group"
+                    aria-label="筛选研究路径"
+                  >
+                    {[
+                      ["", "全部"],
+                      ["trend", "趋势"],
+                      ["emotion", "情绪"],
+                    ].map(([value, label]) => (
+                      <button
+                        type="button"
+                        key={value}
+                        aria-pressed={path === value}
+                        onClick={() => setPath(value)}
+                      >
+                        {label}
+                      </button>
+                    ))}
+                  </div>
                 </div>
                 {archived && (
                   <label className="core-sidebar-search">
@@ -1988,14 +2081,6 @@ export function CoreObservationContent({
                     />
                   </label>
                 )}
-                <p className="core-note">
-                  {background
-                    ? `${basisDate}收盘依据 · ${date}观察名单；不代表当日盘中强弱。`
-                    : "按当日关注优先级展示；不代表全市场排名。"}
-                </p>
-                <p className="core-list-cap-note">
-                  持续评估全部候选；首页先显示5只重点，分钟采样另限5只。
-                </p>
               </header>
               {candidateList(
                 mainboard,
@@ -2090,45 +2175,57 @@ export function CoreObservationContent({
           }
         />
       )}
-      <CoreSamplingStatus view={view} />
-      <CoreDirectionOverview view={view} />
-      <CoreObservationBriefsDisclosure view={view} />
-      <CoreAlertDisclosure date={date} />
-      <CoreAuctionDisclosure view={view} />
-      <CoreDirectionGroups view={view} />
-      <details className="core-discovery-disclosure">
-        <summary>
-          自动发现记录与来源 <span>{discoveryCount}只</span>
-        </summary>
-        <CoreDiscoverySuggestions
-          view={view}
-          date={date}
-          onAdopt={onAdopt}
-          onMaintain={onMaintain}
-        />
-      </details>
-      {onMaintain && (
-        <details className="core-optional-correction">
-          <summary>人工补充与纠正（可选）</summary>
-          <p className="core-note">
-            系统负责自动发现、纳入与阶段更新。需要补充研究对象或纠正资料时，可追加有来源的记录。
-          </p>
-          <button className="btn" type="button" onClick={() => onMaintain()}>
-            <Plus size={14} />
-            补充观察对象
-          </button>
+      <div className="core-auxiliary">
+        <details className="core-sampling-disclosure">
+          <summary>
+            <strong>采样状态</strong>
+            <span>{coreSamplingExecution(view.sampling, date).label}</span>
+          </summary>
+          <CoreSamplingStatus view={view} />
         </details>
-      )}
-      <details className="core-source-disclosure">
-        <summary>数据来源与边界</summary>
-        <p>
-          观察日 {date} · 规则 {view.version} · 快照{" "}
-          {text(view.snapshot?.snapshot_id) || "尚未冻结"}
-        </p>
-      </details>
-      <p className="core-note">
-        5分钟状态来自留存采样。缺档保持未知，窗口确认仅用于研究观察。
-      </p>
+        <details className="core-market-disclosure">
+          <summary>
+            <strong>市场与方向概览</strong>
+          </summary>
+          <CoreDirectionOverview view={view} />
+        </details>
+        <CoreObservationBriefsDisclosure view={view} />
+        <CoreAlertDisclosure date={date} />
+        <CoreAuctionDisclosure view={view} />
+        <CoreDirectionGroups view={view} />
+        <details className="core-discovery-disclosure">
+          <summary>
+            自动发现记录与来源 <span>{discoveryCount}只</span>
+          </summary>
+          <CoreDiscoverySuggestions
+            view={view}
+            date={date}
+            onAdopt={onAdopt}
+            onMaintain={onMaintain}
+          />
+        </details>
+        {onMaintain && (
+          <details className="core-optional-correction">
+            <summary>人工补充与纠正（可选）</summary>
+            <p className="core-note">
+              系统负责自动发现、纳入与阶段更新。需要补充研究对象或纠正资料时，可追加有来源的记录。
+            </p>
+            <button className="btn" type="button" onClick={() => onMaintain()}>
+              <Plus size={14} />
+              补充观察对象
+            </button>
+          </details>
+        )}
+        {samplingSettings}
+        <details className="core-source-disclosure">
+          <summary>数据来源与边界</summary>
+          <p>
+            观察日 {date} · 规则 {view.version} · 快照{" "}
+            {text(view.snapshot?.snapshot_id) || "尚未冻结"}
+          </p>
+          <p>5分钟状态来自留存采样。缺档保持未知，窗口确认仅用于研究观察。</p>
+        </details>
+      </div>
     </>
   );
 }
@@ -2225,6 +2322,9 @@ export default function CoreObservation({
           onMaintain={(id) => setEditor({ id })}
           onAdopt={(discovery) => setEditor({ discovery })}
           publishedDates={dates}
+          samplingSettings={
+            <CoreSamplingSettings viewDate={date} onSaved={view.reload} />
+          }
         />
       ) : (
         !view.loading &&
@@ -2247,7 +2347,7 @@ export default function CoreObservation({
           。阶段按已留存证据更新，采样新鲜度在“盘中处理”中分别核验。
         </p>
       </details>
-      <CoreSamplingSettings viewDate={date} onSaved={view.reload} />
+      {!bound && <CoreSamplingSettings viewDate={date} onSaved={view.reload} />}
       {bound?.basis_snapshot && (
         <details className="core-basis-review">
           <summary>

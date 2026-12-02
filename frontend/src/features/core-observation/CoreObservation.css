@@ -434,15 +434,6 @@
   font-variant-numeric: tabular-nums;
   font-size: 12px;
 }
-.core-candidate-button > small {
-  display: block;
-  margin-bottom: 9px;
-}
-.core-candidate-button > p {
-  margin: 6px 0 0;
-  font-size: 11px;
-  color: var(--muted);
-}
 .core-list-empty {
   padding: 16px;
   color: var(--muted);
@@ -546,15 +537,6 @@
 .core-detail-actions > button:first-child {
   margin-left: 0;
   color: var(--blue);
-}
-.core-participation {
-  padding: 16px 24px;
-  border-bottom: 1px solid var(--border-soft);
-}
-.core-participation > strong {
-  color: var(--blue);
-  font-size: 12px;
-  font-weight: 500;
 }
 .core-direction-watch {
   margin: 10px 0;
@@ -1559,11 +1541,6 @@
   background: var(--surface2);
   font-size: 12px;
 }
-.core-focus-header > .core-note {
-  margin: 10px 0 0;
-  font-size: 12px;
-  line-height: 1.6;
-}
 .core-focus-group > .core-candidate-group {
   border: 0;
   border-radius: 0;
@@ -1603,19 +1580,6 @@
 .core-candidate-button > div:first-child > span:not(.core-candidate-identity) {
   margin-left: auto;
   font-size: 15px;
-}
-.core-candidate-button > small {
-  margin: 0 0 9px;
-  font-size: 12px;
-}
-.core-candidate-button > p {
-  display: -webkit-box;
-  -webkit-line-clamp: 2;
-  -webkit-box-orient: vertical;
-  overflow: hidden;
-  margin-top: 10px;
-  font-size: 13px;
-  line-height: 1.65;
 }
 .core-tags {
   gap: 6px;
@@ -1790,29 +1754,6 @@
 }
 .core-extra-metrics .core-metrics strong {
   font-size: 18px;
-}
-.core-participation {
-  margin: 14px 22px;
-  padding: 5px 0 5px 12px;
-  border: 0;
-  border-left: 3px solid var(--amber);
-}
-.core-participation > strong {
-  color: var(--text);
-  font-size: 14px;
-  line-height: 1.6;
-  font-weight: 500;
-}
-.core-participation > p {
-  margin: 5px 0 0;
-  color: var(--muted);
-  font-size: 12px;
-}
-.core-participation[data-state="none"] {
-  border-left-color: var(--green);
-}
-.core-participation[data-state="pending"] {
-  border-left-color: var(--muted);
 }
 .core-detail-tabs {
   display: flex;
@@ -2241,12 +2182,6 @@
 .core-candidate-quote > span {
   font-size: 13px;
 }
-.core-candidate-quote > small {
-  grid-column: 1 / -1;
-  color: var(--muted);
-  font-size: 10px;
-  font-weight: 400;
-}
 .core-status-mark {
   display: inline-flex;
   align-items: center;
@@ -2357,35 +2292,6 @@
 .core-classification-snapshot {
   display: block;
   overflow-wrap: anywhere;
-}
-.core-stock-identity > .core-classification-details {
-  margin: 8px 0 0;
-}
-.core-candidate-assessment {
-  display: block;
-  margin-top: 8px;
-  font-size: 11px;
-}
-.core-candidate-evaluation {
-  padding: 0 16px 12px;
-  font-size: 11px;
-}
-.core-candidate-evaluation > p {
-  color: var(--muted);
-  margin: 0 0 7px;
-  line-height: 1.7;
-}
-.core-candidate-evaluation > small {
-  display: block;
-  color: var(--muted);
-  margin-top: 4px;
-  line-height: 1.65;
-}
-.core-list-cap-note {
-  margin: 7px 0 0;
-  font-size: 10px;
-  color: var(--muted);
-  line-height: 1.6;
 }
 .core-focus-expand {
   width: 100%;
@@ -2499,4 +2405,197 @@
   overflow: hidden;
   text-overflow: ellipsis;
   vertical-align: middle;
+}
+
+.core-focus-filters {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 6px;
+}
+.core-focus-filters > select {
+  min-width: 0;
+  width: 100%;
+  height: 30px;
+  padding: 0 5px;
+  font-size: 12px;
+  border-radius: 5px;
+}
+.core-focus-filters > .core-filter-chips {
+  flex-wrap: nowrap;
+  gap: 2px;
+  margin: 0;
+  padding: 2px;
+  border-radius: 6px;
+  background: var(--surface2);
+}
+.core-focus-filters .core-filter-chips > button {
+  min-height: 26px;
+  padding: 2px 5px;
+  font-size: 12px;
+  white-space: nowrap;
+}
+.core-candidate-card > .core-candidate-button {
+  display: grid;
+  align-content: center;
+  gap: 6px;
+  min-height: 70px;
+  padding: 8px 12px;
+}
+.core-candidate-card .core-candidate-button > div:first-child {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 7px;
+  margin: 0;
+}
+.core-candidate-identity {
+  flex-wrap: nowrap;
+  overflow: hidden;
+}
+.core-candidate-identity > strong {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.core-candidate-identity > small {
+  flex-shrink: 0;
+  font-variant-numeric: tabular-nums;
+}
+.core-candidate-card .core-candidate-quote {
+  gap: 5px;
+  white-space: nowrap;
+}
+.core-candidate-card .core-candidate-quote > strong {
+  font-size: 14px;
+}
+.core-candidate-card .core-candidate-quote > span {
+  font-size: 12px;
+}
+.core-candidate-card .core-tags {
+  flex-wrap: nowrap;
+  gap: 4px;
+  min-width: 0;
+}
+.core-candidate-card .core-tags > span {
+  padding: 2px 4px;
+  font-size: 11px;
+  white-space: nowrap;
+}
+.core-candidate-card .core-candidate-direction {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.core-detail-classification {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 5px 8px;
+}
+.core-detail-classification > details[open] {
+  flex-basis: 100%;
+}
+.core-detail-classification > details > summary {
+  color: var(--blue);
+}
+.core-detail .core-conclusions {
+  border-top: 0;
+  background: var(--surface2);
+}
+.core-conclusions > div {
+  min-width: 0;
+}
+.core-conclusions strong {
+  font-size: 16px;
+  font-variant-numeric: tabular-nums;
+}
+.core-conclusions small {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+
+.core-auxiliary {
+  display: grid;
+  gap: 8px;
+}
+.core-auxiliary > details,
+.core-intraday-recap {
+  min-width: 0;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface);
+}
+.core-auxiliary > details > summary,
+.core-intraday-recap > summary {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+  min-height: 42px;
+  padding: 8px 14px;
+  list-style: none;
+  cursor: pointer;
+  color: var(--text);
+  font-size: 13px;
+  font-weight: 600;
+}
+.core-auxiliary > details > summary::before,
+.core-intraday-recap > summary::before {
+  content: "";
+  width: 6px;
+  height: 6px;
+  margin-right: 3px;
+  border: solid var(--muted);
+  border-width: 1px 1px 0 0;
+  transform: rotate(45deg);
+}
+.core-auxiliary > details[open] > summary::before,
+.core-intraday-recap[open] > summary::before {
+  transform: rotate(135deg);
+}
+.core-auxiliary > details[open] > summary,
+.core-intraday-recap[open] > summary {
+  border-bottom: 1px solid var(--border);
+}
+.core-auxiliary > details > summary > span,
+.core-auxiliary > details > summary > small,
+.core-intraday-recap > summary > span {
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 400;
+}
+.core-auxiliary > details > summary > span:last-child,
+.core-intraday-recap > summary > span {
+  margin-left: auto;
+}
+.core-auxiliary > .core-direction-disclosure > summary > svg:last-child {
+  display: none;
+}
+.core-auxiliary .core-brief-disclosure-copy {
+  min-width: 0;
+}
+.core-auxiliary > details > :is(.core-sampling-status, .core-system-briefing),
+.core-intraday-recap > .core-intraday-board {
+  border: 0;
+  border-radius: 0 0 8px 8px;
+}
+.core-market-disclosure .core-environment-stack {
+  gap: 8px;
+  padding: 8px;
+}
+.core-intraday-recap > .core-intraday-board {
+  padding-top: 8px;
+}
+.core-intraday-levels {
+  font-variant-numeric: tabular-nums;
+}
+
+@media (max-width: 540px) {
+  .core-candidate-card .core-candidate-identity > strong {
+    font-size: 14px;
+  }
+  .core-intraday-recap > summary > span {
+    margin-left: 17px;
+  }
 }

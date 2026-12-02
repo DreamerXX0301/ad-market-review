@@ -79,26 +79,32 @@ def evaluate(windows, samples, references, action_check, *, trade_date, unavaila
         'key_level': key, 'defense_level': defense, 'prior_high': prior_high,
         'latest_sample': latest, 'window_end': windows[-1][0] if windows else None,
         'close_5m': None, 'window_state': 'unknown' if windows else None,
-        'distance_pct': None, 'confirmation': None,
+        'distance_pct': None, 'confirmation': None, 'action_verification': None,
     }
     if unavailable:
         return {**result, 'reason': unavailable}
     window_samples = [samples[slot] for slot in windows[-1][1] if slot in samples] if windows else []
     if window_samples:
         result.update(window_state='observed', close_5m=window_samples[-1]['latest_price'])
+    legacy_plan = action_check is None
+    action_check = action_check or {}
     action_known = (action_check.get('coverage_known') is True
                     and action_check.get('basis_date') == references.get('basis_date')
                     and action_check.get('trade_date') == trade_date
                     and action_check.get('action_dates') == [])
+
     def comparable(sample):
         previous = _price(sample.get('previous_close'))
-        return previous is not None and abs(Decimal(str(previous)) - Decimal(str(basis_close))) <= TICK_MARGIN
+        return bool(basis_close and previous is not None
+                    and abs(Decimal(str(previous)) - Decimal(str(basis_close))) <= TICK_MARGIN)
 
-    if action_known and basis_close and key and latest and comparable(latest):
+    latest_comparable = bool(latest and comparable(latest))
+    legacy_verified = legacy_plan and latest_comparable
+    if (action_known or legacy_verified) and key and latest_comparable:
         result['distance_pct'] = (latest['latest_price'] / key['price'] - 1) * 100
     if not windows:
         return {**result, 'reason': '首个5分钟窗口尚未收口'}
-    if not basis_close or not action_known:
+    if not basis_close or not (action_known or legacy_verified):
         return {**result, 'reason': ACTION_REASON if references else '缺少可比日线关键位'}
     if not key or not defense:
         return {**result, 'reason': '缺少可比日线关键位'}
@@ -106,6 +112,7 @@ def evaluate(windows, samples, references, action_check, *, trade_date, unavaila
         return {**result, 'reason': '最近收口窗口无有效样本'}
     if not all(comparable(sample) for sample in window_samples):
         return {**result, 'reason': ACTION_REASON}
+    result['action_verification'] = 'previous_close_agreement' if legacy_verified else 'company_action_coverage'
     is_breakout = references['mode'] == 'breakout'
     upward = key if is_breakout else prior_high
     crossed_from_below = bool(upward and basis_close <= upward['price'])

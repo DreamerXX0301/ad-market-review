@@ -42,10 +42,9 @@ async function functionSource(path, name) {
     .replace(/export \{\};?\n?/g, "");
 }
 const tableCode = await functionSource("../../components/UI.tsx", "Table");
-const stockCode = await functionSource(
-  "./TrackingStockTable.tsx",
-  "TrackingStockTable",
-);
+const stockCode =
+  (await functionSource("./TrackingStockTable.tsx", "formatRange")) +
+  (await functionSource("./TrackingStockTable.tsx", "TrackingStockTable"));
 const singleSort = await helper("../../components/tableSort.ts");
 const multipleSort = await helper("../../components/multiTableSort.ts");
 const number = (value, digits = 2) =>
@@ -678,6 +677,57 @@ assert.deepEqual(
   before,
   "row interactions keep the strategy round data intact",
 );
+
+const { groupTrackingStocks, trackingSubstateStats } = await helper(
+  "./trackingStockGroups.ts",
+);
+const normalRound = { ...roundsA[0], instrument_id: "600001.SH" };
+for (const [substate, lower, upper, priceText] of [
+  ["level_watch", 10.9, 10.93, /冻结支撑 10\.90–10\.93 元/],
+  ["resistance_watch", 10.93, 10.93, /冻结压力 10\.93 元/],
+]) {
+  const silent = roundsA.map((item, index) => ({
+    ...item,
+    instrument_id: "600001.SH",
+    tracking_substate: substate,
+    silent_watch: {
+      zone: { lower, upper },
+      remaining_sessions: 15 + index * 2,
+    },
+  }));
+  const stats = trackingSubstateStats([normalRound, ...silent]);
+  const grouped = groupTrackingStocks(
+    silent,
+    undefined,
+    substate,
+    stats.byStock,
+  );
+  const tableProps = {
+    groups: grouped,
+    substate,
+    renderRoundTable: (rounds) =>
+      rounds.map((round) => round.round_id).join(","),
+    onStockNavigate() {},
+  };
+  panel.reset();
+  const silentTable = () =>
+    table.render(
+      find(panel.render(tableProps), (n) => n.type === TableMarker).props,
+    );
+  const collapsed = silentTable();
+  assert.equal(
+    walk(collapsed, (n) => n.props.className === "tracking-stock-group-row")
+      .length,
+    1,
+  );
+  assert.match(html(collapsed), /冻结价区 \/ 剩余期限/);
+  assert.match(html(collapsed), priceText);
+  assert.match(html(collapsed), /剩余 15–17 日.*展开 2 轮/);
+  assert.match(html(collapsed), /另有 1 轮正常/);
+  assert.doesNotMatch(html(collapsed), /今日提醒轮次|a-one,a-two/);
+  stockRow(collapsed).props.onClick(plainCellEvent());
+  assert.match(html(silentTable()), /a-one,a-two/);
+}
 console.log(
   "tracking stock table: parent sorting/pagination, row and keyboard expansion, independent controls, matching-round scope and strategy baseline isolation passed",
 );
