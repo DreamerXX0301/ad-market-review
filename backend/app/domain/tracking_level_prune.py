@@ -10,13 +10,17 @@ LOOKBACK = 120
 DEFAULTS = {
     'breakdown_pct': 3,
     'breakdown_consecutive_closes': 2,
+    'breakdown_min_depth_pct': 0,
+    'support_min_touches': 1,
     'oscillation_window': 15,
     'oscillation_touches': 3,
     'touch_tolerance_pct': 0.5,
 }
 RANGES = {
     'breakdown_pct': (0.1, 30, False),
-    'breakdown_consecutive_closes': (1, 20, True),
+    'breakdown_consecutive_closes': (0, 20, True),
+    'breakdown_min_depth_pct': (0, 30, False),
+    'support_min_touches': (1, 20, True),
     'oscillation_window': (1, 120, True),
     'oscillation_touches': (1, 60, True),
     'touch_tolerance_pct': (0, 10, False),
@@ -63,7 +67,7 @@ class Quotes:
         index = bisect_right(self.action_dates, start)
         return index == len(self.action_dates) or self.action_dates[index] > day
 
-    def zones(self, previous, *, basis):
+    def zones(self, previous, *, basis, support_min_touches=1):
         reference = self.quote(previous)
         if reference is None:
             return {}, '严格前一市场交易日缺少唯一有效日K'
@@ -85,7 +89,7 @@ class Quotes:
         levels = local_levels({'period': 'D', 'as_of': previous, 'bars': history,
                                'price_basis': basis, 'instrument_kind': 'stock',
                                'reference_quote': reference}, self.calendar,
-                              include_resistance_containing_close=True)
+                              include_resistance_containing_close=True, support_min_touches=support_min_touches)
         zones = {}
         for item in levels['items']:
             kind = item['line_type']
@@ -165,6 +169,12 @@ def _pressure(entry, day, zone, quotes, context, policy, evidence):
 
 def _support(state, zone, quote, quotes, context, policy, evidence):
     pending = state.pop('pending', None)
+    count = policy['breakdown_consecutive_closes']
+    depth = policy['breakdown_min_depth_pct']
+    touches = policy['support_min_touches']
+    if pending and (not count or pending.get('min_depth_pct', 0) != depth
+                    or pending.get('support_min_touches', 1) != touches):
+        pending = None
     if pending:
         zone = pending['zone']
     if zone is None:
@@ -176,16 +186,19 @@ def _support(state, zone, quote, quotes, context, policy, evidence):
     proof = evidence['support'] = {'zone': zone, 'bounds_at_review': bounds}
     if close >= bounds['lower']:
         return None, None
-    breaches = [*(pending['breaches'] if pending else []), quote]
+    deep_enough = bool(count) and close <= bounds['lower'] * (1 - depth / 100)
+    breaches = [*(pending['breaches'] if pending else []), quote] if deep_enough else []
     proof['breaches'] = breaches
     percentage = close < bounds['lower'] * (1 - policy['breakdown_pct'] / 100)
-    consecutive = len(breaches) >= policy['breakdown_consecutive_closes']
+    consecutive = deep_enough and len(breaches) >= count
     if percentage or consecutive:
         return {'kind': 'level_watch', 'zone': zone, 'trigger_date': day, 'trigger_close': close,
                 'trigger_bounds': bounds, 'trigger_methods': [
                     name for name, passed in (('percentage', percentage), ('consecutive', consecutive)) if passed],
                 'breaches': breaches}, None
-    state['pending'] = {'zone': zone, 'breaches': breaches}
+    if breaches:
+        state['pending'] = {'zone': zone, 'breaches': breaches,
+                            'min_depth_pct': depth, 'support_min_touches': touches}
     return None, None
 
 
@@ -231,13 +244,16 @@ def evaluate(state, policy, entry, day, quotes, *, prior_quotes=None, context=No
             return finish('level_recovered')
         return finish()
 
-    zones, zone_reason = (prior_quotes or quotes).zones(previous, basis=basis) if previous else ({}, '缺少前一市场交易日')
+    min_touches = policy['support_min_touches']
+    zones, zone_reason = ((prior_quotes or quotes).zones(previous, basis=basis, support_min_touches=min_touches)
+                          if previous else ({}, '缺少前一市场交易日'))
     support = zones.get('support')
-    if not support and not state.get('pending'):
-        evidence['unknown_reasons']['support'] = zone_reason or '前收下方没有合格的已确认支撑区'
     broken, reason = _support(state, support, quote, quotes, context, policy, evidence)
     if reason:
         evidence['unknown_reasons']['support'] = reason
+    elif 'support' not in evidence:
+        missing = f'前收下方没有至少含{min_touches}个已确认拐点的支撑区'
+        evidence['unknown_reasons']['support'] = (missing + '；' + zone_reason) if zone_reason else missing
     if broken:
         state['watch'] = evidence['watch'] = broken
         if watch:

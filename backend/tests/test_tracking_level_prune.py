@@ -62,6 +62,70 @@ def test_same_support_consecutive_valid_closes_and_threshold_not_reached():
     assert [row['date'] for row in second[2]['watch']['breaches']] == days[7:9]
 
 
+def test_consecutive_depth_requires_every_close_and_accepts_equal_depth():
+    days, bars = series()
+    for index, close in ((7, 99), (8, 99.5), (9, 105), (10, 99), (11, 98)):
+        bars[index] = bar(days[index], close=close)
+    reviews = evaluate(days, bars, 7, 8, 9, 10, 11, policy={'breakdown_min_depth_pct': 1})
+    assert [event for _, event, _ in reviews] == [None, None, None, None, 'level_watch_started']
+    assert 'pending' not in reviews[1][0]
+    assert reviews[-1][2]['watch']['trigger_methods'] == ['consecutive']
+    assert [row['date'] for row in reviews[-1][2]['watch']['breaches']] == days[10:12]
+
+
+@pytest.mark.parametrize('consecutive', [0, 2])
+def test_minimum_depth_and_disable_leave_single_day_rule_independent(consecutive):
+    days, bars = series()
+    bars[7] = bar(days[7], close=96)
+    state, event, proof = evaluate(days, bars, 7, policy={
+        'breakdown_min_depth_pct': 5, 'breakdown_consecutive_closes': consecutive})[0]
+    assert event == 'level_watch_started' and state['watch']['breaches'] == []
+    assert proof['watch']['trigger_methods'] == ['percentage']
+
+
+def test_percentage_only_does_not_accumulate_shallow_breaches():
+    days, bars = series()
+    bars[7] = bar(days[7], close=99)
+    bars[8] = bar(days[8], close=98)
+    reviews = evaluate(days, bars, 7, 8, policy={'breakdown_consecutive_closes': 0})
+    assert all(event is None and 'pending' not in state for state, event, _ in reviews)
+
+
+def test_minimum_support_touches_searches_beyond_three_nearer_clusters():
+    days, _ = series()
+    bars = [bar(day, close=106) for day in days]
+    for index, low in ((5, 100), (11, 100.5), (17, 102), (23, 103), (29, 104), (35, 104.9)):
+        bars[index]['low'] = low
+    bars[39] = bar(days[39], close=95)
+    near, = evaluate(days, bars, 39, entry=38)
+    lower, = evaluate(days, bars, 39, entry=38, policy={'support_min_touches': 2})
+    unknown, = evaluate(days, bars, 39, entry=38, policy={'support_min_touches': 3})
+    assert near[2]['watch']['zone']['lower'] == 104.9
+    assert lower[2]['watch']['zone']['lower'] == 100
+    assert len(lower[2]['watch']['zone']['pivots']) == 2
+    assert unknown[1] is None and '至少含3个' in unknown[2]['unknown_reasons']['support']
+
+
+def test_policy_depth_or_pivot_change_does_not_carry_old_pending_breaches():
+    days, bars = series()
+    bars[7] = bar(days[7], close=99.5)
+    bars[8] = bar(days[8], close=98)
+    pending, _, _ = evaluate(days, bars, 7)[0]
+    for policy in ({'breakdown_min_depth_pct': 1}, {'support_min_touches': 2}):
+        state, event, proof = evaluate(days, bars, 8, policy=policy, state=pending)[0]
+        assert event is None and 'pending' not in state and proof['unknown_reasons']['support']
+
+
+@pytest.mark.parametrize('policy', [
+    {'support_min_touches': 0}, {'support_min_touches': 1.5},
+    {'breakdown_min_depth_pct': -1}, {'breakdown_min_depth_pct': True},
+    {'breakdown_min_depth_pct': float('inf')},
+])
+def test_breakdown_calibration_parameter_validation(policy):
+    with pytest.raises(ValueError, match='level_prune'):
+        levels.normalize(policy)
+
+
 def test_gaps_preserve_watch_and_missing_previous_market_day_is_unknown():
     days, bars = series()
     bars[7] = bar(days[7], close=96)
@@ -294,10 +358,15 @@ def test_legacy_round_starts_on_current_review_day_and_keeps_policy_history(ws):
     assert detail['events'][-1]['evidence']['effective_business_date'] == market.days[72]
     advance(market,73)
     response = client.patch('/api/v1/tracking-rounds/'+track['round_id']+'/policy',
-                            json={'policy':{'level_prune':{'breakdown_pct':1}}})
+                            json={'policy':{'level_prune':{
+                                'breakdown_pct':1, 'breakdown_min_depth_pct':4, 'support_min_touches':1}}})
     assert response.status_code == 200,response.text
+    assert response.json()['policy']['level_prune'] == levels.DEFAULTS | {
+        'breakdown_pct':1, 'breakdown_min_depth_pct':4}
     review(client)
-    assert round_detail(client,track)['tracking_substate'] == 'level_watch'
+    saved = round_detail(client,track)
+    assert saved['tracking_substate'] == 'level_watch'
+    assert saved['latest_event']['evidence']['policy']['breakdown_min_depth_pct'] == 4
 
 
 def test_first_current_day_adoption_reuses_existing_review_receipt(ws):

@@ -90,7 +90,12 @@ const source = {
     exit_logic: "OR",
     alerts: [{ field: "tracking_change_pct", op: ">=", value: 5 }],
     exits: [{ field: "close_below_entry", op: "==", value: true }],
-    level_prune: levelHelpers.levelPrunePayload({ breakdown_pct: 5 }),
+    level_prune: levelHelpers.levelPrunePayload({
+      breakdown_pct: 5,
+      breakdown_consecutive_closes: 0,
+      breakdown_min_depth_pct: 1,
+      support_min_touches: 2,
+    }),
   },
   latest_run: { run_id: "original-run", matched_count: 20 },
   tracking_count: 35,

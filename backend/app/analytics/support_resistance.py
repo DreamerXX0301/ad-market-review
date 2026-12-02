@@ -58,7 +58,7 @@ def confirmed_pivots(bars, period, sessions):
             yield {'line_type': kind, 'price': value, 'date': center['date'], 'confirmed_on': window[-1]['date']}
 
 
-def local_levels(chart, calendar, lookback=120, *, include_resistance_containing_close=False):
+def local_levels(chart, calendar, lookback=120, *, include_resistance_containing_close=False, support_min_touches=1):
     """Return at most six levels from this already-published chart only."""
     period, as_of = chart.get('period'), chart.get('as_of')
     if period not in ('D', 'W', 'M') or not _day(as_of):
@@ -110,6 +110,8 @@ def local_levels(chart, calendar, lookback=120, *, include_resistance_containing
                 cluster.append(pivot)
         candidates = []
         for group in clusters:
+            if kind == 'support' and len(group) < support_min_touches:
+                continue
             if kind == 'resistance' and group[-1]['price'] < latest['close']:
                 continue
             price = round(sum(p['price'] for p in group) / len(group), 4)
