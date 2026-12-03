@@ -2,11 +2,14 @@ import { useMemo, useState } from "react";
 import type { ComponentProps } from "react";
 import { Badge, Table } from "../../components/UI";
 import type { Row } from "../../lib/api";
-import { num, percent, tone } from "../../lib/format";
-import { MonitorTypeBadge } from "./MonitorTypeControls";
+import { num } from "../../lib/format";
+import { MonitorSignalPrice, MonitorTypeBadge } from "./MonitorTypeControls";
 import { monitorVolumePace } from "./monitorTypes";
 import { groupMonitorEvents } from "./monitorEventGrouping";
-import { monitorTodayChangeColumn } from "./MonitorTodayChange";
+import {
+  MonitorTodayChange,
+  monitorTodayChangeColumn,
+} from "./MonitorTodayChange";
 import "./MonitorEventGroups.css";
 
 type Props = Pick<
@@ -84,7 +87,22 @@ export default function MonitorEventGroups({
         })}
         columns={[
           { key: "name", title: "股票" },
-          monitorTodayChangeColumn,
+          {
+            ...monitorTodayChangeColumn,
+            title: "触发 → 当前",
+            render: (_, row) => (
+              <>
+                <MonitorSignalPrice row={row} />
+                {row.close && <MonitorTodayChange row={row} />}
+                <div className="monitor-group-signal-tags">
+                  {row.setup_label && <Badge>{row.setup_label}</Badge>}
+                  {monitorVolumePace(row.volume_pace) && (
+                    <Badge>{monitorVolumePace(row.volume_pace)}</Badge>
+                  )}
+                </div>
+              </>
+            ),
+          },
           ...metadataColumns,
           {
             key: "event_count",
@@ -100,6 +118,14 @@ export default function MonitorEventGroups({
                   ))}
                 </div>
                 <span className="monitor-group-read-count">
+                  {row.signal_status !== "faded" &&
+                    row.events.some(
+                      (event: Row) => event.signal_status === "faded",
+                    ) && (
+                      <span className="monitor-type-badge monitor-type-tone-down">
+                        含已回落
+                      </span>
+                    )}
                   <Badge tone={row.unread_count ? "warn" : "neutral"}>
                     {row.unread_count
                       ? `${row.unread_count} 条未读`
@@ -107,19 +133,6 @@ export default function MonitorEventGroups({
                   </Badge>
                   <span>共 {row.event_count} 条</span>
                 </span>
-              </div>
-            ),
-          },
-          {
-            key: "latest_price",
-            title: "提醒时采样",
-            render: (_, row) => (
-              <div className="monitor-group-quote">
-                <strong>{num(row.latest_price, 4)}</strong>
-                <span className={tone(row.change_pct)}>
-                  {percent(row.change_pct)}
-                </span>
-                <small>{monitorVolumePace(row.volume_pace)}</small>
               </div>
             ),
           },
@@ -169,6 +182,7 @@ export default function MonitorEventGroups({
                     <Badge tone={event.unread ? "warn" : "neutral"}>
                       {event.unread ? "未读" : "已读"}
                     </Badge>
+                    {event.setup_label && <Badge>{event.setup_label}</Badge>}
                     <span>
                       {monitorVolumePace(event.volume_pace) ||
                         (event.phase === "holding"
@@ -183,12 +197,7 @@ export default function MonitorEventGroups({
                       价位区间 {num(event.lower_price, 4)} ～{" "}
                       {num(event.upper_price, 4)}
                     </span>
-                    <span>
-                      本次采样 {num(event.latest_price, 4)}{" "}
-                      <b className={tone(event.change_pct)}>
-                        {percent(event.change_pct)}
-                      </b>
-                    </span>
+                    <MonitorSignalPrice row={event} />
                   </div>
                   <footer>
                     <button

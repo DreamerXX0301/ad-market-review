@@ -13,6 +13,31 @@ from app.services.intraday_monitor_rules import level_buffer
 from app.services.line_alerts import _affine, _events
 
 DEFAULT_RULE_ID = 'intraday-default-short-week-v1'
+SETUP_LABELS = {
+    'approaching_breakout': '临近突破',
+    'breakout_pullback': '突破回踩',
+    'range_oscillation': '区间震荡',
+    'no_setup': '无紧邻关键位',
+}
+SETUP_MODES = tuple(key for key in SETUP_LABELS if key != 'no_setup')
+
+
+def classify_setup(levels, previous_close, ma10=None):
+    def matches(kind, near):
+        return positive(previous_close) and any(
+            level['kind'] == kind and near(level['lower'], level['upper']) for level in levels)
+
+    if (matches('resistance', lambda low, high: low * .965 <= previous_close <= high * 1.005)
+            and (ma10 is None or previous_close >= ma10)):
+        stage = 'approaching_breakout'
+        reason = '前收逼近压力区，且不低于MA10' if ma10 is not None else '前收逼近压力区，完整日线不足10日'
+    elif matches('support', lambda _, high: high * .995 <= previous_close <= high * 1.045):
+        stage, reason = 'breakout_pullback', '前收位于支撑上沿附近，观察回踩能否守稳'
+    elif levels:
+        stage, reason = 'range_oscillation', '已有关键位，暂未满足临近突破或突破回踩条件'
+    else:
+        stage, reason = 'no_setup', '暂无至少两个已确认拐点构成的水平区或可用手动画线'
+    return {'setup_stage': stage, 'setup_label': SETUP_LABELS[stage], 'setup_reason': reason}
 
 
 def annotate_action_coverage(histories, actions):
@@ -96,8 +121,8 @@ def automatic_baseline(symbol, rows, *, previous_day, calendar, snapshot,
     well, and pass it back next session to keep their risk line raise-only.
     """
     result = {'instrument_id': symbol, 'baseline_date': previous_day, 'snapshot_id': snapshot,
-              'previous_close': None, 'prev_5d_avg_volume': None, 'levels': [], 'reason': None, 'risk_reason': None,
-              'monitoring_baseline': None}
+              'previous_close': None, 'prev_5d_avg_volume': None, 'levels': [], 'reason': None,
+              'monitoring_baseline': None, 'ma10': None, **classify_setup([], None)}
     if (not _day(previous_day) or not snapshot or not isinstance(calendar, (list, tuple))
             or not calendar or any(not _day(day) for day in calendar)
             or list(calendar) != sorted(set(calendar)) or previous_day not in calendar):
@@ -126,7 +151,9 @@ def automatic_baseline(symbol, rows, *, previous_day, calendar, snapshot,
     result['configuration'] = configuration
     segment, sessions = _strict_segment(selected, calendar)
     if not segment or segment[-1]['date'] != previous_day:
-        return {**result, 'reason': '前一完整交易日没有连续可比的真实报价'}
+        return {**result, 'previous_close': None, 'reason': '前一完整交易日没有连续可比的真实报价'}
+    if len(segment) >= 10:
+        result['ma10'] = math.fsum(row['close'] / 10 for row in segment[-10:])
     pivots = list(confirmed_pivots(segment, 'D', sessions))
     positions = {bar['date']: index for index, bar in enumerate(segment)}
     for zone in _observation_zones(segment, pivots, positions):
@@ -155,16 +182,11 @@ def automatic_baseline(symbol, rows, *, previous_day, calendar, snapshot,
         except ValueError as error:
             monitor['levels']['stop'] = None
             monitor['levels']['state'] = 'unknown'
-            monitor['levels']['reason'] = result['risk_reason'] = str(error)
+            monitor['levels']['reason'] = str(error)
             monitor['risk_anchor'] = {'suspended': True, 'reason': str(error)}
     monitor.update(rule_id=configuration['rule_id'], rule_revision=configuration['revision'], instrument_id=symbol)
     result['monitoring_baseline'] = monitor
-    stop = monitor['levels'].get('stop') or {}
-    if configuration['profile'] == 'short_week_v1':
-        if stop.get('state') == 'breached':
-            result['risk_reason'] = '已保存短线风险线已失守，保留原风险锚；明确重设配置后才开始新一轮'
-        elif not positive(stop.get('price')):
-            result['risk_reason'] = result['risk_reason'] or monitor['levels'].get('reason') or '短线风险基准不足'
+    result.update(classify_setup(result['levels'], result['previous_close'], result['ma10']))
     if not result['levels']:
         result['reason'] = '前日完整可比样本内暂无至少两个已确认拐点构成的水平支撑或压力区'
     return result

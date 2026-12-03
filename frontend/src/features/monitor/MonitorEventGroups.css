@@ -5,8 +5,7 @@
   line-height: 1.7;
 }
 .monitor-group-types,
-.monitor-group-types > div,
-.monitor-group-quote {
+.monitor-group-types > div {
   display: grid;
   gap: 7px;
 }
@@ -21,8 +20,7 @@
   flex-wrap: wrap;
 }
 .monitor-group-types small,
-.monitor-group-read-count,
-.monitor-group-quote small {
+.monitor-group-read-count {
   color: var(--muted);
 }
 .monitor-group-actions {
@@ -31,14 +29,11 @@
   flex-wrap: wrap;
   min-width: 155px;
 }
-.monitor-group-quote {
-  grid-template-columns: auto auto;
-  align-items: center;
-  justify-content: start;
-  gap: 4px 8px;
-}
-.monitor-group-quote small {
-  grid-column: 1 / -1;
+.monitor-group-signal-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: 4px;
 }
 .monitor-event-history {
   position: sticky;

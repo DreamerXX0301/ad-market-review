@@ -17,6 +17,7 @@ def stamp(slot, day=DAY):
 
 def quote(price, slot, **extra):
     return {'instrument_id': SYMBOL, 'latest_price': price,
+            'high': price, 'volume': 1000, 'turnover': price * 1000,
             'received_at_ms': stamp(slot) + 1000, 'source_time_ms': stamp(slot),
             'quality': 'batch_time_only', 'valid': True, 'reason': None,
             'price_basis': 'none', **extra}
@@ -94,8 +95,8 @@ def test_pressure_pulse_has_no_card_and_fallback_is_silent_until_recovery():
     recovered = step(levels, 10.2, '10:00', fallback['state'])
     assert types(recovered) == [] and recovered['state']['weakness'] is None
     confirmed = step(levels, 10.3, '10:10', recovered['state'])
-    assert types(confirmed) == [('pressure_breakout', 'observed')]
-    assert confirmed['observations'][0]['title'] == '盘中连续两档站上压力'
+    assert types(confirmed) == [('breakout_pullback', 'observed')]
+    assert confirmed['observations'][0]['title'] == '突破回踩企稳'
     assert types(step(levels, 10.4, '10:20', confirmed['state'])) == []
 
 
@@ -158,16 +159,56 @@ def test_volume_clock_excludes_lunch(slot, minutes):
     (20, None, 'unknown', None),
     (None, 240, 'unknown', None),
 ])
-def test_volume_pace_is_evidence_even_when_missing_or_below_average(volume, average, pace, share):
+def test_volume_pace_filters_confirmation_when_average_is_known(volume, average, pace, share):
     levels = [level('resistance')]
     first = step(levels, 9.8, '09:30')
     second = step(levels, 10.2, '09:40', first['state'])
-    third = step(levels, 10.3, '09:50', second['state'], average=average, volume=volume)
+    third = step(levels, 10.3, '09:50', second['state'], average=average, volume=volume, turnover=None)
+    if average and pace != 'pace_matched':
+        assert types(third) == []
+        assert third['state']['levels'][levels[0]['key']]['pressure_streak'] == 2
+        third = step(levels, 10.3, '10:00', third['state'], average=average, volume=30, turnover=300)
+        assert third['observations'][0]['evidence']['volume_pace'] == 'pace_matched'
+        return
     evidence = third['observations'][0]['evidence']
     assert evidence['volume_pace'] == pace
     assert evidence['cumulative_volume'] == volume
     assert evidence['prev_5d_avg_volume'] == average
     assert evidence['daily_volume_share'] == share
+
+
+@pytest.mark.parametrize('path', ['resistance', 'support-stage', 'support-anchor'])
+def test_breakout_pullback_confirms_only_after_two_recovery_samples(path):
+    resistance = path == 'resistance'
+    stage = 'breakout_pullback' if path == 'support-stage' else 'approaching_breakout'
+    proof = {'pivot_confirmations': [{'line_type': 'resistance'}]} if path == 'support-anchor' else {}
+    zone = level('resistance' if resistance else 'support', lower=10, upper=10.05, evidence=proof)
+    state = None
+    for slot, price, high, low in [
+        ('09:30', 10.15, 10.15, 10.10),
+        ('09:40', 10.04, 10.15, 10.01),
+        ('09:50', 10.15, 10.16, 10.01),
+        ('10:00', 10.20, 10.20, 10.01),
+        ('10:10', 10.21, 10.21, 10.01),
+    ]:
+        result = rules.evaluate_snapshot([zone], quote(price, slot, high=high, low=low, turnover=10_035),
+                                         state, trade_date=DAY, slot_key=slot, setup_stage=stage)
+        state = result['state']
+        assert types(result) == ([('breakout_pullback', 'observed')] if slot == '10:00' else [])
+        if slot == '10:00':
+            evidence = result['observations'][0]['evidence']
+            assert evidence['qualifying_sample']['slot_key'] == '09:40'
+            assert evidence['setup_stage'] == stage and evidence['vwap'] == 10.035
+
+
+def test_pressure_breakout_checks_open_vwap_high_and_does_not_confirm_before_0950():
+    zone = level('resistance', lower=10, upper=10)
+    seed = step([zone], 10, '09:30')
+    first = step([zone], 10.04, '09:40', seed['state'])
+    for extra in ({'open': 10.05}, {'turnover': 10060}, {'high': 10.30}, {'high': None}):
+        assert types(step([zone], 10.04, '09:50', first['state'], **extra)) == []
+    assert types(step([zone], 10.02, '09:50', first['state'])) == []
+    assert types(step([zone], 10.04, '09:50', first['state'])) == [('pressure_breakout', 'observed')]
 
 
 @pytest.mark.parametrize('patch', [

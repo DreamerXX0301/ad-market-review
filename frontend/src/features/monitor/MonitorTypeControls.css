@@ -113,6 +113,29 @@
 .monitor-type-option:hover {
   border-color: var(--monitor-type-color);
 }
+.monitor-setup-filter {
+  padding: 8px 18px 12px;
+}
+.monitor-setup-filter .monitor-type-option {
+  border-radius: 999px;
+}
+.monitor-setup-filter .monitor-type-option:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+.monitor-signal-price {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+  font-variant-numeric: tabular-nums;
+}
+.monitor-signal-price > span {
+  white-space: nowrap;
+}
+.monitor-signal-price .monitor-type-badge {
+  padding: 1px 5px;
+}
 .monitor-type-option:focus-visible {
   outline: 2px solid var(--blue);
   outline-offset: 3px;

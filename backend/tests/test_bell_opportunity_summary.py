@@ -50,6 +50,26 @@ def read(client, **payload):
     return response.json()
 
 
+def test_faded_before_bell_read_is_hidden_and_existing_receipt_is_unchanged(bell):
+    _, client = bell
+    with core.connect() as c:
+        monitor_event(c, 'faded', kind='breakout_pullback', stamp=STAMP - 1_000)
+        monitor_event(c, 'still-active', kind='support_reclaim', stamp=STAMP - 1_000)
+        monitor_event(c, 'active-pullback', symbol=OTHER, kind='breakout_pullback')
+        quote = {'trade_date': TODAY, 'instrument_id': STOCK, 'valid': True,
+                 'latest_price': 10.5, 'change_pct': 1.1, 'received_at_ms': STAMP}
+        c.execute("INSERT INTO intraday_monitor_state VALUES(?,?,'10:00',1,'{}',?,'[]',?)",
+                  (STOCK, TODAY, core.dumps(quote), STAMP))
+    summary = client.get(SUMMARY).json()
+    assert summary['unread_stock_count'] == 2
+    stocks = {row['instrument_id']: row for row in summary['stock_items']}
+    assert [item['event_id'] for item in stocks[STOCK]['signals']] == ['still-active']
+    assert stocks[OTHER]['signals'][0]['label'] == '突破回踩企稳'
+    assert read(client, scope='all_today', date=TODAY)['updated'] == 2
+    with core.connect() as c:
+        assert c.execute("SELECT read_at_ms FROM intraday_monitor_event WHERE event_id='faded'").fetchone()[0] == 0
+
+
 def test_cross_source_summary_counts_all_stocks_and_filters_non_opportunities(bell):
     _, client = bell
     with core.connect() as c:

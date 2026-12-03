@@ -146,7 +146,7 @@ def test_quote_can_remain_visible_when_monitoring_levels_are_unavailable(isolate
         dict(tracking=0, watchlist=1, manual_lines=1, stocks=1, eligible=1, excluded=0)))
     row = monitor.read_view()['stocks'][0]
     assert row['latest_price'] == 10.2 and row['change_pct'] == 0
-    assert row['state'] == 'unknown' and row['reason'] == reason
+    assert row['state'] == 'no_level' and row['reason'] == reason
     assert row['level_count'] == 0
 
 

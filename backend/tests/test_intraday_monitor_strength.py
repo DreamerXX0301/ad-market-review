@@ -2,6 +2,7 @@
 from app import core
 from test_intraday_monitor import BASE, monitored
 from test_intraday_monitor_summary import insert_event
+from test_intraday_monitor_today_quotes import quote, save_state
 from test_workspace import ws
 
 
@@ -38,7 +39,7 @@ def test_strength_scope_matches_events_counts_groups_and_preserves_all_events(mo
     }).raise_for_status()
     after = env.client.get(BASE + '/summary', params={'type': 'strength'}).json()
     assert after['unread_count'] == after['unread_stock_count'] == 0
-    assert env.client.get(BASE + '/summary').json()['unread_count'] == 4
+    assert env.client.get(BASE + '/summary').json()['unread_count'] == 0
     with core.connect() as db:
         persisted = [tuple(row) for row in db.execute('SELECT * FROM intraday_monitor_event ORDER BY event_id')]
     assert len(persisted) == len(before) == 6
@@ -47,3 +48,34 @@ def test_strength_scope_matches_events_counts_groups_and_preserves_all_events(mo
 def test_strength_summary_rejects_unknown_scope(monitored):
     for value in ('all', 'buy', '', 'support_reclaim,pressure_breakout'):
         assert monitored.client.get(BASE + '/summary', params={'type': value}).status_code == 422
+
+
+def test_status_filters_use_later_samples_before_limit_and_keep_immutable_events(monitored):
+    env = monitored
+    stamp = int(env.clock[0].timestamp() * 1000)
+    with core.connect() as c:
+        for symbol, kind in [('600001.SH', 'pressure_breakout'), ('600001.SH', 'breakout_pullback'),
+                             ('600002.SH', 'support_reclaim'), ('600003.SH', 'support_reclaim'),
+                             ('600003.SH', 'risk_breakdown'), ('600004.SH', 'pressure_breakout')]:
+            insert_event(c, symbol + kind, symbol, env.day, stamp - 1000, kind=kind)
+        save_state(c, env.day, quote(env.day, stamp, latest_price=10.5))
+        save_state(c, env.day, quote(env.day, stamp, symbol='600002.SH', latest_price=9.9), symbol='600002.SH')
+        retained = quote(env.day, stamp, symbol='600004.SH', latest_price=12)
+        save_state(c, env.day, {**retained, 'valid': False}, symbol='600004.SH')
+        c.execute('UPDATE intraday_monitor_state SET state_json=? WHERE instrument_id=?',
+                  (core.dumps({'last_quote': retained, 'weakness': {'code': 'pressure_fallback',
+                                                                   'observed_at_ms': stamp}}), '600004.SH'))
+    for key, expected in {'active_strength': 1, 'breakout_only': 0, 'support_only': 1, 'faded_or_weak': 5}.items():
+        for scope in ('day', 'recent'):
+            result = env.client.get(BASE + '/events', params={'type': key, 'scope': scope, 'limit': 1}).json()
+            assert result['filtered_total'] == result['filtered_unread_count'] == expected
+            assert result['signal_counts'][key] == expected
+            assert len(result['items']) == (expected if scope == 'day' else min(expected, 1))
+            if scope == 'day':
+                assert result['complete']
+                assert all('setup_stage' in row and 'setup_label' in row for row in result['stock_facts'].values())
+    faded = env.client.get(BASE + '/events?type=faded_or_weak').json()['items']
+    assert {row['signal_status'] for row in faded} == {'faded', 'weak'}
+    assert {row['signal_status_reason'] for row in faded} == {'已回落关键位下', '已跌破支撑下沿', None}
+    assert all(row['latest_price'] == 10.5 and row['unread'] for row in faded)
+    assert env.client.get(BASE + '/summary').json()['unread_count'] == 1

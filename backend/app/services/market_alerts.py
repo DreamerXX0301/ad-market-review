@@ -12,6 +12,7 @@ BELL_VERSION = 'bell-opportunity-summary-v1'
 STOCK_LIMIT = 20
 OPPORTUNITY_LABELS = {
     'pressure_breakout': '突破压力',
+    'breakout_pullback': '突破回踩企稳',
     'support_reclaim': '回踩企稳',
     'core_5m_trigger': '5分钟观察已触发',
     'auction_comparison': '竞价偏强',
@@ -130,8 +131,8 @@ def _tracking_digest(c, day):
     return counts
 
 
-def _opportunity_groups(c, day, core_ready):
-    predicate, args = monitor._event_where(day, 'strength')
+def _opportunity_groups(c, day, core_ready, faded):
+    predicate, args = monitor._event_where(day, 'active_strength', faded)
     select = f'''SELECT instrument_id,last_seen_at_ms at_ms,last_seen_at_ms>read_at_ms unread
         FROM intraday_monitor_event WHERE {predicate}'''
     if core_ready:
@@ -143,9 +144,9 @@ def _opportunity_groups(c, day, core_ready):
         ORDER BY unread_count>0 DESC,latest_at_ms DESC,instrument_id''', args).fetchall()
 
 
-def _opportunity_rows(c, day, selected, core_ready):
+def _opportunity_rows(c, day, selected, core_ready, faded):
     marks = ','.join('?' for _ in selected)
-    predicate, args = monitor._event_where(day, 'strength')
+    predicate, args = monitor._event_where(day, 'active_strength', faded)
     select = f'''SELECT event_id,instrument_id,name,type,last_seen_at_ms at_ms,
         last_seen_at_ms>read_at_ms unread,latest_price,change_pct,
         printf('观察区间 %.2f–%.2f 元，采样价 %.2f 元',lower_price,upper_price,latest_price) detail,
@@ -184,7 +185,8 @@ def bell_summary():
         core_ready = meta is not None
         health = core_alerts._health(c, observed)
         enabled = monitor._config(c)['enabled']
-        groups = _opportunity_groups(c, day, core_ready)
+        faded = monitor._faded_signals(c, day, int(observed.timestamp() * 1000))
+        groups = _opportunity_groups(c, day, core_ready, faded)
         unread_ids = [row['instrument_id'] for row in groups if row['unread_count']]
         stocks = {
             row['instrument_id']: {
@@ -193,7 +195,7 @@ def bell_summary():
                 'sources': [], 'signals': [], 'ack_tokens': {'monitor_events': {}, 'core_event_ids': []},
             } for row in groups[:STOCK_LIMIT]
         }
-        for row in _opportunity_rows(c, day, stocks, core_ready) if stocks else ():
+        for row in _opportunity_rows(c, day, stocks, core_ready, faded) if stocks else ():
             stock = stocks[row['instrument_id']]
             source, kind = row['source'], row['type']
             stock['name'] = stock['name'] or row['name']
@@ -203,7 +205,8 @@ def bell_summary():
             if stock['change_pct'] is None and finite(change):
                 stock['change_pct'] = change
             stock['signals'].append({'event_id': row['event_id'], 'source': source, 'type': kind, 'label': OPPORTUNITY_LABELS[kind],
-                                     'detail': row['detail'], 'at_ms': row['at_ms'], 'unread': bool(row['unread'])})
+                                     'detail': row['detail'], 'at_ms': row['at_ms'], 'unread': bool(row['unread']),
+                                     **({'signal_status': 'active'} if source == 'intraday_monitor' else {})})
             if source not in stock['sources']:
                 stock['sources'].append(source)
             if row['unread']:
@@ -272,13 +275,16 @@ def bell_read(payload):
     with connect() as c:
         c.execute('BEGIN IMMEDIATE')
         require_business_unlocked(c)
-        day = monitor.now_china().date().isoformat()
+        observed = monitor.now_china()
+        day = observed.date().isoformat()
         if all_today and payload['date'] != day:
             raise HTTPException(409, '盘中机会日期已变化，请重新读取')
         core_ready = core_alerts._load(c, 'meta') is not None
         predicate, args = monitor._event_where(day, 'strength')
         if not all_today:
             return _read_selected(c, predicate, args, core_ready, versions, core_ids)
+        faded = monitor._faded_signals(c, day, int(observed.timestamp() * 1000))
+        predicate, args = monitor._event_where(day, 'active_strength', faded)
         updated = c.execute(f'''UPDATE intraday_monitor_event SET read_at_ms=last_seen_at_ms
             WHERE {predicate} AND read_at_ms<last_seen_at_ms''', args).rowcount
         if core_ready:

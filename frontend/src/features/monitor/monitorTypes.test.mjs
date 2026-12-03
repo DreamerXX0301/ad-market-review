@@ -21,7 +21,7 @@ assert.equal(monitorVolumePace("pace_below"), "缩量待察");
 assert.equal(monitorVolumePace("unknown"), "近5日均量待核验");
 assert.equal(monitorVolumePace(null), null);
 
-for (const type of ["support_reclaim", "pressure_breakout"]) {
+for (const type of ["support_reclaim", "pressure_breakout", "breakout_pullback"]) {
   assert.equal(matchesMonitorEventType(type, "strength"), true);
 }
 for (const type of ["touch_support", "risk_breakdown", "support_breakdown", "pressure_fallback", null, "strength"]) {
@@ -29,10 +29,10 @@ for (const type of ["touch_support", "risk_breakdown", "support_breakdown", "pre
 }
 assert.equal(matchesMonitorEventType("touch_support", "all"), true);
 assert.equal(matchesMonitorEventType("future-type", "unknown"), true);
-for (const value of [undefined, null, "", "toString", "buy"]) {
-  assert.equal(monitorEventFilter(value), "strength");
+for (const value of [undefined, null, "", "toString", "buy", "strength"]) {
+  assert.equal(monitorEventFilter(value), "active_strength");
 }
-for (const value of ["strength", "all", "touch_support", "risk_breakdown"]) {
+for (const value of ["active_strength", "breakout_only", "support_only", "faded_or_weak", "all", "touch_support", "risk_breakdown"]) {
   assert.equal(monitorEventFilter(value), value);
 }
 
@@ -78,7 +78,7 @@ assert.equal(monitorType("core", "over_maximum").tone, "warn");
 assert.equal(monitorType("core", "waiting_topic").tone, "info");
 assert.equal(monitorType("board", "sealed").tone, "up");
 assert.equal(monitorType("board", "limit_down").tone, "down");
-assert.equal(monitorType("stock", "ready").label, "报价已核验");
+assert.equal(monitorType("stock", "ready").label, "可监控");
 assert.equal(monitorType("stock", "pending").label, "等待采样");
 assert.equal(monitorType("stock", "pending").tone, "info");
 for (const domain of ["event", "core", "board", "stock", "topic"]) {
