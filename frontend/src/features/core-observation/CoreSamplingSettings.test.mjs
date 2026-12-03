@@ -175,7 +175,7 @@ globalThis.__coreSamplingHooks = {
   },
   async api(path, options) {
     calls.push([path, options]);
-    return typeof response === "function" ? response() : response;
+    return typeof response === "function" ? response(path, options) : response;
   },
 };
 const modules = {
@@ -502,6 +502,53 @@ assert.ok(
   calls.some((item) => item[0] === "task-activity-refresh"),
   "explicit calendar registration refreshes the task banner",
 );
+// The second switch is an explicit opt-in, using revisions read after sampling saves.
+for (const auctionFails of [false, true]) {
+  reset();
+  let message = "";
+  const combinedProps = {
+    ...autoProps,
+    offerAuction: true,
+    onSaved: (value) => {
+      message = value;
+    },
+  };
+  response = (path, options) => {
+    if (path === "/core-observation/sampling/settings")
+      return { ...autoSettings, enabled: true };
+    if (!options) return { enabled: false, revision: 3, auction_revision: 7 };
+    if (auctionFails)
+      throw Object.assign(new Error("竞价版本已变化"), { status: 409 });
+    return { enabled: true, revision: 4, auction_revision: 7 };
+  };
+  tree = render(Form, combinedProps);
+  assert.equal(checkboxes(tree).length, 1);
+  checkboxes(tree)[0].props.onChange({ target: { checked: true } });
+  tree = render(Form, combinedProps);
+  assert.equal(checkboxes(tree)[1].props.checked, false);
+  assert.equal(writes().length, 0);
+  checkboxes(tree)[1].props.onChange({ target: { checked: true } });
+  await submit(render(Form, combinedProps));
+  assert.deepEqual(
+    calls.map(([path, options]) => [path, options?.method || "GET"]),
+    [
+      ["/core-observation/sampling/settings", "PUT"],
+      ["/core-observation/auction/settings", "GET"],
+      ["/core-observation/auction/settings", "PUT"],
+    ],
+  );
+  assert.deepEqual(JSON.parse(writes()[1][1].body), {
+    enabled: true,
+    expected_revision: 3,
+    expected_auction_revision: 7,
+  });
+  assert.match(
+    message,
+    auctionFails
+      ? /盘中观察设置已保存，核心竞价未开启.*竞价版本已变化/
+      : /盘中观察设置已保存，核心竞价已开启/,
+  );
+}
 console.log(
   "盘中自动观察检查通过：单总开关、只读跟随名单、空池待命、旧固定授权隔离、显式PUT和409只重读；高级固定名单和日历准备兼容。",
 );

@@ -77,6 +77,7 @@ def _state(connection, day):
     config = sampling._config(connection)
     cache = {'metadata_revision':metadata[0] if metadata else None,
              'board_source_text_version':preparation.BOARD_SOURCE_TEXT_VERSION,
+             'evaluation_version':preparation.EVALUATION_VERSION,
              'next_session_calendar_version':preparation.NEXT_SESSION_CALENDAR_VERSION,
              'discovery_id':discovery['discovery_id'] if discovery else None,
              'discovery_fingerprint':discovery['source_fingerprint'] if discovery else None}

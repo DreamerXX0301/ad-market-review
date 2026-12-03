@@ -6,6 +6,7 @@ Nothing here enables or writes the existing 1,000-stock intraday monitor pool.
 """
 from __future__ import annotations
 
+from collections import Counter
 from copy import deepcopy
 from datetime import date
 import math
@@ -191,6 +192,41 @@ def _sql(connection, head):
     return _sql_inputs(connection,head)
 
 
+def closing_market_events(background, closing, day, snapshot_id, *, proof):
+    """Project market events from one named close and verified local pools."""
+    if not closing or closing.get('date') != day or closing.get('generation') != snapshot_id:
+        return background
+    counts = background.get('event_counts') or {}
+    complete = closing.get('all_pools_complete') is True and not closing.get('conflicts')
+    same_day_counts = counts.get('date') == day and counts.get('complete') is True
+    if not complete:
+        if same_day_counts:
+            return background
+        from app.services.market_outlook import _verified_events
+        conflicts = closing.get('conflicts') or ()
+        quotes = [{**quote, 'instrument_id':code} for code, quote in closing['quotes'].items()
+                  if code not in conflicts]
+        verified = _verified_events(None, {}, quotes, day, proof=proof)
+        if any(verified[kind]['complete'] or verified[kind]['confirmed_count'] for kind in ('up', 'down')):
+            return {**background, 'event_counts':verified}
+        return background
+
+    boards = Counter(kind for code, (kind, _) in closing['boards'].items() if code.endswith(('.SH', '.SZ')))
+    sealed, broken = boards['sealed'], boards['broken']
+    if same_day_counts and (counts.get('up', {}).get('confirmed_count') != sealed
+                            or counts.get('down', {}).get('confirmed_count') != boards['limit_down']):
+        return background
+    if not same_day_counts:
+        def observed(count):
+            return {'confirmed_count':count,'candidate_count':count,'unknown_count':0,'complete':True}
+        counts = {'date':day,'complete':True,'up':observed(sealed),'down':observed(boards['limit_down']),
+                  'scope':'原代际沪深正式收盘来源池与同日原价、正成交量核验'}
+    return {**background, 'event_counts':counts, 'seal_rate':{
+        'date':day,'sealed_count':sealed,'broken_count':broken,
+        'value_pct':100 * sealed / (sealed + broken) if sealed + broken else None,
+        'scope':'原代际沪深正式收盘涨停与炸板来源池'}}
+
+
 def prepare_discovery(market,head,*,guard,context=None,allow_scan=True):
     """One immutable discovery per source+overrides revision, local worker only."""
     from pathlib import Path
@@ -221,7 +257,7 @@ def prepare_discovery(market,head,*,guard,context=None,allow_scan=True):
                 (day,VERSION,head['market_snapshot_id'],head['primary_snapshot_id'])).fetchall()
         for row in rows:
             value=json.loads(row['payload_json'])
-            if all(value.get('prepared_source',{}).get(k)==v for k,v in prepared_source.items() if k!='source_inputs') and _verified_projection_file(json.loads(row['file_json'])):
+            if value.get('prepared_source') == prepared_source and _verified_projection_file(json.loads(row['file_json'])):
                 return {'discovery_id':row['discovery_id'],'market':json.loads(row['market_json']),
                     'discovery':value,'input_sha256':row['input_sha256'],'source_fingerprint':row['source_fingerprint'],
                     'source_guard':{'basis_date':day,'overrides_sha256':overrides},'cache_mode':'materialized_only',

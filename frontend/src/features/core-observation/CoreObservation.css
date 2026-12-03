@@ -65,25 +65,6 @@
   color: var(--subtle);
   font-size: 12px;
 }
-.core-session-notice {
-  display: flex;
-  align-items: flex-start;
-  gap: 10px;
-  padding: 16px 18px;
-  color: var(--blue);
-  border: 1px solid color-mix(in srgb, var(--blue) 35%, var(--border));
-  background: color-mix(in srgb, var(--blue) 5%, var(--surface));
-  border-radius: 10px;
-}
-.core-session-notice > svg {
-  flex-shrink: 0;
-  margin-top: 2px;
-}
-.core-session-notice p {
-  color: var(--subtle);
-  font-size: 12px;
-  margin: 6px 0 0;
-}
 .core-today-pool,
 .core-basis-review {
   border: 1px solid var(--border-soft);
@@ -1253,6 +1234,14 @@
   color: var(--muted);
   font-size: 12px;
 }
+.core-page-actions-row {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 6px;
+  max-width: 100%;
+}
 .core-page-date-actions {
   display: inline-flex;
   align-items: center;
@@ -2340,73 +2329,6 @@
   }
 }
 
-.core-intraday-board {
-  padding: 12px 14px;
-  border: 1px solid var(--border);
-  border-radius: 8px;
-}
-
-.core-intraday-board header {
-  display: flex;
-  align-items: baseline;
-  gap: 16px;
-  margin-bottom: 8px;
-}
-
-.core-intraday-board h2 {
-  margin: 0;
-  font-size: 16px;
-}
-
-.core-intraday-table {
-  overflow-x: auto;
-}
-
-.core-intraday-table table {
-  width: 100%;
-  min-width: 610px;
-  border-collapse: collapse;
-}
-
-.core-intraday-table th,
-.core-intraday-table td {
-  padding: 7px 8px;
-  border-bottom: 1px solid var(--border);
-  text-align: left;
-  white-space: nowrap;
-}
-
-.core-intraday-table tbody tr {
-  cursor: pointer;
-}
-
-.core-intraday-table tr[data-selected="true"],
-.core-intraday-table tbody tr:hover {
-  background: var(--surface-hover, var(--surface-2, var(--surface)));
-}
-
-.core-intraday-table button {
-  padding: 0;
-  border: 0;
-  background: transparent;
-  color: inherit;
-  font: inherit;
-  cursor: pointer;
-}
-
-.core-intraday-table small {
-  color: var(--muted);
-}
-
-.core-intraday-reason {
-  margin-left: 8px;
-  display: inline-block;
-  max-width: 12em;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  vertical-align: middle;
-}
-
 .core-focus-filters {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
@@ -2515,87 +2437,395 @@
   -webkit-line-clamp: 2;
 }
 
+/* The 5-minute board and the workbench share the same dated research surface. */
+.core-intraday-board,
+.core-intraday-recap,
 .core-auxiliary {
-  display: grid;
+  min-width: 0;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+}
+.core-intraday-board {
+  padding: 14px;
+}
+.core-intraday-board > header,
+.core-intraday-meta,
+.core-auction-overview > header {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
   gap: 8px;
 }
-.core-auxiliary > details,
-.core-intraday-recap {
+.core-intraday-board > header {
+  margin-bottom: 10px;
+}
+.core-intraday-board > header:last-child {
+  margin-bottom: 0;
+}
+.core-intraday-board h2 {
+  font-size: 16px;
+}
+.core-intraday-meta {
+  margin-left: auto;
+  justify-content: flex-end;
+}
+.core-pill {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 4px 9px;
+  border-radius: 999px;
+  background: var(--surface2);
+  border: 1px solid var(--border);
+  color: var(--muted);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+.core-automation-link {
+  cursor: pointer;
+}
+.core-automation-link > span + span {
+  border-left: 1px solid var(--border);
+  padding-left: 6px;
+}
+.core-automation-link [data-enabled="true"] {
+  color: var(--blue);
+  font-weight: 600;
+}
+.core-intraday-grid {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 8px;
+}
+.core-intraday-card {
+  display: grid;
+  gap: 8px;
   min-width: 0;
+  padding: 11px;
   border: 1px solid var(--border);
   border-radius: 8px;
+  color: var(--text);
   background: var(--surface);
+  text-align: left;
+  cursor: pointer;
+  font: inherit;
+  font-variant-numeric: tabular-nums;
 }
-.core-auxiliary > details > summary,
-.core-intraday-recap > summary {
+.core-intraday-card:hover,
+.core-intraday-card[data-selected="true"] {
+  border-color: var(--blue);
+  background: color-mix(in srgb, var(--blue) 6%, var(--surface));
+}
+.core-intraday-card[data-selected="true"] {
+  box-shadow: inset 0 0 0 1px var(--blue);
+}
+.core-intraday-card-head,
+.core-intraday-card-quote,
+.core-intraday-anchors {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 7px;
+}
+.core-intraday-card-head {
+  justify-content: space-between;
+}
+.core-intraday-card-head > span:first-child {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0 5px;
+}
+.core-intraday-card-head strong {
+  font-size: 14px;
+}
+.core-intraday-card-quote {
+  align-items: baseline;
+}
+.core-intraday-card-quote > b {
+  font-size: 24px;
+  line-height: 1.12;
+  font-weight: 650;
+}
+.core-intraday-card-quote > span {
+  margin-left: auto;
+  font-size: 11px;
+  color: var(--blue);
+  background: var(--surface2);
+  border-radius: 4px;
+  padding: 2px 4px;
+}
+.core-intraday-anchors {
+  padding: 6px;
+  border-radius: 5px;
+  background: var(--surface2);
+  color: var(--subtle);
+  font-size: 11px;
+  justify-content: space-between;
+}
+.core-intraday-anchors b {
+  color: var(--text);
+  font-size: 13px;
+}
+.core-intraday-reason {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.core-intraday-recap > summary,
+.core-quote-gaps > summary,
+.core-tactical-disclosures > details > summary {
+  padding: 9px 12px;
+  cursor: pointer;
+  color: var(--subtle);
+  font-size: 12px;
+}
+.core-intraday-recap > summary > span {
+  margin-left: 10px;
+  color: var(--muted);
+}
+.core-intraday-recap > .core-intraday-board {
+  border: 0;
+  border-top: 1px solid var(--border);
+  border-radius: 0;
+}
+.core-quote-gaps {
+  border-top: 1px solid var(--border);
+}
+.core-quote-gaps ul {
+  list-style: none;
+  margin: 0;
+  padding: 0 12px 8px;
+}
+.core-quote-gaps li {
+  display: grid;
+  padding: 6px 0;
+}
+.core-detail .core-conclusions {
+  margin: 0 18px 12px;
+  padding: 0;
+  background: transparent;
+  border: 0;
+  gap: 7px;
+}
+.core-conclusions > div {
+  padding: 9px 11px;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  background: var(--surface2);
+}
+.core-conclusions > div:first-child {
+  border-color: color-mix(in srgb, var(--blue) 35%, var(--border));
+  background: color-mix(in srgb, var(--blue) 6%, var(--surface));
+}
+.core-detail-evidence {
+  margin: 8px 18px;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+}
+.core-detail-evidence > summary {
+  font-size: 12px;
+  color: var(--blue);
+  cursor: pointer;
+}
+.core-detail-note {
+  margin: 8px 18px 11px;
+}
+.core-auxiliary {
+  scroll-margin-top: 14px;
+}
+.core-tactical-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 6px 12px 0;
+  border-bottom: 1px solid var(--border);
+}
+.core-tactical-tabs > button {
+  padding: 9px 12px;
+  margin-bottom: -1px;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  background: transparent;
+  color: var(--muted);
+  font: inherit;
+  font-size: 13px;
+  cursor: pointer;
+}
+.core-tactical-tabs > button[aria-selected="true"] {
+  border-bottom-color: var(--blue);
+  color: var(--blue);
+  font-weight: 650;
+}
+.core-tactical-panel {
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+  padding: 14px;
+}
+.core-market-strip {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
-  gap: 4px 8px;
-  min-height: 42px;
-  padding: 8px 14px;
-  list-style: none;
-  cursor: pointer;
-  color: var(--text);
-  font-size: 13px;
-  font-weight: 600;
-}
-.core-auxiliary > details > summary::before,
-.core-intraday-recap > summary::before {
-  content: "";
-  width: 6px;
-  height: 6px;
-  margin-right: 3px;
-  border: solid var(--muted);
-  border-width: 1px 1px 0 0;
-  transform: rotate(45deg);
-}
-.core-auxiliary > details[open] > summary::before,
-.core-intraday-recap[open] > summary::before {
-  transform: rotate(135deg);
-}
-.core-auxiliary > details[open] > summary,
-.core-intraday-recap[open] > summary {
-  border-bottom: 1px solid var(--border);
-}
-.core-auxiliary > details > summary > span,
-.core-auxiliary > details > summary > small,
-.core-intraday-recap > summary > span {
-  color: var(--muted);
-  font-size: 11px;
-  font-weight: 400;
-}
-.core-auxiliary > details > summary > span:last-child,
-.core-intraday-recap > summary > span {
-  margin-left: auto;
-}
-.core-auxiliary > .core-direction-disclosure > summary > svg:last-child {
-  display: none;
-}
-.core-auxiliary .core-brief-disclosure-copy {
-  min-width: 0;
-}
-.core-auxiliary > details > :is(.core-sampling-status, .core-system-briefing),
-.core-intraday-recap > .core-intraday-board {
-  border: 0;
-  border-radius: 0 0 8px 8px;
-}
-.core-market-disclosure .core-environment-stack {
-  gap: 8px;
-  padding: 8px;
-}
-.core-intraday-recap > .core-intraday-board {
-  padding-top: 8px;
-}
-.core-intraday-levels {
+  gap: 8px 20px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface2);
+  padding: 10px 12px;
   font-variant-numeric: tabular-nums;
 }
+.core-market-strip > div {
+  display: flex;
+  align-items: baseline;
+  gap: 7px;
+}
+.core-market-strip > .core-pill {
+  margin-left: auto;
+}
+.core-direction-grid {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 290px), 1fr));
+}
+.core-direction-grid > section {
+  min-width: 0;
+  padding: 11px;
+}
+.core-direction-grid > section > header {
+  justify-content: space-between;
+}
+.core-direction-counts,
+.core-direction-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px 9px;
+}
+.core-direction-counts {
+  margin-top: 8px;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+.core-direction-breadth {
+  display: flex;
+  gap: 2px;
+  height: 5px;
+  margin: 6px 0 10px;
+  overflow: hidden;
+  border-radius: 4px;
+}
+.core-direction-breadth > span {
+  flex-basis: 0;
+  background: var(--border);
+}
+.core-direction-breadth > [data-breadth="up"] {
+  background: var(--red);
+}
+.core-direction-breadth > [data-breadth="down"] {
+  background: var(--green);
+}
+.core-direction-breadth > [data-breadth="flat"] {
+  background: var(--muted);
+}
+.core-direction-chip {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 5px;
+  padding: 3px 8px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--surface);
+  color: var(--text);
+  font: inherit;
+  font-size: 11px;
+  cursor: pointer;
+}
+.core-direction-chip > span {
+  color: var(--muted);
+}
+.core-direction-chip:hover {
+  border-color: var(--blue);
+}
+.core-direction-risk {
+  margin-top: 8px;
+  padding: 6px 8px;
+  background: var(--surface2);
+  border-radius: 6px;
+}
+.core-direction-risk > small {
+  display: block;
+  margin-bottom: 4px;
+}
+.core-direction-grid > section > details {
+  margin-top: 9px;
+}
+.core-automation-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+.core-automation-card {
+  min-width: 0;
+  padding: 12px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+}
+.core-automation-card > h3 {
+  font-size: 14px;
+  margin-bottom: 8px;
+}
+.core-automation-card .core-sampling-settings-reader {
+  padding: 8px 0 0;
+}
+.core-tactical-disclosures {
+  display: grid;
+  gap: 5px;
+}
+.core-tactical-disclosures > details {
+  margin: 0;
+  min-width: 0;
+}
+.core-sampling-auction-option {
+  font-size: 12px;
+  color: var(--blue);
+}
+.core-text-button {
+  background: none;
+  padding: 0;
+  border: 0;
+  color: var(--blue);
+  font: inherit;
+  cursor: pointer;
+  text-align: left;
+}
+.core-text-button:hover {
+  text-decoration: underline;
+}
+.core-matrix-scroll {
+  overflow-x: auto;
+  min-width: 0;
+}
 
-@media (max-width: 540px) {
-  .core-candidate-card .core-candidate-identity > strong {
-    font-size: 14px;
+@media (max-width: 1150px) {
+  .core-intraday-grid {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
   }
-  .core-intraday-recap > summary > span {
-    margin-left: 17px;
+}
+@media (max-width: 760px) {
+  .core-intraday-grid,
+  .core-automation-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .core-intraday-meta,
+  .core-market-strip > .core-pill {
+    margin-left: 0;
+  }
+  .core-tactical-panel {
+    padding: 9px;
+  }
+  .core-tactical-tabs > button {
+    padding-inline: 7px;
   }
 }

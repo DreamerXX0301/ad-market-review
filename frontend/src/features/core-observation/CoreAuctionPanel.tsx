@@ -1,14 +1,16 @@
 import { useEffect, useState } from "react";
 import { RefreshCw, Save } from "lucide-react";
-import { api } from "../../lib/api";
-import { num } from "../../lib/format";
+import { api, useApi } from "../../lib/api";
+import { num, percent } from "../../lib/format";
 import type {
+  Candidate,
   CoreAuctionSettings,
   CoreObservationView,
   CoreRecord,
 } from "./coreObservationApi";
 import type { CoreTone } from "./coreObservationPresentation";
 import {
+  candidateQuote,
   finite,
   lines,
   record,
@@ -16,6 +18,9 @@ import {
   stageTone,
   text,
 } from "./coreObservationPresentation";
+import { primaryJudgmentFor } from "./corePrimaryJudgment";
+import { systemObservationFor } from "./CoreObservationBriefs";
+import { ErrorBox, Loading } from "../../components/UI";
 import { isCalendarDate } from "../../components/marketDate";
 import { CoreSemanticText, CoreStatusMark } from "./CoreSemanticText";
 import "./CoreAuctionPanel.css";
@@ -92,40 +97,231 @@ export function CoreCloseSummary({
   );
 }
 
-/** A dated projection only; settings are an explicit, separate authorization. */
-export function CoreAuctionDisclosure({ view }: { view: CoreObservationView }) {
+export function CoreAuctionDisclosure({
+  view,
+  focus = [],
+  basisDate = view.basis_date || view.date,
+  onSelect,
+}: {
+  view: CoreObservationView;
+  focus?: Candidate[];
+  basisDate?: string;
+  onSelect?: (symbol: string) => void;
+}) {
   const auction = view.auction?.date === view.date ? view.auction : undefined;
+  const retainedBasis =
+    view.kind === "daily_close"
+      ? text(
+          auction?.plans.find(
+            (plan) =>
+              plan.target_date === view.date &&
+              isCalendarDate(text(plan.basis_date)) &&
+              text(plan.basis_date) < view.date &&
+              focus.some((item) => item.instrument_id === plan.instrument_id),
+          )?.basis_date,
+        )
+      : "";
+  const [useNext, setUseNext] = useState(false);
+  const retained = !!retainedBasis && !useNext;
+  const tableBasis = retained ? retainedBasis : basisDate;
+  const upcoming = view.kind === "daily_close" && !retained;
+  const planTarget = upcoming ? auction?.next_target_date : view.date;
+  const plans = upcoming ? auction?.next_plans : auction?.plans;
   return (
-    <details className="core-auction-disclosure">
-      <summary>
-        <strong>竞价预案与结果</strong>
-        <span>
-          {auction
-            ? `所选日${auction.plans.length}份预案 · ${auction.results.length}份对照${auction.next_target_date ? ` · 下次 ${auction.next_target_date}` : ""}`
-            : "等待系统留存预案"}
+    <section className="core-auction-overview" aria-label="竞价预案与结果">
+      <header>
+        <h3>重点股 09:25 竞价对照</h3>
+        <span className="core-pill">
+          {planTarget ? `目标 ${planTarget} · ` : ""}收盘依据 {tableBasis}
         </span>
-        <span>查看竞价设置</span>
-      </summary>
-      <p className="core-note">
-        盘后先冻结事实、触发与失效条件；竞价结束后对照原预案，开盘后的保持另行核验。
-      </p>
-      <p className="core-note">
-        选择左侧对象，在“次日计划”查看该股的竞价预案与结果。
-      </p>
-      {auction?.reason && <p className="core-note">{auction.reason}</p>}
-      {auction?.settings ? (
-        <CoreAuctionSettingsForm settings={auction.settings} />
+        {retainedBasis && (
+          <button
+            className="core-text-button"
+            type="button"
+            onClick={() => setUseNext((value) => !value)}
+          >
+            {retained ? "查看次日准备" : "查看当日竞价"}
+          </button>
+        )}
+      </header>
+      {focus.length ? (
+        <div className="core-matrix-scroll">
+          <table className="core-auction-matrix">
+            <thead>
+              <tr>
+                <th scope="col">股票</th>
+                <th scope="col">依据收盘</th>
+                <th scope="col">触发 / 保持</th>
+                <th scope="col">失效 / 防守</th>
+                <th scope="col">09:25 竞价</th>
+                <th scope="col">对照结论</th>
+              </tr>
+            </thead>
+            <tbody>
+              {focus.map((item) => {
+                const plan = plans?.find(
+                  (value) =>
+                    value.instrument_id === item.instrument_id &&
+                    value.basis_date === tableBasis &&
+                    isCalendarDate(text(value.target_date)) &&
+                    value.target_date === planTarget &&
+                    text(value.target_date) > tableBasis &&
+                    isCalendarDate(text(value.generated_date)) &&
+                    text(value.generated_date) <= view.date,
+                );
+                const result =
+                  plan &&
+                  auction?.results.find(
+                    (value) =>
+                      text(plan.plan_id) &&
+                      value.plan_id === plan.plan_id &&
+                      value.instrument_id === item.instrument_id &&
+                      value.target_date === plan.target_date &&
+                      value.basis_date === plan.basis_date,
+                  );
+                const actual = record(result?.actual);
+                const judgment = retained
+                  ? null
+                  : primaryJudgmentFor(item, basisDate) ||
+                    primaryJudgmentFor(
+                      systemObservationFor(
+                        view,
+                        item.instrument_id,
+                        "after_close",
+                      ),
+                      basisDate,
+                    );
+                const minute =
+                  view.intraday_5m?.date === view.date &&
+                  view.kind === "session_plan"
+                    ? view.intraday_5m.items.find(
+                        (value) => value.candidate_id === item.candidate_id,
+                      )
+                    : undefined;
+                const levels = rows(plan?.thresholds);
+                const frozenTrigger = levels.find((level) =>
+                  ["突破", "原失败修复", "修复"].includes(text(level.label)),
+                );
+                const frozenDefense = levels.find((level) =>
+                  ["结构", "趋势"].includes(text(level.label)),
+                );
+                const key = plan
+                  ? (frozenTrigger?.price ?? frozenDefense?.price)
+                  : (minute?.key_level?.price ?? judgment?.key_condition.price);
+                const defense = plan
+                  ? frozenDefense?.price
+                  : (minute?.defense_level?.price ??
+                    judgment?.invalidation.price);
+                const label =
+                  text(result?.label) ||
+                  samplingLabels[text(plan?.sampling_state)] ||
+                  (plan
+                    ? "预案已冻结"
+                    : auction?.settings?.enabled === false
+                      ? "自动采集关闭"
+                      : "暂无冻结对照");
+                return (
+                  <tr
+                    key={item.candidate_id}
+                    data-selectable={!!onSelect}
+                    onClick={() => onSelect?.(item.instrument_id)}
+                  >
+                    <th scope="row">
+                      <button
+                        type="button"
+                        className="core-text-button"
+                        disabled={!onSelect}
+                        onClick={(event) => {
+                          event.stopPropagation();
+                          onSelect?.(item.instrument_id);
+                        }}
+                      >
+                        {item.name}
+                      </button>
+                      <small>{item.instrument_id.slice(0, 6)}</small>
+                    </th>
+                    <td>
+                      {num(
+                        plan
+                          ? plan.basis_close
+                          : retained
+                            ? null
+                            : candidateQuote(item, basisDate)?.close,
+                      )}
+                    </td>
+                    <td
+                      title={
+                        text(frozenTrigger?.label) ||
+                        text(frozenDefense?.label) ||
+                        judgment?.key_condition.text
+                      }
+                    >
+                      <b>{num(key)}</b>
+                    </td>
+                    <td
+                      title={
+                        text(frozenDefense?.label) ||
+                        judgment?.invalidation.text
+                      }
+                    >
+                      <b>{num(defense)}</b>
+                    </td>
+                    <td>
+                      {num(actual.auction_price)}
+                      {finite(actual.auction_pct) && (
+                        <small>{percent(actual.auction_pct)}</small>
+                      )}
+                    </td>
+                    <td>
+                      <CoreStatusMark
+                        tone={
+                          result?.comparison_allowed === true
+                            ? "info"
+                            : "unknown"
+                        }
+                        title={
+                          text(result?.summary) || text(plan?.sampling_reason)
+                        }
+                      >
+                        {label}
+                      </CoreStatusMark>
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
       ) : (
-        <p className="core-note">当前没有已留存的竞价配置回执。</p>
+        <p className="core-note">所选日暂无已确认的主板重点。</p>
       )}
-    </details>
+    </section>
   );
+}
+
+export function CoreAuctionSettingsReader({
+  onSaved,
+  revision,
+}: {
+  onSaved: () => void;
+  revision?: number;
+}) {
+  const settings = useApi<CoreAuctionSettings>(
+    "/core-observation/auction/settings",
+    [revision],
+  );
+  if (settings.error)
+    return <ErrorBox message={settings.error} retry={settings.reload} />;
+  if (!settings.data) return <Loading />;
+  return <CoreAuctionSettingsForm settings={settings.data} onSaved={onSaved} />;
 }
 
 export function CoreAuctionSettingsForm({
   settings,
+  onSaved,
 }: {
   settings: CoreAuctionSettings;
+  onSaved?: () => void;
 }) {
   const [current, setCurrent] = useState(settings),
     [enabled, setEnabled] = useState(settings.enabled);
@@ -175,6 +371,7 @@ export function CoreAuctionSettingsForm({
           ? "核心自动竞价已开启；按已核交易日与有效窗口跟随独立名单。"
           : "核心自动竞价已关闭。",
       );
+      onSaved?.();
     } catch (cause) {
       setError(
         cause instanceof Error
@@ -197,7 +394,14 @@ export function CoreAuctionSettingsForm({
             setSaved("");
           }}
         />
-        自动采集核心竞价 <span>{current.enabled ? "已开启" : "已关闭"}</span>
+        自动采集核心竞价{" "}
+        <span>
+          {enabled === current.enabled
+            ? current.enabled
+              ? "已开启"
+              : "已关闭"
+            : "待保存"}
+        </span>
       </label>
       <p>
         此处为当前独立设置，最多{current.max_stocks}

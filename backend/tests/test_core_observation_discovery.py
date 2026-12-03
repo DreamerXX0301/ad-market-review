@@ -163,3 +163,15 @@ def test_protected_cached_only_reuses_materialization_without_full_calls(prepare
     monkeypatch.setattr(discovery,'_override_sha',lambda *_:'9'*64)
     changed=discovery.prepare_discovery(market,head,guard=lambda:None,context=context,allow_scan=False)
     assert changed['cache_mode']=='pending' and changed['discovery']['suggestions']==[]
+
+
+def test_closing_market_requires_consistent_same_generation_coverage():
+    counts={'date':DAY,'complete':True,'up':{'confirmed_count':8},'down':{'confirmed_count':0}}
+    background={'date':DAY,'event_counts':counts}
+    closing={'date':DAY,'generation':'fixture-head','all_pools_complete':True,'conflicts':set(),
+             'boards':{'003002.SZ':('sealed',2),'003003.SZ':('broken',None)}}
+    assert discovery.closing_market_events(background,closing,DAY,'fixture-head',proof=None)==background
+    assert discovery.closing_market_events({},closing,DAY,'other-head',proof=None)=={}
+    verified=discovery.closing_market_events({},closing,DAY,'fixture-head',proof=None)
+    assert verified['event_counts']['up']['confirmed_count']==1
+    assert verified['seal_rate']['value_pct']==50

@@ -443,6 +443,21 @@ export function observationMetrics(candidate: Candidate, date: string) {
     date,
   );
 }
+export function shortDirection(value: string) {
+  return value
+    .replace(/(?:（题材归属待核验）|\s*·\s*归属待核验|（旧依据待更新）)+$/g, "")
+    .trim();
+}
+
+export function directionOptions(candidates: Candidate[]) {
+  const counts = new Map<string, number>();
+  for (const candidate of candidates) {
+    const name = shortDirection(candidate.direction);
+    if (name) counts.set(name, (counts.get(name) || 0) + 1);
+  }
+  return [...counts].sort(([a], [b]) => a.localeCompare(b, "zh-CN"));
+}
+
 export function filterCandidates(
   candidates: Candidate[],
   filters: {
@@ -456,7 +471,8 @@ export function filterCandidates(
   const query = filters.query.trim().toLocaleLowerCase();
   return candidates.filter(
     (row) =>
-      (!filters.direction || row.direction === filters.direction) &&
+      (!filters.direction ||
+        shortDirection(row.direction) === filters.direction) &&
       (!filters.path || row.paths.includes(filters.path as ResearchPath)) &&
       (filters.archived || row.lifecycle !== "archived") &&
       (!query ||

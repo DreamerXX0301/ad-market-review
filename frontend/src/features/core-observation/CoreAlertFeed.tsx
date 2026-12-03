@@ -487,9 +487,8 @@ export function CoreAlertDisclosure({ date }: { date: string }) {
       onToggle={(event) => setOpen(event.currentTarget.open)}
     >
       <summary>
-        <strong>核心观察提醒</strong>
+        <strong>核心观察提醒记录</strong>
         <span>名单变化 · 价格与风险线索 · 数据异常</span>
-        <small>展开记录与未读</small>
       </summary>
       {open && <CoreAlertReader date={date} />}
     </details>

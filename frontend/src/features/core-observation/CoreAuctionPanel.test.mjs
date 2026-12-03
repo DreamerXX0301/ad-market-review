@@ -63,12 +63,23 @@ const modules = {
     "export const {useState,useEffect}=globalThis.__coreAuctionHooks;",
   ),
   "lucide-react": encode("export const Save='save',RefreshCw='refresh';"),
-  "../../lib/api": encode("export const {api}=globalThis.__coreAuctionHooks;"),
-  "../../lib/format": encode("export const num=v=>String(v);"),
+  "../../lib/api": encode(
+    "export const {api}=globalThis.__coreAuctionHooks; export const useApi=()=>({});",
+  ),
+  "../../lib/format": encode(
+    "export const num=v=>String(v),percent=v=>String(v);",
+  ),
   "../../components/marketDate": encode(
     "export const isCalendarDate=v=>/^\\d{4}-\\d{2}-\\d{2}$/.test(v);",
   ),
   "./coreObservationPresentation": presentation,
+  "./corePrimaryJudgment": encode("export const primaryJudgmentFor=()=>null;"),
+  "./CoreObservationBriefs": encode(
+    "export const systemObservationFor=()=>({});",
+  ),
+  "../../components/UI": encode(
+    "export const ErrorBox='error',Loading='loading';",
+  ),
   "./CoreSemanticText": encode(
     "export const CoreStatusMark='mark',CoreSemanticText='semantic';",
   ),

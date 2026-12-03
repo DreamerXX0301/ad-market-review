@@ -5,6 +5,7 @@ import { api, useApi } from "../../lib/api";
 import { ErrorBox, Loading } from "../../components/UI";
 import { refreshTaskActivity } from "../../components/taskActivity";
 import type {
+  CoreAuctionSettings,
   CoreSamplingSettingsValue,
   PoolItem,
   PoolResponse,
@@ -192,11 +193,13 @@ export function CoreSamplingSettingsForm({
   onSaved,
   onConflict,
   onReload,
+  offerAuction = false,
 }: {
   settings: CoreSamplingSettingsValue;
   pool: PoolItem[];
   today: string;
-  onSaved: () => void;
+  onSaved: (notice?: string) => void;
+  offerAuction?: boolean;
   onConflict: () => void;
   onReload: () => void;
 }) {
@@ -205,6 +208,7 @@ export function CoreSamplingSettingsForm({
   const [enabled, setEnabled] = useState(
     isAutomatic ? settings.enabled : false,
   );
+  const [enableAuction, setEnableAuction] = useState(false);
   const [busy, setBusy] = useState(false),
     [error, setError] = useState("");
   const currentPool = new Map(pool.map((item) => [item.instrument_id, item]));
@@ -231,7 +235,33 @@ export function CoreSamplingSettingsForm({
         method: "PUT",
         body: JSON.stringify(automaticSamplingPayload(baseline, enabled)),
       });
-      onSaved();
+      if (offerAuction && enabled && enableAuction) {
+        try {
+          const current = await api<CoreAuctionSettings>(
+            "/core-observation/auction/settings",
+          );
+          if (!current.enabled) {
+            await api<CoreAuctionSettings>(
+              "/core-observation/auction/settings",
+              {
+                method: "PUT",
+                body: JSON.stringify({
+                  enabled: true,
+                  expected_revision: current.revision,
+                  expected_auction_revision: current.auction_revision,
+                }),
+              },
+            );
+          }
+          onSaved("盘中观察设置已保存，核心竞价已开启。");
+        } catch (cause) {
+          const reason =
+            cause instanceof Error ? cause.message : "请在右侧重新读取后保存。";
+          onSaved(`盘中观察设置已保存，核心竞价未开启。 ${reason}`);
+        }
+      } else {
+        onSaved();
+      }
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "盘中观察设置未保存。");
       if (record(cause).status === 409) onConflict();
@@ -261,6 +291,7 @@ export function CoreSamplingSettingsForm({
           disabled={busy}
           onChange={(event) => {
             setEnabled(event.target.checked);
+            if (!event.target.checked) setEnableAuction(false);
             setError("");
           }}
         />
@@ -273,6 +304,17 @@ export function CoreSamplingSettingsForm({
             : "关闭"}
         </span>
       </label>
+      {offerAuction && enabled && (
+        <label className="core-sampling-enable core-sampling-auction-option">
+          <input
+            type="checkbox"
+            checked={enableAuction}
+            disabled={busy}
+            onChange={(event) => setEnableAuction(event.target.checked)}
+          />
+          保存时同步开启每日 09:25 核心竞价自动采集
+        </label>
+      )}
       <p className="core-note">
         一次开启，自动跟随系统重点。新核心自动加入，降级或退出重点后自动移出采样，无需逐只勾选。
         开启后自动核验当日交易日，不需每天手动准备日历。
@@ -332,9 +374,11 @@ export function CoreSamplingSettingsForm({
 export function CoreSamplingSettingsReader({
   viewDate,
   onSaved,
+  offerAuction = false,
 }: {
   viewDate: string;
   onSaved: () => void;
+  offerAuction?: boolean;
 }) {
   const settings = useApi<CoreSamplingSettingsValue>(
     "/core-observation/sampling/settings",
@@ -406,6 +450,7 @@ export function CoreSamplingSettingsReader({
             <CoreSamplingSettingsForm
               key={`${verified.revision}:${pool.data.date}:${readVersion}`}
               settings={verified}
+              offerAuction={offerAuction}
               pool={pool.data.items}
               today={pool.data.date}
               onReload={() => {
@@ -418,9 +463,10 @@ export function CoreSamplingSettingsReader({
                 );
                 reload();
               }}
-              onSaved={() => {
+              onSaved={(message) => {
                 setNotice(
-                  "盘中观察设置已保存。名单由系统随重点变化自动调整，盘中采样等待有效交易时段。",
+                  message ||
+                    "盘中观察设置已保存。名单由系统随重点变化自动调整，盘中采样等待有效交易时段。",
                 );
                 reload();
                 onSaved();

@@ -158,7 +158,8 @@ const emptyHtml = render(ui.CoreObservationContent, { view: empty, date: day });
 assert.match(emptyHtml, /持续观察池尚为空/);
 assert.match(emptyHtml, /不会预置历史案例/);
 assert.doesNotMatch(emptyHtml, /九阳|上海电影|600001/);
-assert.match(emptyHtml, /尚无冻结观察结果/);
+assert.match(emptyHtml, /暂无所选时段的冻结观察/);
+assert.doesNotMatch(emptyHtml, /core-growth-group|core-session-notice/);
 
 const details = render(ui.CoreCandidateDetails, { candidate, date: day });
 assert.match(details, /证伪条件/);
@@ -420,12 +421,13 @@ const viewHtml = render(ui.CoreObservationContent, {
 });
 assert.match(viewHtml, /主板核心观察/);
 assert.match(viewHtml, /创业板套利观察/);
-assert.match(viewHtml, /独立分区/);
+assert.match(viewHtml, /core-growth-group/);
 assert.match(viewHtml, /测试套利样本/);
 
 const directionProps = {
   view: {
     ...empty,
+    candidates: [candidate],
     next_session_plan: {
       action: "观察修复",
       target_date: "2026-11-20",
@@ -451,9 +453,10 @@ const directionProps = {
 const directionHtml =
   render(ui.CoreDirectionOverview, directionProps) +
   render(ui.CoreDirectionGroups, directionProps);
-assert.match(directionHtml, /观察修复/);
-assert.match(directionHtml, /原批次出现结构反证/);
-assert.match(directionHtml, /同股再修复另作候选/);
+assert.match(directionHtml, /市场环境/);
+assert.match(directionHtml, /测试方向.*1只.*1 涨.*0 平.*0 跌/);
+assert.match(directionHtml, /观察与否定要点/);
+assert.doesNotMatch(directionHtml, /人工批次标签不自动认证|原批次出现结构反证/);
 assert.match(directionHtml, /原参照未收复/);
 
 // Source zero and missing coverage must stay distinct in the new market card.
@@ -471,14 +474,13 @@ const completeMarket = marketCountsHtml(completeCounts);
 assert.match(completeMarket, />76<\/strong>/);
 assert.match(completeMarket, />0<\/strong>/);
 assert.match(completeMarket, /不是主板专属统计/);
-assert.match(completeMarket, /未提供同范围涨停、炸板的逐股核验结果/);
+assert.match(completeMarket, /涨停与炸板须具备同日同范围核验结果/);
 const missingMarket = marketCountsHtml({
   ...completeCounts,
   down: { complete: false, confirmed_count: 0 },
 });
 assert.doesNotMatch(missingMarket, />0<\/strong>/);
-assert.match(missingMarket, />已核0<\/strong>/);
-assert.match(missingMarket, /部分覆盖/);
+assert.match(missingMarket, />已核 0<\/strong>/);
 const partialMarket = marketCountsHtml({
   ...completeCounts,
   up: {
@@ -488,7 +490,7 @@ const partialMarket = marketCountsHtml({
     unknown_count: 63,
   },
 });
-assert.match(partialMarket, />已核88<\/strong>/);
+assert.match(partialMarket, />已核 88<\/strong>/);
 assert.match(partialMarket, /151个来源候选 · 63个未核/);
 assert.doesNotMatch(partialMarket, />88<\/strong>/);
 assert.doesNotMatch(
@@ -511,7 +513,8 @@ const sessionHtml = render(ui.CoreObservationContent, {
   },
   date: "2026-11-20",
 });
-assert.match(sessionHtml, /当日条件计划/);
+assert.match(sessionHtml, /依据 11-19 收盘/);
+assert.doesNotMatch(sessionHtml, /core-session-notice/);
 assert.match(sessionHtml, /2026-11-19 依据日收盘/);
 assert.doesNotMatch(sessionHtml, /2026-11-20 收盘 · 元|所选日收盘事实/);
 assert.match(
@@ -549,7 +552,8 @@ const noBasisHtml = render(ui.CoreObservationContent, {
   date: "2026-11-20",
   onStock() {},
 });
-assert.match(noBasisHtml, /<button[^>]*aria-label="打开完整K线"[^>]*disabled/);
+assert.match(noBasisHtml, /另有 1 只缺依据日行情已折叠/);
+assert.doesNotMatch(noBasisHtml, /core-candidate-button/);
 const withBasis = {
   ...noSnapshotPool,
   basis_snapshot: {
@@ -780,22 +784,12 @@ const summaryHtml = render(ui.CoreObservationContent, {
   },
   date: day,
 });
-assert.match(summaryHtml, /系统持续观察/);
-assert.match(summaryHtml, /data-stage="unknown"/);
-assert.match(summaryHtml, /报价未知/);
-assert.match(summaryHtml, /主判断与关键价位.*关键观察位.*待核验/);
-assert.doesNotMatch(summaryHtml, /core-participation/);
-assert.match(summaryHtml, /行情依据日待核验/);
-assert.match(summaryHtml, /原始观察依据日 2026-11-19/);
-assert.doesNotMatch(summaryHtml, /data-stage="focus"/);
-const negativeHtml = render(ui.CoreCandidateDetails, {
-  candidate: {
-    ...candidate,
-    analysis: { participation: { state: "none", label: "暂不参与原计划" } },
-  },
-  date: day,
-});
-assert.match(negativeHtml, /参与条件.*暂不参与原计划/);
+assert.match(summaryHtml, /另有 1 只缺依据日行情已折叠/);
+assert.match(summaryHtml, /未留存当日有效日线/);
+assert.doesNotMatch(
+  summaryHtml,
+  /core-candidate-button|data-stage="focus"|报价未知/,
+);
 
 const queue = Array.from({ length: 10 }, (_, index) => ({
   ...candidate,
@@ -950,12 +944,13 @@ for (const actual of engineRun.daily.candidates) {
     date: day,
   });
   assert.match(html, /曾走高，最终收盘跌停/);
-  assert.match(html, /缺分钟证据，不能将其写为尾盘/);
+  assert.match(html, /完整收盘与分钟确认分别核验/);
   assert.match(html, /暂不参与原计划/);
   assert.match(html, /偏强候选|分歧待确认/);
   assert.doesNotMatch(html, /\[object Object\]|undefined|NaN/);
 }
 const actualDailyHtml = render(ui.CoreObservationContent, {
+  initialTacticalTab: "directions",
   view: {
     ...engineRun.daily,
     kind: "daily_close",
@@ -963,9 +958,9 @@ const actualDailyHtml = render(ui.CoreObservationContent, {
   },
   date: day,
 });
-assert.match(actualDailyHtml, /原盘面背景/);
+assert.match(actualDailyHtml, /市场环境/);
 assert.match(actualDailyHtml, /不是主板专属统计/);
-assert.match(actualDailyHtml, /原规则门槛/);
+assert.match(actualDailyHtml, /观察与否定要点/);
 const actualSessionHtml = render(ui.CoreObservationContent, {
   view: {
     ...engineRun.session,
@@ -981,7 +976,7 @@ const actualSessionHtml = render(ui.CoreObservationContent, {
   initialPoolStatus: "all",
 });
 assert.match(actualSessionHtml, /2026-11-19 依据日收盘/);
-assert.match(actualSessionHtml, /2026-11-20 当日条件计划/);
+assert.match(actualSessionHtml, /依据 11-19 收盘/);
 assert.doesNotMatch(actualSessionHtml, /2026-11-20 收盘 · 元/);
 // Render the system-written three-period briefing from the real reducer.
 const briefs = await load("./CoreObservationBriefs.tsx");
@@ -993,20 +988,14 @@ for (const period of ["intraday", "after_close", "next_session"]) {
     initialPeriod: period,
   });
   assert.match(briefingHtml, /系统观察与预案/);
-  assert.match(briefingHtml, /无需手写观察内容/);
-  assert.match(briefingHtml, /core-primary-summary/);
-  assert.match(briefingHtml, /失效条件/);
-  assert.match(briefingHtml, /其他情形与原始观察记录/);
-  assert.match(briefingHtml, /测试主板样本/);
-  const firstVisibleBrief =
-    briefingHtml.match(
-      /<details class="core-brief-item"><summary>([\s\S]*?)<\/summary>/,
-    )?.[1] || "";
+  assert.match(briefingHtml, /core-brief-matrix/);
   assert.match(
-    firstVisibleBrief,
-    /后续重点|次日重点看|观察条件/,
-    "the primary condition cannot require opening every detail first",
+    briefingHtml,
+    /股票.*方向.*定性结论.*走强 \/ 保持条件.*走弱 \/ 放弃条件/,
   );
+  assert.match(briefingHtml, /测试主板样本/);
+  assert.match(briefingHtml, /展开依据/);
+  assert.match(briefingHtml, /core-brief-evidence-row" hidden=""/);
   assert.doesNotMatch(briefingHtml, /\[object Object\]|undefined|NaN/);
 }
 const nextSystemItem = engineRun.daily.briefing.sections.next_session.items[0];
@@ -1074,24 +1063,14 @@ const boundedBriefHtml = render(briefs.default, {
   view: boundedBrief,
   initialPeriod: "next_session",
 });
-const normalPrefix = boundedBriefHtml.slice(
-  0,
-  boundedBriefHtml.indexOf('class="core-brief-more"'),
+const normalPrefix = boundedBriefHtml.split('class="core-brief-retained"')[0];
+assert.equal((normalPrefix.match(/>测试重点\d<\/strong>/g) || []).length, 5);
+assert.match(
+  boundedBriefHtml,
+  /<details class="core-brief-retained"><summary>已降级核心 · 风险复核 · 1只/,
 );
-assert.equal(
-  (normalPrefix.match(/class="core-brief-item"/g) || []).length,
-  2,
-  "the default summary starts with only two focus items before the explicit expansion",
-);
-assert.match(boundedBriefHtml, /展开全部5只重点/);
-const visibleRisk =
-  boundedBriefHtml.match(
-    /class="core-brief-item core-brief-risk-item"><summary>([\s\S]*?)<\/summary>/,
-  )?.[1] || "";
-assert.match(visibleRisk, /需复核的旧核心/);
-assert.match(visibleRisk, /原失败参照仍未收复/);
-assert.match(visibleRisk, /核对原失败参照与最新低点/);
-assert.match(visibleRisk, /2026-11-19/);
+assert.match(boundedBriefHtml, /需复核的旧核心/);
+assert.match(boundedBriefHtml, /核对原失败参照与最新低点/);
 const riskOnly = structuredClone(boundedBrief);
 riskOnly.briefing.sections.next_session.items = [];
 assert.match(
@@ -1099,27 +1078,6 @@ assert.match(
   /需复核的旧核心/,
   "retained downside evidence remains visible even when the current focus pool is empty",
 );
-// The reference list/detail layout keeps full-pool notes closed until requested.
-const disclosureHtml = render(briefs.CoreObservationBriefsDisclosure, {
-  view: boundedBrief,
-});
-assert.match(
-  disclosureHtml,
-  /^<details class="core-brief-disclosure"><summary>/,
-);
-const disclosureSummary =
-  disclosureHtml.match(/<summary>([\s\S]*?)<\/summary>/)?.[1] || "";
-assert.match(disclosureSummary, /系统三时段总结/);
-assert.ok(
-  disclosureSummary.includes(
-    primaryHelper.primaryOverview(
-      boundedBrief.briefing.sections.next_session.items,
-      day,
-    ),
-  ),
-);
-assert.match(disclosureSummary, /2026-11-19/);
-assert.match(disclosureSummary, /降级风险1只/);
 const disclosedContent = render(ui.CoreObservationContent, {
   view: {
     ...engineRun.daily,
@@ -1128,12 +1086,15 @@ const disclosedContent = render(ui.CoreObservationContent, {
   },
   date: day,
 });
-assert.match(disclosedContent, /class="core-brief-disclosure"><summary>/);
-assert.match(disclosedContent, /class="core-workbench"/);
-assert.equal(
-  (disclosedContent.match(/class="core-brief-disclosure"/g) || []).length,
-  1,
-  "only one closed full-pool briefing sits before the list/detail workbench",
+assert.match(
+  disclosedContent,
+  /class="core-workbench".*class="core-auxiliary"/,
+);
+assert.match(disclosedContent, /aria-selected="true"[^>]*>三时段速览/);
+assert.match(disclosedContent, /core-brief-matrix/);
+assert.doesNotMatch(
+  disclosedContent,
+  /core-tactical-disclosures|core-brief-disclosure/,
 );
 
 // Every selected stock uses the correct system period and its own next conditions.
@@ -1182,7 +1143,7 @@ assert.match(
     instrumentId: "600099.SH",
     period: "after_close",
   }),
-  /已降级或退出重点.*原失败与风险/,
+  /风险防守.*核对原失败参照/,
   "opening a retained stock keeps its system risk review available",
 );
 assert.match(
@@ -1198,7 +1159,7 @@ const selectedSession = render(briefs.CoreCandidateBrief, {
   instrumentId: nextSystemItem.instrument_id,
   period: "after_close",
 });
-assert.match(selectedSession, /所选日收盘尚未形成/);
+assert.doesNotMatch(selectedSession, /所选日依据<\/span>/);
 assert.match(selectedSession, /原始依据 2026-11-19/);
 
 // A newly known current pool can use dated real-close background without a historical admission.
@@ -1244,11 +1205,12 @@ const backgroundView = {
 };
 assert.equal(helper.coreResearchBackground(backgroundView).basis_date, day);
 const backgroundHtml = render(ui.CoreObservationContent, {
+  initialTacticalTab: "directions",
   view: backgroundView,
   date: backgroundDay,
   initialPoolStatus: "all",
 });
-assert.match(backgroundHtml, /最新收盘研究背景/);
+assert.match(backgroundHtml, /2026-11-19 收盘依据/);
 assert.match(backgroundHtml, /2026-11-19收盘依据 · 2026-11-20观察/);
 assert.match(backgroundHtml, />9\.90<\/strong>/);
 assert.match(backgroundHtml, /\+12\.34%/);
@@ -1326,7 +1288,7 @@ const sessionBrief = render(briefs.default, {
   view: engineRun.session,
   initialPeriod: "intraday",
 });
-assert.match(sessionBrief, /2026-11-19.*原始依据，当前待核验/);
+assert.match(sessionBrief, /行情依据 2026-11-19.*依据 2026-11-19/);
 
 // Qualification, homepage length, and minute collection have distinct scopes.
 const assessment = (state, label = state) => ({
@@ -1677,7 +1639,7 @@ assert.match(boardHtml, /09:45 窗口已收口/);
 assert.match(boardHtml, /aria-pressed="true"/);
 assert.match(
   visibleText(boardHtml),
-  /修复保持突破 12\.35 \/ 防守 11\.4512\.60 \+2\.02%已触发/,
+  /已触发.*12\.60\+2\.02%修复保持突破 12\.35防守 11\.45/,
 );
 assert.match(boardHtml, /除权或公司行动待核验/);
 
@@ -1700,13 +1662,13 @@ const holding = {
 };
 const intraday = { date: day, latest_window_end: "09:45", items: [holding] };
 const held = render(ui.CoreIntradayBoard, { data: intraday, onSelect() {} });
-assert.match(visibleText(held), /前高 17\.35 · 保持 16\.80/);
+assert.match(visibleText(held), /保持 16\.80前高 17\.35/);
 assert.doesNotMatch(visibleText(held), /防守 16\.80/);
 const distinct = render(ui.CoreIntradayBoard, {
   data: { ...intraday, items: [{ ...holding, defense_level: level(16.3) }] },
   onSelect() {},
 });
-assert.match(visibleText(distinct), /前高 17\.35 · 保持 16\.80 · 防守 16\.30/);
+assert.match(visibleText(distinct), /保持 16\.80防守 16\.30/);
 const layoutCandidate = {
   ...classified,
   direction: "测试方向（题材归属待核验）",
@@ -1715,6 +1677,7 @@ const layoutCandidate = {
     ...nextSystemItem.primary_judgment,
     basis_date: day,
     label: "修复保持",
+    scenario: "repair_holding",
     key_condition: {
       text: "观察收盘是否守住保持位",
       state: "conditional",
@@ -1755,7 +1718,7 @@ assert.match(
 );
 assert.match(
   closedLayout,
-  /<select aria-label="筛选研究方向">.*>测试方向<\/option>/,
+  /<select aria-label="筛选研究方向">.*>测试方向 \(1\)<\/option>/,
 );
 const sidebar = closedLayout.split("</aside>")[0];
 assert.match(
@@ -1773,9 +1736,54 @@ assert.match(
 );
 assert.match(
   closedLayout,
-  /近30交易日.*年内涨幅.*年内收盘涨停.*主判断与关键价位.*修复保持.*关键观察位.*16\.80 元.*观察收盘是否守住保持位.*失效 \/ 防守位.*16\.30 元/,
+  /近30交易日.*年内涨幅.*年内收盘涨停.*主判断与关键价位.*修复保持.*关键保持位.*16\.80 元.*观察收盘是否守住保持位.*失效 \/ 防守位.*16\.30 元/,
+);
+assert.match(closedLayout, /三时段速览.*方向强弱队列.*竞价与自动设置/);
+const settingsLayout = render(ui.CoreObservationContent, {
+  view: { ...layoutView, kind: "session_plan" },
+  date: day,
+  initialTacticalTab: "automation",
+  onMaintain() {},
+});
+assert.match(
+  settingsLayout,
+  /重点股 09:25 竞价对照.*core-auction-matrix.*16\.80/,
 );
 assert.match(
-  closedLayout,
-  /class="core-auxiliary".*采样状态.*市场与方向概览.*三时段总结.*核心观察提醒.*竞价预案与结果.*方向对照.*自动发现.*人工补充.*数据来源与边界/,
+  settingsLayout,
+  /盘中 5 分钟自动观察.*核心观察提醒记录.*自动发现与来源.*人工补充.*来源与快照边界/,
+);
+const differentDirections = {
+  ...evaluatedView,
+  candidates: [
+    { ...evaluated[0], direction: "机器人（题材归属待核验）" },
+    { ...evaluated[1], direction: "机器人" },
+    { ...evaluated[7], direction: "百货零售" },
+    {
+      ...evaluated[8],
+      direction: "停牌行业",
+      quote: null,
+      facts: { change_pct_reason: "测试数据：依据日停牌" },
+    },
+  ],
+};
+const focusOnly = render(ui.CoreObservationContent, {
+  view: differentDirections,
+  date: day,
+});
+assert.match(focusOnly, /机器人 \(2\)<\/option>/);
+assert.doesNotMatch(focusOnly, />百货零售 \(1\)<\/option>|core-growth-group/);
+const allCandidates = render(ui.CoreObservationContent, {
+  view: differentDirections,
+  date: day,
+  initialPoolStatus: "all",
+});
+assert.match(allCandidates, /百货零售 \(1\)<\/option>/);
+assert.equal(
+  (allCandidates.match(/class="core-candidate-button"/g) || []).length,
+  3,
+);
+assert.match(
+  allCandidates,
+  /另有 1 只缺依据日行情已折叠.*测试数据：依据日停牌/,
 );

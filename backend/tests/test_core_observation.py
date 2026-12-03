@@ -304,26 +304,33 @@ def test_default_engine_session_binds_today_target_and_yesterday_facts(env,monke
     assert all(row['date']<=basis for row in candidate['history'])
 
 
-def test_bounded_session_avoids_long_metrics_and_full_close_reads(env,monkeypatch):
-    from app.services import intraday_monitor_metadata as metadata,intraday_monitor_close,stock_board_presentation
-    monkeypatch.setattr(stock_board_presentation,'retained_proof',lambda *_a,**_k:pytest.fail('no cold board reference'))
+def test_bounded_session_reads_same_basis_pools_without_long_metrics(env,monkeypatch):
+    from app.services import intraday_monitor_metadata as metadata,intraday_monitor_close
     market,client,basis,head=env;day=market.days[71]
     monkeypatch.setattr(service,'today',lambda:day)
     client.post(BASE+'/pool',json=research(day,'003002.SZ'))
     rows=_local_sources(env,monkeypatch,with_actions=True)
     days=[d for d in market.days if d<=basis]
     def context(*_a,**options):
-        assert options['with_supplement'] is False
+        assert options['with_supplement'] is True
         return head,days,{'prices_sha256':'d'*64},'a'*64,{},None
     monkeypatch.setattr(metadata,'_context',context)
     monkeypatch.setattr(metadata,'_member_statistics',lambda *_a,**_k:pytest.fail('no long metrics preheat'))
-    monkeypatch.setattr(metadata,'_thirty_limits',lambda *_a,**_k:pytest.fail('no full event history preheat'))
-    monkeypatch.setattr(intraday_monitor_close,'read_monitor_close',lambda *_a,**_k:pytest.fail('no full market close scan'))
+    def closing(on,generations):
+        assert on==basis and generations==(head['market_snapshot_id'],)
+        return {'date':basis,'generation':generations[0],'published_at':basis+'T15:30:00+08:00',
+                'quotes':{'003002.SZ':{'latest_price':11,'change_pct':0},
+                          '003003.SZ':{'latest_price':12,'change_pct':3}},
+                'boards':{'003002.SZ':('sealed',2),'003003.SZ':('broken',None)},
+                'all_pools_complete':True,'conflicts':set()}
+    monkeypatch.setattr(intraday_monitor_close,'read_monitor_close',closing)
     monkeypatch.setattr(metadata,'_master',lambda *_:{'003002.SZ':{'instrument_id':'003002.SZ','name':'小池新候选','kind':'stock'}})
     monkeypatch.setattr(market,'actions_for_instruments',lambda ids:{symbol:[] for symbol in ids},raising=False)
     calls=[]
-    def histories(_m,ids,start,end,guard):
-        assert len(ids)<=5 and start==days[-31] and end==basis
+    def histories(source,ids,start,end,guard,*,closes=False):
+        if closes:
+            return source.closing_prices_for_instruments(ids,start=start,end=end)
+        assert ids==['003002.SZ'] and start==days[-65] and end==basis
         calls.append(ids);return {symbol:[r for r in rows if start<=r['date']<=end] for symbol in ids}
     monkeypatch.setattr(metadata,'_histories',histories)
     receipt={'date':day,'state':'ready','source_id':'fuyao','source_sha256':'e'*64,'days':market.days}
@@ -335,7 +342,13 @@ def test_bounded_session_avoids_long_metrics_and_full_close_reads(env,monkeypatc
     assert candidate['board_status']['source_text']['label'] is None
     assert candidate['facts']['return_ytd_pct'] is None
     assert candidate['facts']['preparation_state']=='pending_full_metrics'
+    assert candidate['facts']['change_30d_pct']==0
+    assert candidate['board_status']['state']=='sealed' and candidate['board_status']['consecutive']==2
     assert view['source']['preparation_mode']=='bounded_session'
+    assert view['source']['evaluation_version']=='core-candidate-evaluation-v3'
+    assert view['market']['event_counts']['up']['confirmed_count']==1
+    assert view['market']['event_counts']['down']['confirmed_count']==0
+    assert view['market']['seal_rate']['value_pct']==50
     assert candidate['plan']['generated_date']==candidate['plan']['target_date']==day
 
 
@@ -347,6 +360,8 @@ def test_bounded_metric_cache_requires_matching_full_source_fingerprint(env,monk
     monkeypatch.setattr(metadata,'_master',lambda *_:{symbol:{'instrument_id':symbol,'name':'已核候选','kind':'stock'}})
     monkeypatch.setattr(market,'actions_for_instruments',lambda ids:{s:[] for s in ids},raising=False)
     full_inputs={'head':head,'prices_sha256':'d'*64,'closing_pool_sources_sha256':'e'*64}
+    days=[d for d in market.days if d<=basis]
+    monkeypatch.setattr(metadata,'_context',lambda *_a,**_k:(head,days,full_inputs,'a'*64,{},None))
     monkeypatch.setattr(discovery,'prepare_discovery',lambda *_a,**_k:{'market':{'state':'unknown'},
         'discovery':{'state':'ready','suggestions':[]},'source_fingerprint':'f'*64,'discovery_id':'cache-fixture',
         'source_inputs':full_inputs})
@@ -364,32 +379,52 @@ def test_bounded_metric_cache_requires_matching_full_source_fingerprint(env,monk
     assert second['return_ytd_pct'] is None and second['preparation_state']=='pending_full_metrics'
 
 
-def test_protected_preparation_keeps_broad_pool_but_reads_only_five_priority_histories(env,monkeypatch):
-    from app.services import intraday_monitor_metadata as metadata
+def test_protected_preparation_reads_every_candidate_in_bounded_batches(env,monkeypatch,tmp_path):
+    import pyarrow as pa
+    import pyarrow.parquet as pq
+    from app.services import intraday_monitor_metadata as metadata, stock_summary
+    daily_change=stock_summary._daily_change
+    read_histories=metadata._histories
     market,client,basis,head=env;day=market.days[71]
     monkeypatch.setattr(service,'today',lambda:day)
-    symbols=[f'00300{i}.SZ' for i in range(8)]
+    symbols=[f'003{i:03}.SZ' for i in range(service.MAX_CANDIDATES)]
     for symbol in symbols:service.create_candidate(research(day,symbol))
     rows=_local_sources(env,monkeypatch,with_actions=True)
     days=[d for d in market.days if d<=basis]
-    history_calls=[];action_calls=[]
-    def histories(_m,ids,start,end,guard):
-        history_calls.append(ids)
-        assert start==days[-31] and end==basis
-        return {s:[r for r in rows if start<=r['date']<=end] for s in ids}
+    path=tmp_path/'protected-daily.parquet'
+    pq.write_table(pa.Table.from_pylist([
+        {**row,'instrument_id':code}
+        for code in symbols for row in rows
+        if code!=symbols[-2] or row['date']!=basis
+    ]), path)
+    monkeypatch.setattr(stock_summary,'_daily_change',daily_change)
+    history_calls=[];action_calls=[];guards=[]
+    def history(ids,*,start,end):
+        history_calls.append((list(ids),len(guards)))
+        assert start==days[-65] and end==basis
+        records={code:[] for code in ids}
+        for row in pq.read_table(path, filters=[('instrument_id','in',ids),('date','>=',start),('date','<=',end)]).to_pylist():
+            records[row['instrument_id']].append(row)
+        return records
     def actions(ids):
         action_calls.append(ids)
         return {s:[] for s in ids}
-    monkeypatch.setattr(metadata,'_histories',histories)
+    monkeypatch.setattr(metadata,'_histories',read_histories)
+    monkeypatch.setattr(market,'history_for_instruments',history,raising=False)
     monkeypatch.setattr(metadata,'_member_statistics',lambda *_a:pytest.fail('protected preparation must defer long metrics'))
     monkeypatch.setattr(metadata,'_master',lambda *_:{s:{'instrument_id':s,'name':'候选测试公司','kind':'stock'} for s in symbols})
     monkeypatch.setattr(market,'actions_for_instruments',actions,raising=False)
     receipt={'date':day,'state':'ready','source_id':'fuyao','source_sha256':'e'*64,'days':market.days}
-    worker.prepare_core_session_plan(day,head,receipt,guard=lambda:None,market=market,
+    worker.prepare_core_session_plan(day,head,receipt,guard=lambda:guards.append(True),market=market,
         allow_discovery_scan=False,bounded_session=True,priority_symbols=[symbols[-1]])
     value=client.get(BASE,params={'date':day}).json()
-    assert len(value['candidates'])==8 and len(history_calls)==len(action_calls)==1
-    assert history_calls==action_calls and len(history_calls[0])==5 and history_calls[0][0]==symbols[-1]
-    pending=[p for p in value['candidates'] if p['instrument_id'] not in history_calls[0]]
-    assert len(pending)==3 and all(p['facts']['preparation_state']=='pending_candidate_evaluation' for p in pending)
-    assert all(p['quote'] is None and p['attention_assessment']['state']=='insufficient' for p in pending)
+    assert len(value['candidates'])==service.MAX_CANDIDATES and len(action_calls)==1
+    assert set(action_calls[0])==set(symbols)
+    assert [len(ids) for ids,_ in history_calls]==[25]*8 and history_calls[0][0][0]==symbols[-1]
+    assert {code for ids,_ in history_calls for code in ids}==set(symbols)
+    assert all(before[1]<after[1] for before,after in zip(history_calls,history_calls[1:]))
+    missing=[p for p in value['candidates'] if p['quote'] is None]
+    assert [p['instrument_id'] for p in missing]==[symbols[-2]]
+    assert all(p['facts']['change_30d_pct']==0 and p['quote']['change_pct']==0
+               for p in value['candidates'] if p['quote'])
+    assert value['market'].get('event_counts') is None

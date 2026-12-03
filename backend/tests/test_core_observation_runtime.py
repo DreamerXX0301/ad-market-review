@@ -136,6 +136,7 @@ def test_runtime_protected_today_pool_real_worker_engine_and_api(env,monkeypatch
     assert candidate['quote']['date']==basis and candidate['plan']['target_date']==day
     assert candidate['facts']['return_ytd_pct'] is None and view['source']['preparation_mode']=='bounded_session'
     assert view['preparation']['protected_window'] is True
+    assert view['source']['evaluation_version']==preparation.EVALUATION_VERSION
     with core.connect() as c:assert c.execute('SELECT count(*) FROM job').fetchone()[0]==1
 
 
@@ -179,5 +180,8 @@ def test_existing_projection_invalidates_changed_source_text_semantics(env,monke
         'suspensions_sha256':source.get('suspensions_sha256'),
         'discovery_fingerprint':source.get('discovery_source_fingerprint')}}
     assert runtime._existing(state,day) is True
+    with monkeypatch.context() as change:
+        change.setattr(preparation,'EVALUATION_VERSION','core-candidate-evaluation-v2')
+        assert runtime._existing(state,day) is False
     monkeypatch.setattr(preparation,'BOARD_SOURCE_TEXT_VERSION','future-display-version')
     assert runtime._existing(state,day) is False

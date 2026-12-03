@@ -1,32 +1,16 @@
-.core-auction-disclosure {
-  border: 1px solid var(--border);
-  border-radius: 7px;
-  background: var(--surface);
-  overflow: hidden;
+.core-auction-overview > header {
+  margin-bottom: 8px;
 }
-.core-auction-disclosure > summary {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: baseline;
-  gap: 6px 14px;
-  padding: 11px 16px;
-  font-size: 12px;
+.core-auction-overview h3 {
+  font-size: 14px;
+}
+.core-auction-matrix tbody tr:hover {
+  background: var(--surface2);
+}
+.core-auction-matrix tbody tr[data-selectable="true"] {
   cursor: pointer;
-  color: var(--muted);
 }
-.core-auction-disclosure > summary strong {
-  color: var(--text);
-  font-size: 13px;
-  font-weight: 500;
-}
-.core-auction-disclosure > summary > span:last-child {
-  color: var(--blue);
-  margin-left: auto;
-}
-.core-auction-disclosure > p,
-.core-auction-settings {
-  margin: 12px 16px;
-}
+
 .core-auction-settings {
   border-top: 1px solid var(--border);
   padding-top: 13px;

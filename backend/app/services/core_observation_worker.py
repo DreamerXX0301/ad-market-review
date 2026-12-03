@@ -7,12 +7,14 @@ both the frozen research revisions and the exact published source generation.
 """
 from __future__ import annotations
 
+from collections import Counter
 from datetime import date
 import json
 import math
 import os
 import re
 from pathlib import Path
+from types import SimpleNamespace
 
 from app.core import connect, digest, dumps, hash_file, new_id, now_ms, published_dir
 from app.services import core_observation as domain
@@ -21,8 +23,8 @@ from app.services.increment_access import require_business_unlocked
 MAX_FILE_BYTES = 8 * 1024 * 1024
 BOARD_SOURCE_TEXT_VERSION = 'core-source-board-text-v1'
 NEXT_SESSION_CALENDAR_VERSION = 'core-next-session-calendar-v1'
-EVALUATION_VERSION = 'core-candidate-evaluation-v2'
-PROTECTED_HISTORY_LIMIT = 5
+EVALUATION_VERSION = 'core-candidate-evaluation-v3'
+PROTECTED_HISTORY_LIMIT = domain.MAX_CANDIDATES
 
 
 def _head(connection):
@@ -284,7 +286,7 @@ def _source_board_text(proof, symbol, day, quote, close):
     if not confirmed:
         result = board_text_for([], symbol, day, quote, False)
         if proof is None:
-            result['reason'] = '同源日期参照未预热或保护时段未读取；几天几板未知，不以连板高度推算'
+            result['reason'] = '同源日期参照缺失；几天几板未知，不以连板高度推算'
         return {**result, 'source_path': None}
 
     class DatedPools:
@@ -314,10 +316,10 @@ def prepare_core_observation(market, head, *, guard, reasoner=None, allow_discov
     frozen = _frozen or _freeze(head)
     guard()
     selected, calendar, inputs, sql_inputs, supplement, fingerprint = metadata._context(
-        market, head, guard, with_supplement=not bounded_session)
+        market, head, guard, with_supplement=True)
     if sql_inputs != frozen['sql_inputs_sha256']:
         raise ValueError('冻结来源与本地行情准备来源不一致')
-    from app.services.core_observation_discovery import prepare_discovery
+    from app.services.core_observation_discovery import closing_market_events, prepare_discovery
     discovery_context = prepare_discovery(market, head, guard=guard, context=(selected,calendar,inputs,sql_inputs,supplement,fingerprint), allow_scan=allow_discovery_scan)
     frozen['discovery_source_guard'] = discovery_context.get('source_guard')
     day, observed_day = head['business_date'], frozen['date']
@@ -338,10 +340,9 @@ def prepare_core_observation(market, head, *, guard, reasoner=None, allow_discov
     if bounded_session:
         with connect() as connection:
             cached_metadata=metadata._read(connection,metadata.METADATA_KEY,head)
-        retained_inputs=discovery_context.get('source_inputs')
-        if cached_metadata and retained_inputs is not None:
+        if cached_metadata:
             cached_items=cached_metadata.get('items', {})
-            expected=digest({**retained_inputs,'symbols':sorted(cached_items)})
+            expected=digest({**inputs,'symbols':sorted(cached_items)})
             if cached_metadata.get('input_sha256')==expected:
                 metadata_cache=cached_items
                 metadata_sha=cached_metadata.get('content_sha256')
@@ -374,67 +375,85 @@ def prepare_core_observation(market, head, *, guard, reasoner=None, allow_discov
                     'input_sha256': cached['input_sha256'], 'state': 'cached', 'auction_plans':plans}
     pool = frozen['pool']
     symbols = [p['instrument_id'] for p in pool]
-    previous = calendar[-2] if len(calendar) >= 2 else day
+    previous = calendar[-2] if len(calendar) >= 2 else None
     from app.services.stock_summary import _daily_change, summary_fields
     from app.services.intraday_monitor_close import read_monitor_close, close_for_stock
+    from app.services.stock_board_presentation import retained_proof
+    from app.services.topic_member_metrics import _return
+    from app.services.intraday_monitor_levels import annotate_action_coverage
+    from app.analytics.adjustments import continuous_prices
+    first = calendar[-min(len(calendar), 65 if bounded_session else 261)]
+    batch_size = 25 if bounded_session else 5
+    ordered = symbols
     if bounded_session:
-        # Pilot members are read first. No full-universe or long-year warmup.
-        priority={symbol:index for index,symbol in enumerate(priority_symbols[:5])}
-        ordered=sorted(symbols,key=lambda symbol:(priority.get(symbol,6),symbol))[:PROTECTED_HISTORY_LIMIT]
-        history_start=calendar[max(0,len(calendar)-31)]
-        histories={}
-        for offset in range(0,len(ordered),5):
-            guard()
-            histories.update(metadata._histories(market,ordered[offset:offset+5],history_start,day,guard))
-        quotes=metadata._quotes(histories,day)
-        master=metadata._master(market,day) if symbols else {}
-        reader=getattr(market,'actions_for_instruments',None)
+        if len(symbols) > PROTECTED_HISTORY_LIMIT:
+            raise ValueError('保护时段核心候选超出观察池上限')
+        priority = {symbol: index for index, symbol in enumerate(priority_symbols[:5])}
+        ordered = sorted(symbols, key=lambda symbol: (priority.get(symbol, 5), symbol))
+    histories = {}
+    for offset in range(0, len(ordered), batch_size):
         guard()
-        actions=reader(ordered) if ordered and callable(reader) else None
-        metric_view=metadata._MetricView(market,{},actions,guard)
-        unknown_fields=('change_30d_pct','return_ytd_pct','return_mtd_pct','limit_up_30d','limit_up_ytd',
-                        'limit_up_1y','last_limit_up_date','sessions_since_limit_up')
-        defaults={field:None for field in unknown_fields}
-        defaults.update(limit_up_30d_complete=False,limit_up_1y_complete=False,last_limit_up_complete=False)
-        statistics={symbol:{**defaults,**metadata_cache.get(symbol,{})} for symbol in symbols}
-        thirty={}
-        closing=None
-        board_proof=None
+        histories.update(metadata._histories(market, ordered[offset:offset+batch_size], first, day, guard))
+    quotes = metadata._quotes(histories, day)
+    if bounded_session:
+        master = metadata._master(market, day) if symbols else {}
+        reader = getattr(market, 'actions_for_instruments', None)
+        reference_reader = getattr(market, 'reference', None)
+        guard()
+        actions = reader(symbols) if symbols and callable(reader) else None
+        original_reference = reference_reader() if callable(reference_reader) else {}
+        reference = {key: original_reference[key] for key in metadata.REFERENCE_FIELDS if key in original_reference}
+        metric_view = metadata._MetricView(market, reference, actions, guard)
+        statistics = metadata_cache
+        # Reuse the full path's board coverage rules on the in-memory rows.
+        retained_prices = SimpleNamespace(closing_prices_for_instruments=lambda batch, **_: {
+            symbol: histories.get(symbol, []) for symbol in batch
+        })
     else:
-        history_start = calendar[max(0, len(calendar)-261)]
-        histories = {}
-        for offset in range(0, len(symbols), 5):
-            guard()
-            histories.update(metadata._histories(market, symbols[offset:offset+5], history_start, day, guard))
-        quotes = metadata._quotes(histories, day)
         statistics, master, metric_view, reference = metadata._member_statistics(
             market, day, symbols, quotes, supplement, fingerprint, guard) if symbols else ({}, {}, None, {})
-        thirty = metadata._thirty_limits(market, day, symbols, calendar, supplement, reference, guard) if symbols else {}
-        closing = read_monitor_close(day, (head['market_snapshot_id'],))
-        from app.services.stock_board_presentation import retained_proof
-        board_proof = retained_proof({**reference, '_supplement': supplement}, selected['market_snapshot_id']) if symbols else None
+        retained_prices = market
+    thirty = metadata._thirty_limits(retained_prices, day, symbols, calendar, supplement, reference, guard) if symbols else {}
+    guard()
+    closing = read_monitor_close(day, (head['market_snapshot_id'],))
+    guard()
+    board_proof = retained_proof({**reference, '_supplement': supplement}, selected['market_snapshot_id'])
+    market_context = closing_market_events(discovery_context['market'], closing, day, selected['market_snapshot_id'],
+                                           proof=board_proof)
+    deferred_metrics = dict.fromkeys(('return_ytd_pct','return_mtd_pct','limit_up_ytd',
+                                      'limit_up_1y','last_limit_up_date','sessions_since_limit_up'))
+    deferred_metrics.update(limit_up_1y_complete=False,last_limit_up_complete=False)
     candidates = []
+    action_map = getattr(metric_view, 'action_data', None)
     for maintained in pool:
         symbol = maintained['instrument_id']
         identity = master.get(symbol)
         flags = identity_flags(identity, day) if identity else {'board': 'unknown', 'is_st': None, 'identity_scope': 'unknown'}
         valid_rows = sorted([dict(r) for r in histories.get(symbol, []) if isinstance(r, dict) and _canonical_day(r.get('date')) and r['date'] <= day and _valid_quote(r)], key=lambda row: row['date'])
-        exact = [r for r in valid_rows if r['date'] == day]
-        quote = dict(exact[0]) if len(exact) == 1 else None
-        facts = summary_fields({**statistics.get(symbol, {}), **thirty.get(symbol, {})}, identity, day)
+        current = quotes.get(symbol)
+        quote = dict(current) if _valid_quote(current) else None
+        actions = action_map.get(symbol) if isinstance(action_map, dict) else None
+        action_known = isinstance(actions, list) and all(
+            isinstance(action, dict) and _canonical_day(action.get('date')) for action in actions)
+        stats = {**(deferred_metrics if bounded_session else {}),
+                 **statistics.get(symbol, {}), **thirty.get(symbol, {})}
+        if bounded_session and stats.get('change_30d_pct') is None:
+            dates = Counter(row.get('date') for row in histories.get(symbol, []) if isinstance(row, dict))
+            baseline = calendar[-31] if len(calendar) >= 31 else None
+            change_30d, reason, coverage = _return(
+                [row for row in valid_rows if dates[row['date']] == 1],
+                actions if action_known else None, calendar, baseline, day, quote,
+                baseline_proof='业务日向前精确30个市场交易日' if baseline else None,
+                listed=(identity or {}).get('list_date'))
+            stats.update(change_30d_pct=change_30d, change_30d_reason=reason, change_30d_coverage=coverage)
+        facts = summary_fields(stats, identity, day)
         change, change_reason = _daily_change(metric_view, symbol, day, previous, calendar, histories.get(symbol, []), quote)
         facts.update(change_pct=change, change_pct_reason=change_reason)
-        if bounded_session and symbol not in ordered:
-            facts.update(preparation_state='pending_candidate_evaluation', preparation_reason='保护时段本轮只准备最多5只分钟优先对象；该对象仍留在候选池，结构资料在后续空闲准备。')
-        elif bounded_session and symbol not in metadata_cache:
-            facts.update(preparation_state='pending_full_metrics', preparation_reason='保护时段仅核验小池最近31市场日报价；年度/完整板况未预热保持未知。')
+        if bounded_session and symbol not in metadata_cache:
+            facts.update(preparation_state='pending_full_metrics',
+                         preparation_reason='已核验最近65个市场交易日内的本地报价；年度指标未预热，保留未知。')
         if quote:
             quote['change_pct'] = change
-        from app.services.intraday_monitor_levels import annotate_action_coverage
-        from app.analytics.adjustments import continuous_prices
-        action_map = getattr(metric_view, 'action_data', None)
-        actions = action_map.get(symbol) if isinstance(action_map, dict) else None
-        action_known = isinstance(actions, list) and all(isinstance(a, dict) and _canonical_day(a.get('date')) for a in actions)
         comparable, history_basis, history_reason = False, 'none', '公司行动覆盖未核验，结构价位保持未知'
         display_history = valid_rows
         if action_known:
@@ -474,7 +493,7 @@ def prepare_core_observation(market, head, *, guard, reasoner=None, allow_discov
         'source_fingerprint': source_fingerprint, 'candidates': candidates,
         'mainboard_core': [c['instrument_id'] for c in candidates if c['scope'] == 'mainboard_core'],
         'growth_arbitrage': [c['instrument_id'] for c in candidates if c['scope'] == 'growth_arbitrage'],
-        'directions': [], 'market': discovery_context['market'], 'discovery': discovery_context['discovery'],
+        'directions': [], 'market': market_context, 'discovery': discovery_context['discovery'],
         'sampling': {'state': 'not_enabled', 'minute_signals_verified': False,
             'reason': '本模块未启用新的竞价或分钟采样；既有十分钟监控开关与调度不变。'},
         'close_result': {'date': day, 'source': selected['market_snapshot_id'], 'state': 'published_daily',
@@ -567,7 +586,7 @@ def prepare_research_background(day, head, *, market, guard, bounded_session=Fal
                     'candidate_count':len(cached_background['candidates']),
                     'content_sha256':cached_background['content_sha256'],'auction_plans':plans}
     # All current non-archived identities are evaluated, independently of the
-    # five-row homepage and five-symbol quote request. Historical closed cases
+    # five-row homepage and five-symbol minute request. Historical closed cases
     # remain in the ledger; at most three accompany the active risk review.
     from app.services.core_observation_policy import attention_order
     selected = sorted([p for p in pool if p['lifecycle'] != 'archived'], key=attention_order)

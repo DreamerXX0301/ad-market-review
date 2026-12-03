@@ -56,7 +56,7 @@ def test_text_conflict_unsealed_missing_quote_and_unwarmed_reference_stay_unknow
         value=worker._source_board_text(proof(),SYMBOL,DAY,current,closing)
         assert value['state']=='unknown' and value['label'] is None
     value=worker._source_board_text(None,SYMBOL,DAY,QUOTE,CLOSE)
-    assert value['state']=='unknown' and value['source_path'] is None and '保护时段' in value['reason']
+    assert value['state']=='unknown' and value['source_path'] is None and '同源日期参照缺失' in value['reason']
 
 
 def test_default_worker_projection_preserves_source_text_and_frozen_source_closure(env, monkeypatch):

@@ -1,7 +1,7 @@
-import { useId, useState } from "react";
-import { CoreSemanticText } from "./CoreSemanticText";
+import { Fragment, useId, useState } from "react";
+import { CoreSemanticText, CoreStatusMark } from "./CoreSemanticText";
 import { CoreBriefEvidence, CorePrimarySummary } from "./CoreBriefJudgment";
-import { primaryOverview } from "./corePrimaryJudgment";
+import { primaryJudgmentFor, primaryJudgmentTone } from "./corePrimaryJudgment";
 import type {
   CoreBriefingPeriod,
   CoreObservationView,
@@ -12,14 +12,15 @@ import {
   lines,
   record,
   rows,
+  shortDirection,
   text,
 } from "./coreObservationPresentation";
 import "./CoreObservationBriefs.css";
 
 const periods = [
-  { id: "intraday", label: "盘中观察" },
-  { id: "after_close", label: "盘后总结" },
-  { id: "next_session", label: "下一交易日预案" },
+  { id: "intraday", label: "盘中应对" },
+  { id: "after_close", label: "盘后定性" },
+  { id: "next_session", label: "次日预案" },
 ] as const;
 
 /** Only the selected observation's server-written summary can replace old notes. */
@@ -82,8 +83,7 @@ export function CoreCandidateBrief({
   const item = systemObservationFor(view, instrumentId, period);
   if (!text(item.instrument_id)) return null;
   const evidenceDate = text(item.evidence_date);
-  const current = item.current_evidence === true && evidenceDate === view.date;
-  const section = coreBriefingForView(view)?.sections[period];
+
   return (
     <section
       className="core-selected-brief"
@@ -94,24 +94,8 @@ export function CoreCandidateBrief({
         <h3>
           {periods.find((entry) => entry.id === period)?.label} · 系统总结
         </h3>
-        <span>
-          {current
-            ? `${evidenceDate} 所选日依据`
-            : evidenceDate
-              ? `原始依据 ${evidenceDate} · 当前待核验`
-              : "所选日依据待核验"}
-        </span>
+        <span>{evidenceDate ? `原始依据 ${evidenceDate}` : "依据待核验"}</span>
       </header>
-      {section?.status === "awaiting_close" && (
-        <p className="core-selected-risk-note">
-          所选日收盘尚未形成，下列仍是依据日观察方案。
-        </p>
-      )}
-      {item.observation_role === "retained_risk" && (
-        <p className="core-selected-risk-note">
-          已降级或退出重点，继续复核原失败与风险；不恢复重点身份。
-        </p>
-      )}
       {showSummary && (
         <CorePrimarySummary item={item} date={view.date} period={period} />
       )}
@@ -123,101 +107,119 @@ export function CoreCandidateBrief({
   );
 }
 
-/** Keep the reference workbench visible; the complete pool is optional reading. */
-export function CoreObservationBriefsDisclosure({
-  view,
-}: {
-  view: CoreObservationView;
-}) {
-  const briefing = coreBriefingForView(view);
-  const next = briefing?.sections.next_session;
-  const risks = rows(record(briefing).retained_risks)
-    .filter(
-      (item) =>
-        !text(item.evidence_date) || text(item.evidence_date) <= view.date,
-    )
-    .slice(0, 3);
-  return (
-    <details className="core-brief-disclosure">
-      <summary>
-        <strong>系统三时段总结</strong>
-        <span className="core-brief-disclosure-copy">
-          {primaryOverview(next?.items || [], view.date) ||
-            next?.summary ||
-            briefing?.headline ||
-            "观察内容由系统生成；当前资料不足，先核验来源与核心对象。"}
-        </span>
-        <span className="core-brief-disclosure-source">
-          {briefing?.basis_date
-            ? `${briefing.state === "data_gap" ? "旧依据" : "依据"} ${briefing.basis_date}`
-            : "依据待核验"}
-          {risks.length > 0 && ` · 降级风险${risks.length}只`}
-        </span>
-        <span className="core-brief-disclosure-action">
-          <span className="core-brief-disclosure-closed">
-            展开盘中 / 盘后 / 下一交易日
-          </span>
-          <span className="core-brief-disclosure-open">收起全部总结</span>
-        </span>
-      </summary>
-      <CoreObservationBriefs view={view} />
-    </details>
-  );
-}
-
-function BriefItem({
-  item,
+function BriefMatrix({
+  items,
   date,
-  period,
-  risk = false,
+  onSelect,
 }: {
-  item: CoreRecord;
+  items: CoreRecord[];
   date: string;
-  period: CoreBriefingPeriod;
-  risk?: boolean;
+  onSelect?: (symbol: string) => void;
 }) {
-  const evidenceDate = text(item.evidence_date);
-  const current = item.current_evidence === true && evidenceDate === date;
+  const [expanded, setExpanded] = useState("");
+  const id = useId();
   return (
-    <details
-      className={
-        risk ? "core-brief-item core-brief-risk-item" : "core-brief-item"
-      }
-    >
-      <summary>
-        <div className="core-brief-identity">
-          <strong>{text(item.name) || text(item.instrument_id)}</strong>
-          <span>{text(item.instrument_id)}</span>
-          <span className="core-brief-direction">
-            {text(item.direction) || "方向待核验"}
-          </span>
-          {item.scope === "growth_arbitrage" && (
-            <span className="core-brief-scope">创业板套利 · 独立观察</span>
-          )}
-          {evidenceDate && (
-            <span>
-              {evidenceDate} · {current ? "所选日依据" : "原始依据，当前待核验"}
-            </span>
-          )}
-        </div>
-        <CorePrimarySummary item={item} date={date} period={period} />
-        <span className="core-brief-expand">
-          {risk ? "展开风险判断依据" : "展开判断依据"}
-        </span>
-      </summary>
-      <div className="core-brief-item-body">
-        <CoreBriefEvidence item={item} date={date} />
-      </div>
-    </details>
+    <div className="core-matrix-scroll">
+      <table className="core-brief-matrix">
+        <thead>
+          <tr>
+            <th scope="col">股票</th>
+            <th scope="col">方向</th>
+            <th scope="col">定性结论</th>
+            <th scope="col">走强 / 保持条件</th>
+            <th scope="col">走弱 / 放弃条件</th>
+          </tr>
+        </thead>
+        <tbody>
+          {items.map((item, index) => {
+            const symbol = text(item.instrument_id);
+            const name = text(item.name) || symbol;
+            const primary = primaryJudgmentFor(item, date);
+            const rowId = `${id}-${index}`;
+            const open = expanded === rowId;
+            const evidenceDate = text(item.evidence_date);
+            return (
+              <Fragment key={symbol || index}>
+                <tr>
+                  <th scope="row">
+                    {onSelect && symbol ? (
+                      <button
+                        type="button"
+                        className="core-text-button"
+                        onClick={() => onSelect(symbol)}
+                      >
+                        {name}
+                      </button>
+                    ) : (
+                      <strong>{name}</strong>
+                    )}
+                    <small>{symbol}</small>
+                  </th>
+                  <td>{shortDirection(text(item.direction)) || "—"}</td>
+                  <td>
+                    <CoreStatusMark
+                      tone={primary ? primaryJudgmentTone(primary) : "unknown"}
+                      title={primary?.summary}
+                    >
+                      {primary?.label || "依据待核验"}
+                    </CoreStatusMark>
+                    {evidenceDate &&
+                      (date !== evidenceDate ||
+                        item.current_evidence !== true) && (
+                        <small>依据 {evidenceDate}</small>
+                      )}
+                    <button
+                      className="core-text-button core-matrix-expand"
+                      type="button"
+                      aria-label={`${name}判断依据`}
+                      aria-expanded={open}
+                      aria-controls={rowId}
+                      onClick={() => setExpanded(open ? "" : rowId)}
+                    >
+                      {open ? "收起依据" : "展开依据"}
+                    </button>
+                  </td>
+                  {[primary?.key_condition, primary?.invalidation].map(
+                    (condition, column) => (
+                      <td key={column} title={condition?.text}>
+                        {condition ? (
+                          <CoreSemanticText
+                            value={condition.text.split(/[；。]/)[0]}
+                            tone={column === 0 ? "info" : "negative"}
+                          />
+                        ) : (
+                          "—"
+                        )}
+                      </td>
+                    ),
+                  )}
+                </tr>
+                <tr
+                  id={rowId}
+                  className="core-brief-evidence-row"
+                  hidden={!open}
+                >
+                  <td colSpan={5}>
+                    {open && <CoreBriefEvidence item={item} date={date} />}
+                  </td>
+                </tr>
+              </Fragment>
+            );
+          })}
+        </tbody>
+      </table>
+    </div>
   );
 }
 
 export default function CoreObservationBriefs({
   view,
   initialPeriod,
+  onSelect,
 }: {
   view: CoreObservationView;
   initialPeriod?: CoreBriefingPeriod;
+  onSelect?: (symbol: string) => void;
 }) {
   const [period, setPeriod] = useState<CoreBriefingPeriod>(
     initialPeriod ||
@@ -230,186 +232,109 @@ export default function CoreObservationBriefs({
   const id = useId();
   const briefing = coreBriefingForView(view);
   const section = briefing?.sections[period];
-  const items = (section?.items || []).filter(
-    (item) =>
-      !text(item.evidence_date) || text(item.evidence_date) <= view.date,
-  );
+  function dated(item: CoreRecord) {
+    return !text(item.evidence_date) || text(item.evidence_date) <= view.date;
+  }
+  const items = (section?.items || []).filter(dated);
   const mainboard = items.filter((item) => item.scope === "mainboard_core");
-  const growth = items
-    .filter((item) => item.scope === "growth_arbitrage")
-    .slice(0, 2);
-  const retained = rows(record(briefing).retained_risks)
-    .filter(
-      (item) =>
-        !text(item.evidence_date) || text(item.evidence_date) <= view.date,
-    )
-    .slice(0, 3);
-  const directions = rows(briefing?.directions).slice(0, 7);
-  const overview = primaryOverview(items, view.date);
+  const growth = items.filter((item) => item.scope === "growth_arbitrage");
+  const retained = rows(record(briefing).retained_risks).filter(dated);
   const gaps = [
     ...new Set([...lines(section?.gaps), ...lines(briefing?.gaps)]),
   ];
+  const basis = section?.basis_date || briefing?.basis_date;
   return (
     <section className="core-system-briefing" aria-label="系统观察与预案">
       <header className="core-brief-header">
-        <div>
-          <h2>系统观察与预案</h2>
-          <p>系统自动总结观察理由、风险与下一步条件；无需手写观察内容。</p>
+        <div className="core-brief-tabs" role="tablist" aria-label="观察时段">
+          {periods.map((entry, index) => (
+            <button
+              type="button"
+              role="tab"
+              key={entry.id}
+              id={`${id}-${entry.id}-tab`}
+              aria-selected={period === entry.id}
+              aria-controls={`${id}-panel`}
+              tabIndex={period === entry.id ? 0 : -1}
+              onClick={() => setPeriod(entry.id)}
+              onKeyDown={(event) => {
+                const next =
+                  event.key === "ArrowRight"
+                    ? (index + 1) % periods.length
+                    : event.key === "ArrowLeft"
+                      ? (index + periods.length - 1) % periods.length
+                      : event.key === "Home"
+                        ? 0
+                        : event.key === "End"
+                          ? periods.length - 1
+                          : -1;
+                if (next < 0) return;
+                event.preventDefault();
+                setPeriod(periods[next].id);
+                event.currentTarget.parentElement
+                  ?.querySelectorAll<HTMLButtonElement>("[role=tab]")
+                  [next]?.focus();
+              }}
+            >
+              {entry.label}
+            </button>
+          ))}
         </div>
-        <span className="core-brief-source-date">
-          {briefing?.state === "data_gap"
-            ? section?.basis_date
-              ? `旧来源依据 ${section.basis_date}`
-              : "行情依据待核验"
-            : briefing?.basis_date
-              ? `行情依据 ${briefing.basis_date}`
-              : "行情依据待核验"}
+        <span className="core-pill">
+          {basis
+            ? `${briefing?.state === "data_gap" ? "旧来源依据" : "行情依据"} ${basis}`
+            : "行情依据待核验"}
+          {section?.target_date && ` · 观察 ${section.target_date}`}
         </span>
       </header>
-      <div className="core-brief-tabs" role="tablist" aria-label="观察时段">
-        {periods.map((entry, index) => (
-          <button
-            type="button"
-            role="tab"
-            key={entry.id}
-            id={`${id}-${entry.id}-tab`}
-            aria-selected={period === entry.id}
-            aria-controls={`${id}-panel`}
-            tabIndex={period === entry.id ? 0 : -1}
-            onClick={() => setPeriod(entry.id)}
-            onKeyDown={(event) => {
-              const next =
-                event.key === "ArrowRight"
-                  ? (index + 1) % periods.length
-                  : event.key === "ArrowLeft"
-                    ? (index + periods.length - 1) % periods.length
-                    : event.key === "Home"
-                      ? 0
-                      : event.key === "End"
-                        ? periods.length - 1
-                        : -1;
-              if (next < 0) return;
-              event.preventDefault();
-              setPeriod(periods[next].id);
-              event.currentTarget.parentElement
-                ?.querySelectorAll<HTMLButtonElement>("[role=tab]")
-                [next]?.focus();
-            }}
-          >
-            {entry.label}
-          </button>
-        ))}
-      </div>
       <div
         className="core-brief-panel"
         role="tabpanel"
         id={`${id}-panel`}
         aria-labelledby={`${id}-${period}-tab`}
       >
-        <div
-          className="core-brief-summary"
-          data-state={briefing?.state || "data_gap"}
-        >
-          <h3>
-            {section?.title ||
-              periods.find((entry) => entry.id === period)?.label}
-            {section?.target_date && <span>{section.target_date}</span>}
-          </h3>
-          <p>
-            {overview ||
-              section?.summary ||
-              briefing?.headline ||
-              "尚无已发布的自动总结；资料更新后由系统生成，观察内容不需要你填写。"}
+        {!items.length && (
+          <p className="core-note">
+            {section?.summary || "暂无所选时段的冻结观察。"}
           </p>
-          {overview && section?.status === "awaiting_close" && (
-            <small>所选日收盘尚未形成；下列仅是依据日观察方案。</small>
-          )}
-        </div>
-        {!overview && directions.length > 0 && (
-          <div className="core-brief-directions" aria-label="系统观察方向">
-            {directions.map((direction, index) => (
-              <span
-                key={`${text(direction.scope)}:${text(direction.name)}:${index}`}
-                title={text(direction.summary)}
-              >
-                <b>{text(direction.name) || "方向待核验"}</b>
-                {direction.scope === "growth_arbitrage" && <em>创业板套利</em>}
-                {text(direction.watch)}
-              </span>
-            ))}
-          </div>
         )}
-        {mainboard.length > 0 && (
-          <div className="core-brief-items">
-            {mainboard.slice(0, 2).map((item, index) => (
-              <BriefItem
-                key={text(item.instrument_id) || index}
-                item={item}
-                date={view.date}
-                period={period}
-              />
-            ))}
-          </div>
+        {section?.status === "awaiting_close" && (
+          <p className="core-note">所选日收盘尚未形成，以下为依据日方案。</p>
         )}
-        {mainboard.length > 2 && (
-          <details className="core-brief-more">
-            <summary>
-              <span className="core-brief-more-collapsed">
-                展开全部{mainboard.length}只重点 · 另{mainboard.length - 2}只
-              </span>
-              <span className="core-brief-more-open">
-                收起额外重点 · 保留前2只摘要
-              </span>
-            </summary>
-            <div className="core-brief-more-items">
-              {mainboard.slice(2).map((item, index) => (
-                <BriefItem
-                  key={text(item.instrument_id) || index}
-                  item={item}
-                  date={view.date}
-                  period={period}
-                />
-              ))}
-            </div>
-          </details>
+        {!!mainboard.length && (
+          <BriefMatrix
+            key={period}
+            items={mainboard}
+            date={view.date}
+            onSelect={onSelect}
+          />
         )}
-        {growth.length > 0 && (
+        {!!growth.length && (
           <details className="core-brief-growth">
             <summary>创业板套利独立观察 · {growth.length}只</summary>
-            {growth.map((item, index) => (
-              <BriefItem
-                key={text(item.instrument_id) || index}
-                item={item}
-                date={view.date}
-                period={period}
-              />
-            ))}
+            <BriefMatrix
+              key={period}
+              items={growth}
+              date={view.date}
+              onSelect={onSelect}
+            />
           </details>
         )}
-        {retained.length > 0 && (
-          <div className="core-brief-retained">
-            <h4>已降级核心 · 风险复核</h4>
-            <p className="core-brief-retained-note">
-              不占重点名额，继续保留原失败和后续风险。
-            </p>
-            <div>
-              {retained.map((item, index) => (
-                <BriefItem
-                  key={text(item.instrument_id) || index}
-                  item={item}
-                  date={view.date}
-                  period={period}
-                  risk
-                />
-              ))}
-            </div>
-          </div>
+        {!!retained.length && (
+          <details className="core-brief-retained">
+            <summary>已降级核心 · 风险复核 · {retained.length}只</summary>
+            <BriefMatrix
+              items={retained}
+              date={view.date}
+              onSelect={onSelect}
+            />
+          </details>
         )}
         {(!!gaps.length || !!briefing?.source_notice) && (
           <details className="core-brief-gaps">
             <summary>依据与资料缺口</summary>
             {briefing?.source_notice && (
-              <p className="core-brief-source">{briefing.source_notice}</p>
+              <p className="core-note">{briefing.source_notice}</p>
             )}
             <BriefLines value={gaps} />
           </details>
@@ -418,3 +343,5 @@ export default function CoreObservationBriefs({
     </section>
   );
 }
+
+export { CoreObservationBriefs as CoreObservationBriefsDisclosure };
