@@ -84,6 +84,9 @@ def test_setup_classification_uses_strict_ma10_and_manual_levels():
     assert levels.classify_setup([resistance], 9.7, 9.65)['setup_stage'] == 'approaching_breakout'
     assert levels.classify_setup([resistance], 9.7, 9.8)['setup_stage'] == 'range_oscillation'
     assert levels.classify_setup([support], 10.2, 9.8)['setup_stage'] == 'breakout_pullback'
+    assert levels.classify_setup([support], 10.2, 10.2)['setup_stage'] == 'breakout_pullback'
+    assert levels.classify_setup([support], 10.2, 10.25)['setup_stage'] == 'range_oscillation'
+    assert levels.classify_setup([support], 10.2)['setup_stage'] == 'breakout_pullback'
     manual, unknowns = levels.manual_levels([line(line_type='resistance', price=10)],
                                            previous_day=days[-1], actions=[])
     assert not unknowns

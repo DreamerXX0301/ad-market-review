@@ -84,7 +84,9 @@ def _price_evidence(quote):
     high, price = prices['high_price'], quote['latest_price']
     volume, turnover = quote.get('volume'), quote.get('turnover')
     vwap = turnover / volume if _number(turnover) and _number(volume) else None
-    return {**prices, 'vwap': vwap if _number(vwap) else None,
+    previous_close = quote.get('previous_close')
+    return {**prices, 'previous_close': previous_close if _number(previous_close) else None,
+            'vwap': vwap if _number(vwap) else None,
             'upper_wick_ratio': (high - price) / high if high is not None and high >= price else None}
 
 
@@ -152,7 +154,7 @@ def _weakening(kind, before, position):
 
 
 def evaluate_snapshot(levels, quote, previous_state=None, *, trade_date, slot_key, prev_5d_avg_volume=None,
-                      setup_stage='no_setup'):
+                      setup_stage='no_setup', ma10=None):
     """Evaluate valid raw-price samples in trading-slot order.
 
     A gap or buffer sample interrupts the two-slot confirmation. Earlier
@@ -210,6 +212,8 @@ def evaluate_snapshot(levels, quote, previous_state=None, *, trade_date, slot_ke
     volume_evidence = _volume_evidence(quote, slot_key, prev_5d_avg_volume)
     low, high = price_evidence['low_price'], price_evidence['high_price']
     vwap, opening, wick = (price_evidence[key] for key in ('vwap', 'open_price', 'upper_wick_ratio'))
+    previous_close = price_evidence['previous_close']
+    ma10 = ma10 if _number(ma10) else None
     prior_low = prior.get('session_low') if same_session else None
     session_low = min(price, low or price, prior_low or price)
     state['session_low'] = session_low
@@ -217,6 +221,14 @@ def evaluate_snapshot(levels, quote, previous_state=None, *, trade_date, slot_ke
     state['continuity'] = 'continuous' if continuous else 'reseeded'
     above_vwap = vwap is None or price >= vwap
     tight_wick = wick is not None and wick <= .015
+    above_open = opening is None or price >= opening
+    volume_pass = volume_evidence['prev_5d_avg_volume'] is None or volume_evidence['volume_pace'] == 'pace_matched'
+    rebound_pass = (above_open and volume_pass and (ma10 is None or price >= ma10)
+                    and (previous_close is None or price >= previous_close * 1.01))
+    breakout_floor = previous_close * 1.015 if previous_close is not None else None
+    # Recheck the prior price so a retained v3 streak also meets the new floor.
+    continuous_pressure = continuous and (breakout_floor is None or
+                                          _number(last.get('latest_price')) and last['latest_price'] >= breakout_floor)
     observations, unknowns = [], []
     keys = [level['key'] for level in levels if isinstance(level, dict) and isinstance(level.get('key'), str)]
     duplicate_keys = {key for key, count in Counter(keys).items() if count > 1}
@@ -273,21 +285,20 @@ def evaluate_snapshot(levels, quote, previous_state=None, *, trade_date, slot_ke
         else:
             if position == 'inside':
                 qualifying = sample
-            anchors = level.get('evidence', {}).get('pivot_confirmations')
-            prior_high = isinstance(anchors, list) and any(
-                isinstance(anchor, dict) and anchor.get('line_type') == 'resistance' for anchor in anchors)
             retest_broken = session_low < lower - buffer
-            if ((setup_stage == 'breakout_pullback' or prior_high)
-                    and not retest_broken and lower - buffer <= price <= upper * 1.005
+            if setup_stage != 'breakout_pullback':
+                retest = None
+            elif (not retest_broken and lower - buffer <= price <= upper * 1.005
                     and (retest is None or position != 'above')):
                 retest = sample
 
         pressure_above = (kind == 'resistance' and price >= upper + pressure_buffer
-                          and (opening is None or price >= opening) and above_vwap and tight_wick)
+                          and above_open and above_vwap and tight_wick
+                          and (breakout_floor is None or price >= breakout_floor))
         retest_above = (retest is not None and retest is not sample and not retest_broken
                         and position == 'above' and vwap is not None and above_vwap and tight_wick)
         streak = 1 + (old.get('above_streak', 0) if continuous else 0) if position == 'above' else 0
-        pressure_streak = 1 + (old.get('pressure_streak', 0) if continuous else 0) if pressure_above else 0
+        pressure_streak = 1 + (old.get('pressure_streak', 0) if continuous_pressure else 0) if pressure_above else 0
         retest_streak = 1 + (old.get('retest_streak', 0) if continuous else 0) if retest_above else 0
         current = {
             'signature': signature, 'position': before if position == 'buffer' else position,
@@ -299,15 +310,14 @@ def evaluate_snapshot(levels, quote, previous_state=None, *, trade_date, slot_ke
         state['levels'][key] = current
         event = None
         if slot_key >= '09:50':
-            if retest_streak >= CONTINUOUS_SAMPLES:
+            if retest_streak >= CONTINUOUS_SAMPLES and rebound_pass:
                 event, qualifying = 'breakout_pullback', retest
             elif (kind == 'resistance' and qualifying and not deep_after_approach
-                  and (retest is None or retest_broken) and pressure_streak >= CONTINUOUS_SAMPLES
-                  and (volume_evidence['prev_5d_avg_volume'] is None
-                       or volume_evidence['volume_pace'] == 'pace_matched')):
+                  and (retest is None or retest_broken) and pressure_streak >= CONTINUOUS_SAMPLES and volume_pass):
                 event = 'pressure_breakout'
             elif (kind == 'support' and qualifying and (retest is None or retest_broken)
-                  and streak >= CONTINUOUS_SAMPLES and above_vwap and wick is not None and wick <= .02):
+                  and streak >= CONTINUOUS_SAMPLES and rebound_pass
+                  and above_vwap and wick is not None and wick <= .02):
                 event = 'support_reclaim'
         if event and event not in current['emitted'] and not (
                 kind == 'support' and any(item in current['emitted'] for item in ('support_reclaim', 'breakout_pullback'))):
@@ -324,6 +334,7 @@ def evaluate_snapshot(levels, quote, previous_state=None, *, trade_date, slot_ke
                 'approach': qualifying['position'],
                 'breakout_sample': deepcopy(breakout) if event == 'breakout_pullback' else None,
                 'setup_stage': setup_stage,
+                'ma10': ma10,
                 'parameters': {'buffer_absolute': BUFFER_ABSOLUTE, 'buffer_ratio': BUFFER_RATIO,
                                'applied_buffer': buffer, 'inside_uses_original_bounds': True,
                                'pressure_buffer': pressure_buffer,

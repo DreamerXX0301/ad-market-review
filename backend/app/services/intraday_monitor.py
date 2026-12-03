@@ -1252,7 +1252,8 @@ def execute_capture(job):
             state = json.loads(old['state_json']) if old and old['config_revision'] == parameters['config']['revision'] else None
             evaluated = evaluate_snapshot(levels if eligible else [], quote, state, trade_date=day,
                                           slot_key=parameters['slot_key'], setup_stage=setup['setup_stage'],
-                                          prev_5d_avg_volume=cached[symbol].get('prev_5d_avg_volume'))
+                                          prev_5d_avg_volume=cached[symbol].get('prev_5d_avg_volume'),
+                                          ma10=cached[symbol].get('ma10'))
             if evaluated['unknowns']:
                 reasons = [item.get('reason', '盘中规则状态待核验') for item in evaluated['unknowns']]
                 level_unknowns[symbol] = list(dict.fromkeys([*level_unknowns[symbol], *reasons]))

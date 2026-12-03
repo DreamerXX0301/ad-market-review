@@ -495,6 +495,7 @@ def test_worker_confirms_once_and_weakness_and_later_recross_leave_read_card_unc
     assert event['volume_pace'] == 'pace_matched'
     evidence = event['sources'][0]['evidence']
     assert evidence['prev_5d_avg_volume'] and evidence['elapsed_ratio'] == 20 / 240
+    assert evidence['ma10'] == initial['ma10']
     assert breakout['event_count'] == 1
     assert env.client.get(BASE + '/events').json()['unread_count'] == 1
     assert env.client.get(BASE + '/events/read').status_code == 405

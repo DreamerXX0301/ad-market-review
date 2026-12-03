@@ -31,8 +31,11 @@ def classify_setup(levels, previous_close, ma10=None):
             and (ma10 is None or previous_close >= ma10)):
         stage = 'approaching_breakout'
         reason = '前收逼近压力区，且不低于MA10' if ma10 is not None else '前收逼近压力区，完整日线不足10日'
-    elif matches('support', lambda _, high: high * .995 <= previous_close <= high * 1.045):
-        stage, reason = 'breakout_pullback', '前收位于支撑上沿附近，观察回踩能否守稳'
+    elif (matches('support', lambda _, high: high * .995 <= previous_close <= high * 1.045)
+          and (ma10 is None or previous_close >= ma10)):
+        stage = 'breakout_pullback'
+        reason = ('前收位于支撑上沿附近，且不低于MA10' if ma10 is not None
+                  else '前收位于支撑上沿附近，完整日线不足10日')
     elif levels:
         stage, reason = 'range_oscillation', '已有关键位，暂未满足临近突破或突破回踩条件'
     else:
