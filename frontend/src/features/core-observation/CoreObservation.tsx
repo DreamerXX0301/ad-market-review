@@ -18,7 +18,7 @@ import { CandleChart } from "../../components/DeferredCharts";
 import { Empty, ErrorBox, Loading } from "../../components/UI";
 import type { StockNavigation } from "../../components/stockNavigation";
 import { useApi, usePageActive } from "../../lib/api";
-import { dateTime, num, percent } from "../../lib/format";
+import { dateTime, num, percent, tone } from "../../lib/format";
 import CorePoolEditor from "./CorePoolEditor";
 import CoreDiscoverySuggestions from "./CoreDiscoverySuggestions";
 import CoreSamplingSettings, {
@@ -1426,9 +1426,18 @@ export function CoreIntradayBoard({
       {!!data.items.length && (
         <div className="core-intraday-grid">
           {data.items.map((item) => {
-            const [label, tone] = intradayStatus[item.state];
+            const [label, statusTone] = intradayStatus[item.state];
             const level = item.key_level;
             const defense = item.defense_level;
+            const price = item.latest_sample?.latest_price;
+            const previous = item.latest_sample?.previous_close;
+            const change =
+              item.action_verification &&
+              finite(price) &&
+              finite(previous) &&
+              previous > 0
+                ? (price / previous - 1) * 100
+                : null;
             const second =
               item.mode === "holding" &&
               item.prior_high &&
@@ -1450,7 +1459,7 @@ export function CoreIntradayBoard({
                     <strong>{item.name}</strong>
                     <small>{item.instrument_id.slice(0, 6)}</small>
                   </span>
-                  <CoreStatusMark tone={tone}>{label}</CoreStatusMark>
+                  <CoreStatusMark tone={statusTone}>{label}</CoreStatusMark>
                 </span>
                 <span
                   className="core-intraday-card-quote"
@@ -1460,9 +1469,11 @@ export function CoreIntradayBoard({
                       : "尚无有效分钟样本"
                   }
                 >
-                  <b>{num(item.latest_sample?.latest_price, 2)}</b>
-                  {finite(item.distance_pct) && (
-                    <small title="距关键位">{percent(item.distance_pct)}</small>
+                  <b>{num(price, 2)}</b>
+                  {change != null && (
+                    <small className={tone(change)} title="较可核验前收">
+                      {percent(change)}
+                    </small>
                   )}
                   {item.primary_judgment && (
                     <span title="主判断">{item.primary_judgment}</span>
@@ -1470,7 +1481,16 @@ export function CoreIntradayBoard({
                 </span>
                 <span className="core-intraday-anchors">
                   {level && (
-                    <span title={`${level.source} · ${level.reference_date}`}>
+                    <span
+                      title={[
+                        level.source,
+                        level.reference_date,
+                        finite(item.distance_pct) &&
+                          `距关键位 ${percent(item.distance_pct)}`,
+                      ]
+                        .filter(Boolean)
+                        .join(" · ")}
+                    >
                       {item.mode === "holding" ? "保持" : "突破"}{" "}
                       <b>{num(level.price)}</b>
                     </span>
@@ -1869,7 +1889,11 @@ export function CoreObservationContent({
   return (
     <>
       {board && recap && data ? (
-        <details className="core-intraday-recap">
+        <details
+          key={date}
+          className="core-intraday-recap"
+          open={view.today === date}
+        >
           <summary>
             <strong>
               {view.today && view.today !== date ? "当日" : "今日"}盘中 5
@@ -1877,7 +1901,7 @@ export function CoreObservationContent({
             </strong>
             <span>
               采样 {data.items.filter((item) => item.latest_sample).length} 只 ·
-              已触发{" "}
+              曾触发{" "}
               {
                 data.items.filter(
                   (item) => item.confirmation || item.state === "triggered",

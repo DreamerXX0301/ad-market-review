@@ -560,8 +560,9 @@ def read_view(day=None):
         attention=attention_candidates(connection,selected,pool=pool)
         active = unavailable = None
         members = []
+        after_sampling = selected == current and observed.strftime('%H:%M') >= '15:05'
         replay = (intraday.replay_context(connection, selected, observed, session, VERSION)
-                  if session_closed or selected < current else None)
+                  if session_closed or selected < current or after_sampling else None)
         intraday_session = session
         if replay is not None:
             intraday_session, members = replay

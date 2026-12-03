@@ -281,7 +281,7 @@ worker在业务事务内重新核对冻结范围、自选保护和任务租约�
 - 状态与证据只在原盘后增量工作区复核或手动 `POST /tracking-rounds/review` 的短事务内保存，行情准备在事务外。轮次保留现有 `status`，列表和详情增加 `tracking_substate`（`normal/level_watch/resistance_watch`，结束时为 null）、`silent_watch`（触发日期及收盘、冻结区间、原剩余期限）、`level_unknown_date/level_unknown_reason`（最近一次未知）及 `ended_in_tracking_substate`。完整证据存在详情事件中，summary 与 browse 的轮次列表只返回小投影。
 - 状态事件沿用 `event_type=note`，使用 `event_code` 区分 `level_watch_started`、`level_recovered`、`resistance_watch_started`、`resistance_recovered`、`resistance_watch_to_level_watch`。事件接口的 `event_type` 也接受这些代码及启用审计代码。静默轮次在[盘中监控](intraday-monitor.md)的跟踪来源中排除。正常跟踪、静默与历史均保留原统计和入池锚点。
 
-关注池每10分钟盘中监控使用独立[盘中监控契约](intraday-monitor.md)，包含跟踪、自选、有效画线及已发布30日涨幅前1000的去重范围、采样状态机、单铃铛双页签、当前分类与板型/指标筛选、存储与清理。`GET /intraday-monitor/summary` 保留事件计数及最近5条事件，另提供当日去重股票计数与最近5只股票分组；`GET /intraday-monitor/events?date=&limit=&type=` 在服务端先筛提醒类型再截取，分别返回全日与筛选后计数，未知类型可单独筛选。页面按类型着色及筛选，5秒只读版本检查配合30秒详情、120秒总览兜底；铃铛仍30秒读取，不改变十分钟采样。盘中观察不改本节完整日K跟踪/提醒语义。
+关注池每10分钟盘中监控使用独立[盘中监控契约](intraday-monitor.md)，包含正常跟踪、自选、有效画线及已发布30日涨幅前1000的去重范围、形态评估设置、采样状态机与清理。`GET /intraday-monitor/summary` 保留事件计数及最近5条事件，另提供当日去重股票计数与最近5只股票分组。`GET /intraday-monitor/events?date=&limit=&type=` 在服务端先筛来源及信号再截取，分别返回全日与筛选后计数。页面默认筛有效机会，支持按形态进一步筛选。5秒只读版本检查配合30秒详情、120秒总览兜底，铃铛每30秒读取。完整日K跟踪和提醒继续沿用本节口径。
 
 盘中提醒默认按股票汇总当前已加载、已筛选事件，可展开逐次记录或切回逐条展示，并支持仅看未读。单条、本组和当前筛选结果均按实际展示的事件ID与逐条版本显式标已读，期间有新变化时以 stale 保持未读，不扩大到同股其他事件。行业概念搜索先匹配全部当前分类再显示最多8个候选，明确选择精确身份。“行业概念”页签承接原池内热点，默认看至少3只有效样本、整体偏强的前10组；可搜索、切强弱及查看全部，未知成员不补零、不冒称全涨，分类重叠不相加。行情方向统一涨强红、跌弱绿；金色警示、蓝色等待、灰色未知，报价已核验绿色仅为技术状态。以上均不新增采集。
 
@@ -435,7 +435,7 @@ PUT保留完整`noon/after_close={enabled,time}`与可选`expected_revision`；�
 
 ### 行情提醒铃铛与盘后日报
 
-`GET /watchlist/bell-summary`（`version=bell-opportunity-summary-v1`）在单个 SQLite 只读事务读取上海当天 `date`。盘中监控机会为 `pressure_breakout/support_reclaim`，未读为 `last_seen_at_ms>read_at_ms`。核心观察须已建立提醒流基线，只含 `watch` 级的 `core_5m_trigger` 和 `auction_comparison` 中证据状态为 `above_reference/positive_open` 的证券事件，未读由已读表判断。恢复副本等待 worker 建立基线期间，核心机会不纳入统计。返回 `monitor_enabled/core_sampling_enabled/core_health/core_stream_id`，健康状态独立于未读。
+`GET /watchlist/bell-summary`（`version=bell-opportunity-summary-v1`）在单个 SQLite 只读事务读取上海当天 `date`。盘中监控机会为 `pressure_breakout/breakout_pullback/support_reclaim`，并按[盘中监控契约](intraday-monitor.md#有效机会与回落)排除已回落记录，未读为 `last_seen_at_ms>read_at_ms`。核心观察须已建立提醒流基线，只含 `watch` 级的 `core_5m_trigger` 和 `auction_comparison` 中证据状态为 `above_reference/positive_open` 的证券事件，未读由已读表判断。恢复副本等待 worker 建立基线期间，核心机会不纳入统计。返回 `monitor_enabled/core_sampling_enabled/core_health/core_stream_id`，健康状态独立于未读。
 
 `stock_total` 和 `unread_stock_count` 按 `instrument_id` 对全天两类机会去重；`unread_stock_ids` 为完整去重未读股票 ID，供前端判断新增股票。最多返回 20 个 `stock_items`，按未读优先、`latest_at_ms` 降序和证券 ID 升序排列。每股含 `instrument_id/code/name/unread/unread_count/latest_at_ms/latest_price/change_pct/sources/signals/ack_tokens`，价、涨幅分别取最新已知的已保存信号证据，缺值为 null。每条信号含 `event_id/source/type/label/detail/at_ms/unread`；来源为 `core_observation` 或 `intraday_monitor`。
 

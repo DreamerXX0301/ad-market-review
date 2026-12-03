@@ -161,12 +161,20 @@ def automatic_baseline(symbol, rows, *, previous_day, calendar, snapshot,
     positions = {bar['date']: index for index, bar in enumerate(segment)}
     for zone in _observation_zones(segment, pivots, positions):
         kind = zone['line_type']
-        inside = zone['lower_price'] <= result['previous_close'] <= zone['upper_price']
+        lower, upper = zone['lower_price'], zone['upper_price']
+        inside = lower <= result['previous_close'] <= upper
         proof = {'algorithm': ZONE_ALGORITHM, 'snapshot_id': snapshot, 'zone': zone,
                  'reference_inside': inside, 'window_start': segment[0]['date'],
                  'window_end': previous_day, 'pivot_confirmations': [deepcopy(pivot) for pivot in pivots
                      if positions[pivot['date']] >= len(segment) - 60
-                     and zone['lower_price'] <= pivot['price'] <= zone['upper_price']]}
+                     and lower <= pivot['price'] <= upper]}
+        if kind == 'support' and result['previous_close'] >= upper + level_buffer(lower, upper):
+            recent = segment[-60:]
+            crossing = next((right for left, right in reversed(list(zip(recent, recent[1:])))
+                             if left['close'] <= upper < right['close']), None)
+            if crossing and any(pivot['line_type'] == 'resistance' and pivot['confirmed_on'] < crossing['date']
+                                for pivot in proof['pivot_confirmations']):
+                proof['prior_breakout'] = {'date': crossing['date'], 'close': crossing['close']}
         result['levels'].append({
             'key': 'zone:' + digest([symbol, previous_day, proof]), 'kind': kind,
             'source_kind': 'automatic_zone', 'source_id': f'zone:{kind}', 'revision': 1,

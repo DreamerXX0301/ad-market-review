@@ -1617,7 +1617,20 @@ export default function IntradayMonitor({
               />
             )}
             {view !== "settings" && view !== "core" && (
-              <div className="intraday-monitor-filter-area">
+              <details className="intraday-monitor-filter-area">
+                <summary>
+                  板型与指标筛选
+                  <span>
+                    {filters.board === "all"
+                      ? "全部板型"
+                      : (boardLabels[filters.board] ?? "板型待核验")}
+                    {(filters.min ||
+                      filters.max ||
+                      filters.unknown === "only") &&
+                      ` · ${metricLabels[filters.metric]}已筛选`}
+                    {filterIssue && " · 检查筛选范围"}
+                  </span>
+                </summary>
                 <div className="intraday-monitor-filter-controls">
                   <label>
                     板型
@@ -1730,7 +1743,7 @@ export default function IntradayMonitor({
                   {chartAsOf || "待核验"}
                   。涨幅筛选优先使用当日正式收盘，发布前使用最新盘中采样。“—”保持未知。
                 </p>
-              </div>
+              </details>
             )}
             {view === "events" && (
               <>

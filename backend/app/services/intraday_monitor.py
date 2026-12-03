@@ -247,7 +247,7 @@ def save_settings(payload):
                 raise HTTPException(409, '30日榜前1000范围尚未完成本地准备，请等待唯一worker就绪')
         new = {key: payload[key] for key in ('enabled', 'scopes', 'manual_enabled', 'automatic_enabled')}
         new['legacy_core_plan'] = payload.get('legacy_core_plan', old['legacy_core_plan'])
-        new['setup_modes'] = [mode for mode in SETUP_MODES if mode in payload.get('setup_modes', SETUP_MODES)]
+        new['setup_modes'] = [mode for mode in SETUP_MODES if mode in payload.get('setup_modes', old['setup_modes'])]
         new.update(interval_minutes=10, revision=old['revision'])
         if new != old:
             new['revision'] += 1
@@ -579,8 +579,10 @@ def _faded_signals(connection, day, observed_now_ms, *, states=None):
         if weak_since is None and weakness.get('slot_key') in SLOTS:
             weak_since = int(datetime.fromisoformat(f"{day}T{weakness['slot_key']}:00+08:00").timestamp() * 1000)
         weak_codes = {'pressure_fallback', 'support_breakdown'} if breakout else {'support_breakdown'}
-        if price < threshold or (weakness.get('code') in weak_codes and type(weak_since) is int
-                                 and event['last_seen_at_ms'] < weak_since <= stamp):
+        weak_price = weakness.get('reference_price')
+        if price < threshold or (weakness.get('code') in weak_codes and finite(weak_price)
+                                 and event['lower_price'] <= weak_price <= event['upper_price']
+                                 and type(weak_since) is int and event['last_seen_at_ms'] < weak_since <= stamp):
             faded[event['event_id']] = '已回落关键位下' if breakout else '已跌破支撑下沿'
     return faded
 
@@ -736,7 +738,6 @@ def read_summary(event_type=None):
         raise HTTPException(422, '盘中提醒类型无效')
     at = now_china()
     day = at.date().isoformat()
-    event_type = event_type or 'active_strength'
     with connect() as connection:
         connection.execute('BEGIN')
         config = _config(connection)

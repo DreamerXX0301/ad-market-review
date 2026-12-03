@@ -206,7 +206,11 @@ export type CoreIntradayItem = {
   action_verification:
     "previous_close_agreement" | "company_action_coverage" | null;
   confirmation?: CoreRecord | null;
-  latest_sample: { latest_price: number; slot_key: string } | null;
+  latest_sample: {
+    latest_price: number;
+    previous_close?: number | null;
+    slot_key: string;
+  } | null;
   distance_pct: number | null;
   state: "waiting" | "triggered" | "invalidated_today" | "unverified";
   reason: string | null;

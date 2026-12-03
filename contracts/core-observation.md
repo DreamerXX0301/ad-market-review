@@ -109,7 +109,7 @@ worker冻结池成员修订、行情head、发布回执与来源指纹，事务�
 
 `core_observation_runtime.idle_maintenance()` 在已授权调度及claim后、队列仍空的唯一worker空闲分支运行。每60秒廉价核查head、池/event修订、发布回执、分类、停牌源stat及缓存指纹；未变不重建全市场发现。有queued/running任务或业务锁立即退出，guard在每步及最终SQLite提交内复核，完成时再查新维护，不能吞掉并发变更。先冻结事实，再以短事务同步自动账本；最多两轮本地重建，guard只接受本事务精确before/after修订向量，不把并发人工改动当作自身写入。
 
-09:25—15:05保护期不冷扫描全情绪、完整排名或长历史指标。只复用same-head且源/算法/归类匹配、实际CAS已核验的物化背景；未预热为pending/unknown。小池最多200只，保护时段试采名单最多5只优先，仅读最近31市场日及动作证据；其余候选在非保护时段按5只一批完整评估；长期指标只有完整同源缓存匹配才复用，否则null。来源核验仍沿用既有签名感知的不可变SHA闭包检查，不承诺冷盘IO或实盘延迟。
+09:25—15:05保护期不冷扫描全情绪、完整排名或长历史指标。发现复用同一行情代际且来源、算法、归类匹配并已核验CAS的物化背景，未预热时保留pending/unknown。候选评估版本为 `core-candidate-evaluation-v3`，保护期内优先读5只重点采样对象，并每25只一批读取整个候选池（最多200只）的最近65个市场交易日及公司行动证据。日期、来源、正成交量及可比性条件仍须核验。长历史指标仅复用匹配缓存，未预热保留null。非保护时段每5只一批完整评估。旧版可替换运行投影由worker按评估版本重新准备，历史留存仍按原证据读取。来源核验沿用不可变SHA闭包检查，分钟试采仍最多5只。
 
 完整发现及长历史预热放非保护空闲；同head无新维护时只准备一次。试采启用时，本地准备还让开每分钟00—19秒接收窗和50秒后的下一分钟边界。此让位是调度余量，不是硬实时抢占或时效承诺。`preparation` 是只读运维投影，和sampling、close_result分开。
 
@@ -158,7 +158,7 @@ HTTP读取、刷新、展开、检查revision均不取行情或标记成交。�
 
 ## 5分钟日线关键位观察（`core-observation-5m-v1`）
 
-`GET /core-observation` 顶层 `intraday_5m` 返回 `version,date,basis_date,session_plan_id,latest_window_end,replay,items`。每项含 `candidate_id,instrument_id,name,primary_judgment,mode,key_level,defense_level,prior_high,latest_sample,distance_pct,window_end,window_state,close_5m,state,reason,confirmation,action_verification`。实时看板最多5只当日采样对象，采样关闭或名单为空时取最多5只主板重点。收盘已发布或查看历史日时，使用该日最后一个通过冻结参数核验的成功/部分成功批次名单，并匹配采样时已发布且行情代际相同的当日计划。历史回放不套用现行配置。此时 `replay=true`，每股取该日截至该股最后一个有有效留存样本的已收口窗口，仍保留中间缺档。看板的 `latest_window_end` 取各股最大值。价位为元，`distance_pct` 是百分数。参照包含 `price,source,reference_date`。该投影只读当日 SQLite 计划与样本。
+`GET /core-observation` 顶层 `intraday_5m` 返回 `version,date,basis_date,session_plan_id,latest_window_end,replay,items`。每项含 `candidate_id,instrument_id,name,primary_judgment,mode,key_level,defense_level,prior_high,latest_sample,distance_pct,window_end,window_state,close_5m,state,reason,confirmation,action_verification`。实时看板最多5只当日采样对象，采样关闭或名单为空时取最多5只主板重点。收盘已发布、当日15:05后或查看历史日时，使用该日最后一个通过冻结参数核验的成功/部分成功批次名单，并匹配采样时已发布且行情代际相同的当日计划。历史回放不套用现行配置。此时 `replay=true`，每股取该日截至该股最后一个有有效留存样本的已收口窗口，仍保留中间缺档。看板的 `latest_window_end` 取各股最大值。价位为元，`distance_pct` 是百分数。参照包含 `price,source,reference_date`。该投影只读当日 SQLite 计划与样本。
 
 - 48个窗口结束于09:35至11:30和13:05至15:00，每5分钟一个。窗口按结束时刻或最后一分钟批次采样成功/部分成功时收口。取窗口内最后一条有效原价；无样本的收口窗为 `unknown`，`close_5m=null`，中断连续确认。午休前后分开计连续窗口。
 - 日线锚来自严格前一交易日的 `session_plan`。冻结依据日至观察日区间的公司行动检查，复用该代际本地行动表，并将分钟样本的扶摇原价前收与冻结收盘在0.005元内对账。行动资料未知、区间出现行动或原价前收不一致时显示「除权或公司行动待核验」。显式有检查的计划须核验日期、行动覆盖与行动列表。`action_verification=company_action_coverage` 表示检查及报价前收核验通过。旧计划缺少该字段时，仅在原价前收与冻结收盘对账通过后评估，标记 `previous_close_agreement`；不匹配或缺有效前收时保持待核验。计划候选和摘要均未保存对应主判断时，使用该候选留存的同日证据重新派生。
@@ -187,11 +187,11 @@ list与summary包含 `date/today/server_now_ms/stream_id/latest_sequence/total/u
 
 - 候选投影增加`system_observation_priority`、`attention_assessment`和`attention_order`。assessment区分focus/candidate/risk/insufficient，保留依据日、理由、缺数时保留旧判断的说明；manual原研究字段不被系统改写，手工focus标签不授予系统重点。attention_order按有据修复、加速、结构保持、缺数保留、候补排列，同类代码稳定破同，不是强度评分或市场核心认证。
 - `attention_selection`显示首页/分钟各5的独立限制及全池状态数量。`sampling.selection_exclusions`给每只未采样原因；分钟满额不产生重点退出提醒，逻辑重点变更独立留存。旧fixed授权不扩大。
-- 唯一worker在非保护时段按5只批次评估全池，保护时段仅对最多5只优先对象加载31日；其余身份保留pending，不把保护时段的局部资料当完整评估。已核背景可复用。API读取只用SQLite，不取行情、不推进评估、不打开worker分析库。
+- 唯一worker在保护时段按上文有界读取全池近期行情，非保护时段准备长历史指标。已核背景可复用。API只读已发布投影，取行情和推进评估由worker负责。
 - `candidate.classification`含行业/概念来源代码、归属依据日、来源快照日、成员观测日与覆盖状态。只用指定日留存目录，不用较新快照回填；归属缺档只让归属unknown，不清空已核报价。概要可隐藏交易资格标签，完整items仍可展开。
 - 卡片价格与涨幅使用同一quote/basis；不能解析研究理由里的数字充作报价。`close_summary`按日线阶段、板况原件和量能分别说明，不由收涨停推定大烂板、秒板或盘中承接。市场情绪与个股阶段独立。
 - 完整价位证伪集中存analysis.falsification（背景为basis_analysis）；plan通过falsification_reference引用，不重复大段证据。plan.peers只列4个固定对照，peer_count/peers_truncated说明范围，完整组仍在directions及peer_group可查。
-- `auction`与独立`GET /auction`返回所选日plans/results及真实已生成的next_plans。`GET/PUT /auction/settings`使用独立配置和expected_revision/expected_auction_revision，默认关闭，最多跟随5只；不改原全局竞价开关。触发、确认、失效按有来源的price/percent/volume/direction/minute_hold/data_availability分类条件成对展示，终态对照保留met/not_met/unknown与原依据。
+- `auction`与独立`GET /auction`返回所选日plans/results及真实已生成的next_plans。`GET/PUT /auction/settings`使用独立配置和expected_revision/expected_auction_revision，默认关闭，最多跟随5只。启用自动盘中观察时，用户可明确勾选并保存核心竞价联动，页面按独立修订提交竞价授权，单项失败显示保存结果。该授权不改原全局竞价开关。触发、确认、失效按有来源的price/percent/volume/direction/minute_hold/data_availability分类条件成对展示，终态对照保留met/not_met/unknown与原依据。
 - 具体竞价冻结、同股同形态真实历史Q25–Q75研究范围、无样本时结构门槛及结果提醒遵循[竞价契约](auction-snapshots.md)。历史不足不写固定+3/+6%预测；9:30开盘价不作为9:25终态，缺终态只提醒资料状态。标准恢复将核心竞价enabled置false并递增授权修订，原不可变预案和结果保留。
 
 

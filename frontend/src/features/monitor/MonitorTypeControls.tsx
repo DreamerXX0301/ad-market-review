@@ -34,6 +34,8 @@ export function MonitorTypeBadge({
 
 export function MonitorSignalPrice({ row }: { row: Row }) {
   const status = row.signal_status;
+  const priceKnown =
+    typeof row.today_price === "number" && Number.isFinite(row.today_price);
   return (
     <div className="monitor-signal-price">
       <span>
@@ -51,7 +53,7 @@ export function MonitorSignalPrice({ row }: { row: Row }) {
           className={`monitor-type-badge monitor-type-tone-${status === "active" ? "up" : "down"}`}
           title={row.signal_status_reason || undefined}
         >
-          {status === "active" ? "仍站稳" : "已回落"}
+          {status === "faded" ? "已回落" : priceKnown ? "仍站稳" : "报价待核验"}
         </span>
       ) : null}
     </div>

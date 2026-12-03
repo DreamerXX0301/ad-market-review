@@ -251,11 +251,21 @@
   line-height: 1.7;
 }
 .intraday-monitor-filter-area {
-  padding: 14px 18px;
+  padding: 9px 18px;
   border-bottom: 1px solid var(--border-soft);
   background: color-mix(in srgb, var(--surface2) 55%, var(--surface));
 }
+.intraday-monitor-filter-area > summary {
+  cursor: pointer;
+  font-size: var(--workbench-type-label, 13px);
+}
+.intraday-monitor-filter-area > summary span {
+  margin-inline-start: 10px;
+  color: var(--muted);
+  font-size: var(--workbench-type-caption, 11px);
+}
 .intraday-monitor-filter-controls {
+  margin-top: 10px;
   display: grid;
   grid-template-columns:
     minmax(110px, 0.8fr) minmax(180px, 1.3fr) repeat(2, minmax(95px, 0.6fr))

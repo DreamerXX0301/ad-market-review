@@ -210,6 +210,11 @@ def test_post_close_and_historical_replay_follow_the_sampled_roster(alert_env, m
     assert read(env)['items'][0]['evidence']['action_verification'] == 'previous_close_agreement'
 
     set_clock(env, '18:00:00')
+    before_daily_publish = env.client.get('/api/v1/core-observation').json()
+    assert before_daily_publish['kind'] == 'session_plan'
+    assert before_daily_publish['intraday_5m']['replay'] is True
+    assert before_daily_publish['intraday_5m']['items'] == [live]
+
     env.head.update(business_date=env.day, market_snapshot_id='closing-market', primary_snapshot_id='closing-primary')
     # Retire the sampled member and disable the live roster after sampling.
     revise(env, 'archived')

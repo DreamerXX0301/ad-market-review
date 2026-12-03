@@ -267,14 +267,16 @@ def evaluate_snapshot(levels, quote, previous_state=None, *, trade_date, slot_ke
         deep_after_approach = old.get('deep_after_approach', False)
         retest_broken = old.get('retest_broken', False)
         pressure_buffer = max(.02, upper * .003)
+        retest_floor = upper - buffer
         if kind == 'resistance':
             new_low_below = (low is not None and low < lower - buffer
                              and (prior_low is None or low < prior_low))
             fell_below = new_low_below or position == 'below' and before in ('inside', 'above')
             deep_after_approach |= bool(qualifying and fell_below)
-            retest_broken |= bool(breakout and fell_below)
+            new_low_below_retest = low is not None and low < retest_floor and (prior_low is None or low < prior_low)
+            retest_broken |= bool(breakout and (price < retest_floor or new_low_below_retest))
             if (breakout and not retest_broken and retest is None
-                    and lower - buffer <= price <= upper * 1.006
+                    and retest_floor <= price <= upper * 1.006
                     and price < breakout['quote']['latest_price']):
                 retest = sample
             if (breakout is None and position == 'above' and high is not None and high >= upper * 1.006
@@ -285,10 +287,10 @@ def evaluate_snapshot(levels, quote, previous_state=None, *, trade_date, slot_ke
         else:
             if position == 'inside':
                 qualifying = sample
-            retest_broken = session_low < lower - buffer
-            if setup_stage != 'breakout_pullback':
+            retest_broken = session_low < retest_floor
+            if setup_stage != 'breakout_pullback' or not level.get('evidence', {}).get('prior_breakout'):
                 retest = None
-            elif (not retest_broken and lower - buffer <= price <= upper * 1.005
+            elif (not retest_broken and retest_floor <= price <= upper * 1.005
                     and (retest is None or position != 'above')):
                 retest = sample
 
@@ -312,8 +314,8 @@ def evaluate_snapshot(levels, quote, previous_state=None, *, trade_date, slot_ke
         if slot_key >= '09:50':
             if retest_streak >= CONTINUOUS_SAMPLES and rebound_pass:
                 event, qualifying = 'breakout_pullback', retest
-            elif (kind == 'resistance' and qualifying and not deep_after_approach
-                  and (retest is None or retest_broken) and pressure_streak >= CONTINUOUS_SAMPLES and volume_pass):
+            elif (kind == 'resistance' and qualifying and not deep_after_approach and not retest_broken
+                  and retest is None and pressure_streak >= CONTINUOUS_SAMPLES and volume_pass):
                 event = 'pressure_breakout'
             elif (kind == 'support' and qualifying and (retest is None or retest_broken)
                   and streak >= CONTINUOUS_SAMPLES and rebound_pass

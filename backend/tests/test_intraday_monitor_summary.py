@@ -45,7 +45,9 @@ def test_bell_stock_summary_covers_all_events_without_stock_history(monitored, m
     monkeypatch.setattr(service, 'get_market', forbidden)
     monkeypatch.setattr(service, '_names', forbidden)
     monkeypatch.setattr(service, '_decorate', forbidden)
-    response = env.client.get(BASE + '/summary')
+    full = env.client.get(BASE + '/summary').json()
+    assert (full['total'], full['stock_total']) == (10, 8)
+    response = env.client.get(BASE + '/summary?type=active_strength')
     assert response.status_code == 200
     result = response.json()
     assert result['date'] == env.day
@@ -76,17 +78,18 @@ def test_bell_stock_summary_keeps_old_event_projection_and_event_id_ties(monitor
         insert_event(connection, 'a-tied', '600001.SH', env.day, stamp,
                      kind='support_breakdown', name='次序A')
         legacy = service._events(connection, env.day, 5, 'active_strength')
-    result = env.client.get(BASE + '/summary').json()
+    path = BASE + '/summary?type=active_strength'
+    result = env.client.get(path).json()
     assert result['items'] == legacy['items']
     assert result['all_total'] == 2 and result['total'] == 1
     assert result['stock_total'] == result['unread_stock_count'] == 1
     assert result['stock_items'][0]['latest_event_id'] == 'b-tied'
     assert result['stock_items'][0]['name'] == '次序B'
     env.client.post(BASE + '/events/read', json={'event_ids': ['a-tied']}).raise_for_status()
-    partial = env.client.get(BASE + '/summary').json()
+    partial = env.client.get(path).json()
     assert partial['unread_count'] == 1 and partial['unread_stock_count'] == 1
     env.client.post(BASE + '/events/read', json={'event_ids': ['b-tied']}).raise_for_status()
-    read = env.client.get(BASE + '/summary').json()
+    read = env.client.get(path).json()
     assert read['stock_total'] == 1 and read['unread_stock_count'] == 0
     assert read['stock_items'][0]['event_count'] == 1
 

@@ -1,10 +1,14 @@
 .monitor-event-topic-summary {
-  display: grid;
-  gap: 4px;
   min-width: 0;
   padding: 10px 18px;
   border-bottom: 1px solid var(--border-soft);
   font-size: var(--workbench-type-label, 13px);
+}
+.monitor-event-topic-summary > summary {
+  cursor: pointer;
+}
+.monitor-event-topic-summary[open] > summary {
+  margin-bottom: 4px;
 }
 .monitor-event-topic-summary p {
   margin: 0;

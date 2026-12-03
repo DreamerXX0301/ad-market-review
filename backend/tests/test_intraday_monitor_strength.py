@@ -39,7 +39,7 @@ def test_strength_scope_matches_events_counts_groups_and_preserves_all_events(mo
     }).raise_for_status()
     after = env.client.get(BASE + '/summary', params={'type': 'strength'}).json()
     assert after['unread_count'] == after['unread_stock_count'] == 0
-    assert env.client.get(BASE + '/summary').json()['unread_count'] == 0
+    assert env.client.get(BASE + '/summary').json()['unread_count'] == 4
     with core.connect() as db:
         persisted = [tuple(row) for row in db.execute('SELECT * FROM intraday_monitor_event ORDER BY event_id')]
     assert len(persisted) == len(before) == 6
@@ -63,8 +63,8 @@ def test_status_filters_use_later_samples_before_limit_and_keep_immutable_events
         retained = quote(env.day, stamp, symbol='600004.SH', latest_price=12)
         save_state(c, env.day, {**retained, 'valid': False}, symbol='600004.SH')
         c.execute('UPDATE intraday_monitor_state SET state_json=? WHERE instrument_id=?',
-                  (core.dumps({'last_quote': retained, 'weakness': {'code': 'pressure_fallback',
-                                                                   'observed_at_ms': stamp}}), '600004.SH'))
+                      (core.dumps({'last_quote': retained, 'weakness': {'code': 'pressure_fallback',
+                            'reference_price': 11, 'observed_at_ms': stamp}}), '600004.SH'))
     for key, expected in {'active_strength': 1, 'breakout_only': 0, 'support_only': 1, 'faded_or_weak': 5}.items():
         for scope in ('day', 'recent'):
             result = env.client.get(BASE + '/events', params={'type': key, 'scope': scope, 'limit': 1}).json()
@@ -78,4 +78,9 @@ def test_status_filters_use_later_samples_before_limit_and_keep_immutable_events
     assert {row['signal_status'] for row in faded} == {'faded', 'weak'}
     assert {row['signal_status_reason'] for row in faded} == {'已回落关键位下', '已跌破支撑下沿', None}
     assert all(row['latest_price'] == 10.5 and row['unread'] for row in faded)
-    assert env.client.get(BASE + '/summary').json()['unread_count'] == 1
+    assert env.client.get(BASE + '/summary?type=active_strength').json()['unread_count'] == 1
+    with core.connect() as c:
+        c.execute('UPDATE intraday_monitor_state SET state_json=? WHERE instrument_id=?',
+                  (core.dumps({'last_quote': retained, 'weakness': {'code': 'pressure_fallback',
+                        'reference_price': 13, 'observed_at_ms': stamp}}), '600004.SH'))
+    assert env.client.get(BASE + '/summary?type=active_strength').json()['unread_count'] == 2

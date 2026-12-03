@@ -151,8 +151,8 @@ export default function MonitorEventTopicSummary({
   );
   if (!groups.industry.length && !groups.concept.length) return null;
   return (
-    <section className="monitor-event-topic-summary" aria-label="行业概念速览">
-      <p>当前筛选个股平均涨幅</p>
+    <details className="monitor-event-topic-summary">
+      <summary>行业概念速览 · 当前筛选个股平均涨幅</summary>
       {lanes.map(([kind, label]) => {
         const lane = groups[kind];
         if (!lane.length) return null;
@@ -238,6 +238,6 @@ export default function MonitorEventTopicSummary({
           </ul>
         </div>
       )}
-    </section>
+    </details>
   );
 }

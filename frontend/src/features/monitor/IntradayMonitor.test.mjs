@@ -627,8 +627,12 @@ try {
   result = render();
   assert.match(result.html, /尚未采样/);
   assert.match(result.html, /当前来源和类型共 2 条 · 今日全部 2 条/);
-  assert.doesNotMatch(
+  assert.match(
     result.html,
+    /<details class="intraday-monitor-filter-area"><summary>板型与指标筛选/,
+  );
+  assert.doesNotMatch(
+    result.html.split('class="intraday-monitor-compact-table intraday-monitor-events-table"')[1] ?? "",
     /<details/,
     "table cells do not expand row height",
   );

@@ -1618,7 +1618,8 @@ const boardHtml = render(ui.CoreIntradayBoard, {
         mode: "breakout",
         key_level: { price: 12.35, source: "日线主判断", reference_date: day },
         defense_level: { price: 11.45, source: "结构", reference_date: day },
-        latest_sample: { latest_price: 12.6, slot_key: "09:44" },
+        latest_sample: { latest_price: 12.6, previous_close: 12, slot_key: "09:44" },
+        action_verification: "company_action_coverage",
         distance_pct: 2.0243,
         state: "triggered",
       },
@@ -1639,8 +1640,9 @@ assert.match(boardHtml, /09:45 窗口已收口/);
 assert.match(boardHtml, /aria-pressed="true"/);
 assert.match(
   visibleText(boardHtml),
-  /已触发.*12\.60\+2\.02%修复保持突破 12\.35防守 11\.45/,
+  /已触发.*12\.60\+5(?:\.00)?%修复保持突破 12\.35防守 11\.45/,
 );
+assert.match(boardHtml, /距关键位 \+2\.02%/);
 assert.match(boardHtml, /除权或公司行动待核验/);
 
 const level = (price) => ({
@@ -1714,7 +1716,7 @@ const closedLayout = render(ui.CoreObservationContent, {
 });
 assert.match(
   closedLayout,
-  /^<details class="core-intraday-recap"><summary>.*当日盘中 5 分钟采样复盘.*采样 1 只 · 已触发 1 只/,
+  /^<details class="core-intraday-recap"><summary>.*当日盘中 5 分钟采样复盘.*采样 1 只 · 曾触发 1 只/,
 );
 assert.match(
   closedLayout,

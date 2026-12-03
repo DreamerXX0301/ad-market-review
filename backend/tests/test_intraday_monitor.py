@@ -229,7 +229,7 @@ def test_default_get_settings_and_refresh_never_collect_or_create_jobs(monitored
     assert env.market.history_calls == [] and env.market.action_calls == []
 
 
-def test_setup_modes_roundtrip_and_legacy_put_defaults_to_all_modes(monitored):
+def test_setup_modes_roundtrip_and_legacy_put_keeps_saved_modes(monitored):
     env = monitored
     for modes in (None, ['no_setup'], ['breakout_pullback', 'breakout_pullback'], [[]]):
         response = env.client.put(BASE + '/settings', json=payload(env, enabled=False, setup_modes=modes))
@@ -237,7 +237,7 @@ def test_setup_modes_roundtrip_and_legacy_put_defaults_to_all_modes(monitored):
     narrowed = enable(env, enabled=False, setup_modes=['breakout_pullback'])
     assert narrowed['setup_modes'] == ['breakout_pullback']
     assert env.client.get(BASE).json()['settings'] == narrowed
-    assert enable(env, enabled=False)['setup_modes'] == list(price_levels.SETUP_MODES)
+    assert enable(env, enabled=False) == narrowed
     assert env.source.calls == []
 
 

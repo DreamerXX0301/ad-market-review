@@ -90,7 +90,7 @@ def test_pressure_pulse_has_no_card_and_fallback_is_silent_until_recovery():
     first = step(levels, 9.8, '09:30')
     pulse = step(levels, 10.2, '09:40', first['state'])
     assert types(pulse) == []
-    fallback = step(levels, 10, '09:50', pulse['state'])
+    fallback = step(levels, 10.05, '09:50', pulse['state'])
     assert types(fallback) == []
     assert fallback['state']['weakness']['code'] == 'pressure_fallback'
     recovered = step(levels, 10.2, '10:00', fallback['state'])
@@ -99,6 +99,16 @@ def test_pressure_pulse_has_no_card_and_fallback_is_silent_until_recovery():
     assert types(confirmed) == [('breakout_pullback', 'observed')]
     assert confirmed['observations'][0]['title'] == '突破回踩企稳'
     assert types(step(levels, 10.4, '10:20', confirmed['state'])) == []
+
+def test_retest_below_prior_high_cannot_reappear_as_a_fresh_breakout():
+    zone = level('resistance', lower=9.9, upper=10.05)
+    state = None
+    for slot, price in [('09:30', 10.02), ('09:40', 10.20), ('09:50', 10.01),
+                        ('10:00', 10.20), ('10:10', 10.30)]:
+        result = step([zone], price, slot, state)
+        assert types(result) == []
+        state = result['state']
+    assert state['levels'][zone['key']]['retest_broken']
 
 
 def test_latest_valid_sample_can_mark_weakness_after_gap_without_confirming_opportunity():
@@ -183,16 +193,19 @@ def test_volume_pace_filters_confirmation_when_average_is_known(volume, average,
     ('support', 'breakout_pullback', 'breakout_pullback'),
     ('support', 'range_oscillation', 'support_reclaim'),
 ])
-def test_capture_confirms_after_two_recovery_samples_and_support_anchor_alone_is_not_a_pullback(kind, stage, expected):
-    proof = {'pivot_confirmations': [{'line_type': 'resistance'}]}
+@pytest.mark.parametrize('has_prior_breakout', [True, False])
+def test_capture_confirms_after_two_recovery_samples_and_requires_a_prior_breakout_for_support(kind, stage, expected, has_prior_breakout):
+    proof = {'prior_breakout': {'date': '2026-11-30', 'close': 10.08}} if has_prior_breakout else {}
+    if kind == 'support' and not has_prior_breakout:
+        expected = 'support_reclaim'
     zone = level(kind, lower=10, upper=10.05, evidence=proof)
     state = None
     for index, (slot, price, high, low, vwap) in enumerate([
             ('09:30', 10.15, 10.15, 10.10, 10.125),
-            ('09:40', 10.04, 10.15, 10.01, 10.10),
-            ('09:50', 10.15, 10.16, 10.01, 10.12),
-            ('10:00', 10.20, 10.20, 10.01, 10.13),
-            ('10:10', 10.21, 10.21, 10.01, 10.14),
+            ('09:40', 10.04, 10.15, 10.04, 10.10),
+            ('09:50', 10.15, 10.16, 10.04, 10.12),
+            ('10:00', 10.20, 10.20, 10.04, 10.13),
+            ('10:10', 10.21, 10.21, 10.04, 10.14),
     ]):
         volume = 100 * (index + 1)
         result = step([zone], price, slot, state, setup_stage=stage, ma10=10.06, average=2000,
@@ -221,14 +234,14 @@ def test_capture_confirms_after_two_recovery_samples_and_support_anchor_alone_is
     pytest.param(10.08, 10.12, 10.22, 400, id='below-ma10'),
 ])
 def test_rebound_gate_blocks_confirmation_and_rechecks_on_next_sample(kind, stage, expected, previous, opening, ma10, volume):
-    zone = level(kind, lower=10, upper=10.05)
+    zone = level(kind, lower=10, upper=10.05, evidence={'prior_breakout': {'date': '2026-11-30', 'close': 10.08}})
     state = None
     for slot, price, low, cumulative in [
         ('09:30', 10.15, 10.10, 40),
-        ('09:40', 10.04, 10.01, 50),
-        ('09:50', 10.15, 10.01, 60),
-        ('10:00', 10.20, 10.01, volume),
-        ('10:10', 10.50, 10.01, 500),
+        ('09:40', 10.04, 10.04, 50),
+        ('09:50', 10.15, 10.04, 60),
+        ('10:00', 10.20, 10.04, volume),
+        ('10:10', 10.50, 10.04, 500),
     ]:
         result = step([zone], price, slot, state, setup_stage=stage, ma10=ma10, average=2000,
                       high=max(opening, 10.15, price), low=low, open=opening, previous_close=previous,
@@ -238,7 +251,7 @@ def test_rebound_gate_blocks_confirmation_and_rechecks_on_next_sample(kind, stag
 
 
 def test_support_retest_retained_without_the_selected_stage_is_reclassified():
-    zone = level('support', lower=10, upper=10.05)
+    zone = level('support', lower=10, upper=10.05, evidence={'prior_breakout': {'date': '2026-11-30', 'close': 10.08}})
     touch = step([zone], 10.04, '09:30', setup_stage='breakout_pullback')
     recovered = step([zone], 10.15, '09:40', touch['state'], setup_stage='breakout_pullback')
     assert recovered['state']['levels'][zone['key']]['retest_streak'] == 1
