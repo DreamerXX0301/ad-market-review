@@ -49,22 +49,16 @@ def test_bell_stock_summary_covers_all_events_without_stock_history(monitored, m
     assert response.status_code == 200
     result = response.json()
     assert result['date'] == env.day
-    assert result['total'] == 10 and result['unread_count'] == 3
+    assert result['all_total'] == 10 and result['all_unread_count'] == 3
+    assert result['total'] == 6 and result['unread_count'] == 1
     assert len(result['items']) == 5
-    assert result['stock_total'] == 8 and result['unread_stock_count'] == 2
+    assert result['stock_total'] == 6 and result['unread_stock_count'] == 1
     assert [row['instrument_id'] for row in result['stock_items']] == [
-        '600001.SH', '600002.SH', '600003.SH', '600004.SH', '600005.SH']
-    first, second = result['stock_items'][:2]
-    assert first == {'instrument_id': '600001.SH', 'name': '最新名称', 'code': '600001',
-                     'event_count': 3, 'unread_count': 2, 'last_seen_at_ms': stamp,
-                     'latest_event_id': 'a-new', 'types': [
-                         {'type': 'risk_breakdown', 'title': service.TITLES['risk_breakdown'],
-                          'count': 2, 'unread_count': 1},
-                         {'type': 'support_breakdown', 'title': service.TITLES['support_breakdown'],
-                          'count': 1, 'unread_count': 1}]}
-    assert second['types'] == [{'type': 'future_observation', 'title': 'future_observation',
-                               'count': 1, 'unread_count': 0}]
-    assert second['unread_count'] == 0
+        '600003.SH', '600004.SH', '600005.SH', '600006.SH', '600007.SH']
+    assert set(result['type_counts']) >= {'breakout_pullback', 'support_reclaim'}
+    assert [item['type'] for item in result['items']] == ['support_reclaim'] * 5
+    assert result['stock_items'][0]['types'] == [
+        {'type': 'support_reclaim', 'title': service.TITLES['support_reclaim'], 'count': 1, 'unread_count': 0}]
     for group in result['stock_items']:
         assert sum(item['count'] for item in group['types']) == group['event_count']
         assert sum(item['unread_count'] for item in group['types']) == group['unread_count']
@@ -81,19 +75,20 @@ def test_bell_stock_summary_keeps_old_event_projection_and_event_id_ties(monitor
         insert_event(connection, 'b-tied', '600001.SH', env.day, stamp, name='次序B')
         insert_event(connection, 'a-tied', '600001.SH', env.day, stamp,
                      kind='support_breakdown', name='次序A')
-        legacy = service._events(connection, env.day, 5)
+        legacy = service._events(connection, env.day, 5, 'active_strength')
     result = env.client.get(BASE + '/summary').json()
-    assert {key: result[key] for key in legacy} == legacy
+    assert result['items'] == legacy['items']
+    assert result['all_total'] == 2 and result['total'] == 1
     assert result['stock_total'] == result['unread_stock_count'] == 1
-    assert result['stock_items'][0]['latest_event_id'] == 'a-tied'
-    assert result['stock_items'][0]['name'] == '次序A'
+    assert result['stock_items'][0]['latest_event_id'] == 'b-tied'
+    assert result['stock_items'][0]['name'] == '次序B'
     env.client.post(BASE + '/events/read', json={'event_ids': ['a-tied']}).raise_for_status()
     partial = env.client.get(BASE + '/summary').json()
     assert partial['unread_count'] == 1 and partial['unread_stock_count'] == 1
     env.client.post(BASE + '/events/read', json={'event_ids': ['b-tied']}).raise_for_status()
     read = env.client.get(BASE + '/summary').json()
     assert read['stock_total'] == 1 and read['unread_stock_count'] == 0
-    assert read['stock_items'][0]['event_count'] == 2
+    assert read['stock_items'][0]['event_count'] == 1
 
 
 def test_bell_stock_summary_empty_day_does_not_include_another_day(monitored):
@@ -113,9 +108,9 @@ def test_bell_stock_and_event_totals_share_the_same_read_transaction(monitored, 
         insert_event(connection, 'before-read', '600001.SH', env.day, stamp)
     original = service._events
 
-    def after_events(connection, day, limit, event_type=None):
+    def after_events(connection, day, limit, event_type=None, **kwargs):
         assert connection.in_transaction
-        result = original(connection, day, limit, event_type)
+        result = original(connection, day, limit, event_type, **kwargs)
         with core.connect() as writer:
             insert_event(writer, 'concurrent', '600002.SH', env.day, stamp + 1)
         return result
@@ -151,7 +146,7 @@ def test_event_type_filter_is_applied_before_limit_and_preserves_day_totals(moni
     assert all_events['unread_count'] == all_events['filtered_unread_count'] == 207
     assert all_events['type_counts'] == {
         'touch_support': 0, 'support_reclaim': 205, 'support_breakdown': 0,
-        'pressure_breakout': 0, 'pressure_fallback': 0, 'risk_breakdown': 2, 'unknown': 1}
+        'pressure_breakout': 0, 'breakout_pullback': 0, 'pressure_fallback': 0, 'risk_breakdown': 2, 'unknown': 1}
     filtered = env.client.get(BASE + '/events?type=risk_breakdown&limit=1').json()
     assert filtered['type'] == 'risk_breakdown'
     assert filtered['filtered_total'] == 2 and filtered['filtered_unread_count'] == 1

@@ -111,7 +111,7 @@ for (const name of ["monitorTypes", "MonitorTypeControls", "MonitorCloseFacts", 
   const code = ts.transpileModule(await fs.readFile(new URL(`./${name}.${ext}`,import.meta.url),"utf8"),{fileName:`${name}.${ext}`,compilerOptions:compiler}).outputText.replace(/^import ["'][^"']+\.css["'];?$/gm, "");
   modules[`./${name}`] = encode(linkImports(code));
 }
-const { MonitorTypeFilter } = await import(modules["./MonitorTypeControls"]);
+const { MonitorSetupFilter, MonitorSignalPrice, MonitorTypeFilter } = await import(modules["./MonitorTypeControls"]);
 const corePlanUrl = new URL("./IntradayMonitorCorePlan.tsx", import.meta.url);
 const corePlanOutput = ts.transpileModule(await fs.readFile(corePlanUrl, "utf8"), {
   fileName: "IntradayMonitorCorePlan.tsx",
@@ -639,10 +639,8 @@ try {
   const eventTable = state.tables.at(-1);
   assert.deepEqual(eventTable.rowJump, { instrumentId: eventB.instrument_id });
   assert.equal(eventTable.columns[1].key, "today_change_pct");
-  assert.equal(eventTable.columns[1].title, "今日涨幅");
+  assert.equal(eventTable.columns[1].title, "触发 → 当前");
   assert.equal(eventTable.columns[1].sortable, true);
-  assert.equal(eventTable.columns.find(c => c.key === "change_pct").title, "提醒时涨幅");
-  assert.equal(eventTable.columns.find(c => c.key === "latest_price").title, "提醒时采样价");
   button(
     eventTable.columns
       .find((c) => c.key === "sources")
@@ -1013,7 +1011,7 @@ try {
   assert.deepEqual(state.calls.at(-1), {
     path: "/intraday-monitor/settings",
     method: "PUT",
-    body: request,
+    body: { ...request, setup_modes: ["approaching_breakout", "breakout_pullback", "range_oscillation"] },
   });
   assert.equal(state.data["/intraday-monitor"].settings.enabled, true);
   assert.deepEqual(state.notifications, [
@@ -1057,14 +1055,24 @@ try {
   const normalOverview = state.data["/intraday-monitor"];
   state.data["/intraday-monitor"] = {
     ...normalOverview,
-    stocks: normalOverview.stocks.map(row => ({
-      ...row,
-      intraday_weakness: { code: "support_breakdown", label: "盘中跌破支撑" },
-    })),
+    stocks: [
+      { ...normalOverview.stocks[0], state: "ready", setup_stage: "approaching_breakout",
+        intraday_weakness: { code: "support_breakdown", label: "盘中跌破支撑" } },
+      { ...normalOverview.stocks[0], instrument_id: "600003.SH", name: "无关键位样本",
+        state: "no_level", setup_stage: "no_setup", latest_price: 8.25, change_pct: 1.1 },
+    ],
   };
   result = render();
   assert.match(result.html, /盘中跌破支撑/);
   assert.match(result.html, /仅作盘中走弱标记，不发提醒；盘后由跟踪价区复核统一处理/);
+  assert.doesNotMatch(result.html, /无关键位样本/);
+  button(result.tree, "显示无关键位/缺报标的（1只）").props.onClick();
+  result = render();
+  assert.match(result.html, /无关键位样本/);
+  find(result.tree, (node) => node.type === MonitorSetupFilter).props.onChange("approaching_breakout");
+  result = render();
+  assert.deepEqual(state.tables.at(-1).rows.map((row) => row.setup_stage), ["approaching_breakout"]);
+  find(result.tree, (node) => node.type === MonitorSetupFilter).props.onChange("all");
   state.data["/intraday-monitor"] = normalOverview;
   result = render();
   assert.doesNotMatch(result.html, /盘中跌破支撑/);
@@ -1374,7 +1382,7 @@ try {
   button(result.tree,"重置筛选").props.onClick();
   result=render();
   assert.equal(originControl(result.tree).props.value, "all");
-  assert.equal(find(result.tree,node=>node.type===MonitorTypeFilter&&node.props.domain==="event").props.value,"all");
+  assert.equal(find(result.tree,node=>node.type===MonitorTypeFilter&&node.props.domain==="event").props.value,"active_strength");
   find(result.tree,node=>node.type===MonitorTypeFilter&&node.props.domain==="event").props.onChange("unknown");
   state.data[eventPath + "&type=unknown"] = { ...state.data[eventPath],
     type:"unknown",filtered_total:0,filtered_unread_count:0,items:[] };
@@ -1419,19 +1427,35 @@ try {
   await button(result.tree, "保存采集设置").props.onClick();
   assert.equal(state.calls.at(-1).body.legacy_core_plan, false);
   assert.equal(state.data["/intraday-monitor"].settings.legacy_core_plan, false);
+  result = render();
+  const approaching = find(result.tree, node => node.type === "input" && node.props["aria-label"] === "临近突破");
+  assert.equal(approaching.props.checked, true);
+  approaching.props.onChange({ target: { checked: false } });
+  result = render();
+  state.response = { ...freshSettings, revision: 23, setup_modes: ["breakout_pullback", "range_oscillation"] };
+  await button(result.tree, "保存采集设置").props.onClick();
+  assert.deepEqual(state.calls.at(-1).body.setup_modes, state.response.setup_modes);
+  result = render();
+  assert.equal(find(result.tree, node => node.type === "input" && node.props["aria-label"] === "临近突破").props.checked, false);
   reset();
   windowListeners.clear();
   globalThis.window.location = { search: "?monitor_view=events", pathname: "/", hash: "#monitor" };
-  const rebound = { ...event, type: "support_reclaim", event_id: "strength-rebound" };
-  const breakout = { ...eventB, type: "pressure_breakout", event_id: "strength-breakout" };
+  const rebound = { ...event, type: "support_reclaim", event_id: "strength-rebound", signal_status: "active" };
+  const breakout = { ...eventB, type: "breakout_pullback", event_id: "strength-breakout", signal_status: "active", setup_stage: "breakout_pullback" };
   const touch = { ...event, type: "touch_support", event_id: "observation-touch" };
   const risk = { ...eventB, type: "risk_breakdown", event_id: "risk-hidden-default" };
-  const strengthPath = eventPath + "&type=strength";
-  const scopeCounts = { support_reclaim: 1, pressure_breakout: 1, touch_support: 1, risk_breakdown: 1 };
-  state.data[eventPath] = { ...wholeDay, type: null, total: 4, filtered_total: 4, unread_count: 4, filtered_unread_count: 4,
-    type_counts: scopeCounts, items: [rebound, breakout, touch, risk] };
-  state.data[strengthPath] = { ...state.data[eventPath], type: "strength", filtered_total: 2, filtered_unread_count: 2,
+  const strengthPath = eventPath + "&type=active_strength";
+  const faded = { ...event, event_id: "faded-breakout", type: "pressure_breakout", signal_status: "faded",
+    signal_status_reason: "已回落关键位下", latest_price: 8.44, change_pct: 3.43, today_price: 8.25, today_change_pct: 1.10 };
+  const scopeCounts = { support_reclaim: 1, breakout_pullback: 1, pressure_breakout: 1, touch_support: 1, risk_breakdown: 1 };
+  state.data[eventPath] = { ...wholeDay, type: null,
+    type_counts: scopeCounts, signal_counts: { active_strength: 2, breakout_only: 1, support_only: 1, faded_or_weak: 3 },
+    total: 5, filtered_total: 5, unread_count: 5, filtered_unread_count: 5,
+    items: [rebound, breakout, touch, risk, faded] };
+  state.data[strengthPath] = { ...state.data[eventPath], type: "active_strength", filtered_total: 2, filtered_unread_count: 2,
     items: [rebound, breakout] };
+  state.data[eventPath + "&type=faded_or_weak"] = { ...state.data[eventPath], type: "faded_or_weak",
+    filtered_total: 3, filtered_unread_count: 3, items: [touch, risk, faded] };
   result = render();
   const listingBoard = () => find(result.tree, node => node.props["aria-label"] === "筛选股票板型");
   assert.equal(listingBoard().props.value, "main", "normal entry starts with the main-board filter");
@@ -1447,35 +1471,38 @@ try {
   listingBoard().props.onChange({ target: { value: "all" } });
   result = render();
   let strengthControl = find(result.tree, node => node.type === MonitorTypeFilter && node.props.domain === "event");
-  assert.equal(strengthControl.props.value, "strength");
+  assert.equal(strengthControl.props.value, "active_strength");
   assert.ok(state.readPaths.includes(strengthPath));
   assert.match(result.html, /机会未读提醒（条）2/);
   assert.deepEqual(state.groupProps.rows.map(row => row.event_id), [rebound.event_id, breakout.event_id]);
   const strengthChips = strengthControl.type(strengthControl.props);
   const chip = (label) => find(strengthChips, node => node.props["aria-label"] === label);
-  assert.equal(chip("今日机会（2）").props["aria-pressed"], true);
-  assert.equal(chip("全部（4）").props["aria-pressed"], false);
-  assert.equal(chip("风险线失守（1）").props["aria-pressed"], false);
-  assert.ok(!chip("支撑失守（0）"));
-  assert.ok(!chip("回落压力区（0）"));
-  assert.ok(chip("突破压力（1）"));
-  assert.ok(chip("回踩企稳（1）"));
+  assert.equal(chip("有效机会（2）").props["aria-pressed"], true);
+  assert.ok(chip("突破 / 守前高（1）"));
+  assert.ok(chip("支撑企稳（1）"));
+  assert.ok(chip("冲高回落 / 走弱（3）"));
+  assert.ok(!chip("风险线失守（1）"));
   const beforeStrengthRead = state.calls.length;
   state.response = { updated: 2 };
   button(result.tree, "一键已读 · 2 条（当前筛选）").props.onClick();
   await new Promise(setImmediate);
   assert.deepEqual(state.calls[beforeStrengthRead].body.event_ids, [rebound.event_id, breakout.event_id]);
+  chip("冲高回落 / 走弱（3）").props.onClick();
+  result = render();
+  assert.deepEqual(state.groupProps.rows.map(row => row.event_id), [touch.event_id, risk.event_id, faded.event_id]);
+  const fadedQuote = renderToStaticMarkup(MonitorSignalPrice({ row: faded }));
+  assert.match(fadedQuote, /触发 .*8\.44.*3\.43%.*→ 现 .*8\.25.*1\.10?%.*已回落/);
   strengthControl.props.onChange("all");
   result = render();
-  assert.match(result.html, /今日未读提醒（条）4/);
-  assert.deepEqual(state.groupProps.rows.map(row => row.event_id), [rebound.event_id, breakout.event_id, touch.event_id, risk.event_id]);
+  assert.match(result.html, /今日未读提醒（条）5/);
+  assert.deepEqual(state.groupProps.rows.map(row => row.event_id), [rebound.event_id, breakout.event_id, touch.event_id, risk.event_id, faded.event_id]);
   find(result.tree, node => node.props["aria-label"] === "筛选股票板型").props.onChange({ target: { value: "star" } });
   result = render();
   const monitorOpen = (await import(modules["./monitorTypes"])).MONITOR_EVENTS_OPEN;
   globalThis.window.dispatchEvent({ type: monitorOpen, detail: { type: "strength" } });
   result = render();
   assert.equal(find(result.tree, node => node.props["aria-label"] === "筛选股票板型").props.value, "all");
-  assert.equal(find(result.tree, node => node.type === MonitorTypeFilter && node.props.domain === "event").props.value, "strength");
+  assert.equal(find(result.tree, node => node.type === MonitorTypeFilter && node.props.domain === "event").props.value, "active_strength");
   assert.deepEqual(state.groupProps.rows.map(row => row.event_id), [rebound.event_id, breakout.event_id]);
   state.active = false;
   render();

@@ -74,6 +74,26 @@ def test_five_bar_volume_skips_zero_and_provisional_bars_with_no_future_fill():
     assert freeze(rows[-6:], days)['prev_5d_avg_volume'] is None
 
 
+def test_setup_classification_uses_strict_ma10_and_manual_levels():
+    rows, days = history()
+    assert freeze(rows, days)['ma10'] == pytest.approx(sum(row['close'] for row in rows[-10:]) / 10)
+    rows[-4]['volume'] = 0
+    assert freeze(rows, days)['ma10'] is None
+    resistance = {'kind': 'resistance', 'lower': 10.0, 'upper': 10.1}
+    support = {'kind': 'support', 'lower': 9.8, 'upper': 9.9}
+    assert levels.classify_setup([resistance], 9.7, 9.65)['setup_stage'] == 'approaching_breakout'
+    assert levels.classify_setup([resistance], 9.7, 9.8)['setup_stage'] == 'range_oscillation'
+    assert levels.classify_setup([support], 10.2, 9.8)['setup_stage'] == 'breakout_pullback'
+    assert levels.classify_setup([support], 10.2, 10.2)['setup_stage'] == 'breakout_pullback'
+    assert levels.classify_setup([support], 10.2, 10.25)['setup_stage'] == 'range_oscillation'
+    assert levels.classify_setup([support], 10.2)['setup_stage'] == 'breakout_pullback'
+    manual, unknowns = levels.manual_levels([line(line_type='resistance', price=10)],
+                                           previous_day=days[-1], actions=[])
+    assert not unknowns
+    assert levels.classify_setup(manual, 9.8)['setup_stage'] == 'approaching_breakout'
+    assert levels.classify_setup([], 9.8)['setup_stage'] == 'no_setup'
+
+
 def test_manual_line_wins_only_for_same_direction_buffered_overlap():
     rows, days = history()
     zones = freeze(rows, days)['levels']
@@ -216,11 +236,11 @@ def test_breached_risk_is_not_rearmed_after_rebound_but_explicit_new_revision_st
     original = freeze(rows, days, rule=rule)
     lost_rows, lost_days = following(rows, days, 13)
     breached = freeze(lost_rows, lost_days, rule=rule, saved_baseline=original)
-    assert stop(breached)['state'] == 'breached' and '已失守' in breached['risk_reason']
+    assert stop(breached)['state'] == 'breached' and 'risk_reason' not in breached and breached['levels']
     assert breached['monitoring_baseline']['levels']['stop']['price'] == stop(original)['price']
     recovered_rows, recovered_days = following(lost_rows, lost_days, 15)
     recovered = freeze(recovered_rows, recovered_days, rule=rule, saved_baseline=breached)
-    assert stop(recovered)['state'] == 'breached' and '已失守' in recovered['risk_reason']
+    assert stop(recovered)['state'] == 'breached' and 'risk_reason' not in recovered and recovered['levels']
     reset = freeze(recovered_rows, recovered_days, rule={**rule, 'revision': 3}, saved_baseline=recovered)
     assert stop(reset)['state'] == 'monitoring'
 
@@ -231,11 +251,11 @@ def test_unproven_saved_anchor_is_suspended_instead_of_silently_lowered():
     unknown_owner = deepcopy(original['monitoring_baseline'])
     unknown_owner.pop('rule_revision')
     result = freeze(rows, days, saved_baseline=unknown_owner)
-    assert stop(result) is None and '版本' in result['risk_reason']
+    assert stop(result) is None and '版本' in result['monitoring_baseline']['levels']['reason']
     assert result['monitoring_baseline']['risk_anchor']['suspended'] is True
     later_rows, later_days = following(rows, days, 14.8)
     later = freeze(later_rows, later_days, saved_baseline=result)
-    assert stop(later) is None and later['risk_reason']
+    assert stop(later) is None and later['monitoring_baseline']['levels']['reason']
 
 
 def test_saved_anchor_cannot_cross_stock_future_date_or_missing_continuity():
@@ -244,7 +264,7 @@ def test_saved_anchor_cannot_cross_stock_future_date_or_missing_continuity():
     for patch in ({'instrument_id': '600001.SH'}, {'as_of': '2026-12-31'}):
         saved = {**deepcopy(original['monitoring_baseline']), **patch}
         result = freeze(rows, days, saved_baseline=saved)
-        assert stop(result) is None and result['risk_reason']
+        assert stop(result) is None and result['monitoring_baseline']['levels']['reason']
     later_rows, later_days = following(rows, days, 14.8)
     missing_before = later_rows[1:]
     missing_before = [row for row in missing_before if row['date'] != days[-1]]

@@ -31,18 +31,19 @@ import {jsx} from ${JSON.stringify(runtime)};
 export default function Copy({code}) {return jsx('button',{'aria-label':'复制股票代码',children:code});}
 `);
 const types = encode(await compile("./monitorTypes.ts"));
-const controls = encode(
-  (await compile("./MonitorTypeControls.tsx"))
-    .replace(/^import ["'][^"']+\.css["'];?$/gm, "")
-    .replace('from "./monitorTypes"', `from ${JSON.stringify(types)}`)
-    .replace('from "react/jsx-runtime"', `from ${JSON.stringify(runtime)}`),
-);
 const visibility = encode(await compile("../../lib/indicatorVisibility.ts"));
 const format = encode(
   (await compile("../../lib/format.ts")).replace(
     'from "./indicatorVisibility"',
     `from ${JSON.stringify(visibility)}`,
   ),
+);
+const controls = encode(
+  (await compile("./MonitorTypeControls.tsx"))
+    .replace(/^import ["'][^"']+\.css["'];?$/gm, "")
+    .replace('from "../../lib/format"', `from ${JSON.stringify(format)}`)
+    .replace('from "./monitorTypes"', `from ${JSON.stringify(types)}`)
+    .replace('from "react/jsx-runtime"', `from ${JSON.stringify(runtime)}`),
 );
 const componentSource = await fs.readFile(
   new URL("./IntradayMonitorCorePlan.tsx", import.meta.url),

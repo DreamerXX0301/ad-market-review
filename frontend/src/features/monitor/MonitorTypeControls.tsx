@@ -1,10 +1,13 @@
 import {
-  MONITOR_LEGACY_TYPES,
-  MONITOR_STRENGTH_TYPES,
+  MONITOR_SETUPS,
+  MONITOR_SIGNAL_FILTERS,
+  matchesMonitorEventType,
   monitorType,
   monitorTypeOptions,
 } from "./monitorTypes";
 import type { MonitorTypeDomain } from "./monitorTypes";
+import type { Row } from "../../lib/api";
+import { num, percent, tone } from "../../lib/format";
 import "./MonitorTypeControls.css";
 
 export function MonitorTypeBadge({
@@ -29,13 +32,87 @@ export function MonitorTypeBadge({
   );
 }
 
+export function MonitorSignalPrice({ row }: { row: Row }) {
+  const status = row.signal_status;
+  return (
+    <div className="monitor-signal-price">
+      <span>
+        触发 <strong>{num(row.latest_price, 2)}</strong>{" "}
+        <b className={tone(row.change_pct)}>({percent(row.change_pct)})</b>
+      </span>
+      <span title={row.today_quote_reason || "当日最新留存采样"}>
+        → 现 <strong>{num(row.today_price, 2)}</strong>{" "}
+        <b className={tone(row.today_change_pct)}>
+          ({percent(row.today_change_pct)})
+        </b>
+      </span>
+      {status === "active" || status === "faded" ? (
+        <span
+          className={`monitor-type-badge monitor-type-tone-${status === "active" ? "up" : "down"}`}
+          title={row.signal_status_reason || undefined}
+        >
+          {status === "active" ? "仍站稳" : "已回落"}
+        </span>
+      ) : null}
+    </div>
+  );
+}
+
+export function MonitorSetupFilter({
+  value,
+  onChange,
+  rows,
+}: {
+  value: string;
+  onChange: (value: string) => void;
+  rows: Row[];
+}) {
+  const stockIds = new Set<string>();
+  const bySetup = new Map<string, Set<string>>();
+  for (const row of rows) {
+    stockIds.add(row.instrument_id);
+    const stageIds = bySetup.get(row.setup_stage) ?? new Set<string>();
+    stageIds.add(row.instrument_id);
+    bySetup.set(row.setup_stage, stageIds);
+  }
+  return (
+    <div
+      className="monitor-type-filter-options monitor-setup-filter"
+      role="group"
+      aria-label="战术形态"
+    >
+      {[
+        { key: "all", label: "全部形态", tone: "neutral" },
+        ...MONITOR_SETUPS,
+      ].map((item) => {
+        const count =
+          item.key === "all"
+            ? stockIds.size
+            : (bySetup.get(item.key)?.size ?? 0);
+        return (
+          <button
+            type="button"
+            key={item.key}
+            className={`monitor-type-option monitor-type-tone-${item.tone}`}
+            aria-pressed={value === item.key}
+            disabled={!count && item.key !== "all" && value !== item.key}
+            onClick={() => onChange(item.key)}
+          >
+            {item.label} <span className="monitor-type-count">{count}</span>
+          </button>
+        );
+      })}
+    </div>
+  );
+}
+
 export function MonitorTypeFilter({
   domain,
   value,
   onChange,
   values,
   counts,
-  dayCounts,
+  signalCounts,
   label,
   scopeLabel = "仅筛选当前已加载列表",
 }: {
@@ -44,7 +121,7 @@ export function MonitorTypeFilter({
   onChange: (value: string) => void;
   values: unknown[];
   counts?: Record<string, number>;
-  dayCounts?: Record<string, number>;
+  signalCounts?: Record<string, number>;
   label: string;
   scopeLabel?: string;
 }) {
@@ -60,35 +137,33 @@ export function MonitorTypeFilter({
   const counted = validCounts
     ? types.map((item) => ({ ...item, count: counts[item.key] ?? 0 }))
     : types;
-  const options = [
-    ...(domain === "event"
-      ? [
-          {
-            key: "strength",
-            label: "今日机会",
-            tone: "up",
-            count: counted.reduce(
-              (total, item) =>
+  const options =
+    domain === "event"
+      ? MONITOR_SIGNAL_FILTERS.map((item) => ({
+          ...item,
+          count:
+            signalCounts?.[item.key] ??
+            counted.reduce(
+              (total, type) =>
                 total +
-                (MONITOR_STRENGTH_TYPES.includes(item.key) ? item.count : 0),
+                (matchesMonitorEventType(type.key, item.key) ? type.count : 0),
               0,
             ),
+        })).filter(
+          (item) =>
+            item.key !== "faded_or_weak" ||
+            item.count > 0 ||
+            value === item.key,
+        )
+      : [
+          {
+            key: "all",
+            label: "全部",
+            tone: "neutral",
+            count: counted.reduce((total, item) => total + item.count, 0),
           },
-        ]
-      : []),
-    {
-      key: "all",
-      label: "全部",
-      tone: "neutral",
-      count: counted.reduce((total, item) => total + item.count, 0),
-    },
-    ...counted.filter(
-      (item) =>
-        domain !== "event" ||
-        !MONITOR_LEGACY_TYPES.includes(item.key) ||
-        (dayCounts?.[item.key] ?? item.count) > 0,
-    ),
-  ];
+          ...counted.filter((item) => domain !== "stock" || item.count > 0),
+        ];
   return (
     <div className="monitor-type-filter" role="group" aria-label={label}>
       <div className="monitor-type-filter-heading">

@@ -584,3 +584,9 @@
   > td:first-child {
   box-shadow: inset 3px 0 var(--accent-secondary);
 }
+.intraday-monitor-stock-filters {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: 8px;
+}

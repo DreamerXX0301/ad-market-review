@@ -17,6 +17,7 @@ def stamp(slot, day=DAY):
 
 def quote(price, slot, **extra):
     return {'instrument_id': SYMBOL, 'latest_price': price,
+            'high': price, 'volume': 1000, 'turnover': price * 1000,
             'received_at_ms': stamp(slot) + 1000, 'source_time_ms': stamp(slot),
             'quality': 'batch_time_only', 'valid': True, 'reason': None,
             'price_basis': 'none', **extra}
@@ -29,9 +30,10 @@ def level(kind='support', lower=9.95, upper=10.05, **extra):
             'price_basis': 'none', 'evidence': {'saved_price': 10}, **extra}
 
 
-def step(levels, price, slot, state=None, *, average=None, **extra):
+def step(levels, price, slot, state=None, *, average=None, setup_stage='no_setup', ma10=None, **extra):
     return rules.evaluate_snapshot(levels, quote(price, slot, **extra), state,
-                                   trade_date=DAY, slot_key=slot, prev_5d_avg_volume=average)
+                                   trade_date=DAY, slot_key=slot, prev_5d_avg_volume=average,
+                                   setup_stage=setup_stage, ma10=ma10)
 
 
 def types(result):
@@ -94,8 +96,8 @@ def test_pressure_pulse_has_no_card_and_fallback_is_silent_until_recovery():
     recovered = step(levels, 10.2, '10:00', fallback['state'])
     assert types(recovered) == [] and recovered['state']['weakness'] is None
     confirmed = step(levels, 10.3, '10:10', recovered['state'])
-    assert types(confirmed) == [('pressure_breakout', 'observed')]
-    assert confirmed['observations'][0]['title'] == '盘中连续两档站上压力'
+    assert types(confirmed) == [('breakout_pullback', 'observed')]
+    assert confirmed['observations'][0]['title'] == '突破回踩企稳'
     assert types(step(levels, 10.4, '10:20', confirmed['state'])) == []
 
 
@@ -158,16 +160,115 @@ def test_volume_clock_excludes_lunch(slot, minutes):
     (20, None, 'unknown', None),
     (None, 240, 'unknown', None),
 ])
-def test_volume_pace_is_evidence_even_when_missing_or_below_average(volume, average, pace, share):
+def test_volume_pace_filters_confirmation_when_average_is_known(volume, average, pace, share):
     levels = [level('resistance')]
     first = step(levels, 9.8, '09:30')
     second = step(levels, 10.2, '09:40', first['state'])
-    third = step(levels, 10.3, '09:50', second['state'], average=average, volume=volume)
+    third = step(levels, 10.3, '09:50', second['state'], average=average, volume=volume, turnover=None)
+    if average and pace != 'pace_matched':
+        assert types(third) == []
+        assert third['state']['levels'][levels[0]['key']]['pressure_streak'] == 2
+        third = step(levels, 10.3, '10:00', third['state'], average=average, volume=30, turnover=300)
+        assert third['observations'][0]['evidence']['volume_pace'] == 'pace_matched'
+        return
     evidence = third['observations'][0]['evidence']
     assert evidence['volume_pace'] == pace
     assert evidence['cumulative_volume'] == volume
     assert evidence['prev_5d_avg_volume'] == average
     assert evidence['daily_volume_share'] == share
+
+
+@pytest.mark.parametrize('kind,stage,expected', [
+    ('resistance', 'approaching_breakout', 'breakout_pullback'),
+    ('support', 'breakout_pullback', 'breakout_pullback'),
+    ('support', 'range_oscillation', 'support_reclaim'),
+])
+def test_capture_confirms_after_two_recovery_samples_and_support_anchor_alone_is_not_a_pullback(kind, stage, expected):
+    proof = {'pivot_confirmations': [{'line_type': 'resistance'}]}
+    zone = level(kind, lower=10, upper=10.05, evidence=proof)
+    state = None
+    for index, (slot, price, high, low, vwap) in enumerate([
+            ('09:30', 10.15, 10.15, 10.10, 10.125),
+            ('09:40', 10.04, 10.15, 10.01, 10.10),
+            ('09:50', 10.15, 10.16, 10.01, 10.12),
+            ('10:00', 10.20, 10.20, 10.01, 10.13),
+            ('10:10', 10.21, 10.21, 10.01, 10.14),
+    ]):
+        volume = 100 * (index + 1)
+        result = step([zone], price, slot, state, setup_stage=stage, ma10=10.06, average=2000,
+                      high=high, low=low, open=10.11, previous_close=10.08, volume=volume,
+                      turnover=vwap * volume)
+        state = result['state']
+        assert types(result) == ([(expected, 'observed')] if slot == '10:00' else [])
+        if slot == '10:00':
+            evidence = result['observations'][0]['evidence']
+            assert evidence['qualifying_sample']['slot_key'] == '09:40'
+            assert evidence['setup_stage'] == stage and evidence['vwap'] == pytest.approx(10.13)
+            assert evidence['ma10'] == 10.06 and evidence['previous_close'] == 10.08
+            assert evidence['volume_pace'] == 'pace_matched'
+
+
+@pytest.mark.parametrize('kind,stage,expected', [
+    ('resistance', 'approaching_breakout', 'breakout_pullback'),
+    ('support', 'breakout_pullback', 'breakout_pullback'),
+    ('support', 'range_oscillation', 'support_reclaim'),
+])
+@pytest.mark.parametrize('previous,opening,ma10,volume', [
+    pytest.param(10.20 / .99, 10.12, 10.09, 400, id='down-1pct'),
+    pytest.param(10.20 / 1.0005, 10.12, 10.09, 400, id='up-0.05pct'),
+    pytest.param(10.08, 10.22, 10.09, 400, id='below-open'),
+    pytest.param(10.08, 10.12, 10.09, 80, id='light-volume'),
+    pytest.param(10.08, 10.12, 10.22, 400, id='below-ma10'),
+])
+def test_rebound_gate_blocks_confirmation_and_rechecks_on_next_sample(kind, stage, expected, previous, opening, ma10, volume):
+    zone = level(kind, lower=10, upper=10.05)
+    state = None
+    for slot, price, low, cumulative in [
+        ('09:30', 10.15, 10.10, 40),
+        ('09:40', 10.04, 10.01, 50),
+        ('09:50', 10.15, 10.01, 60),
+        ('10:00', 10.20, 10.01, volume),
+        ('10:10', 10.50, 10.01, 500),
+    ]:
+        result = step([zone], price, slot, state, setup_stage=stage, ma10=ma10, average=2000,
+                      high=max(opening, 10.15, price), low=low, open=opening, previous_close=previous,
+                      volume=cumulative, turnover=cumulative * 10.11)
+        state = result['state']
+        assert types(result) == ([(expected, 'observed')] if slot == '10:10' else [])
+
+
+def test_support_retest_retained_without_the_selected_stage_is_reclassified():
+    zone = level('support', lower=10, upper=10.05)
+    touch = step([zone], 10.04, '09:30', setup_stage='breakout_pullback')
+    recovered = step([zone], 10.15, '09:40', touch['state'], setup_stage='breakout_pullback')
+    assert recovered['state']['levels'][zone['key']]['retest_streak'] == 1
+    result = step([zone], 10.20, '09:50', recovered['state'], setup_stage='range_oscillation')
+    assert types(result) == [('support_reclaim', 'observed')]
+    assert result['state']['levels'][zone['key']]['retest_sample'] is None
+
+
+def test_pressure_breakout_checks_open_vwap_high_and_does_not_confirm_before_0950():
+    zone = level('resistance', lower=10, upper=10)
+    seed = step([zone], 10, '09:30')
+    first = step([zone], 10.04, '09:40', seed['state'])
+    for extra in ({'open': 10.05}, {'turnover': 10060}, {'high': 10.30}, {'high': None}):
+        assert types(step([zone], 10.04, '09:50', first['state'], **extra)) == []
+    assert types(step([zone], 10.02, '09:50', first['state'])) == []
+    assert types(step([zone], 10.04, '09:50', first['state'])) == [('pressure_breakout', 'observed')]
+
+
+@pytest.mark.parametrize('record_previous', [True, False])
+def test_pressure_breakout_requires_two_samples_at_or_above_1_5_percent(record_previous):
+    zone = level('resistance', lower=100, upper=100)
+    seed = step([zone], 100, '09:30', previous_close=100)
+    reference = {'previous_close': 100} if record_previous else {}
+    near = step([zone], 101.49, '09:40', seed['state'], **reference)
+    assert near['state']['levels'][zone['key']]['pressure_streak'] == (0 if record_previous else 1)
+    first = step([zone], 101.50, '09:50', near['state'], previous_close=100)
+    assert types(first) == []
+    assert types(step([zone], 101.49, '10:00', first['state'], previous_close=100)) == []
+    assert types(step([zone], 101.50, '10:00', first['state'], previous_close=100)) == [
+        ('pressure_breakout', 'observed')]
 
 
 @pytest.mark.parametrize('patch', [

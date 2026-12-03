@@ -50,6 +50,7 @@ class Source:
         self.price = 20
         self.calendar_mode = 'ready'
         self.on_calendar = self.on_quote = None
+        self.samples = {}
 
     def request(self, endpoint, params=None, *, before_attempt=None, **options):
         # A real transport must never be called inside a SQLite write txn.
@@ -73,9 +74,9 @@ class Source:
         price = self.price
         rows = [{'thscode': symbol, 'last_price': price, 'prev_price': previous,
                  'open_price': previous, 'high_price': max(previous, price) + .1,
-                 'low_price': min(previous, price) - .1, 'volume': 1000, 'turnover': 100000,
+                 'low_price': min(previous, price) - .1, 'volume': 1000, 'turnover': price * 1000,
                  'price_change_ratio_pct': (price / previous - 1) * 100,
-                 'price_change': price - previous} for symbol in params['thscodes'].split(',')]
+                 'price_change': price - previous, **self.samples.get(self.clock[0].strftime('%H:%M'), {})} for symbol in params['thscodes'].split(',')]
         return {'code': 0, 'data': {'item': rows, 'timestamp': int(self.clock[0].timestamp() * 1000)}}
 
 
@@ -216,6 +217,7 @@ def test_default_get_settings_and_refresh_never_collect_or_create_jobs(monitored
     assert data['settings']['enabled'] is False and data['settings']['revision'] == 0
     assert data['settings']['interval_minutes'] == 10
     assert data['settings']['legacy_core_plan'] is False
+    assert data['settings']['setup_modes'] == list(price_levels.SETUP_MODES)
     if 'gainers_30d' in service.SCOPES:
         assert data['settings']['scopes']['gainers_30d'] is False
     assert data['status']['state'] == 'disabled'
@@ -225,6 +227,18 @@ def test_default_get_settings_and_refresh_never_collect_or_create_jobs(monitored
     assert tick(env) is None
     assert env.source.calls == [] and monitor_jobs() == [] and count('job') == before
     assert env.market.history_calls == [] and env.market.action_calls == []
+
+
+def test_setup_modes_roundtrip_and_legacy_put_defaults_to_all_modes(monitored):
+    env = monitored
+    for modes in (None, ['no_setup'], ['breakout_pullback', 'breakout_pullback'], [[]]):
+        response = env.client.put(BASE + '/settings', json=payload(env, enabled=False, setup_modes=modes))
+        assert response.status_code == 422
+    narrowed = enable(env, enabled=False, setup_modes=['breakout_pullback'])
+    assert narrowed['setup_modes'] == ['breakout_pullback']
+    assert env.client.get(BASE).json()['settings'] == narrowed
+    assert enable(env, enabled=False)['setup_modes'] == list(price_levels.SETUP_MODES)
+    assert env.source.calls == []
 
 
 @pytest.mark.parametrize('change', ['enabled_int', 'revision_bool', 'revision_stale', 'missing_scope',
@@ -453,7 +467,7 @@ def test_worker_confirms_once_and_weakness_and_later_recross_leave_read_card_unc
         previous_day=env.market.entry, calendar=env.market.days, snapshot='raw', primary_snapshot='raw')
     zone = next(item for item in initial['levels'] if item['kind'] == 'resistance' and item['source_kind'] == 'automatic_zone')
     add_line(env, zone['upper'])
-    enable(env)
+    enable(env, setup_modes=[])
     preserved = {table: count(table) for table in ('tracking_round', 'line_alert_event', 'automatic_price_alert_event')}
     _, seeded = run_slot(env, '09:30:05', zone['lower'] - .5)
     assert seeded['event_count'] == 0 and seeded['valid_count'] == 1
@@ -481,6 +495,7 @@ def test_worker_confirms_once_and_weakness_and_later_recross_leave_read_card_unc
     assert event['volume_pace'] == 'pace_matched'
     evidence = event['sources'][0]['evidence']
     assert evidence['prev_5d_avg_volume'] and evidence['elapsed_ratio'] == 20 / 240
+    assert evidence['ma10'] == initial['ma10']
     assert breakout['event_count'] == 1
     assert env.client.get(BASE + '/events').json()['unread_count'] == 1
     assert env.client.get(BASE + '/events/read').status_code == 405
@@ -495,6 +510,7 @@ def test_worker_confirms_once_and_weakness_and_later_recross_leave_read_card_unc
     assert env.client.get(BASE).json()['stocks'][0]['intraday_weakness'] == {
         'code': 'pressure_fallback', 'label': '盘中冲高回落', 'slot_key': '10:10',
         'level_label': '合成人工压力', 'reference_price': zone['upper'],
+        'observed_at_ms': int(env.clock[0].timestamp() * 1000),
     }
     run_slot(env, '10:20:05', zone['upper'] + .5)
     assert env.client.get(BASE).json()['stocks'][0]['intraday_weakness'] is None
@@ -506,6 +522,7 @@ def test_worker_confirms_once_and_weakness_and_later_recross_leave_read_card_unc
     assert later['items'][0]['sources'] == event['sources']
     assert count('intraday_monitor_evidence') == 1
     assert len(env.market.history_calls) == 1  # Daily level preparation is reused.
+
     assert all(count(table) == before for table, before in preserved.items())
     assert count('intraday_monitor_state') == 1 and len(monitor_jobs()) == 7
     assert len([call for call in env.source.calls if call['endpoint'].endswith('/calendar/trading-days')]) == 1
@@ -528,6 +545,48 @@ def test_worker_confirms_once_and_weakness_and_later_recross_leave_read_card_unc
             assert sha256(canonical(source['payload'])).hexdigest() == source['sha256']
     summary = env.client.get(BASE + '/summary').json()
     assert summary['date'] == env.day and summary['chart_as_of'] == env.market.entry
+
+
+def test_berry_genetics_replay_does_not_create_a_pressure_breakout_card(monitored, monkeypatch):
+    env = monitored
+    symbol = '000710.SZ'
+    env.market.data[symbol] = env.market.data[SYMBOL]
+    with core.connect() as connection:
+        connection.execute("UPDATE watchlist_item SET instrument_id=?,source_name='贝瑞基因' WHERE instrument_id=?",
+                           (symbol, SYMBOL))
+    baseline = service.automatic_baseline
+
+    def berry_baseline(instrument, bars, **kwargs):
+        if instrument != symbol:
+            return baseline(instrument, bars, **kwargs)
+        zone = {'key': 'berry-resistance', 'kind': 'resistance', 'source_kind': 'automatic_zone',
+                'source_id': 'zone:resistance', 'revision': 1, 'lower': 8.26, 'upper': 8.31,
+                'baseline_date': kwargs['previous_day'], 'price_basis': 'none'}
+        return {'baseline_date': kwargs['previous_day'], 'snapshot_id': kwargs['snapshot'],
+                'reason': None, 'previous_close': 8.16, 'levels': [zone]}
+
+    monkeypatch.setattr(service, 'automatic_baseline', berry_baseline)
+    enable(env)
+    # Turnover is reconstructed from the supplied rounded VWAP. Later volumes
+    # were unspecified; the test supplies monotonic volumes for those slots.
+    for slot, price, high, low, volume, vwap in [
+        ('09:30', 8.31, 8.45, 8.29, 1_271_100, 8.375),
+        ('09:40', 8.35, 8.45, 8.17, 4_541_500, 8.309),
+        ('09:50', 8.44, 8.49, 8.17, 6_966_700, 8.344),
+        ('10:00', 8.36, 8.49, 8.17, 7_500_000, 8.353),
+        ('10:20', 8.32, 8.49, 8.17, 8_000_000, 8.354),
+        ('11:30', 8.25, 8.49, 8.17, 9_000_000, 8.335),
+    ]:
+        env.source.samples[slot] = {'prev_price': 8.16, 'open_price': 8.42, 'high_price': high,
+                                    'low_price': low, 'volume': volume, 'turnover': volume * vwap,
+                                    'price_change_ratio_pct': (price / 8.16 - 1) * 100,
+                                    'price_change': price - 8.16}
+        _, batch = run_slot(env, slot + ':05', price)
+        assert batch['valid_count'] == batch['requested_count'] == 1
+        assert batch['event_count'] == 0
+    event_page = env.client.get(BASE + '/events?type=pressure_breakout&scope=day').json()
+    assert event_page['complete'] and event_page['items'] == [] and event_page['filtered_total'] == 0
+    assert env.client.get(BASE).json()['stocks'][0]['latest_price'] == 8.25
 
 
 def test_event_date_is_independent_of_published_close_and_invalid_read_payload_is_rejected(monitored):

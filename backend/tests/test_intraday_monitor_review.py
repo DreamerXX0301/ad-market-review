@@ -77,11 +77,19 @@ def level(key, lower, upper):
 def test_disjoint_levels_confirming_in_same_slot_create_only_one_card(isolated_monitor):
     levels = [level('wide', 10, 12), level('lower-manual', 10.5, 10.5), level('upper-manual', 11.5, 11.5)]
     state = None
+    previous_close = opening = low = high = 10.5
+    volume = turnover = 0
     for slot, price in [('09:30', 10.5), ('09:40', 11.5), ('09:50', 10.25), ('10:00', 12.5), ('10:10', 12.5)]:
         identifier = 'monitor-step-' + slot.replace(':', '')
         batch(identifier, slot=slot)
+        high, low = max(high, price), min(low, price)
+        volume += 100
+        turnover += price * 100
         current_quote = quote(price, slot=slot)
-        result = evaluate_snapshot(levels, current_quote, state, trade_date=DAY, slot_key=slot)
+        current_quote.update(previous_close=previous_close, open=opening, high=high, low=low,
+                             change_pct=(price / previous_close - 1) * 100, volume=volume, turnover=turnover)
+        result = evaluate_snapshot(levels, current_quote, state, trade_date=DAY, slot_key=slot,
+                                   prev_5d_avg_volume=1000, ma10=10.4)
         state = result['state']
         with core.connect() as connection:
             connection.execute('BEGIN IMMEDIATE')
@@ -146,7 +154,7 @@ def test_quote_can_remain_visible_when_monitoring_levels_are_unavailable(isolate
         dict(tracking=0, watchlist=1, manual_lines=1, stocks=1, eligible=1, excluded=0)))
     row = monitor.read_view()['stocks'][0]
     assert row['latest_price'] == 10.2 and row['change_pct'] == 0
-    assert row['state'] == 'unknown' and row['reason'] == reason
+    assert row['state'] == 'no_level' and row['reason'] == reason
     assert row['level_count'] == 0
 
 

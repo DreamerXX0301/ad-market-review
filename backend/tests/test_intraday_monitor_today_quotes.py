@@ -73,7 +73,7 @@ def test_event_page_latest_quote_is_same_for_all_episodes_and_one_bounded_read(m
     assert not FIELDS.intersection(env.client.get(BASE + '/summary').json()['items'][0])
     reads.clear()
     assert env.client.get(BASE + '/events?type=touch_support').json()['items'] == []
-    assert not any('FROM intraday_monitor_state' in query for query in reads)
+    assert len([query for query in reads if 'FROM intraday_monitor_state' in query]) == 1  # Counts include all signal filters.
     assert env.source.calls == [] and env.market.history_calls == []
 
 
