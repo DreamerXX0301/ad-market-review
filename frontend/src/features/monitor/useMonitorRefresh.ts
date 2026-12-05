@@ -6,15 +6,13 @@ export type MonitorRefreshOptions = {
   active: boolean;
   view: string;
   day: string;
-  coreDate: string;
   overviewRevision?: string;
   revision: Reader & { data: Revision | null };
   overview: Reader;
   events: Reader;
   boards: Reader;
-  core: Reader;
 };
-type ReadKey = "revision" | "overview" | "events" | "boards" | "core";
+type ReadKey = "revision" | "overview" | "events" | "boards";
 export const MONITOR_REVISION_POLL_MS = 5_000;
 const DETAIL_RECHECK_MS = 30_000;
 const OVERVIEW_RECHECK_MS = 120_000;
@@ -42,11 +40,6 @@ export function createMonitorRefreshController(
       pending.add("events");
     if (sourceDay === current.day && current.view === "boards")
       pending.add("boards");
-    if (
-      current.view === "core" &&
-      (!current.coreDate || current.coreDate === sourceDay)
-    )
-      pending.add("core");
     detailCheckedAt = now();
   };
   const flush = () => {
@@ -77,10 +70,9 @@ export function createMonitorRefreshController(
     update(next: MonitorRefreshOptions) {
       const previous = current;
       current = next;
-      const nextContext = `${next.view}|${next.day}|${next.coreDate}`;
+      const nextContext = `${next.view}|${next.day}`;
       if (nextContext !== context) {
-        for (const key of ["events", "boards", "core"] as const)
-          pending.delete(key);
+        for (const key of ["events", "boards"] as const) pending.delete(key);
         context = nextContext;
       }
       if (!available()) return;

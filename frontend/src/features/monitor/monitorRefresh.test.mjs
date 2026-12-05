@@ -21,7 +21,7 @@ const { createMonitorRefreshController, MONITOR_REVISION_POLL_MS } =
     "data:text/javascript;base64," + Buffer.from(source).toString("base64")
   );
 assert.equal(MONITOR_REVISION_POLL_MS, 5_000);
-function fixture(view = "events", coreDate = "") {
+function fixture(view = "events") {
   let time = 0,
     visible = true;
   const calls = [];
@@ -29,10 +29,9 @@ function fixture(view = "events", coreDate = "") {
     active: true,
     view,
     day: "2026-11-16",
-    coreDate,
     overviewRevision: "one",
   };
-  for (const key of ["revision", "overview", "events", "boards", "core"])
+  for (const key of ["revision", "overview", "events", "boards"])
     options[key] = { loading: false, reload: () => calls.push(key) };
   options.revision.data = { date: options.day, revision: "one" };
   const controller = createMonitorRefreshController(
@@ -63,7 +62,6 @@ for (const [view, expected] of [
   ["events", ["overview", "events"]],
   ["heat", ["overview", "events"]],
   ["boards", ["overview", "boards"]],
-  ["core", ["overview", "core"]],
   ["stocks", ["overview"]],
   ["settings", ["overview"]],
 ]) {
@@ -103,18 +101,18 @@ for (const [view, expected] of [
 
 // A slower existing read is never aborted/restarted; newer receipt intent waits.
 {
-  const f = fixture("core");
-  f.options.core.loading = true;
+  const f = fixture("boards");
+  f.options.boards.loading = true;
   f.options.overview.loading = true;
   f.advance(5_000);
   f.revision("batch-running");
   f.advance(5_000);
   f.revision("batch-complete");
   assert.deepEqual(f.calls, []);
-  f.options.core.loading = false;
+  f.options.boards.loading = false;
   f.options.overview.loading = false;
   f.controller.update(f.options);
-  assert.deepEqual(f.calls, ["overview", "core"]);
+  assert.deepEqual(f.calls, ["overview", "boards"]);
   f.calls.length = 0;
   f.options.revision.loading = true;
   f.advance(5_000);
@@ -166,22 +164,15 @@ for (const [view, expected] of [
   assert.deepEqual(f.calls, ["revision", "overview", "events"]);
 }
 
-// No daily update overwrites an explicitly selected historical core plan.
+// At rollover, refresh the overview before reading the new day's details.
 {
-  const f = fixture("core", "2026-11-13");
-  f.advance(5_000);
-  f.revision("batch-complete");
-  f.controller.wake();
-  assert.ok(!f.calls.includes("core"));
-  const g = fixture("core", "2026-11-16");
-  g.advance(5_000);
-  g.options.revision.data = { date: "2026-11-17", revision: "next-day" };
-  g.controller.update(g.options);
-  assert.deepEqual(
-    g.calls,
-    ["overview"],
-    "yesterday ceases to be today's selected core at midnight",
-  );
+  for (const view of ["events", "boards"]) {
+    const f = fixture(view);
+    f.advance(5_000);
+    f.options.revision.data = { date: "2026-11-17", revision: "next-day" };
+    f.controller.update(f.options);
+    assert.deepEqual(f.calls, ["overview"]);
+  }
 }
 
 // Topic/board evidence and local pool edits have a bounded independent fallback.
@@ -218,7 +209,7 @@ for (const [view, expected] of [
   assert.deepEqual(f.calls, ["revision", "overview"]);
 }
 console.log(
-  "monitor refresh: visible 5s revisions, completion/failure fan-out, slow reads, wake, historical dates and bounded fallbacks passed",
+  "monitor refresh: visible 5s revisions, completion/failure fan-out, slow reads, wake, day rollover and bounded fallbacks passed",
 );
 
 // React Activity can disconnect effects without committing an inactive render.
@@ -265,7 +256,7 @@ console.log(
       "data:text/javascript;base64," +
         Buffer.from(hookedSource).toString("base64")
     );
-    const f = fixture("core");
+    const f = fixture("boards");
     const connect = () => {
       cursor = 0;
       effects.length = 0;
@@ -279,7 +270,7 @@ console.log(
     assert.equal(timers.size, 0);
     assert.equal(listeners.size, 0);
     cleanups = connect();
-    assert.deepEqual(f.calls, ["revision", "overview", "core"]);
+    assert.deepEqual(f.calls, ["revision", "overview", "boards"]);
     assert.equal(timers.size, 1);
     cleanups.forEach((cleanup) => cleanup?.());
     assert.equal(timers.size, 0);

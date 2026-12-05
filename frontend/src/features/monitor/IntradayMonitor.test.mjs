@@ -112,17 +112,6 @@ for (const name of ["monitorTypes", "MonitorTypeControls", "MonitorCloseFacts", 
   modules[`./${name}`] = encode(linkImports(code));
 }
 const { MonitorSetupFilter, MonitorSignalPrice, MonitorTypeFilter } = await import(modules["./MonitorTypeControls"]);
-const corePlanUrl = new URL("./IntradayMonitorCorePlan.tsx", import.meta.url);
-const corePlanOutput = ts.transpileModule(await fs.readFile(corePlanUrl, "utf8"), {
-  fileName: "IntradayMonitorCorePlan.tsx",
-  compilerOptions: {
-    target: ts.ScriptTarget.ES2022,
-    module: ts.ModuleKind.ES2022,
-    jsx: ts.JsxEmit.ReactJSX,
-  },
-}).outputText;
-modules["./IntradayMonitorCorePlan"] = encode(linkImports(corePlanOutput));
-const { default: CorePlan } = await import(modules["./IntradayMonitorCorePlan"]);
 source = linkImports(source);
 const {
   default: Monitor,
@@ -1114,171 +1103,28 @@ try {
   );
   // Direct links choose only known monitor views; unrelated values cannot
   // bypass the normal tabs or turn a page visit into a collector mutation.
+  const writesBeforeNavigation = state.calls.length;
+  state.readPaths.length = 0;
+  state.data["/intraday-monitor"] = overview;
   for (const [search, expected] of [
-    ["?monitor_view=core", "旧版当日计划"],
+    ["?monitor_view=core", "今日提醒"],
     ["?monitor_view=heat", "行业概念"],
     ["?monitor_view=stocks", "监控股票"],
+    ["?monitor_view=boards", "板况观察"],
+    ["?monitor_view=settings", "采集设置"],
     ["?monitor_view=not-a-view", "今日提醒"],
   ]) {
     reset();
     globalThis.window.location = { search };
     result = render();
-    assert.equal(button(result.tree, expected).props["aria-pressed"], true);
+    const navigation = find(result.tree, node => node.props["aria-label"] === "盘中监控视图");
+    const tabs = walk(navigation, node => node.type === "button");
+    assert.deepEqual(tabs.map(text), ["今日提醒", "监控股票", "板况观察", "行业概念", "采集设置"]);
+    assert.deepEqual(tabs.filter(node => node.props["aria-pressed"]).map(text), [expected]);
+    assert.equal(find(navigation, node => text(node) === "独立核心观察" && node.type === "a").props.href, "#core-observation");
   }
-  const corePath = "/intraday-monitor/core-plan";
-  const candidate = {
-    instrument_id: event.instrument_id,
-    name: event.name,
-    code: event.code,
-    reason: "昨日题材内领涨",
-    board_count: 2,
-    observation_price: 12,
-    maximum_price: 12.4,
-    invalidation_price: null,
-    levels_reason: "缺可比低点",
-    history: {
-      basis_date: chartDay,
-      change_30d_pct: 8.25,
-      return_ytd_pct: -2.5,
-      limit_up_ytd: 0,
-      last_limit_up_date: null,
-    },
-    close: {
-      date: day,
-      price: 12.29,
-      change_pct: 9.98,
-      board_type: "sealed",
-      board_count: 3,
-      published_at: Date.parse(day + "T09:05:00Z"),
-    },
-    status: {
-      state: "unknown",
-      label: "待核验",
-      reason: "失效位证据不足",
-      quote: { price: 12.24, at_ms: Date.parse(day + "T02:00:00Z") },
-      topic: {
-        state: "strong",
-        observed_at_ms: Date.parse(day + "T01:46:00Z"),
-        snapshot_id: "intraday-topic-original",
-        previous_snapshot_id: "intraday-topic-previous",
-        reason: "同源相邻两档走强",
-      },
-    },
-    review: null,
-  };
-  const plan = {
-    date: day,
-    available_dates: [day, chartDay],
-    reason: null,
-    plan: {
-      basis_date: chartDay,
-      created_at_ms: Date.parse(chartDay + "T10:00:00Z"),
-      source_snapshot_id: "original-close",
-      topic: { id: "concept-robot", name: "机器人", kind: "concept", reason: "当日有据样本" },
-      candidates: [candidate],
-    },
-  };
-  reset();
-  globalThis.window.location = { search: "?monitor_view=core" };
-  state.data[corePath] = plan;
-  result = render();
-  assert.match(result.html, /original-close/);
-  assert.match(result.html, /aria-label="复制六位代码 600001"/);
-  assert.match(result.html, /历史指标截至 2026-11-13/);
-  assert.match(result.html, /近30交易日<\/dt><dd[^>]*>8\.25%/);
-  assert.match(result.html, /年内涨幅<\/dt><dd[^>]*>-2\.5%/);
-  assert.match(result.html, /年内涨停<\/dt><dd>0 次/);
-  assert.match(result.html, /最近确认涨停<\/dt><dd>—/);
-  assert.match(result.html, /正式收盘结果.*收盘价 <b>12\.29 元.*收盘涨幅 <b[^>]*>9\.98%/);
-  assert.match(result.html, /收盘板况.*涨停封板.*3 板.*行情日 2026-11-16.*发布 .*17:05:00/);
-  assert.ok(!state.readPaths.slice(-5).some(path => path?.includes('/events?')), "core reads its summary and plan without the event list");
-  assert.match(result.html, /观察位.*12\.00 元.*最高接受价.*12\.40 元.*失效位.*待核验/);
-  assert.match(result.html, /失效位证据不足/);
-  assert.match(result.html, /题材偏强/);
-  assert.match(result.html, /intraday-topic-original/);
-  assert.match(result.html, /前一档对照快照 intraday-topic-previous/);
-  assert.match(result.html, /10:00:00/);
-  assert.doesNotMatch(result.html, /盘后复查|搜索监控股票或提醒/);
-  let core = find(result.tree, (node) => node.type === CorePlan);
-  core.props.onStock(candidate);
-  assert.equal(opened.at(-1).nav.asOf, chartDay);
-  core.props.onDate(chartDay);
-  result = render();
-  assert.doesNotMatch(result.html, /original-close/);
-  state.data[corePath + "?date=" + chartDay] = {
-    ...plan,
-    date: chartDay,
-    plan: {
-      ...plan.plan,
-      basis_date: "2026-11-12",
-      source_snapshot_id: "earlier-close",
-      candidates: [{
-        ...candidate,
-        review: {
-          state: "confirmed",
-          reason: "正式收盘已核验",
-          close: 12.18,
-          change_from_observation_pct: 1.5,
-          first_ready_at_ms: Date.parse(chartDay + "T02:20:00Z"),
-        },
-      }],
-    },
-  };
-  result = render();
-  assert.match(result.html, /earlier-close/);
-  assert.match(result.html, /历史指标截至 2026-11-12/);
-  assert.match(result.html, /近30交易日<\/dt><dd[^>]*>—/);
-  assert.doesNotMatch(result.html, /正式收盘结果/);
-  assert.match(result.html, /盘后复查.*正式收盘已核验.*12\.18 元.*相对观察位.*1\.5%/);
-  assert.match(result.html, /首次满足复核条件.*10:20:00/);
-  core = find(result.tree, (node) => node.type === CorePlan);
-  core.props.onStock(core.props.data.plan.candidates[0]);
-  assert.equal(opened.at(-1).nav.asOf, chartDay);
-  state.reloads.length = 0;
-  timers.at(-1).callback();
-  assert.ok(
-    !state.reloads.some((path) => path?.startsWith(corePath)),
-    "archived plans are not polled",
-  );
-  state.data[corePath + "?date=" + chartDay].plan.candidates[0].review.first_ready_at_ms = null;
-  result = render();
-  assert.match(result.html, /留存采样未确认满足复核条件/);
-  assert.doesNotMatch(result.html, /首次满足复核条件/);
-  state.data[corePath + "?date=" + chartDay] = {
-    ...state.data[corePath + "?date=" + chartDay],
-    reason: "没有具备原始成员证据的方向",
-    plan: { ...plan.plan, topic: null, candidates: [] },
-  };
-  result = render();
-  assert.match(result.html, /当日无核心候选没有具备原始成员证据的方向/);
-  assert.doesNotMatch(result.html, /12\.40 元|昨日题材内领涨/);
-  core = find(result.tree, (node) => node.type === CorePlan);
-  core.props.onView("next");
-  result = render();
-  assert.equal(find(result.tree, (node) => node.type === CorePlan).props.view, "next");
-  assert.ok(state.readPaths.includes(corePath + "?view=next"));
-  assert.doesNotMatch(result.html, /earlier-close/);
-  state.data[corePath + "?view=next"] = {
-    ...plan,
-    view: "next",
-    stage: "preview",
-    date: null,
-    calendar: { state: "unknown", reason: "下一交易日尚未核验" },
-    preparation: { state: "ready", prepared_at_ms: Date.parse(day + "T09:05:00Z") },
-    plan: { ...plan.plan, created_at_ms: null, prepared_at_ms: Date.parse(day + "T09:05:00Z") },
-  };
-  result = render();
-  assert.match(result.html, /下次开盘预案/);
-  assert.match(result.html, /适用交易日待日历核验/);
-  assert.doesNotMatch(result.html, /正式收盘结果|盘后复查|盘中观察快照/);
-  state.reloads.length = 0;
-  for (let tick = 0; tick < 6; tick++) timers.at(-1).callback();
-  assert.ok(state.reloads.includes(corePath + "?view=next"), "next-session preview keeps refreshing while earlier historical view stays fixed");
-  core = find(result.tree, (node) => node.type === CorePlan);
-  core.props.onView("today");
-  result = render();
-  assert.equal(find(result.tree, (node) => node.type === CorePlan).props.view, "today");
-  assert.match(result.html, /original-close/);
+  assert.ok(!state.readPaths.some(path => path?.includes("/core-plan")));
+  assert.equal(state.calls.length, writesBeforeNavigation);
 
   // The first ranking includes older rows, and bulk read covers every page.
   reset();
@@ -1404,7 +1250,7 @@ try {
   assert.match(result.html,/等待采样/);
   assert.match(result.html,/monitor-type-badge monitor-type-tone-info/);
 
-  // New service defaults remain off, while old persisted true is never hidden.
+  // Sampling compatibility stays editable even though the old tab is gone.
   reset();
   globalThis.window.location = { search: "?monitor_view=settings" };
   const freshSettings = { ...settings, revision: 20, enabled: false, legacy_core_plan: false, scopes: { ...settings.scopes, gainers_30d: false } };

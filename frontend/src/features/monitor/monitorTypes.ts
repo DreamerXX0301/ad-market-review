@@ -1,4 +1,4 @@
-export type MonitorTypeDomain = "event" | "core" | "board" | "stock" | "topic";
+export type MonitorTypeDomain = "event" | "board" | "stock" | "topic";
 
 export type MonitorType = {
   key: string;
@@ -84,15 +84,6 @@ const types: Record<MonitorTypeDomain, readonly MonitorType[]> = {
     { key: "breakout_pullback", label: "突破回踩企稳", tone: "up" },
     { key: "pressure_fallback", label: "回落压力区", tone: "warn" },
     { key: "unknown", label: "类型待核验", tone: "neutral" },
-  ],
-  core: [
-    { key: "ready_for_review", label: "满足条件，待复核", tone: "up" },
-    { key: "waiting_topic", label: "等题材确认", tone: "info" },
-    { key: "waiting_price", label: "等个股到位", tone: "info" },
-    { key: "waiting_market", label: "等待市场复核", tone: "info" },
-    { key: "over_maximum", label: "超过计划价", tone: "warn" },
-    { key: "invalidated", label: "计划失效", tone: "down" },
-    { key: "unknown", label: "待核验", tone: "neutral" },
   ],
   board: [
     // Board observations retain the existing A-share price-direction colors.
