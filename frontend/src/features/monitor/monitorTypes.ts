@@ -16,9 +16,9 @@ export const MONITOR_STRENGTH_TYPES = [
   "breakout_pullback",
 ];
 export const MONITOR_SIGNAL_FILTERS: readonly MonitorType[] = [
-  { key: "active_strength", label: "有效机会", tone: "up" },
+  { key: "active_strength", label: "当前确认", tone: "up" },
   { key: "breakout_only", label: "突破 / 守前高", tone: "up" },
-  { key: "support_only", label: "支撑企稳", tone: "up" },
+  { key: "support_only", label: "支撑观察", tone: "info" },
   { key: "faded_or_weak", label: "冲高回落 / 走弱", tone: "down" },
 ];
 export const MONITOR_SETUPS: readonly MonitorType[] = [
@@ -51,7 +51,8 @@ export function matchesMonitorEventType(
   const active = opportunity && (status === "active" || status == null);
   if (filter === "active_strength") return active;
   if (filter === "breakout_only") return active && value !== "support_reclaim";
-  if (filter === "support_only") return active && value === "support_reclaim";
+  if (filter === "support_only")
+    return value === "support_reclaim" && (active || status === "quiet");
   if (filter === "faded_or_weak")
     return status === "faded" || status === "weak" || !opportunity;
   return (
@@ -79,7 +80,7 @@ const types: Record<MonitorTypeDomain, readonly MonitorType[]> = {
     { key: "risk_breakdown", label: "风险线失守", tone: "down" },
     { key: "support_breakdown", label: "支撑失守", tone: "down" },
     { key: "touch_support", label: "触及支撑", tone: "warn" },
-    { key: "support_reclaim", label: "回踩企稳", tone: "up" },
+    { key: "support_reclaim", label: "支撑回收", tone: "info" },
     { key: "pressure_breakout", label: "突破压力", tone: "up" },
     { key: "breakout_pullback", label: "突破回踩企稳", tone: "up" },
     { key: "pressure_fallback", label: "回落压力区", tone: "warn" },

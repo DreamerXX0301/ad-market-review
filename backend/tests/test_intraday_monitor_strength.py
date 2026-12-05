@@ -1,4 +1,6 @@
 """Focused long-side projections use the complete saved day without changing receipts."""
+from datetime import timedelta
+
 from app import core
 from test_intraday_monitor import BASE, monitored
 from test_intraday_monitor_summary import insert_event
@@ -65,7 +67,7 @@ def test_status_filters_use_later_samples_before_limit_and_keep_immutable_events
         c.execute('UPDATE intraday_monitor_state SET state_json=? WHERE instrument_id=?',
                       (core.dumps({'last_quote': retained, 'weakness': {'code': 'pressure_fallback',
                             'reference_price': 11, 'observed_at_ms': stamp}}), '600004.SH'))
-    for key, expected in {'active_strength': 1, 'breakout_only': 0, 'support_only': 1, 'faded_or_weak': 5}.items():
+    for key, expected in {'active_strength': 0, 'breakout_only': 0, 'support_only': 1, 'faded_or_weak': 5}.items():
         for scope in ('day', 'recent'):
             result = env.client.get(BASE + '/events', params={'type': key, 'scope': scope, 'limit': 1}).json()
             assert result['filtered_total'] == result['filtered_unread_count'] == expected
@@ -78,9 +80,15 @@ def test_status_filters_use_later_samples_before_limit_and_keep_immutable_events
     assert {row['signal_status'] for row in faded} == {'faded', 'weak'}
     assert {row['signal_status_reason'] for row in faded} == {'已回落关键位下', '已跌破支撑下沿', None}
     assert all(row['latest_price'] == 10.5 and row['unread'] for row in faded)
-    assert env.client.get(BASE + '/summary?type=active_strength').json()['unread_count'] == 1
+    assert env.client.get(BASE + '/summary?type=active_strength').json()['unread_count'] == 0
     with core.connect() as c:
         c.execute('UPDATE intraday_monitor_state SET state_json=? WHERE instrument_id=?',
                   (core.dumps({'last_quote': retained, 'weakness': {'code': 'pressure_fallback',
                         'reference_price': 13, 'observed_at_ms': stamp}}), '600004.SH'))
-    assert env.client.get(BASE + '/summary?type=active_strength').json()['unread_count'] == 2
+    assert env.client.get(BASE + '/summary?type=active_strength').json()['unread_count'] == 0
+
+    historical = env.clock[0]
+    env.clock[0] += timedelta(days=1)
+    prior = env.client.get(BASE + '/events', params={'date': env.day, 'type': 'active_strength'}).json()
+    assert prior['filtered_total'] == 2
+    env.clock[0] = historical

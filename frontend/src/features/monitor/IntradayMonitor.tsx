@@ -1415,7 +1415,7 @@ export default function IntradayMonitor({
                 <Stat
                   label={
                     view === "events" && eventType === "active_strength"
-                      ? "机会未读提醒（条）"
+                      ? "未读确认（条）"
                       : view === "events" &&
                           (eventType !== "all" || eventOrigin !== "all")
                         ? "当前范围未读提醒（条）"
@@ -1834,10 +1834,16 @@ export default function IntradayMonitor({
                 </div>
                 <p className="intraday-monitor-caption">
                   {eventsReady &&
-                    `当前匹配 ${num(visibleEvents.length, 0)} 条 · 当前来源和类型共 ${num(allEvents.length, 0)} 条 · 今日全部 ${num(events.data?.total, 0)} 条。默认按今日涨幅从高到低。`}
+                    `当前匹配 ${num(visibleEvents.length, 0)} 条 · 当前来源和类型共 ${num(allEvents.length, 0)} 条 · 今日留档 ${num(events.data?.total, 0)} 条。默认按今日涨幅从高到低。`}
                   {chartAsOf
                     ? `点击股票名查看截至 ${chartAsOf} 的已发布日K，盘中报价另列。`
                     : "正式日K日期尚未就绪。"}
+                  {eventsReady &&
+                    eventType === "active_strength" &&
+                    !allEvents.length &&
+                    (batch?.valid_count > 0
+                      ? " 已有有效采样，当前来源暂无达到门槛的确认。"
+                      : " 当日有效盘中采样待核验。")}
                 </p>
                 {eventsReady && (
                   <MonitorEventTopicSummary

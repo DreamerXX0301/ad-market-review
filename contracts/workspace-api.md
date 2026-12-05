@@ -436,11 +436,11 @@ PUT保留完整`noon/after_close={enabled,time}`与可选`expected_revision`；�
 
 ### 行情提醒铃铛与盘后日报
 
-`GET /watchlist/bell-summary`（`version=bell-opportunity-summary-v1`）在单个 SQLite 只读事务读取上海当天 `date`。盘中监控机会为 `pressure_breakout/breakout_pullback/support_reclaim`，并按[盘中监控契约](intraday-monitor.md#有效机会与回落)排除已回落记录，未读为 `last_seen_at_ms>read_at_ms`。核心观察须已建立提醒流基线，只含 `watch` 级的 `core_5m_trigger` 和 `auction_comparison` 中证据状态为 `above_reference/positive_open` 的证券事件，未读由已读表判断。恢复副本等待 worker 建立基线期间，核心机会不纳入统计。返回 `monitor_enabled/core_sampling_enabled/core_health/core_stream_id`，健康状态独立于未读。
+`GET /watchlist/bell-summary`（`version=bell-opportunity-summary-v1`）在单个 SQLite 只读事务读取上海当天 `date`。盘中确认须有 v4 的 `pressure_breakout/breakout_pullback` 及其冻结回执。普通支撑、核心观察竞价与仅有五分钟价格条件的观察留在原页面。保留 `monitor_enabled/core_sampling_enabled/core_health/core_stream_id`；`monitor_batch` 返回最近批次时隙、状态、有效数和原因，可区别未采样、采样缺口和零确认。
 
-`stock_total` 和 `unread_stock_count` 按 `instrument_id` 对全天两类机会去重；`unread_stock_ids` 为完整去重未读股票 ID，供前端判断新增股票。最多返回 20 个 `stock_items`，按未读优先、`latest_at_ms` 降序和证券 ID 升序排列。每股含 `instrument_id/code/name/unread/unread_count/latest_at_ms/latest_price/change_pct/sources/signals/ack_tokens`，价、涨幅分别取最新已知的已保存信号证据，缺值为 null。每条信号含 `event_id/source/type/label/detail/at_ms/unread`；来源为 `core_observation` 或 `intraday_monitor`。
+`stock_total/unread_stock_count/unread_stock_ids` 按 `date + instrument_id` 聚合当前仍有效的确认，未读为 `last_seen_at_ms>read_at_ms`。已回落或保持待核验的 v4 确认可查看原记录及读状态。完整 `observed_stock_ids` 包括当日曾确认的股票，用于会话去重。最多返回 20 个 `stock_items`，按未读、仍确认、`latest_at_ms` 降序和证券 ID 升序排列，`record_stock_total` 表示包括历史状态的股票数。每股含 `confirmed`、信号、证据来源与逐条已读凭据。浏览器同一标签页会话保存当日已见证券 ID，首读、恢复可见、换日或换提醒流时建立基线；同日已见 ID 随重载和换提醒流保留。后续首次确认且仍未读的股票在 60 秒内合并为一条可关闭的页内消息，声音默认关闭。
 
-`POST /watchlist/bell-read` 使用 `ack_tokens` 中的一项或两项，`monitor_events` 为事件 ID 到已查看的 `last_seen_at_ms` 映射，`core_event_ids` 为不可变核心事件 ID。仅确认当天有效机会，版本变化计入 `stale` 并保留新版本。另支持 `{"scope":"all_today","date":"YYYY-MM-DD"}`，确认写事务开始时该日全部机会，包括预览外已留存的机会；服务日期变化返回 409。两种请求均经过工作台写入门禁，使用单个短事务，返回 `updated/stale/missing/already_read`（计量单位为事件）。
+`POST /watchlist/bell-read` 接收 `monitor_events` 事件 ID 到已查看的 `last_seen_at_ms` 映射；确认后的回落记录也可按原令牌显式已读。继续接受旧客户端已取得的 `core_event_ids`。另支持 `{"scope":"all_today","date":"YYYY-MM-DD"}`，确认写事务开始时该日全部当前确认，包括二十只预览以外的记录。服务日期变化返回 409。请求均使用有写入门禁的短事务，返回 `updated/stale/missing/already_read`，单位为事件。
 
 `GET /watchlist/line-alerts/summary` 为「盘后日报」。保留 `business_date/total/limit=5/items`，旧 `items` 包含最新五条事件的 ID、证券名称代码、规则、状态、标题、交易日和创建时间。新增 `stock_total` 以及最近 20 只的 `stock_items`，合并业务日内已保存的手动画线与自动量价提醒。每股含 `instrument_id/code/name/event_count/latest_at_ms/sources/rules`，规则按来源、规则和标题去重。另查同日个股跟踪事件，`tracking_digest` 按下述类别分别返回去重 `_stocks` 和 `_rounds` 数量：
 

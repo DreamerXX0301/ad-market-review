@@ -615,7 +615,7 @@ try {
   button(result.tree,"逐条记录").props.onClick();
   result = render();
   assert.match(result.html, /尚未采样/);
-  assert.match(result.html, /当前来源和类型共 2 条 · 今日全部 2 条/);
+  assert.match(result.html, /当前来源和类型共 2 条 · 今日留档 2 条/);
   assert.match(
     result.html,
     /<details class="intraday-monitor-filter-area"><summary>板型与指标筛选/,
@@ -1404,7 +1404,7 @@ try {
   assert.ok(state.readPaths.includes(riskPath));
   assert.deepEqual(state.tables.at(-1).rows.map(row=>row.event_id),["older-risk"]);
   assert.match(result.html,/monitor-type-badge monitor-type-tone-down/);
-  assert.match(result.html,/今日全部 601 条/);
+  assert.match(result.html,/今日留档 601 条/);
   const beforeRead = state.calls.length;
   state.response={updated:1};
   await button(result.tree,"一键已读 · 1 条（当前筛选）").props.onClick();
@@ -1526,13 +1526,13 @@ try {
   let strengthControl = find(result.tree, node => node.type === MonitorTypeFilter && node.props.domain === "event");
   assert.equal(strengthControl.props.value, "active_strength");
   assert.ok(state.readPaths.includes(strengthPath));
-  assert.match(result.html, /机会未读提醒（条）2/);
+  assert.match(result.html, /未读确认（条）2/);
   assert.deepEqual(state.groupProps.rows.map(row => row.event_id), [rebound.event_id, breakout.event_id]);
   const strengthChips = strengthControl.type(strengthControl.props);
   const chip = (label) => find(strengthChips, node => node.props["aria-label"] === label);
-  assert.equal(chip("有效机会（2）").props["aria-pressed"], true);
+  assert.equal(chip("当前确认（2）").props["aria-pressed"], true);
   assert.ok(chip("突破 / 守前高（1）"));
-  assert.ok(chip("支撑企稳（1）"));
+  assert.ok(chip("支撑观察（1）"));
   assert.ok(chip("冲高回落 / 走弱（3）"));
   assert.ok(!chip("风险线失守（1）"));
   const beforeStrengthRead = state.calls.length;

@@ -33,7 +33,7 @@ def level(kind='support', lower=9.95, upper=10.05, **extra):
 def step(levels, price, slot, state=None, *, average=None, setup_stage='no_setup', ma10=None, **extra):
     return rules.evaluate_snapshot(levels, quote(price, slot, **extra), state,
                                    trade_date=DAY, slot_key=slot, prev_5d_avg_volume=average,
-                                   setup_stage=setup_stage, ma10=ma10)
+                                   setup_stage=setup_stage, ma10=ma10, rules_version=rules.LEGACY_VERSION)
 
 
 def types(result):
@@ -416,8 +416,98 @@ def test_input_quotes_states_and_levels_are_not_mutated():
     prior = step(levels, 10.2, '09:40', first['state'])
     current_quote = quote(10.3, '09:50')
     inputs = deepcopy([levels, current_quote, prior['state']])
-    result = rules.evaluate_snapshot(levels, current_quote, prior['state'], trade_date=DAY, slot_key='09:50')
+    result = rules.evaluate_snapshot(levels, current_quote, prior['state'], trade_date=DAY, slot_key='09:50',
+                                     rules_version=rules.LEGACY_VERSION)
     assert [levels, current_quote, prior['state']] == inputs
     result['observations'][0]['evidence']['level_evidence']['changed'] = True
     result['state']['last_quote']['latest_price'] = 0
     assert [levels, current_quote, prior['state']] == inputs
+
+
+def strict_step(zone, price, slot, state=None, *, average=1000, ma10=9.9,
+                setup='approaching_breakout', context='fuyao-head-revision', **fields):
+    volume = (rules.SLOT_POSITIONS[slot] + 1) * 100
+    quote_values = {
+        'trade_date': DAY, 'open': 9.95, 'high': 10.3, 'low': 9.94,
+        'previous_close': 9.95, 'volume': volume, 'turnover': volume * 10,
+        'source_sha256': 'a' * 64, 'previous_close_comparison': {'published_previous_close': 9.95},
+    }
+    return rules.evaluate_snapshot([zone], quote(price, slot, **{**quote_values, **fields}), state,
+                                   trade_date=DAY, slot_key=slot, prev_5d_avg_volume=average,
+                                   setup_stage=setup, ma10=ma10, context=context)
+
+
+def test_v4_pressure_needs_two_same_session_frames_and_keeps_recovery_receipt_immutable():
+    zone = level('resistance', lower=10, upper=10)
+    inside = strict_step(zone, 10, '11:20')
+    morning = strict_step(zone, 10.24, '11:30', inside['state'])
+    afternoon = strict_step(zone, 10.26, '13:10', morning['state'])
+    assert not morning['observations'] and not afternoon['observations']
+    confirmed = strict_step(zone, 10.25, '13:20', afternoon['state'])
+    event, = confirmed['observations']
+    assert event['type'] == 'pressure_breakout'
+    proof = event['evidence']
+    assert proof['rules_version'] == rules.VERSION and proof['confirmation'] == 'confirmed'
+    assert proof['previous_slot_key'] == '13:10' and proof['qualifying_sample']['slot_key'] == '11:20'
+    faded = strict_step(zone, 9.98, '13:30', confirmed['state'])
+    first = strict_step(zone, 10.25, '13:40', faded['state'])
+    again = strict_step(zone, 10.26, '13:50', first['state'])
+    statuses = [item['state']['levels'][zone['key']]['confirmations']['pressure_breakout']
+                for item in (confirmed, faded, first, again)]
+    assert statuses == ['active', 'faded', 'faded', 'active']
+    assert not any(item['observations'] for item in (faded, first, again))
+
+
+@pytest.mark.parametrize('field', [
+    'open', 'high', 'low', 'previous_close', 'volume', 'turnover', 'average',
+    'previous_close_comparison', 'source_sha256', 'source_time_ms', 'context',
+])
+@pytest.mark.parametrize('slot', ['09:40', '09:50'])
+def test_v4_missing_field_in_either_frame_keeps_breakout_silent(field, slot):
+    zone = level('resistance', lower=10, upper=10)
+    prior = strict_step(zone, 10, '09:30')['state']
+    first = strict_step(zone, 10.23, '09:40', prior, **({field: None} if slot == '09:40' else {}))
+    last = strict_step(zone, 10.25, '09:50', first['state'], **({field: None} if slot == '09:50' else {}))
+    assert not last['observations']
+    assert (first if slot == '09:40' else last)['state']['confirmation_reason']
+
+
+@pytest.mark.parametrize('interruption', ['missing', 'out_of_order', 'new_head', 'new_source', 'ex_rights'])
+def test_v4_interruption_cannot_join_earlier_streak(interruption):
+    zone = level('resistance', lower=10, upper=10)
+    inside = strict_step(zone, 10, '09:30')
+    first = strict_step(zone, 10.23, '09:40', inside['state'])
+    prior = first['state']
+    changes = {}
+    if interruption in ('missing', 'out_of_order', 'ex_rights'):
+        rejected = strict_step(zone, 10.24, '09:40' if interruption == 'out_of_order' else '09:50',
+                               prior, **({} if interruption == 'out_of_order' else {
+                                   'valid': False, 'reason': '除权' if interruption == 'ex_rights' else '缺报'}))
+        assert rejected['state']['continuity'] == 'interrupted'
+        # Even if evaluated again immediately after a rejected replay, prior state cannot bridge it.
+        prior = rejected['state']
+    elif interruption == 'new_head':
+        changes['context'] = 'fuyao-new-head-or-config'
+    else:
+        changes['quality'] = 'quote_time'
+    second = strict_step(zone, 10.25, '09:50', prior, **changes)
+    assert not second['observations'] and second['state']['continuity'] == 'reseeded'
+
+
+@pytest.mark.parametrize('missing', [None, 'prior_breakout', 'ma10', 'retest'])
+def test_v4_frozen_prior_high_and_retest_are_distinct_from_ordinary_support(missing):
+    proof = {'prior_breakout': {'date': '2026-11-11', 'close': 10.12}}
+    zone = level('support', lower=9.95, upper=10, evidence={} if missing == 'prior_breakout' else proof)
+    fields = {'setup': 'breakout_pullback', 'open': 10, 'low': 9.995,
+              'ma10': None if missing == 'ma10' else 9.9}
+    prior = strict_step(zone, 10.1 if missing == 'retest' else 10, '09:30', **fields)
+    first = strict_step(zone, 10.23, '09:40', prior['state'], **fields)
+    last = strict_step(zone, 10.25, '09:50', first['state'], **fields)
+    assert not first['observations']
+    if missing is None:
+        event, = last['observations']
+        assert event['type'] == 'breakout_pullback' and event['evidence']['confirmation'] == 'confirmed'
+    else:
+        assert not last['observations']
+        if missing == 'prior_breakout':
+            assert last['state']['levels'][zone['key']]['support_observation']['current']['slot_key'] == '09:50'

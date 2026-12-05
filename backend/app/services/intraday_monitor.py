@@ -21,7 +21,8 @@ from app.services.noon_service import _configured
 from app.services.search_matching import phonetic_keys
 from app.services.intraday_monitor_capture import collect_quotes
 from app.services.intraday_monitor_rules import (
-    OPPORTUNITY_TYPES, SLOTS, TITLES, TYPES, VERSION as RULES_VERSION, evaluate_snapshot, merge_observations,
+    CONFIRMATION_TYPES, LEGACY_VERSION as LEGACY_RULES_VERSION, OPPORTUNITY_TYPES, SLOTS, TITLES, TYPES,
+    VERSION as RULES_VERSION, evaluate_snapshot, merge_observations,
 )
 from app.services.intraday_monitor_levels import (
     SETUP_LABELS, SETUP_MODES, annotate_action_coverage, automatic_baseline, classify_setup,
@@ -39,7 +40,7 @@ CAPTURE_SECONDS = 120
 CREATION_SECONDS = 60
 SYMBOL = re.compile(r'\d{6}\.(?:SH|SZ|BJ)\Z')
 SCOPES = ('tracking', 'watchlist', 'manual_lines', 'gainers_30d')
-BREAKOUT_TYPES = OPPORTUNITY_TYPES - {'support_reclaim'}
+BREAKOUT_TYPES = CONFIRMATION_TYPES
 SIGNAL_FILTERS = {
     'active_strength': OPPORTUNITY_TYPES,
     'breakout_only': BREAKOUT_TYPES,
@@ -401,16 +402,21 @@ def _event_origin_index(connection, day, *, by_first_seen=False):
             for row in rows]
 
 
-def _event_where(day, event_type, faded=()):
+def _event_where(day, event_type, statuses=None):
     if event_type in SIGNAL_FILTERS:
         kinds = SIGNAL_FILTERS[event_type]
+        statuses = statuses or {}
         if kinds is None:
             marks = ','.join('?' for _ in OPPORTUNITY_TYPES)
+            weak = [key for key, (status, _) in statuses.items() if status == 'faded']
             return (f'trade_date=? AND (type NOT IN ({marks}) OR event_id IN (SELECT value FROM json_each(?)))',
-                    [day, *sorted(OPPORTUNITY_TYPES), dumps(list(faded))])
+                    [day, *sorted(OPPORTUNITY_TYPES), dumps(weak)])
+        if event_type == 'support_only':
+            return 'trade_date=? AND type=? AND event_id NOT IN (SELECT value FROM json_each(?))', [
+                day, 'support_reclaim', dumps([key for key, (status, _) in statuses.items() if status == 'faded'])]
         marks = ','.join('?' for _ in kinds)
         return (f'trade_date=? AND type IN ({marks}) AND event_id NOT IN (SELECT value FROM json_each(?))',
-                [day, *sorted(kinds), dumps(list(faded))])
+                [day, *sorted(kinds), dumps(list(statuses))])
     if event_type == 'unknown':
         return 'trade_date=? AND type NOT IN (' + ','.join('?' for _ in TYPES) + ')', [day, *sorted(TYPES)]
     if event_type == 'strength':
@@ -420,17 +426,19 @@ def _event_where(day, event_type, faded=()):
     return 'trade_date=?', [day]
 
 
-def _event_matches(kind, event_type, faded=False):
+def _event_matches(kind, event_type, status='active'):
     if event_type in SIGNAL_FILTERS:
         kinds = SIGNAL_FILTERS[event_type]
-        return (kind not in OPPORTUNITY_TYPES or faded) if kinds is None else kind in kinds and not faded
+        if kinds is None:
+            return kind not in OPPORTUNITY_TYPES or status == 'faded'
+        return kind in kinds and (status == 'active' or event_type == 'support_only' and status == 'quiet')
     if event_type == 'strength':
         return kind in OPPORTUNITY_TYPES
     return event_type is None or kind == event_type
 
 
-def _events(connection, day, limit, event_type=None, *, with_origins=False, origin=None, faded=None):
-    faded = _faded_signals(connection, day, int(now_china().timestamp() * 1000)) if faded is None and limit != 0 else faded or {}
+def _events(connection, day, limit, event_type=None, *, with_origins=False, origin=None, statuses=None):
+    statuses = _signal_statuses(connection, day, now_china()) if statuses is None and limit != 0 else statuses or {}
     type_counts = {kind: 0 for kind in (*sorted(TYPES), 'unknown')}
     unread_counts = dict(type_counts)
     for row in connection.execute('''SELECT type,count(*) total,
@@ -440,7 +448,7 @@ def _events(connection, day, limit, event_type=None, *, with_origins=False, orig
         type_counts[kind] += row['total']
         unread_counts[kind] += row['unread_count']
     total, unread = sum(type_counts.values()), sum(unread_counts.values())
-    where, parameters = _event_where(day, event_type, faded)
+    where, parameters = _event_where(day, event_type, statuses)
     result = {'date': day, 'items': [],
               'total': total, 'unread_count': unread, 'type': event_type, 'type_counts': type_counts}
     if not with_origins:
@@ -459,7 +467,7 @@ def _events(connection, day, limit, event_type=None, *, with_origins=False, orig
             ORDER BY {sort_column} DESC,event_id LIMIT ?''', (*parameters, limit)).fetchall()
         return {**result, 'filtered_total': sum(filtered_counts.values()), 'filtered_unread_count': filtered_unread,
                 'filtered_type_counts': filtered_counts,
-                'items': [{**_setup_fields({}), **_with_signal_status(item, faded)}
+                'items': [{**_setup_fields({}), **_with_signal_status(item, statuses)}
                           for item in _event_views(connection, rows)]}
 
     indexed = _event_origin_index(connection, day, by_first_seen=limit is None or event_type in OPPORTUNITY_TYPES | {'strength'})
@@ -475,10 +483,10 @@ def _events(connection, day, limit, event_type=None, *, with_origins=False, orig
             continue
         kind = row['type'] if row['type'] in TYPES else 'unknown'
         scoped_type_counts[kind] += 1
-        is_faded = row['event_id'] in faded
+        status, _ = statuses.get(row['event_id'], ('active', None))
         for filter_key in SIGNAL_FILTERS:
-            signal_counts[filter_key] += _event_matches(kind, filter_key, is_faded)
-        if _event_matches(kind, event_type, is_faded):
+            signal_counts[filter_key] += _event_matches(kind, filter_key, status)
+        if _event_matches(kind, event_type, status):
             filtered_total += 1
             filtered_unread += row['unread']
             if limit is None or len(selected) < limit:
@@ -489,7 +497,7 @@ def _events(connection, day, limit, event_type=None, *, with_origins=False, orig
     return {**result, 'origin': origin, 'origin_counts': origin_counts,
             'origin_type_counts': scoped_type_counts, 'signal_counts': signal_counts,
             'filtered_total': filtered_total, 'filtered_unread_count': filtered_unread,
-            'items': [{**_with_signal_status(row, faded), 'monitor_origins': selected[row['event_id']]}
+            'items': [{**_with_signal_status(row, statuses), 'monitor_origins': selected[row['event_id']]}
                       for row in _event_views(connection, rows)]}
 
 
@@ -538,14 +546,35 @@ def _event_today_quote(saved, day, observed_now_ms, *, require_change=True):
             'today_quote_reason': None}
 
 
-def _faded_signals(connection, day, observed_now_ms, *, states=None):
-    """Compare retained opportunities with the same day's last valid samples."""
+def _signal_statuses(connection, day, at, *, states=None, confirmed_ids=None):
+    """Project live confirmation without changing the original receipts or read version."""
+    today = day == at.date().isoformat()
+    observed_now_ms = int(at.timestamp() * 1000)
     where, args = _event_where(day, 'strength')
     events = connection.execute(f'''SELECT event_id,instrument_id,type,lower_price,upper_price,last_seen_at_ms
         FROM intraday_monitor_event WHERE {where}''', args).fetchall()
     state_rows = _event_states(connection, events)
     if states is not None:
         states.update({event['instrument_id']: state_rows.get(event['instrument_id']) for event in events})
+    proofs = {}
+    for row in connection.execute(f'''SELECT event_id,proof.rule_key,
+            json_extract(proof.evidence_json,'$.evidence.context') context,
+            json_extract(proof.evidence_json,'$.evidence.level_signature') level_signature,
+            json_extract(proof.evidence_json,'$.evidence.confirmation') confirmation
+        FROM (SELECT event_id FROM intraday_monitor_event WHERE {where}) e
+        JOIN intraday_monitor_evidence proof USING(event_id)
+        WHERE json_extract(proof.evidence_json,'$.evidence.rules_version')=?''', (*args, RULES_VERSION)):
+        proofs.setdefault(row['event_id'], []).append(row)
+    config = _config(connection) if today and proofs else None
+    head = _head(connection) if today and proofs else None
+    latest_batch = connection.execute("""SELECT max(slot_key) FROM intraday_monitor_batch
+        WHERE trade_date=? AND status IN ('succeeded','partial','no_change','failed','missed')""",
+        (day,)).fetchone()[0] if today and proofs else None
+    deadline_clock = at - timedelta(seconds=CAPTURE_SECONDS)
+    expected_slot = max((slot for slot in SLOTS if slot <= deadline_clock.strftime('%H:%M')),
+                        default='') if today and deadline_clock.date() == at.date() else ''
+    required_slot = max(latest_batch or '', expected_slot)
+    current = {}
     samples = {}
     for identifier, row in state_rows.items():
         if row['trade_date'] != day:
@@ -553,6 +582,7 @@ def _faded_signals(connection, day, observed_now_ms, *, states=None):
         state = json.loads(row['state_json'])
         state = state if isinstance(state, dict) else {}
         quote = _event_today_quote(row, day, observed_now_ms, require_change=False)
+        current[identifier] = (row, state, quote)
         # A missing or rejected new capture leaves the previous evaluated sample in state_json.
         last = state.get('last_quote')
         if (isinstance(last, dict) and type(last.get('received_at_ms')) is int
@@ -564,9 +594,51 @@ def _faded_signals(connection, day, observed_now_ms, *, states=None):
                 quote = previous
         weakness = state.get('weakness')
         samples[identifier] = (quote, weakness if isinstance(weakness, dict) else {})
-    faded = {}
+    statuses = {}
     for event in events:
+        identifier = event['event_id']
+        if today and not SYMBOL.fullmatch(event['instrument_id']):
+            statuses[identifier] = ('quiet', '证券身份待核验')
+            continue
+        event_proofs = proofs.get(identifier, ())
+        if event_proofs:
+            if event['type'] == 'support_reclaim':
+                statuses[identifier] = ('quiet', '支撑回收留档观察')
+                continue
+            confirmed = [proof for proof in event_proofs if proof['confirmation'] == 'confirmed']
+            if not confirmed:
+                statuses[identifier] = ('pending', '原确认依据待核验')
+                continue
+            if confirmed_ids is not None:
+                confirmed_ids.add(identifier)
+            saved = current.get(event['instrument_id'])
+            if saved is None and not today:
+                continue
+            if saved:
+                row, state, quote = saved
+                results = []
+                for proof in confirmed:
+                    level = state.get('levels', {}).get(proof['rule_key'], {})
+                    if proof['context'] == state.get('context') and proof['level_signature'] == level.get('signature'):
+                        results.append(level.get('confirmations', {}).get(event['type']))
+                same_settings = not today or (head and config['revision'] == row['config_revision']
+                                               and head['market_snapshot_id'] == state.get('market_snapshot_id')
+                                               and head['primary_snapshot_id'] == state.get('primary_snapshot_id'))
+                fresh_slot = row['slot_key'] >= required_slot
+                if same_settings and fresh_slot and results and quote['today_price'] is not None and state.get('continuity') != 'interrupted':
+                    if 'active' in results:
+                        continue
+                    if 'faded' in results:
+                        statuses[identifier] = ('faded', '已回落原确认区上沿，保留首次确认')
+                        continue
+                reason = quote['today_quote_reason'] or state.get('confirmation_reason')
+            else:
+                reason = None
+            statuses[identifier] = ('pending', reason or '最新连续样本或原冻结代际待核验')
+            continue
         sample = samples.get(event['instrument_id'])
+        if today:
+            statuses[identifier] = ('quiet', '沿用历史规则原判；未经过当前确认门槛')
         if sample is None:
             continue
         quote, weakness = sample
@@ -583,13 +655,12 @@ def _faded_signals(connection, day, observed_now_ms, *, states=None):
         if price < threshold or (weakness.get('code') in weak_codes and finite(weak_price)
                                  and event['lower_price'] <= weak_price <= event['upper_price']
                                  and type(weak_since) is int and event['last_seen_at_ms'] < weak_since <= stamp):
-            faded[event['event_id']] = '已回落关键位下' if breakout else '已跌破支撑下沿'
-    return faded
+            statuses[identifier] = ('faded', '已回落关键位下' if breakout else '已跌破支撑下沿')
+    return statuses
 
 
-def _with_signal_status(item, faded):
-    reason = faded.get(item['event_id'])
-    status = 'weak' if item['type'] not in OPPORTUNITY_TYPES else 'faded' if reason else 'active'
+def _with_signal_status(item, statuses):
+    status, reason = statuses.get(item['event_id'], ('active' if item['type'] in OPPORTUNITY_TYPES else 'weak', None))
     return {**item, 'signal_status': status, 'signal_status_reason': reason}
 
 
@@ -598,7 +669,7 @@ def _event_states(connection, items):
     if not identifiers:
         return {}
     return {row['instrument_id']: row for row in connection.execute(
-        '''SELECT instrument_id,trade_date,quote_json,state_json,levels_json FROM intraday_monitor_state
+        '''SELECT instrument_id,trade_date,slot_key,config_revision,quote_json,state_json,levels_json FROM intraday_monitor_state
             WHERE instrument_id IN (SELECT value FROM json_each(?))''', (dumps(identifiers),))}
 
 
@@ -636,9 +707,9 @@ def read_events(day=None, limit=200, event_type=None, origin=None, *, scope='rec
         connection.execute('BEGIN')
         observed_now_ms = int(at.timestamp() * 1000)
         states = {}
-        faded = _faded_signals(connection, day, observed_now_ms, states=states)
+        statuses = _signal_statuses(connection, day, at, states=states)
         result = _events(connection, day, None if complete_day else limit, event_type, with_origins=True,
-                         origin=origin, faded=faded)
+                         origin=origin, statuses=statuses)
         items = result['items']
         quote_rows = ([{'instrument_id': symbol} for symbol in dict.fromkeys(row['instrument_id'] for row in items)]
                       if complete_day else items)
@@ -693,9 +764,9 @@ def mark_read(payload):
     return result if versioned else {'updated': result['updated']}
 
 
-def _stock_event_summary(connection, day, event_type=None, faded=()):
+def _stock_event_summary(connection, day, event_type=None, statuses=None):
     """Aggregate all saved events for the day; expand only the latest five stocks."""
-    where, parameters = _event_where(day, event_type, faded)
+    where, parameters = _event_where(day, event_type, statuses)
     groups = connection.execute(f'''SELECT instrument_id,count(*) event_count,
         sum(last_seen_at_ms>read_at_ms) unread_count,max(last_seen_at_ms) last_seen_at_ms
         FROM intraday_monitor_event WHERE {where} GROUP BY instrument_id
@@ -742,9 +813,9 @@ def read_summary(event_type=None):
         connection.execute('BEGIN')
         config = _config(connection)
         head = _head(connection)
-        faded = _faded_signals(connection, day, int(at.timestamp() * 1000))
-        result = _events(connection, day, 5, event_type, faded=faded)
-        stocks = _stock_event_summary(connection, day, event_type, faded)
+        statuses = _signal_statuses(connection, day, at)
+        result = _events(connection, day, 5, event_type, statuses=statuses)
+        stocks = _stock_event_summary(connection, day, event_type, statuses)
     result = {**result, 'all_total': result['total'], 'all_unread_count': result['unread_count'],
               'total': result['filtered_total'], 'unread_count': result['filtered_unread_count'],
               'type_counts': result['filtered_type_counts']}
@@ -826,10 +897,11 @@ def read_view(view='full'):
         saved = states.get(row['instrument_id'])
         quote = json.loads(saved['quote_json']) if saved else {}
         levels = json.loads(saved['levels_json']) if saved else []
-        weakness = json.loads(saved['state_json']).get('weakness') if saved else None
+        evaluated = json.loads(saved['state_json']) if saved else {}
         valid = quote.get('valid') is True
         public_levels = [{key: level.get(key) for key in (
             'key', 'kind', 'source_kind', 'source_id', 'revision', 'label', 'lower', 'upper', 'baseline_date', 'price_basis')}
+            | {'confirmation_reason': evaluated.get('levels', {}).get(level['key'], {}).get('confirmation_reason')}
             for level in levels]
         stocks.append({**row, 'today_alert_count': alert_counts.get(row['instrument_id'], 0),
                        'close': close_for_stock(closing, row['instrument_id']),
@@ -841,7 +913,7 @@ def read_view(view='full'):
                        'reason': (quote.get('reason') or (quote.get('monitoring_reason') or '暂无可用提醒价位'
                                   if not levels else None)) if saved else '尚未取得本交易日盘中采样',
                        **_setup_fields(quote, levels),
-                       'level_count': len(levels), 'levels': public_levels, 'intraday_weakness': weakness})
+                       'level_count': len(levels), 'levels': public_levels, 'intraday_weakness': evaluated.get('weakness')})
     state = 'disabled' if not config['enabled'] else 'blocked' if not allowed else 'waiting'
     if not config['enabled']:
         reason = '盘中监控未启用；查看或刷新页面不会采集行情'
@@ -1055,7 +1127,7 @@ def tick_automatic(*, at=None, monotonic=None):
                   'slot_key': slot['key'], 'scheduled_at': slot['scheduled_at'].isoformat(),
                   'deadline_at': slot['deadline_at'].isoformat(), 'config': config, 'head': head,
                   'calendar_sha256': calendar['source_sha256'], 'universe': universe, 'lines': lines,
-                  'core_plan_version': CORE_PLAN_VERSION, 'automatic_rules': rules,
+                  'core_plan_version': CORE_PLAN_VERSION, 'automatic_rules': rules, 'rules_version': RULES_VERSION,
                   'universe_signature': _signature(universe, lines, rules, core_plan=True)}
         connection.execute('''INSERT INTO job(job_id,request_key,logical_key,kind,target_date,requested_by,
             parameters_json,parameters_hash,status,planned_batches,created_at_ms)
@@ -1094,14 +1166,29 @@ def _guard(connection, job, parameters, *, window=True):
 
 
 def _persist_observation(connection, observation, batch_id, stock, quote):
-    """Create one card per stock, day and opportunity inside the capture write transaction."""
+    """Save the original result and each independent frozen level's evidence."""
     day, kind = observation['trade_date'], observation['type']
     symbol = stock['instrument_id']
-    if kind not in OPPORTUNITY_TYPES or connection.execute("""
-        SELECT 1 FROM intraday_monitor_event WHERE instrument_id=? AND trade_date=? AND type=? LIMIT 1
-        """, (symbol, day, kind)).fetchone():
+    if kind not in OPPORTUNITY_TYPES:
         return None
-    if kind in ('support_reclaim', 'breakout_pullback') and connection.execute("""
+    sources = observation['sources']
+    current = sources[0].get('evidence', {}).get('rules_version') == RULES_VERSION
+    if current:
+        keys = {row[0] for row in connection.execute("""SELECT proof.rule_key
+            FROM intraday_monitor_event e JOIN intraday_monitor_evidence proof USING(event_id)
+            WHERE e.instrument_id=? AND e.trade_date=? AND e.type=?
+            AND json_extract(proof.evidence_json,'$.evidence.rules_version')=?
+            AND json_extract(proof.evidence_json,'$.evidence.context')=?""",
+            (symbol, day, kind, RULES_VERSION, sources[0]['evidence']['context']))}
+        sources = [source for source in sources if source['rule_key'] not in keys]
+        if not sources:
+            return None
+        observation = {**observation, 'lower': max(source['lower'] for source in sources),
+                       'upper': min(source['upper'] for source in sources)}
+    elif connection.execute("""SELECT 1 FROM intraday_monitor_event
+        WHERE instrument_id=? AND trade_date=? AND type=? LIMIT 1""", (symbol, day, kind)).fetchone():
+        return None
+    if not current and kind in ('support_reclaim', 'breakout_pullback') and connection.execute("""
         SELECT 1 FROM intraday_monitor_event WHERE instrument_id=? AND trade_date=?
         AND type=? AND lower_price<=? AND upper_price>=? LIMIT 1
         """, (symbol, day, 'support_reclaim' if kind == 'breakout_pullback' else 'breakout_pullback',
@@ -1115,20 +1202,30 @@ def _persist_observation(connection, observation, batch_id, stock, quote):
         VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)""",
         (identifier, symbol, stock['name'], day, kind, 'observed', observation['lower'], observation['upper'],
          stamp, stamp, stamp, quote['latest_price'], quote.get('change_pct')))
-    for original in observation['sources']:
-        source = {**original, 'episode': f'{day}:{symbol}:{original["episode"]}',
+    for original in sources:
+        episode = f'{day}:{symbol}:{original["episode"]}'
+        source = {**original, 'episode': f'{episode}:{RULES_VERSION}' if current else episode,
                   'sampling_only': True, 'batch_id': batch_id, 'change_pct': quote.get('change_pct')}
         connection.execute("""INSERT INTO intraday_monitor_evidence(receipt_id,event_id,batch_id,rule_key,
             episode,type,phase,observed_at_ms,evidence_json) VALUES(?,?,?,?,?,?,?,?,?)""",
             (new_id('monitor-proof'), identifier, batch_id, source['rule_key'], source['episode'], kind,
-             'observed', source['observed_at_ms'], dumps(source)))
+            'observed', source['observed_at_ms'], dumps(source)))
     return identifier
+
+
+def _confirmation_context(parameters, symbol):
+    head = parameters['head']
+    return digest(['fuyao', head['market_snapshot_id'], head['primary_snapshot_id'],
+                   parameters['config']['revision'], parameters['calendar_sha256'],
+                   parameters.get('automatic_rules', {}).get(symbol)])
 
 
 def execute_capture(job):
     parameters = json.loads(job['parameters_json'])
+    rules_version = parameters.get('rules_version', LEGACY_RULES_VERSION)
     if (parameters.get('operation') != OPERATION or parameters.get('version') != VERSION
-            or parameters.get('core_plan_version') not in (None, CORE_PLAN_VERSION)):
+            or parameters.get('core_plan_version') not in (None, CORE_PLAN_VERSION)
+            or rules_version not in (LEGACY_RULES_VERSION, RULES_VERSION)):
         raise ValueError('盘中监控任务操作或冻结版本不受支持')
     batch_id, day = parameters['batch_id'], parameters['date']
     try:
@@ -1177,7 +1274,7 @@ def execute_capture(job):
                                                    'rule_revision': row['rule_revision']}
         rules = parameters.get('automatic_rules', {})
         cached = {symbol: value for symbol, value in cached.items()
-                  if value.get('rules_version') == RULES_VERSION
+                  if value.get('rules_version') == rules_version
                   and value.get('configuration_signature') == digest(rules.get(symbol))}
         missing = [symbol for symbol in symbols if symbol not in cached]
         start = calendar[max(0, position - 130)]
@@ -1191,7 +1288,7 @@ def execute_capture(job):
                 calendar=calendar, snapshot=parameters['head']['market_snapshot_id'], rule=rules.get(symbol),
                 saved_baseline=official.get(symbol) or earlier.get(symbol),
                 primary_snapshot=parameters['head']['primary_snapshot_id'])
-            cached[symbol]['rules_version'] = RULES_VERSION
+            cached[symbol]['rules_version'] = rules_version
             cached[symbol]['configuration_signature'] = digest(rules.get(symbol))
         guard()
         prepared, level_unknowns, setups = {}, {}, {}
@@ -1242,6 +1339,9 @@ def execute_capture(job):
         for stock in universe:
             symbol = stock['instrument_id']
             quote = comparable_quote(result['quotes_by_id'][symbol], cached[symbol])
+            symbol_actions = actions.get(symbol) if isinstance(actions, dict) else None
+            if rules_version == RULES_VERSION and any(event.get('date') == day for event in symbol_actions or ()):
+                quote = {**quote, 'valid': False, 'reason': '观察日存在已知公司行动，暂停原价比较'}
             setup = setups[symbol]
             levels = prepared[symbol]
             eligible = (setup['setup_stage'] in parameters['config'].get('setup_modes', SETUP_MODES)
@@ -1254,7 +1354,10 @@ def execute_capture(job):
             evaluated = evaluate_snapshot(levels if eligible else [], quote, state, trade_date=day,
                                           slot_key=parameters['slot_key'], setup_stage=setup['setup_stage'],
                                           prev_5d_avg_volume=cached[symbol].get('prev_5d_avg_volume'),
-                                          ma10=cached[symbol].get('ma10'))
+                                          ma10=cached[symbol].get('ma10'), rules_version=rules_version,
+                                          context=_confirmation_context(parameters, symbol) if rules_version == RULES_VERSION else None)
+            if rules_version == RULES_VERSION and evaluated['state'].get('continuity') != 'interrupted':
+                evaluated['state'].update({key: parameters['head'][key] for key in ('market_snapshot_id', 'primary_snapshot_id')})
             if evaluated['unknowns']:
                 reasons = [item.get('reason', '盘中规则状态待核验') for item in evaluated['unknowns']]
                 level_unknowns[symbol] = list(dict.fromkeys([*level_unknowns[symbol], *reasons]))

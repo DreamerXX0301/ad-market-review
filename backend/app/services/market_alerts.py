@@ -1,10 +1,7 @@
 """SQLite projections and acknowledgements for the global market alert bell."""
-import json
-
 from fastapi import HTTPException
 from app.core import connect, dumps, now_ms
 from app.services.increment_access import require_business_unlocked
-from app.services.noon_collection import finite
 
 from . import automatic_price_alerts, core_observation_alerts as core_alerts, intraday_monitor as monitor, line_alerts
 
@@ -13,9 +10,6 @@ STOCK_LIMIT = 20
 OPPORTUNITY_LABELS = {
     'pressure_breakout': '突破压力',
     'breakout_pullback': '突破回踩企稳',
-    'support_reclaim': '回踩企稳',
-    'core_5m_trigger': '5分钟观察已触发',
-    'auction_comparison': '竞价偏强',
 }
 CORE_OPPORTUNITIES = (
     "e.trade_date=? AND e.instrument_id IS NOT NULL AND e.instrument_id<>'' AND "
@@ -131,49 +125,54 @@ def _tracking_digest(c, day):
     return counts
 
 
-def _opportunity_groups(c, day, core_ready, faded):
-    predicate, args = monitor._event_where(day, 'active_strength', faded)
-    select = f'''SELECT instrument_id,last_seen_at_ms at_ms,last_seen_at_ms>read_at_ms unread
-        FROM intraday_monitor_event WHERE {predicate}'''
-    if core_ready:
-        select += f''' UNION ALL SELECT e.instrument_id,e.observed_at_ms,r.event_id IS NULL
-            {CORE_EVENTS} WHERE {CORE_OPPORTUNITIES}'''
-        args.append(day)
-    return c.execute(f'''SELECT instrument_id,max(at_ms) latest_at_ms,sum(unread) unread_count
-        FROM ({select}) GROUP BY instrument_id
-        ORDER BY unread_count>0 DESC,latest_at_ms DESC,instrument_id''', args).fetchall()
-
-
-def _opportunity_rows(c, day, selected, core_ready, faded):
-    marks = ','.join('?' for _ in selected)
-    predicate, args = monitor._event_where(day, 'active_strength', faded)
-    select = f'''SELECT event_id,instrument_id,name,type,last_seen_at_ms at_ms,
-        last_seen_at_ms>read_at_ms unread,latest_price,change_pct,
-        printf('观察区间 %.2f–%.2f 元，采样价 %.2f 元',lower_price,upper_price,latest_price) detail,
-        NULL evidence_json,'intraday_monitor' source
-        FROM intraday_monitor_event WHERE {predicate} AND instrument_id IN ({marks})'''
-    args.extend(selected)
-    if core_ready:
-        select += f''' UNION ALL SELECT e.event_id,e.instrument_id,e.name,e.type,e.observed_at_ms,
-            r.event_id IS NULL,NULL,NULL,e.detail,e.evidence_json,'core_observation'
-            {CORE_EVENTS} WHERE {CORE_OPPORTUNITIES} AND e.instrument_id IN ({marks})'''
-        args.extend((day, *selected))
-    return c.execute(select + ' ORDER BY at_ms DESC,source,event_id', args)
-
-
-def _opportunity_quote(row):
-    if row['type'] == 'auction_comparison':
-        actual = json.loads(row['evidence_json']).get('actual')
-        return (actual.get('auction_price'), actual.get('auction_pct')) if isinstance(actual, dict) else (None, None)
-    if row['type'] == 'core_5m_trigger':
-        windows = json.loads(row['evidence_json']).get('windows')
-        latest = windows[-1] if isinstance(windows, list) and windows else None
-        sample = latest.get('sample') if isinstance(latest, dict) else None
-        if not isinstance(sample, dict):
-            return None, None
-        price, previous = sample.get('latest_price'), sample.get('previous_close')
-        return price, (price / previous - 1) * 100 if finite(price) and finite(previous) and previous > 0 else None
-    return row['latest_price'], row['change_pct']
+def _confirmation_stocks(c, day, observed):
+    confirmed = set()
+    statuses = monitor._signal_statuses(c, day, observed, confirmed_ids=confirmed)
+    if not confirmed:
+        return []
+    rows = c.execute("""SELECT event.* FROM json_each(?) ids
+        CROSS JOIN intraday_monitor_event event ON event.event_id=ids.value
+        ORDER BY event.last_seen_at_ms DESC,event.event_id""", (dumps(sorted(confirmed)),)).fetchall()
+    stocks = {}
+    for row in rows:
+        symbol = row['instrument_id']
+        if not monitor.SYMBOL.fullmatch(symbol):
+            continue
+        stock = stocks.setdefault(symbol, {
+            'instrument_id': symbol, 'code': symbol.split('.')[0], 'name': row['name'],
+            'latest_at_ms': row['last_seen_at_ms'], 'latest_price': None, 'change_pct': None,
+            'confirmed': False, 'unread': False, 'unread_count': 0, 'sources': ['intraday_monitor'],
+            'signals': [], 'ack_tokens': {'monitor_events': {}, 'core_event_ids': []},
+        })
+        active = row['event_id'] not in statuses
+        unread = row['last_seen_at_ms'] > row['read_at_ms']
+        if active:
+            stock['confirmed'] = True
+            stock['unread_count'] += int(unread)
+            stock['unread'] |= unread
+            if stock['latest_price'] is None:
+                stock['latest_price'], stock['change_pct'] = row['latest_price'], row['change_pct']
+        if unread:
+            stock['ack_tokens']['monitor_events'][row['event_id']] = row['last_seen_at_ms']
+        stock['signals'].append(row)
+    ordered = sorted(stocks.values(), key=lambda row: (not row['unread'], not row['confirmed'],
+                                                      -row['latest_at_ms'], row['instrument_id']))
+    visible = ordered[:STOCK_LIMIT]
+    views = {item['event_id']: item for item in monitor._event_views(c, [
+        row for stock in visible for row in stock['signals']])}
+    for stock in visible:
+        stock['signals'] = [
+            {'event_id': item['event_id'], 'source': 'intraday_monitor', 'type': item['type'],
+             'label': OPPORTUNITY_LABELS[item['type']],
+             'detail': f"观察区间 {item['lower_price']:.2f}–{item['upper_price']:.2f} 元，采样价 {item['latest_price']:.2f} 元",
+             'at_ms': item['last_seen_at_ms'], 'unread': item['unread'],
+             'signal_status': statuses.get(item['event_id'], ('active', None))[0],
+             'signal_status_reason': statuses.get(item['event_id'], ('active', None))[1],
+             'evidence_sources': [{'rule_key': proof['rule_key'], 'label': proof['label'],
+                                   'at_ms': proof['observed_at_ms']} for proof in item['sources']]}
+            for item in (views[row['event_id']] for row in stock['signals'])
+        ]
+    return ordered
 
 
 def bell_summary():
@@ -182,40 +181,16 @@ def bell_summary():
     with connect() as c:
         c.execute('BEGIN')
         meta = core_alerts._load(c, 'meta')
-        core_ready = meta is not None
         health = core_alerts._health(c, observed)
         enabled = monitor._config(c)['enabled']
-        faded = monitor._faded_signals(c, day, int(observed.timestamp() * 1000))
-        groups = _opportunity_groups(c, day, core_ready, faded)
-        unread_ids = [row['instrument_id'] for row in groups if row['unread_count']]
-        stocks = {
-            row['instrument_id']: {
-                **dict(row), 'code': row['instrument_id'].split('.')[0], 'name': '',
-                'unread': bool(row['unread_count']), 'latest_price': None, 'change_pct': None,
-                'sources': [], 'signals': [], 'ack_tokens': {'monitor_events': {}, 'core_event_ids': []},
-            } for row in groups[:STOCK_LIMIT]
-        }
-        for row in _opportunity_rows(c, day, stocks, core_ready, faded) if stocks else ():
-            stock = stocks[row['instrument_id']]
-            source, kind = row['source'], row['type']
-            stock['name'] = stock['name'] or row['name']
-            price, change = _opportunity_quote(row)
-            if stock['latest_price'] is None and finite(price) and price > 0:
-                stock['latest_price'] = price
-            if stock['change_pct'] is None and finite(change):
-                stock['change_pct'] = change
-            stock['signals'].append({'event_id': row['event_id'], 'source': source, 'type': kind, 'label': OPPORTUNITY_LABELS[kind],
-                                     'detail': row['detail'], 'at_ms': row['at_ms'], 'unread': bool(row['unread']),
-                                     **({'signal_status': 'active'} if source == 'intraday_monitor' else {})})
-            if source not in stock['sources']:
-                stock['sources'].append(source)
-            if row['unread']:
-                if source == 'intraday_monitor':
-                    stock['ack_tokens']['monitor_events'][row['event_id']] = row['at_ms']
-                else:
-                    stock['ack_tokens']['core_event_ids'].append(row['event_id'])
+        groups = _confirmation_stocks(c, day, observed)
+        batch = c.execute("""SELECT slot_key,status,valid_count,reason FROM intraday_monitor_batch
+            WHERE trade_date=? ORDER BY slot_key DESC LIMIT 1""", (day,)).fetchone()
+    unread_ids = [row['instrument_id'] for row in groups if row['unread']]
     return {'version': BELL_VERSION, 'date': day, 'unread_stock_count': len(unread_ids),
-            'unread_stock_ids': unread_ids, 'stock_total': len(groups), 'stock_items': list(stocks.values()),
+            'unread_stock_ids': unread_ids, 'observed_stock_ids': [row['instrument_id'] for row in groups],
+            'stock_total': sum(row['confirmed'] for row in groups), 'record_stock_total': len(groups),
+            'stock_items': groups[:STOCK_LIMIT], 'monitor_batch': dict(batch) if batch else None,
             'monitor_enabled': enabled, 'core_sampling_enabled': health['enabled'], 'core_health': health,
             'core_stream_id': meta.get('stream_id') if meta else None}
 
@@ -283,14 +258,10 @@ def bell_read(payload):
         predicate, args = monitor._event_where(day, 'strength')
         if not all_today:
             return _read_selected(c, predicate, args, core_ready, versions, core_ids)
-        faded = monitor._faded_signals(c, day, int(observed.timestamp() * 1000))
-        predicate, args = monitor._event_where(day, 'active_strength', faded)
+        statuses = monitor._signal_statuses(c, day, observed)
+        predicate, args = monitor._event_where(day, 'active_strength', statuses)
         updated = c.execute(f'''UPDATE intraday_monitor_event SET read_at_ms=last_seen_at_ms
             WHERE {predicate} AND read_at_ms<last_seen_at_ms''', args).rowcount
-        if core_ready:
-            updated += c.execute(f'''INSERT INTO core_observation_alert_read
-                SELECT e.event_id,? {CORE_EVENTS} WHERE {CORE_OPPORTUNITIES} AND r.event_id IS NULL''',
-                (now_ms(), day)).rowcount
         return dict(updated=updated, stale=0, missing=0, already_read=0)
 
 

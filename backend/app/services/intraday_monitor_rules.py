@@ -13,7 +13,8 @@ import math
 import re
 
 
-VERSION = 'intraday-monitor-rules-v3'
+LEGACY_VERSION = 'intraday-monitor-rules-v3'
+VERSION = 'intraday-monitor-rules-v4'
 CHINA = timezone(timedelta(hours=8))
 SLOTS = tuple(
     f'{minute // 60:02d}:{minute % 60:02d}'
@@ -28,6 +29,7 @@ SOURCE_CLOCK_SKEW_MS = 5000
 KINDS = {'support', 'resistance'}
 SOURCES = {'manual_line', 'automatic_zone'}
 OPPORTUNITY_TYPES = frozenset(('support_reclaim', 'pressure_breakout', 'breakout_pullback'))
+CONFIRMATION_TYPES = OPPORTUNITY_TYPES - {'support_reclaim'}
 TYPES = OPPORTUNITY_TYPES | {'touch_support', 'support_breakdown', 'pressure_fallback', 'risk_breakdown'}
 WEAKNESS = {
     'support': ('support_breakdown', '盘中跌破支撑', 'lower'),
@@ -67,8 +69,8 @@ def _stamp_day(value):
         return None
 
 
-def _empty_state(trade_date, slot_key):
-    return {'version': VERSION, 'trade_date': trade_date, 'slot_key': slot_key,
+def _empty_state(trade_date, slot_key, version):
+    return {'version': version, 'trade_date': trade_date, 'slot_key': slot_key,
             'levels': {}, 'last_quote': None, 'weakness': None}
 
 
@@ -153,17 +155,51 @@ def _weakening(kind, before, position):
             or kind == 'resistance' and before == 'above' and position in ('inside', 'below'))
 
 
+def _confirmation_inputs(quote, prices, volume, context):
+    fields = (('open_price', '今开'), ('high_price', '日高'), ('low_price', '日低'),
+              ('vwap', '均价所需累计成交量额'), ('previous_close', '前收'))
+    missing = [label for key, label in fields if prices[key] is None]
+    if volume['prev_5d_avg_volume'] is None:
+        missing.append('近5日可比均量')
+    source_sha = quote.get('source_sha256')
+    comparison = quote.get('previous_close_comparison')
+    reference = comparison.get('published_previous_close') if isinstance(comparison, dict) else None
+    if (not context or not isinstance(source_sha, str) or not re.fullmatch(r'[0-9a-f]{64}', source_sha)
+            or quote.get('source_time_ms') is None or not _number(reference)):
+        missing.append('冻结代际、来源或前收核验')
+    if missing:
+        return '待核验：' + '、'.join(missing)
+    if abs(reference - prices['previous_close']) > .005 + 1e-9:
+        return '来源前收与冻结原价不可比'
+    low, high = prices['low_price'], prices['high_price']
+    if prices['upper_wick_ratio'] is None or any(
+            not low - .005 <= prices[key] <= high + .005 for key in ('open_price', 'vwap')):
+        return '今开、均价或最新价与采样日内高低范围不一致'
+    return None
+
+
+def _comparable_samples(last, current):
+    return all(last.get(key) == current.get(key) for key in ('quality', 'previous_close', 'open_price')) and all(
+        _number(last.get(key)) and _number(current.get(key)) and current[key] >= last[key]
+        for key in ('volume', 'turnover'))
+
+
 def evaluate_snapshot(levels, quote, previous_state=None, *, trade_date, slot_key, prev_5d_avg_volume=None,
-                      setup_stage='no_setup', ma10=None):
+                      setup_stage='no_setup', ma10=None, rules_version=VERSION, context=None):
     """Evaluate valid raw-price samples in trading-slot order.
 
     A gap or buffer sample interrupts the two-slot confirmation. Earlier
     qualifying samples still count within the same day and level identity.
     """
-    prior = deepcopy(previous_state) if isinstance(previous_state, dict) else _empty_state(trade_date, slot_key)
+    if rules_version not in (LEGACY_VERSION, VERSION):
+        raise ValueError('盘中监控规则版本不受支持')
+    strict = rules_version == VERSION
+    prior = deepcopy(previous_state) if isinstance(previous_state, dict) else _empty_state(trade_date, slot_key, rules_version)
     symbol = quote.get('instrument_id') if isinstance(quote, dict) else None
 
     def unknown(reason):
+        if strict:
+            prior.update(continuity='interrupted', confirmation_reason=reason)
         return {'state': prior, 'observations': [], 'unknowns': [
             {'instrument_id': symbol, 'rule_key': None, 'slot_key': slot_key, 'reason': reason}]}
 
@@ -177,7 +213,7 @@ def evaluate_snapshot(levels, quote, previous_state=None, *, trade_date, slot_ke
         return unknown('盘中报价缺少明确的个股标识')
     if quote.get('price_basis') != 'none' or not _number(quote.get('latest_price')):
         return unknown('盘中最新价或原价口径未能核验')
-    if quote.get('trade_date', trade_date) != trade_date or _stamp_day(quote.get('received_at_ms')) != trade_date:
+    if quote.get('trade_date', None if strict else trade_date) != trade_date or _stamp_day(quote.get('received_at_ms')) != trade_date:
         return unknown('盘中报价交易日与本次观察日不一致')
     source_time = quote.get('source_time_ms')
     if quote.get('quality') not in ('quote_time', 'batch_time_only'):
@@ -190,7 +226,7 @@ def evaluate_snapshot(levels, quote, previous_state=None, *, trade_date, slot_ke
         return unknown('来源时间晚于本地接收时间，不能确认采样顺序')
 
     last = prior.get('last_quote')
-    same_day = prior.get('version') == VERSION and prior.get('trade_date') == trade_date
+    same_day = prior.get('version') == rules_version and prior.get('trade_date') == trade_date
     same_stock = isinstance(last, dict) and last.get('instrument_id') == symbol
     old_slot = SLOT_POSITIONS.get(prior.get('slot_key'))
     if same_day and same_stock and old_slot is not None:
@@ -200,13 +236,15 @@ def evaluate_snapshot(levels, quote, previous_state=None, *, trade_date, slot_ke
             return unknown('本地接收时间未前进，不能确认采样顺序')
         if source_time is not None and last.get('source_time_ms') is not None and source_time <= last['source_time_ms']:
             return unknown('来源时间重复或倒退，不能把旧报价当作新采样')
-    continuous = bool(same_day and same_stock and old_slot is not None
-                      and SLOT_POSITIONS[slot_key] == old_slot + 1)
-    same_session = same_day and same_stock
+    same_session = (same_day and same_stock and
+                    (not strict or prior.get('context') == context and last.get('quality') == quote['quality']))
+    continuous = bool(same_session and old_slot is not None and SLOT_POSITIONS[slot_key] == old_slot + 1)
+    if strict:
+        continuous = continuous and slot_key != '13:10' and prior.get('continuity') != 'interrupted'
     old_levels = prior.get('levels') if same_session and isinstance(prior.get('levels'), dict) else {}
     weakness = prior.get('weakness') if same_session else None
     weakness_key = prior.get('weakness_rule_key') if weakness else None
-    state = _empty_state(trade_date, slot_key)
+    state = _empty_state(trade_date, slot_key, rules_version)
     price = quote['latest_price']
     price_evidence = _price_evidence(quote)
     volume_evidence = _volume_evidence(quote, slot_key, prev_5d_avg_volume)
@@ -218,6 +256,14 @@ def evaluate_snapshot(levels, quote, previous_state=None, *, trade_date, slot_ke
     session_low = min(price, low or price, prior_low or price)
     state['session_low'] = session_low
     state['last_quote'] = {**_quote_view(quote), **price_evidence, 'trade_date': trade_date}
+    inputs_reason = None
+    if strict:
+        state['context'] = context
+        state['last_quote'].update({key: deepcopy(quote.get(key)) for key in (
+            'volume', 'turnover', 'source_sha256', 'previous_close_comparison')})
+        inputs_reason = _confirmation_inputs(quote, price_evidence, volume_evidence, context)
+        continuous = continuous and _comparable_samples(last, state['last_quote'])
+        state['confirmation_reason'] = inputs_reason
     state['continuity'] = 'continuous' if continuous else 'reseeded'
     above_vwap = vwap is None or price >= vwap
     tight_wick = wick is not None and wick <= .015
@@ -226,7 +272,7 @@ def evaluate_snapshot(levels, quote, previous_state=None, *, trade_date, slot_ke
     rebound_pass = (above_open and volume_pass and (ma10 is None or price >= ma10)
                     and (previous_close is None or price >= previous_close * 1.01))
     breakout_floor = previous_close * 1.015 if previous_close is not None else None
-    # Recheck the prior price so a retained v3 streak also meets the new floor.
+    # Recheck the prior price against the current frozen previous close.
     continuous_pressure = continuous and (breakout_floor is None or
                                           _number(last.get('latest_price')) and last['latest_price'] >= breakout_floor)
     observations, unknowns = [], []
@@ -275,11 +321,11 @@ def evaluate_snapshot(levels, quote, previous_state=None, *, trade_date, slot_ke
             deep_after_approach |= bool(qualifying and fell_below)
             new_low_below_retest = low is not None and low < retest_floor and (prior_low is None or low < prior_low)
             retest_broken |= bool(breakout and (price < retest_floor or new_low_below_retest))
-            if (breakout and not retest_broken and retest is None
+            if (breakout and not retest_broken and retest is None and (not strict or inputs_reason is None)
                     and retest_floor <= price <= upper * 1.006
                     and price < breakout['quote']['latest_price']):
                 retest = sample
-            if (breakout is None and position == 'above' and high is not None and high >= upper * 1.006
+            if (not strict and breakout is None and position == 'above' and high is not None and high >= upper * 1.006
                     and not new_low_below):
                 breakout = sample
             if position in ('inside', 'below'):
@@ -288,9 +334,14 @@ def evaluate_snapshot(levels, quote, previous_state=None, *, trade_date, slot_ke
             if position == 'inside':
                 qualifying = sample
             retest_broken = session_low < retest_floor
-            if setup_stage != 'breakout_pullback' or not level.get('evidence', {}).get('prior_breakout'):
+            prior_breakout = level.get('evidence', {}).get('prior_breakout')
+            if strict and not (isinstance(prior_breakout, dict) and _day(prior_breakout.get('date'))
+                               and prior_breakout['date'] <= level['baseline_date']
+                               and _number(prior_breakout.get('close')) and prior_breakout['close'] > upper):
+                prior_breakout = None
+            if setup_stage != 'breakout_pullback' or not prior_breakout:
                 retest = None
-            elif (not retest_broken and retest_floor <= price <= upper * 1.005
+            elif (not retest_broken and (not strict or inputs_reason is None) and retest_floor <= price <= upper * 1.005
                     and (retest is None or position != 'above')):
                 retest = sample
 
@@ -299,6 +350,10 @@ def evaluate_snapshot(levels, quote, previous_state=None, *, trade_date, slot_ke
                           and (breakout_floor is None or price >= breakout_floor))
         retest_above = (retest is not None and retest is not sample and not retest_broken
                         and position == 'above' and vwap is not None and above_vwap and tight_wick)
+        if strict:
+            pressure_above = pressure_above and inputs_reason is None
+            retest_above = (retest_above and inputs_reason is None and above_open and ma10 is not None
+                            and price >= ma10 and previous_close is not None and price >= previous_close * 1.01)
         streak = 1 + (old.get('above_streak', 0) if continuous else 0) if position == 'above' else 0
         pressure_streak = 1 + (old.get('pressure_streak', 0) if continuous_pressure else 0) if pressure_above else 0
         retest_streak = 1 + (old.get('retest_streak', 0) if continuous else 0) if retest_above else 0
@@ -318,14 +373,35 @@ def evaluate_snapshot(levels, quote, previous_state=None, *, trade_date, slot_ke
                   and retest is None and pressure_streak >= CONTINUOUS_SAMPLES and volume_pass):
                 event = 'pressure_breakout'
             elif (kind == 'support' and qualifying and (retest is None or retest_broken)
-                  and streak >= CONTINUOUS_SAMPLES and rebound_pass
-                  and above_vwap and wick is not None and wick <= .02):
+                  and streak >= CONTINUOUS_SAMPLES
+                  and (strict or rebound_pass and above_vwap and wick is not None and wick <= .02)):
                 event = 'support_reclaim'
+        if strict:
+            if event == 'support_reclaim':
+                current['support_observation'] = {'approach': qualifying, 'previous': last, 'current': sample}
+                event = None
+            if event == 'pressure_breakout' and breakout is None:
+                breakout = current['breakout_sample'] = sample
+            confirmations = {}
+            for name, passing in (('pressure_breakout', pressure_streak >= CONTINUOUS_SAMPLES and volume_pass),
+                                  ('breakout_pullback', retest_streak >= CONTINUOUS_SAMPLES and rebound_pass)):
+                previous = old.get('confirmations', {}).get(name)
+                if name == event or (previous and passing):
+                    confirmations[name] = 'active'
+                elif previous:
+                    confirmations[name] = ('faded' if price <= upper or previous == 'faded' else
+                                           'pending' if inputs_reason or not continuous or previous == 'pending' else 'active')
+            current['confirmations'] = confirmations
+            current['confirmation_reason'] = (
+                None if event in CONFIRMATION_TYPES else inputs_reason
+                or ('完整日线MA10待核验' if retest is not None and ma10 is None else None)
+                or ('确认档量能未达近5日节奏' if not volume_pass else None)
+                or ('支撑回收仅作观察' if 'support_observation' in current else '等待同一时段的连续有效量价与同位依据'))
         if event and event not in current['emitted'] and not (
-                kind == 'support' and any(item in current['emitted'] for item in ('support_reclaim', 'breakout_pullback'))):
+                not strict and kind == 'support' and any(item in current['emitted'] for item in ('support_reclaim', 'breakout_pullback'))):
             current['emitted'] = [*current['emitted'], event]
             evidence = {
-                'rules_version': VERSION, 'sampling_only': True, 'quality': quote['quality'],
+                'rules_version': rules_version, 'sampling_only': True, 'quality': quote['quality'],
                 'baseline_date': level['baseline_date'], 'price_basis': 'none',
                 'level_evidence': deepcopy(level.get('evidence', {})),
                 'qualifying_sample': deepcopy(qualifying),
@@ -344,6 +420,9 @@ def evaluate_snapshot(levels, quote, previous_state=None, *, trade_date, slot_ke
                                'continuous_samples': CONTINUOUS_SAMPLES},
                 **price_evidence, **volume_evidence,
             }
+            if strict:
+                evidence.update(confirmation='confirmed', context=context, level_signature=signature,
+                                confirmation_reason=current['confirmation_reason'])
             observations.append({
                 'instrument_id': symbol, 'trade_date': trade_date, 'slot_key': slot_key,
                 'type': event, 'phase': 'observed', 'episode': slot_key,

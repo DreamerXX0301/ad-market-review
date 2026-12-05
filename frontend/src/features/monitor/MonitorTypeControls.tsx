@@ -36,6 +36,26 @@ export function MonitorSignalPrice({ row }: { row: Row }) {
   const status = row.signal_status;
   const priceKnown =
     typeof row.today_price === "number" && Number.isFinite(row.today_price);
+  const stateLabel =
+    status === "quiet"
+      ? "观察留档"
+      : status === "faded"
+        ? "已回落"
+        : status === "pending"
+          ? "保持待核验"
+          : status === "active"
+            ? priceKnown
+              ? "当前确认"
+              : "当下报价待核验"
+            : null;
+  const stateTone =
+    status === "faded"
+      ? "down"
+      : status === "pending"
+        ? "warn"
+        : status === "active" && priceKnown
+          ? "up"
+          : "info";
   return (
     <div className="monitor-signal-price">
       <span>
@@ -48,14 +68,14 @@ export function MonitorSignalPrice({ row }: { row: Row }) {
           ({percent(row.today_change_pct)})
         </b>
       </span>
-      {status === "active" || status === "faded" ? (
+      {stateLabel && (
         <span
-          className={`monitor-type-badge monitor-type-tone-${status === "active" ? "up" : "down"}`}
+          className={`monitor-type-badge monitor-type-tone-${stateTone}`}
           title={row.signal_status_reason || undefined}
         >
-          {status === "faded" ? "已回落" : priceKnown ? "仍站稳" : "报价待核验"}
+          {stateLabel}
         </span>
-      ) : null}
+      )}
     </div>
   );
 }

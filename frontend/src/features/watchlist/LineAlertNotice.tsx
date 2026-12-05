@@ -32,6 +32,7 @@ type ReadRequest = Tokens | { scope: "all_today"; date: string };
 type Stock = { instrument_id: string; name: string; code: string };
 type Opportunity = Stock & {
   unread: boolean;
+  confirmed?: boolean;
   sources: Source[];
   signals: {
     event_id: string;
@@ -40,6 +41,9 @@ type Opportunity = Stock & {
     detail: string;
     at_ms: number;
     unread: boolean;
+    signal_status?: "active" | "faded" | "pending";
+    signal_status_reason?: string | null;
+    evidence_sources?: { rule_key: string; label: string; at_ms: number }[];
   }[];
   ack_tokens: Tokens;
 };
@@ -52,7 +56,15 @@ type BellSummary = {
   core_stream_id: string | null;
   unread_stock_count: number;
   unread_stock_ids: string[];
+  observed_stock_ids?: string[];
   stock_total: number;
+  record_stock_total?: number;
+  monitor_batch?: {
+    slot_key: string;
+    status: string;
+    valid_count: number;
+    reason: string | null;
+  } | null;
   stock_items: Opportunity[];
 };
 type DailySummary = {
@@ -194,7 +206,7 @@ export default function LineAlertNotice({
   const defaultTab = unread || enabled ? "intraday" : "daily";
   const tab = tabChoice ?? defaultTab;
   const label = unread
-    ? `行情提醒 · 未读盘中机会 ${unread} 只`
+    ? `行情提醒 · 未读盘中确认 ${unread} 只`
     : dailyBadge
       ? `行情提醒 · 盘后日报 ${dailyStockTotal} 只`
       : "行情提醒";
@@ -243,7 +255,8 @@ export default function LineAlertNotice({
       return;
     }
     const params = new URLSearchParams(window.location.search);
-    params.set("monitor_type", "strength");
+    const type = stock.confirmed === false ? "all" : "breakout_only";
+    params.set("monitor_type", type);
     params.set("monitor_stock", stock.instrument_id);
     window.history.replaceState(
       null,
@@ -253,7 +266,7 @@ export default function LineAlertNotice({
     onNavigate("monitor");
     window.dispatchEvent(
       new CustomEvent(MONITOR_EVENTS_OPEN, {
-        detail: { type: "strength", instrumentId: stock.instrument_id },
+        detail: { type, instrumentId: stock.instrument_id },
       }),
     );
   }
@@ -264,12 +277,12 @@ export default function LineAlertNotice({
     window.dispatchEvent(new Event(LINE_ALERTS_OPEN));
   }
 
-  const canAnimate = !!unread && !open && active;
+  const batch = summary?.monitor_batch;
   return (
     <div className="line-alert-notice" ref={root}>
       <button
         type="button"
-        className={`icon-btn line-alert-notice-trigger${unread ? " has-unread" : dailyBadge ? " has-daily" : ""}${canAnimate ? " can-animate" : ""}${canAnimate && notifications.accent ? " has-new-arrival" : ""}`}
+        className={`icon-btn line-alert-notice-trigger${unread ? " has-unread" : dailyBadge ? " has-daily" : ""}`}
         onClick={() => {
           setOpen(!open);
           if (!open) {
@@ -295,7 +308,7 @@ export default function LineAlertNotice({
         {badge && (
           <b
             className={`line-alert-notice-badge ${unread ? "is-unread" : "is-daily"}`}
-            aria-live="polite"
+            aria-hidden="true"
           >
             {badge}
           </b>
@@ -324,7 +337,7 @@ export default function LineAlertNotice({
               aria-pressed={tab === "intraday"}
               onClick={() => setTabChoice("intraday")}
             >
-              盘中机会
+              盘中确认
             </button>
             <button
               type="button"
@@ -342,18 +355,28 @@ export default function LineAlertNotice({
                 </p>
               )}
               {!summary && !bell.error && (
-                <p>{bell.loading ? "正在读取盘中机会…" : "盘中机会待核验。"}</p>
+                <p>{bell.loading ? "正在读取盘中状态…" : "盘中状态待核验。"}</p>
               )}
               {summary && (
                 <>
                   <small className="line-alert-notice-status">
-                    {summary.date} · 涉及 {summary.stock_total} 只 · 未读{" "}
+                    {summary.date} · 当前确认 {summary.stock_total} 只 · 未读{" "}
                     {unread} 只
                     <br />
                     盘中监控{summary.monitor_enabled ? "已开启" : "未开启"} ·
                     核心采样
                     {summary.core_sampling_enabled ? "已开启" : "未开启"}
                   </small>
+                  {batch && (
+                    <small className="line-alert-notice-status">
+                      {batch.slot_key} 档 ·{" "}
+                      {batch.status === "running" || batch.status === "queued"
+                        ? "采样待完成"
+                        : batch.valid_count
+                          ? `${batch.valid_count} 只有效报价`
+                          : batch.reason || "本档无有效报价"}
+                    </small>
+                  )}
                   {summary.core_health.attention && (
                     <small>{summary.core_health.label}</small>
                   )}
@@ -371,6 +394,14 @@ export default function LineAlertNotice({
                     <button
                       type="button"
                       className="btn small"
+                      aria-pressed={notifications.toastEnabled}
+                      onClick={notifications.toggleToast}
+                    >
+                      页内提示
+                    </button>
+                    <button
+                      type="button"
+                      className="btn small"
                       aria-pressed={notifications.soundEnabled}
                       onClick={notifications.toggleSound}
                     >
@@ -384,7 +415,7 @@ export default function LineAlertNotice({
                   {summary.stock_items.length ? (
                     <ul
                       className="line-alert-notice-stock-list"
-                      aria-label="盘中机会股票"
+                      aria-label="盘中确认记录"
                       tabIndex={0}
                     >
                       {summary.stock_items.map((stock) => (
@@ -400,7 +431,9 @@ export default function LineAlertNotice({
                               </strong>{" "}
                               <small>{stock.code}</small>
                             </button>
-                            {stock.unread && (
+                            {(Object.keys(stock.ack_tokens.monitor_events)
+                              .length > 0 ||
+                              stock.ack_tokens.core_event_ids.length > 0) && (
                               <button
                                 type="button"
                                 className="btn small"
@@ -431,6 +464,22 @@ export default function LineAlertNotice({
                                 )}
                                 <span>{signal.label}</span>{" "}
                                 <small>{time.format(signal.at_ms)}</small>
+                                {signal.signal_status_reason && (
+                                  <small>
+                                    {" "}
+                                    · {signal.signal_status_reason}
+                                  </small>
+                                )}
+                                {!!signal.evidence_sources?.length && (
+                                  <div>
+                                    <small>
+                                      {signal.detail} ·{" "}
+                                      {signal.evidence_sources
+                                        .map((proof) => proof.label)
+                                        .join("、")}
+                                    </small>
+                                  </div>
+                                )}
                               </li>
                             ))}
                           </ul>
@@ -438,9 +487,18 @@ export default function LineAlertNotice({
                       ))}
                     </ul>
                   ) : (
-                    <p>当日暂无盘中机会。</p>
+                    <p>
+                      {batch?.valid_count
+                        ? "已有有效采样，当前没有达到确认门槛的股票。"
+                        : batch && !["queued", "running"].includes(batch.status)
+                          ? "当日尚无可核验的盘中报价。"
+                          : summary.monitor_enabled
+                            ? "等待当日有效盘中采样。"
+                            : "当日无盘中监控确认记录。"}
+                    </p>
                   )}
-                  {summary.stock_total > summary.stock_items.length && (
+                  {(summary.record_stock_total ?? summary.stock_total) >
+                    summary.stock_items.length && (
                     <small>
                       展示 {summary.stock_items.length} 只，未读优先。
                     </small>

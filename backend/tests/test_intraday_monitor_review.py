@@ -10,7 +10,7 @@ import pytest
 from app import core
 from app.services import intraday_monitor as monitor
 from app.services import intraday_monitor_storage as storage
-from app.services.intraday_monitor_rules import evaluate_snapshot, merge_observations
+from app.services.intraday_monitor_rules import LEGACY_VERSION, evaluate_snapshot, merge_observations
 from app.services.noon_collection import CHINA
 
 SYMBOL = '600001.SH'
@@ -89,7 +89,7 @@ def test_disjoint_levels_confirming_in_same_slot_create_only_one_card(isolated_m
         current_quote.update(previous_close=previous_close, open=opening, high=high, low=low,
                              change_pct=(price / previous_close - 1) * 100, volume=volume, turnover=turnover)
         result = evaluate_snapshot(levels, current_quote, state, trade_date=DAY, slot_key=slot,
-                                   prev_5d_avg_volume=1000, ma10=10.4)
+                                   prev_5d_avg_volume=1000, ma10=10.4, rules_version=LEGACY_VERSION)
         state = result['state']
         with core.connect() as connection:
             connection.execute('BEGIN IMMEDIATE')

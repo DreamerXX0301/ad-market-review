@@ -176,6 +176,11 @@ function fixture(t, summary = live, report = daily) {
   });
   state.toast = (message) => state.toasts.push(message);
   globalThis.window = new EventTarget();
+  const storage = new Map();
+  window.sessionStorage = {
+    getItem: (key) => storage.get(key) ?? null,
+    setItem: (key, value) => storage.set(key, value),
+  };
   globalThis.document = new EventTarget();
   document.visibilityState = "visible";
   const location = new URL("http://127.0.0.1/#market");
@@ -273,9 +278,9 @@ test("two tabs merge both sources on one card and display both date scopes", (t)
   });
   let tree = s.render();
   assert.match(renderToStaticMarkup(tree), /has-unread.*is-unread[^>]*>1只/);
-  button(tree, "行情提醒 · 未读盘中机会 1 只").onClick();
+  button(tree, "行情提醒 · 未读盘中确认 1 只").onClick();
   tree = s.render();
-  assert.equal(button(tree, "盘中机会")["aria-pressed"], true);
+  assert.equal(button(tree, "盘中确认")["aria-pressed"], true);
   assert.equal(button(tree, "盘后日报")["aria-pressed"], false);
   const html = renderToStaticMarkup(tree);
   assert.match(
@@ -293,7 +298,7 @@ test("two tabs merge both sources on one card and display both date scopes", (t)
   );
   button(tree, "策略跟踪池今日变化").onClick();
   assert.deepEqual(s.navigation, ["tracking"]);
-  button(s.render(), "行情提醒 · 未读盘中机会 1 只").onClick();
+  button(s.render(), "行情提醒 · 未读盘中确认 1 只").onClick();
   tree = s.render();
   button(tree, "盘后日报").onClick();
   button(s.render(), "查看今日提醒").onClick();
@@ -317,7 +322,7 @@ test("badge units stay in stocks and the daily badge appears only with both swit
   html = renderToStaticMarkup(s.render());
   assert.doesNotMatch(html, /line-alert-notice-badge/);
   button(s.render(), "行情提醒").onClick();
-  assert.equal(button(s.render(), "盘中机会")["aria-pressed"], true);
+  assert.equal(button(s.render(), "盘中确认")["aria-pressed"], true);
   assert.equal(button(s.render(), "全部标已读").disabled, true);
   s.data[BELL] = { ...live, unread_stock_count: 105 };
   assert.match(
@@ -349,7 +354,7 @@ test("the trigger reserves inline space for the badge and the popover aligns the
     /\.line-alert-stock-heading > \.btn\s*\{[^}]+margin-left: auto;/,
   );
   const s = fixture(t);
-  button(s.render(), "行情提醒 · 未读盘中机会 1 只").onClick();
+  button(s.render(), "行情提醒 · 未读盘中确认 1 只").onClick();
   const html = renderToStaticMarkup(s.render());
   assert.match(
     html,
@@ -359,7 +364,7 @@ test("the trigger reserves inline space for the badge and the popover aligns the
 
 test("individual and all-day acknowledgement send precise payloads and refresh both sources", async (t) => {
   const s = fixture(t);
-  button(s.render(), "行情提醒 · 未读盘中机会 1 只").onClick();
+  button(s.render(), "行情提醒 · 未读盘中确认 1 只").onClick();
   s.response = { updated: 1, stale: 1, missing: 0 };
   await button(s.render(), "合成甲标已读").onClick();
   assert.match(renderToStaticMarkup(s.render()), /有 1 条机会已更新，仍待查看/);
@@ -385,9 +390,9 @@ test("individual and all-day acknowledgement send precise payloads and refresh b
   assert.equal(s.reloads.filter((path) => path === BELL).length, 3);
 });
 
-test("stock navigation prefers core and opens the strength filter for monitor-only stocks", (t) => {
+test("stock navigation prefers core and opens the breakout filter for monitor-only stocks", (t) => {
   const s = fixture(t);
-  button(s.render(), "行情提醒 · 未读盘中机会 1 只").onClick();
+  button(s.render(), "行情提醒 · 未读盘中确认 1 只").onClick();
   button(s.render(), "合成甲").onClick();
   assert.deepEqual(s.coreTarget, {
     event_id: "core-1",
@@ -400,14 +405,14 @@ test("stock navigation prefers core and opens the strength filter for monitor-on
     signals: merged.signals.slice(0, 1),
   };
   s.data[BELL] = { ...live, stock_items: [monitorStock] };
-  button(s.render(), "行情提醒 · 未读盘中机会 1 只").onClick();
+  button(s.render(), "行情提醒 · 未读盘中确认 1 只").onClick();
   button(s.render(), "合成甲").onClick();
   assert.deepEqual(s.navigation, ["core-observation", "monitor"]);
   assert.equal(window.location.hash, "#monitor");
   assert.deepEqual(s.notifications.at(-1), [
     "workbench-open-monitor-events",
     {
-      type: "strength",
+      type: "breakout_only",
       instrumentId: instrument,
     },
   ]);
@@ -433,7 +438,7 @@ test("new unread stock identities batch for sixty seconds, including stocks beyo
   s.advance(29_999);
   assert.deepEqual(s.toasts, []);
   s.advance(1);
-  assert.deepEqual(s.toasts, ["新增盘中机会 2 只股票，点击铃铛查看。"]);
+  assert.deepEqual(s.toasts, ["新增盘中确认 2 只股票，点击铃铛查看。"]);
   update([instrument]);
   update([instrument, other]);
   s.advance(60_000);
@@ -466,4 +471,40 @@ test("new unread stock identities batch for sixty seconds, including stocks beyo
     1,
     "visibility changes and restored streams establish a baseline",
   );
+});
+
+test("a seen stock stays quiet after reload, recovery and source changes; the next date can notify", (t) => {
+  const s = fixture(t);
+  const update = (ids, extra = {}) => {
+    s.data[BELL] = { ...live, ...extra, unread_stock_ids: ids, unread_stock_count: ids.length };
+    return s.render();
+  };
+  s.render();
+  update([other]);
+  s.advance(60_000);
+  assert.equal(s.toasts.length, 1);
+  update([], { observed_stock_ids: [other] });
+  reset();
+  update([]);
+  update([other]);
+  update([], { core_stream_id: "new-source" });
+  for (let sample = 0; sample < 20; sample++) {
+    update([other], { core_stream_id: "new-source" });
+    update([], { core_stream_id: "new-source", observed_stock_ids: [other] });
+  }
+  s.advance(60_000);
+  assert.equal(s.toasts.length, 1);
+
+  const tomorrow = "2026-12-03";
+  update([], { date: tomorrow });
+  update([other], { date: tomorrow });
+  s.advance(60_000);
+  assert.equal(s.toasts.length, 2);
+  button(s.render(), "行情提醒 · 未读盘中确认 1 只").onClick();
+  button(s.render(), "页内提示").onClick();
+  reset();
+  update([other], { date: tomorrow });
+  update([other, instrument], { date: tomorrow });
+  s.advance(60_000);
+  assert.equal(s.toasts.length, 2);
 });

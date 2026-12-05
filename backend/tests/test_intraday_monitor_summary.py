@@ -47,7 +47,7 @@ def test_bell_stock_summary_covers_all_events_without_stock_history(monitored, m
     monkeypatch.setattr(service, '_decorate', forbidden)
     full = env.client.get(BASE + '/summary').json()
     assert (full['total'], full['stock_total']) == (10, 8)
-    response = env.client.get(BASE + '/summary?type=active_strength')
+    response = env.client.get(BASE + '/summary?type=support_only')
     assert response.status_code == 200
     result = response.json()
     assert result['date'] == env.day
@@ -77,8 +77,8 @@ def test_bell_stock_summary_keeps_old_event_projection_and_event_id_ties(monitor
         insert_event(connection, 'b-tied', '600001.SH', env.day, stamp, name='次序B')
         insert_event(connection, 'a-tied', '600001.SH', env.day, stamp,
                      kind='support_breakdown', name='次序A')
-        legacy = service._events(connection, env.day, 5, 'active_strength')
-    path = BASE + '/summary?type=active_strength'
+        legacy = service._events(connection, env.day, 5, 'support_only')
+    path = BASE + '/summary?type=support_only'
     result = env.client.get(path).json()
     assert result['items'] == legacy['items']
     assert result['all_total'] == 2 and result['total'] == 1

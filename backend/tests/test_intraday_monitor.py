@@ -476,7 +476,8 @@ def test_worker_confirms_once_and_weakness_and_later_recross_leave_read_card_unc
     assert seed_revision['revision'] == env.client.get(BASE).json()['revision']
     _, pulse = run_slot(env, '09:40:05', zone['upper'] + .5)
     assert pulse['event_count'] == 0
-    _, breakout = run_slot(env, '09:50:05', zone['upper'] + .7)
+    job, breakout = run_slot(env, '09:50:05', zone['upper'] + .7)
+    assert json.loads(job['parameters_json'])['rules_version'] == service.RULES_VERSION
     events = env.client.get(BASE + '/events').json()
     assert events['date'] == env.day and events['chart_as_of'] == env.market.entry
     assert events['total'] == events['unread_count'] == 1
@@ -494,6 +495,7 @@ def test_worker_confirms_once_and_weakness_and_later_recross_leave_read_card_unc
     assert event['phase'] == 'observed' and event['confirmed_at_ms'] == event['first_seen_at_ms']
     assert event['volume_pace'] == 'pace_matched'
     evidence = event['sources'][0]['evidence']
+    assert evidence['rules_version'] == service.RULES_VERSION
     assert evidence['prev_5d_avg_volume'] and evidence['elapsed_ratio'] == 20 / 240
     assert evidence['ma10'] == initial['ma10']
     assert breakout['event_count'] == 1
@@ -507,6 +509,8 @@ def test_worker_confirms_once_and_weakness_and_later_recross_leave_read_card_unc
     assert held['event_count'] == 0
     _, fell = run_slot(env, '10:10:05', zone['lower'] - .5)
     assert fell['event_count'] == 0
+    assert env.client.get(BASE + '/summary?type=active_strength').json()['total'] == 0
+    assert env.client.get(BASE + '/events?type=faded_or_weak').json()['items'][0]['event_id'] == event['event_id']
     assert env.client.get(BASE).json()['stocks'][0]['intraday_weakness'] == {
         'code': 'pressure_fallback', 'label': '盘中冲高回落', 'slot_key': '10:10',
         'level_label': '合成人工压力', 'reference_price': zone['upper'],
@@ -517,6 +521,7 @@ def test_worker_confirms_once_and_weakness_and_later_recross_leave_read_card_unc
     _, recrossed = run_slot(env, '10:30:05', zone['upper'] + .6)
     assert recrossed['event_count'] == 0
     later = env.client.get(BASE + '/events').json()
+    assert env.client.get(BASE + '/summary?type=active_strength').json()['stock_total'] == 1
     assert later['total'] == 1 and later['unread_count'] == 0
     assert later['items'][0]['last_seen_at_ms'] == event['last_seen_at_ms']
     assert later['items'][0]['sources'] == event['sources']

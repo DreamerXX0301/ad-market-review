@@ -67,7 +67,7 @@ assert.equal(
 // All market-direction labels agree with A-share price colors; technical
 // quote validation remains a separate green success state.
 assert.equal(monitorType("event", "risk_breakdown").tone, "down");
-assert.equal(monitorType("event", "support_reclaim").tone, "up");
+assert.equal(monitorType("event", "support_reclaim").tone, "info");
 assert.equal(monitorType("board", "sealed").tone, "up");
 assert.equal(monitorType("board", "limit_down").tone, "down");
 assert.equal(monitorType("stock", "ready").label, "有报价及关键位");

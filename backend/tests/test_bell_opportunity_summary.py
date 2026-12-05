@@ -1,5 +1,6 @@
 """The bell reads retained SQLite facts and writes only explicit acknowledgements."""
 from datetime import datetime
+import json
 
 import pytest
 
@@ -24,15 +25,40 @@ def bell(ws, monkeypatch):
     market, client = ws
     client.app.include_router(router)
     monkeypatch.setattr(intraday_monitor, 'now_china', lambda: datetime.fromtimestamp(STAMP / 1000, CHINA))
+    monkeypatch.setattr(intraday_monitor, '_head', lambda c: {'market_snapshot_id': 'head', 'primary_snapshot_id': 'raw'})
+    with core.connect() as c:
+        c.execute('''INSERT INTO job(job_id,request_key,logical_key,kind,target_date,
+            parameters_json,parameters_hash,status,created_at_ms)
+            VALUES('fixture-bell','fixture-bell','fixture-bell','source_check',?,'{}',?,'succeeded',1)''', (TODAY, 'x' * 64))
+        c.execute('''INSERT INTO intraday_monitor_batch(batch_id,job_id,trade_date,slot_key,config_revision,status)
+            VALUES('fixture-bell','fixture-bell',?,'09:50',0,'succeeded')''', (TODAY,))
     return market, client
 
 
 def monitor_event(c, identifier, *, symbol=STOCK, kind='pressure_breakout', day=TODAY,
-                  stamp=STAMP, read=0, price=12.5, change=2.5):
+                  stamp=STAMP, read=0, price=12.5, change=2.5, status='active', version=None):
     c.execute('''INSERT INTO intraday_monitor_event(event_id,instrument_id,name,trade_date,type,phase,
         lower_price,upper_price,first_seen_at_ms,last_seen_at_ms,latest_price,change_pct,read_at_ms)
         VALUES(?,?,?,?,?,'holding',10,11,?,?,?,?,?)''',
         (identifier, symbol, symbol, day, kind, stamp, stamp, price, change, read))
+    if day != TODAY or kind not in intraday_monitor.BREAKOUT_TYPES:
+        return
+    version = version or intraday_monitor.RULES_VERSION
+    evidence = {'rule_key': identifier, 'label': '合成冻结价位', 'observed_at_ms': stamp,
+                'phase': 'observed', 'evidence': {'rules_version': version, 'context': 'context',
+                                                  'level_signature': identifier, 'confirmation': 'confirmed'}}
+    c.execute('''INSERT INTO intraday_monitor_evidence VALUES(?,?,'fixture-bell',?,? ,?,'observed',?,?)''',
+              (identifier, identifier, identifier, identifier, kind, stamp, core.dumps(evidence)))
+    old = c.execute('SELECT state_json FROM intraday_monitor_state WHERE instrument_id=?', (symbol,)).fetchone()
+    state = {'context': 'context', 'market_snapshot_id': 'head', 'primary_snapshot_id': 'raw', 'levels': {}}
+    if old:
+        state.update(json.loads(old['state_json']))
+    state['levels'][identifier] = {'signature': identifier, 'confirmations': {kind: status}}
+    quote = {'trade_date': TODAY, 'instrument_id': symbol, 'valid': True,
+             'latest_price': price, 'change_pct': change, 'received_at_ms': STAMP}
+    c.execute('''INSERT INTO intraday_monitor_state VALUES(?,?,'10:00',0,?,?,'[]',?)
+                 ON CONFLICT(instrument_id) DO UPDATE SET state_json=excluded.state_json,quote_json=excluded.quote_json''',
+              (symbol, TODAY, core.dumps(state), core.dumps(quote), STAMP))
 
 
 def core_event(c, identifier, *, symbol=STOCK, kind='core_5m_trigger', severity='watch',
@@ -50,66 +76,66 @@ def read(client, **payload):
     return response.json()
 
 
-def test_faded_before_bell_read_is_hidden_and_existing_receipt_is_unchanged(bell):
+def test_faded_is_visible_with_original_evidence_and_does_not_count_or_revive_read(bell):
     _, client = bell
     with core.connect() as c:
-        monitor_event(c, 'faded', kind='breakout_pullback', stamp=STAMP - 1_000)
-        monitor_event(c, 'still-active', kind='support_reclaim', stamp=STAMP - 1_000)
+        monitor_event(c, 'faded', kind='breakout_pullback', status='faded', read=STAMP, stamp=STAMP - 1000)
+        monitor_event(c, 'still-quiet', kind='support_reclaim', stamp=STAMP - 1000)
         monitor_event(c, 'active-pullback', symbol=OTHER, kind='breakout_pullback')
-        quote = {'trade_date': TODAY, 'instrument_id': STOCK, 'valid': True,
-                 'latest_price': 10.5, 'change_pct': 1.1, 'received_at_ms': STAMP}
-        c.execute("INSERT INTO intraday_monitor_state VALUES(?,?,'10:00',1,'{}',?,'[]',?)",
-                  (STOCK, TODAY, core.dumps(quote), STAMP))
     summary = client.get(SUMMARY).json()
-    assert summary['unread_stock_count'] == 2
+    assert summary['unread_stock_ids'] == [OTHER]
+    assert set(summary['observed_stock_ids']) == {STOCK, OTHER}
     stocks = {row['instrument_id']: row for row in summary['stock_items']}
-    assert [item['event_id'] for item in stocks[STOCK]['signals']] == ['still-active']
-    assert stocks[OTHER]['signals'][0]['label'] == '突破回踩企稳'
-    assert read(client, scope='all_today', date=TODAY)['updated'] == 2
+    record, = stocks[STOCK]['signals']
+    assert record['event_id'] == 'faded' and record['signal_status'] == 'faded' and not record['unread']
+    assert record['at_ms'] == STAMP - 1000 and record['evidence_sources'][0]['rule_key'] == 'faded'
+    assert read(client, scope='all_today', date=TODAY)['updated'] == 1
     with core.connect() as c:
-        assert c.execute("SELECT read_at_ms FROM intraday_monitor_event WHERE event_id='faded'").fetchone()[0] == 0
+        c.execute("""UPDATE intraday_monitor_state
+            SET state_json=json_set(state_json,'$.levels.faded.confirmations.breakout_pullback','active')
+            WHERE instrument_id=?""", (STOCK,))
+    revived = client.get(SUMMARY).json()
+    assert revived['stock_total'] == 2 and revived['unread_stock_count'] == 0
 
 
-def test_cross_source_summary_counts_all_stocks_and_filters_non_opportunities(bell):
+def test_shared_stock_dedup_keeps_confirmed_sources_and_excludes_price_only_and_auction(bell):
     _, client = bell
     with core.connect() as c:
         core_observation_alerts._save(c, 'meta', {'stream_id': 'fixture'}, STAMP)
         monitor_event(c, 'breakout')
-        core_id = core_event(c, '5m', stamp=STAMP + 1,
-                             evidence={'windows': [{'sample': {'latest_price': 11, 'previous_close': 10}}]})
-        core_event(c, 'strong-open', symbol=OTHER, kind='auction_comparison', stamp=STAMP + 2,
+        monitor_event(c, 'different-frozen-level', stamp=STAMP - 1)
+        core_id = core_event(c, '5m', evidence={'windows': [{'sample': {'latest_price': 11, 'previous_close': 10}}]})
+        core_event(c, 'strong-open', symbol=OTHER, kind='auction_comparison',
                    evidence={'state': 'above_reference', 'actual': {'auction_price': 8}})
         for index in range(21):
-            monitor_event(c, f'other-{index}', symbol=f'{600100 + index}.SH',
-                          kind='support_reclaim', stamp=STAMP - 1)
+            monitor_event(c, f'other-{index}', symbol=f'{600100 + index}.SH', stamp=STAMP - 1)
         monitor_event(c, 'already-read', symbol='300001.SZ', read=STAMP)
         monitor_event(c, 'ignored-risk', symbol='300002.SZ', kind='risk_breakdown')
+        monitor_event(c, 'ignored-board', symbol='board-01')
         monitor_event(c, 'older-monitor', symbol='300004.SZ', day=OLDER)
-        core_event(c, 'ignored-weak', symbol='300002.SZ', kind='auction_comparison',
-                   evidence={'state': 'negative_open'})
+        monitor_event(c, 'v3-monitor', symbol=OTHER, version=intraday_monitor.LEGACY_RULES_VERSION)
         core_event(c, 'ignored-info', symbol='300003.SZ', severity='info')
-        core_event(c, 'ignored-unassigned', symbol=None)
-        core_event(c, 'ignored-older', day=OLDER)
 
     response = client.get(SUMMARY)
     assert response.status_code == 200, response.text
     result = response.json()
     assert result['version'] == 'bell-opportunity-summary-v1'
-    assert result['date'] == TODAY and result['stock_total'] == 24 and result['unread_stock_count'] == 23
-    assert len(result['unread_stock_ids']) == 23 and len(result['stock_items']) == 20
+    assert result['date'] == TODAY and result['stock_total'] == 23 and result['unread_stock_count'] == 22
+    assert len(result['unread_stock_ids']) == 22 and len(result['stock_items']) == 20
     assert result['monitor_enabled'] is result['core_sampling_enabled'] is False
     assert result['core_health']['state'] == 'disabled'
-    auction, merged = result['stock_items'][:2]
-    assert auction['instrument_id'] == OTHER and auction['latest_price'] == 8 and auction['change_pct'] is None
-    assert merged['instrument_id'] == STOCK and merged['unread'] and merged['unread_count'] == 2
-    assert merged['latest_at_ms'] == STAMP + 1 and merged['latest_price'] == 11
-    assert merged['change_pct'] == pytest.approx(10)
-    assert merged['sources'] == ['core_observation', 'intraday_monitor']
-    assert [signal['label'] for signal in merged['signals']] == ['5分钟观察已触发', '突破压力']
-    assert merged['ack_tokens'] == {'monitor_events': {'breakout': STAMP}, 'core_event_ids': [core_id]}
+    merged = result['stock_items'][0]
+    assert merged['instrument_id'] == STOCK and merged['unread_count'] == 2
+    assert merged['latest_at_ms'] == STAMP and merged['latest_price'] == 12.5
+    assert merged['change_pct'] == pytest.approx(2.5)
+    assert merged['sources'] == ['intraday_monitor']
+    assert [signal['event_id'] for signal in merged['signals']] == ['breakout', 'different-frozen-level']
+    assert merged['ack_tokens'] == {
+        'monitor_events': {'breakout': STAMP, 'different-frozen-level': STAMP - 1}, 'core_event_ids': []}
+    assert read(client, core_event_ids=[core_id])['updated'] == 1
 
 
-def test_restore_has_no_core_delivery_until_worker_baseline(bell):
+def test_restore_holds_core_receipt_until_worker_baseline(bell):
     _, client = bell
     with core.connect() as c:
         identifier = core_event(c, 'retained')
@@ -127,11 +153,8 @@ def test_restore_has_no_core_delivery_until_worker_baseline(bell):
 def test_selected_ack_is_exact_and_all_today_reaches_beyond_preview(bell):
     _, client = bell
     with core.connect() as c:
-        core_observation_alerts._save(c, 'meta', {'stream_id': 'fixture'}, STAMP)
-        identifier = core_event(c, 'core')
-        ignored = core_event(c, 'non-opportunity', severity='risk')
         monitor_event(c, 'changing')
-        monitor_event(c, 'unchanged', kind='support_reclaim')
+        monitor_event(c, 'unchanged', kind='breakout_pullback')
         monitor_event(c, 'risk', kind='pressure_fallback')
         monitor_event(c, 'yesterday', day=OLDER)
         for index in range(21):
@@ -140,20 +163,16 @@ def test_selected_ack_is_exact_and_all_today_reaches_beyond_preview(bell):
                   if row['instrument_id'] == STOCK)
     with core.connect() as c:
         c.execute("UPDATE intraday_monitor_event SET last_seen_at_ms=? WHERE event_id='changing'", (STAMP + 1,))
-        new_core = core_event(c, 'positive-open', symbol=OTHER, kind='auction_comparison',
-                              evidence={'state': 'positive_open'})
-    assert read(client, **tokens) == {'updated': 2, 'stale': 1, 'missing': 0, 'already_read': 0}
-    assert read(client, **tokens) == {'updated': 0, 'stale': 1, 'missing': 0, 'already_read': 2}
-    assert read(client, monitor_events={'risk': STAMP, 'yesterday': STAMP},
-                core_event_ids=[ignored])['missing'] == 3
+    assert read(client, **tokens) == {'updated': 1, 'stale': 1, 'missing': 0, 'already_read': 0}
+    assert read(client, **tokens) == {'updated': 0, 'stale': 1, 'missing': 0, 'already_read': 1}
+    assert read(client, monitor_events={'risk': STAMP, 'yesterday': STAMP})['missing'] == 2
     assert client.post(READ, json={'scope': 'all_today', 'date': OLDER}).status_code == 409
     assert client.post(READ, json={'scope': 'all_today', 'date': TODAY, **tokens}).status_code == 422
-    assert client.get(SUMMARY).json()['unread_stock_count'] == 23
-    assert read(client, scope='all_today', date=TODAY)['updated'] == 23
+    assert client.get(SUMMARY).json()['unread_stock_count'] == 22
+    assert read(client, scope='all_today', date=TODAY)['updated'] == 22
     assert read(client, scope='all_today', date=TODAY)['updated'] == 0
     assert client.get(SUMMARY).json()['unread_stock_count'] == 0
     with core.connect() as c:
-        assert {row[0] for row in c.execute('SELECT event_id FROM core_observation_alert_read')} == {identifier, new_core}
         assert c.execute("SELECT count(*) FROM intraday_monitor_event WHERE read_at_ms=0").fetchone()[0] == 2
 
 
