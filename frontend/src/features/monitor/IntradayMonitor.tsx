@@ -33,6 +33,7 @@ import {
   MONITOR_SETUP_MODES,
   matchesMonitorEventType,
   monitorEventFilter,
+  monitorType,
   monitorTypeKey,
   monitorVolumePace,
 } from "./monitorTypes";
@@ -142,6 +143,7 @@ const batchLabels: Record<string, string> = {
   failed: "未完成",
   skipped: "已跳过",
 };
+const stockStates = ["ready", "no_level", "unknown", "pending"];
 
 export function monitorSettingsValue(value?: Row | null): Row | null {
   const modes =
@@ -234,6 +236,27 @@ function matchesMonitorEventScope(
 
 function matchesMonitorStockState(row: Row, state: string) {
   return state === "all" || monitorTypeKey("stock", row.state) === state;
+}
+
+function pendingStockNotice(data: Row, day: string) {
+  const status = data.status;
+  const batch = data.last_batch?.trade_date === day ? data.last_batch : null;
+  if (status?.state === "disabled")
+    return { title: "盘中采样尚未开启", reason: status.reason };
+  if (status?.state === "blocked")
+    return {
+      title: data.counts?.excluded > 0 ? "暂不可采样" : "采样来源未就绪",
+      reason: status.reason,
+    };
+  if (batch?.status === "failed" || batch?.status === "skipped")
+    return {
+      title: "当前范围尚未取得采样",
+      reason: batch.reason || status?.reason,
+    };
+  return {
+    title: "当前范围尚未采样",
+    reason: status?.reason || "等待有效时段的采样结果。",
+  };
 }
 
 function validDay(value: unknown): value is string {
@@ -715,7 +738,10 @@ export default function IntradayMonitor({
       : null,
   );
   const [boardObservation, setBoardObservation] = useState("all");
-  const [stockState, setStockState] = useState("ready");
+  const [stockState, setStockState] = useState("default");
+  const [stockSetup, setStockSetup] = useState("all");
+  const stockSearch = useRef<HTMLInputElement>(null);
+  const stockCoverageTitle = useRef<HTMLElement>(null);
   const [setupStage, setSetupStage] = useState("all");
   const [query, setQuery] = useState("");
   const [phase, setPhase] = useState("all");
@@ -830,6 +856,18 @@ export default function IntradayMonitor({
     }));
   }, [events.data, eventsReady, view]);
   const stocks: Row[] = Array.isArray(data?.stocks) ? data.stocks : [];
+  const revisionDay = revision.data?.date;
+  const stockDateMismatch =
+    view === "stocks" &&
+    !!data &&
+    (!validDay(day) || (validDay(revisionDay) && revisionDay !== day));
+  const stockReadError =
+    overview.error ||
+    (!overview.loading && (!data || !Array.isArray(data.stocks))
+      ? "尚未读到完整的监控股票名单。"
+      : "");
+  const stocksReady =
+    !stockDateMismatch && !stockReadError && Array.isArray(data?.stocks);
   const chartAsOf =
     typeof data?.chart_as_of === "string" &&
     /^\d{4}-\d{2}-\d{2}$/.test(data.chart_as_of)
@@ -855,26 +893,69 @@ export default function IntradayMonitor({
   const visibleUnreadCount = readableMonitorEvents(visibleEvents).length;
   const matchingStocks = useMemo(
     () =>
-      needsStocks ? filterMonitorRows(stocks, query, filters, chartAsOf) : [],
-    [needsStocks, stocks, query, filters, chartAsOf],
+      needsStocks && (view !== "stocks" || stocksReady)
+        ? filterMonitorRows(stocks, query, filters, chartAsOf)
+        : [],
+    [view, needsStocks, stocksReady, stocks, query, filters, chartAsOf],
   );
+  const stockStateCounts: Record<string, number> = {};
+  if (view === "stocks") {
+    for (const row of matchingStocks) {
+      const state = monitorTypeKey("stock", row.state);
+      stockStateCounts[state] = (stockStateCounts[state] ?? 0) + 1;
+    }
+  }
+  const pendingOnly =
+    matchingStocks.length > 0 &&
+    stockStateCounts.pending === matchingStocks.length;
+  const pickedStockState =
+    stockState === "default"
+      ? stockStateCounts.ready
+        ? "ready"
+        : "all"
+      : stockState;
   const scopedStocks = useMemo(
     () =>
       view === "stocks"
         ? matchingStocks.filter((row) =>
-            matchesMonitorStockState(row, stockState),
+            matchesMonitorStockState(row, pickedStockState),
           )
         : matchingStocks,
-    [view, matchingStocks, stockState],
+    [view, matchingStocks, pickedStockState],
   );
+  const pickedStockSetup =
+    pickedStockState === "ready" || pickedStockState === "all"
+      ? stockSetup
+      : "all";
+  const hasStockSetups =
+    view === "stocks" &&
+    scopedStocks.some((row) =>
+      MONITOR_SETUPS.some(({ key }) => row.setup_stage === key),
+    );
   const visibleStocks =
-    view === "stocks" ? scopedStocks.filter(matchesSetup) : scopedStocks;
-  const otherStockCount = matchingStocks
-    .filter(matchesSetup)
-    .filter(
-      (row) => row.state === "no_level" || row.state === "unknown",
-    ).length;
-  const showOtherStocks = ["all", "no_level", "unknown"].includes(stockState);
+    view === "stocks" && pickedStockSetup !== "all"
+      ? scopedStocks.filter((row) => row.setup_stage === pickedStockSetup)
+      : scopedStocks;
+  const stockNotice: { title: string; reason?: string } = !stocksReady
+    ? overview.error
+      ? { title: "读取监控股票失败", reason: overview.error }
+      : stockDateMismatch
+        ? {
+            title: "等待当日监控数据",
+            reason: "名单日期与当前服务日期不一致。",
+          }
+        : stockReadError
+          ? { title: "读取监控股票失败", reason: stockReadError }
+          : { title: "正在读取监控股票" }
+    : !matchingStocks.length
+      ? { title: stocks.length ? "没有匹配的监控股票" : "监控池暂无股票" }
+      : pendingOnly && data
+        ? pendingStockNotice(data, day)
+        : { title: "当前范围的采样覆盖" };
+  const showStockTable =
+    stocksReady &&
+    matchingStocks.length > 0 &&
+    (!pendingOnly || stockState !== "default");
   const boardSnapshot =
     day &&
     boards.data?.date === day &&
@@ -933,16 +1014,14 @@ export default function IntradayMonitor({
         eventType,
         readFilter,
       );
-    } else if (needsStocks) {
+    } else if (needsStocks && (view !== "stocks" || stocksReady)) {
       rows = filterMonitorRows(
         stocks,
         query,
         { ...topicChoiceFilters, topicScope: [] },
         chartAsOf,
       );
-      if (view === "stocks") {
-        rows = rows.filter((row) => matchesMonitorStockState(row, stockState));
-      } else if (view === "boards") {
+      if (view === "boards") {
         const listed = new Set(
           boardRows
             .filter(
@@ -956,7 +1035,7 @@ export default function IntradayMonitor({
     }
     for (const row of rows.filter(
       (row) =>
-        !["events", "stocks"].includes(view) ||
+        view !== "events" ||
         setupStage === "all" ||
         row.setup_stage === setupStage,
     )) {
@@ -989,7 +1068,7 @@ export default function IntradayMonitor({
     filters,
     eventType,
     readFilter,
-    stockState,
+    stocksReady,
     setupStage,
     boardObservation,
     boardRows,
@@ -1019,6 +1098,7 @@ export default function IntradayMonitor({
     );
   const refresh = () => {
     overview.reload();
+    if (view === "stocks") revision.reload();
     if (needsEvents) events.reload();
     if (view === "boards" && day) boards.reload();
   };
@@ -1199,7 +1279,7 @@ export default function IntradayMonitor({
       topicScope: scope.filter((topic) => topic.topic_id !== group.topic_id),
     });
     setStockState("all");
-    setSetupStage("all");
+    setStockSetup("all");
     setView("stocks");
   };
   function resetFilters() {
@@ -1210,8 +1290,10 @@ export default function IntradayMonitor({
     setBoardObservation("all");
     if (eventType !== "all") setEventType("active_strength");
     setEventOrigin("all");
-    setStockState("ready");
+    setStockState("default");
+    setStockSetup("all");
     setSetupStage("all");
+    if (view === "stocks") stockSearch.current?.focus();
   }
   const resetFilterAction = (
     <button type="button" className="btn small" onClick={resetFilters}>
@@ -1227,13 +1309,18 @@ export default function IntradayMonitor({
         <div>
           <h2>
             盘中监控{" "}
-            <Badge>{statusLabels[data?.status?.state] || "状态待读取"}</Badge>
+            {view !== "stocks" && (
+              <Badge>{statusLabels[data?.status?.state] || "状态待读取"}</Badge>
+            )}
           </h2>
           <p>按采集设置合并去重，每 10 分钟检查关注股票的盘中变化。</p>
         </div>
-        <span className="muted">北京时间 {day || "待读取"}</span>
+        <span className="muted">
+          北京时间{" "}
+          {stockDateMismatch ? revisionDay || "待核验" : day || "待读取"}
+        </span>
       </div>
-      {overview.error && (
+      {view !== "stocks" && overview.error && (
         <ErrorBox message={overview.error} retry={overview.reload} />
       )}
       {error && <ErrorBox message={error} retry={refresh} />}
@@ -1242,68 +1329,77 @@ export default function IntradayMonitor({
           {notice}
         </p>
       )}
-      {overview.loading && !data ? (
+      {view !== "stocks" && overview.loading && !data ? (
         <Loading />
       ) : (
         <>
-          <div className="intraday-monitor-stats">
-            <Stat
-              label="去重监控股票"
-              value={num(data?.counts?.stocks, 0)}
-              sub={`当前可检查 ${num(data?.counts?.eligible, 0)} · 暂不可检查 ${num(data?.counts?.excluded, 0)} · 上限2000只`}
-            />
-            <Stat
-              label="最近采样"
-              value={
-                batch ? batchLabels[batch.status] || "状态待核验" : "尚未采样"
-              }
-              sub={
-                batch
-                  ? monitorTime(batch.completed_at_ms || batch.started_at_ms)
-                  : "开启后在有效时段等待首轮"
-              }
-            />
-            <Stat
-              label="最近有效报价"
-              value={
-                batch
-                  ? `${num(batch.valid_count, 0)} / ${num(batch.requested_count, 0)}`
-                  : "—"
-              }
-              sub={
-                batch
-                  ? `${num(batch.unknown_count, 0)} 只待核验`
-                  : "未采样不代表没有触发"
-              }
-            />
-            <Stat
-              label={
-                view === "events" && eventType === "active_strength"
-                  ? "机会未读提醒（条）"
-                  : view === "events" &&
-                      (eventType !== "all" || eventOrigin !== "all")
-                    ? "当前范围未读提醒（条）"
-                    : "今日未读提醒（条）"
-              }
-              value={num(
-                view === "events"
-                  ? eventsReady
-                    ? events.data?.filtered_unread_count
-                    : undefined
-                  : data?.events?.unread_count,
-                0,
-              )}
-              sub={
-                view === "events"
-                  ? "按所选来源和类型统计；同股多类分别计数"
-                  : "同股多类分别计数；铃铛按股票汇总"
-              }
-            />
-          </div>
-          <Warning>
-            {data?.status?.reason || "监控状态待读取。"}
-            {data?.status?.worker_alive === false && " 工作进程当前不在线。"}
-          </Warning>
+          {view !== "stocks" && (
+            <>
+              <div className="intraday-monitor-stats">
+                <Stat
+                  label="去重监控股票"
+                  value={num(data?.counts?.stocks, 0)}
+                  sub={`当前可检查 ${num(data?.counts?.eligible, 0)} · 暂不可检查 ${num(data?.counts?.excluded, 0)} · 上限2000只`}
+                />
+                <Stat
+                  label="最近采样"
+                  value={
+                    batch
+                      ? batchLabels[batch.status] || "状态待核验"
+                      : "尚未采样"
+                  }
+                  sub={
+                    batch
+                      ? monitorTime(
+                          batch.completed_at_ms || batch.started_at_ms,
+                        )
+                      : "开启后在有效时段等待首轮"
+                  }
+                />
+                <Stat
+                  label="最近有效报价"
+                  value={
+                    batch
+                      ? `${num(batch.valid_count, 0)} / ${num(batch.requested_count, 0)}`
+                      : "—"
+                  }
+                  sub={
+                    batch
+                      ? `${num(batch.unknown_count, 0)} 只待核验`
+                      : "未采样不代表没有触发"
+                  }
+                />
+                <Stat
+                  label={
+                    view === "events" && eventType === "active_strength"
+                      ? "机会未读提醒（条）"
+                      : view === "events" &&
+                          (eventType !== "all" || eventOrigin !== "all")
+                        ? "当前范围未读提醒（条）"
+                        : "今日未读提醒（条）"
+                  }
+                  value={num(
+                    view === "events"
+                      ? eventsReady
+                        ? events.data?.filtered_unread_count
+                        : undefined
+                      : data?.events?.unread_count,
+                    0,
+                  )}
+                  sub={
+                    view === "events"
+                      ? "按所选来源和类型统计；同股多类分别计数"
+                      : "同股多类分别计数；铃铛按股票汇总"
+                  }
+                />
+              </div>
+              <Warning>
+                {data?.status?.reason || "监控状态待读取。"}
+                {data?.status?.worker_alive === false &&
+                  " 工作进程当前不在线。"}
+              </Warning>
+            </>
+          )}
           <Panel
             className="intraday-monitor-panel"
             title="关注股票的盘中反馈"
@@ -1349,12 +1445,17 @@ export default function IntradayMonitor({
               </a>
             </div>
             {view !== "settings" && (
-              <div className="intraday-monitor-toolbar">
+              <div
+                className={`intraday-monitor-toolbar${view === "stocks" ? " intraday-monitor-stock-search" : ""}`}
+              >
                 <label className="intraday-monitor-search">
                   <Search size={15} />
                   <input
+                    ref={view === "stocks" ? stockSearch : undefined}
                     type="search"
-                    aria-label="搜索监控股票或提醒"
+                    aria-label={
+                      view === "stocks" ? "搜索监控股票" : "搜索监控股票或提醒"
+                    }
                     placeholder={
                       view === "events"
                         ? "名称 / 代码 / 拼音 / 首字母 / 提醒依据"
@@ -1502,44 +1603,17 @@ export default function IntradayMonitor({
                 scopeLabel="按其他筛选后的已核验板况计数；封板与回封沿用红色，跌停为绿色。"
               />
             )}
-            {view === "stocks" && (
-              <div className="intraday-monitor-stock-filters">
-                <MonitorTypeFilter
-                  domain="stock"
-                  value={stockState}
-                  onChange={setStockState}
-                  values={matchingStocks
-                    .filter(matchesSetup)
-                    .map((row) => row.state)}
-                  label="采样状态"
-                  scopeLabel=""
-                />
-                {otherStockCount > 0 && (
-                  <button
-                    type="button"
-                    className="btn small"
-                    aria-pressed={showOtherStocks}
-                    onClick={() =>
-                      setStockState(showOtherStocks ? "ready" : "all")
-                    }
-                  >
-                    {showOtherStocks ? "收起" : "显示"}无关键位/缺报标的（
-                    {otherStockCount}只）
-                  </button>
-                )}
-              </div>
-            )}
-            {(view === "events" || view === "stocks") && (
+            {view === "events" && (
               <MonitorSetupFilter
                 value={setupStage}
                 onChange={setSetupStage}
-                rows={view === "events" ? scopedEvents : matchingStocks}
+                rows={scopedEvents}
               />
             )}
             {view !== "settings" && (
               <details className="intraday-monitor-filter-area">
                 <summary>
-                  板型与指标筛选
+                  {view === "stocks" ? "当前筛选范围" : "板型与指标筛选"}
                   <span>
                     {filters.board === "all"
                       ? "全部板型"
@@ -1875,12 +1949,133 @@ export default function IntradayMonitor({
               </>
             )}
             {view === "stocks" && (
-              <>
-                <p className="intraday-monitor-caption">
-                  当前匹配 {visibleStocks.length} 只 · 已加载 {stocks.length} /{" "}
-                  {num(data?.counts?.stocks, 0)} 只 ·
-                  默认按今日涨幅从高到低，缺报排在末尾。点击表头可换排序。
-                </p>
+              <div className="intraday-monitor-stock-coverage">
+                <div
+                  className="intraday-monitor-stock-coverage-copy"
+                  role="status"
+                >
+                  <strong ref={stockCoverageTitle} tabIndex={-1}>
+                    {stockNotice.title}
+                  </strong>
+                  {stockNotice.reason && <p>{stockNotice.reason}</p>}
+                  {stocksReady && (
+                    <>
+                      {pendingOnly ? (
+                        <p>
+                          当前范围 {num(matchingStocks.length, 0)} 只待采样。
+                        </p>
+                      ) : (
+                        matchingStocks.length > 0 && (
+                          <p>
+                            当前范围 {num(matchingStocks.length, 0)} 只
+                            {stockStates
+                              .filter((key) => stockStateCounts[key])
+                              .map(
+                                (key) =>
+                                  ` · ${monitorType("stock", key).label} ${num(stockStateCounts[key], 0)} 只`,
+                              )}
+                          </p>
+                        )
+                      )}
+                      <p>
+                        全池名单已加载 {num(stocks.length, 0)}
+                        {Number.isSafeInteger(data?.counts?.stocks) &&
+                          ` / ${num(data?.counts.stocks, 0)}`}{" "}
+                        只（板型、搜索和指标筛选前）。
+                      </p>
+                    </>
+                  )}
+                </div>
+                {stocksReady && !matchingStocks.length ? (
+                  stocks.length ? (
+                    resetFilterAction
+                  ) : (
+                    <button
+                      type="button"
+                      className="btn small"
+                      onClick={() => setView("settings")}
+                    >
+                      查看采集设置
+                    </button>
+                  )
+                ) : stockState !== "default" && stocksReady ? (
+                  <button
+                    type="button"
+                    className="btn small"
+                    aria-controls="intraday-monitor-stocks-results"
+                    aria-expanded={pendingOnly ? true : undefined}
+                    onClick={() => {
+                      setStockState("default");
+                      setRowJump(undefined);
+                      stockCoverageTitle.current?.focus();
+                    }}
+                  >
+                    返回默认列表
+                  </button>
+                ) : pendingOnly ? (
+                  <button
+                    type="button"
+                    className="btn small"
+                    aria-controls="intraday-monitor-stocks-results"
+                    aria-expanded={false}
+                    onClick={() => setStockState("pending")}
+                  >
+                    查看待采样股票
+                  </button>
+                ) : (stockReadError || stockDateMismatch) &&
+                  !overview.loading ? (
+                  <button
+                    type="button"
+                    className="btn small"
+                    onClick={() => {
+                      refresh();
+                      stockSearch.current?.focus();
+                    }}
+                  >
+                    重新读取
+                  </button>
+                ) : null}
+              </div>
+            )}
+            {view === "stocks" && showStockTable && (
+              <div id="intraday-monitor-stocks-results">
+                {(Object.keys(stockStateCounts).length > 1 ||
+                  hasStockSetups) && (
+                  <div className="intraday-monitor-stock-filters">
+                    {Object.keys(stockStateCounts).length > 1 && (
+                      <MonitorTypeFilter
+                        domain="stock"
+                        value={pickedStockState}
+                        onChange={(value) => {
+                          setStockState(value);
+                          setRowJump(undefined);
+                        }}
+                        values={matchingStocks.map((row) => row.state)}
+                        label="筛选采样状态"
+                        scopeLabel=""
+                      />
+                    )}
+                    {hasStockSetups && (
+                      <MonitorSetupFilter
+                        value={pickedStockSetup}
+                        onChange={(value) => {
+                          setStockSetup(value);
+                          setRowJump(undefined);
+                        }}
+                        rows={scopedStocks}
+                        availableOnly
+                      />
+                    )}
+                  </div>
+                )}
+                {visibleStocks.length > 0 && (
+                  <p className="intraday-monitor-caption">
+                    列表显示 {num(visibleStocks.length, 0)} 只
+                    {pickedStockState !== "all" &&
+                      ` · ${monitorType("stock", pickedStockState).label}`}{" "}
+                    · 默认按今日涨幅降序，缺值排末。
+                  </p>
+                )}
                 <MonitorEventTopicSummary
                   rows={visibleStocks}
                   topicDate={chartAsOf}
@@ -1979,24 +2174,15 @@ export default function IntradayMonitor({
                         ),
                       },
                     ]}
-                    emptyTitle="当前范围没有监控股票"
-                    emptyDescription="可调整本地筛选，或在采集设置选择跟踪、自选、手动画线及涨幅榜范围；缺值保持待核验。"
-                    emptyAction={
-                      stocks.length ? (
-                        resetFilterAction
-                      ) : (
-                        <button
-                          type="button"
-                          className="btn small"
-                          onClick={() => setView("settings")}
-                        >
-                          查看采集设置
-                        </button>
-                      )
-                    }
+                    emptyTitle="没有匹配的监控股票"
+                    emptyDescription="可调整形态或采样状态，也可清空筛选。"
+                    emptyAction={resetFilterAction}
                   />
                 </div>
-              </>
+              </div>
+            )}
+            {view === "stocks" && !showStockTable && (
+              <div id="intraday-monitor-stocks-results" hidden />
             )}
             {view === "heat" && (
               <IntradayMonitorHeat
@@ -2299,12 +2485,14 @@ export default function IntradayMonitor({
               </div>
             )}
           </Panel>
-          <Warning>
-            <BellRing size={14} />
-            {data?.notice ||
-              "这是每10分钟的盘中采样提醒，两个采样点之间可能发生未捕获的穿越；再次采样满足不等于持续站稳，也不等于日K收盘确认。"}{" "}
-            刷新只读取已保存结果，不发起采集。
-          </Warning>
+          {view !== "stocks" && (
+            <Warning>
+              <BellRing size={14} />
+              {data?.notice ||
+                "这是每10分钟的盘中采样提醒，两个采样点之间可能发生未捕获的穿越；再次采样满足不等于持续站稳，也不等于日K收盘确认。"}{" "}
+              刷新只读取已保存结果，不发起采集。
+            </Warning>
+          )}
         </>
       )}
       {detail && (

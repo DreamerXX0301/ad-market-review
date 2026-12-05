@@ -64,10 +64,12 @@ export function MonitorSetupFilter({
   value,
   onChange,
   rows,
+  availableOnly = false,
 }: {
   value: string;
   onChange: (value: string) => void;
   rows: Row[];
+  availableOnly?: boolean;
 }) {
   const stockIds = new Set<string>();
   const bySetup = new Map<string, Set<string>>();
@@ -85,7 +87,9 @@ export function MonitorSetupFilter({
     >
       {[
         { key: "all", label: "全部形态", tone: "neutral" },
-        ...MONITOR_SETUPS,
+        ...MONITOR_SETUPS.filter(
+          ({ key }) => !availableOnly || bySetup.has(key) || key === value,
+        ),
       ].map((item) => {
         const count =
           item.key === "all"
@@ -164,7 +168,10 @@ export function MonitorTypeFilter({
             tone: "neutral",
             count: counted.reduce((total, item) => total + item.count, 0),
           },
-          ...counted.filter((item) => domain !== "stock" || item.count > 0),
+          ...counted.filter(
+            (item) =>
+              domain !== "stock" || item.count > 0 || item.key === value,
+          ),
         ];
   return (
     <div className="monitor-type-filter" role="group" aria-label={label}>

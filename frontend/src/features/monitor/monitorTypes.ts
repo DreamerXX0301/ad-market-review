@@ -94,10 +94,10 @@ const types: Record<MonitorTypeDomain, readonly MonitorType[]> = {
     { key: "unknown", label: "板况待核验", tone: "neutral" },
   ],
   stock: [
-    { key: "ready", label: "可监控", tone: "good" },
-    { key: "no_level", label: "无近期水平区", tone: "info" },
-    { key: "pending", label: "等待采样", tone: "info" },
-    { key: "unknown", label: "缺报待核验", tone: "neutral" },
+    { key: "ready", label: "有报价及关键位", tone: "good" },
+    { key: "no_level", label: "有报价，缺关键位", tone: "neutral" },
+    { key: "pending", label: "待采样", tone: "info" },
+    { key: "unknown", label: "缺报或报价待核验", tone: "neutral" },
   ],
   topic: [
     { key: "strong", label: "题材偏强", tone: "up" },

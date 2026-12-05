@@ -19,7 +19,7 @@ export function useEffect(callback,deps){const i=cursor++,old=cells[i];if(!old||
 `);
 const api = encode(`
 export function usePageActive(){return globalThis.__monitor.active;}
-export function useApi(path){const s=globalThis.__monitor;(s.readPaths??=[]).push(path);const key=path?.replace(/\\?view=(full|summary)$/,'');let value=path?s.data[key]||null:null;if(value&&path.endsWith('?view=summary')){const {stocks,...rest}=value;value={...rest,view:'summary',stocks_deferred:true};}return{data:value,error:path?s.errors[key]||'':'',loading:false,reload(){s.reloads.push(path);},setData(value){if(path)s.data[key]={...s.data[key],...value};}};}
+export function useApi(path){const s=globalThis.__monitor;(s.readPaths??=[]).push(path);const key=path?.replace(/\\?view=(full|summary)$/,'');let value=path?s.data[key]||null:null;if(value&&path.endsWith('?view=summary')){const {stocks,...rest}=value;value={...rest,view:'summary',stocks_deferred:true};}return{data:value,error:path?s.errors[key]||'':'',loading:s.loadingPath===path,reload(){s.reloads.push(path);},setData(value){if(path)s.data[key]={...s.data[key],...value};}};}
 export async function api(path,options){const s=globalThis.__monitor;const call={path,method:options.method,body:JSON.parse(options.body)};s.calls.push(call);if(s.failure)throw new Error(s.failure);return typeof s.response==='function'?s.response(call):s.response;}
 `);
 const ui = encode(`
@@ -848,7 +848,7 @@ try {
   assert.equal(sampledChange.sortable, true, "sort stays available with missing samples");
   assert.match(text(sampledChange.render(0, { change_pct: 0 })), /^0(?:\.00)?%/);
   assert.match(text(sampledChange.render(null, { change_pct: null })), /^—/);
-  assert.match(result.html, /默认按今日涨幅从高到低/);
+  assert.match(result.html, /默认按今日涨幅降序/);
   assert.match(result.html, /限定分组：机器人/);
   assert.equal(
     find(result.tree, (node) => node.props["aria-label"] === "指标最小值").props
@@ -868,7 +868,7 @@ try {
   result = render();
   const stockTopics = find(result.tree, (node) => node.type === TopicSearch).props;
   const robotTopic = stockTopics.topics.find((topic) => topic.topic_id === "concept-robot");
-  assert.equal(robotTopic.count, 1, "stock suggestions respect sampling state");
+  assert.equal(robotTopic.count, 2, "stock suggestions count the range before sampling-state filters");
   stockTopics.onChoose(robotTopic);
   result = render();
   assert.deepEqual(state.tables.at(-1).rows.map((row) => row.instrument_id), [stockB.instrument_id]);
@@ -1052,23 +1052,44 @@ try {
       { ...normalOverview.stocks[0], state: "ready", setup_stage: "approaching_breakout",
         intraday_weakness: { code: "support_breakdown", label: "盘中跌破支撑" } },
       { ...normalOverview.stocks[0], instrument_id: "600003.SH", name: "无关键位样本",
-        state: "no_level", setup_stage: "no_setup", latest_price: 8.25, change_pct: 1.1 },
+        state: "no_level", setup_stage: "no_setup", level_count: 0, levels: [],
+        latest_price: 8.25, change_pct: 1.1, reason: "暂无可用提醒价位" },
+      { ...normalOverview.stocks[0], instrument_id: "600004.SH", name: "缺报样本",
+        state: "unknown", setup_stage: "no_setup", reason: "该股报价缺失" },
+      { ...normalOverview.stocks[0], instrument_id: "600005.SH", name: "待采样样本",
+        state: "pending", setup_stage: "no_setup" },
     ],
+    counts: { ...normalOverview.counts, stocks: 4 },
   };
   result = render();
   assert.match(result.html, /盘中跌破支撑/);
   assert.match(result.html, /仅作盘中走弱标记，不发提醒；盘后由跟踪价区复核统一处理/);
   assert.doesNotMatch(result.html, /无关键位样本/);
-  button(result.tree, "显示无关键位/缺报标的（1只）").props.onClick();
-  result = render();
-  assert.match(result.html, /无关键位样本/);
+  assert.match(result.html, /有报价及关键位 1 只 · 有报价，缺关键位 1 只 · 缺报或报价待核验 1 只 · 待采样 1 只/);
+  assert.doesNotMatch(result.html, /aria-pressed="false"[^>]*>突破回踩/);
   find(result.tree, (node) => node.type === MonitorSetupFilter).props.onChange("approaching_breakout");
   result = render();
+  find(result.tree, stockType).props.onChange("no_level");
+  result = render();
+  assert.match(result.html, /无关键位样本/);
+  assert.match(result.html, /8\.2500/);
+  assert.match(result.html, /暂无可用提醒价位/);
+  assert.ok(!find(result.tree, (node) => node.type === MonitorSetupFilter));
+  find(result.tree, stockType).props.onChange("unknown");
+  result = render();
+  assert.match(result.html, /该股报价缺失/);
+  assert.doesNotMatch(result.html, /8\.2500/);
+  button(result.tree, "返回默认列表").props.onClick();
+  result = render();
   assert.deepEqual(state.tables.at(-1).rows.map((row) => row.setup_stage), ["approaching_breakout"]);
+  assert.equal(find(result.tree, (node) => node.type === MonitorSetupFilter).props.value, "approaching_breakout");
   find(result.tree, (node) => node.type === MonitorSetupFilter).props.onChange("all");
   state.data["/intraday-monitor"] = normalOverview;
   result = render();
   assert.doesNotMatch(result.html, /盘中跌破支撑/);
+  assert.equal(state.tables.length, 0);
+  button(result.tree, "查看待采样股票").props.onClick();
+  result = render();
   const stocksTable = state.tables.at(-1);
   assert.deepEqual(stocksTable.initialSort, { key: "change_pct", order: "desc" });
   assert.equal(stocksTable.showStockCode, true);
@@ -1084,7 +1105,7 @@ try {
     undefined,
     "no chart date is invented",
   );
-  assert.match(result.html, /等待采样/);
+  assert.match(result.html, /待采样/);
   assert.doesNotMatch(result.html, /0\.0000/);
   assert.equal(
     find(result.tree, (node) => node.type === TopicSearch)
@@ -1096,11 +1117,11 @@ try {
     (node) => node.props["aria-label"] === "筛选股票板型",
   ).props.onChange({ target: { value: "star" } });
   result = render();
-  assert.equal(
-    state.tables.at(-1).rows.length,
-    0,
-    "stock list uses the same board filter",
-  );
+  assert.equal(state.tables.length, 0, "stock list uses the same board filter");
+  assert.match(result.html, /没有匹配的监控股票/);
+  button(result.tree, "清空筛选").props.onClick();
+  result = render();
+  assert.equal(find(result.tree, (node) => node.props["aria-label"] === "筛选股票板型").props.value, "all");
   // Direct links choose only known monitor views; unrelated values cannot
   // bypass the normal tabs or turn a page visit into a collector mutation.
   const writesBeforeNavigation = state.calls.length;
@@ -1124,6 +1145,58 @@ try {
     assert.equal(find(navigation, node => text(node) === "独立核心观察" && node.type === "a").props.href, "#core-observation");
   }
   assert.ok(!state.readPaths.some(path => path?.includes("/core-plan")));
+  assert.equal(state.calls.length, writesBeforeNavigation);
+
+  reset();
+  globalThis.window.location = { search: "?monitor_view=stocks", pathname: "/", hash: "#monitor" };
+  const overviewPath = "/intraday-monitor";
+  delete state.data[overviewPath];
+  state.loadingPath = overviewPath + "?view=full";
+  result = render();
+  assert.match(result.html, /正在读取监控股票/);
+  assert.doesNotMatch(result.html, /全池名单已加载|没有匹配|列表显示/);
+  assert.equal(state.tables.length, 0);
+  delete state.loadingPath;
+  state.errors[overviewPath] = "读取接口超时";
+  result = render();
+  assert.match(result.html, /读取监控股票失败.*读取接口超时/);
+  assert.doesNotMatch(result.html, /全池名单已加载|没有匹配|列表显示/);
+  button(result.tree, "重新读取").props.onClick();
+  assert.deepEqual(state.reloads.slice(-2), [overviewPath + "?view=full", revisionPath]);
+  delete state.errors[overviewPath];
+  state.data[overviewPath] = overview;
+  state.data[revisionPath] = { date: "2026-11-17", revision: "next-day" };
+  result = render();
+  assert.match(result.html, /等待当日监控数据/);
+  assert.doesNotMatch(result.html, /全池名单已加载|没有匹配|列表显示/);
+  assert.equal(state.tables.length, 0);
+  delete state.data[revisionPath];
+  result = render();
+  assert.match(result.html, /盘中采样尚未开启/);
+  const pendingOverview = { ...overview, status: { state: "waiting", reason: "等待下一有效时段" } };
+  state.data[overviewPath] = pendingOverview;
+  result = render();
+  assert.match(result.html, /当前范围尚未采样.*等待下一有效时段/);
+  state.data[overviewPath] = {
+    ...pendingOverview,
+    status: { state: "blocked", reason: "请先配置并启用扶摇数据源" },
+    counts: { ...pendingOverview.counts, eligible: 2, excluded: 0 },
+    last_batch: { trade_date: chartDay, status: "failed", reason: "旧日失败" },
+  };
+  result = render();
+  assert.match(result.html, /采样来源未就绪.*请先配置并启用扶摇数据源/);
+  assert.doesNotMatch(result.html, /旧日失败|当前匹配 0|战术形态|筛选采样状态/);
+  assert.match(result.html, /搜索监控股票.*当前筛选范围.*主板.*当前范围 1 只待采样.*全池名单已加载 1 \/ 2 只/);
+  assert.equal(state.tables.length, 0);
+  const pendingAction = button(result.tree, "查看待采样股票");
+  assert.equal(find(result.tree, (node) => node.props.id === pendingAction.props["aria-controls"]).props.hidden, true);
+  pendingAction.props.onClick();
+  result = render();
+  assert.equal(state.tables.at(-1).rows[0].state, "pending");
+  button(result.tree, "返回默认列表").props.onClick();
+  result = render();
+  assert.equal(state.tables.length, 0);
+  assert.equal(find(result.tree, (node) => node.props["aria-label"] === "筛选股票板型").props.value, "main");
   assert.equal(state.calls.length, writesBeforeNavigation);
 
   // The first ranking includes older rows, and bulk read covers every page.
@@ -1244,10 +1317,10 @@ try {
   result=render();
   button(result.tree,"监控股票").props.onClick();
   result=render();
-  find(result.tree,node=>node.type===MonitorTypeFilter&&node.props.domain==="stock").props.onChange("pending");
+  button(result.tree, "查看待采样股票").props.onClick();
   result=render();
   assert.equal(state.tables.at(-1).rows.length,1);
-  assert.match(result.html,/等待采样/);
+  assert.match(result.html,/待采样/);
   assert.match(result.html,/monitor-type-badge monitor-type-tone-info/);
 
   // Sampling compatibility stays editable even though the old tab is gone.

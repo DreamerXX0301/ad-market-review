@@ -70,8 +70,10 @@ assert.equal(monitorType("event", "risk_breakdown").tone, "down");
 assert.equal(monitorType("event", "support_reclaim").tone, "up");
 assert.equal(monitorType("board", "sealed").tone, "up");
 assert.equal(monitorType("board", "limit_down").tone, "down");
-assert.equal(monitorType("stock", "ready").label, "可监控");
-assert.equal(monitorType("stock", "pending").label, "等待采样");
+assert.equal(monitorType("stock", "ready").label, "有报价及关键位");
+assert.equal(monitorType("stock", "no_level").label, "有报价，缺关键位");
+assert.equal(monitorType("stock", "pending").label, "待采样");
+assert.equal(monitorType("stock", "unknown").label, "缺报或报价待核验");
 assert.equal(monitorType("stock", "pending").tone, "info");
 for (const domain of ["event", "board", "stock", "topic"]) {
   const empty = monitorTypeOptions(domain, []);
