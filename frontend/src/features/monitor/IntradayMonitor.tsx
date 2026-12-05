@@ -699,6 +699,14 @@ function initialEventType() {
   );
 }
 
+function initialEventDate() {
+  const date =
+    typeof window === "undefined"
+      ? null
+      : new URLSearchParams(window.location?.search || "").get("monitor_date");
+  return validDay(date) ? date : "";
+}
+
 export default function IntradayMonitor({
   onStock,
   onSector,
@@ -718,15 +726,21 @@ export default function IntradayMonitor({
     typeof data?.date === "string" && /^\d{4}-\d{2}-\d{2}$/.test(data.date)
       ? data.date
       : "";
-  const [eventType, setEventType] = useState(initialEventType);
+  const [eventDate, setEventDate] = useState(initialEventDate);
+  const historicalEvents =
+    view === "events" && !!day && !!eventDate && eventDate < day;
+  const eventsDay = historicalEvents ? eventDate : day;
+  const [eventType, setEventType] = useState(() =>
+    initialEventDate() ? "all" : initialEventType(),
+  );
   const [eventOrigin, setEventOrigin] = useState("all");
   const requestedEventType =
     view === "events" && eventType !== "all" ? eventType : null;
   const requestedEventOrigin =
     view === "events" && eventOrigin !== "all" ? eventOrigin : null;
   const events = useApi<Row>(
-    active && needsEvents && day
-      ? `${PATH}/events?date=${day}&${view === "events" ? "scope=day" : "limit=200"}${requestedEventType ? `&type=${requestedEventType}` : ""}${requestedEventOrigin ? `&origin=${requestedEventOrigin}` : ""}`
+    active && needsEvents && eventsDay
+      ? `${PATH}/events?date=${eventsDay}&${view === "events" ? "scope=day" : "limit=200"}${requestedEventType ? `&type=${requestedEventType}` : ""}${requestedEventOrigin ? `&origin=${requestedEventOrigin}` : ""}`
       : null,
   );
   const revision = useApi<{ date: string; revision: string }>(
@@ -770,13 +784,15 @@ export default function IntradayMonitor({
   }, []);
   useEffect(() => {
     if (!active) return;
-    const openEvents = (type: unknown, instrument: unknown) => {
+    const openEvents = (type: unknown, instrument: unknown, date: unknown) => {
       const instrumentId =
         typeof instrument === "string" && /^\d{6}\.(SH|SZ|BJ)$/.test(instrument)
           ? instrument
           : null;
       setView("events");
-      setEventType(monitorEventFilter(type));
+      setEventDate(validDay(date) ? date : "");
+      setEventType(validDay(date) ? "all" : monitorEventFilter(type));
+      setDetail(null);
       setEventOrigin("all");
       setSetupStage("all");
       setFilters({ ...emptyFilters });
@@ -798,12 +814,16 @@ export default function IntradayMonitor({
     };
     const onOpen = (event: Event) => {
       const detail = (event as CustomEvent).detail;
-      openEvents(detail?.type, detail?.instrumentId);
+      openEvents(detail?.type, detail?.instrumentId, detail?.date);
     };
     window.addEventListener(MONITOR_EVENTS_OPEN, onOpen);
     const params = new URLSearchParams(window.location.search);
-    if (params.has("monitor_type"))
-      openEvents(params.get("monitor_type"), params.get("monitor_stock"));
+    if (params.has("monitor_type") || params.has("monitor_date"))
+      openEvents(
+        params.get("monitor_type"),
+        params.get("monitor_stock"),
+        params.get("monitor_date"),
+      );
     return () => window.removeEventListener(MONITOR_EVENTS_OPEN, onOpen);
   }, [active]);
   useEffect(() => {
@@ -837,8 +857,8 @@ export default function IntradayMonitor({
   );
   const eventScopeMatches =
     needsEvents &&
-    !!day &&
-    events.data?.date === day &&
+    !!eventsDay &&
+    events.data?.date === eventsDay &&
     (events.data.type ?? null) === requestedEventType &&
     (events.data.origin ?? null) === requestedEventOrigin;
   const eventsComplete =
@@ -897,11 +917,15 @@ export default function IntradayMonitor({
   const stocks: Row[] = Array.isArray(stockSource?.stocks)
     ? stockSource.stocks
     : [];
-  const chartAsOf =
+  const publishedChartDate =
     typeof stockSource?.chart_as_of === "string" &&
     /^\d{4}-\d{2}-\d{2}$/.test(stockSource.chart_as_of)
       ? stockSource.chart_as_of
       : undefined;
+  const chartAsOf =
+    historicalEvents && publishedChartDate && eventsDay < publishedChartDate
+      ? eventsDay
+      : publishedChartDate;
   const matchingEvents = useMemo(
     () =>
       view === "events"
@@ -1116,13 +1140,14 @@ export default function IntradayMonitor({
           source: "market",
           scopeKey: JSON.stringify({
             page: "intraday-monitor",
-            day: view === "stocks" ? stockDay : day,
+            day: view === "stocks" ? stockDay : eventsDay,
             view,
             publishedDate: chartAsOf,
             ids: orderedRows.map((row) => row.event_id || row.instrument_id),
           }),
           label: "盘中监控 · 当前列表 · 已发布日K",
           asOf: chartAsOf,
+          maxChartDate: historicalEvents ? chartAsOf : undefined,
         },
       ),
     );
@@ -1193,7 +1218,14 @@ export default function IntradayMonitor({
   }
   async function markRead(rows: Row[] = visibleEvents) {
     const readable = readableMonitorEvents(rows);
-    if (!active || !eventsReady || !readable.length || inFlight.current) return;
+    if (
+      !active ||
+      historicalEvents ||
+      !eventsReady ||
+      !readable.length ||
+      inFlight.current
+    )
+      return;
     inFlight.current = true;
     setBusy("read");
     setError("");
@@ -1376,7 +1408,7 @@ export default function IntradayMonitor({
         <Loading />
       ) : (
         <>
-          {view !== "stocks" && (
+          {view !== "stocks" && !historicalEvents && (
             <>
               <div className="intraday-monitor-stats">
                 <Stat
@@ -1489,6 +1521,35 @@ export default function IntradayMonitor({
                 独立核心观察
               </a>
             </div>
+            {view === "events" && day && (
+              <div className="intraday-monitor-toolbar">
+                <label>
+                  <span>提醒日期</span>{" "}
+                  <input
+                    type="date"
+                    value={eventsDay}
+                    max={day}
+                    onChange={(event) => {
+                      const date = event.target.value;
+                      if (!validDay(date) || date > day) return;
+                      setEventDate(date === day ? "" : date);
+                      setEventType(date === day ? "active_strength" : "all");
+                      setDetail(null);
+                      setRowJump(undefined);
+                      const url = new URL(window.location.href);
+                      if (date === day) url.searchParams.delete("monitor_date");
+                      else url.searchParams.set("monitor_date", date);
+                      window.history.replaceState(
+                        window.history.state,
+                        "",
+                        url,
+                      );
+                    }}
+                  />
+                </label>
+                {historicalEvents && <span>历史留档 · 只读</span>}
+              </div>
+            )}
             {view !== "settings" && (
               <div
                 className={`intraday-monitor-toolbar${view === "stocks" ? " intraday-monitor-stock-search" : ""}`}
@@ -1601,18 +1662,20 @@ export default function IntradayMonitor({
                       <option value="unread">只看未读</option>
                       <option value="read">只看已读</option>
                     </select>
-                    <button
-                      type="button"
-                      className="btn small"
-                      onClick={() => void markRead()}
-                      disabled={!!busy || !visibleUnreadCount}
-                      title="标记当前筛选的全部未读提醒，包含其他分页"
-                    >
-                      <CheckCheck size={14} />
-                      {busy === "read"
-                        ? "正在更新…"
-                        : `一键已读 · ${visibleUnreadCount} 条（当前筛选）`}
-                    </button>
+                    {!historicalEvents && (
+                      <button
+                        type="button"
+                        className="btn small"
+                        onClick={() => void markRead()}
+                        disabled={!!busy || !visibleUnreadCount}
+                        title="标记当前筛选的全部未读提醒，包含其他分页"
+                      >
+                        <CheckCheck size={14} />
+                        {busy === "read"
+                          ? "正在更新…"
+                          : `一键已读 · ${visibleUnreadCount} 条（当前筛选）`}
+                      </button>
+                    )}
                   </>
                 )}
               </div>
@@ -1829,16 +1892,20 @@ export default function IntradayMonitor({
                     逐条记录
                   </button>
                   <p>
-                    点击“标为已读”才更新已读；新变化会保留未读。颜色：走强红、走弱绿、警示黄。
+                    {historicalEvents
+                      ? "保留原触发、依据和已读状态。"
+                      : "点击“标为已读”才更新已读；新变化会保留未读。"}{" "}
+                    颜色：走强红、走弱绿、警示黄。
                   </p>
                 </div>
                 <p className="intraday-monitor-caption">
                   {eventsReady &&
-                    `当前匹配 ${num(visibleEvents.length, 0)} 条 · 当前来源和类型共 ${num(allEvents.length, 0)} 条 · 今日留档 ${num(events.data?.total, 0)} 条。默认按今日涨幅从高到低。`}
+                    `当前匹配 ${num(visibleEvents.length, 0)} 条 · 当前来源和类型共 ${num(allEvents.length, 0)} 条 · ${historicalEvents ? eventsDay : "今日"}留档 ${num(events.data?.total, 0)} 条。默认按${historicalEvents ? "所选日" : "今日"}涨幅从高到低。`}
                   {chartAsOf
                     ? `点击股票名查看截至 ${chartAsOf} 的已发布日K，盘中报价另列。`
                     : "正式日K日期尚未就绪。"}
                   {eventsReady &&
+                    !historicalEvents &&
                     eventType === "active_strength" &&
                     !allEvents.length &&
                     (batch?.valid_count > 0
@@ -1859,6 +1926,7 @@ export default function IntradayMonitor({
                   <div className="intraday-monitor-compact-table intraday-monitor-events-table">
                     {eventDisplay === "stocks" ? (
                       <MonitorEventGroups
+                        key={eventsDay}
                         rowJump={rowJump}
                         rows={visibleEvents}
                         metadataColumns={[...eventMetadataColumns, factsColumn]}
@@ -1867,7 +1935,11 @@ export default function IntradayMonitor({
                         onEvidence={(row) =>
                           setDetail({ kind: "evidence", row })
                         }
-                        onMarkRead={(rows) => void markRead(rows)}
+                        onMarkRead={
+                          historicalEvents
+                            ? undefined
+                            : (rows) => void markRead(rows)
+                        }
                         emptyTitle="当前筛选没有匹配的提醒股票"
                         emptyDescription="可清空筛选查看当天其他提醒。"
                         emptyAction={resetFilterAction}
@@ -1885,10 +1957,15 @@ export default function IntradayMonitor({
                           { key: "name", title: "股票" },
                           {
                             ...monitorTodayChangeColumn,
-                            title: "触发 → 当前",
+                            title: historicalEvents
+                              ? "触发 → 当日留存"
+                              : "触发 → 当前",
                             render: (_, row) => (
                               <>
-                                <MonitorSignalPrice row={row} />
+                                <MonitorSignalPrice
+                                  row={row}
+                                  historical={historicalEvents}
+                                />
                                 {row.close && <MonitorTodayChange row={row} />}
                               </>
                             ),
@@ -1952,39 +2029,47 @@ export default function IntradayMonitor({
                               </button>
                             ),
                           },
-                          {
-                            key: "read_action",
-                            title: "已读操作",
-                            sortable: false,
-                            render: (_, event) => (
-                              <button
-                                type="button"
-                                className="btn small"
-                                disabled={!!busy || event.unread !== true}
-                                onClick={() => void markRead([event])}
-                              >
-                                {event.unread ? "标为已读" : "已读"}
-                              </button>
-                            ),
-                          },
+                          ...(!historicalEvents
+                            ? [
+                                {
+                                  key: "read_action",
+                                  title: "已读操作",
+                                  sortable: false,
+                                  render: (_: unknown, event: Row) => (
+                                    <button
+                                      type="button"
+                                      className="btn small"
+                                      disabled={!!busy || event.unread !== true}
+                                      onClick={() => void markRead([event])}
+                                    >
+                                      {event.unread ? "标为已读" : "已读"}
+                                    </button>
+                                  ),
+                                },
+                              ]
+                            : []),
                         ]}
                         emptyTitle={
                           allEvents.length ||
                           eventType !== "all" ||
                           eventOrigin !== "all"
                             ? "没有匹配的盘中提醒"
-                            : settings?.enabled
-                              ? "今天还没有已保存的盘中提醒"
-                              : "盘中监控尚未开启"
+                            : historicalEvents
+                              ? "该日没有已保存的盘中提醒"
+                              : settings?.enabled
+                                ? "今天还没有已保存的盘中提醒"
+                                : "盘中监控尚未开启"
                         }
                         emptyDescription={
                           allEvents.length ||
                           eventType !== "all" ||
                           eventOrigin !== "all"
                             ? `当前来源和类型当天共 ${allEvents.length} 条提醒，可清空筛选查看其他记录。`
-                            : settings?.enabled
-                              ? "请结合最近采样时间与覆盖数量判断；没有提醒不代表盘中从未触碰价位。"
-                              : "在采集设置中选择范围并保存开启，才会在有效盘中时段采样。"
+                            : historicalEvents
+                              ? "可选择其他日期查看留档。"
+                              : settings?.enabled
+                                ? "请结合最近采样时间与覆盖数量判断；没有提醒不代表盘中从未触碰价位。"
+                                : "在采集设置中选择范围并保存开启，才会在有效盘中时段采样。"
                         }
                         emptyAction={
                           allEvents.length ||

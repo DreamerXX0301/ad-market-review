@@ -285,6 +285,53 @@ def test_default_engine_daily_preserves_discovery_and_uses_verified_cache(env,mo
     assert (core.published_dir()/recovered['file']['path']).is_file()
 
 
+def test_overview_setup_reprepares_same_day_cache_without_rewriting_history(env, monkeypatch):
+    from app.services import core_observation_overview as overview, core_observation_setups as setups
+    from app.services import intraday_monitor_close
+
+    market, _, day, head = env
+    symbol = '003001.SZ'
+    _local_sources(env, monkeypatch, with_actions=True)
+    add(env, symbol)
+    stamp = overview._stamp(day, 16)
+    monkeypatch.setattr(worker, 'now_ms', lambda: stamp)
+    closing = {'date': day, 'generation': head['market_snapshot_id'], 'published_at': day + 'T15:30:00+08:00',
+               'quotes': {symbol: {'latest_price': 11, 'change_pct': 0}}, 'boards': {},
+               'all_pools_complete': True, 'conflicts': set()}
+    monkeypatch.setattr(intraday_monitor_close, 'read_monitor_close', lambda *_: closing)
+    setup = {'kind': 'board_divergence', 'basis_date': day, 'normal_volume_ratio': 2}
+    calls = []
+
+    def prepare_setup(_proof, candidate, *_):
+        assert candidate['instrument_id'] == symbol and candidate['close']['price'] == candidate['quote']['close']
+        calls.append(candidate['basis_date'])
+        return setup
+
+    monkeypatch.setattr(setups, 'board_divergence', prepare_setup)
+    closing['generation'] = 'wrong-generation'
+    legacy = worker.prepare_core_observation(market, head, guard=lambda: None)
+    assert calls == []
+    assert worker.prepare_core_observation(market, head, guard=lambda: None)['snapshot_id'] == legacy['snapshot_id']
+    closing['generation'] = head['market_snapshot_id']
+    stamp += 60_000
+    refreshed = worker.prepare_core_observation(market, head, guard=lambda: None)
+    assert refreshed['snapshot_id'] != legacy['snapshot_id'] and calls == [day]
+    assert worker.prepare_core_observation(market, head, guard=lambda: None)['state'] == 'cached'
+    assert calls == [day]
+    tomorrow = market.days[71]
+    monkeypatch.setattr(service, 'today', lambda: tomorrow)
+    stamp = overview._stamp(tomorrow, 10)
+    assert worker.prepare_core_observation(market, head, guard=lambda: None)['snapshot_id'] == legacy['snapshot_id']
+    assert calls == [day]
+    with core.connect() as c:
+        assert c.execute('SELECT count(*) FROM core_observation_snapshot').fetchone()[0] == 2
+        row, before = overview._daily(c, day, overview._stamp(day, 16))
+        assert row['snapshot_id'] == legacy['snapshot_id'] and 'overview_setup' not in before['candidates'][0]
+        row, after = overview._daily(c, day, stamp)
+        assert row['snapshot_id'] == refreshed['snapshot_id'] and after['candidates'][0]['overview_setup'] == setup
+        assert after['source']['overview_setup_version'] == worker.OVERVIEW_SETUP_VERSION
+
+
 def test_default_engine_session_binds_today_target_and_yesterday_facts(env,monkeypatch):
     market,client,basis,head=env;day=market.days[71]
     monkeypatch.setattr(service,'today',lambda:day)

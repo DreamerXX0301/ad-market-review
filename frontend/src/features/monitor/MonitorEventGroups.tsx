@@ -24,7 +24,7 @@ type Props = Pick<
   metadataColumns: ComponentProps<typeof Table>["columns"];
   busy: boolean;
   onEvidence: (event: Row) => void;
-  onMarkRead: (events: Row[]) => void;
+  onMarkRead?: (events: Row[]) => void;
 };
 const when = (value: unknown) =>
   typeof value === "number" && Number.isFinite(value) && value > 0
@@ -89,10 +89,10 @@ export default function MonitorEventGroups({
           { key: "name", title: "股票" },
           {
             ...monitorTodayChangeColumn,
-            title: "触发 → 当前",
+            title: onMarkRead ? "触发 → 当前" : "触发 → 当日留存",
             render: (_, row) => (
               <>
-                <MonitorSignalPrice row={row} />
+                <MonitorSignalPrice row={row} historical={!onMarkRead} />
                 {row.close && <MonitorTodayChange row={row} />}
                 <div className="monitor-group-signal-tags">
                   {row.setup_label && <Badge>{row.setup_label}</Badge>}
@@ -157,14 +157,16 @@ export default function MonitorEventGroups({
                     ? "收起记录"
                     : `展开 ${row.event_count} 条`}
                 </button>
-                <button
-                  type="button"
-                  className="btn small"
-                  disabled={busy || !row.unread_count}
-                  onClick={() => onMarkRead(row.events)}
-                >
-                  本组标已读
-                </button>
+                {onMarkRead && (
+                  <button
+                    type="button"
+                    className="btn small"
+                    disabled={busy || !row.unread_count}
+                    onClick={() => onMarkRead(row.events)}
+                  >
+                    本组标已读
+                  </button>
+                )}
               </div>
             ),
           },
@@ -197,7 +199,7 @@ export default function MonitorEventGroups({
                       价位区间 {num(event.lower_price, 4)} ～{" "}
                       {num(event.upper_price, 4)}
                     </span>
-                    <MonitorSignalPrice row={event} />
+                    <MonitorSignalPrice row={event} historical={!onMarkRead} />
                   </div>
                   <footer>
                     <button
@@ -211,14 +213,16 @@ export default function MonitorEventGroups({
                         : "—"}{" "}
                       项依据
                     </button>
-                    <button
-                      type="button"
-                      className="btn small"
-                      disabled={busy || !event.unread}
-                      onClick={() => onMarkRead([event])}
-                    >
-                      {event.unread ? "标为已读" : "已读"}
-                    </button>
+                    {onMarkRead && (
+                      <button
+                        type="button"
+                        className="btn small"
+                        disabled={busy || !event.unread}
+                        onClick={() => onMarkRead([event])}
+                      >
+                        {event.unread ? "标为已读" : "已读"}
+                      </button>
+                    )}
                   </footer>
                 </article>
               ))}

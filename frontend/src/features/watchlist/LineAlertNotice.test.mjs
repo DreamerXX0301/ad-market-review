@@ -418,6 +418,20 @@ test("stock navigation prefers core and opens the breakout filter for monitor-on
   ]);
 });
 
+test("bell history opens the completed business day without acknowledging alerts", (t) => {
+  const s = fixture(t);
+  button(s.render(), "行情提醒 · 未读盘中确认 1 只").onClick();
+  button(s.render(), "回看历史记录").onClick();
+  assert.deepEqual(s.navigation, ["monitor"]);
+  assert.equal(window.location.hash, "#monitor");
+  assert.equal(window.location.searchParams.get("monitor_date"), businessDay);
+  assert.deepEqual(s.notifications.at(-1), [
+    "workbench-open-monitor-events",
+    { type: "all", date: businessDay },
+  ]);
+  assert.deepEqual(s.calls, []);
+});
+
 test("new unread stock identities batch for sixty seconds, including stocks beyond the visible cards", (t) => {
   const s = fixture(t);
   s.render();

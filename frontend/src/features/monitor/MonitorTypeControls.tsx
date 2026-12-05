@@ -32,7 +32,13 @@ export function MonitorTypeBadge({
   );
 }
 
-export function MonitorSignalPrice({ row }: { row: Row }) {
+export function MonitorSignalPrice({
+  row,
+  historical = false,
+}: {
+  row: Row;
+  historical?: boolean;
+}) {
   const status = row.signal_status;
   const priceKnown =
     typeof row.today_price === "number" && Number.isFinite(row.today_price);
@@ -42,11 +48,15 @@ export function MonitorSignalPrice({ row }: { row: Row }) {
       : status === "faded"
         ? "已回落"
         : status === "pending"
-          ? "保持待核验"
+          ? historical
+            ? "后续待核验"
+            : "保持待核验"
           : status === "active"
-            ? priceKnown
-              ? "当前确认"
-              : "当下报价待核验"
+            ? historical
+              ? "原日留档"
+              : priceKnown
+                ? "当前确认"
+                : "当下报价待核验"
             : null;
   const stateTone =
     status === "faded"
@@ -63,7 +73,8 @@ export function MonitorSignalPrice({ row }: { row: Row }) {
         <b className={tone(row.change_pct)}>({percent(row.change_pct)})</b>
       </span>
       <span title={row.today_quote_reason || "当日最新留存采样"}>
-        → 现 <strong>{num(row.today_price, 2)}</strong>{" "}
+        → {historical ? "当日留存" : "现"}{" "}
+        <strong>{num(row.today_price, 2)}</strong>{" "}
         <b className={tone(row.today_change_pct)}>
           ({percent(row.today_change_pct)})
         </b>

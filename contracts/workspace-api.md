@@ -440,6 +440,8 @@ PUT保留完整`noon/after_close={enabled,time}`与可选`expected_revision`；�
 
 `stock_total/unread_stock_count/unread_stock_ids` 按 `date + instrument_id` 聚合当前仍有效的确认，未读为 `last_seen_at_ms>read_at_ms`。已回落或保持待核验的 v4 确认可查看原记录及读状态。完整 `observed_stock_ids` 包括当日曾确认的股票，用于会话去重。最多返回 20 个 `stock_items`，按未读、仍确认、`latest_at_ms` 降序和证券 ID 升序排列，`record_stock_total` 表示包括历史状态的股票数。每股含 `confirmed`、信号、证据来源与逐条已读凭据。浏览器同一标签页会话保存当日已见证券 ID，首读、恢复可见、换日或换提醒流时建立基线；同日已见 ID 随重载和换提醒流保留。后续首次确认且仍未读的股票在 60 秒内合并为一条可关闭的页内消息，声音默认关闭。
 
+「回看历史记录」进入盘中监控的指定日只读留档。历史日期和记录不参与铃铛当前计数，历史页面无已读写入操作。
+
 `POST /watchlist/bell-read` 接收 `monitor_events` 事件 ID 到已查看的 `last_seen_at_ms` 映射；确认后的回落记录也可按原令牌显式已读。继续接受旧客户端已取得的 `core_event_ids`。另支持 `{"scope":"all_today","date":"YYYY-MM-DD"}`，确认写事务开始时该日全部当前确认，包括二十只预览以外的记录。服务日期变化返回 409。请求均使用有写入门禁的短事务，返回 `updated/stale/missing/already_read`，单位为事件。
 
 `GET /watchlist/line-alerts/summary` 为「盘后日报」。保留 `business_date/total/limit=5/items`，旧 `items` 包含最新五条事件的 ID、证券名称代码、规则、状态、标题、交易日和创建时间。新增 `stock_total` 以及最近 20 只的 `stock_items`，合并业务日内已保存的手动画线与自动量价提醒。每股含 `instrument_id/code/name/event_count/latest_at_ms/sources/rules`，规则按来源、规则和标题去重。另查同日个股跟踪事件，`tracking_digest` 按下述类别分别返回去重 `_stocks` 和 `_rounds` 数量：

@@ -613,6 +613,7 @@ def _signal_statuses(connection, day, at, *, states=None, confirmed_ids=None):
                 confirmed_ids.add(identifier)
             saved = current.get(event['instrument_id'])
             if saved is None and not today:
+                statuses[identifier] = ('pending', '曾确认，后续同日采样未留存，保持状态待核验')
                 continue
             if saved:
                 row, state, quote = saved

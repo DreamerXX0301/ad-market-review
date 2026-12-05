@@ -256,6 +256,7 @@ export default function LineAlertNotice({
     }
     const params = new URLSearchParams(window.location.search);
     const type = stock.confirmed === false ? "all" : "breakout_only";
+    params.delete("monitor_date");
     params.set("monitor_type", type);
     params.set("monitor_stock", stock.instrument_id);
     window.history.replaceState(
@@ -267,6 +268,28 @@ export default function LineAlertNotice({
     window.dispatchEvent(
       new CustomEvent(MONITOR_EVENTS_OPEN, {
         detail: { type, instrumentId: stock.instrument_id },
+      }),
+    );
+  }
+  function openHistory(day: string) {
+    const businessDay = dailySummary?.business_date;
+    const date =
+      businessDay && businessDay < day
+        ? businessDay
+        : new Date(Date.parse(day + "T00:00:00Z") - 86_400_000)
+            .toISOString()
+            .slice(0, 10);
+    const url = new URL(window.location.href);
+    url.searchParams.delete("monitor_type");
+    url.searchParams.delete("monitor_stock");
+    url.searchParams.set("monitor_date", date);
+    url.hash = "monitor";
+    window.history.replaceState(null, "", url);
+    setOpen(false);
+    onNavigate("monitor");
+    window.dispatchEvent(
+      new CustomEvent(MONITOR_EVENTS_OPEN, {
+        detail: { date, type: "all" },
       }),
     );
   }
@@ -381,6 +404,13 @@ export default function LineAlertNotice({
                     <small>{summary.core_health.label}</small>
                   )}
                   <div className="line-alert-notice-actions">
+                    <button
+                      type="button"
+                      className="btn small"
+                      onClick={() => openHistory(summary.date)}
+                    >
+                      回看历史记录
+                    </button>
                     <button
                       type="button"
                       className="btn small"

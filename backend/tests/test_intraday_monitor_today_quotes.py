@@ -112,6 +112,63 @@ def test_real_capture_without_new_reminder_updates_today_fields_only(monitored, 
     assert all(row['today_quote_reason'] == '最新一轮缺报' and row['today_observed_at_ms'] == stamp for row in failed)
 
 
+def test_historical_confirmation_keeps_original_receipt_after_same_day_state_is_replaced(monitored):
+    from app.routers.watchlist import router
+
+    env = monitored
+    env.client.app.include_router(router)
+    baseline = price_levels.automatic_baseline(SYMBOL, env.market.bars(SYMBOL, env.market.entry),
+        previous_day=env.market.entry, calendar=env.market.days, snapshot='raw', primary_snapshot='raw')
+    zone = next(level for level in baseline['levels'] if level['kind'] == 'resistance'
+                and level['source_kind'] == 'automatic_zone')
+    enable(env)
+    run_slot(env, '09:30:05', zone['lower'] - .5)
+    run_slot(env, '09:40:05', zone['upper'] + .5)
+    run_slot(env, '09:50:05', zone['upper'] + .7)
+
+    def history(scope='recent', **params):
+        return env.client.get(BASE + '/events', params={'date': env.day, 'scope': scope, **params}).json()
+
+    original, = history(type='active_strength')['items']
+    assert original['sources'][0]['evidence']['rules_version'] == service.RULES_VERSION
+    bell = '/api/v1/watchlist/bell-summary'
+    assert env.client.get(bell).json()['unread_stock_ids'] == [SYMBOL]
+    event_id, stamp = original['event_id'], original['last_seen_at_ms']
+    env.client.post(BASE + '/events/read', json={
+        'event_ids': [event_id], 'expected_last_seen_at_ms': {event_id: stamp},
+    }).raise_for_status()
+    run_slot(env, '10:00:05', zone['upper'] - .05)
+    env.clock[0] += timedelta(days=1)
+    retained = history(type='faded_or_weak')
+    faded, = retained['items']
+    assert faded['signal_status'] == 'faded' and faded['today_price'] == zone['upper'] - .05
+    assert retained['signal_counts']['faded_or_weak'] == 1
+
+    next_day, next_stamp = env.clock[0].date().isoformat(), int(env.clock[0].timestamp() * 1000)
+    with core.connect() as connection:
+        save_state(connection, next_day, quote(next_day, next_stamp, latest_price=zone['upper'] + 1))
+        insert_event(connection, 'legacy', '600002.SH', env.day, stamp, kind='breakout_pullback')
+        assert connection.execute('SELECT read_at_ms FROM intraday_monitor_event WHERE event_id=?', (event_id,)).fetchone()[0] == stamp
+
+    for scope in ('recent', 'day'):
+        result = history(scope)
+        items = {item['event_id']: item for item in result['items']}
+        pending = items[event_id]
+        assert result['total'] == result['filtered_total'] == 2
+        assert result['signal_counts'] == dict(active_strength=1, breakout_only=1, support_only=0, faded_or_weak=0)
+        assert pending['signal_status'] == 'pending' and '曾确认' in pending['signal_status_reason']
+        assert all(pending[key] == original[key] for key in (
+            'first_seen_at_ms', 'last_seen_at_ms', 'latest_price', 'change_pct', 'sources'))
+        assert not pending['unread']
+        sampled = pending if scope == 'recent' else result['stock_facts'][SYMBOL]
+        assert sampled['today_price'] is sampled['today_change_pct'] is sampled['today_observed_at_ms'] is None
+        assert items['legacy']['signal_status'] == 'active'
+        current = history(scope, type='active_strength')
+        assert current['filtered_total'] == current['filtered_unread_count'] == 1
+        assert [item['event_id'] for item in current['items']] == ['legacy']
+    assert env.client.get(bell).json()['unread_stock_count'] == 0
+
+
 def test_event_and_latest_quote_use_one_sqlite_snapshot(monitored, monkeypatch):
     env = monitored
     stamp = int(env.clock[0].timestamp() * 1000)

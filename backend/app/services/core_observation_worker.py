@@ -8,7 +8,7 @@ both the frozen research revisions and the exact published source generation.
 from __future__ import annotations
 
 from collections import Counter
-from datetime import date
+from datetime import date, datetime
 import json
 import math
 import os
@@ -24,6 +24,7 @@ MAX_FILE_BYTES = 8 * 1024 * 1024
 BOARD_SOURCE_TEXT_VERSION = 'core-source-board-text-v1'
 NEXT_SESSION_CALENDAR_VERSION = 'core-next-session-calendar-v1'
 EVALUATION_VERSION = 'core-candidate-evaluation-v3'
+OVERVIEW_SETUP_VERSION = 'core-observation-setup-v1'
 PROTECTED_HISTORY_LIMIT = domain.MAX_CANDIDATES
 
 
@@ -240,6 +241,9 @@ def publish_observation_snapshot(payload, frozen, *, guard):
                 if _override_sha(connection, discovery_guard['basis_date']) != discovery_guard['overrides_sha256']:
                     raise ValueError('核心观察准备期间市场背景归类已变化，未发布旧背景')
             stamp = now_ms()
+            if (any('overview_setup' in candidate for candidate in candidates)
+                    and datetime.fromtimestamp(stamp / 1000, domain.CHINA).date().isoformat() != day):
+                raise ValueError('核心观察收盘形态已跨日，未发布为当时留存')
             common = (snapshot_id, day, domain.VERSION, head['market_snapshot_id'], head['primary_snapshot_id'],
                       frozen['pool_sha256'], input_sha, source_fingerprint, dumps(file), projection, stamp)
             if session:
@@ -324,6 +328,11 @@ def prepare_core_observation(market, head, *, guard, reasoner=None, allow_discov
     frozen['discovery_source_guard'] = discovery_context.get('source_guard')
     day, observed_day = head['business_date'], frozen['date']
     session = frozen.get('kind') == 'session_plan'
+    daily_today = frozen.get('kind', 'daily_close') == 'daily_close' and day == observed_day == domain.today()
+    from app.services.intraday_monitor_close import read_monitor_close, close_for_stock
+    closing = read_monitor_close(day, (selected['market_snapshot_id'],)) if daily_today else None
+    setup_source = {'overview_setup_version': OVERVIEW_SETUP_VERSION} if (
+        closing and closing['date'] == day and closing['generation'] == selected['market_snapshot_id']) else {}
     from app.services.core_observation_alert_rules import VERSION as intraday_version
     plan_calendar = (frozen.get('next_session_calendar_proof') or {}).get('receipt')
     engine_file = Path(__file__).with_name('core_observation_engine.py')
@@ -346,7 +355,7 @@ def prepare_core_observation(market, head, *, guard, reasoner=None, allow_discov
             if cached_metadata.get('input_sha256')==expected:
                 metadata_cache=cached_items
                 metadata_sha=cached_metadata.get('content_sha256')
-    source_fingerprint = digest({**inputs, 'rules_version': domain.VERSION, 'engine_source_sha256': engine_sha, 'board_source_text_version': BOARD_SOURCE_TEXT_VERSION,
+    source_fingerprint = digest({**inputs, **setup_source, 'rules_version': domain.VERSION, 'engine_source_sha256': engine_sha, 'board_source_text_version': BOARD_SOURCE_TEXT_VERSION,
                                  'kind': frozen.get('kind', 'daily_close'), 'session_date': observed_day,
                                  'calendar_sha256': frozen.get('calendar_sha256'), 'discovery_source_fingerprint': discovery_context['source_fingerprint'],
                                  'next_session_calendar_version': NEXT_SESSION_CALENDAR_VERSION,
@@ -377,7 +386,6 @@ def prepare_core_observation(market, head, *, guard, reasoner=None, allow_discov
     symbols = [p['instrument_id'] for p in pool]
     previous = calendar[-2] if len(calendar) >= 2 else None
     from app.services.stock_summary import _daily_change, summary_fields
-    from app.services.intraday_monitor_close import read_monitor_close, close_for_stock
     from app.services.stock_board_presentation import retained_proof
     from app.services.topic_member_metrics import _return
     from app.services.intraday_monitor_levels import annotate_action_coverage
@@ -415,7 +423,8 @@ def prepare_core_observation(market, head, *, guard, reasoner=None, allow_discov
         retained_prices = market
     thirty = metadata._thirty_limits(retained_prices, day, symbols, calendar, supplement, reference, guard) if symbols else {}
     guard()
-    closing = read_monitor_close(day, (head['market_snapshot_id'],))
+    if not daily_today:
+        closing = read_monitor_close(day, (selected['market_snapshot_id'],))
     guard()
     board_proof = retained_proof({**reference, '_supplement': supplement}, selected['market_snapshot_id'])
     market_context = closing_market_events(discovery_context['market'], closing, day, selected['market_snapshot_id'],
@@ -424,7 +433,6 @@ def prepare_core_observation(market, head, *, guard, reasoner=None, allow_discov
                                       'limit_up_1y','last_limit_up_date','sessions_since_limit_up'))
     deferred_metrics.update(limit_up_1y_complete=False,last_limit_up_complete=False)
     candidates = []
-    same_day_close = not session and day == domain.today()
     action_map = getattr(metric_view, 'action_data', None)
     from app.services.core_observation_setups import board_divergence
     for maintained in pool:
@@ -486,7 +494,7 @@ def prepare_core_observation(market, head, *, guard, reasoner=None, allow_discov
             'evidence_scope': '人工研究身份与固定行情事实分开；当前ST身份不能当指定日历史身份。',
             'participation_eligible': False,
             'participation_reason': '尚未冻结真实交易计划；没有竞价/分钟确认与持仓成交资料。'})
-        if same_day_close and maintained['scope'] == 'mainboard_core' and quote and (close or {}).get('board_type') is not None:
+        if setup_source and maintained['scope'] == 'mainboard_core' and quote and (close or {}).get('board_type') is not None:
             setup = board_divergence(board_proof, candidates[-1], calendar, valid_rows, actions if action_known else None)
             if setup:
                 candidates[-1]['overview_setup'] = setup
@@ -510,7 +518,7 @@ def prepare_core_observation(market, head, *, guard, reasoner=None, allow_discov
                    'kind': frozen.get('kind') or 'daily_close', 'basis_date': day,
                    'attention_policy_version':attention_version,'attention_policy_sha256':attention_sha,
                    'classification':classification_source,'auction_summary_sha256':auction_sha,
-                   'evaluation_version':EVALUATION_VERSION,
+                   'evaluation_version':EVALUATION_VERSION, **setup_source,
                    'preparation_mode':'bounded_session' if bounded_session else 'complete',
                    'session_date': observed_day if session else None, 'calendar_sha256': frozen.get('calendar_sha256'),
                    'calendar_receipt': ({key: _session_calendar[key] for key in ('date','state','source_id','source_sha256','days')} if session else None),
