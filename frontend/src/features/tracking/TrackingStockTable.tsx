@@ -4,6 +4,7 @@ import { ChevronDown, ChevronRight } from "lucide-react";
 import type { Row } from "../../lib/api";
 import { num, percent, tone } from "../../lib/format";
 import { Badge, Table } from "../../components/UI";
+import { trackingSilentEmptyState } from "./trackingStockGroups";
 import type { TrackingSubstate } from "./trackingStockGroups";
 import "./TrackingStockTable.css";
 
@@ -36,6 +37,7 @@ export default function TrackingStockTable({
     clickedGroup: Row,
   ) => void;
 }) {
+  const silentEmpty = trackingSilentEmptyState(substate);
   const [expanded, setExpanded] = useState<Set<string>>(() => new Set());
   const toggle = (id: string) =>
     setExpanded((previous) => {
@@ -240,7 +242,11 @@ export default function TrackingStockTable({
             </section>
           ) : null
         }
-        emptyTitle={hasFilters ? "没有匹配的跟踪股票" : "还没有跟踪中的股票"}
+        emptyTitle={
+          hasFilters
+            ? "没有匹配的跟踪股票"
+            : (silentEmpty?.title ?? "还没有跟踪中的股票")
+        }
         emptyAction={
           onResetFilters && (
             <button
@@ -255,7 +261,8 @@ export default function TrackingStockTable({
         emptyDescription={
           hasFilters
             ? "可切换策略或调整搜索及筛选条件。"
-            : "先在策略管理运行选股，再将命中结果加入对应跟踪池。"
+            : (silentEmpty?.description ??
+              "先在策略管理运行选股，再将命中结果加入对应跟踪池。")
         }
       />
     </div>

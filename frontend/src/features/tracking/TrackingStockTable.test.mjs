@@ -362,7 +362,12 @@ assert.equal(
 // The grouping component keeps chart navigation separate from expansion and
 // never invents a shared entry price or strategy-specific action.
 const TableMarker = () => null;
-const panel = harness(stockCode, "TrackingStockTable", { Table: TableMarker });
+const { groupTrackingStocks, trackingSilentEmptyState, trackingSubstateStats } =
+  await helper("./trackingStockGroups.ts");
+const panel = harness(stockCode, "TrackingStockTable", {
+  Table: TableMarker,
+  trackingSilentEmptyState,
+});
 const roundsA = [
   {
     round_id: "a-one",
@@ -678,13 +683,10 @@ assert.deepEqual(
   "row interactions keep the strategy round data intact",
 );
 
-const { groupTrackingStocks, trackingSubstateStats } = await helper(
-  "./trackingStockGroups.ts",
-);
 const normalRound = { ...roundsA[0], instrument_id: "600001.SH" };
-for (const [substate, lower, upper, priceText] of [
-  ["level_watch", 10.9, 10.93, /冻结支撑 10\.90–10\.93 元/],
-  ["resistance_watch", 10.93, 10.93, /冻结压力 10\.93 元/],
+for (const [substate, lower, upper, priceText, emptyTitle] of [
+  ["level_watch", 10.9, 10.93, /冻结支撑 10\.90–10\.93 元/, "暂无破位观察轮次"],
+  ["resistance_watch", 10.93, 10.93, /冻结压力 10\.93 元/, "暂无压力震荡轮次"],
 ]) {
   const silent = roundsA.map((item, index) => ({
     ...item,
@@ -709,6 +711,15 @@ for (const [substate, lower, upper, priceText] of [
       rounds.map((round) => round.round_id).join(","),
     onStockNavigate() {},
   };
+  const emptyProps = (hasFilters) =>
+    find(
+      panel.render({ ...tableProps, groups: [], hasFilters }),
+      (node) => node.type === TableMarker,
+    ).props;
+  const empty = emptyProps(false);
+  assert.equal(empty.emptyTitle, emptyTitle);
+  assert.match(empty.emptyDescription, /盘后增量或手动核对/);
+  assert.equal(emptyProps(true).emptyTitle, "没有匹配的跟踪股票");
   panel.reset();
   const silentTable = () =>
     table.render(

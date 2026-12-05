@@ -7,6 +7,14 @@ export const trackingSubstates = [
 ] as const;
 export type TrackingSubstate = (typeof trackingSubstates)[number][0];
 
+export function trackingSilentEmptyState(substate: TrackingSubstate) {
+  if (substate === "normal") return undefined;
+  return {
+    title: `暂无${substate === "level_watch" ? "破位观察" : "压力震荡"}轮次`,
+    description: "符合条件的跟踪轮次会在盘后增量或手动核对后显示。",
+  };
+}
+
 const text = (value: unknown): string =>
   typeof value === "string" ? value.trim() : "";
 const day = (value: unknown): value is string => {

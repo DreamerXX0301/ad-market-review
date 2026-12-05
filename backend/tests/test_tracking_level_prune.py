@@ -75,6 +75,50 @@ def test_consecutive_depth_requires_every_close_and_accepts_equal_depth():
     assert [row['date'] for row in reviews[-1][2]['watch']['breaches']] == days[11:13]
 
 
+def test_exact_decimal_depth_counts_for_every_close():
+    days, _ = series()
+    bars = [bar(day, close=3.1, low=3.05, high=3.15) for day in days]
+    for index in (2, 5):
+        bars[index]['low'] = 3
+    for index in (8, 9):
+        bars[index] = bar(days[index], close=2.97, low=2.96, high=2.98)
+    first, second = evaluate(days, bars, 8, 9)
+    assert first[1] is None
+    assert second[1] == 'level_watch_started'
+    assert second[2]['watch']['trigger_methods'] == ['consecutive']
+    assert [row['date'] for row in second[2]['watch']['breaches']] == days[8:10]
+
+
+@pytest.mark.parametrize('gap', ['missing', 'suspended'])
+def test_review_gap_breaks_pending_consecutive_breaches(ws, gap):
+    market, client = ws
+    rows = service_bars(market)
+    _, track = add_one(client, make_strategy(client))
+    day = market.days
+    rows[71].update(bar(day[71], close=99))
+    rows[72].update(bar(day[72], volume=0))
+    for index, close in ((73, 98), (74, 105), (75, 99), (76, 98)):
+        rows[index].update(bar(day[index], close=close))
+    if gap == 'missing':
+        del rows[72]
+
+    advance(market, 73)
+    review(client)
+    detail = round_detail(client, track)
+    assert detail['tracking_substate'] == 'normal'
+    assert detail['trading_age'] == 3 and detail['remaining_sessions'] == 27
+    assert '严格前一市场交易日缺少唯一有效日K' in detail['level_unknown_reason']
+
+    advance(market, 76)
+    review(client)
+    detail = round_detail(client, track)
+    started, = [event for event in detail['events'] if event['event_code'] == 'level_watch_started']
+    assert started['business_date'] == day[76]
+    assert [row['date'] for row in started['evidence']['watch']['breaches']] == day[75:77]
+    assert review(client)['reviewed'] == 0
+    assert round_detail(client, track)['events'] == detail['events']
+
+
 @pytest.mark.parametrize('consecutive', [0, 2])
 def test_minimum_depth_and_disable_leave_single_day_rule_independent(consecutive):
     days, bars = series()
@@ -119,6 +163,22 @@ def test_policy_depth_or_pivot_change_does_not_carry_old_pending_breaches():
     for override in ({'breakdown_min_depth_pct': 1}, {'support_min_touches': 2}):
         state, event, proof = evaluate(days, bars, 9, policy=legacy | override, state=pending)[0]
         assert event is None and 'pending' not in state and proof['unknown_reasons']['support']
+
+
+def test_pending_breaches_saved_before_fix_must_form_a_consecutive_run():
+    days, bars = series()
+    bars[8] = bar(days[8], close=99)
+    bars[9] = bar(days[9], volume=0)
+    bars[10] = bar(days[10], close=98)
+    bars[11] = bar(days[11], close=98)
+    policy = {'breakdown_consecutive_closes': 3}
+    saved, _, _ = evaluate(days, bars, 8, policy=policy)[0]
+    saved['pending']['breaches'].append({'date': days[10], 'high': 99, 'close': 98})
+    saved['last_evaluated_date'] = days[10]
+
+    state, event, _ = evaluate(days, bars, 11, policy=policy, state=saved)[0]
+    assert event is None
+    assert 'pending' not in state
 
 
 def test_default_breakdown_policy():
@@ -174,15 +234,19 @@ def pressure_bars(touch_days=(8, 11, 14), *, breakout_day=None):
     return days,bars
 
 
-def test_three_pressure_touches_freeze_then_strict_breakout_recovers():
+@pytest.mark.parametrize('scale, equal_close, higher_close', [(1, 120.6, 121), (20, 6.03, 6.04)])
+def test_three_pressure_touches_freeze_then_strict_breakout_recovers(scale, equal_close, higher_close):
     days,bars = pressure_bars()
-    bars[22] = bar(days[22],close=120.6)
-    bars[23] = bar(days[23],close=121)
+    for row in bars:
+        for field in ('open', 'high', 'low', 'close'):
+            row[field] /= scale
+    bars[22] = bar(days[22],close=equal_close)
+    bars[23] = bar(days[23],close=higher_close)
     short, start, equal, recovery = evaluate(days,bars,20,21,22,23,entry=6)
     assert short[1] is None and 'resistance' in short[2]['unknown_reasons']
     assert start[1] == 'resistance_watch_started'
     assert start[0]['watch']['touches'] == [[days[i]] for i in (8,11,14)]
-    assert equal[1] is None and equal[0]['watch']['zone']['upper'] == 120
+    assert equal[1] is None and equal[0]['watch']['zone']['upper'] == 120 / scale
     assert recovery[1] == 'resistance_recovered'
 
 
@@ -324,8 +388,9 @@ def test_review_multi_day_idempotence_original_age_and_monitor_universe(ws):
     assert universe()['600001.SH']['strategy_count'] == 1
 
 
-@pytest.mark.parametrize('kind',['level_watch','resistance_watch'])
-def test_silent_round_expiry_wins_and_retains_substate(ws,kind):
+@pytest.mark.parametrize('kind', ['level_watch', 'resistance_watch'])
+@pytest.mark.parametrize('terminal', ['expired', 'condition_ended'])
+def test_silent_round_terminal_status_wins_and_retains_substate(ws, kind, terminal):
     market,client = ws
     rows = service_bars(market)
     policy = {'duration_sessions':5}
@@ -338,17 +403,22 @@ def test_silent_round_expiry_wins_and_retains_substate(ws,kind):
         rows[72].update(bar(market.days[72],close=96))
         rows[73].update(bar(market.days[73],close=96))
         rows[74].update(bar(market.days[74],close=96))
+    if terminal == 'condition_ended':
+        policy['duration_sessions'] = 7
+        policy['exits'] = [{'field': 'close', 'op': '>=', 'value': rows[75]['close']}]
     _,track = add_one(client,make_strategy(client,policy=policy))
     advance(market,74)
     review(client)
     assert round_detail(client,track)['tracking_substate'] == kind
     assert not universe()
     advance(market,75)
-    assert review(client)['expired'] == 1
+    stats = review(client)
+    assert (stats['ended'], stats['expired']) == ((1, 0) if terminal == 'condition_ended' else (0, 1))
     ended = round_detail(client,track)
-    assert ended['status'] == 'expired' and ended['ended_in_tracking_substate'] == kind
+    assert ended['status'] == terminal and ended['ended_in_tracking_substate'] == kind
     assert ended['latest_event']['evidence']['ended_in_tracking_substate'] == kind
     assert ended['end_business_date'] == market.days[75]
+    assert all(event['event_code'] not in ('level_recovered', 'resistance_recovered') for event in ended['events'])
     advance(market,76)
     assert review(client)['reviewed'] == 0
     assert not universe()

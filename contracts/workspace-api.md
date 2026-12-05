@@ -266,7 +266,7 @@ worker在业务事务内重新核对冻结范围、自选保护和任务租约�
 | 参数 | 默认 | 范围 |
 | --- | ---: | --- |
 | `breakdown_pct` | 3 | 0.1–30（百分数） |
-| `breakdown_consecutive_closes` | 2 | 0–20（有效交易日），0 关闭连续规则 |
+| `breakdown_consecutive_closes` | 2 | 0–20（具有有效收盘的连续市场交易日），0 关闭连续规则 |
 | `breakdown_min_depth_pct` | 1 | 0–30（百分数），仅约束连续规则中的每一次收盘 |
 | `support_min_touches` | 2 | 1–20（已确认拐点数），同时约束两种破位规则的支撑区 |
 | `oscillation_window` | 15 | 1–120（有效交易日） |
@@ -275,8 +275,9 @@ worker在业务事务内重新核对冻结范围、自选保护和任务租约�
 
 按日使用图表的 `confirmed-pivot-cluster-v1` 拐点和聚类，最多回看 120 条报价。仅使用截至严格 D−1 已确认的拐点；区间上下沿分别取同组拐点价格最小值、最大值。单拐点区间两沿相同。前收可处压力区内；合格区间按与前收距离选择最近一组。按轮次入池冻结的原价或本地前复权信号口径计算。前复权按 D−1 形成原始区间，跨除权时用截至 D 已核验的同一前复权变换使参照与当日价格可比；冻结区间保留原锚。原价跨除权、行动覆盖无法验证、报价缺口及没有可用区间时，对应判断保持未知。
 
-- 前收下方的支撑要求上沿不高于前收。先按已确认拐点数过滤，再取最近一组。近处区间未达到 `support_min_touches` 时继续向下寻找，没有合格区间则支撑判断未知。单日收盘严格低于下沿乘以 `1 − breakdown_pct / 100`，或连续指定数量的有效收盘低于同一支撑下沿且每次跌破深度至少达到 `breakdown_min_depth_pct`，触发 `level_watch`。首次满足连续规则深度的跌破保留原支撑，后续深度不足清除计数。深度、最低拐点数变化或连续规则关闭时，放弃尚未触发的计数。观察中收盘达到冻结支撑下沿即收回。
+- 前收下方的支撑要求上沿不高于前收。先按已确认拐点数过滤，再取最近一组。近处区间未达到 `support_min_touches` 时继续向下寻找，没有合格区间则支撑判断未知。单日收盘严格低于下沿乘以 `1 − breakdown_pct / 100`，或连续指定数量的市场交易日都具备低于同一支撑下沿的有效收盘且每次跌破深度至少达到 `breakdown_min_depth_pct`，触发 `level_watch`。首次满足连续规则深度的跌破保留原支撑。后续深度不足、停牌、缺报价或价格不可比会中断连续计数。深度、最低拐点数变化或连续规则关闭时，放弃尚未触发的计数。观察中收盘达到冻结支撑下沿即收回。
 - 取入池后最近完整数量的有效交易日，以 D−1 可知的同一压力区计算触压。最高价达到下沿乘以 `1 − touch_tolerance_pct / 100` 且收盘低于上沿时记作回落；连续回落合并一次。回落次数达阈值且窗口无收盘严格站上上沿乘以 `1 + touch_tolerance_pct / 100` 时触发 `resistance_watch`。震荡中收盘严格站上冻结上沿加当前政策容差即收回。压力震荡可在破位时直接转为破位观察。正常轮次同日破位优先，破位观察期间仅检验支撑收回。
+- 破位深度和触压容差按可比价格与百分数的十进制值计算边界，使用展示前的价格。
 - 两种子状态互斥且共用原轮次 `duration_sessions`。进入日及静默日至收回日不追加跟踪提醒。用户退出条件与市场交易日到期优先，在原结束事件中记录 `ended_in_tracking_substate` 与冻结区间。停牌、缺数日不提供有效价格信号，但仍消耗跟踪期限。
 - 状态与证据只在原盘后增量工作区复核或手动 `POST /tracking-rounds/review` 的短事务内保存，行情准备在事务外。轮次保留现有 `status`，列表和详情增加 `tracking_substate`（`normal/level_watch/resistance_watch`，结束时为 null）、`silent_watch`（触发日期及收盘、冻结区间、原剩余期限）、`level_unknown_date/level_unknown_reason`（最近一次未知）及 `ended_in_tracking_substate`。完整证据存在详情事件中，summary 与 browse 的轮次列表只返回小投影。
 - 状态事件沿用 `event_type=note`，使用 `event_code` 区分 `level_watch_started`、`level_recovered`、`resistance_watch_started`、`resistance_recovered`、`resistance_watch_to_level_watch`。事件接口的 `event_type` 也接受这些代码及启用审计代码。静默轮次在[盘中监控](intraday-monitor.md)的跟踪来源中排除。正常跟踪、静默与历史均保留原统计和入池锚点。

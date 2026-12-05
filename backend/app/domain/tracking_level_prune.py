@@ -1,6 +1,7 @@
 """Causal daily price-zone decisions for an individual stock tracking round."""
 from bisect import bisect_left, bisect_right
 from collections import defaultdict
+from decimal import Decimal
 
 from app.analytics.support_resistance import VERSION as LEVEL_ALGORITHM, _number, _valid_bar, local_levels
 from app.domain.strategy_prices import project_reference_price
@@ -148,13 +149,16 @@ def _pressure(entry, day, zone, quotes, context, policy, evidence):
                                    or (row is not window[0] and row.get('corporate_action'))
                                    for row in window)):
         return False, '压力窗口跨除权或公司行动覆盖未知'
-    tolerance = policy['touch_tolerance_pct'] / 100
+    tolerance = Decimal(str(policy['touch_tolerance_pct'])) / 100
+    touch_floor = Decimal(str(bounds['lower'])) * (1 - tolerance)
+    breakout_floor = Decimal(str(bounds['upper'])) * (1 + tolerance)
     touches, breakouts = [], []
     previous_rejection = False
     for row in window:
-        if row['close'] > bounds['upper'] * (1 + tolerance):
+        close = Decimal(str(row['close']))
+        if close > breakout_floor:
             breakouts.append(row['date'])
-        rejection = row['high'] >= bounds['lower'] * (1 - tolerance) and row['close'] < bounds['upper']
+        rejection = Decimal(str(row['high'])) >= touch_floor and row['close'] < bounds['upper']
         if rejection:
             if not previous_rejection:
                 touches.append([])
@@ -172,24 +176,32 @@ def _support(state, zone, quote, quotes, context, policy, evidence):
     count = policy['breakdown_consecutive_closes']
     depth = policy['breakdown_min_depth_pct']
     touches = policy['support_min_touches']
-    if pending and (not count or pending.get('min_depth_pct', 0) != depth
-                    or pending.get('support_min_touches', 1) != touches):
-        pending = None
+    day, close = quote['date'], quote['close']
     if pending:
-        zone = pending['zone']
+        days = [breach['date'] for breach in pending['breaches']]
+        index = quotes.positions[day]
+        # Old pending state may already span a gap. Only carry the exact
+        # consecutive suffix that ends on the preceding market session.
+        if (not count or pending.get('min_depth_pct', 0) != depth
+                or pending.get('support_min_touches', 1) != touches
+                or not days or days != list(quotes.calendar[max(0, index - len(days)):index])
+                or quotes.quote(days[-1]) is None):
+            pending = None
+        else:
+            zone = pending['zone']
     if zone is None:
         return None, None
-    day, close = quote['date'], quote['close']
     bounds, reason = _project(zone, quotes, day, context)
     if reason:
         return None, reason
     proof = evidence['support'] = {'zone': zone, 'bounds_at_review': bounds}
     if close >= bounds['lower']:
         return None, None
-    deep_enough = bool(count) and close <= bounds['lower'] * (1 - depth / 100)
+    lower, observed = Decimal(str(bounds['lower'])), Decimal(str(close))
+    deep_enough = bool(count) and observed <= lower * (1 - Decimal(str(depth)) / 100)
     breaches = [*(pending['breaches'] if pending else []), quote] if deep_enough else []
     proof['breaches'] = breaches
-    percentage = close < bounds['lower'] * (1 - policy['breakdown_pct'] / 100)
+    percentage = observed < lower * (1 - Decimal(str(policy['breakdown_pct'])) / 100)
     consecutive = deep_enough and len(breaches) >= count
     if percentage or consecutive:
         return {'kind': 'level_watch', 'zone': zone, 'trigger_date': day, 'trigger_close': close,
@@ -224,10 +236,12 @@ def evaluate(state, policy, entry, day, quotes, *, prior_quotes=None, context=No
         return state, event, evidence
 
     if context is not None and basis != 'forward_event_affine':
+        state.pop('pending', None)
         evidence['unknown_reasons']['prices'] = context['adjustment'].get('reason') or '本轮前复权报价不可用'
         return finish()
     current = quotes.quote(day)
     if current is None:
+        state.pop('pending', None)
         evidence['unknown_reasons']['prices'] = '观察日停牌或缺少唯一有效日K'
         return finish()
     quote = evidence['quote'] = {key: current[key] for key in ('date', 'high', 'close')}
@@ -266,7 +280,8 @@ def evaluate(state, policy, entry, day, quotes, *, prior_quotes=None, context=No
             evidence['unknown_reasons']['resistance'] = reason
             return finish()
         evidence['bounds_at_review'] = bounds
-        if quote['close'] > bounds['upper'] * (1 + policy['touch_tolerance_pct'] / 100):
+        tolerance = Decimal(str(policy['touch_tolerance_pct'])) / 100
+        if Decimal(str(quote['close'])) > Decimal(str(bounds['upper'])) * (1 + tolerance):
             state.pop('watch')
             state.pop('pending', None)
             return finish('resistance_recovered')

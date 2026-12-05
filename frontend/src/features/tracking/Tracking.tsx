@@ -49,6 +49,7 @@ import TrackingTabs from "./TrackingTabs";
 import TrackingStockTable from "./TrackingStockTable";
 import {
   groupTrackingStocks,
+  trackingSilentEmptyState,
   trackingSubstates,
   trackingSubstateStats,
 } from "./trackingStockGroups";
@@ -604,7 +605,6 @@ function StockTracking({
   function resetFilters() {
     setStrategyId("");
     setTriggered(false);
-    setSubstate("normal");
     setTopicIds([]);
     setTopicMatch("any");
     setStockQuery("");
@@ -670,6 +670,7 @@ function StockTracking({
     }
   }
   const strategies = list(strategiesResult.data);
+  const silentEmpty = trackingSilentEmptyState(substate);
   const openStockFromGroup = (id: string, orderedGroups: Row[]) => {
     const chartRows = orderedGroups.map(({ instrument_id, name, code }) => ({
       instrument_id,
@@ -979,7 +980,7 @@ function StockTracking({
           ? "没有匹配的跟踪轮次"
           : tab === "history"
             ? "暂无结束轮次"
-            : "还没有跟踪中的股票"
+            : (silentEmpty?.title ?? "还没有跟踪中的股票")
       }
       emptyAction={resetFilterAction}
       emptyDescription={
@@ -987,7 +988,8 @@ function StockTracking({
           ? "可切换策略或调整搜索及筛选条件。"
           : tab === "history"
             ? "到期、提前结束或手动移除的轮次会显示在这里。"
-            : "先在策略管理运行选股，再将命中结果加入对应跟踪池。"
+            : (silentEmpty?.description ??
+              "先在策略管理运行选股，再将命中结果加入对应跟踪池。")
       }
     />
   );
@@ -1108,7 +1110,7 @@ function StockTracking({
             </div>
             {substate !== "normal" && (
               <span className="muted">
-                静默轮次不参与盘中监控，盘后增量后更新。
+                静默轮次暂停跟踪提醒和盘中监控的策略跟踪来源，盘后增量或手动核对后更新。
               </span>
             )}
           </div>
