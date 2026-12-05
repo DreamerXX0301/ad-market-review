@@ -424,7 +424,9 @@ def prepare_core_observation(market, head, *, guard, reasoner=None, allow_discov
                                       'limit_up_1y','last_limit_up_date','sessions_since_limit_up'))
     deferred_metrics.update(limit_up_1y_complete=False,last_limit_up_complete=False)
     candidates = []
+    same_day_close = not session and day == domain.today()
     action_map = getattr(metric_view, 'action_data', None)
+    from app.services.core_observation_setups import board_divergence
     for maintained in pool:
         symbol = maintained['instrument_id']
         identity = master.get(symbol)
@@ -484,6 +486,10 @@ def prepare_core_observation(market, head, *, guard, reasoner=None, allow_discov
             'evidence_scope': '人工研究身份与固定行情事实分开；当前ST身份不能当指定日历史身份。',
             'participation_eligible': False,
             'participation_reason': '尚未冻结真实交易计划；没有竞价/分钟确认与持仓成交资料。'})
+        if same_day_close and maintained['scope'] == 'mainboard_core' and quote and (close or {}).get('board_type') is not None:
+            setup = board_divergence(board_proof, candidates[-1], calendar, valid_rows, actions if action_known else None)
+            if setup:
+                candidates[-1]['overview_setup'] = setup
         if session:
             candidates[-1]['intraday_5m_action_check'] = {
                 'basis_date': day, 'trade_date': observed_day, 'coverage_known': action_known,

@@ -215,6 +215,88 @@ export type CoreIntradayItem = {
   state: "waiting" | "triggered" | "invalidated_today" | "unverified";
   reason: string | null;
 };
+export type CoreOverviewQuote = {
+  date: string;
+  price: number;
+  change_pct: number | null;
+};
+export type CoreOverviewItem = {
+  instrument_id: string;
+  candidate_id: string;
+  name: string;
+  revision: number;
+  quote: CoreOverviewQuote;
+  label: string;
+  reason: string;
+  basis_candidate: Candidate;
+  setup?: CoreRecord | null;
+  board_state?: string | null;
+  board_count?: number | null;
+  volume_ratio_median5?: number | null;
+  auction: {
+    state:
+      | "no_plan"
+      | "no_sample"
+      | "disabled"
+      | "waiting"
+      | "not_comparable"
+      | "compared";
+    label: string;
+    reason?: string | null;
+    price?: number;
+    change_pct?: number;
+    lower_pct?: number | null;
+    upper_pct?: number | null;
+    sample_count?: number;
+    reference_state?: string;
+    generated_date?: string;
+    generated_at_ms?: number;
+    plan_id?: string;
+    source_snapshot_id?: string;
+    source_sha256?: string;
+  };
+  intraday: {
+    state: "missing" | "watching" | "review" | "invalidated";
+    label: string;
+    reason?: string | null;
+    price?: number;
+    change_pct?: number | null;
+    slot?: string;
+    window_end?: string | null;
+    confirmed_window?: string | null;
+    clock_quality?: string;
+    session_plan_id?: string;
+    sample_id?: string;
+    source_sha256?: string;
+    reference?: CoreIntradayItem["key_level"];
+    confirmation?: CoreRecord | null;
+  };
+  next: {
+    state:
+      | "waiting_close"
+      | "missing_projection"
+      | "missing_quote"
+      | "calendar_unknown"
+      | "ready";
+    date: string | null;
+    basis_date: string;
+    close: CoreOverviewQuote | null;
+    snapshot_id: string | null;
+    judgment: CorePrimaryJudgment | null;
+    conditional: CorePrimaryJudgment | null;
+  };
+};
+export type CoreObservationOverview = {
+  version: "core-observation-overview-v1";
+  date: string;
+  state: "ready" | "missing_basis" | "empty";
+  reason: string | null;
+  basis_date: string | null;
+  next_trade_date: string | null;
+  basis_snapshot_id: string | null;
+  basis_published_at_ms: number | null;
+  items: CoreOverviewItem[];
+};
 export type CoreObservationView = {
   version: string;
   date: string;
@@ -265,6 +347,7 @@ export type CoreObservationView = {
   source?: CoreRecord;
   reason?: string;
   briefing?: CoreBriefing;
+  overview?: CoreObservationOverview;
   intraday_5m?: {
     date: string;
     replay?: boolean;

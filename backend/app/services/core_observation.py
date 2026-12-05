@@ -278,8 +278,18 @@ def _revision(connection, selected, current):
     from app.services.core_observation_topics import classification_source_sql
     from app.services.intraday_monitor import _head
     classification_head = _head(connection)
+    overview_sources = connection.execute('''SELECT max(trade_date),count(*),max(snapshot_id),max(published_at_ms) FROM core_observation_snapshot
+        WHERE trade_date=(SELECT max(trade_date) FROM core_observation_snapshot WHERE trade_date<? AND version=?)
+        AND version=?''',(selected,VERSION,VERSION)).fetchone()
+    auction_terminal = connection.execute('SELECT snapshot_id,content_sha256 FROM market_auction_snapshot WHERE trade_date=?',
+                                          (selected,)).fetchone()
+    official_close = connection.execute('''SELECT snapshot_id,published_at_ms FROM dataset_snapshot
+        WHERE module='daily_raw' AND state='published' AND data_end=? AND price_basis='none'
+        ORDER BY published_at_ms DESC LIMIT 1''',(selected,)).fetchone()
     return digest({'version':VERSION,'date':selected,'today':current,'daily':daily,'sessions':sessions,
         'auction':revision_token(connection,selected),
+        'overview_sources':list(overview_sources),'auction_terminal':list(auction_terminal) if auction_terminal else None,
+        'overview_close':list(official_close) if official_close else None,
         'classification':classification_source_sql(connection,classification_head['business_date']) if classification_head else None,
         'basis':basis,'discovery':discovery,'today_pool':_revision_pool(connection,current),
         'selected_pool':_revision_pool(connection,selected) if selected!=current else None,
@@ -531,6 +541,7 @@ def read_view(day=None):
     selected = valid_day(day) if day is not None else current
     from app.services.intraday_monitor import _head
     from app.services import core_observation_intraday as intraday
+    from app.services.core_observation_overview import build as build_overview
     from app.services import core_observation_sampling as sampling_service
     from app.services.core_observation_alerts import _source_db_ready
     observed = datetime.fromtimestamp(now_ms()/1000, CHINA)
@@ -588,7 +599,8 @@ def read_view(day=None):
                 frozen_members = [{k: v for k, v in member.items() if k != 'name'} for member in selection['selection_members']]
                 active = (config, sampling_service._source_signature(connection), calendar['source_sha256'], frozen_members)
         intraday_5m = intraday.project(connection, selected, observed, intraday_session, members,
-                                       active=active, unavailable=unavailable, replay=replay is not None)
+                                       active=active, unavailable=unavailable, replay=replay is not None, read_evidence=True)
+        overview = build_overview(connection, selected, current, observed, intraday_5m)
     from app.services.core_observation_sampling import read_status
     from app.services.core_observation_auction import read_view as read_auction
     auction=read_auction(selected)
@@ -601,7 +613,7 @@ def read_view(day=None):
     common = {'date': selected, 'today':current, 'revision':revision, 'available_dates': dates, 'available_date_count': date_count,
               'available_dates_complete': date_count <= len(dates), 'today_pool': today_pool,
               'today_pool_date': current, 'research_pool': pool, 'sampling': sampling, 'auction':auction,
-              'intraday_5m': intraday_5m,
+              'intraday_5m': intraday_5m, 'overview': overview,
               'attention_selection':{'homepage_limit':5,'minute_limit':5,
                 'focus_count':sum(p.get('system_observation_priority')=='focus' for p in attention),
                 'candidate_count':sum(p.get('attention_assessment',{}).get('state')=='candidate' for p in attention),

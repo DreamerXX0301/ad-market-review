@@ -20,7 +20,7 @@
 
 | 方法/路径 | 返回与作用 |
 | --- | --- |
-| `GET ?date=` | `date/today/revision/available_dates/available_date_count/available_dates_complete/kind/snapshot/candidates/mainboard_core/growth_arbitrage/market/directions/next_session_plan/close_result/source/research_pool/today_pool/today_pool_date/basis_snapshot/session_plan/discovery/preparation/sampling/observation_summary/briefing/research_background`；无快照时 `snapshot=null,candidates=[]` 并给原因 |
+| `GET ?date=` | `date/today/revision/available_dates/available_date_count/available_dates_complete/kind/snapshot/candidates/mainboard_core/growth_arbitrage/market/directions/next_session_plan/close_result/source/research_pool/today_pool/today_pool_date/basis_snapshot/session_plan/discovery/preparation/sampling/observation_summary/briefing/research_background/overview`；无快照时 `snapshot=null,candidates=[]` 并给原因 |
 | `GET /revision?date=` | `{date,today,revision}`，64位opaque摘要；日期必须有效且10字符 |
 | `GET /pool?date=` | `{date,version,items,total,reason}`，按所选日已知性读取持续研究池 |
 | `POST /pool` | 完整研究字段加 `instrument_id`；创建 `revision=1`，已有档案409，不重复开轮次 |
@@ -31,9 +31,22 @@
 | `GET/PUT /sampling/settings` | 读取或完整保存独立试采配置，见下文；保存不采行情 |
 | `POST /sampling/prepare` | 仅 `{expected_revision}`；显式登记当前日历准备任务，不开启试采、不采股票、不接历史日期 |
 
-主视图和revision使用同一个 `_revision` 小摘要口径。摘要在同一SQLite只读事务内读取：选日daily/session记录的计数、ID、时刻，实际引用的basis快照与可用discovery记录，今日及选日事件修订向量，runtime/采样设置与相关日历小记录，选日batch状态分组及样本计数/ID/时刻。摘要不选择或解码 `projection_json/payload_json/capture_json/quote_json/state_json`，不遍历历史文件。计数和ID同时参与，新增记录即使同毫秒或ID排序较小也改变revision；同毫秒配置文本变动同样可识别。当前已启用试采还纳入worker存活布尔及来源配置身份；不以每次心跳时刻制造持续重载。未来日期快照、发现和采样不污染旧选日摘要。
+主视图和revision使用同一个 `_revision` 小摘要口径。摘要在同一SQLite只读事务内读取：选日daily/session记录的计数、ID、时刻，实际引用的basis快照与可用discovery记录，今日及选日事件修订向量，runtime/采样设置与相关日历小记录，选日batch状态分组及样本计数/ID/时刻，以及首屏所需的邻近收盘投影与当日终态竞价来源摘要。摘要不选择或解码 `projection_json/payload_json/capture_json/quote_json/state_json`，不遍历历史文件。计数和ID同时参与，新增记录即使同毫秒或ID排序较小也改变revision；同毫秒配置文本变动同样可识别。当前已启用试采还纳入worker存活布尔及来源配置身份；不以每次心跳时刻制造持续重载。未来日期快照、发现和采样不污染旧选日摘要。
 
 前端页面可见时每5秒读revision，变更再读所选日详情；隐藏/离页停止，恢复后检查，慢请求不重复叠加。此5秒是界面探针，和60秒试采及行情时效无关。主响应revision可作为首屏基线；跨事务稍后到达的采样会在下一探针触发再读，不把GET当同步行情。
+
+## 前日候选与当日核验
+
+`overview` 为 `core-observation-overview-v1`，返回观察日 `date`、前日 `basis_date`、下一已核市场日 `next_trade_date`、依据投影 ID 与发布时间、`state/reason/items`。日历缺证时对应日期为 null。前日由观察日开盘前留存的校验日历或相邻盘后冻结日历证明，今日可使用已核当日日历回执。前日候选只取该日 15:00 后至当日结束前发布且通过 SQLite 投影 SHA 的正式收盘版本，逐只校验当时记录时间、行情日和主板重点资格。按当日所存关注顺序取最多五只，观察日的收盘、新维护对象与盘中形态不会改变这份顺序。没有当时名单或时间证明时给出缺档提示。
+
+| 行项目 | 依据与输出 |
+| --- | --- |
+| 依据日候选 | 证券、对象修订、短理由、依据价与涨跌幅、同日板况及按需展开的冻结候选资料。价格为元，涨跌幅为百分数。 |
+| `auction` | 最早可对账的同股同代际预案和原 `plan_id`，配合 SHA、严格前收、终态和原公司行动可比证明。采集范围绑定其他计划时标明不可比。合法已留存原件可用于只读对照，原件清理后可用原计划对应的已核结果台账。分别给出缺预案、采集未授权、待终态、缺本股样本或口径不可比。 |
+| `intraday` | 同日、同股、同对象修订、同依据市场和主快照代际的 5 分钟留存样本。注明采样档与单股时刻质量。价位可比后展示站上或回踩的实际档位。两档跌破须为同一连续时段的有效相邻档。单凭价位时承接待核，旧采样缺公司行动证据时只显示报价与缺口。 |
+| `next` | 观察日正式收盘及已留存的下一市场日历。区分待正式收盘、核心投影缺档、本股报价缺档及下一日未核验。收盘前可展开原依据日条件预案，收盘后独立读同日判断。 |
+
+板况证据仅在同日正式发布中追加。前段正式 4/5 连板后，至少核验相邻两日同股未复权一字行情与明确未开板证据。放量分歧还需同日正式板况、开板或日高至收盘回撤，以及前段连板之前完整 5 个市场日中至少 3 日已核正常成交区间的股数中位数。缺常态基期时保留已核板况及普通成交量比的完整口径名称。前高与防守展示依赖原锚定价位、形成日和已核历史窗口。换手需要独立核验流通股本。
 
 ## 昨日事实、今日计划与不可变发布
 
@@ -61,7 +74,7 @@ worker冻结池成员修订、行情head、发布回执与来源指纹，事务�
 
 自动账本版本 `core-observation-automation-v2`（旧v1事件继续保留），沿用049的不可变事件表，不修改旧迁移或增加schema。仅唯一worker在空闲本地准备后同步，HTTP不触发。自动纳入日和knowledge_date均为实际服务日；旧依据日的发现不能回填旧已知池。同步前核验实际CAS、行情head、SQL/题材修订、发现算法、发现ID/指纹及事实引擎SHA；已有阶段仅来自同池修订的事实投影。盘中pending发现不能借同head旧发现绕过保护。
 
-发现批次最多30条全部作为候选持续核验；不再用主板3+2、创业板1+1或自动活动20条限制截掉候选。全档案仍最多200，满额时明确capacity/skipped原因，不删除旧档案或复活归档。重点资格由同依据日结构证据决定，可以超过5；首页默认展示5条可展开，主板分钟采样独立最多5只。退出重点以retained继续风险跟踪。
+发现批次最多30条全部作为候选持续核验；不再用主板3+2、创业板1+1或自动活动20条限制截掉候选。全档案仍最多200，满额时明确capacity/skipped原因，不删除旧档案或复活归档。重点资格由同依据日结构证据决定，可以超过5；首屏按前一交易日冻结名单展示最多5条，完整评估池在「研究池与当前观察」。主板分钟采样独立最多5只。退出重点以retained继续风险跟踪。
 
 池条目增加只读 `management=automatic/manual`、`automation` 和 `observation_priority=focus/retained`。automation保存version、basis_date、source_fingerprint、stage/state/reasons/evidence、previous、failure及priority。人工API仍仅接收原研究字段，不允许伪造自动来源；纠正自动档案时由服务保留自动身份及原observation_priority并记manual_override_date。当日及行情依据尚未超过纠正日时保留纠正，新的依据日才重新核验。候选 `analysis.stage` 公开code/label/state/basis_date/reasons/evidence/previous/failure/context/boundary；人工纠正标manual_override，原自动结果另存automatic_assessment。`repair` 是新增研究阶段，unknown不回退成人工旧标签。
 
@@ -71,7 +84,7 @@ worker冻结池成员修订、行情head、发布回执与来源指纹，事务�
 
 `observation_summary` 是所选日已知池的身份摘要，供无今日事实投影时阅读；summary_only=true、quote=null、facts.basis_date=null、当前stage=unknown、plan=null。旧来源日与阶段仅在 `source_basis_date/source_stage` 单列，不是今日行情；原 `no_snapshot` 的candidates仍为空，已有消费者语义保持。历史快照及研究池不带入未来修订。
 
-首屏以少数重点侧栏和详情标签阅读，判断与证伪、K线、次日计划、盘中处理、价位对照和历史路径分别展开；其余档案、发现与人工纠正可展开。完整K线仅点击该标签后加载，沿用冻结依据日上限及本地前复权。不能因切换标签或旧依据摘要生成新行情或新计划。
+研究池沿用重点侧栏和详情标签，判断与证伪、K线、次日计划、盘中处理、价位对照和历史路径分别展开；其余档案、发现与人工纠正可展开。完整K线仅点击该标签后加载，沿用冻结依据日上限及本地前复权。不能因切换标签或旧依据摘要生成新行情或新计划。
 
 市场卡展示现有market.event_counts，要求date与依据日一致、confirmed_count为有效非负整数。complete=true时显示确认数，完整零值显示0；complete=false时仅显示「已核N · 部分覆盖」，有有效candidate_count/unknown_count时附来源候选及未核数量，明确是已核下界，不冒充完整数量。错日、缺计数或完整性状态未知时显示「待核验」。此字段保留原scope，不冒称主板专属统计；封板率缺同范围逐股核验结果时显示「待核验」及原因，不自行拼分母。来源日、原口径和所选日缺结果说明随卡展示。内容区按回放版的标题/日期、市场卡、次日预案、侧栏/详情顺序排布，方向队列与本地刷新状态移至工作台后；行情和判断契约不变。
 

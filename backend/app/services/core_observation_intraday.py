@@ -100,7 +100,25 @@ def _samples(c, day, stamp, session, candidates, active, calendar_sha):
     return by_symbol
 
 
-def project(c, day, observed, session, members, *, windows=None, active=None, unavailable=None, replay=False):
+def _defense_evidence(state, windows, retained, previous_close):
+    if (state['state'] != 'invalidated_today' or state['action_verification'] != 'company_action_coverage'
+            or len(windows) < 2 or windows[-1][1][0] == '13:00'):
+        return None
+    defense = state['defense_level']['price']
+    evidence = []
+    for end, slots in windows[-2:]:
+        observed = [retained[slot] for slot in slots if slot in retained]
+        if (not observed or any(rules._price(row.get('previous_close')) is None
+                                or rules._above(max(row['previous_close'], previous_close),
+                                                min(row['previous_close'], previous_close)) for row in observed)
+                or not rules._above(defense, observed[-1]['latest_price'])):
+            return None
+        evidence.append({'window_end': end, 'close_5m': observed[-1]['latest_price'], 'sample': observed[-1]})
+    return evidence
+
+
+def project(c, day, observed, session, members, *, windows=None, active=None, unavailable=None, replay=False,
+            read_evidence=False):
     windows = windows_at(c, day, observed) if windows is None else windows
     plan = json.loads(session['projection_json']) if session and members else {}
     candidates = {item['instrument_id']: item for item in plan.get('candidates', [])}
@@ -141,11 +159,16 @@ def project(c, day, observed, session, members, *, windows=None, active=None, un
         action_check = (frozen['intraday_5m_action_check'] or {}
                         if 'intraday_5m_action_check' in frozen else None)
         state = rules.evaluate(item_windows, retained, references, action_check, trade_date=day, unavailable=reason)
+        if read_evidence:
+            state['defense_evidence'] = _defense_evidence(state, item_windows, retained, references.get('basis_close'))
         items.append({'candidate_id': member['candidate_id'], 'instrument_id': symbol, 'name': member['name'],
+                      'revision': member.get('revision'),
                       'primary_judgment': judgment.get('label'), **state})
     latest_window = (max((item['window_end'] for item in items if item['window_end']), default=None)
                      if replay else windows[-1][0] if windows else None)
     return {'version': rules.VERSION, 'date': day, 'basis_date': session['basis_date'] if session else None,
+            'market_snapshot_id': session['market_snapshot_id'] if session else None,
+            'primary_snapshot_id': session['primary_snapshot_id'] if session else None,
             'session_plan_id': session['snapshot_id'] if session else None,
             'latest_window_end': latest_window, 'replay': replay, 'items': items}
 

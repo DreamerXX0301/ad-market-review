@@ -20,6 +20,9 @@ import type { StockNavigation } from "../../components/stockNavigation";
 import { useApi, usePageActive } from "../../lib/api";
 import { dateTime, num, percent, tone } from "../../lib/format";
 import CorePoolEditor from "./CorePoolEditor";
+import CoreObservationOverview, {
+  CoreJudgmentConditions,
+} from "./CoreObservationOverview";
 import CoreDiscoverySuggestions from "./CoreDiscoverySuggestions";
 import CoreSamplingSettings, {
   CoreSamplingSettingsReader,
@@ -230,6 +233,13 @@ function CandidateMetrics({
       <small>{metric.note}</small>
     </div>
   );
+  const summaryMetrics = values.slice(1, 4);
+  const availableMetrics = summaryMetrics.filter(
+    (metric) => metric.value !== "待核验",
+  );
+  const missingMetrics = summaryMetrics.filter(
+    (metric) => metric.value === "待核验",
+  );
   return extra ? (
     <details className="core-extra-metrics">
       <summary>板况、连板与最近确认日期</summary>
@@ -238,11 +248,24 @@ function CandidateMetrics({
       </div>
     </details>
   ) : (
-    <div className="core-metric-summary" aria-label="真实行情指标">
-      <div className="core-metrics">
-        {[values[1], values[2], values[3]].map(renderMetric)}
-      </div>
-    </div>
+    <details className="core-extra-metrics core-metric-summary">
+      <summary>
+        收益与年内板况
+        {missingMetrics.length > 0 && ` · ${missingMetrics.length}项待核验`}
+      </summary>
+      {!!availableMetrics.length && (
+        <div className="core-metrics">{availableMetrics.map(renderMetric)}</div>
+      )}
+      {!!missingMetrics.length && (
+        <p className="core-note">
+          {missingMetrics
+            .map(
+              (metric) => `${metric.label} · ${metric.note || metric.reason}`,
+            )
+            .join(" / ")}
+        </p>
+      )}
+    </details>
   );
 }
 
@@ -710,37 +733,7 @@ export function CoreCandidateDetails({
           </strong>
           {primary && <small title={primary.summary}>{primary.summary}</small>}
         </div>
-        {(
-          [
-            [
-              primary?.scenario === "repair_holding" ||
-              primary?.scenario === "strength_continuation"
-                ? "关键保持位"
-                : "关键触发位",
-              primary?.key_condition,
-            ],
-            ["失效 / 防守位", primary?.invalidation],
-          ] as const
-        ).map(([label, condition]) => (
-          <div
-            key={label}
-            title={
-              condition?.reference_date
-                ? `参照形成日 ${condition.reference_date}`
-                : undefined
-            }
-          >
-            <span>{label}</span>
-            <strong>
-              {finite(condition?.price)
-                ? `${num(condition.price)} 元`
-                : "待核验"}
-            </strong>
-            {condition?.text && (
-              <small title={condition.text}>{condition.text}</small>
-            )}
-          </div>
-        ))}
+        {primary && <CoreJudgmentConditions judgment={primary} />}
       </div>
       <div
         className="core-detail-tabs"
@@ -1559,6 +1552,9 @@ export function CoreObservationContent({
     [expandedFocus, setExpandedFocus] = useState(initialExpandedFocus),
     [selectedId, setSelectedId] = useState("");
   const [alertTargetId, setAlertTargetId] = useState<string | null>(null);
+  const [researchOpen, setResearchOpen] = useState(
+    initialPoolStatus !== "focus" || initialExpandedFocus,
+  );
   const detailId = useId();
   const [detailRequest, setDetailRequest] = useState({
     tab: "judgment" as CoreDetailTab,
@@ -1604,6 +1600,7 @@ export function CoreObservationContent({
       }
       setAlertTargetId(target.instrument_id);
       setTacticalTab("automation");
+      setResearchOpen(true);
       const candidate = candidates.find(
         (item) => item.instrument_id === target.instrument_id,
       );
@@ -1725,6 +1722,7 @@ export function CoreObservationContent({
         `#core-observation?${new URLSearchParams({ date })}`,
       );
     if (!reveal) return;
+    setResearchOpen(true);
     setDirection("");
     setPath("");
     setQuery("");
@@ -1886,7 +1884,7 @@ export function CoreObservationContent({
         onSelect={(item) => selectSymbol(item.instrument_id)}
       />
     ) : null;
-  return (
+  const researchWorkbench = (
     <>
       {board && recap && data ? (
         <details
@@ -1953,7 +1951,7 @@ export function CoreObservationContent({
             <section className="core-candidate-group core-focus-group">
               <header className="core-focus-header">
                 <h3
-                  title={`${background ? `${basisDate}收盘依据 · ${date}观察名单；` : ""}按当日关注优先级展示。首页先显示5只重点，分钟采样另限5只。`}
+                  title={`${background ? `${basisDate}收盘依据 · ${date}观察名单；` : ""}按研究池关注优先级展示。分钟采样另限5只。`}
                 >
                   {archived ? "候选评估池" : "重点观察"}
                   <span>
@@ -2156,6 +2154,40 @@ export function CoreObservationContent({
               : "系统在真实本地复盘发布后自动发现、纳入并判断阶段；来源不足时允许为空。页面不会预置历史案例，读取不会触发行情采集。"
           }
         />
+      )}
+    </>
+  );
+  return (
+    <>
+      {view.overview?.date === date ? (
+        <>
+          <CoreObservationOverview
+            key={date}
+            overview={view.overview}
+            renderDetails={(item) => (
+              <CoreCandidateDetails
+                candidate={item.basis_candidate}
+                date={item.quote.date}
+                chartDate={item.quote.date}
+                navigation={coreChartNavigation(
+                  [item.basis_candidate],
+                  item.quote.date,
+                )}
+                onStock={onStock}
+              />
+            )}
+          />
+          <details
+            className="core-research-pool"
+            open={researchOpen}
+            onToggle={(event) => setResearchOpen(event.currentTarget.open)}
+          >
+            <summary>研究池与当前观察</summary>
+            {researchOpen && researchWorkbench}
+          </details>
+        </>
+      ) : (
+        researchWorkbench
       )}
       <section
         className="core-auxiliary"

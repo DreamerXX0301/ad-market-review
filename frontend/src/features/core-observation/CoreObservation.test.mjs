@@ -1618,7 +1618,11 @@ const boardHtml = render(ui.CoreIntradayBoard, {
         mode: "breakout",
         key_level: { price: 12.35, source: "日线主判断", reference_date: day },
         defense_level: { price: 11.45, source: "结构", reference_date: day },
-        latest_sample: { latest_price: 12.6, previous_close: 12, slot_key: "09:44" },
+        latest_sample: {
+          latest_price: 12.6,
+          previous_close: 12,
+          slot_key: "09:44",
+        },
         action_verification: "company_action_coverage",
         distance_pct: 2.0243,
         state: "triggered",
@@ -1738,7 +1742,7 @@ assert.match(
 );
 assert.match(
   closedLayout,
-  /近30交易日.*年内涨幅.*年内收盘涨停.*主判断与关键价位.*修复保持.*关键保持位.*16\.80 元.*观察收盘是否守住保持位.*失效 \/ 防守位.*16\.30 元/,
+  /<details class="core-extra-metrics core-metric-summary"><summary>收益与年内板况.*近30交易日.*年内收盘涨停.*年内涨幅.*主判断与关键价位.*修复保持.*关键保持位.*16\.80 元.*观察收盘是否守住保持位.*失效 \/ 防守位.*16\.30 元/,
 );
 assert.match(closedLayout, /三时段速览.*方向强弱队列.*竞价与自动设置/);
 const settingsLayout = render(ui.CoreObservationContent, {
@@ -1789,3 +1793,64 @@ assert.match(
   allCandidates,
   /另有 1 只缺依据日行情已折叠.*测试数据：依据日停牌/,
 );
+
+const { default: Overview, CoreJudgmentConditions } = await load(
+  "./CoreObservationOverview.tsx",
+);
+const sharedJudgment = {
+  ...nextSystemItem.primary_judgment,
+  scenario: "repair_holding",
+  key_condition: {
+    ...nextSystemItem.primary_judgment.key_condition,
+    price: 20.8,
+    text: "完整收盘高于20.80元，保留观察。",
+  },
+  invalidation: {
+    ...nextSystemItem.primary_judgment.invalidation,
+    price: 20.8,
+    text: "完整收盘等于或低于20.80元，判断失效。",
+  },
+};
+const merged = visibleText(
+  render(CoreJudgmentConditions, { judgment: sharedJudgment, compact: true }),
+);
+assert.equal(merged.match(/20\.80/g).length, 1);
+assert.match(merged, /完整收盘高于此价保留，等于或低于此价失效/);
+const overview = {
+  version: "core-observation-overview-v1",
+  date: day,
+  basis_date: "2026-11-18",
+  next_trade_date: null,
+  state: "ready",
+  items: [
+    {
+      ...candidate,
+      quote: { date: "2026-11-18", price: 20.8, change_pct: 1.1 },
+      basis_candidate: candidate,
+      label: "修复保持",
+      reason: "收盘收复前高",
+      auction: { state: "no_sample", label: "本股无 09:25 样本" },
+      intraday: { state: "missing", label: "本股无匹配 5 分钟采样" },
+      next: { state: "waiting_close", conditional: sharedJudgment },
+    },
+  ],
+};
+const overviewHtml = render(Overview, {
+  overview,
+  renderDetails: () => "按需加载证据",
+});
+assert.match(
+  visibleText(overviewHtml),
+  /上一交易日候选.*09:25 竞价对照.*盘中承接或突破.*下一交易日核验.*收盘收复前高.*无 09:25 样本.*无匹配 5 分钟采样.*待正式收盘/,
+);
+assert.match(overviewHtml, /aria-expanded="false" aria-controls=/);
+assert.doesNotMatch(overviewHtml, /按需加载证据/);
+const pageWithOverview = render(ui.CoreObservationContent, {
+  view: { ...layoutView, overview },
+  date: day,
+});
+assert.match(
+  pageWithOverview,
+  /前日候选与当日核验.*<details class="core-research-pool"><summary>研究池与当前观察/,
+);
+assert.doesNotMatch(pageWithOverview, /core-workbench/);
