@@ -460,6 +460,11 @@
   font-size: var(--workbench-type-caption, 11px);
   line-height: 1.5;
 }
+.intraday-monitor-stock-coverage-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
 .intraday-monitor-stock-filters {
   display: grid;
   gap: 10px;

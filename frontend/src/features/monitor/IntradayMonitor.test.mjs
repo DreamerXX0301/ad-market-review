@@ -19,7 +19,7 @@ export function useEffect(callback,deps){const i=cursor++,old=cells[i];if(!old||
 `);
 const api = encode(`
 export function usePageActive(){return globalThis.__monitor.active;}
-export function useApi(path){const s=globalThis.__monitor;(s.readPaths??=[]).push(path);const key=path?.replace(/\\?view=(full|summary)$/,'');let value=path?s.data[key]||null:null;if(value&&path.endsWith('?view=summary')){const {stocks,...rest}=value;value={...rest,view:'summary',stocks_deferred:true};}return{data:value,error:path?s.errors[key]||'':'',loading:s.loadingPath===path,reload(){s.reloads.push(path);},setData(value){if(path)s.data[key]={...s.data[key],...value};}};}
+export function useApi(path){const s=globalThis.__monitor;(s.readPaths??=[]).push(path);const key=path?.replace(/\\?view=(full|summary)$/,'');const summary=path?.endsWith('?view=summary');let value=path?s.data[key]||null:null;if(value&&summary){const {stocks,...rest}=value;value={...rest,view:'summary',stocks_deferred:true};}return{data:value,error:path?s.errors[key]||'':'',loading:s.loadingPath===path,reload(){s.reloads.push(path);},setData(value){if(path){const {view,stocks_deferred,...fields}=value||{};s.data[key]={...s.data[key],...(summary?fields:value)};}}};}
 export async function api(path,options){const s=globalThis.__monitor;const call={path,method:options.method,body:JSON.parse(options.body)};s.calls.push(call);if(s.failure)throw new Error(s.failure);return typeof s.response==='function'?s.response(call):s.response;}
 `);
 const ui = encode(`
@@ -483,9 +483,9 @@ const overview = {
     worker_alive: true,
   },
   counts: {
-    stocks: 2,
+    stocks: 1,
     eligible: 1,
-    excluded: 1,
+    excluded: 0,
     tracking: 2,
     watchlist: 1,
     manual_lines: 1,
@@ -1180,13 +1180,12 @@ try {
   state.data[overviewPath] = {
     ...pendingOverview,
     status: { state: "blocked", reason: "请先配置并启用扶摇数据源" },
-    counts: { ...pendingOverview.counts, eligible: 2, excluded: 0 },
     last_batch: { trade_date: chartDay, status: "failed", reason: "旧日失败" },
   };
   result = render();
   assert.match(result.html, /采样来源未就绪.*请先配置并启用扶摇数据源/);
   assert.doesNotMatch(result.html, /旧日失败|当前匹配 0|战术形态|筛选采样状态/);
-  assert.match(result.html, /搜索监控股票.*当前筛选范围.*主板.*当前范围 1 只待采样.*全池名单已加载 1 \/ 2 只/);
+  assert.match(result.html, /搜索监控股票.*当前筛选范围.*主板.*当前范围 1 只待采样.*全池名单已加载 1 \/ 1 只/);
   assert.equal(state.tables.length, 0);
   const pendingAction = button(result.tree, "查看待采样股票");
   assert.equal(find(result.tree, (node) => node.props.id === pendingAction.props["aria-controls"]).props.hidden, true);
@@ -1198,6 +1197,137 @@ try {
   assert.equal(state.tables.length, 0);
   assert.equal(find(result.tree, (node) => node.props["aria-label"] === "筛选股票板型").props.value, "main");
   assert.equal(state.calls.length, writesBeforeNavigation);
+
+  // Keep a successfully read list mounted through same-day requests and errors.
+  reset();
+  const stockSearch = (tree) => find(tree, (node) => node.props["aria-label"] === "搜索监控股票");
+  const setupControl = (tree) => find(tree, (node) => node.type === MonitorSetupFilter);
+  const searchStocks = (value) => stockSearch(result.tree).props.onChange({ target: { value } });
+  const stockResponse = (stocks, date = day) => ({
+    ...overview,
+    date,
+    status: { state: "ready" },
+    counts: { ...overview.counts, stocks: stocks.length },
+    stocks,
+  });
+  const readyRows = Array.from({ length: 23 }, (_, index) => ({
+    ...overview.stocks[0],
+    instrument_id: `${600100 + index}.SH`,
+    name: `临近样本${index}`,
+    state: "ready",
+    setup_stage: "approaching_breakout",
+    latest_price: 11.25,
+    change_pct: 23 - index,
+  }));
+  const onlyNoLevel = {
+    ...overview.stocks[0], instrument_id: "600200.SH", name: "无关键位样本",
+    state: "no_level", setup_stage: "no_setup",
+  };
+  const onlyPending = {
+    ...overview.stocks[0], instrument_id: "600201.SH", name: "待采样样本",
+    state: "pending", setup_stage: "no_setup",
+  };
+  state.data[overviewPath] = stockResponse([...readyRows, onlyNoLevel, onlyPending]);
+  state.data[revisionPath] = { date: day, revision: "batch-one" };
+  result = render();
+  searchStocks("样本");
+  result = render();
+  setupControl(result.tree).props.onChange("approaching_breakout");
+  result = render();
+  const located = readyRows.at(-1).instrument_id;
+  state.topicSummary.onLocate(located);
+  result = render();
+  assert.equal(state.tables.at(-1).rows.length, 23);
+  assert.equal(state.tables.at(-1).pageSize, 20);
+  const rowJump = state.tables.at(-1).rowJump;
+  state.errors[overviewPath] = "同日刷新超时";
+  result = render();
+  assert.match(result.html, /本次读取未更新，仍显示上次完整名单/);
+  assert.equal(state.tables.at(-1).rows.at(-1).instrument_id, located);
+  assert.equal(state.tables.at(-1).rowJump, rowJump);
+  assert.equal(setupControl(result.tree).props.value, "approaching_breakout");
+  assert.equal(stockSearch(result.tree).props.value, "样本");
+  button(result.tree, "重新读取").props.onClick();
+  assert.deepEqual(state.reloads.slice(-2), [overviewPath + "?view=full", revisionPath]);
+  delete state.errors[overviewPath];
+  state.loadingPath = overviewPath + "?view=full";
+  result = render();
+  assert.match(result.html, /正在重新读取，仍显示上次完整名单/);
+  assert.equal(button(result.tree, "刷新已保存结果").props["aria-disabled"], true);
+  assert.equal(state.tables.at(-1).rowJump, rowJump);
+  delete state.loadingPath;
+  state.errors[overviewPath] = "再次超时";
+  result = render();
+  assert.equal(state.tables.at(-1).rows.length, 23);
+  delete state.errors[overviewPath];
+  state.data[overviewPath] = { ...state.data[overviewPath], stocks: readyRows.slice(0, 2) };
+  result = render();
+  assert.match(result.html, /尚未读到完整的监控股票名单/);
+  assert.equal(state.tables.at(-1).rows.length, 23, "an incomplete packet cannot replace the last full list");
+  const updatedRows = readyRows.map((row) => ({ ...row, latest_price: 12.50 }));
+  state.data[overviewPath] = stockResponse([...updatedRows, onlyNoLevel, onlyPending]);
+  result = render();
+  assert.doesNotMatch(result.html, /本次读取未更新/);
+  assert.equal(state.tables.at(-1).rows.at(-1).latest_price, 12.50);
+  assert.equal(state.tables.at(-1).rowJump, rowJump);
+
+  searchStocks("无关键位");
+  result = render();
+  assert.match(result.html, /形态筛选「临近突破」已暂停/);
+  assert.equal(setupControl(result.tree), undefined);
+  assert.deepEqual(state.tables.at(-1).rows, [onlyNoLevel]);
+  searchStocks("待采样");
+  result = render();
+  assert.match(result.html, /当前范围尚未采样.*形态筛选「临近突破」已暂停/);
+  assert.equal(state.tables.length, 0);
+  button(result.tree, "查看待采样股票").props.onClick();
+  result = render();
+  assert.deepEqual(state.tables.at(-1).rows, [onlyPending]);
+  assert.equal(setupControl(result.tree), undefined);
+  button(result.tree, "返回默认列表").props.onClick();
+  searchStocks("样本");
+  result = render();
+  assert.equal(setupControl(result.tree).props.value, "approaching_breakout");
+  state.data[overviewPath] = stockResponse([{ ...updatedRows[0], setup_stage: "breakout_pullback" }]);
+  result = render();
+  assert.match(result.html, /aria-pressed="true"[^>]*>临近突破 <span[^>]*>0/);
+  assert.equal(state.tables.at(-1).rows.length, 0);
+  state.data[overviewPath] = stockResponse([onlyNoLevel]);
+  result = render();
+  assert.match(result.html, /形态筛选「临近突破」已暂停/);
+  assert.deepEqual(state.tables.at(-1).rows, [onlyNoLevel]);
+  button(result.tree, "清除形态筛选").props.onClick();
+  result = render();
+  assert.doesNotMatch(result.html, /清除形态筛选|形态筛选「临近突破」/);
+  assert.equal(stockSearch(result.tree).props.value, "样本");
+
+  state.data[overviewPath] = stockResponse([updatedRows[0], onlyNoLevel]);
+  result = render();
+  find(result.tree, stockType).props.onChange("ready");
+  state.data[overviewPath] = stockResponse([onlyNoLevel]);
+  result = render();
+  assert.match(result.html, /当前采样状态「有报价及关键位」没有匹配/);
+  button(result.tree, "返回默认列表").props.onClick();
+  result = render();
+  assert.deepEqual(state.tables.at(-1).rows, [onlyNoLevel]);
+
+  const nextDay = "2026-11-17";
+  state.data[revisionPath] = { date: nextDay, revision: "day-two" };
+  state.errors[overviewPath] = "跨日重读失败";
+  result = render();
+  assert.match(result.html, /等待当日监控数据/);
+  assert.doesNotMatch(result.html, /无关键位样本|全池名单已加载|仍显示上次完整名单/);
+  assert.equal(state.tables.length, 0);
+  delete state.errors[overviewPath];
+  state.data[overviewPath] = stockResponse([onlyPending], nextDay);
+  result = render();
+  assert.match(result.html, /当前范围尚未采样/);
+  assert.doesNotMatch(result.html, /临近样本|无关键位样本/);
+  button(result.tree, "查看待采样股票").props.onClick();
+  result = render();
+  assert.deepEqual(state.tables.at(-1).rows, [onlyPending]);
+  assert.equal(state.calls.length, writesBeforeNavigation);
+  delete state.data[revisionPath];
 
   // The first ranking includes older rows, and bulk read covers every page.
   reset();
