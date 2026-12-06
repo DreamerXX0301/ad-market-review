@@ -773,7 +773,6 @@ export default function App() {
                   `#core-observation?${new URLSearchParams({ date: day })}`,
                 );
             }}
-            onStock={openStock}
           />
         );
       case "zodiac":

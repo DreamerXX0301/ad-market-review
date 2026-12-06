@@ -209,6 +209,8 @@ export function CoreSamplingSettingsForm({
     isAutomatic ? settings.enabled : false,
   );
   const [enableAuction, setEnableAuction] = useState(false);
+  const dirty =
+    enabled !== baseline.enabled || (offerAuction && enabled && enableAuction);
   const [busy, setBusy] = useState(false),
     [error, setError] = useState("");
   const currentPool = new Map(pool.map((item) => [item.instrument_id, item]));
@@ -287,6 +289,8 @@ export function CoreSamplingSettingsForm({
       <label className="core-sampling-enable">
         <input
           type="checkbox"
+          role="switch"
+          aria-label="盘中自动观察"
           checked={enabled}
           disabled={busy}
           onChange={(event) => {
@@ -296,13 +300,7 @@ export function CoreSamplingSettingsForm({
           }}
         />
         <strong>盘中自动观察</strong>
-        <span>
-          {enabled
-            ? isAutomatic && settings.enabled
-              ? "已开启"
-              : "待保存开启"
-            : "关闭"}
-        </span>
+        <span>{dirty ? "有未保存的修改" : enabled ? "已开启" : "已关闭"}</span>
       </label>
       {offerAuction && enabled && (
         <label className="core-sampling-enable core-sampling-auction-option">
@@ -358,7 +356,11 @@ export function CoreSamplingSettingsForm({
           <RefreshCw size={14} />
           重新读取
         </button>
-        <button type="submit" className="btn primary" disabled={busy}>
+        <button
+          type="submit"
+          className="btn primary"
+          disabled={busy || (isAutomatic && !dirty)}
+        >
           <Save size={14} />
           {busy
             ? "保存中…"

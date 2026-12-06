@@ -326,6 +326,7 @@ export type CoreObservationView = {
     source_fingerprint?: string;
     basis_date?: string;
     discovery_id?: string;
+    created_at_ms?: number;
   };
   research_background?: {
     date: string;
@@ -344,6 +345,7 @@ export type CoreObservationView = {
   directions?: CoreRecord[];
   next_session_plan?: CoreRecord | null;
   sampling?: CoreRecord;
+  preparation?: CoreRecord | null;
   close_result?: CoreRecord | null;
   source?: CoreRecord;
   reason?: string;

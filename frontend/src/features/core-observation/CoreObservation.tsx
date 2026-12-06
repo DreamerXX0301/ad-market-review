@@ -1,30 +1,27 @@
-import { useEffect, useId, useMemo, useRef, useState } from "react";
+import { useEffect, useId, useMemo, useState } from "react";
 import type { ReactNode } from "react";
 import {
   Activity,
   Bell,
+  ArrowLeft,
   ArrowUpRight,
   ChartNoAxesCombined,
-  ChevronDown,
   FileClock,
-  Filter,
-  Plus,
   RefreshCw,
-  Settings2,
   ShieldCheck,
   Target,
 } from "lucide-react";
 import MarketDatePicker from "../../components/MarketDatePicker";
+import { isCalendarDate } from "../../components/marketDate";
 import CopyStockCode from "../../components/CopyStockCode";
-import { CandleChart } from "../../components/DeferredCharts";
+import { lazyView } from "../../components/LazyView";
 import { Empty, ErrorBox, Loading, Modal } from "../../components/UI";
-import type { StockNavigation } from "../../components/stockNavigation";
 import { useApi, usePageActive } from "../../lib/api";
 import { dateTime, num, percent, tone } from "../../lib/format";
 import CorePoolEditor from "./CorePoolEditor";
 import CoreObservationOverview, {
   CoreJudgmentConditions,
-  CoreFrozenEvidence,
+  CoreSourceFacts,
   corePublishedTime,
 } from "./CoreObservationOverview";
 import CoreDiscoverySuggestions from "./CoreDiscoverySuggestions";
@@ -57,6 +54,7 @@ import type {
   DiscoveryItem,
   CoreObservationView,
   CoreOverviewItem,
+  CoreBriefingPeriod,
   CoreRecord,
   CoreIntradayItem,
   Lifecycle,
@@ -68,8 +66,6 @@ import type {
   CoreTone,
 } from "./coreObservationPresentation";
 import {
-  attentionAssessment,
-  attentionMatches,
   candidateQuote,
   candidateStage,
   coreBackgroundCandidate,
@@ -77,8 +73,6 @@ import {
   coreChartNavigation,
   coreDetailTabs,
   datedDiscoveries,
-  directionOptions,
-  filterCandidates,
   focusedCandidates,
   finite,
   lifecycleLabels,
@@ -90,24 +84,38 @@ import {
   record,
   rows,
   safeSourceLink,
-  samplingStatus,
   stageTone,
   shortDirection,
   text,
   visibleEvidence,
 } from "./coreObservationPresentation";
 import { CoreAlertReader, openCoreAlert } from "./CoreAlertFeed";
-import { coreAlertTarget } from "./coreAlertPresentation";
-import type { CoreAlertNavigationTarget } from "./coreAlertPresentation";
+import type {
+  CoreAlert,
+  CoreAlertNavigationTarget,
+} from "./coreAlertPresentation";
+import type { CoreEvidence } from "./CoreObservationOverview";
+import {
+  coreArchiveCandidates,
+  CoreCurrentPool,
+  CoreHistoricalPool,
+  corePoolInitial,
+} from "./CoreResearchReading";
+import { useCoreReadingNavigation } from "./coreReadingNavigation";
+import type { CoreReadingPage } from "./coreReadingNavigation";
 import "./CoreObservation.css";
 import "./CoreWorkspace.css";
 
-type OnStock = (instrumentId: string, navigation?: StockNavigation) => void;
+const StockReading = lazyView(() =>
+  import("../../components/Charts").then(({ StockDrawer }) => ({
+    default: StockDrawer,
+  })),
+);
+
 export type CoreObservationProps = {
   date: string;
   dates?: string[];
   onDate?: (date: string) => void;
-  onStock?: OnStock;
   onServerToday?: (date: string) => void;
 };
 
@@ -147,13 +155,6 @@ function ResearchBlock({
       <h3>{title}</h3>
       {children}
     </section>
-  );
-}
-export function LifecycleBadge({ value }: { value: Lifecycle }) {
-  return (
-    <span className="core-life" data-life={value}>
-      {lifecycleLabels[value] || "优先级待核验"}
-    </span>
   );
 }
 function ClosingBoardBadge({
@@ -493,10 +494,19 @@ function CoreCandidateHistory({
   const history = useApi<PoolHistory>(
     `/core-observation/pool/${encodeURIComponent(candidate.candidate_id)}/history`,
   );
-  const events = (history.data?.items || []).filter(
-    (event) =>
-      text(event.knowledge_date) <= date && text(event.effective_date) <= date,
-  );
+  const events =
+    history.data?.candidate_id === candidate.candidate_id
+      ? history.data.items.filter((event) => {
+          const known = text(event.knowledge_date);
+          const effective = text(event.effective_date);
+          return (
+            isCalendarDate(known) &&
+            isCalendarDate(effective) &&
+            known <= date &&
+            effective <= date
+          );
+        })
+      : [];
   return (
     <div className="core-timeline">
       {history.loading && <Loading />}
@@ -545,24 +555,28 @@ export function CoreCandidateDetails({
   candidate: inputCandidate,
   date,
   basisDate,
-  onStock,
-  navigation,
+  onChart,
   onMaintain,
   view,
   chartDate,
   initialTab = "judgment",
+  onTabChange,
 }: {
   candidate: Candidate;
   date: string;
   basisDate?: string;
-  onStock?: OnStock;
-  navigation?: StockNavigation;
+  onChart?: () => void;
   onMaintain?: () => void;
   view?: CoreObservationView;
   chartDate?: string;
   initialTab?: CoreDetailTab;
+  onTabChange?: (value: CoreDetailTab) => void;
 }) {
-  const [tab, setTab] = useState<CoreDetailTab>(initialTab);
+  const [tab, updateTab] = useState<CoreDetailTab>(initialTab);
+  const setTab = (value: CoreDetailTab) => {
+    updateTab(value);
+    onTabChange?.(value);
+  };
   const tabId = useId();
   const background = coreResearchBackground(view, date);
   const backgroundCandidate = coreBackgroundCandidate(
@@ -616,8 +630,6 @@ export function CoreCandidateDetails({
   const levels = rows(analysis.falsification).filter((condition) =>
     finite(condition.price),
   );
-  const resolvedChartDate =
-    chartDate || navigation?.asOf || (quote ? factDate : "");
   function panel(id: CoreDetailTab, children: ReactNode) {
     return (
       <section
@@ -818,38 +830,21 @@ export function CoreCandidateDetails({
             <button
               className="btn"
               type="button"
+              id="core-archive-chart-tab"
               aria-label="打开完整K线"
-              disabled={!onStock}
+              disabled={!onChart}
               title={
-                resolvedChartDate
-                  ? `图表依据 ${resolvedChartDate}；所选日指标仍按自身来源核验`
+                chartDate
+                  ? `图表依据 ${chartDate}；所选日指标仍按自身来源核验`
                   : "缺少已核验的图表收盘依据"
               }
-              onClick={() => onStock?.(candidate.instrument_id, navigation)}
+              onClick={onChart}
             >
               <ChartNoAxesCombined size={15} />
               打开完整K线 <ArrowUpRight size={13} />
             </button>
             <span>本地前复权 · 日 / 周 / 月 · MA、MACD、KDJ、BOLL</span>
           </div>
-          {tab === "chart" &&
-            (resolvedChartDate ? (
-              <div className="core-inline-chart">
-                <CandleChart
-                  key={`${candidate.instrument_id}:${resolvedChartDate}`}
-                  instrumentId={candidate.instrument_id}
-                  asOf={resolvedChartDate}
-                  initialPriceBasis="forward"
-                  height={560}
-                  showStockSummary={false}
-                />
-              </div>
-            ) : (
-              <Empty
-                title="尚无已核验的图表依据日"
-                description="缺口保持未知，不能沿用未来行情。"
-              />
-            ))}
         </>,
       )}
       {panel(
@@ -1006,7 +1001,12 @@ export function CoreCandidateDetails({
               <p className="core-note">
                 自动发现与阶段判断不依赖手工设置；补充会留下新的修订和真实已知时间。
               </p>
-              <button className="btn" type="button" onClick={onMaintain}>
+              <button
+                id="core-archive-append-event"
+                className="btn"
+                type="button"
+                onClick={onMaintain}
+              >
                 <FileClock size={14} />
                 追加研究事件
               </button>
@@ -1130,6 +1130,7 @@ export function CoreDirectionGroups({
         <button
           key={candidate.candidate_id}
           type="button"
+          id={`core-direction-${candidate.candidate_id}`}
           className="core-direction-chip"
           disabled={!onSelect}
           onClick={() => onSelect?.(candidate.instrument_id)}
@@ -1397,11 +1398,27 @@ export function CoreIntradayBoard({
     unverified: 0,
   };
   for (const item of data.items) states[item.state]++;
+  const sampled = recap
+    ? data.items.filter((item) => item.latest_sample).length
+    : 0;
+  const confirmed = recap
+    ? data.items.filter(
+        (item) => item.confirmation || item.state === "triggered",
+      ).length
+    : 0;
   return (
-    <section className="core-intraday-board" aria-label="今日重点 5 分钟看板">
+    <section
+      className="core-intraday-board"
+      aria-label={recap ? "当日盘中 5 分钟采样复盘" : "今日重点 5 分钟看板"}
+    >
       <header>
-        {!recap && <h2>今日重点 5 分钟看板</h2>}
+        <h2>{recap ? "当日盘中 5 分钟采样复盘" : "今日重点 5 分钟看板"}</h2>
         <div className="core-intraday-meta">
+          {recap && (
+            <span className="core-pill">
+              采样 {sampled} 只 · 曾触发 {confirmed} 只
+            </span>
+          )}
           {!!data.items.length && (
             <span className="core-pill">
               已触发 {states.triggered} · 等待 {states.waiting} · 今日走弱{" "}
@@ -1447,6 +1464,7 @@ export function CoreIntradayBoard({
               <button
                 key={item.candidate_id}
                 type="button"
+                id={`core-session-stock-${item.instrument_id}`}
                 className="core-intraday-card"
                 data-selected={selectedId === item.candidate_id}
                 aria-pressed={selectedId === item.candidate_id}
@@ -1514,595 +1532,69 @@ export function CoreIntradayBoard({
   );
 }
 
-export function CoreObservationContent({
-  view,
-  date,
-  onStock,
-  onMaintain,
-  publishedDates = [],
-  initialPoolStatus = "focus",
-  initialExpandedFocus = false,
-  initialSelection,
-}: {
-  view: CoreObservationView;
-  date: string;
-  onStock?: OnStock;
-  onMaintain?: (id?: string) => void;
-  publishedDates?: string[];
-  initialPoolStatus?: CorePoolStatus;
-  initialExpandedFocus?: boolean;
-  initialSelection?: {
-    instrumentId?: string;
-    direction?: string;
-    tab?: CoreDetailTab;
-  };
-}) {
-  const [direction, setDirection] = useState(initialSelection?.direction || ""),
-    [path, setPath] = useState(""),
-    [query, setQuery] = useState(""),
-    [archived, setArchived] = useState(initialPoolStatus !== "focus"),
-    [poolStatus, setPoolStatus] = useState<CorePoolStatus>(initialPoolStatus),
-    [expandedFocus, setExpandedFocus] = useState(initialExpandedFocus),
-    [selectedId, setSelectedId] = useState("");
-  const detailId = useId();
-  const [detailRequest, setDetailRequest] = useState({
-    tab: initialSelection?.tab || "judgment",
-    id: 0,
-  });
-  const background = coreResearchBackground(view, date);
-  const knownCandidates: Candidate[] = view.observation_summary?.length
-    ? view.observation_summary
-    : view.research_pool || [];
-  const candidates: Candidate[] = view.snapshot
-    ? view.candidates
-    : knownCandidates.flatMap((candidate) => {
-        const matched = coreBackgroundCandidate(view, candidate, date);
-        return matched
-          ? [matched]
-          : candidate.background_only
-            ? []
-            : [candidate];
-      });
-  const basisDate =
-    view.kind === "session_plan"
-      ? text(view.snapshot?.basis_date)
-      : background?.basis_date || "";
-  const factDate = basisDate || date;
-  const chartDate = coreViewChartDate(view, date, publishedDates);
-  const scope = orderedCandidates(
-    filterCandidates(candidates, {
-      direction: "",
-      path,
-      archived,
-      query,
-      basis: factDate,
-    }),
-  ).filter((candidate) => !archived || attentionMatches(candidate, poolStatus));
-  const rankedFocus = focusedCandidates(scope, Number.POSITIVE_INFINITY);
-  const directions = directionOptions(archived ? scope : rankedFocus);
-  const activeDirection = directions.some(([name]) => name === direction)
-    ? direction
-    : "";
-  useEffect(() => {
-    if (direction !== activeDirection) setDirection(activeDirection);
-  }, [direction, activeDirection]);
-  const matchesDirection = (candidate: Candidate) =>
-    !activeDirection || shortDirection(candidate.direction) === activeDirection;
-  const allFocus = rankedFocus.filter(
-    (candidate) =>
-      candidate.scope === "mainboard_core" && matchesDirection(candidate),
-  );
-  const quotedFocus = allFocus.filter((candidate) =>
-    candidateQuote(candidate, factDate),
-  );
-  const mainboard = archived
-    ? scope.filter(
-        (candidate) =>
-          candidate.scope === "mainboard_core" && matchesDirection(candidate),
-      )
-    : expandedFocus
-      ? quotedFocus
-      : quotedFocus.slice(0, 5);
-  const growthPool = archived ? scope : rankedFocus;
-  const growth = growthPool.filter(
-    (candidate) =>
-      candidate.scope === "growth_arbitrage" && matchesDirection(candidate),
-  );
-  const quotedGrowth = growth.filter((candidate) =>
-    candidateQuote(candidate, factDate),
-  );
-  const unquoted = (
-    archived ? [...mainboard, ...growth] : [...allFocus, ...growth]
-  ).filter((candidate) => !candidateQuote(candidate, factDate));
-  const visible = [...mainboard, ...quotedGrowth].filter((candidate) =>
-    candidateQuote(candidate, factDate),
-  );
-  const selected =
-    [...visible, ...unquoted].find((row) =>
-      selectedId
-        ? row.candidate_id === selectedId
-        : row.instrument_id === initialSelection?.instrumentId,
-    ) || visible[0];
-  const navigation = chartDate
-    ? coreChartNavigation([...visible, ...unquoted], chartDate)
-    : undefined;
-  const archivedCount = candidates.filter(
-    (row) =>
-      row.lifecycle === "archived" || observationPriority(row) === "retained",
-  ).length;
-  const discoveryCount = datedDiscoveries(
-    view.discovery?.suggestions || view.discovery?.items,
-    date,
-  ).length;
-  if (view.date !== date) return <Loading />;
-  function selectCandidate(candidate: Candidate) {
-    setSelectedId(candidate.candidate_id);
-    setDetailRequest((value) => ({ tab: "judgment", id: value.id + 1 }));
-    if (window.matchMedia("(max-width: 760px)").matches)
-      requestAnimationFrame(() =>
-        document.getElementById(detailId)?.scrollIntoView({ block: "start" }),
-      );
-  }
-  function candidateList(items: Candidate[], title: string) {
-    if (!items.length) return null;
-    return (
-      <section className="core-candidate-group" aria-label={title}>
-        {items.map((candidate) => {
-          const quote = candidateQuote(candidate, factDate);
-          const change = quote?.change_pct;
-          const primary = candidateJudgment(view, candidate, factDate);
-          const assessment = archived ? attentionAssessment(candidate) : null;
-          const sample = archived
-            ? samplingStatus(candidate, view.sampling, date)
-            : null;
-          const directionLabel = shortDirection(candidate.direction);
-          const basisAnalysis = record(candidate.basis_analysis);
-          const useBackground = !!coreBackgroundCandidate(view, candidate);
-          const basisStage = candidateStage(
-            useBackground &&
-              basisAnalysis.basis_date === factDate &&
-              record(basisAnalysis.stage).basis_date === factDate
-              ? { ...candidate, analysis: basisAnalysis }
-              : candidate,
-          );
-          const stage = useBackground
-            ? {
-                ...basisStage,
-                label: `${basisStage.label}（${factDate.slice(5).replace("-", "/")}依据）`,
-              }
-            : basisStage;
-          return (
-            <article
-              className="core-candidate-card"
-              key={candidate.candidate_id}
-            >
-              <button
-                type="button"
-                className="core-candidate-button"
-                aria-pressed={selected?.candidate_id === candidate.candidate_id}
-                onClick={() => selectCandidate(candidate)}
-              >
-                <div>
-                  <span className="core-candidate-identity">
-                    <strong>{candidate.name}</strong>
-                    <small title={candidate.instrument_id}>
-                      {candidate.instrument_id.split(".")[0]}
-                    </small>
-                  </span>
-                  <span
-                    className="core-candidate-quote"
-                    title={
-                      quote
-                        ? `${factDate} ${factDate !== date ? "依据价" : "收盘价"} · 元`
-                        : "同日行情待核验"
-                    }
-                  >
-                    <strong
-                      className={
-                        finite(change)
-                          ? change > 0
-                            ? "up"
-                            : change < 0
-                              ? "down"
-                              : "muted"
-                          : "muted"
-                      }
-                    >
-                      {num(quote?.close)}
-                      <small>{quote ? "元" : ""}</small>
-                    </strong>
-                    <span
-                      className={
-                        finite(change)
-                          ? change > 0
-                            ? "up"
-                            : change < 0
-                              ? "down"
-                              : "muted"
-                          : "muted"
-                      }
-                    >
-                      {finite(change)
-                        ? `${change > 0 ? "+" : ""}${num(change)}%`
-                        : "涨幅未知"}
-                    </span>
-                  </span>
-                </div>
-                <div className="core-tags">
-                  <span
-                    className="core-stage"
-                    data-stage={stage.code}
-                    title={stage.reason}
-                  >
-                    <CoreStatusMark tone={stageTone(stage.code)}>
-                      {stage.label}
-                    </CoreStatusMark>
-                  </span>
-                  <CoreStatusMark
-                    tone={
-                      primary
-                        ? primaryJudgmentTone(primary)
-                        : assessment?.tone || "unknown"
-                    }
-                    title={[
-                      primary?.summary || assessment?.reasons[0],
-                      sample?.reason,
-                    ]
-                      .filter(Boolean)
-                      .join(" · ")}
-                  >
-                    {primary?.label || assessment?.label || "主判断待核验"}
-                  </CoreStatusMark>
-                  {directionLabel && (
-                    <span
-                      className="core-candidate-direction"
-                      title={candidate.direction}
-                    >
-                      {directionLabel}
-                    </span>
-                  )}
-                </div>
-              </button>
-            </article>
-          );
-        })}
-      </section>
-    );
-  }
-  const data =
-    view.intraday_5m ||
-    (view.kind === "session_plan" && basisDate
-      ? { date, items: [], latest_window_end: null, replay: false }
-      : undefined);
-  const recap = view.kind === "daily_close" || data?.replay === true;
-  const board =
-    data?.date === date &&
-    (recap
-      ? data.items.length > 0
-      : view.today === date || view.kind === "session_plan") ? (
-      <CoreIntradayBoard
-        data={data}
-        recap={recap}
-        basisDate={text(view.basis_date) || factDate}
-        selectedId={selected?.candidate_id}
-        onSelect={(item) => {
-          const candidate = candidates.find(
-            (row) => row.candidate_id === item.candidate_id,
-          );
-          if (!candidate) return;
-          setArchived(true);
-          setPoolStatus("all");
-          setDirection("");
-          setPath("");
-          setQuery("");
-          selectCandidate(candidate);
-        }}
-      />
-    ) : null;
-  return (
-    <>
-      {board && recap && data ? (
-        <details
-          key={date}
-          className="core-intraday-recap"
-          open={view.today === date}
-        >
-          <summary>
-            <strong>
-              {view.today && view.today !== date ? "当日" : "今日"}盘中 5
-              分钟采样复盘
-            </strong>
-            <span>
-              采样 {data.items.filter((item) => item.latest_sample).length} 只 ·
-              曾触发{" "}
-              {
-                data.items.filter(
-                  (item) => item.confirmation || item.state === "triggered",
-                ).length
-              }{" "}
-              只
-            </span>
-          </summary>
-          {board}
-        </details>
-      ) : (
-        board
-      )}
-      {!!view.today_pool?.length && view.today_pool_date !== date && (
-        <details className="core-today-pool">
-          <summary>
-            今日维护档案 · {view.today_pool_date} · {view.today_pool.length}只
-          </summary>
-          <p className="core-note">
-            这里是当前维护资料，单独列示；不加入下方历史候选、历史条件计划或当时收益。
-          </p>
-          <div>
-            {view.today_pool.map((item) => (
-              <button
-                className="btn"
-                type="button"
-                key={item.candidate_id}
-                disabled={!onMaintain}
-                onClick={() => onMaintain?.(item.candidate_id)}
-              >
-                <strong>{item.name}</strong>
-                <span>{item.instrument_id}</span>
-                <LifecycleBadge value={item.lifecycle} />
-              </button>
-            ))}
-          </div>
-        </details>
-      )}
-      {candidates.length ? (
-        <div className="core-workbench">
-          <aside className="core-candidate-list" aria-label="持续观察池">
-            <section className="core-candidate-group core-focus-group">
-              <header className="core-focus-header">
-                <h3
-                  title={`${background ? `${basisDate}收盘依据 · ${date}观察名单；` : ""}按研究池关注优先级展示。分钟采样另限5只。`}
-                >
-                  {archived ? "候选评估池" : "重点观察"}
-                  <span>
-                    {archived ? mainboard.length : allFocus.length}只 / 已纳入
-                    {
-                      candidates.filter((row) => row.scope === "mainboard_core")
-                        .length
-                    }
-                    只
-                  </span>
-                </h3>
-                {archived && (
-                  <div
-                    className="core-filter-chips core-pool-status"
-                    role="group"
-                    aria-label="筛选系统评估状态"
-                  >
-                    {(
-                      [
-                        ["all", "全部"],
-                        ["focus", "重点"],
-                        ["candidate", "候补"],
-                        ["risk", "风险"],
-                        ["insufficient", "待评估"],
-                        ["archived", "退出"],
-                      ] as const
-                    ).map(([value, label]) => (
-                      <button
-                        type="button"
-                        key={value}
-                        aria-pressed={poolStatus === value}
-                        onClick={() => setPoolStatus(value)}
-                      >
-                        {label}
-                      </button>
-                    ))}
-                  </div>
-                )}
-                <div className="core-focus-filters">
-                  <select
-                    aria-label="筛选研究方向"
-                    value={activeDirection}
-                    onChange={(event) => setDirection(event.target.value)}
-                  >
-                    <option value="">全部方向</option>
-                    {directions.map(([name, count]) => (
-                      <option key={name} value={name}>
-                        {name} ({count})
-                      </option>
-                    ))}
-                  </select>
-                  <div
-                    className="core-filter-chips"
-                    role="group"
-                    aria-label="筛选研究路径"
-                  >
-                    {[
-                      ["", "全部"],
-                      ["trend", "趋势"],
-                      ["emotion", "情绪"],
-                    ].map(([value, label]) => (
-                      <button
-                        type="button"
-                        key={value}
-                        aria-pressed={path === value}
-                        onClick={() => setPath(value)}
-                      >
-                        {label}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-                {archived && (
-                  <label className="core-sidebar-search">
-                    <Filter size={13} />
-                    <input
-                      aria-label="搜索持续池"
-                      placeholder="名称 / 代码 / 方向"
-                      value={query}
-                      onChange={(event) => setQuery(event.target.value)}
-                    />
-                  </label>
-                )}
-              </header>
-              {candidateList(
-                mainboard.filter((candidate) =>
-                  candidateQuote(candidate, factDate),
-                ),
-                "主板核心观察",
-              )}
-              {!archived && quotedFocus.length > 5 && (
-                <button
-                  type="button"
-                  className="core-focus-expand"
-                  aria-expanded={expandedFocus}
-                  onClick={() => setExpandedFocus((value) => !value)}
-                >
-                  {expandedFocus
-                    ? "收起 · 保留前5只重点"
-                    : `展开全部${quotedFocus.length}只重点 · 另${quotedFocus.length - 5}只`}
-                </button>
-              )}
-              <button
-                type="button"
-                className="core-retained-toggle"
-                aria-pressed={archived}
-                onClick={() => {
-                  setArchived((value) => !value);
-                  setPoolStatus("all");
-                  setQuery("");
-                }}
-              >
-                <FileClock size={14} />
-                {archived
-                  ? "返回少数重点"
-                  : `查看全部候选 / 风险${archivedCount ? ` · 候补及档案${archivedCount}只` : ""}`}
-              </button>
-            </section>
-            {!!quotedGrowth.length && (
-              <details className="core-growth-group">
-                <summary>
-                  创业板套利观察 <span>{quotedGrowth.length}只</span>
-                  <ChevronDown size={14} />
-                </summary>
-                {candidateList(quotedGrowth, "创业板套利观察")}
-              </details>
-            )}
-            {!!unquoted.length && (
-              <details className="core-quote-gaps">
-                <summary>另有 {unquoted.length} 只缺依据日行情已折叠</summary>
-                <ul>
-                  {unquoted.map((candidate) => (
-                    <li key={candidate.candidate_id}>
-                      <button
-                        type="button"
-                        className="core-text-button"
-                        onClick={() => selectCandidate(candidate)}
-                      >
-                        {candidate.name}{" "}
-                        <small>{candidate.instrument_id.slice(0, 6)}</small>
-                      </button>
-                      <small>
-                        {factDate} ·{" "}
-                        {text(candidate.facts?.change_pct_reason) ||
-                          "未留存当日有效日线，可能停牌或尚未发布"}
-                      </small>
-                    </li>
-                  ))}
-                </ul>
-              </details>
-            )}
-          </aside>
-          {selected ? (
-            <div id={detailId}>
-              <CoreCandidateDetails
-                key={`${selected.candidate_id}:${date}:${detailRequest.id}`}
-                initialTab={detailRequest.tab}
-                candidate={selected}
-                date={date}
-                view={view}
-                chartDate={chartDate || undefined}
-                basisDate={basisDate || undefined}
-                navigation={navigation}
-                onStock={chartDate ? onStock : undefined}
-                onMaintain={
-                  onMaintain
-                    ? () => onMaintain(selected.candidate_id)
-                    : undefined
-                }
-              />
-            </div>
-          ) : (
-            <Empty
-              title={"当前筛选没有候选"}
-              description={"调整方向、研究路径或显示退出重点档案。"}
-            />
-          )}
-        </div>
-      ) : (
-        <Empty
-          title={
-            view.today_pool?.length
-              ? "所选日尚无当时已知的候选"
-              : "持续观察池尚为空"
-          }
-          description={
-            discoveryCount
-              ? `本地已留存 ${discoveryCount} 只发现记录。唯一worker在正式发布流程中自动筛选、纳入和更新阶段；旧发布结果不会因打开页面而回填。`
-              : "系统在真实本地复盘发布后自动发现、纳入并判断阶段；来源不足时允许为空。页面不会预置历史案例，读取不会触发行情采集。"
-          }
-        />
-      )}
-    </>
-  );
-}
-
-type WorkspacePanel =
-  | {
-      kind: "research";
-      instrumentId?: string;
-      direction?: string;
-      basisCandidateId?: string;
-      tab?: CoreDetailTab;
-    }
-  | { kind: "sessions" }
-  | { kind: "settings" }
-  | { kind: "evidence"; candidateId: string }
-  | { kind: "alerts"; instrumentId?: string };
-
 export function CoreSessionArchive({
   view,
+  period,
+  onPeriod,
   onSelect,
-  dates,
-  onStock,
 }: {
   view: CoreObservationView;
+  period: CoreBriefingPeriod;
+  onPeriod: (period: CoreBriefingPeriod) => void;
   onSelect: (instrumentId: string, tab?: CoreDetailTab) => void;
-  dates: string[];
-  onStock?: OnStock;
 }) {
   const focus = view.overview?.items.map((item) => item.basis_candidate) || [];
   const basis = view.basis_snapshot;
   const snapshotId = text(view.snapshot?.snapshot_id);
   const basisId = text(basis?.snapshot?.snapshot_id);
   const published = corePublishedTime(view.snapshot?.published_at_ms);
-  const [openBasis, setOpenBasis] = useState(false);
+  const data = view.intraday_5m;
   return (
-    <div className="core-evidence-sections">
-      <section>
-        <h3>{view.date} 所选日留档</h3>
-        <p>
-          {view.kind === "daily_close"
-            ? "当日正式收盘投影"
-            : view.kind === "session_plan"
-              ? "当日观察计划"
-              : view.reason || "暂无当日核心投影"}
-          {published && ` · ${published} 发布（北京时间）`}
-        </p>
-        {snapshotId && <small>{snapshotId}</small>}
-        <CoreDirectionOverview view={view} />
-        <CoreObservationBriefs view={view} onSelect={onSelect} />
-      </section>
-      <section>
+    <div className="core-reading-body">
+      <p className="core-note">
+        {view.kind === "daily_close"
+          ? "当日正式收盘投影"
+          : view.kind === "session_plan"
+            ? "当日观察计划"
+            : view.reason || "暂无当日核心投影"}
+        {published && ` · ${published} 发布（北京时间）`}
+      </p>
+      <CoreObservationBriefs
+        view={view}
+        period={period}
+        onPeriod={onPeriod}
+        onSelect={(symbol) =>
+          onSelect(
+            symbol,
+            period === "intraday"
+              ? "process"
+              : period === "next_session"
+                ? "plan"
+                : "judgment",
+          )
+        }
+      />
+      {period === "intraday" && (
+        <>
+          {data?.date === view.date && (
+            <CoreIntradayBoard
+              data={data}
+              recap={view.kind === "daily_close" || !!data.replay}
+              basisDate={
+                view.overview?.basis_date || view.basis_date || view.date
+              }
+              onSelect={(item) => onSelect(item.instrument_id, "process")}
+            />
+          )}
+          <details className="core-reading-disclosure">
+            <summary>采样与执行回执</summary>
+            <CoreSamplingStatus view={view} />
+            <CoreProcessAndClose view={view} />
+          </details>
+        </>
+      )}
+      {period === "after_close" && <CoreDirectionOverview view={view} />}
+      {period === "next_session" && (
         <CoreAuctionDisclosure
           view={view}
           focus={focus.length ? focus : focusedCandidates(view.candidates)}
@@ -2110,30 +1602,37 @@ export function CoreSessionArchive({
           nextFocus={focusedCandidates(view.candidates)}
           onSelect={(symbol) => onSelect(symbol, "plan")}
         />
-      </section>
-      <section>
-        <h3>{view.date} 留存执行回执</h3>
-        <CoreSamplingStatus view={view} />
-      </section>
-      {basis && basisId && basis.date < view.date && basisId !== snapshotId && (
-        <details onToggle={(event) => setOpenBasis(event.currentTarget.open)}>
-          <summary>回看 {basis.date} 收盘投影</summary>
-          <p>
-            {corePublishedTime(basis.snapshot?.published_at_ms) ||
-              "发布时间待核"}
-            {" · "}
-            {basisId}。重点名单按页面所列的原冻结版本核验。
-          </p>
-          {openBasis && (
-            <CoreObservationContent
-              view={basis}
-              date={basis.date}
-              publishedDates={dates}
-              onStock={onStock}
-            />
-          )}
-        </details>
       )}
+      <details className="core-reading-disclosure">
+        <summary>留存快照与前日资料</summary>
+        <CoreSourceFacts
+          facts={[
+            ["所选日投影", snapshotId],
+            ["冻结名单依据", view.overview?.basis_date],
+            ["冻结名单投影", view.overview?.basis_snapshot_id],
+            [
+              "冻结名单发布",
+              corePublishedTime(view.overview?.basis_published_at_ms),
+            ],
+            ["行情来源", view.snapshot?.primary_snapshot_id],
+          ]}
+        />
+        {basis &&
+          basisId &&
+          basis.date < view.date &&
+          basisId !== snapshotId && (
+            <section>
+              <h3>{basis.date} 收盘投影</h3>
+              <p className="core-note">
+                {corePublishedTime(basis.snapshot?.published_at_ms) ||
+                  "发布时间待核"}
+              </p>
+              <CoreSourceFacts facts={[["前日投影", basisId]]} />
+              <CoreDirectionOverview view={basis} />
+              <CoreObservationBriefs view={basis} initialPeriod="after_close" />
+            </section>
+          )}
+      </details>
     </div>
   );
 }
@@ -2159,14 +1658,33 @@ function CoreCurrentDiagnostics({
     ) : (
       <p className="core-note">服务当前日期与运行回执待核。</p>
     );
-  return <CoreSamplingStatus view={source} />;
+  return (
+    <>
+      <CoreSamplingStatus view={source} />
+      {source.preparation?.date === currentDate && (
+        <section>
+          <h4>本机档案准备</h4>
+          <CoreSourceFacts
+            facts={[
+              ["核对时间", corePublishedTime(source.preparation.checked_at_ms)],
+              ["行情依据日", source.preparation.basis_date],
+              ["盘前计划缺口", record(source.preparation.session).reason],
+              [
+                "档案自动评估回执",
+                record(source.preparation.automatic_observation).reason,
+              ],
+            ]}
+          />
+        </section>
+      )}
+    </>
+  );
 }
 
 export default function CoreObservation({
   date,
   dates = [],
   onDate,
-  onStock,
   onServerToday,
 }: CoreObservationProps) {
   const view = useApi<CoreObservationView>(
@@ -2191,7 +1709,6 @@ export default function CoreObservation({
       date={date}
       dates={dates}
       onDate={onDate}
-      onStock={onStock}
       view={bound}
       reload={view.reload}
       loading={view.loading}
@@ -2210,11 +1727,23 @@ export default function CoreObservation({
   );
 }
 
+const headings: Record<CoreReadingPage["kind"], string> = {
+  work: "观察工作台",
+  pool: "研究池与档案",
+  archive: "历史个股档案",
+  discovery: "研究池与档案",
+  maintenance: "研究池与档案",
+  edit: "维护研究档案",
+  sessions: "时段资料与快照",
+  alerts: "当日提醒",
+  settings: "当前采集设置",
+  chart: "个股日 K",
+};
+
 export function CoreObservationPage({
   date,
   dates = [],
   onDate,
-  onStock,
   view,
   reload,
   loading,
@@ -2227,561 +1756,883 @@ export function CoreObservationPage({
   error?: string;
   refreshStatus?: ReactNode;
 }) {
-  const [panel, setPanel] = useState<WorkspacePanel | null>(null);
+  const active = usePageActive();
+  const { page, go, back, root, previous } = useCoreReadingNavigation(
+    date,
+    active,
+  );
   const [selectedId, setSelectedId] = useState("");
-  const [editor, setEditor] = useState<{
-    id?: string;
-    discovery?: DiscoveryItem;
-  } | null>(null);
-  const [alert, setAlert] = useState<CoreAlertNavigationTarget | null>(null);
+  const [evidence, setEvidence] = useState<CoreEvidence | null>(null);
+  const [mobileOpen, setMobileOpen] = useState(false);
+  const [original, setOriginal] = useState<CoreAlert | null>(null);
   const [alertNote, setAlertNote] = useState("");
-  const [locateRequest, setLocateRequest] = useState(0);
-  const alertControl = useRef<HTMLButtonElement>(null);
-  const readerStart = useRef<HTMLDivElement>(null);
-  const panelStart = useRef<HTMLDivElement>(null);
-  const alertListReturn = useRef<{
-    button: HTMLElement;
-    scrollTop: number;
-  } | null>(null);
-
-  useEffect(() => {
-    function readAlert() {
-      const target = coreAlertTarget(window.location.hash);
-      setAlert(
-        target?.date === date
-          ? {
-              event_id: target.event_id,
-              instrument_id: target.instrument_id,
-              trade_date: target.date,
-            }
-          : null,
-      );
-      setAlertNote("");
-    }
-    readAlert();
-    window.addEventListener("hashchange", readAlert);
-    window.addEventListener("core-observation-alert-open", readAlert);
-    return () => {
-      window.removeEventListener("hashchange", readAlert);
-      window.removeEventListener("core-observation-alert-open", readAlert);
-    };
-  }, [date]);
-
-  useEffect(() => {
-    if (!alert && !panel) return;
-    const start = alert ? readerStart.current : panelStart.current;
-    start?.focus({ preventScroll: true });
-    start?.scrollIntoView({ block: "nearest" });
-  }, [alert?.event_id, panel?.kind]);
-
+  const [filters, setFilters] = useState(corePoolInitial);
+  const [groupFilters, setGroupFilters] = useState({
+    ...corePoolInitial,
+    status: "all" as CorePoolStatus,
+  });
+  const [discoveryFilters, setDiscoveryFilters] = useState<
+    Record<string, { query?: string; selected?: string }>
+  >({});
+  const [currentQuery, setCurrentQuery] = useState("");
+  const [currentStatus, setCurrentStatus] = useState<CorePoolStatus | "any">(
+    "any",
+  );
+  const [diagnostics, setDiagnostics] = useState(false);
+  const [archiveTabs, setArchiveTabs] = useState<Record<string, CoreDetailTab>>(
+    {},
+  );
   const calendar = useMemo(
     () => [...new Set([...dates, ...(view?.available_dates || [])])].sort(),
     [dates, view?.available_dates],
   );
+  const candidates = useMemo(
+    () => (view?.date === date ? coreArchiveCandidates(view) : []),
+    [view, date],
+  );
   const overview = view?.overview?.date === date ? view.overview : null;
   const basis = overview?.basis_date;
-  const published = corePublishedTime(overview?.basis_published_at_ms);
-  const frozenItems = overview?.items.slice(0, 5) || [];
-  const evidence =
-    panel?.kind === "evidence"
-      ? frozenItems.find((item) => item.candidate_id === panel.candidateId)
-      : undefined;
-  const showAlerts = panel?.kind === "alerts" || !!alert;
-  const instrumentId =
-    panel?.kind === "alerts" ? panel.instrumentId : undefined;
-  const poolDate = view?.today_pool_date || view?.today;
-  const historical = !!poolDate && date < poolDate;
-  const frozenGroup =
-    panel?.kind === "research" && panel.basisCandidateId
-      ? frozenItems.find((item) => item.candidate_id === panel.basisCandidateId)
-      : undefined;
-  const groupPlan = frozenGroup?.basis_candidate.plan;
-  const peers =
-    groupPlan?.basis_date === frozenGroup?.quote.date
-      ? rows(groupPlan?.peers).filter(
-          (peer) =>
-            /^\d{6}\.(SH|SZ)$/.test(text(peer.instrument_id)) &&
-            text(peer.name),
-        )
-      : [];
-  const researchTitle = frozenGroup ? "同组研究" : "研究池与档案";
-  const chart =
-    onStock && basis
-      ? (item: CoreOverviewItem) => {
-          if (item.quote.date !== basis) return;
-          onStock(
-            item.instrument_id,
-            coreChartNavigation(
-              frozenItems.map((row) => row.basis_candidate),
-              basis,
-              date,
-            ),
-          );
-        }
-      : undefined;
+  const frozen = overview?.items.slice(0, 5) || [];
+  const current = view?.today_pool_date || view?.today;
+  const historical = !!current && date < current;
+  const scope =
+    page.kind === "edit" ||
+    page.kind === "maintenance" ||
+    page.kind === "settings"
+      ? `当前本机 · ${current || "服务今日"} · 页面观察日 ${date}`
+      : `${historical ? "历史回放" : "观察日"} · ${date}`;
+  const symbol = "symbol" in page ? page.symbol : undefined;
+  const candidate = candidates.find((row) => row.instrument_id === symbol);
+  const frozenMatch = frozen.find((row) => row.instrument_id === symbol);
+  const bodyKey = page.kind === "sessions" ? page.period : page.kind;
+  const exactEvent = page.kind === "alerts" ? page.event : undefined;
+  useEffect(() => setAlertNote(""), [exactEvent]);
 
-  function clearAlert() {
-    if (!alert) return;
-    setAlert(null);
-    setAlertNote("");
-    window.history.replaceState(
-      window.history.state,
-      "",
-      `#core-observation?${new URLSearchParams({ date })}`,
+  function openArchive(symbol: string, tab?: CoreDetailTab, origin?: string) {
+    if (tab) setArchiveTabs((value) => ({ ...value, [symbol]: tab }));
+    go({ kind: "archive", symbol, tab }, origin);
+  }
+  function openFrozen(item: CoreOverviewItem, open?: CoreEvidence) {
+    setSelectedId(item.candidate_id);
+    setEvidence(open || null);
+    go({ kind: "work" });
+    requestAnimationFrame(() =>
+      requestAnimationFrame(() => {
+        const control = document.getElementById(
+          open ? `core-proof-${open}` : `core-roster-${item.candidate_id}`,
+        );
+        (control?.getClientRects().length
+          ? control
+          : document.getElementById("core-work-stock-heading")
+        )?.focus();
+      }),
     );
   }
-
-  function returnToAlerts() {
-    const origin = alertListReturn.current;
-    alertListReturn.current = null;
-    clearAlert();
-    if (panel?.kind !== "alerts") setPanel({ kind: "alerts" });
-    requestAnimationFrame(() => {
-      if (origin?.button.isConnected) {
-        const body = origin.button.closest(".modal-body");
-        if (body) body.scrollTop = origin.scrollTop;
-        origin.button.focus({ preventScroll: true });
-      } else {
-        panelStart.current?.focus({ preventScroll: true });
-        panelStart.current?.scrollIntoView({ block: "start" });
-      }
-    });
-  }
-
-  function close() {
-    if (alert && alertListReturn.current) {
-      returnToAlerts();
-      return;
-    }
-    const directLink = !!alert && !panel;
-    clearAlert();
-    setPanel(null);
-    if (directLink)
-      requestAnimationFrame(() =>
-        alertControl.current?.focus({
-          preventScroll: true,
-        }),
-      );
-  }
-
-  function chooseAlert(event: CoreAlertNavigationTarget) {
-    if (
-      !alert ||
-      event.event_id !== alert.event_id ||
-      event.trade_date !== date
-    ) {
-      const button = document.activeElement;
-      if (
-        !alert &&
-        event.trade_date === date &&
-        button instanceof HTMLElement
-      ) {
-        alertListReturn.current = {
-          button,
-          scrollTop: button.closest(".modal-body")?.scrollTop || 0,
-        };
-      }
+  function handleAlert(event: CoreAlertNavigationTarget, exact?: string) {
+    if (event.trade_date !== date) {
       openCoreAlert(event);
       return;
     }
-    const symbol = event.instrument_id;
-    const item = frozenItems.find((row) => row.instrument_id === symbol);
-    if (item) {
-      setSelectedId(item.candidate_id);
-      setLocateRequest((value) => value + 1);
-      alertListReturn.current = null;
-      clearAlert();
-      setPanel(null);
+    if (event.event_id !== exact) {
+      go({
+        kind: "alerts",
+        symbol: event.instrument_id || undefined,
+        event: event.event_id,
+      });
       return;
     }
-    const candidate = [
-      ...(view?.candidates || []),
-      ...(view?.observation_summary || []),
-      ...(view?.research_pool || []),
-    ].find((row) => row.instrument_id === symbol);
-    if (candidate) {
-      alertListReturn.current = null;
-      clearAlert();
-      setPanel({ kind: "research", instrumentId: candidate.instrument_id });
-      return;
-    }
-    setAlertNote(
-      symbol
-        ? `所选日没有 ${symbol} 的可见研究对象，可继续核对原提醒证据。`
-        : "这条提醒对应观察日整体状态。",
+    const item = frozen.find(
+      (row) => row.instrument_id === event.instrument_id,
+    );
+    if (item) openFrozen(item);
+    else if (
+      event.instrument_id &&
+      candidates.some((row) => row.instrument_id === event.instrument_id)
+    )
+      openArchive(event.instrument_id);
+    else
+      setAlertNote(
+        event.instrument_id
+          ? `所选日没有 ${event.instrument_id} 的可见研究对象。`
+          : "这条提醒对应观察日整体状态。",
+      );
+  }
+  function sources(item: CoreOverviewItem) {
+    const daily = view?.kind === "daily_close" ? view.snapshot : null;
+    const output = record(view?.source);
+    const close = view?.candidates.find(
+      (row) =>
+        row.instrument_id === item.instrument_id &&
+        row.close?.date === date &&
+        row.close.price === item.next.close?.price,
+    )?.close;
+    const published = text(close?.published_at);
+    const marketPublished = published.endsWith("+08:00")
+      ? published.slice(0, -6).replace("T", " ")
+      : corePublishedTime(Date.parse(published));
+    return (
+      <>
+        <p className="core-note">
+          依据日与实际发布时间分别留存，时刻为北京时间。
+        </p>
+        {item.next.judgment?.basis_date === date &&
+          item.next.judgment.reason && (
+            <p className="core-note core-source-judgment">
+              {item.next.judgment.reason}
+            </p>
+          )}
+        <CoreSourceFacts
+          facts={[
+            [
+              `${item.quote.date} 冻结名单发布`,
+              corePublishedTime(overview?.basis_published_at_ms),
+            ],
+            ["冻结名单投影", overview?.basis_snapshot_id],
+            [`${date} 主行情发布`, marketPublished],
+            ["主行情快照", daily?.primary_snapshot_id],
+            [`${date} 核心投影发布`, corePublishedTime(daily?.published_at_ms)],
+            ["所选日核心投影", daily?.snapshot_id],
+            [
+              "个股正式结果留档",
+              item.next.snapshot_id !== daily?.snapshot_id
+                ? item.next.snapshot_id
+                : null,
+            ],
+            ["核心投影指纹", daily?.input_sha256 || output.input_sha256],
+            ["盘中计划", item.intraday.session_plan_id],
+            ["采样编号", item.intraday.sample_id],
+            ["采样指纹", item.intraday.source_sha256],
+            ["竞价预案", item.auction.plan_id],
+            ["竞价终态", item.auction.source_snapshot_id],
+            ["竞价指纹", item.auction.source_sha256],
+          ]}
+        />
+        <button
+          id="core-frozen-archive"
+          className="core-text-button"
+          type="button"
+          onClick={() =>
+            go(
+              { kind: "archive", symbol: item.instrument_id, frozen: true },
+              "core-frozen-archive",
+            )
+          }
+        >
+          查看依据日档案 <ArrowUpRight size={13} />
+        </button>
+      </>
     );
   }
-
-  function openResearch(instrumentId?: string, tab?: CoreDetailTab) {
-    setPanel({ kind: "research", instrumentId, tab });
-  }
-  const title = showAlerts
-    ? alert
-      ? "原提醒"
-      : "观察日提醒"
-    : panel?.kind === "evidence"
-      ? `${evidence?.name || ""}判断依据`
-      : panel?.kind === "settings"
-        ? "当前采集设置"
-        : panel?.kind === "sessions"
-          ? "时段资料与快照"
-          : researchTitle;
-
-  return (
-    <div className="core-observation-page core-workspace">
-      <header className="core-workspace-header">
-        <div className="core-workspace-controls">
-          <span className="core-date-label">观察日</span>
-          <MarketDatePicker
-            value={date}
-            dates={calendar}
-            onChange={(day) => onDate?.(day)}
-            dateCopy={{
-              label: "核心观察日期",
-              title: "核心观察日",
-              help: "选择已留存交易日，仅切换核心观察日期",
-            }}
-          />
-          <button
-            className="btn small core-workspace-reload"
-            type="button"
-            onClick={reload}
-            disabled={loading}
-            aria-label="重新读取核心观察"
-            title="重新读取核心观察"
-          >
-            <RefreshCw size={15} aria-hidden="true" />
-          </button>
-        </div>
-        <nav aria-label="核心观察工具" className="core-workspace-nav">
-          <button
-            className="btn small"
-            ref={alertControl}
-            type="button"
-            onClick={() => setPanel({ kind: "alerts" })}
-          >
-            <Bell size={15} aria-hidden="true" />
-            提醒
-          </button>
-          <button
-            className="btn small"
-            type="button"
-            onClick={() => setPanel({ kind: "settings" })}
-          >
-            <Settings2 size={15} aria-hidden="true" />
-            采集设置
-          </button>
-          {poolDate && date !== poolDate && onDate && (
+  function reading() {
+    if (page.kind === "alerts")
+      return (
+        <div className="core-reading-body">
+          {page.event && (
             <button
+              id="core-alert-list"
+              className="core-text-button"
               type="button"
-              className="core-text-button core-workspace-today"
-              onClick={() => onDate(poolDate)}
+              onClick={() => {
+                const list = { kind: "alerts", symbol: page.symbol } as const;
+                if (previous.kind === "alerts" && !previous.event) back(list);
+                else go(list);
+              }}
             >
-              回到今日 <ArrowUpRight size={13} aria-hidden="true" />
+              当日提醒列表
             </button>
           )}
-        </nav>
-        <div className="core-workspace-meta">
-          {historical && (
-            <span className="core-workspace-history">历史回看</span>
+          {page.symbol && (
+            <p className="core-note">
+              证券 {page.symbol}
+              {!page.event && (
+                <>
+                  {" "}
+                  ·{" "}
+                  <button
+                    className="core-text-button"
+                    type="button"
+                    onClick={() => go({ kind: "alerts" })}
+                  >
+                    查看当日全部
+                  </button>
+                </>
+              )}
+            </p>
           )}
-          <span
-            title={published ? `名单发布 ${published}（北京时间）` : undefined}
-          >
-            {basis ? (
-              <>
-                冻结依据 <time dateTime={basis}>{basis}</time>
-              </>
-            ) : (
-              "前一交易日依据待核"
-            )}
-          </span>
+          {alertNote && <p role="status">{alertNote}</p>}
+          <CoreAlertReader
+            key={`${page.symbol}:${page.event}`}
+            date={date}
+            instrumentId={page.symbol}
+            eventId={page.event}
+            locateAvailable={!!view}
+            onOpen={(event) => handleAlert(event, page.event)}
+          />
         </div>
-      </header>
-      {error && <ErrorBox message={error} retry={reload} />}
-      {loading && !view && <Loading />}
-      {view && (
-        <CoreObservationOverview
-          key={date}
-          overview={
-            overview || {
-              version: "core-observation-overview-v1",
-              date,
-              state: "missing_basis",
-              basis_date: null,
-              next_trade_date: null,
-              basis_snapshot_id: null,
-              basis_published_at_ms: null,
-              items: [],
-              reason: view.reason || "尚无可核验的前一交易日冻结名单。",
-            }
-          }
-          sampling={view.sampling}
-          historical={historical}
-          selectedId={selectedId}
-          locateRequest={locateRequest}
-          onSelect={setSelectedId}
-          actions={{
-            evidence: (item) =>
-              setPanel({ kind: "evidence", candidateId: item.candidate_id }),
-            chart,
-            group: (item) =>
-              setPanel({
-                kind: "research",
-                instrumentId: item.instrument_id,
-                direction: shortDirection(item.basis_candidate.direction),
-                basisCandidateId: item.candidate_id,
-              }),
-            alerts: (item) =>
-              setPanel({ kind: "alerts", instrumentId: item.instrument_id }),
-            openAlert: (item, event) => {
-              setPanel({ kind: "alerts", instrumentId: item.instrument_id });
-              openCoreAlert(event);
-            },
-          }}
-          tools={
-            <>
-              <button
-                type="button"
-                className="core-text-button"
-                onClick={() => openResearch()}
-              >
-                研究池与档案 <ChevronDown size={13} aria-hidden="true" />
-              </button>
-              <button
-                type="button"
-                className="core-text-button"
-                onClick={() => setPanel({ kind: "sessions" })}
-              >
-                时段资料与快照 <ChevronDown size={13} aria-hidden="true" />
-              </button>
-            </>
+      );
+    if (page.kind === "settings")
+      return (
+        <div className="core-reading-body core-settings-reading">
+          <section>
+            <h3>盘中自动观察</h3>
+            <CoreSamplingSettingsReader
+              viewDate={date}
+              onSaved={reload}
+              offerAuction
+            />
+          </section>
+          <section>
+            <h3>每日 09:25 核心竞价采集</h3>
+            <CoreAuctionSettingsReader
+              onSaved={reload}
+              revision={view?.auction?.settings?.revision}
+            />
+          </section>
+          <details
+            className="core-reading-disclosure"
+            onToggle={(event) => setDiagnostics(event.currentTarget.open)}
+          >
+            <summary>运行诊断</summary>
+            <p className="core-note" role="status">
+              {refreshStatus}
+            </p>
+            {diagnostics && (
+              <CoreCurrentDiagnostics currentDate={current} view={view} />
+            )}
+          </details>
+        </div>
+      );
+    if (page.kind === "maintenance")
+      return (
+        <CoreCurrentPool
+          query={currentQuery}
+          onQuery={setCurrentQuery}
+          status={currentStatus}
+          onStatus={setCurrentStatus}
+          onEdit={(id) =>
+            go(
+              { kind: "edit", id },
+              id ? `core-current-${id}` : "core-current-add",
+            )
           }
         />
-      )}
-      {(panel || alert) && (
-        <Modal title={title} wide escapeUnderStock onClose={close}>
-          <div className="modal-body core-workspace-panel">
-            <div
-              ref={panelStart}
-              tabIndex={-1}
-              className="core-panel-context"
-              hidden={!!alert}
-            >
-              {panel?.kind === "settings"
-                ? `当前本机配置 · ${poolDate || "服务今日"} · 页面观察日 ${date}`
-                : `观察日 ${date}`}
-            </div>
-            {showAlerts ? (
-              <>
-                {panel?.kind === "alerts" &&
-                  !alert?.event_id &&
-                  instrumentId && (
-                    <p className="core-note">证券 {instrumentId}</p>
-                  )}
-                {panel?.kind === "alerts" && (
-                  <div hidden={!!alert}>
-                    <CoreAlertReader
-                      date={date}
-                      instrumentId={instrumentId}
-                      onOpen={chooseAlert}
-                    />
-                  </div>
-                )}
-                {alert && (
-                  <>
-                    <div
-                      ref={readerStart}
-                      tabIndex={-1}
-                      className="core-alert-return"
-                    >
-                      <button
-                        type="button"
-                        className="core-text-button"
-                        onClick={returnToAlerts}
-                      >
-                        返回提醒列表
-                      </button>
-                    </div>
-                    {alertNote && (
-                      <p role="status" className="core-note">
-                        {alertNote}
-                      </p>
-                    )}
-                    <CoreAlertReader
-                      key={alert.event_id}
-                      date={date}
-                      eventId={alert.event_id}
-                      instrumentId={alert.instrument_id || undefined}
-                      onOpen={chooseAlert}
-                    />
-                  </>
-                )}
-              </>
-            ) : panel?.kind === "settings" ? (
-              <div className="core-evidence-sections">
-                <section>
-                  <h3>盘中自动观察</h3>
-                  <CoreSamplingSettingsReader
-                    viewDate={date}
-                    onSaved={reload}
-                  />
-                </section>
-                <section>
-                  <h3>每日 09:25 核心竞价采集</h3>
-                  <CoreAuctionSettingsReader
-                    onSaved={reload}
-                    revision={view?.auction?.settings?.revision}
-                  />
-                </section>
-                <section>
-                  <h3>运行诊断</h3>
-                  <p className="core-note" role="status">
-                    {refreshStatus}
-                  </p>
-                  <CoreCurrentDiagnostics currentDate={poolDate} view={view} />
-                </section>
-              </div>
-            ) : panel?.kind === "evidence" && view ? (
-              evidence ? (
-                <CoreFrozenEvidence
-                  item={evidence}
-                  date={date}
-                  publishedAt={overview?.basis_published_at_ms}
-                  sampling={view.sampling}
-                >
-                  <section>
-                    <h3>冻结资料与来源</h3>
-                    {overview?.basis_snapshot_id && (
-                      <p className="core-note">
-                        名单投影 {overview.basis_snapshot_id}
-                      </p>
-                    )}
-                    <CoreCloseSummary
-                      value={evidence.basis_candidate.close_summary}
-                      basis={evidence.quote.date}
-                    />
-                    <CandidateMetrics
-                      candidate={evidence.basis_candidate}
-                      date={evidence.quote.date}
-                    />
-                    <CoreClassificationTags
-                      candidate={evidence.basis_candidate}
-                      basis={evidence.quote.date}
-                    />
-                    <CoreClassificationDetails
-                      candidate={evidence.basis_candidate}
-                      basis={evidence.quote.date}
-                    />
-                    <details>
-                      <summary>冻结竞价预案原文</summary>
-                      <CoreCandidateAuction
-                        view={view}
-                        instrumentId={evidence.instrument_id}
-                      />
-                    </details>
-                    <p className="core-note">
-                      日 K 初始为本地前复权；以上判断价位沿用冻结口径。
-                    </p>
-                  </section>
-                </CoreFrozenEvidence>
-              ) : (
-                <Empty title="所选冻结对象暂无可读资料" />
-              )
-            ) : panel?.kind === "sessions" && view ? (
-              <CoreSessionArchive
+      );
+    if (page.kind === "edit") {
+      const item = page.discovery
+        ? datedDiscoveries(
+            view?.discovery?.suggestions || view?.discovery?.items,
+            date,
+          ).find((row) => row.instrument_id === page.discovery)
+        : undefined;
+      if (page.discovery && !view && loading) return <Loading />;
+      if (page.discovery && !item) return <Empty title="缺所选日的发现原档" />;
+      return (
+        <CorePoolEditor
+          key={`${page.id || ""}:${page.discovery || ""}`}
+          initialId={page.id}
+          initialDiscovery={item}
+          onSaved={reload}
+        />
+      );
+    }
+    if (!view) return null;
+    if (page.kind === "pool") {
+      const item = page.archiveGroup
+        ? undefined
+        : frozen.find((row) => row.instrument_id === page.group);
+      const archive = page.archiveGroup
+        ? candidates.find((row) => row.instrument_id === page.group)
+        : undefined;
+      const group = item
+        ? {
+            name: item.name,
+            basis: item.quote.date,
+            plan: item.basis_candidate.plan,
+            direction: item.basis_candidate.direction,
+          }
+        : archive
+          ? {
+              name: archive.name,
+              basis: date,
+              plan: archive.plan,
+              direction: archive.direction,
+            }
+          : undefined;
+      if (page.group && !group)
+        return <Empty title="所选日未留存该证券的计划" />;
+      return (
+        <>
+          <CoreHistoricalPool
+            view={view}
+            candidates={candidates}
+            filters={page.direction ? groupFilters : filters}
+            onFilters={page.direction ? setGroupFilters : setFilters}
+            group={group}
+            direction={page.direction}
+            onArchive={(id, origin) => openArchive(id, undefined, origin)}
+            onShowDirection={(direction) =>
+              go({ kind: "pool", direction }, "core-broad-group")
+            }
+            onShowPool={() => go({ kind: "pool" }, "core-clear-direction")}
+          />
+          {!page.group && !page.direction && (
+            <details className="core-reading-disclosure">
+              <summary>方向观察队列</summary>
+              <CoreDirectionGroups
                 view={view}
-                dates={dates}
-                onSelect={openResearch}
-                onStock={onStock}
+                candidates={candidates}
+                factDate={date}
+                onSelect={(id) => openArchive(id)}
               />
-            ) : panel?.kind === "research" && view ? (
-              <>
-                <div className="core-pool-tools">
-                  <button
-                    type="button"
-                    className="btn small"
-                    onClick={() => setEditor({})}
-                  >
-                    <Plus size={15} aria-hidden="true" />
-                    补充研究档案
-                  </button>
-                </div>
-                {panel.direction && (
-                  <p className="core-note">
-                    研究分组 · {panel.direction}。行业与概念见个股分类资料。
-                  </p>
-                )}
-                {frozenGroup && peers.length > 0 && (
-                  <div className="core-frozen-peers">
-                    <span>{frozenGroup.quote.date} 冻结对照</span>
-                    {peers.map((peer) => {
-                      const symbol = text(peer.instrument_id);
-                      const available = (
-                        view.snapshot
-                          ? view.candidates
-                          : view.observation_summary || view.research_pool || []
-                      ).some((item) => item.instrument_id === symbol);
-                      return available ? (
-                        <button
-                          className="btn small"
-                          type="button"
-                          key={symbol}
-                          onClick={() =>
-                            setPanel({ ...panel, instrumentId: symbol })
-                          }
-                        >
-                          {text(peer.name)}
-                        </button>
-                      ) : (
-                        <span key={symbol} title="所选日研究卡待核">
-                          {text(peer.name)}
-                        </span>
-                      );
-                    })}
-                  </div>
-                )}
-                <CoreObservationContent
-                  key={panel.instrumentId || "pool"}
-                  view={view}
-                  date={date}
-                  onStock={onStock}
-                  publishedDates={dates}
-                  initialExpandedFocus={!!panel.instrumentId}
-                  initialPoolStatus={panel.instrumentId ? "all" : "focus"}
-                  initialSelection={panel.instrumentId ? panel : undefined}
-                  onMaintain={(id) => setEditor({ id })}
-                />
-                <details>
-                  <summary>方向观察队列</summary>
-                  <CoreDirectionOverview view={view} />
-                  <CoreDirectionGroups
-                    view={view}
-                    candidates={view.candidates}
-                    factDate={view.basis_date || date}
-                    onSelect={openResearch}
-                  />
-                </details>
-                <details>
-                  <summary>发现记录与候选维护</summary>
-                  <CoreDiscoverySuggestions
-                    view={view}
-                    date={date}
-                    onMaintain={(id) => setEditor({ id })}
-                    onAdopt={(discovery) => setEditor({ discovery })}
-                  />
-                </details>
-              </>
-            ) : null}
-            {editor && (
-              <CorePoolEditor
-                date={date}
-                initialId={editor.id}
-                initialDiscovery={editor.discovery}
-                onSaved={reload}
-                onClose={() => setEditor(null)}
-              />
+            </details>
+          )}
+        </>
+      );
+    }
+    if (page.kind === "discovery") {
+      const key = page.symbol || "";
+      const filter = discoveryFilters[key];
+      const update = (value: { query?: string; selected?: string }) =>
+        setDiscoveryFilters((previous) => ({
+          ...previous,
+          [key]: { ...previous[key], ...value },
+        }));
+      return (
+        <CoreDiscoverySuggestions
+          view={view}
+          date={date}
+          historicalIds={new Set(candidates.map((item) => item.instrument_id))}
+          query={filter?.query || ""}
+          onQuery={(query) => update({ query })}
+          selected={filter?.selected ?? page.symbol ?? ""}
+          onSelect={(selected) => update({ selected })}
+          onArchive={(id) =>
+            openArchive(id, "history", `core-found-${id}-history`)
+          }
+          onMaintain={(id) => go({ kind: "edit", id })}
+          onAdopt={(item) =>
+            go(
+              { kind: "edit", discovery: item.instrument_id },
+              `core-found-${item.instrument_id}-adopt`,
+            )
+          }
+        />
+      );
+    }
+    if (page.kind === "sessions")
+      return (
+        <CoreSessionArchive
+          view={view}
+          period={page.period}
+          onPeriod={(period) =>
+            go({ kind: "sessions", period }, undefined, true)
+          }
+          onSelect={(id, tab) => openArchive(id, tab)}
+        />
+      );
+    if (page.kind === "archive" && page.frozen) {
+      if (!frozenMatch || !basis || frozenMatch.quote.date !== basis)
+        return <Empty title="所选日暂无该证券原冻结档案" />;
+      return (
+        <div className="core-reading-body core-archive-reading">
+          <div className="core-reading-links">
+            <span>
+              {date} 观察日 · {basis} 原冻结修订 {frozenMatch.revision}
+            </span>
+            <button
+              id="core-basis-chart"
+              type="button"
+              className="core-text-button"
+              onClick={() =>
+                go(
+                  {
+                    kind: "chart",
+                    symbol: frozenMatch.instrument_id,
+                    frozen: true,
+                  },
+                  "core-basis-chart",
+                )
+              }
+            >
+              日 K 至 {basis.slice(5)} <ArrowUpRight size={13} />
+            </button>
+            <button
+              id="core-basis-auction"
+              type="button"
+              className="core-text-button"
+              onClick={() =>
+                go(
+                  { kind: "sessions", period: "next_session" },
+                  "core-basis-auction",
+                )
+              }
+            >
+              核对留存竞价资料 <ArrowUpRight size={13} />
+            </button>
+          </div>
+          <CoreCandidateDetails
+            candidate={frozenMatch.basis_candidate}
+            date={basis}
+            basisDate={basis}
+            chartDate={basis}
+            initialTab={archiveTabs[`frozen:${frozenMatch.instrument_id}`]}
+            onTabChange={(tab) =>
+              setArchiveTabs((value) => ({
+                ...value,
+                [`frozen:${frozenMatch.instrument_id}`]: tab,
+              }))
+            }
+            onChart={() =>
+              go(
+                {
+                  kind: "chart",
+                  symbol: frozenMatch.instrument_id,
+                  frozen: true,
+                },
+                "core-archive-chart-tab",
+              )
+            }
+          />
+        </div>
+      );
+    }
+    if (page.kind === "archive") {
+      if (!candidate)
+        return (
+          <Empty
+            title="所选日未留存该证券的研究档案"
+            description="可回到历史池核对当时已知的修订。"
+          />
+        );
+      const stock = candidate.instrument_id;
+      const chartDate = coreViewChartDate(view, date, dates) || undefined;
+      const sessionBasis =
+        view.kind === "session_plan" ? text(view.snapshot?.basis_date) : "";
+      const basisDate = candidateQuote(candidate, sessionBasis)
+        ? sessionBasis
+        : undefined;
+      const discovery = datedDiscoveries(
+        view.discovery?.suggestions || view.discovery?.items,
+        date,
+      ).some((row) => row.instrument_id === stock);
+      const editable = view.today_pool?.find(
+        (item) => item.candidate_id === candidate.candidate_id,
+      );
+      const openChart = (origin: string) =>
+        go({ kind: "chart", symbol: stock }, origin);
+      return (
+        <div className="core-reading-body core-archive-reading">
+          <div className="core-reading-links">
+            <span>
+              {basis
+                ? `${basis} 冻结名单 · ${frozenMatch ? "已列入" : "未列入"}`
+                : "冻结名单关系待核"}
+            </span>
+            {frozenMatch && (
+              <button
+                id="core-archive-original"
+                type="button"
+                className="core-text-button"
+                onClick={() => openFrozen(frozenMatch, "condition")}
+              >
+                查看原冻结条件
+              </button>
             )}
+            {chartDate && (
+              <button
+                id="core-archive-chart"
+                type="button"
+                className="core-text-button"
+                onClick={() => openChart("core-archive-chart")}
+              >
+                日 K 至 {chartDate.slice(5)} <ArrowUpRight size={13} />
+              </button>
+            )}
+            {discovery && (
+              <button
+                id="core-archive-discovery"
+                type="button"
+                className="core-text-button"
+                onClick={() => {
+                  setDiscoveryFilters((value) => ({
+                    ...value,
+                    [stock]: { selected: stock },
+                  }));
+                  go(
+                    { kind: "discovery", symbol: stock },
+                    "core-archive-discovery",
+                  );
+                }}
+              >
+                查看发现记录 <ArrowUpRight size={13} />
+              </button>
+            )}
+            {shortDirection(candidate.direction) && (
+              <button
+                id="core-archive-group"
+                type="button"
+                className="core-text-button"
+                onClick={() =>
+                  go(
+                    { kind: "pool", group: stock, archiveGroup: true },
+                    "core-archive-group",
+                  )
+                }
+              >
+                同组对照 <ArrowUpRight size={13} />
+              </button>
+            )}
+            {editable && (
+              <button
+                id="core-archive-maintain"
+                type="button"
+                className="core-text-button"
+                onClick={() =>
+                  go(
+                    { kind: "edit", id: editable.candidate_id },
+                    "core-archive-maintain",
+                  )
+                }
+              >
+                打开当前维护 <ArrowUpRight size={13} />
+              </button>
+            )}
+          </div>
+          <CoreCandidateDetails
+            key={stock}
+            candidate={candidate}
+            date={date}
+            basisDate={basisDate}
+            view={view}
+            chartDate={chartDate}
+            initialTab={archiveTabs[stock] || page.tab}
+            onTabChange={(tab) =>
+              setArchiveTabs((previous) => ({ ...previous, [stock]: tab }))
+            }
+            onChart={
+              chartDate ? () => openChart("core-archive-chart-tab") : undefined
+            }
+            onMaintain={
+              editable
+                ? () => go({ kind: "edit", id: editable.candidate_id })
+                : undefined
+            }
+          />
+        </div>
+      );
+    }
+    if (page.kind === "chart") {
+      const cutoff = page.frozen
+        ? frozenMatch?.quote.date === basis
+          ? basis
+          : null
+        : coreViewChartDate(view, date, dates);
+      const results = page.frozen
+        ? frozen.map((item) => item.basis_candidate)
+        : candidates;
+      const id = page.symbol;
+      if (!cutoff || !results.some((row) => row.instrument_id === id))
+        return (
+          <Empty
+            title="尚无已核验的图表依据日"
+            description="请返回原档案核对名单与日期。"
+          />
+        );
+      const navigation = coreChartNavigation(results, cutoff, date);
+      const step = (direction: -1 | 1) => {
+        const neighbor =
+          results[
+            results.findIndex((row) => row.instrument_id === id) + direction
+          ];
+        if (neighbor)
+          go({ ...page, symbol: neighbor.instrument_id }, undefined, true);
+      };
+      return (
+        <StockReading
+          id={id}
+          asOf={cutoff}
+          navigation={navigation}
+          embedded
+          onStep={step}
+          onClose={() =>
+            back(
+              page.frozen ? { kind: "work" } : { kind: "archive", symbol: id },
+            )
+          }
+        />
+      );
+    }
+    return null;
+  }
+
+  const research = [
+    "pool",
+    "archive",
+    "discovery",
+    "maintenance",
+    "edit",
+  ].includes(page.kind);
+  const fallback: CoreReadingPage =
+    page.kind === "alerts" && page.event
+      ? { kind: "alerts", symbol: page.symbol }
+      : page.kind === "edit"
+        ? { kind: "maintenance" }
+        : page.kind === "archive"
+          ? { kind: "pool" }
+          : page.kind === "chart" && !page.frozen
+            ? { kind: "archive", symbol: page.symbol }
+            : { kind: "work" };
+  return (
+    <div ref={root} className="core-observation-page core-workspace">
+      <nav className="core-reading-nav" aria-label="核心观察分区">
+        <button
+          id="core-nav-work"
+          type="button"
+          aria-current={
+            !research && page.kind !== "settings" ? "page" : undefined
+          }
+          onClick={() => go({ kind: "work" }, "core-nav-work")}
+        >
+          观察工作台
+        </button>
+        <button
+          id="core-nav-pool"
+          type="button"
+          aria-current={research ? "page" : undefined}
+          onClick={() => go({ kind: "pool" }, "core-nav-pool")}
+        >
+          研究池与档案
+        </button>
+        <button
+          id="core-nav-settings"
+          type="button"
+          aria-current={page.kind === "settings" ? "page" : undefined}
+          onClick={() => go({ kind: "settings" }, "core-nav-settings")}
+        >
+          采集设置
+        </button>
+      </nav>
+      {error && <ErrorBox message={error} retry={reload} />}
+      {loading && !view && <Loading />}
+      {page.kind === "work" ? (
+        <section
+          className="core-work-frame"
+          tabIndex={-1}
+          data-core-reading-heading
+          aria-label="观察工作台"
+        >
+          <header className="core-workspace-header">
+            <div className="core-workspace-context">
+              <span className="core-date-label">
+                {historical ? "历史回放" : "观察日"}
+              </span>
+              <MarketDatePicker
+                value={date}
+                dates={calendar}
+                onChange={(day) => onDate?.(day)}
+                dateCopy={{
+                  label: "核心观察日期",
+                  title: "核心观察日",
+                  help: "选择已留存交易日，仅切换核心观察日期",
+                }}
+              />
+              <button
+                className="btn small core-workspace-reload"
+                type="button"
+                onClick={reload}
+                disabled={loading}
+                aria-label="重新读取核心观察"
+                title="重新读取核心观察"
+              >
+                <RefreshCw size={15} aria-hidden="true" />
+              </button>
+              <span className="core-workspace-basis">
+                {basis ? (
+                  <>
+                    冻结依据 <time dateTime={basis}>{basis}</time>
+                  </>
+                ) : (
+                  "前一交易日依据待核"
+                )}
+              </span>
+            </div>
+            <div className="core-workspace-tools">
+              <button
+                id="core-work-alerts"
+                type="button"
+                className="core-text-button"
+                onClick={() => go({ kind: "alerts" }, "core-work-alerts")}
+              >
+                <Bell size={14} /> 当日提醒
+              </button>
+              <button
+                id="core-work-sessions"
+                type="button"
+                className="core-text-button"
+                onClick={() =>
+                  go(
+                    {
+                      kind: "sessions",
+                      period:
+                        view?.kind === "daily_close"
+                          ? "after_close"
+                          : "intraday",
+                    },
+                    "core-work-sessions",
+                  )
+                }
+              >
+                时段资料与快照
+              </button>
+              {current && date !== current && onDate && (
+                <button
+                  type="button"
+                  className="core-text-button"
+                  onClick={() => onDate(current)}
+                >
+                  回到今日
+                </button>
+              )}
+            </div>
+          </header>
+          {view && (
+            <CoreObservationOverview
+              overview={
+                overview || {
+                  version: "core-observation-overview-v1",
+                  date,
+                  state: "missing_basis",
+                  basis_date: null,
+                  next_trade_date: null,
+                  basis_snapshot_id: null,
+                  basis_published_at_ms: null,
+                  items: [],
+                  reason: view.reason || "尚无可核验的前一交易日冻结名单。",
+                }
+              }
+              view={view}
+              sampling={view.sampling}
+              historical={historical}
+              selectedId={selectedId}
+              onSelect={setSelectedId}
+              evidence={evidence}
+              onEvidence={setEvidence}
+              mobileOpen={mobileOpen}
+              onMobileOpen={setMobileOpen}
+              sources={sources}
+              emptyAction={
+                <button
+                  className="core-text-button"
+                  type="button"
+                  onClick={() => go({ kind: "pool" })}
+                >
+                  打开研究池与档案
+                </button>
+              }
+              actions={{
+                chart: (item) =>
+                  go(
+                    { kind: "chart", symbol: item.instrument_id, frozen: true },
+                    "core-frozen-chart",
+                  ),
+                group: (item) =>
+                  go(
+                    { kind: "pool", group: item.instrument_id },
+                    "core-frozen-group",
+                  ),
+                alerts: (item) =>
+                  go(
+                    { kind: "alerts", symbol: item.instrument_id },
+                    "core-stock-alert",
+                  ),
+                openAlert: setOriginal,
+                sessions: (period) =>
+                  go({ kind: "sessions", period }, "core-next-session"),
+              }}
+            />
+          )}
+        </section>
+      ) : (
+        <section className={`core-reading core-reading-${page.kind}`}>
+          <button
+            id="core-reading-back"
+            className="core-text-button core-reading-back"
+            type="button"
+            onClick={() => back(fallback)}
+          >
+            <ArrowLeft size={15} /> 返回
+          </button>
+          <header className="core-reading-header">
+            <span>{scope}</span>
+            <h2 tabIndex={-1} data-core-reading-heading>
+              {exactEvent
+                ? "原提醒"
+                : page.kind === "archive" && page.frozen
+                  ? "依据日个股档案"
+                  : headings[page.kind]}
+            </h2>
+          </header>
+          {research && (
+            <nav
+              className="core-reading-nav core-reading-subnav"
+              aria-label="研究池分区"
+            >
+              {(
+                [
+                  ["pool", "历史研究池"],
+                  ["discovery", "自动发现"],
+                  ["maintenance", "当前维护"],
+                ] as const
+              ).map(([kind, title]) => (
+                <button
+                  key={kind}
+                  id={`core-pool-${kind}`}
+                  type="button"
+                  aria-current={
+                    kind === page.kind ||
+                    (kind === "pool" && page.kind === "archive") ||
+                    (kind === "maintenance" && page.kind === "edit")
+                      ? "page"
+                      : undefined
+                  }
+                  onClick={() => go({ kind }, `core-pool-${kind}`)}
+                >
+                  {title}
+                </button>
+              ))}
+            </nav>
+          )}
+          <div key={bodyKey}>{reading()}</div>
+        </section>
+      )}
+      {original && (
+        <Modal title="原提醒" onClose={() => setOriginal(null)}>
+          <div className="modal-body core-short-alert">
+            <small>
+              {corePublishedTime(original.created_at_ms)}（北京时间）
+            </small>
+            <h3>{original.title}</h3>
+            <p>{original.detail}</p>
+            {!!original.watch_next.length && (
+              <ReadingLines value={original.watch_next} />
+            )}
+            <button
+              className="btn"
+              type="button"
+              onClick={() => {
+                go(
+                  {
+                    kind: "alerts",
+                    symbol: original.instrument_id || undefined,
+                    event: original.event_id,
+                  },
+                  "core-stock-alert",
+                );
+                setOriginal(null);
+              }}
+            >
+              查看原记录与依据 <ArrowUpRight size={14} />
+            </button>
           </div>
         </Modal>
       )}

@@ -181,6 +181,7 @@ export function CoreAlertList({
   busy = false,
   exact = false,
   history = false,
+  locateAvailable = true,
 }: {
   items: CoreAlert[];
   onOpen: (event: CoreAlertNavigationTarget) => void;
@@ -188,6 +189,7 @@ export function CoreAlertList({
   busy?: boolean;
   exact?: boolean;
   history?: boolean;
+  locateAvailable?: boolean;
 }) {
   return (
     <ul
@@ -264,6 +266,9 @@ export function CoreAlertList({
                   <button
                     type="button"
                     className="core-alert-link"
+                    id={
+                      history ? `core-correction-${event.event_id}` : undefined
+                    }
                     title={correction.title}
                     onClick={() => onOpen(coreAlertCorrectionTarget(event)!)}
                   >
@@ -312,7 +317,14 @@ export function CoreAlertList({
                 </>
               )}
               <div className="core-alert-event-tools">
-                <details className="core-alert-event-detail">
+                <details
+                  className="core-alert-event-detail"
+                  id={
+                    history
+                      ? `core-alert-evidence-${event.event_id}`
+                      : undefined
+                  }
+                >
                   <summary>
                     {correction ? "原提醒详情与依据" : "详情与依据"}
                   </summary>
@@ -343,9 +355,11 @@ export function CoreAlertList({
                   <button
                     type="button"
                     className="core-alert-link"
+                    id={history ? `core-event-${event.event_id}` : undefined}
                     aria-label={
                       !exact && !history ? "查看对象与依据" : undefined
                     }
+                    disabled={exact && !locateAvailable}
                     onClick={() => onOpen(event)}
                   >
                     {exact
@@ -382,6 +396,7 @@ export function CoreAlertPanel({
   sound,
   exact = false,
   history = false,
+  locateAvailable = true,
 }: {
   summary: CoreAlertSummary | null;
   error?: string;
@@ -391,6 +406,7 @@ export function CoreAlertPanel({
   sound?: { enabled: boolean; error: string; toggle: () => void };
   exact?: boolean;
   history?: boolean;
+  locateAvailable?: boolean;
 }) {
   const [busy, setBusy] = useState(false),
     [saveError, setSaveError] = useState("");
@@ -493,6 +509,7 @@ export function CoreAlertPanel({
             onRead={mark}
             busy={busy}
             exact={exact}
+            locateAvailable={locateAvailable}
             history={history}
           />
           {!exact &&
@@ -540,11 +557,13 @@ export function CoreAlertReader({
   date,
   instrumentId,
   eventId,
+  locateAvailable = true,
   onOpen = openCoreAlert,
 }: {
   date: string;
   instrumentId?: string;
   eventId?: string;
+  locateAvailable?: boolean;
   onOpen?: (event: CoreAlertNavigationTarget) => void;
 }) {
   const active = usePageActive();
@@ -588,6 +607,7 @@ export function CoreAlertReader({
       onReload={result.reload}
       onOpen={onOpen}
       exact={!!eventId}
+      locateAvailable={locateAvailable}
       history
     />
   );

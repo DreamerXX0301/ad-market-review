@@ -3,7 +3,7 @@ import type { FormEvent } from "react";
 import { Clock3, Plus, Save, X } from "lucide-react";
 import InstrumentSearch from "../../components/InstrumentSearch";
 import DatePicker from "../../components/DatePicker";
-import { ErrorBox, Loading, Modal } from "../../components/UI";
+import { ErrorBox, Loading } from "../../components/UI";
 import { useApi } from "../../lib/api";
 import {
   appendResearchEvent,
@@ -439,16 +439,12 @@ export function CoreEvaluationProgress({ item }: { item: PoolItem }) {
 }
 
 export default function CorePoolEditor({
-  date,
   initialId,
   initialDiscovery,
-  onClose,
   onSaved,
 }: {
-  date: string;
   initialId?: string;
   initialDiscovery?: DiscoveryItem;
-  onClose: () => void;
   onSaved: () => void;
 }) {
   const pool = useApi<PoolResponse>("/core-observation/pool");
@@ -469,89 +465,84 @@ export default function CorePoolEditor({
       : null;
   const missing = !!selected && !!pool.data && !pool.loading && !item;
   return (
-    <Modal title="维护持续观察池" wide onClose={onClose}>
-      <div className="core-pool-editor">
-        <label>
-          当前维护档案
-          <select
-            value={item?.candidate_id || selected}
-            onChange={(e) => {
-              setUseDiscovery(false);
-              setSelected(e.target.value);
-              setSaved("");
-            }}
-          >
-            <option value="">＋ 新增研究候选</option>
-            {pool.data?.items.map((candidate) => (
-              <option
-                key={candidate.candidate_id}
-                value={candidate.candidate_id}
-              >
-                {candidate.name} · {candidate.instrument_id} ·{" "}
-                {lifecycleLabels[candidate.lifecycle]}
-              </option>
-            ))}
-          </select>
-        </label>
-        {useDiscovery && (
-          <button
-            type="button"
-            className="core-text-button"
-            onClick={() => {
-              setUseDiscovery(false);
-              setSelected("");
-            }}
-          >
-            改为手工新增研究候选
-          </button>
-        )}
-        {useDiscovery && item && (
-          <p className="core-warning">
-            该股已有持续档案，下面显示当前真实维护版本。发现建议没有覆盖已有路径、理由或生命周期；需要修改时请明确追加。
-          </p>
-        )}
-        <p className="core-note">
-          这里读取当前维护版本，不改写已冻结的历史快照。观察优先级与核心历史、价格条件、参与资格分别记录。
+    <div className="core-pool-editor">
+      <label>
+        当前维护档案
+        <select
+          value={item?.candidate_id || selected}
+          onChange={(e) => {
+            setUseDiscovery(false);
+            setSelected(e.target.value);
+            setSaved("");
+          }}
+        >
+          <option value="">＋ 新增研究候选</option>
+          {pool.data?.items.map((candidate) => (
+            <option key={candidate.candidate_id} value={candidate.candidate_id}>
+              {candidate.name} · {candidate.instrument_id} ·{" "}
+              {lifecycleLabels[candidate.lifecycle]}
+            </option>
+          ))}
+        </select>
+      </label>
+      {useDiscovery && (
+        <button
+          type="button"
+          className="core-text-button"
+          onClick={() => {
+            setUseDiscovery(false);
+            setSelected("");
+          }}
+        >
+          改为手工新增研究候选
+        </button>
+      )}
+      {useDiscovery && item && (
+        <p className="core-warning">
+          该股已有持续档案，下面显示当前真实维护版本。发现建议没有覆盖已有路径、理由或生命周期；需要修改时请明确追加。
         </p>
-        {item && <CoreEvaluationProgress item={item} />}
-        {pool.loading && <Loading />}
-        {pool.error && <ErrorBox message={pool.error} retry={pool.reload} />}
-        {saved && (
-          <p role="status" className="core-saved">
-            {saved}
-          </p>
-        )}
-        {missing && (
-          <ErrorBox
-            message="当前档案未找到，请重新读取后选择。"
-            retry={pool.reload}
-          />
-        )}
-        {pool.data && !pool.loading && !missing && (
-          <CoreResearchForm
-            key={`${selected}:${item?.revision || 0}:${useDiscovery ? initialDiscovery?.source_fingerprint : "manual"}`}
-            item={item}
-            seed={!item && seed ? seed : undefined}
-            date={date}
-            onReload={pool.reload}
-            onSaved={(id) => {
-              setUseDiscovery(false);
-              if (id) setSelected(id);
-              setSaved(
-                "已保存 · 待系统评估。唯一worker将准备真实行情背景并核验结构，完成后自动更新重点 / 候补 / 风险；无需逐只开启。",
-              );
-              pool.reload();
-              onSaved();
-            }}
-          />
-        )}
-        {item && (
-          <EventHistory
-            key={`${item.candidate_id}:${item.revision}`}
-            item={item}
-          />
-        )}
-      </div>
-    </Modal>
+      )}
+      <p className="core-note">
+        这里读取当前维护版本，不改写已冻结的历史快照。观察优先级与核心历史、价格条件、参与资格分别记录。
+      </p>
+      {item && <CoreEvaluationProgress item={item} />}
+      {pool.loading && <Loading />}
+      {pool.error && <ErrorBox message={pool.error} retry={pool.reload} />}
+      {saved && (
+        <p role="status" className="core-saved">
+          {saved}
+        </p>
+      )}
+      {missing && (
+        <ErrorBox
+          message="当前档案未找到，请重新读取后选择。"
+          retry={pool.reload}
+        />
+      )}
+      {pool.data && !pool.loading && !missing && (
+        <CoreResearchForm
+          key={`${selected}:${item?.revision || 0}:${useDiscovery ? initialDiscovery?.source_fingerprint : "manual"}`}
+          item={item}
+          seed={!item && seed ? seed : undefined}
+          date={pool.data.date}
+          onReload={pool.reload}
+          onSaved={(id) => {
+            setUseDiscovery(false);
+            if (id) setSelected(id);
+            setSaved(
+              "已保存 · 待系统评估。唯一worker将准备真实行情背景并核验结构，完成后自动更新重点 / 候补 / 风险；无需逐只开启。",
+            );
+            pool.reload();
+            onSaved();
+          }}
+        />
+      )}
+      {item && (
+        <EventHistory
+          key={`${item.candidate_id}:${item.revision}`}
+          item={item}
+        />
+      )}
+    </div>
   );
 }

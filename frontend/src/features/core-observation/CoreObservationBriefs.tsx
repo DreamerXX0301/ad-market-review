@@ -108,10 +108,12 @@ export function CoreCandidateBrief({
 }
 
 function BriefMatrix({
+  group,
   items,
   date,
   onSelect,
 }: {
+  group: "main" | "growth" | "retained";
   items: CoreRecord[];
   date: string;
   onSelect?: (symbol: string) => void;
@@ -145,6 +147,7 @@ function BriefMatrix({
                     {onSelect && symbol ? (
                       <button
                         type="button"
+                        id={`core-brief-${date}-${group}-${symbol}`}
                         className="core-text-button"
                         onClick={() => onSelect(symbol)}
                       >
@@ -215,13 +218,17 @@ function BriefMatrix({
 export default function CoreObservationBriefs({
   view,
   initialPeriod,
+  period: controlledPeriod,
+  onPeriod,
   onSelect,
 }: {
   view: CoreObservationView;
   initialPeriod?: CoreBriefingPeriod;
+  period?: CoreBriefingPeriod;
+  onPeriod?: (period: CoreBriefingPeriod) => void;
   onSelect?: (symbol: string) => void;
 }) {
-  const [period, setPeriod] = useState<CoreBriefingPeriod>(
+  const [localPeriod, setLocalPeriod] = useState<CoreBriefingPeriod>(
     initialPeriod ||
       (view.kind === "daily_close"
         ? "after_close"
@@ -229,6 +236,8 @@ export default function CoreObservationBriefs({
           ? "intraday"
           : "next_session"),
   );
+  const period = controlledPeriod || localPeriod;
+  const setPeriod = onPeriod || setLocalPeriod;
   const id = useId();
   const briefing = coreBriefingForView(view);
   const section = briefing?.sections[period];
@@ -304,6 +313,7 @@ export default function CoreObservationBriefs({
         {!!mainboard.length && (
           <BriefMatrix
             key={period}
+            group="main"
             items={mainboard}
             date={view.date}
             onSelect={onSelect}
@@ -314,6 +324,7 @@ export default function CoreObservationBriefs({
             <summary>创业板套利独立观察 · {growth.length}只</summary>
             <BriefMatrix
               key={period}
+              group="growth"
               items={growth}
               date={view.date}
               onSelect={onSelect}
@@ -324,6 +335,7 @@ export default function CoreObservationBriefs({
           <details className="core-brief-retained">
             <summary>已降级核心 · 风险复核 · {retained.length}只</summary>
             <BriefMatrix
+              group="retained"
               items={retained}
               date={view.date}
               onSelect={onSelect}

@@ -3748,6 +3748,7 @@ export function StockDrawer({
   navigation,
   onStep,
   initialChartTool,
+  embedded = false,
 }: {
   id: string;
   asOf?: string;
@@ -3760,6 +3761,7 @@ export function StockDrawer({
   navigation?: StockNavigation;
   onStep?: (direction: -1 | 1) => void;
   initialChartTool?: StockChartTool;
+  embedded?: boolean;
 }) {
   const [loaded, setLoaded] = useState<{
     id: string;
@@ -3875,6 +3877,7 @@ export function StockDrawer({
     exactEntryChecks?.reason,
   );
   useEffect(() => {
+    if (embedded) return;
     if (!capturedFocusRef.current) {
       capturedFocusRef.current = true;
       returnFocusRef.current =
@@ -3915,8 +3918,9 @@ export function StockDrawer({
         }
       });
     };
-  }, []);
+  }, [embedded]);
   useEffect(() => {
+    if (embedded) return;
     const f = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
         // A chart preferences dialog inside this drawer handles its own Escape.
@@ -3929,7 +3933,7 @@ export function StockDrawer({
     };
     document.addEventListener("keydown", f);
     return () => document.removeEventListener("keydown", f);
-  }, [onClose]);
+  }, [embedded, onClose]);
   const headerSummary =
     entryHeaderBoard &&
     entryHeaderBoard.row.instrument_id === id.toUpperCase() &&
@@ -3937,24 +3941,36 @@ export function StockDrawer({
     entryHeaderBoard.row.snapshot_id === detailData?.snapshot_id
       ? entryHeaderBoard.row
       : null;
+  const Frame = embedded ? "section" : "aside";
+  const Details = embedded ? "details" : "div";
   return (
     <div
-      className="drawer-backdrop"
-      onMouseDown={(e) => e.target === e.currentTarget && onClose()}
+      className={embedded ? undefined : "drawer-backdrop"}
+      onMouseDown={
+        embedded ? undefined : (e) => e.target === e.currentTarget && onClose()
+      }
     >
-      <aside
+      <Frame
         ref={drawerRef}
-        className="stock-drawer single-page-stock-frame"
-        role="dialog"
-        aria-modal="true"
+        className={
+          embedded
+            ? "core-chart-reader single-page-stock-frame"
+            : "stock-drawer single-page-stock-frame"
+        }
+        role={embedded ? undefined : "dialog"}
+        aria-modal={embedded ? undefined : true}
         aria-label="个股行情详情"
         data-core-replay={navigation?.observationDate ? "" : undefined}
       >
         {navigation?.observationDate && (
           <div className="core-chart-context">
             <span>核心观察</span>
-            <span>观察日 <time>{navigation.observationDate}</time></span>
-            <span>图表截至 <time>{asOf}</time></span>
+            <span>
+              观察日 <time>{navigation.observationDate}</time>
+            </span>
+            <span>
+              图表截至 <time>{asOf}</time>
+            </span>
           </div>
         )}
         <div className="entry-page-bar">
@@ -4027,7 +4043,9 @@ export function StockDrawer({
               instrumentId={id}
               asOf={asOf || detailData?.data_date}
               isIndex={meta.kind === "index"}
-              showDatedLabels={navigation?.scopeKey.startsWith("core-observation:")}
+              showDatedLabels={navigation?.scopeKey.startsWith(
+                "core-observation:",
+              )}
             />
           )}
           <div className="entry-header-actions">
@@ -4080,9 +4098,14 @@ export function StockDrawer({
               className="link"
               aria-label="查看顶部资料"
               onClick={() =>
-                drawerRef.current
-                  ?.querySelector(".entry-page-scroll")
-                  ?.scrollTo({ top: 0, behavior: "smooth" })
+                embedded
+                  ? drawerRef.current?.scrollIntoView({
+                      block: "start",
+                      behavior: "smooth",
+                    })
+                  : drawerRef.current
+                      ?.querySelector(".entry-page-scroll")
+                      ?.scrollTo({ top: 0, behavior: "smooth" })
               }
             >
               <span className="entry-action-text">↑ 顶部资料</span>
@@ -4105,25 +4128,29 @@ export function StockDrawer({
                 图表
               </span>
             </button>
-            <button
-              className="icon-btn"
-              aria-label="关闭当前详情"
-              onClick={onClose}
-            >
-              <X size={19} />
-            </button>
+            {!embedded && (
+              <button
+                className="icon-btn"
+                aria-label="关闭当前详情"
+                onClick={onClose}
+              >
+                <X size={19} />
+              </button>
+            )}
           </div>
         </div>
         <div
           className="entry-page-scroll"
+          data-document-scroll={embedded ? "" : undefined}
           data-detail-loading={detail.loading || eventReference.loading}
         >
-          <div
+          <Details
             className={
               "drawer-heading" +
               (position && onStep ? " with-stock-navigation" : "")
             }
           >
+            {embedded && <summary>个股资料与自选</summary>}
             <div>
               <div className="eyebrow">个股行情详情</div>
               <div className="stock-title-row">
@@ -4189,17 +4216,27 @@ export function StockDrawer({
                     个股研究
                   </button>
                 )}
-                <button
-                  ref={closeButtonRef}
-                  className="icon-btn"
-                  aria-label="关闭个股详情"
-                  onClick={onClose}
-                >
-                  <X size={22} />
-                </button>
+                {!embedded && (
+                  <button
+                    ref={closeButtonRef}
+                    className="icon-btn"
+                    aria-label="关闭个股详情"
+                    onClick={onClose}
+                  >
+                    <X size={22} />
+                  </button>
+                )}
               </div>
             </div>
-          </div>
+            {embedded && !selectedSnapshot && meta.kind === "stock" && (
+              <StockLimitSummary
+                instrumentId={id}
+                asOf={asOf}
+                showBoardTags={false}
+                onBoardData={setEntryHeaderBoard}
+              />
+            )}
+          </Details>
           <div className="drawer-body">
             <StockEventBaseline state={eventReference} />
             {selectedSnapshot && !noonPreview && (
@@ -4223,7 +4260,8 @@ export function StockDrawer({
               entryFocus
               controlledPeriod={drawerPeriod}
               onPeriodChange={setDrawerPeriod}
-              onBoardPresentation={setEntryHeaderBoard}
+              showStockSummary={!embedded}
+              onBoardPresentation={embedded ? undefined : setEntryHeaderBoard}
               onViewPriceAlerts={onClose}
               initialChartTool={initialChartTool}
               onLoad={(next) => {
@@ -4279,7 +4317,7 @@ export function StockDrawer({
             </Panel>
           </div>
         </div>
-      </aside>
+      </Frame>
     </div>
   );
 }

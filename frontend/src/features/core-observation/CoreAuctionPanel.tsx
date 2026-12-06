@@ -376,11 +376,19 @@ export function CoreAuctionSettingsForm({
       );
       onSaved?.();
     } catch (cause) {
-      setError(
-        cause instanceof Error
-          ? cause.message
-          : "配置未保存，请重新读取后重试。",
-      );
+      if (record(cause).status === 409) {
+        await reload();
+        setError(
+          (message) =>
+            message || "配置版本已变化，已重新读取当前设置。请复核后明确保存。",
+        );
+      } else {
+        setError(
+          cause instanceof Error
+            ? cause.message
+            : "配置未保存，请重新读取后重试。",
+        );
+      }
     } finally {
       setBusy(false);
     }
@@ -390,6 +398,8 @@ export function CoreAuctionSettingsForm({
       <label>
         <input
           type="checkbox"
+          role="switch"
+          aria-label="自动采集核心竞价"
           checked={enabled}
           disabled={busy}
           onChange={(event) => {
@@ -403,7 +413,7 @@ export function CoreAuctionSettingsForm({
             ? current.enabled
               ? "已开启"
               : "已关闭"
-            : "待保存"}
+            : "有未保存的修改"}
         </span>
       </label>
       <p>

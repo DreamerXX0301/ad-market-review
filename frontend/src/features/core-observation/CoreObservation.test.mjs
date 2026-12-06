@@ -50,6 +50,20 @@ const { default: DiscoverySuggestions } = await load(
 const { CoreResearchForm } = await load("./CorePoolEditor.tsx");
 const render = (Component, props) =>
   renderToStaticMarkup(createElement(Component, props));
+const poolReading = await load("./CoreResearchReading.tsx");
+const renderPool = (view, status = "focus", options = {}) => {
+  const candidates = poolReading.coreArchiveCandidates(view);
+  return render(poolReading.CoreHistoricalPool, {
+    view,
+    candidates,
+    filters: { ...poolReading.corePoolInitial, status },
+    onFilters() {},
+    onArchive() {},
+    onShowDirection() {},
+    onShowPool() {},
+    ...options,
+  });
+};
 const visibleText = (html) =>
   html
     .replace(/<[^>]*>/g, "")
@@ -154,12 +168,9 @@ const empty = {
   sampling: { state: "not_enabled", minute_signals_verified: false },
   close_result: null,
 };
-const emptyHtml = render(ui.CoreObservationContent, { view: empty, date: day });
-assert.match(emptyHtml, /持续观察池尚为空/);
-assert.match(emptyHtml, /不会预置历史案例/);
-assert.doesNotMatch(emptyHtml, /九阳|上海电影|600001/);
-assert.doesNotMatch(emptyHtml, /core-tactical-tabs|core-auction-matrix/);
-assert.doesNotMatch(emptyHtml, /core-growth-group|core-session-notice/);
+const emptyHtml = renderPool(empty);
+assert.match(emptyHtml, /没有符合筛选的历史档案/);
+assert.doesNotMatch(emptyHtml, /九阳|上海电影|600001|core-auction-matrix/);
 
 const details = render(ui.CoreCandidateDetails, { candidate, date: day });
 assert.match(details, /证伪条件/);
@@ -415,17 +426,14 @@ const growth = {
   scope: "growth_arbitrage",
   paths: ["emotion"],
 };
-const viewHtml = render(ui.CoreObservationContent, {
-  view: {
-    ...empty,
-    snapshot: { snapshot_id: "test-only" },
-    candidates: [candidate, growth],
-  },
-  date: day,
+const viewHtml = renderPool({
+  ...empty,
+  snapshot: { snapshot_id: "test-only" },
+  candidates: [candidate, growth],
+  research_pool: [candidate, growth],
 });
-assert.match(viewHtml, /主板核心观察/);
+assert.match(viewHtml, /主板核心研究/);
 assert.match(viewHtml, /创业板套利观察/);
-assert.match(viewHtml, /core-growth-group/);
 assert.match(viewHtml, /测试套利样本/);
 
 const directionProps = {
@@ -502,23 +510,34 @@ assert.doesNotMatch(
   />76<\/strong>/,
 );
 
-const sessionHtml = render(ui.CoreObservationContent, {
-  view: {
-    ...empty,
-    date: "2026-11-20",
-    kind: "session_plan",
-    snapshot: {
-      kind: "session_plan",
-      session_date: "2026-11-20",
-      basis_date: day,
-    },
-    candidates: [candidate],
-    close_result: null,
-  },
-  date: "2026-11-20",
+// Editing the current dossier does not add a historical row or lend it a quote.
+const distinctRevision = {
+  ...candidate,
+  revision: candidate.revision + 1,
+  quote: null,
+};
+const onlyFuture = { ...growth, knowledge_date: "2026-11-20" };
+const retainedReading = poolReading.coreArchiveCandidates({
+  ...empty,
+  research_pool: [distinctRevision, onlyFuture],
+  candidates: [candidate, growth],
+  today_pool: [candidate, growth],
 });
-assert.match(sessionHtml, /依据 11-19 收盘/);
-assert.doesNotMatch(sessionHtml, /core-session-notice/);
+assert.deepEqual(retainedReading, [distinctRevision]);
+assert.equal(
+  poolReading.coreArchiveCandidates({
+    ...empty,
+    research_pool: [candidate],
+    candidates: [candidate],
+  })[0].quote.date,
+  day,
+);
+
+const sessionHtml = render(ui.CoreCandidateDetails, {
+  candidate,
+  date: "2026-11-20",
+  basisDate: day,
+});
 assert.match(sessionHtml, /2026-11-19 依据日收盘/);
 assert.doesNotMatch(sessionHtml, /2026-11-20 收盘 · 元|所选日收盘事实/);
 assert.match(
@@ -526,19 +545,14 @@ assert.match(
   /不应提前展示/,
   "a note known on the selected session date is separate from yesterday's quote basis",
 );
-const oldWithCurrentPool = render(ui.CoreObservationContent, {
-  view: {
-    ...empty,
-    date: "2026-11-18",
-    today_pool_date: "2026-11-20",
-    today_pool: [candidate],
-  },
+const oldWithCurrentPool = renderPool({
+  ...empty,
   date: "2026-11-18",
+  today_pool_date: "2026-11-20",
+  today_pool: [candidate],
 });
-assert.match(oldWithCurrentPool, /今日维护档案/);
-assert.match(oldWithCurrentPool, /不加入下方历史候选/);
-assert.match(oldWithCurrentPool, /所选日尚无当时已知的候选/);
-assert.doesNotMatch(oldWithCurrentPool, /测试主板样本研究详情/);
+assert.match(oldWithCurrentPool, /没有符合筛选的历史档案/);
+assert.doesNotMatch(oldWithCurrentPool, /测试主板样本|当前维护档案/);
 const noSnapshotPool = {
   ...empty,
   date: "2026-11-20",
@@ -551,13 +565,9 @@ assert.equal(
   navigationHelper.coreViewChartDate(noSnapshotPool, "2026-11-20", []),
   null,
 );
-const noBasisHtml = render(ui.CoreObservationContent, {
-  view: noSnapshotPool,
-  date: "2026-11-20",
-  onStock() {},
-});
-assert.match(noBasisHtml, /另有 1 只缺依据日行情已折叠/);
-assert.doesNotMatch(noBasisHtml, /core-candidate-button/);
+const noBasisHtml = renderPool(noSnapshotPool, "all");
+assert.match(noBasisHtml, /测试主板样本.*同日报价待核/);
+assert.doesNotMatch(noBasisHtml, /9\.90 元/);
 const withBasis = {
   ...noSnapshotPool,
   basis_snapshot: {
@@ -725,15 +735,15 @@ const discoveredHtml = render(DiscoverySuggestions, {
 assert.match(discoveredHtml, /自动发现来源记录/);
 assert.match(discoveredHtml, /原始发现记录/);
 assert.match(discoveredHtml, /原始发现依据日.*2026-11-19/);
-assert.match(discoveredHtml, /补充观察（可选）/);
+assert.match(discoveredHtml, /补充候选/);
 assert.doesNotMatch(discoveredHtml, /确认后才纳入|仍需明确保存/);
-assert.match(discoveredHtml, /可预填 2026-11-20 补充记录/);
+assert.match(discoveredHtml, /来源指纹.*test-only-source-fingerprint/);
 const oldDiscoveryHtml = render(DiscoverySuggestions, {
   view: discoveryView,
   date: "2026-11-18",
   onAdopt() {},
 });
-assert.doesNotMatch(oldDiscoveryHtml, /测试主板样本|补充观察（可选）/);
+assert.doesNotMatch(oldDiscoveryHtml, /测试主板样本|补充候选/);
 const maintainedHtml = render(DiscoverySuggestions, {
   view: {
     ...discoveryView,
@@ -743,9 +753,9 @@ const maintainedHtml = render(DiscoverySuggestions, {
   onAdopt() {},
   onMaintain() {},
 });
-assert.match(maintainedHtml, /查看持续档案/);
+assert.match(maintainedHtml, /打开当前维护档案/);
 assert.match(maintainedHtml, /退出重点/);
-assert.doesNotMatch(maintainedHtml, /补充观察（可选）/);
+assert.doesNotMatch(maintainedHtml, /补充候选/);
 let savedByRender = false;
 const prefilledHtml = render(CoreResearchForm, {
   seed: helper.discoverySeed(suggestion, "2026-11-20"),
@@ -780,20 +790,16 @@ const summaryCandidate = {
   },
 };
 assert.equal(helper.candidateStage(summaryCandidate).code, "unknown");
-const summaryHtml = render(ui.CoreObservationContent, {
-  view: {
+const summaryHtml = renderPool(
+  {
     ...empty,
     observation_summary: [summaryCandidate],
-    research_pool: [],
+    research_pool: [summaryCandidate],
   },
-  date: day,
-});
-assert.match(summaryHtml, /另有 1 只缺依据日行情已折叠/);
-assert.match(summaryHtml, /未留存当日有效日线/);
-assert.doesNotMatch(
-  summaryHtml,
-  /core-candidate-button|data-stage="focus"|报价未知/,
+  "all",
 );
+assert.match(summaryHtml, /同日报价待核/);
+assert.doesNotMatch(summaryHtml, /data-stage="focus"|报价未知/);
 
 const queue = Array.from({ length: 10 }, (_, index) => ({
   ...candidate,
@@ -818,19 +824,12 @@ assert.deepEqual(
   queueBefore,
   "view filtering cannot modify the frozen pool",
 );
-const queueHtml = render(ui.CoreObservationContent, {
-  view: {
-    ...empty,
-    candidates: queue,
-    snapshot: { snapshot_id: "test-focus-only", kind: "daily_close" },
-  },
-  date: day,
+const queueHtml = renderPool({
+  ...empty,
+  candidates: queue,
+  research_pool: queue,
 });
-assert.equal(
-  (queueHtml.match(/class="core-candidate-button"/g) || []).length,
-  5,
-);
-assert.match(queueHtml, /查看全部候选 \/ 风险/);
+assert.equal((queueHtml.match(/id="core-history-/g) || []).length, 8);
 assert.equal((details.match(/role="tab"/g) || []).length, 6);
 assert.equal((details.match(/role="tabpanel"/g) || []).length, 6);
 assert.equal((details.match(/role="tabpanel"[^>]*hidden=""/g) || []).length, 5);
@@ -974,22 +973,12 @@ const actualDailyHtml =
 assert.match(actualDailyHtml, /市场环境/);
 assert.match(actualDailyHtml, /不是主板专属统计/);
 assert.match(actualDailyHtml, /观察与否定要点/);
-const actualSessionHtml = render(ui.CoreObservationContent, {
-  view: {
-    ...engineRun.session,
-    kind: "session_plan",
-    snapshot: {
-      kind: "session_plan",
-      basis_date: day,
-      session_date: "2026-11-20",
-      snapshot_id: "test-session-only",
-    },
-  },
+const actualSessionHtml = render(ui.CoreCandidateDetails, {
+  candidate: engineRun.session.candidates[0],
+  basisDate: day,
   date: "2026-11-20",
-  initialPoolStatus: "all",
 });
 assert.match(actualSessionHtml, /2026-11-19 依据日收盘/);
-assert.match(actualSessionHtml, /依据 11-19 收盘/);
 assert.doesNotMatch(actualSessionHtml, /2026-11-20 收盘 · 元/);
 // Render the system-written three-period briefing from the real reducer.
 const briefs = await load("./CoreObservationBriefs.tsx");
@@ -1093,7 +1082,8 @@ assert.match(
 );
 const disclosedContent = render(ui.CoreSessionArchive, {
   view: dailyDirectionView,
-  dates: [],
+  period: "after_close",
+  onPeriod() {},
 });
 assert.match(disclosedContent, /当日正式收盘投影/);
 assert.match(disclosedContent, /core-brief-matrix/);
@@ -1208,10 +1198,10 @@ const backgroundView = {
 assert.equal(helper.coreResearchBackground(backgroundView).basis_date, day);
 const backgroundHtml =
   render(ui.CoreDirectionOverview, { view: backgroundView }) +
-  render(ui.CoreObservationContent, {
+  render(ui.CoreCandidateDetails, {
     view: backgroundView,
+    candidate: backgroundCandidate,
     date: backgroundDay,
-    initialPoolStatus: "all",
   });
 assert.match(backgroundHtml, /2026-11-19 收盘依据/);
 assert.match(backgroundHtml, /2026-11-19收盘依据 · 2026-11-20观察/);
@@ -1240,10 +1230,7 @@ const backgroundHistorical = {
   observation_summary: [backgroundCandidate],
 };
 assert.equal(helper.coreResearchBackground(backgroundHistorical), null);
-const backgroundHistoryHtml = render(ui.CoreObservationContent, {
-  view: backgroundHistorical,
-  date: day,
-});
+const backgroundHistoryHtml = renderPool(backgroundHistorical, "all");
 assert.doesNotMatch(
   backgroundHistoryHtml,
   /9\.90|\+12\.34%|\+34\.56%|最新收盘研究背景/,
@@ -1252,10 +1239,7 @@ const futureBackground = structuredClone(backgroundView);
 futureBackground.research_background.basis_date = "2026-11-21";
 assert.equal(helper.coreResearchBackground(futureBackground), null);
 assert.doesNotMatch(
-  render(ui.CoreObservationContent, {
-    view: futureBackground,
-    date: backgroundDay,
-  }),
+  renderPool(futureBackground, "all"),
   /9\.90|\+12\.34%|\+34\.56%|最新收盘研究背景/,
 );
 assert.doesNotMatch(
@@ -1267,15 +1251,16 @@ assert.doesNotMatch(
   /9\.90|\+12\.34%|\+34\.56%/,
 );
 assert.doesNotMatch(
-  render(ui.CoreObservationContent, { view: backgroundView, date: day }),
+  renderPool({ ...backgroundView, date: day }, "all"),
   /9\.90|\+12\.34%|\+34\.56%/,
 );
 const unanchoredMetrics = structuredClone(backgroundView);
 unanchoredMetrics.research_background.candidates[0].facts.basis_date =
   "2026-11-18";
 assert.doesNotMatch(
-  render(ui.CoreObservationContent, {
+  render(ui.CoreCandidateDetails, {
     view: unanchoredMetrics,
+    candidate: backgroundCandidate,
     date: backgroundDay,
   }),
   /\+12\.34%|\+34\.56%/,
@@ -1336,45 +1321,19 @@ assert.equal(
   helper.focusedCandidates(evaluated, Infinity)[0].name,
   "评估样本6",
 );
-const compactEvaluated = render(ui.CoreObservationContent, {
-  view: evaluatedView,
-  date: day,
-});
+const evaluatedPool = {
+  ...evaluatedView,
+  research_pool: evaluatedView.candidates,
+};
+const expandedEvaluated = renderPool(evaluatedPool);
+assert.equal((expandedEvaluated.match(/id="core-history-/g) || []).length, 7);
+const fullEvaluated = renderPool(evaluatedPool, "all");
+assert.equal((fullEvaluated.match(/id="core-history-/g) || []).length, 9);
 assert.equal(
-  (compactEvaluated.match(/class="core-candidate-button"/g) || []).length,
-  5,
-);
-assert.ok(compactEvaluated.includes("展开全部7只重点"));
-const expandedEvaluated = render(ui.CoreObservationContent, {
-  view: evaluatedView,
-  date: day,
-  initialExpandedFocus: true,
-});
-assert.equal(
-  (expandedEvaluated.match(/class="core-candidate-button"/g) || []).length,
-  7,
-);
-const fullEvaluated = render(ui.CoreObservationContent, {
-  view: evaluatedView,
-  date: day,
-  initialPoolStatus: "all",
-});
-assert.equal(
-  (fullEvaluated.match(/class="core-candidate-button"/g) || []).length,
-  9,
-);
-assert.ok(fullEvaluated.includes("本档分钟上限5只；仍保留完整评估。"));
-assert.equal(
-  (
-    render(ui.CoreObservationContent, {
-      view: evaluatedView,
-      date: day,
-      initialPoolStatus: "risk",
-    }).match(/class="core-candidate-button"/g) || []
-  ).length,
+  (renderPool(evaluatedPool, "risk").match(/id="core-history-/g) || []).length,
   1,
 );
-assert.ok(fullEvaluated.includes("搜索持续池"));
+assert.ok(fullEvaluated.includes("查找历史档案"));
 const { CoreEvaluationProgress } = await load("./CorePoolEditor.tsx");
 const manualPending = {
   ...candidate,
@@ -1464,9 +1423,9 @@ assert.equal(
 assert.ok(
   fullEvaluated.includes("10.80") &&
     fullEvaluated.includes("+8.00%") &&
-    fullEvaluated.includes("2026-11-19 收盘价"),
+    fullEvaluated.includes("11-19 正式收盘"),
 );
-assert.ok(backgroundHtml.includes("2026-11-19 依据价"));
+assert.ok(backgroundHtml.includes("2026-11-19 收盘依据"));
 assert.equal(helper.signalTone("repair", "daily_observed"), "positive");
 assert.equal(helper.signalTone("stabilization", "not_observed"), "negative");
 assert.equal(helper.signalTone("repair", "unconfirmed"), "caution");
@@ -1710,35 +1669,18 @@ const layoutView = {
   today: day,
   intraday_5m: intraday,
 };
-const liveLayout = render(ui.CoreObservationContent, {
+const liveLayout = render(ui.CoreSessionArchive, {
   view: { ...layoutView, kind: "session_plan" },
-  date: day,
+  period: "intraday",
+  onPeriod() {},
 });
-assert.match(liveLayout, /^<section class="core-intraday-board"/);
-assert.doesNotMatch(liveLayout, /class="core-intraday-recap"/);
-const closedLayout = render(ui.CoreObservationContent, {
-  view: { ...layoutView, kind: "daily_close", today: "2026-11-20" },
+assert.match(liveLayout, /core-intraday-board.*已触发 1/);
+assert.match(liveLayout, /采样与执行回执/);
+const closedLayout = render(ui.CoreCandidateDetails, {
+  candidate: layoutCandidate,
   date: day,
-  onMaintain() {},
+  view: { ...layoutView, kind: "daily_close" },
 });
-assert.match(
-  closedLayout,
-  /^<details class="core-intraday-recap"><summary>.*当日盘中 5 分钟采样复盘.*采样 1 只 · 曾触发 1 只/,
-);
-assert.match(
-  closedLayout,
-  /<select aria-label="筛选研究方向">.*>测试方向 \(1\)<\/option>/,
-);
-const sidebar = closedLayout.split("</aside>")[0];
-assert.match(
-  sidebar,
-  /core-candidate-card.*core-candidate-identity.*core-candidate-quote.*修复保持/,
-);
-assert.doesNotMatch(
-  sidebar,
-  /core-classification-details|core-candidate-evaluation|完整行业 \/ 概念/,
-);
-assert.doesNotMatch(closedLayout, /未确认特殊板况|core-participation/);
 assert.match(
   closedLayout,
   /core-detail-classification.*class="core-classification-details"[^]*?>\+2<\/summary>/,
@@ -1747,13 +1689,13 @@ assert.match(
   closedLayout,
   /<details class="core-extra-metrics core-metric-summary"><summary>收益与年内板况.*近30交易日.*年内收盘涨停.*年内涨幅.*主判断与关键价位.*修复保持.*关键保持位.*16\.80 元.*观察收盘是否守住保持位.*失效 \/ 防守位.*16\.30 元/,
 );
-assert.doesNotMatch(closedLayout, /core-tactical-tabs|核心竞价设置/);
 const sessionsLayout = render(ui.CoreSessionArchive, {
   view: { ...layoutView, kind: "session_plan" },
-  dates: [],
+  period: "next_session",
+  onPeriod() {},
 });
 assert.match(sessionsLayout, /当日观察计划.*重点股 09:25 竞价对照.*16\.80/);
-assert.match(sessionsLayout, /留存执行回执/);
+assert.doesNotMatch(sessionsLayout, /core-intraday-board/);
 const differentDirections = {
   ...evaluatedView,
   candidates: [
@@ -1768,29 +1710,20 @@ const differentDirections = {
     },
   ],
 };
-const focusOnly = render(ui.CoreObservationContent, {
-  view: differentDirections,
-  date: day,
-});
-assert.match(focusOnly, /机器人 \(2\)<\/option>/);
-assert.doesNotMatch(focusOnly, />百货零售 \(1\)<\/option>|core-growth-group/);
-const allCandidates = render(ui.CoreObservationContent, {
-  view: differentDirections,
-  date: day,
-  initialPoolStatus: "all",
-});
+const allCandidates = renderPool(
+  { ...differentDirections, research_pool: differentDirections.candidates },
+  "all",
+);
+assert.match(allCandidates, /机器人 \(2\)<\/option>/);
 assert.match(allCandidates, /百货零售 \(1\)<\/option>/);
-assert.equal(
-  (allCandidates.match(/class="core-candidate-button"/g) || []).length,
-  3,
-);
-assert.match(
-  allCandidates,
-  /另有 1 只缺依据日行情已折叠.*测试数据：依据日停牌/,
-);
+assert.equal((allCandidates.match(/id="core-history-/g) || []).length, 4);
+assert.match(allCandidates, /测试数据：依据日停牌.*同日报价待核/);
 
-const { CoreFrozenEvidence, CoreJudgmentConditions, coreMinuteReading } =
-  await load("./CoreObservationOverview.tsx");
+const {
+  default: Overview,
+  CoreJudgmentConditions,
+  coreMinuteReading,
+} = await load("./CoreObservationOverview.tsx");
 const basisDay = "2026-11-18";
 const sharedJudgment = {
   ...nextSystemItem.primary_judgment,
@@ -1880,10 +1813,10 @@ assert.doesNotMatch(rendered, /名单样本4|测试主板样本|竞价与自动�
 assert.equal(rendered.match(/18\.45/g).length, 1);
 assert.match(
   rendered,
-  /正式收盘暂缺.*11:29 采样档.*18\.32 元.*结构待核.*11-18 冻结参照.*18\.45 元.*18\.68 元.*下次核验.*待本日正式收盘发布/,
+  /正式收盘暂缺.*11-18 冻结参照.*18\.45 元.*11:29 采样档.*18\.32 元.*结构待核.*下一步.*待本日正式收盘发布/,
 );
 assert.match(rendered, /收复前高.*\+1\.10%/);
-assert.doesNotMatch(rendered, /转入日线修复观察/);
+assert.doesNotMatch(rendered, /转入日线修复观察|18\.68 元/);
 assert.match(rendered, /缺冻结竞价参考 · 当日正式收盘暂缺 · 下一交易日待核/);
 assert.doesNotMatch(
   initial,
@@ -1922,7 +1855,7 @@ const closed = visibleText(
 );
 assert.match(
   closed,
-  /历史回看.*冻结依据 2026-11-18.*前日冻结样本.*名单样本0.*名单样本3.*回看 11-19.*11-19 正式收盘.*18\.18 元.*-2\.68%.*公司行动留存不足.*11-18 冻结参照.*18\.45 元.*原条件.*完整收盘 > 此价.*≤ 此价.*下次核验.*补齐同日完整日线后重评/,
+  /历史回放.*冻结依据 2026-11-18.*前日冻结样本.*名单样本0.*名单样本3.*正式收盘.*当日判断待核.*11-19 正式日线.*18\.18 元.*-2\.68%.*11-18 冻结参照.*18\.45 元.*原条件.*下一步.*补齐同日完整日线后重评/,
 );
 assert.equal(closed.match(/18\.45/g).length, 1);
 assert.doesNotMatch(closed, /待本日正式收盘发布|18\.32 元.*失守/);
@@ -1945,7 +1878,7 @@ assert.match(
   visibleText(
     renderWorkspace({ ...layoutView, overview: conditionalAfterClose }),
   ),
-  /18\.45 元.*下次核验 · 11-20.*18\.25 元/,
+  /18\.45 元.*下一步 · 11-20.*18\.25 元/,
 );
 
 const wrongCloseDate = structuredClone(afterClose);
@@ -1957,48 +1890,37 @@ const unknown = visibleText(
 );
 assert.match(
   unknown,
-  /本股正式收盘报价缺档.*未见匹配采样.*18\.45 元.*缺本股本日正式报价/,
+  /本股正式收盘报价缺档.*18\.45 元.*未见匹配采样.*缺本股本日正式报价/,
 );
 assert.doesNotMatch(unknown, /18\.18 元|18\.32 元/);
 
-const evidenceSections = (item) =>
-  Array.from(
-    render(CoreFrozenEvidence, { item, date: day }).matchAll(
-      /<section>(.*?)<\/section>/gs,
-    ),
-    ([, body]) => visibleText(body),
-  );
-const [frozenBasis, , , formalClose] = evidenceSections(afterClose.items[0]);
-assert.match(
-  frozenBasis,
-  /2026-11-18 冻结名单依据.*完整收盘参照 · 18\.45 元.*2026-11-17 形成/,
+const condition = visibleText(
+  render(Overview, {
+    overview: afterClose,
+    evidence: "condition",
+    actions: {},
+    onSelect() {},
+    onEvidence() {},
+    mobileOpen: false,
+    onMobileOpen() {},
+  }),
 );
-assert.equal(frozenBasis.match(/18\.45/g).length, 1);
+assert.equal(condition.match(/18\.45/g).length, 1);
+assert.equal(condition.match(/18\.18/g).length, 1);
+assert.match(condition, /原冻结条件.*参照形成日 2026-11-17/);
 assert.match(
-  frozenBasis,
-  /后续完整收盘继续高于此价，保留本轮修复保持观察。.*后续完整收盘回到此价及以下，取消本轮修复保持判断；旧失败仍留档。/,
+  condition,
+  /后续完整收盘继续高于此价.*回到此价及以下.*保留本轮修复保持观察|后续完整收盘继续高于此价.*保留本轮修复保持观察.*回到此价及以下/,
 );
-assert.doesNotMatch(frozenBasis, /18\.18/);
-assert.match(
-  formalClose,
-  /2026-11-19 当日正式收盘结果.*18\.18 元.*当日收盘走弱，承接待核。/,
-);
-assert.doesNotMatch(formalClose, /18\.45|取消本轮修复保持判断/);
-const [priorToClose] = evidenceSections(rosterStock);
-assert.match(priorToClose, /18\.45 元.*保留本轮修复保持观察/);
-const [missingFrozenBasis] = evidenceSections({
-  ...afterClose.items[0],
-  basis_candidate: candidate,
-});
-assert.doesNotMatch(missingFrozenBasis, /18\.45|18\.18|完整收盘参照/);
-
+assert.match(condition, /同口径比较待核/);
+assert.doesNotMatch(condition, /收盘未守住原条件/);
 const absent = visibleText(
   renderWorkspace({
     ...layoutView,
     overview: { ...overview, items: [], reason: "未核相邻日历" },
   }),
 );
-assert.match(absent, /未核相邻日历.*研究池与档案.*时段资料与快照/);
+assert.match(absent, /时段资料与快照.*未核相邻日历.*研究池与档案/);
 assert.doesNotMatch(absent, /18\.45|测试主板样本/);
 
 const missingMinute = { ...rosterStock, intraday: { state: "missing" } };

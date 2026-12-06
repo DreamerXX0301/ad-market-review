@@ -12,7 +12,9 @@ export function focusEntrySection(
   if (behavior === "smooth") target.focus({ preventScroll: true });
   if (window.matchMedia("(prefers-reduced-motion: reduce)").matches)
     behavior = "auto";
-  const scroller = target.closest<HTMLElement>(".entry-page-scroll");
+  const scroller = target.closest<HTMLElement>(
+    ".entry-page-scroll:not([data-document-scroll])",
+  );
   if (scroller) {
     const top = toTop
       ? 0
@@ -53,7 +55,9 @@ export function useSinglePageEntry(
     if (!enabled || !root.current || !stage.current) return;
     const chart = root.current,
       anchor = stage.current;
-    const scroller = chart.closest<HTMLElement>(".entry-page-scroll");
+    const scroller = chart.closest<HTMLElement>(
+      ".entry-page-scroll:not([data-document-scroll])",
+    );
     const header =
       !scroller &&
       chart.closest(".app-main")?.querySelector<HTMLElement>(".topbar");
@@ -128,10 +132,11 @@ export function useSinglePageEntry(
       firstFrame = requestAnimationFrame(() => {
         secondFrame = requestAnimationFrame(() => {
           if (disposed || done || userMoved || !settled()) return;
-          focusEntrySection(
-            showToolsInitially ? controls.current || anchor : anchor,
-            "auto",
-          );
+          if (!chart.closest("[data-document-scroll]"))
+            focusEntrySection(
+              showToolsInitially ? controls.current || anchor : anchor,
+              "auto",
+            );
           done = true;
           anchor.dataset.entryAnchor = "positioned";
           trackScroll();

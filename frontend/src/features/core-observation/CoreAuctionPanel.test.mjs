@@ -55,7 +55,7 @@ globalThis.__coreAuctionHooks = {
   },
   async api(path, options) {
     calls.push([path, options]);
-    return typeof response === "function" ? response() : response;
+    return typeof response === "function" ? response(path, options) : response;
   },
 };
 const modules = {
@@ -165,8 +165,10 @@ assert.equal(button(tree, "保存核心竞价设置").props.disabled, true);
 
 checkbox(tree).props.onChange({ target: { checked: false } });
 tree = render();
-response = () => {
-  throw Object.assign(new Error("配置已变化，请重新读取"), { status: 409 });
+response = (_path, init) => {
+  if (init?.method === "PUT")
+    throw Object.assign(new Error("配置已变化，请重新读取"), { status: 409 });
+  return { ...settings, enabled: false, revision: 4, auction_revision: 5 };
 };
 await button(tree, "保存核心竞价设置").props.onClick();
 assert.equal(writes().length, 2);
@@ -176,16 +178,12 @@ assert.deepEqual(JSON.parse(writes()[1][1].body), {
   expected_auction_revision: 4,
 });
 tree = render();
-assert.ok(content(tree).includes("配置已变化，请重新读取"));
-assert.equal(
-  calls.length,
-  2,
-  "a conflict cannot silently retry with a new authorization revision",
-);
-response = { ...settings, enabled: false, revision: 4, auction_revision: 5 };
-await button(tree, "读取当前设置").props.onClick();
+assert.ok(content(tree).includes("已重新读取当前设置"));
 assert.equal(calls.length, 3);
-assert.equal(calls[2][1], undefined, "explicit refresh is GET-only");
+assert.equal(calls[2][1], undefined, "a conflict may refresh by GET only");
+await button(tree, "读取当前设置").props.onClick();
+assert.equal(calls.length, 4);
+assert.equal(calls[3][1], undefined, "explicit refresh is GET-only");
 tree = render();
 assert.equal(checkbox(tree).props.checked, false);
 assert.equal(writes().length, 2);
