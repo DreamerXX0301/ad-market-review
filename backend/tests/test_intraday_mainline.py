@@ -324,6 +324,65 @@ def test_bound_reader_turns_replay_retries_into_one_record_and_never_writes(monk
         assert conn.execute('SELECT count(*) FROM intraday_mainline_participants').fetchone()[0] == 1
 
 
+def test_direction_sorts_frozen_member_changes_before_paging(isolated_mainline):
+    original = frame(DAYS[0], '1400')['point']
+    selected = frame(DAYS[1], '1430')['point']
+    state, observation = new_round()
+    key = 'fuyao:concept:fixture'
+    round_id = state['round_id']
+    fillers = [f'001{i:03}.SZ' for i in range(54)]
+    members = {
+        A: (original, -3.2), B: (selected, 7.99), C: (original, 7.99),
+        D: (selected, 10.14), E: (original, 0), F: (original, 1.90),
+        '002001.SZ': (original, -0.1), '002002.SZ': (original, None),
+        '002003.SZ': (original, float('inf')),
+        **{code: (selected, 2) for code in fillers},
+    }
+    participants = {
+        code: {'instrument_id': code, 'name': code, 'first_at': first, 'last_at': first,
+               'role': 'follower', 'same_slot_ratio': 1.6, 'change_pct': change,
+               'proofs': [{'role': 'follower', 'at': first}]}
+        for code, (first, change) in members.items()
+    }
+    participants['002004.SZ'] = {**participants[A], 'instrument_id': '002004.SZ',
+                                 'name': '002004.SZ'}
+    del participants['002004.SZ']['change_pct']
+    stored = json.loads(mainline.dumps(participants))
+    blob, sha = mainline._pack_blob(participants)
+    direction = {
+        'topic': {'key': key, 'name': '合成方向'}, 'round': dict(state, next_check=None),
+        'observation': observation,
+        'events': [], 'last_change': None, 'participants_sha256': sha,
+        'representatives': [state['members'][A]],
+    }
+    with isolated_mainline() as conn:
+        conn.execute('INSERT INTO intraday_mainline_participants VALUES (?,?)', (sha, blob))
+        for point in (original, selected):
+            day, slot, snapshot_id = point['date'], point['slot'], point['snapshot_id']
+            ordinal = sources.SLOTS.index(slot)
+            scope = (mainline.VERSION, day, ordinal)
+            conn.execute('INSERT INTO intraday_mainline_frame VALUES (?,?,?,?,?,?,?,?,?,?)',
+                         (*scope, slot, snapshot_id, 'a' * 64, point['available_at'], 1,
+                          *mainline._pack({'point': point}, mainline.MAX_FRAME)))
+            conn.execute('INSERT INTO intraday_mainline_direction VALUES (?,?,?,?,?,?,?,?,?,?,?,?)',
+                         (*scope, key, direction['topic']['name'], round_id, state['status'], 0, 0, sha,
+                          *mainline._pack_blob(direction)))
+
+    expected = [D, C, B, *fillers, F, E, '002001.SZ', A, '002002.SZ', '002003.SZ', '002004.SZ']
+    for point in (original, selected):
+        for page in (1, 2, 3, 4):
+            detail = mainline.read_direction(point['date'], point['slot'], point['snapshot_id'], key,
+                                             round_id if page > 1 else None, page, 1)
+            assert detail['point'] == detail['evidence_point'] == point
+            assert detail['round']['round_id'] == round_id
+            assert detail['direction']['representatives'] == direction['representatives']
+            assert detail['member_count'] == len(expected)
+            assert detail['member_limit'] == 30 and detail['page'] == page
+            assert detail['members'] == [
+                {**stored[code], 'affiliations': []} for code in expected[(page - 1) * 30:page * 30]
+            ]
+
+
 def test_full_frame_replay_uses_original_sources_and_keeps_previous_rule_frames(monkeypatch, isolated_mainline):
     day = DAYS[1]
     slots = ['1000', '1030', '1100']

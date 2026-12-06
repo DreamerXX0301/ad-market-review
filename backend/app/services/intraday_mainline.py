@@ -4,6 +4,7 @@ from hashlib import sha256
 import gzip
 import io
 import json
+from math import isfinite
 
 from fastapi import HTTPException
 
@@ -615,6 +616,12 @@ def _affiliations(catalog, symbols):
     return result
 
 
+def _member_order(stock):
+    change = stock.get('change_pct')
+    known = type(change) is int or (isinstance(change, float) and isfinite(change))
+    return (not known, -change if known else 0, stock['first_at']['available_at'], stock['instrument_id'])
+
+
 def read_direction(day, slot, snapshot_id, key, round_id, page, event_page):
     member_limit, event_limit = 30, 6
     with connect() as conn:
@@ -670,7 +677,7 @@ def read_direction(day, slot, snapshot_id, key, round_id, page, event_page):
             if original:
                 participants_sha = _unpack_direction(original)['participants_sha256']
         participants = _participants(conn, participants_sha)
-    entries = sorted(participants.values(), key=lambda stock: (stock['first_at']['available_at'], stock['instrument_id']))
+    entries = sorted(participants.values(), key=_member_order)
     members = entries[(page - 1) * member_limit:page * member_limit]
     links = _affiliations(_unpack(catalog_row, MAX_MEMBERSHIP) or {}, {stock['instrument_id'] for stock in members})
     events = [event for row in marks for event in _unpack_direction(row)['events']]

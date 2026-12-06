@@ -37,7 +37,7 @@ type Stock = {
   role: string;
   first_at: Point;
   last_at: Point;
-  change_pct: number;
+  change_pct?: number | null;
   same_slot_ratio: number;
   independent?: boolean;
   under_review?: string;
@@ -487,7 +487,9 @@ function StockButton({
   );
 }
 
-function PriceChange({ value }: { value: number }) {
+function PriceChange({ value }: { value?: number | null }) {
+  if (typeof value !== "number" || !Number.isFinite(value))
+    return <span className="muted">待核</span>;
   return (
     <span
       className="mainline-number"
@@ -609,13 +611,16 @@ function MemberList({
 }) {
   if (!detail.members.length)
     return <p className="muted">本轮暂未形成逐股证据。</p>;
+  const changeLabel = "留档涨跌幅（从高到低）";
   return (
     <table className="mainline-members">
       <thead>
         <tr>
           <th scope="col">证券</th>
           <th scope="col">角色 / 响应</th>
-          <th scope="col">留档涨跌幅</th>
+          <th scope="col" aria-sort="descending">
+            {changeLabel}
+          </th>
           <th scope="col">最近响应</th>
           <th scope="col">归属与证明</th>
         </tr>
@@ -647,7 +652,7 @@ function MemberList({
                 </small>
               )}
             </td>
-            <td data-label="留档涨跌幅">
+            <td data-label={changeLabel}>
               <PriceChange value={stock.change_pct} />
               <small>同档额比 {stock.same_slot_ratio.toFixed(2)}</small>
             </td>
