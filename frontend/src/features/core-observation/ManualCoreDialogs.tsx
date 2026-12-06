@@ -333,11 +333,13 @@ function ManualSettingSwitch({
 }
 
 export function ManualSettingsDialog({
+  date,
   today,
   pool,
   settingsRead,
   onClose,
 }: {
+  date: string;
   today: string;
   pool: ManualPool | null;
   settingsRead: ReturnType<typeof useApi<ManualSettings>>;
@@ -362,6 +364,7 @@ export function ManualSettingsDialog({
           {pool ? `${pool.items.length}/${pool.capacity} 只` : "尚未读取"} ·
           上海今日 {today || "待核验"}
         </p>
+        {date && date !== today && <p>页面观察日 {date}</p>}
         {!settings?.sampling_reason &&
           !settings?.auction_reason &&
           settings?.selection_reason && (

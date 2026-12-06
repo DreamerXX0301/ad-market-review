@@ -666,6 +666,7 @@ export default function ManualCoreObservation({
       )}
       {dialog === "settings" && (
         <ManualSettingsDialog
+          date={date}
           today={today}
           pool={pool}
           settingsRead={settingsRead}
