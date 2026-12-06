@@ -1,0 +1,739 @@
+import { useState } from "react";
+import {
+  ChevronDown,
+  ChevronRight,
+  Ellipsis,
+  Pencil,
+  Trash2,
+} from "lucide-react";
+import { num, percent } from "../../lib/format";
+import {
+  groupFirstPositive,
+  knownNumber,
+  manualStatus,
+  manualTime,
+  memberInGroup,
+} from "./coreManualApi";
+import type {
+  ManualCoverage,
+  ManualGroup,
+  ManualGroupSelection,
+  ManualItem,
+  ManualMember,
+  ManualSession,
+} from "./coreManualApi";
+import type { PoolEditor } from "./ManualCoreDialogs";
+
+export function ManualState({
+  title,
+  reason,
+  children,
+}: {
+  title: string;
+  reason?: string | null;
+  children?: React.ReactNode;
+}) {
+  return (
+    <div className="manual-core-state">
+      <strong>{title}</strong>
+      {reason && <p>{reason}</p>}
+      {children}
+    </div>
+  );
+}
+
+export function ManualCoverageLine({
+  coverage,
+}: {
+  coverage?: ManualCoverage | null;
+}) {
+  if (!coverage) return <>报价覆盖待核验</>;
+  return (
+    <>
+      报价 {coverage.observed}/{coverage.expected ?? "待核"}
+    </>
+  );
+}
+
+function QuoteChange({ value }: { value?: number | null }) {
+  const kind = !knownNumber(value)
+    ? "unknown"
+    : value > 0
+      ? "up"
+      : value < 0
+        ? "down"
+        : "flat";
+  return (
+    <span className="manual-core-quote" data-kind={kind}>
+      {kind === "unknown" ? "待核" : percent(value)}
+    </span>
+  );
+}
+
+function memberLabels(member: ManualMember, names: Map<string, string>) {
+  return member.group_ids
+    .map((id) => names.get(id))
+    .filter(Boolean)
+    .join("、");
+}
+
+type StockAction = (id: string, origin: string) => void;
+
+export function ManualMembers({
+  members,
+  market,
+  groups,
+  chartDate,
+  onChart,
+  onEdit,
+  onStart,
+}: {
+  members: ManualMember[];
+  market?: ManualItem[];
+  groups: ManualGroup[];
+  chartDate: string | null;
+  onChart: StockAction;
+  onEdit?: (editor: PoolEditor) => void;
+  onStart?: () => void;
+}) {
+  const quotes = new Map(market?.map((row) => [row.instrument_id, row]));
+  const names = new Map(groups.map((group) => [group.id, group.name]));
+  if (!members.length)
+    return (
+      <ManualState
+        title="这个分组暂无股票"
+        reason={
+          onStart
+            ? "搜索本地 A 股，添加时可同时选择多个分组。"
+            : "所选日期与分组没有成员记录。"
+        }
+      >
+        {onStart && (
+          <button type="button" className="btn primary" onClick={onStart}>
+            搜索添加
+          </button>
+        )}
+      </ManualState>
+    );
+  return (
+    <div className="manual-core-members">
+      <div
+        className="manual-core-member-grid manual-core-list-labels"
+        aria-hidden="true"
+      >
+        <span>股票</span>
+        <span className="manual-core-member-groups">所属分组</span>
+        <span>最新留档</span>
+        <span>首见档</span>
+        <span>操作</span>
+      </div>
+      <ul aria-label="分组股票">
+        {members.map((member) => {
+          const quote = quotes.get(member.instrument_id);
+          const observation = manualTime(quote?.sampled_at);
+          const first = manualTime(quote?.first_positive_slot);
+          const origin = `manual-member-chart-${member.instrument_id}`;
+          return (
+            <li key={member.instrument_id}>
+              <div className="manual-core-member-grid">
+                <div className="manual-core-stock">
+                  <strong>{member.name}</strong>
+                  <small>{member.instrument_id}</small>
+                </div>
+                <span className="manual-core-member-groups">
+                  {memberLabels(member, names) || "未分组"}
+                </span>
+                <div
+                  className="manual-core-stock-metric"
+                  aria-label={`最新留档 ${knownNumber(quote?.change_pct) ? percent(quote.change_pct) : "待核验"}`}
+                >
+                  <QuoteChange value={quote?.change_pct} />
+                  {observation && (
+                    <small>
+                      {observation}
+                      {quote?.clock_quality === "batch_time_only" && " 批次"}
+                    </small>
+                  )}
+                </div>
+                <span
+                  className={`manual-core-first${first ? "" : " manual-core-warn"}`}
+                  title={
+                    first
+                      ? "第一次留档见涨的时段"
+                      : "当日尚无可核实的正涨幅留档"
+                  }
+                >
+                  {first || "—"}
+                </span>
+                <div className="manual-core-row-actions">
+                  <button
+                    type="button"
+                    id={origin}
+                    aria-label={`查看${member.name}日K`}
+                    disabled={!chartDate}
+                    onClick={() => onChart(member.instrument_id, origin)}
+                  >
+                    日K
+                  </button>
+                  {onEdit && (
+                    <details className="manual-core-member-menu">
+                      <summary
+                        aria-label={`管理${member.name}`}
+                        title="管理成员"
+                      >
+                        <Ellipsis size={17} />
+                      </summary>
+                      <div>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            onEdit({ kind: "membership", item: member })
+                          }
+                        >
+                          <Pencil size={13} />
+                          调整分组
+                        </button>
+                        <button
+                          type="button"
+                          className="manual-core-danger"
+                          onClick={() =>
+                            onEdit({ kind: "remove", item: member })
+                          }
+                        >
+                          <Trash2 size={13} />
+                          移出池
+                        </button>
+                      </div>
+                    </details>
+                  )}
+                </div>
+              </div>
+            </li>
+          );
+        })}
+      </ul>
+    </div>
+  );
+}
+
+export function ManualIntraday({
+  session,
+  group,
+}: {
+  session: ManualSession;
+  group: ManualGroupSelection;
+}) {
+  const slots = [...(session.slots || [])].sort((a, b) =>
+    manualTime(a.slot).localeCompare(manualTime(b.slot)),
+  );
+  const first = new Map<string, ManualItem[]>();
+  const firstInGroup = groupFirstPositive(session, group);
+  session.items.forEach((member) => {
+    const slot = firstInGroup.get(member.instrument_id);
+    if (slot) first.set(slot, [...(first.get(slot) || []), member]);
+  });
+  const firstBuckets = [...first].sort(([a], [b]) => a.localeCompare(b));
+  const due = slots.filter(
+    (entry) =>
+      !["pending", "closed", "disabled", "empty_pool"].includes(entry.status),
+  );
+  const other = slots.filter((entry) => !due.includes(entry));
+  function renderSlots(entries: typeof slots) {
+    return entries.map((archive) => {
+      const stockRows = (archive.items || []).filter((item) =>
+        memberInGroup(item, group),
+      );
+      const available = stockRows.filter(
+        (item) => item.state === "observed" || knownNumber(item.change_pct),
+      ).length;
+      const slotCoverage =
+        group.kind === "all"
+          ? archive.coverage
+          : { observed: available, expected: stockRows.length };
+      return (
+        <details key={archive.slot} className="manual-core-archive">
+          <summary>
+            <time>{manualTime(archive.slot) || archive.slot}</time>
+            <span className="manual-core-archive-status">
+              {archive.status === "closed"
+                ? "休市"
+                : manualStatus(archive.status)}
+            </span>
+            {stockRows.length || group.kind === "all" ? (
+              <span>
+                <ManualCoverageLine coverage={slotCoverage} />
+              </span>
+            ) : (
+              <span className="manual-core-warn">本组无档</span>
+            )}
+            <ChevronDown aria-hidden="true" size={15} />
+          </summary>
+          <div className="manual-core-archive-body">
+            {archive.observed_at && (
+              <p>
+                记录时点{" "}
+                {manualTime(archive.observed_at) || archive.observed_at}
+              </p>
+            )}
+            {archive.reason && (
+              <p className="manual-core-warn">{archive.reason}</p>
+            )}
+            {!stockRows.length ? (
+              <p>这个分组在该时段暂无股票报价档案。</p>
+            ) : (
+              <ul className="manual-core-archive-stocks">
+                {stockRows.map((item) => (
+                  <li key={item.instrument_id}>
+                    <div className="manual-core-stock">
+                      <strong>{item.name}</strong>
+                      <small>{item.instrument_id}</small>
+                      {item.reason && <small>{item.reason}</small>}
+                    </div>
+                    <QuoteChange value={item.change_pct} />
+                    <small>
+                      {manualTime(item.sampled_at) || "时点待核"}
+                      {item.clock_quality === "batch_time_only" && " 批次"}
+                      {knownNumber(item.price) && ` · ${num(item.price)} 元`}
+                    </small>
+                    {item.source_sha256 && (
+                      <small
+                        className="manual-core-source"
+                        title={item.source_sha256}
+                      >
+                        来源指纹 {item.source_sha256.slice(0, 12)}…
+                      </small>
+                    )}
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
+        </details>
+      );
+    });
+  }
+  return (
+    <div className="manual-core-reading">
+      <div className="manual-core-first-block">
+        <h3>上涨首见档</h3>
+        <p>
+          按留档首次见到正涨幅的时段排列，同档并列。档间及缺档时的先后未知。
+        </p>
+        {firstBuckets.length ? (
+          <ol className="manual-core-timeline" aria-label="上涨首见档">
+            {firstBuckets.map(([slot, stocks]) => (
+              <li key={slot}>
+                <time>{slot}</time>
+                <span>
+                  {stocks.map((item) => item.name).join("、")}
+                  {stocks.length > 1 && <small> · 同档</small>}
+                </span>
+              </li>
+            ))}
+          </ol>
+        ) : (
+          <p className="manual-core-warn">暂无可核验的上涨首见档。</p>
+        )}
+      </div>
+      <div className="manual-core-archive-caption">
+        <h3>5分钟原档</h3>
+        <span>{due.length} 档有采集状态</span>
+      </div>
+      {!due.length && (
+        <ManualState title="暂无5分钟档案" reason={session.reason} />
+      )}
+      <div className="manual-core-archives">{renderSlots(due)}</div>
+      {!!other.length && (
+        <details className="manual-core-other-slots">
+          <summary>查看待采、未授权或休市档（{other.length}）</summary>
+          <div className="manual-core-archives">{renderSlots(other)}</div>
+        </details>
+      )}
+    </div>
+  );
+}
+
+function groupMatch(id: string | null, group: ManualGroupSelection) {
+  return (
+    group.kind === "all" ||
+    (group.kind === "ungrouped" ? id == null : id === group.id)
+  );
+}
+
+const stageNames: Record<string, string> = {
+  early_candidate: "初期候选",
+  initial: "初期候选",
+  adjustment_watch: "调整观察",
+  diffusion: "扩散已核",
+  acceleration: "加速已核",
+  retreat: "退潮观察",
+  adjusting: "调整观察",
+  adjustment_observed: "已有调整依据",
+  breakout_pending: "升阶待核",
+  breakout_confirmed: "突破已核",
+  diffusion_confirmed: "扩散已核",
+};
+const basisName = (basis?: string) =>
+  basis === "official_close"
+    ? "正式收盘"
+    : basis === "last_sample"
+      ? "盘中留样"
+      : "口径待核";
+function priceLevel(label: string, level: ManualItem["support"]) {
+  if (!level) return null;
+  const sides: Record<string, string> = {
+    above: "在参照上方",
+    below: "在参照下方",
+    at: "等于参照价",
+    crossed_at_close: "收盘越过压力",
+  };
+  return (
+    <p>
+      {label} · {level.reason || sides[level.state] || "参照待核验"}
+      {knownNumber(level.price) && ` · 未复权参照 ${num(level.price)} 元`}
+      {level.observed_slot &&
+        ` · 判定 ${manualTime(level.observed_slot) || level.observed_slot}`}
+      {knownNumber(level.observed_price) &&
+        ` · 判定价 ${num(level.observed_price)} 元`}
+      {level.annotation_id && ` · 画线 ${level.annotation_id}`}
+    </p>
+  );
+}
+
+const intradayBoards: Record<string, string> = {
+  sealed: "盘中封板",
+  resealed: "盘中回封",
+  broken: "盘中炸板",
+  limit_down: "盘中跌停",
+};
+
+const closeBoards: Record<string, string> = {
+  sealed: "收盘涨停",
+  limit_up: "收盘涨停",
+  limit_down: "收盘跌停",
+  broken: "触板未封",
+  broken_board: "触板未封",
+  normal: "无已确认涨跌停",
+  none: "无已确认涨跌停",
+};
+
+export function ManualClose({
+  session,
+  group,
+  members,
+}: {
+  session: ManualSession;
+  group: ManualGroupSelection;
+  members: ManualItem[];
+}) {
+  const facts = session.summary;
+  const grouped =
+    facts?.groups?.filter((entry) => groupMatch(entry.id, group)) || [];
+  const [rank, setRank] = useState<"gain" | "pullback">("gain");
+  const evidence = new Map(
+    session.items.map((member) => [member.instrument_id, member]),
+  );
+  const names = (ids?: string[]) =>
+    ids?.map((id) => evidence.get(id)?.name || id).join("、") || "";
+  const ordered = [...grouped].sort((a, b) => {
+    const x = rank === "gain" ? a.change_max : a.max_pullback_pct;
+    const y = rank === "gain" ? b.change_max : b.max_pullback_pct;
+    if (!knownNumber(x) || !knownNumber(y))
+      return Number(!knownNumber(x)) - Number(!knownNumber(y));
+    const basis = (entry: (typeof grouped)[number]) =>
+      rank === "pullback"
+        ? entry.pullback_basis || entry.change_basis
+        : entry.change_basis;
+    return (
+      Number(basis(b) === "official_close") -
+        Number(basis(a) === "official_close") ||
+      (rank === "gain" ? y - x : x - y)
+    );
+  });
+  const closeMembers = [...members].sort((a, b) => {
+    const x = rank === "gain" ? a.close?.change_pct : a.pullback?.change_pct;
+    const y = rank === "gain" ? b.close?.change_pct : b.pullback?.change_pct;
+    if (!knownNumber(x) || !knownNumber(y))
+      return Number(!knownNumber(x)) - Number(!knownNumber(y));
+    return rank === "gain"
+      ? y - x
+      : Number(b.pullback?.basis === "official_close") -
+          Number(a.pullback?.basis === "official_close") || x - y;
+  });
+  if (!facts || (!grouped.length && !members.some((member) => member.close)))
+    return (
+      <ManualState
+        title="暂无该组盘后总结"
+        reason={facts?.reason || session.reason || "等待实际盘后记录。"}
+      />
+    );
+  return (
+    <div className="manual-core-reading">
+      <div className="manual-core-archive-caption">
+        <div>
+          <h3>盘后留档</h3>
+          <p>
+            {facts.as_of
+              ? `判定时点 ${manualTime(facts.as_of) || facts.as_of}`
+              : "判定时点见逐股记录"}{" "}
+            · {manualStatus(facts.state)}
+          </p>
+        </div>
+        <label className="manual-core-rank">
+          <span>排序</span>
+          <select
+            aria-label="排序"
+            value={rank}
+            onChange={(event) =>
+              setRank(event.target.value === "pullback" ? "pullback" : "gain")
+            }
+          >
+            <option value="gain">涨幅</option>
+            <option value="pullback">最大回落</option>
+          </select>
+        </label>
+      </div>
+      {facts.reason && <p className="manual-core-warn">{facts.reason}</p>}
+      {!!ordered.length && (
+        <ul className="manual-core-group-summary">
+          {ordered.map((entry) => (
+            <li key={entry.id ?? "ungrouped"}>
+              <div>
+                <strong>{entry.name || "未分组"}</strong>
+                <small>
+                  <ManualCoverageLine coverage={entry.coverage} />
+                  {knownNumber(entry.coverage?.observed_slots) &&
+                    ` · 已采 ${entry.coverage.observed_slots}/${entry.coverage.expected_slots} 档`}
+                </small>
+                {knownNumber(entry.coverage?.close_observed) && (
+                  <small>
+                    收盘覆盖 {entry.coverage.close_observed}/
+                    {entry.instrument_ids?.length ?? "待核"} 只
+                  </small>
+                )}
+              </div>
+              <div>
+                <span>组内最高涨幅 · {basisName(entry.change_basis)}</span>
+                <QuoteChange value={entry.change_max} />
+                <small>{names(entry.max_gainer_ids) || "待核"}</small>
+              </div>
+              <div>
+                <span>
+                  组内最大回落 ·{" "}
+                  {basisName(entry.pullback_basis || entry.change_basis)}
+                </span>
+                <QuoteChange value={entry.max_pullback_pct} />
+                <small>
+                  {names(entry.max_pullback_ids) ||
+                    (entry.max_pullback_pct === 0 ? "档内未见回落" : "待核")}
+                </small>
+              </div>
+              {entry.stage && (
+                <details className="manual-core-close-proof manual-core-stage">
+                  <summary>
+                    <ChevronRight size={13} />
+                    {stageNames[entry.stage.state] || "题材阶段待核"}
+                  </summary>
+                  <p>
+                    {entry.stage.reason || "升阶原件待核验。"}
+                    {entry.stage.as_of && ` · ${manualTime(entry.stage.as_of)}`}
+                    {entry.stage.source_id &&
+                      ` · 来源 ${entry.stage.source_id}`}
+                  </p>
+                </details>
+              )}
+            </li>
+          ))}
+        </ul>
+      )}
+      <ul className="manual-core-close-stocks" aria-label="逐股盘后事实">
+        {closeMembers.map((member) => {
+          const board = closeBoards[member.close?.board_type || ""];
+          const slot = manualTime(member.first_positive_slot);
+          const published = manualTime(member.close?.published_at);
+          const pb = member.pullback;
+          const intradayBoard = member.intraday_board;
+          const prior = member.prior_movement;
+          const hasFacts =
+            knownNumber(member.close?.change_pct) || !!board || !!pb || !!slot;
+
+          const earlier = grouped.some((entry) =>
+            entry.leader_ids?.includes(member.instrument_id),
+          );
+          const later = grouped.some((entry) =>
+            entry.follower_ids?.includes(member.instrument_id),
+          );
+          return (
+            <li key={member.instrument_id}>
+              <div
+                className={`manual-core-close-stock${hasFacts ? "" : " manual-core-close-gap"}`}
+              >
+                <div className="manual-core-stock">
+                  <strong>{member.name}</strong>
+                  <small>{member.instrument_id}</small>
+                </div>
+                {hasFacts ? (
+                  <>
+                    <div>
+                      <span>收盘</span>
+                      <QuoteChange value={member.close?.change_pct} />
+                      {knownNumber(member.close?.price) && (
+                        <small>{num(member.close.price)} 元</small>
+                      )}
+                    </div>
+                    <div>
+                      <span>收盘板况</span>
+                      <strong className={board ? "" : "manual-core-warn"}>
+                        {board || "待核"}
+                      </strong>
+                    </div>
+                    <div>
+                      <span>留档回落</span>
+                      <QuoteChange value={pb?.change_pct} />
+                      {pb && <small>{basisName(pb.basis)}</small>}
+                    </div>
+                    <div>
+                      <span>上涨首见</span>
+                      <strong className={slot ? "" : "manual-core-warn"}>
+                        {slot || "待核"}
+                      </strong>
+                      {slot && (earlier || later) && group.kind !== "all" && (
+                        <small>
+                          {earlier ? "本组较早留档" : "本组随后留档"}
+                        </small>
+                      )}
+                    </div>
+                  </>
+                ) : (
+                  <p className="manual-core-warn">收盘、回落及首见档待核</p>
+                )}
+              </div>
+              <details className="manual-core-close-proof">
+                <summary>
+                  <ChevronRight size={13} />
+                  支撑与判定依据
+                </summary>
+                {priceLevel("支撑", member.support)}
+                {priceLevel("压力", member.resistance)}
+                {intradayBoard && intradayBoards[intradayBoard.state] && (
+                  <p>
+                    {intradayBoards[intradayBoard.state]} ·{" "}
+                    {manualTime(intradayBoard.observed_at) || "时点待核"} · 来源{" "}
+                    {intradayBoard.source_id}
+                  </p>
+                )}
+                {prior?.basis_date &&
+                  (knownNumber(prior.returns_3d_pct) ||
+                    knownNumber(prior.returns_5d_pct)) && (
+                    <p>
+                      前日走势 · {prior.basis_date}
+                      {knownNumber(prior.returns_3d_pct) &&
+                        ` · 近3交易日 ${percent(prior.returns_3d_pct)}`}
+                      {knownNumber(prior.returns_5d_pct) &&
+                        ` · 近5交易日 ${percent(prior.returns_5d_pct)}`}
+                    </p>
+                  )}
+                <p>
+                  收盘 · {published ? `发布于 ${published}` : "发布时间待核验"}
+                  {knownNumber(member.close?.board_count) &&
+                    ` · 板数 ${member.close.board_count}`}
+                </p>
+                {pb && (
+                  <p>
+                    回落 · {manualTime(pb.peak_slot)} {num(pb.peak_price)} 元至{" "}
+                    {manualTime(pb.end_slot)} {num(pb.end_price)} 元
+                    {pb.basis && ` · ${basisName(pb.basis)}`}
+                  </p>
+                )}
+              </details>
+            </li>
+          );
+        })}
+      </ul>
+    </div>
+  );
+}
+
+export function ManualAuction({
+  session,
+  members,
+}: {
+  session: ManualSession;
+  members: ManualItem[];
+}) {
+  const view = session.auction;
+  const rows = members.filter((item) => item.auction);
+  const observed = rows.filter(
+    (item) => item.auction?.state === "observed",
+  ).length;
+  const coverage =
+    members.length === view?.items.length
+      ? view.coverage
+      : { observed, expected: rows.length };
+  if (!view && !rows.length)
+    return <ManualState title="暂无核心竞价档案" reason={session.reason} />;
+  return (
+    <div className="manual-core-reading">
+      <div className="manual-core-archive-caption">
+        <h3>核心竞价留档</h3>
+        <span>
+          {manualStatus(view?.state)} ·{" "}
+          <ManualCoverageLine coverage={coverage} />
+        </span>
+      </div>
+      {view?.reason && <p className="manual-core-warn">{view.reason}</p>}
+      {view?.source_snapshot_id && (
+        <details className="manual-core-close-proof">
+          <summary>
+            <ChevronRight size={13} />
+            竞价来源快照
+          </summary>
+          <p>
+            {view.source_snapshot_id}
+            {view.as_of && ` · 批次 ${manualTime(view.as_of) || view.as_of}`}
+          </p>
+        </details>
+      )}
+      {!rows.length && <ManualState title="本组暂无竞价记录" />}
+      <ul className="manual-core-close-stocks" aria-label="核心竞价股票">
+        {rows.map((item) => (
+          <li key={item.instrument_id}>
+            <div className="manual-core-close-stock manual-core-auction-stock">
+              <div className="manual-core-stock">
+                <strong>{item.name}</strong>
+                <small>{item.instrument_id}</small>
+              </div>
+              <div>
+                <span>竞价涨跌</span>
+                <QuoteChange value={item.auction?.auction_pct} />
+              </div>
+              <div>
+                <span>竞价价格</span>
+                <strong>
+                  {knownNumber(item.auction?.auction_price)
+                    ? `${num(item.auction.auction_price)} 元`
+                    : "待核"}
+                </strong>
+              </div>
+              <div>
+                <span>批次时点</span>
+                <strong>
+                  {manualTime(item.auction?.observed_at) || "待核"}
+                </strong>
+              </div>
+            </div>
+            {item.auction?.reason && (
+              <details className="manual-core-close-proof">
+                <summary>
+                  <ChevronRight size={13} />
+                  竞价来源
+                </summary>
+                <p>{item.auction.reason}</p>
+              </details>
+            )}
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}

@@ -13,7 +13,8 @@ export type CoreReadingPage =
   | { kind: "sessions"; period: CoreBriefingPeriod }
   | { kind: "alerts"; symbol?: string; event?: string }
   | { kind: "settings" }
-  | { kind: "chart"; symbol: string; frozen?: boolean };
+  | { kind: "chart"; symbol: string; frozen?: boolean }
+  | { kind: "manual-chart"; symbol: string };
 
 function readPage(date: string, hash: string): CoreReadingPage {
   if (!hash.startsWith("#core-observation?")) return { kind: "work" };
@@ -76,6 +77,10 @@ function readPage(date: string, hash: string): CoreReadingPage {
       return { kind: "alerts", symbol: instrument };
     case "settings":
       return { kind: "settings" };
+    case "manual-chart":
+      if (/^\d{6}\.(SH|SZ|BJ)$/.test(symbol))
+        return { kind: "manual-chart", symbol };
+      break;
     case "chart":
       if (instrument)
         return {

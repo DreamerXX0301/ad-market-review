@@ -13,7 +13,7 @@ const IntradayMonitor = lazyView(
   () => import("./features/monitor/IntradayMonitor"),
 );
 const CoreObservation = lazyView(
-  () => import("./features/core-observation/CoreObservation"),
+  () => import("./features/core-observation/ManualCoreObservation"),
 );
 import {
   coreStockSelection,
@@ -21,6 +21,8 @@ import {
   coreWorkspaceDate,
 } from "./features/core-observation/coreObservationNavigation";
 import { isCalendarDate } from "./components/marketDate";
+import { manualPoolPath } from "./features/core-observation/coreManualApi";
+import type { ManualPool } from "./features/core-observation/coreManualApi";
 import { ChartMarketDatesContext } from "./components/MarketDatePicker";
 import { intradayChartSelection } from "./components/intradayChartNavigation";
 import {
@@ -154,12 +156,6 @@ export default function App() {
     const value = new URLSearchParams(location.hash.split("?")[1]).get("date");
     return value && isCalendarDate(value) ? value : "";
   });
-  const [knownCoreToday, setKnownCoreToday] = useState("");
-  const observeCoreToday = useCallback(
-    (value: string) =>
-      setKnownCoreToday((previous) => coreServerDay(previous, value)),
-    [],
-  );
   const [route, setRoute] = useState(currentRoute),
     [visited, setVisited] = useState<string[]>([currentRoute()]),
     [dateChoice, setDateChoice] = useState<MarketDateChoice>(() => {
@@ -195,16 +191,14 @@ export default function App() {
   );
   // The core workspace owns its date. Its server clock is a SQLite-only read,
   // not a reason to move the shared market view to today's unpublished close.
-  const coreClock = useApi<Row>(
-    visited.includes("core-observation") ? "/core-observation/pool" : null,
+  const coreClock = useApi<ManualPool>(
+    visited.includes("core-observation") ? manualPoolPath : null,
   );
-  const coreToday = coreServerDay(coreClock.data?.date, knownCoreToday);
-  const coreWorkspace = coreWorkspaceDate(
-    coreDate,
-    coreToday
-      ? { ...coreClock, data: { ...coreClock.data, date: coreToday } }
-      : coreClock,
-  );
+  const coreToday = coreServerDay(coreClock.data?.today, null);
+  const coreWorkspace = coreWorkspaceDate(coreDate, {
+    ...coreClock,
+    data: coreToday ? { date: coreToday } : null,
+  });
   const reviewDates = route === "auction" ? auctionDates : noonDates;
   const [knownToday, setKnownToday] = useState("");
   const responseToday =
@@ -759,9 +753,9 @@ export default function App() {
           );
         return (
           <CoreObservation
-            key={coreWorkspace.date}
             date={coreWorkspace.date}
-            onServerToday={observeCoreToday}
+            today={coreToday}
+            poolRead={coreClock}
             dates={dates}
             onDate={(day) => {
               if (!isCalendarDate(day)) return;

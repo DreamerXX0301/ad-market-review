@@ -1,0 +1,686 @@
+import { useEffect, useRef, useState } from "react";
+import {
+  ArrowLeft,
+  Folder,
+  FolderPlus,
+  Layers,
+  Pencil,
+  RefreshCw,
+  Settings2,
+  Sparkles,
+  Trash2,
+} from "lucide-react";
+import InstrumentSearch from "../../components/InstrumentSearch";
+import { lazyView } from "../../components/LazyView";
+import MarketDatePicker from "../../components/MarketDatePicker";
+import { createStockNavigation } from "../../components/stockNavigation";
+import { ErrorBox, Loading } from "../../components/UI";
+import { useApi, usePageActive } from "../../lib/api";
+import { CoreAlertReader } from "./CoreAlertFeed";
+import { corePublishedChartDate } from "./coreObservationNavigation";
+import { useCoreReadingNavigation } from "./coreReadingNavigation";
+import {
+  ManualPoolDialog,
+  ManualSettingsDialog,
+  ManualSuggestionsDialog,
+} from "./ManualCoreDialogs";
+import type { PoolEditor } from "./ManualCoreDialogs";
+import {
+  ManualAuction,
+  ManualClose,
+  ManualCoverageLine,
+  ManualIntraday,
+  ManualMembers,
+  ManualState,
+} from "./ManualCoreRecords";
+import {
+  groupSelectionKey,
+  groupFirstPositive,
+  latestManualSlot,
+  manualDayPath,
+  manualSettingsPath,
+  manualStatus,
+  manualTime,
+  memberInGroup,
+} from "./coreManualApi";
+import type {
+  ManualGroupSelection,
+  ManualPool,
+  ManualSession,
+  ManualSettings,
+} from "./coreManualApi";
+import "./ManualCoreObservation.css";
+
+const StockReading = lazyView(() =>
+  import("../../components/Charts").then(({ StockDrawer }) => ({
+    default: StockDrawer,
+  })),
+);
+
+const tabs = [
+  { id: "members", label: "观察名单" },
+  { id: "intraday", label: "5分钟" },
+  { id: "close", label: "盘后总结" },
+  { id: "auction", label: "核心竞价" },
+] as const;
+type Section = (typeof tabs)[number]["id"];
+
+type Props = {
+  date: string;
+  today: string;
+  dates: string[];
+  poolRead: ReturnType<typeof useApi<ManualPool>>;
+  onDate: (date: string) => void;
+};
+
+const all: ManualGroupSelection = { kind: "all" };
+
+export default function ManualCoreObservation({
+  date,
+  today,
+  dates,
+  poolRead,
+  onDate,
+}: Props) {
+  const active = usePageActive();
+  const location = useCoreReadingNavigation(date, active);
+  const { page, root, go, back } = location;
+  const alertPage = page.kind === "alerts" ? page : null;
+  const pool = poolRead.error ? null : poolRead.data;
+  const historical = !!today && date < today;
+  const isToday = today === date;
+  const sessionRead = useApi<ManualSession>(
+    alertPage ? null : manualDayPath("session", date),
+  );
+  const settingsRead = useApi<ManualSettings>(
+    alertPage ? null : manualSettingsPath,
+  );
+  const settings = settingsRead.error ? null : settingsRead.data;
+  const session =
+    sessionRead.data?.date === date && !sessionRead.error
+      ? sessionRead.data
+      : null;
+  const [section, setSection] = useState<Section>("members");
+  const [selection, select] = useState<ManualGroupSelection>(all);
+  const [editor, setEditor] = useState<PoolEditor | null>(null);
+  const [dialog, setDialog] = useState<"settings" | "suggestions" | null>(null);
+  const [notice, setNotice] = useState("");
+  const search = useRef<HTMLDivElement>(null);
+  const editing = section === "members" && isToday;
+  const auctionView = section === "auction";
+  const sessionGroups = session?.groups || [];
+  const auctionGroups = session?.auction?.groups || [];
+  const frozenGroups = auctionView
+    ? [
+        ...auctionGroups,
+        ...sessionGroups.filter(
+          (entry) => !auctionGroups.some((group) => group.id === entry.id),
+        ),
+      ]
+    : sessionGroups;
+  const groups = editing
+    ? pool?.groups || []
+    : isToday
+      ? [
+          ...frozenGroups,
+          ...(pool?.groups || []).filter(
+            (entry) => !frozenGroups.some((frozen) => frozen.id === entry.id),
+          ),
+        ]
+      : frozenGroups;
+  const group =
+    selection.kind === "group" &&
+    !groups.some((entry) => entry.id === selection.id)
+      ? all
+      : selection;
+  const groupName =
+    group.kind === "group"
+      ? groups.find((entry) => entry.id === group.id)?.name || "全体"
+      : group.kind === "ungrouped"
+        ? "未分组"
+        : "全体";
+  const source =
+    (editing
+      ? pool?.items
+      : auctionView
+        ? session?.auction?.items
+        : session?.items) || [];
+  const members = source.filter((member) => memberInGroup(member, group));
+  const scopedFirst =
+    session && group.kind !== "all" ? groupFirstPositive(session, group) : null;
+  const records = (session?.items || [])
+    .filter((member) => memberInGroup(member, group))
+    .map((member) =>
+      scopedFirst
+        ? {
+            ...member,
+            first_positive_slot: scopedFirst.get(member.instrument_id),
+          }
+        : member,
+    );
+  const chartDate = corePublishedChartDate(date, today, dates);
+  const chart = page.kind === "manual-chart" ? page : null;
+  const chartSource =
+    chart && members.some((member) => member.instrument_id === chart.symbol)
+      ? members
+      : source;
+  const chartMembers = chartSource.some(
+    (member) => chart && member.instrument_id === chart.symbol,
+  )
+    ? chartSource
+    : [...(session?.items || []), ...(editing ? pool?.items || [] : [])];
+  const canChart =
+    chartDate &&
+    chart &&
+    chartMembers.some((member) => member.instrument_id === chart.symbol);
+  const activeSlot = latestManualSlot(session?.slots);
+  const refreshSession = sessionRead.reload;
+  const refreshPool = poolRead.reload;
+  const refreshSettings = settingsRead.reload;
+
+  useEffect(() => {
+    if (!active || !isToday || alertPage || chart || dialog) return;
+    const refresh = () => {
+      if (document.visibilityState === "visible") refreshSession();
+    };
+    const resume = () => {
+      if (document.visibilityState !== "visible") return;
+      refreshPool();
+      refreshSettings();
+      refresh();
+    };
+    const timer = window.setInterval(refresh, 30_000);
+    window.addEventListener("focus", resume);
+    document.addEventListener("visibilitychange", resume);
+    return () => {
+      window.clearInterval(timer);
+      window.removeEventListener("focus", resume);
+      document.removeEventListener("visibilitychange", resume);
+    };
+  }, [
+    active,
+    isToday,
+    alertPage,
+    chart,
+    dialog,
+    refreshSession,
+    refreshPool,
+    refreshSettings,
+  ]);
+
+  function setDay(day: string) {
+    if (day === date) return;
+    setNotice("");
+    setSection("members");
+    onDate(day);
+  }
+  function focusSearch() {
+    search.current?.querySelector("input")?.focus();
+  }
+  function commitPool(next: ManualPool) {
+    if (!next || !Array.isArray(next.groups) || !Array.isArray(next.items)) {
+      refreshPool();
+      setDialog(null);
+      setEditor(null);
+      setNotice("操作已保存，正在重新读取当前池。");
+      return;
+    }
+    const created = next.groups.find(
+      (entry) => !pool?.groups.some((previous) => previous.id === entry.id),
+    );
+    poolRead.setData({ ...next, today: next.today || today });
+    const removedGroup = editor?.kind === "delete-group";
+    if (created && isToday) {
+      select({ kind: "group", id: created.id });
+      setSection("members");
+    } else if (
+      removedGroup &&
+      selection.kind === "group" &&
+      selection.id === editor.group.id
+    ) {
+      select(all);
+    }
+    setNotice(
+      editor?.kind === "remove"
+        ? "已移出当前观察池。"
+        : removedGroup
+          ? "分组已删除，组内股票仍在当前观察池。"
+          : created
+            ? `已创建「${created.name}」。`
+            : "当前观察池已更新。",
+    );
+    setDialog(null);
+    setEditor(null);
+  }
+  function refresh() {
+    refreshPool();
+    refreshSession();
+    refreshSettings();
+  }
+  const choices = [
+    { value: all, name: "全体", count: source.length },
+    {
+      value: { kind: "ungrouped" } as const,
+      name: "未分组",
+      count: source.filter((item) => !item.group_ids.length).length,
+    },
+    ...groups.map((entry) => ({
+      value: { kind: "group", id: entry.id } as const,
+      name: entry.name,
+      count: source.filter((item) => item.group_ids.includes(entry.id)).length,
+    })),
+  ];
+
+  return (
+    <div ref={root} className="manual-core">
+      {alertPage && (
+        <section className="manual-core-subpage">
+          <button
+            className="btn"
+            type="button"
+            onClick={() => back({ kind: "work" })}
+          >
+            <ArrowLeft size={15} /> 回到手动观察
+          </button>
+          <h2 tabIndex={-1} data-core-reading-heading>
+            历史原提醒 · {date}
+          </h2>
+          <CoreAlertReader
+            date={date}
+            instrumentId={alertPage.symbol}
+            eventId={alertPage.event}
+          />
+        </section>
+      )}
+      {chart && (
+        <section className="manual-core-subpage">
+          <button
+            className="btn"
+            type="button"
+            onClick={() => back({ kind: "work" })}
+          >
+            <ArrowLeft size={15} /> 返回{groupName}
+          </button>
+          <div className="manual-core-subhead">
+            <h2 tabIndex={-1} data-core-reading-heading>
+              个股日 K
+            </h2>
+            <p>
+              观察日 {date} · 图表截止 {chartDate || "待核验"}
+            </p>
+          </div>
+          {canChart ? (
+            <StockReading
+              id={chart.symbol}
+              asOf={chartDate}
+              navigation={createStockNavigation(chartMembers, {
+                source: "market",
+                scopeKey: `core-observation:manual:${date}:${groupSelectionKey(group)}`,
+                label: `核心观察 · ${groupName}`,
+                asOf: chartDate,
+                maxChartDate: chartDate,
+                initialPriceBasis: "forward",
+              })}
+              embedded
+              onStep={(direction) => {
+                const next =
+                  chartMembers[
+                    chartMembers.findIndex(
+                      (item) => item.instrument_id === chart.symbol,
+                    ) + direction
+                  ];
+                if (next)
+                  go(
+                    { kind: "manual-chart", symbol: next.instrument_id },
+                    undefined,
+                    true,
+                  );
+              }}
+              onClose={() => back({ kind: "work" })}
+            />
+          ) : sessionRead.loading || poolRead.loading ? (
+            <Loading />
+          ) : (
+            <ManualState title="尚无可核验的该股图表依据日" />
+          )}
+        </section>
+      )}
+      <div className="manual-core-workspace" hidden={!!alertPage || !!chart}>
+        <div className="manual-core-toolbar">
+          <MarketDatePicker
+            value={date}
+            dates={
+              today ? [...dates.filter((day) => day <= today), today] : dates
+            }
+            onChange={setDay}
+            onLatest={today ? () => setDay(today) : undefined}
+            dateCopy={{
+              label: "核心观察日期",
+              title: "切换核心观察日期",
+              help: "按留档日期查看核心观察。当前池与采集设置独立于历史回放。",
+            }}
+          />
+          <div className="manual-core-search" ref={search}>
+            <InstrumentSearch
+              compact
+              stocksOnly
+              placeholder="搜索添加股票 / 代码"
+              disabled={!pool}
+              onSelect={(id, row) => {
+                if (!pool) return;
+                const existing = pool.items.find(
+                  (item) => item.instrument_id === id,
+                );
+                const preset =
+                  group.kind === "group" &&
+                  pool.groups.some((entry) => entry.id === group.id)
+                    ? [group.id]
+                    : [];
+                setEditor(
+                  existing
+                    ? { kind: "membership", item: existing }
+                    : {
+                        kind: "add",
+                        item: {
+                          instrument_id: id,
+                          name: row.name || id,
+                          group_ids: preset,
+                        },
+                      },
+                );
+              }}
+            />
+          </div>
+          <div className="manual-core-toolbar-actions">
+            <button
+              className="btn"
+              type="button"
+              disabled={!pool}
+              onClick={() => setEditor({ kind: "group" })}
+            >
+              <FolderPlus size={15} />
+              建分组
+            </button>
+            <button
+              className="btn"
+              type="button"
+              onClick={() => setDialog("settings")}
+            >
+              <Settings2 size={15} />
+              采集设置
+            </button>
+            <button
+              className="btn manual-core-refresh"
+              type="button"
+              aria-label="重新读取核心观察"
+              title="重新读取核心观察"
+              onClick={refresh}
+            >
+              <RefreshCw size={15} />
+            </button>
+          </div>
+        </div>
+        <div className="manual-core-status">
+          <span className="manual-core-date-kind">
+            {isToday ? "今日" : historical ? "历史回放" : "观察日"}
+          </span>
+          {isToday || !today ? (
+            <>
+              <span data-live={activeSlot?.status === "running"}>
+                <i />
+                {settings
+                  ? `5分钟${settings.sampling_enabled ? "已开启" : "已关闭"}`
+                  : settingsRead.error
+                    ? "5分钟设置读取失败"
+                    : "正在读取采集设置"}
+              </span>
+              <span>
+                {settings &&
+                  `竞价${settings.auction_enabled ? "已开启" : "已关闭"}`}
+              </span>
+              {session && (
+                <span className="manual-core-session-state">
+                  {activeSlot?.status === "running"
+                    ? "正在采集"
+                    : manualStatus(session.state)}
+                </span>
+              )}
+            </>
+          ) : (
+            <span>同日留档 · 搜索、建组及设置作用于当前池</span>
+          )}
+          {activeSlot && (
+            <span className="manual-core-status-last">
+              最近档 {manualTime(activeSlot.slot) || activeSlot.slot} ·{" "}
+              {manualStatus(activeSlot.status)} ·{" "}
+              <ManualCoverageLine coverage={activeSlot.coverage} />
+            </span>
+          )}
+        </div>
+        {notice && (
+          <p className="manual-core-notice" role="status">
+            {notice}
+          </p>
+        )}
+        {poolRead.error && (
+          <ErrorBox message={poolRead.error} retry={refreshPool} />
+        )}
+        <div className="manual-core-board">
+          <aside className="manual-core-sidebar">
+            <div className="manual-core-sidebar-heading">
+              <Layers size={15} />
+              <h2>分组</h2>
+              {editing && pool && (
+                <span>
+                  {pool.items.length}/{pool.capacity}
+                </span>
+              )}
+            </div>
+            <nav className="manual-core-group-list" aria-label="观察分组">
+              {choices.map((choice) => {
+                const selected =
+                  groupSelectionKey(choice.value) === groupSelectionKey(group);
+                return (
+                  <button
+                    type="button"
+                    key={groupSelectionKey(choice.value)}
+                    aria-current={selected ? "true" : undefined}
+                    onClick={() => select(choice.value)}
+                  >
+                    <Folder size={14} aria-hidden="true" />
+                    <span>{choice.name}</span>
+                    <small>{choice.count}</small>
+                  </button>
+                );
+              })}
+            </nav>
+            <label className="manual-core-mobile-groups">
+              <span>分组</span>
+              <select
+                aria-label="分组"
+                value={groupSelectionKey(group)}
+                onChange={(event) => {
+                  const key = event.currentTarget.value;
+                  select(
+                    choices.find(
+                      (entry) => groupSelectionKey(entry.value) === key,
+                    )?.value || all,
+                  );
+                }}
+              >
+                {choices.map((choice) => (
+                  <option
+                    key={groupSelectionKey(choice.value)}
+                    value={groupSelectionKey(choice.value)}
+                  >
+                    {choice.name}（{choice.count}）
+                  </option>
+                ))}
+              </select>
+            </label>
+            <button
+              className="manual-core-suggestion-entry"
+              type="button"
+              onClick={() => setDialog("suggestions")}
+            >
+              <Sparkles size={15} />
+              系统候选组
+            </button>
+          </aside>
+          <section className="manual-core-main" aria-label="分组观察">
+            <header className="manual-core-main-header">
+              <div>
+                <h2>
+                  {groupName}
+                  <span>{members.length} 只</span>
+                </h2>
+                <p>{editing ? "当前观察池" : `${date} 当日留档`}</p>
+              </div>
+              {editing && group.kind === "group" && (
+                <div className="manual-core-group-actions">
+                  <button
+                    type="button"
+                    className="btn"
+                    onClick={() =>
+                      setEditor({
+                        kind: "group",
+                        group: { id: group.id, name: groupName },
+                      })
+                    }
+                  >
+                    <Pencil size={14} />
+                    改名
+                  </button>
+                  <button
+                    type="button"
+                    className="btn"
+                    onClick={() =>
+                      setEditor({
+                        kind: "delete-group",
+                        group: { id: group.id, name: groupName },
+                      })
+                    }
+                  >
+                    <Trash2 size={14} />
+                    删组
+                  </button>
+                </div>
+              )}
+            </header>
+            <nav className="manual-core-sections" aria-label="观察内容">
+              {tabs.map((tab) => (
+                <button
+                  key={tab.id}
+                  type="button"
+                  aria-current={section === tab.id ? "true" : undefined}
+                  onClick={() => setSection(tab.id)}
+                >
+                  {tab.label}
+                </button>
+              ))}
+            </nav>
+            {section === "members" && (
+              <>
+                {editing && sessionRead.error && (
+                  <ErrorBox
+                    message={`当日留档读取失败：${sessionRead.error}`}
+                    retry={refreshSession}
+                  />
+                )}
+                {editing && pool?.items.length === 0 ? (
+                  <ManualState
+                    title="当前观察池还是空的"
+                    reason="搜索本地 A 股加入观察池。可以先建分组，也可以在添加时选择已有分组。"
+                  >
+                    <button
+                      type="button"
+                      className="btn primary"
+                      onClick={focusSearch}
+                    >
+                      搜索添加
+                    </button>
+                    <button
+                      type="button"
+                      className="btn"
+                      onClick={() => setEditor({ kind: "group" })}
+                    >
+                      建分组
+                    </button>
+                  </ManualState>
+                ) : (editing ? pool : session) ? (
+                  <ManualMembers
+                    members={members}
+                    market={records}
+                    groups={groups}
+                    chartDate={chartDate}
+                    onChart={(id, origin) =>
+                      go({ kind: "manual-chart", symbol: id }, origin)
+                    }
+                    onEdit={editing ? setEditor : undefined}
+                    onStart={editing ? focusSearch : undefined}
+                  />
+                ) : editing && poolRead.loading ? (
+                  <Loading />
+                ) : null}
+              </>
+            )}
+            {(!editing || section !== "members") &&
+              !session &&
+              (sessionRead.error ? (
+                <ErrorBox message={sessionRead.error} retry={refreshSession} />
+              ) : sessionRead.loading ? (
+                <Loading />
+              ) : (
+                <ManualState title="尚未读到当日留档" />
+              ))}
+            {session && !editing && section === "members" && session.reason && (
+              <p className="manual-core-session-note">{session.reason}</p>
+            )}
+            {session && section === "intraday" && (
+              <ManualIntraday session={session} group={group} />
+            )}
+            {session && section === "close" && (
+              <ManualClose session={session} group={group} members={records} />
+            )}
+            {session && section === "auction" && (
+              <ManualAuction
+                session={session}
+                members={
+                  session.auction?.items.filter((member) =>
+                    memberInGroup(member, group),
+                  ) || []
+                }
+              />
+            )}
+          </section>
+        </div>
+      </div>
+      {editor && pool && (
+        <ManualPoolDialog
+          editor={editor}
+          pool={pool}
+          onSaved={commitPool}
+          onConflict={refreshPool}
+          onClose={() => setEditor(null)}
+        />
+      )}
+      {dialog === "settings" && (
+        <ManualSettingsDialog
+          today={today}
+          pool={pool}
+          settingsRead={settingsRead}
+          onClose={() => setDialog(null)}
+        />
+      )}
+      {dialog === "suggestions" && (
+        <ManualSuggestionsDialog
+          date={date}
+          pool={pool}
+          onSaved={commitPool}
+          onConflict={refreshPool}
+          onClose={() => setDialog(null)}
+        />
+      )}
+    </div>
+  );
+}

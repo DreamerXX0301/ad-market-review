@@ -1,0 +1,292 @@
+const base = "/core-observation";
+export const manualPoolPath = `${base}/manual-pool`;
+export const manualGroupsPath = `${base}/manual-groups`;
+export const manualSettingsPath = `${base}/manual-settings`;
+export const manualSuggestionsPath = `${base}/manual-suggestions`;
+export const manualDayPath = (
+  resource: "session" | "suggestions",
+  date: string,
+) => `${base}/manual-${resource}?${new URLSearchParams({ date })}`;
+
+export type ManualGroup = { id: string; name: string };
+export type ManualMember = {
+  instrument_id: string;
+  name: string;
+  group_ids: string[];
+};
+export type ManualPool = {
+  today: string;
+  revision: number;
+  capacity: number;
+  items: ManualMember[];
+  groups: ManualGroup[];
+};
+export type ManualSettings = {
+  revision: number;
+  sampling_enabled: boolean;
+  auction_enabled: boolean;
+  interval_minutes: 5;
+  capacity: number;
+  selection_state?: string | null;
+  selection_reason?: string | null;
+  sampling_reason?: string | null;
+  auction_reason?: string | null;
+};
+export type ManualCoverage = {
+  observed: number;
+  expected: number | null;
+  missing?: number | null;
+  expected_slots?: number;
+  observed_slots?: number;
+  missing_slots?: number;
+  close_observed?: number;
+};
+export type ManualAuctionQuote = {
+  auction_pct?: number | null;
+  auction_price?: number | null;
+  pre_close_price?: number | null;
+  observed_at?: string | null;
+  state?: string | null;
+  reason?: string | null;
+};
+export type ManualQuote = ManualMember & {
+  sampled_at?: string | null;
+  change_pct?: number | null;
+  price?: number | null;
+  previous_close?: number | null;
+  clock_quality?: string | null;
+  source_sha256?: string | null;
+  state?: string | null;
+  reason?: string | null;
+};
+export type ManualItem = ManualQuote & {
+  first_positive_slot?: string | null;
+  first_positive_state?: string | null;
+  auction?: ManualAuctionQuote | null;
+  close?: {
+    date?: string;
+    price: number | null;
+    change_pct: number | null;
+    board_type?: string | null;
+    board_count?: number | null;
+    published_at?: string | null;
+  } | null;
+  pullback?: {
+    peak_price: number;
+    peak_slot: string;
+    end_price: number;
+    end_slot: string;
+    change_pct: number;
+    basis: string;
+  } | null;
+  support?: ManualLevel | null;
+  resistance?: ManualLevel | null;
+  intraday_board?: {
+    state: string;
+    source_id: string;
+    observed_at: string;
+  } | null;
+  prior_movement?: {
+    state: string;
+    reason?: string | null;
+    basis_date?: string | null;
+    returns_3d_pct?: number | null;
+    returns_5d_pct?: number | null;
+    closes?: { date: string; price: number }[];
+    source_id?: string | null;
+  } | null;
+};
+type ManualLevel = {
+  state: string;
+  reason?: string | null;
+  price?: number;
+  observed_slot?: string | null;
+  observed_price?: number | null;
+  annotation_id?: string | null;
+  frozen_at_ms?: number;
+};
+export type ManualSlot = {
+  slot: string;
+  status: string;
+  reason?: string | null;
+  observed_at?: string | null;
+  coverage?: ManualCoverage | null;
+  items: ManualQuote[];
+  groups: ManualGroup[];
+};
+export type ManualGroupSummary = {
+  id: string | null;
+  name: string;
+  leader_ids?: string[];
+  follower_ids?: string[];
+  max_gainer_ids?: string[];
+  max_pullback_ids?: string[];
+  change_min?: number | null;
+  change_max?: number | null;
+  change_basis?: "official_close" | "last_sample";
+  max_pullback_pct?: number | null;
+  pullback_basis?: "official_close" | "last_sample";
+  stage?: {
+    state: string;
+    reason?: string | null;
+    as_of?: string;
+    source_id?: string;
+    source_sha256?: string;
+  };
+  instrument_ids?: string[];
+  coverage?: ManualCoverage | null;
+};
+export type ManualSession = {
+  date: string;
+  state: string;
+  reason?: string | null;
+  as_of?: string | null;
+  groups: ManualGroup[];
+  items: ManualItem[];
+  slots: ManualSlot[];
+  summary: {
+    state: string;
+    reason?: string | null;
+    as_of?: string | null;
+    groups: ManualGroupSummary[];
+  } | null;
+  auction: {
+    state: string;
+    reason?: string | null;
+    as_of?: string | null;
+    source_snapshot_id?: string | null;
+    coverage?: ManualCoverage | null;
+    groups: ManualGroup[];
+    items: ManualItem[];
+  } | null;
+};
+export type ManualSuggestion = {
+  id: string;
+  name: string;
+  topic_id: string;
+  observed_at: string;
+  source_id: string;
+  stage: string;
+  reason: string;
+  members: Pick<ManualMember, "instrument_id" | "name">[];
+};
+export type ManualSuggestions = {
+  date: string;
+  state: string;
+  reason?: string | null;
+  items: ManualSuggestion[];
+};
+
+export type ManualGroupSelection =
+  { kind: "all" } | { kind: "ungrouped" } | { kind: "group"; id: string };
+
+export function groupSelectionKey(group: ManualGroupSelection) {
+  return group.kind === "group" ? `group:${group.id}` : group.kind;
+}
+export function memberInGroup(item: ManualMember, group: ManualGroupSelection) {
+  if (group.kind === "all") return true;
+  if (group.kind === "ungrouped") return item.group_ids.length === 0;
+  return item.group_ids.includes(group.id);
+}
+export const knownNumber = (value: unknown): value is number =>
+  typeof value === "number" && Number.isFinite(value);
+
+const shanghaiTime = new Intl.DateTimeFormat("zh-CN", {
+  timeZone: "Asia/Shanghai",
+  hour: "2-digit",
+  minute: "2-digit",
+  hourCycle: "h23",
+});
+export function manualTime(value?: string | null) {
+  if (!value) return "";
+  if (/^\d{2}:\d{2}(?::\d{2})?$/.test(value)) return value.slice(0, 5);
+  if (/^\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?$/.test(value))
+    return value.slice(11, 16);
+  const timestamp = Date.parse(value);
+  return Number.isFinite(timestamp) ? shanghaiTime.format(timestamp) : "";
+}
+export function manualStatus(state?: string | null) {
+  return (
+    (state &&
+      (
+        {
+          open: "观察中",
+          active: "采集中",
+          collecting: "采集中",
+          running: "采集中",
+          ready: "已有留档",
+          published: "已有留档",
+          recorded: "已留档",
+          complete: "已留档",
+          available: "已留档",
+          ok: "已留档",
+          partial: "部分留档",
+          failed: "采集失败",
+          off: "已关闭",
+          disabled: "已关闭",
+          holiday: "非交易日",
+          non_trading_day: "非交易日",
+          gap: "缺档",
+          missing: "缺档",
+          empty: "暂无记录",
+          pending: "待采集",
+          waiting: "待采集",
+          closed: "已收盘",
+          market_closed: "休市",
+          waiting_calendar: "交易日历待核",
+          calendar_unknown: "交易日历待核",
+          future: "未来日期",
+          empty_pool: "观察池为空",
+          missed: "缺档",
+          queued: "排队中",
+          succeeded: "已留档",
+          skipped: "已跳过",
+          intraday: "盘中留样",
+          pending_close: "正式收盘待核",
+          unavailable: "暂无已核验资料",
+          shared_unbound: "竞价范围待核",
+          unknown: "待核验",
+          observed: "已留档",
+        } as Record<string, string>
+      )[state]) ||
+    "待核验"
+  );
+}
+
+export function latestManualSlot(slots: ManualSlot[] = []) {
+  return [...slots]
+    .reverse()
+    .find(
+      (entry) =>
+        ![
+          "pending",
+          "closed",
+          "disabled",
+          "empty_pool",
+          "calendar_unknown",
+        ].includes(entry.status),
+    );
+}
+
+/** Each five-minute row owns its frozen group, which can differ from the day's final affiliation. */
+export function groupFirstPositive(
+  session: ManualSession,
+  group: ManualGroupSelection,
+) {
+  const first = new Map<string, string>();
+  for (const archive of session.slots || []) {
+    const time = manualTime(archive.slot);
+    if (!time || !["succeeded", "partial"].includes(archive.status)) continue;
+    for (const member of archive.items || []) {
+      if (
+        !memberInGroup(member, group) ||
+        !knownNumber(member.change_pct) ||
+        member.change_pct <= 0
+      )
+        continue;
+      const previous = first.get(member.instrument_id);
+      if (!previous || time < previous) first.set(member.instrument_id, time);
+    }
+  }
+  return first;
+}

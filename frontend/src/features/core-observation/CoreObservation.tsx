@@ -1738,6 +1738,7 @@ const headings: Record<CoreReadingPage["kind"], string> = {
   alerts: "当日提醒",
   settings: "当前采集设置",
   chart: "个股日 K",
+  "manual-chart": "个股日 K",
 };
 
 export function CoreObservationPage({
