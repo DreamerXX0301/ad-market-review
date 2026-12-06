@@ -597,10 +597,13 @@ export default function App() {
             dateFixed={dateChoice !== null}
             onResetDate={resetDate}
             onStock={(id, selection) => {
+              const observationDay = selection?.date || date;
               const chart = intradayChartSelection(
-                date,
+                observationDay,
                 dates,
-                noonChartAsOf,
+                selection?.date
+                  ? noonChartDate(dates, observationDay)
+                  : noonChartAsOf,
                 selection,
               );
               if (!chart) {

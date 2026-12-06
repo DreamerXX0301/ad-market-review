@@ -66,4 +66,20 @@ assert.equal(
   null,
 );
 assert.equal(intradayChartSelection(day, [], null), null);
+assert.deepEqual(
+  intradayChartSelection(day, [previous, day], previous, {
+    slot: "1000",
+    snapshotId: "intraday_original",
+    retainObservation: true,
+  }),
+  { asOf: day, intradaySnapshotId: "intraday_original" },
+);
+assert.deepEqual(
+  intradayChartSelection(day, [previous, day], previous, {
+    slot: "close",
+    snapshotId: "market_original",
+    retainObservation: true,
+  }),
+  { asOf: day },
+);
 console.log("盘中图表按同日正式发布回看、跨日与临时快照隔离通过");

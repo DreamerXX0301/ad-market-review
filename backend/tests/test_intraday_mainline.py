@@ -1,0 +1,311 @@
+"""Synthetic fixture proof for lifecycle gates, storage boundaries and source admission."""
+from contextlib import contextmanager
+from datetime import date, datetime, timedelta
+from pathlib import Path
+import json
+import sqlite3
+
+import pytest
+
+from app.core import digest
+from app.routers.intraday import router
+from app.services import intraday_mainline as mainline
+from app.services import intraday_mainline_rules as rules
+from app.services import intraday_mainline_sources as sources
+
+DAYS = [(date(2026, 10, 1) + timedelta(days=i)).isoformat() for i in range(20)]
+A, B, C, D, E, F = [f'000{i:03}.SZ' for i in range(1, 7)]
+SYMBOLS = [A, B, C, D, E, F]
+
+
+def frame(day, slot, ids=SYMBOLS, *, close=False, risk=None, quotes=None):
+    hour = '15:00' if close else f'{slot[:2]}:{slot[2:]}'
+    known = f'{day}T{hour}:25+08:00'
+    return {
+        'point': {'date': day, 'slot': slot, 'snapshot_id': f'fixture-{day}-{slot}',
+                  'observed_at': known, 'available_at': known},
+        'calendar': DAYS, 'quotes': quotes or {code: {'change_pct': 3, 'amount': 160} for code in ids},
+        'ratios': {code: 1.6 for code in ids}, 'names': {}, 'amount_ok': True, 'pace': 1.1,
+        'sealed': set(), 'broken': set(), 'ma10': risk or {},
+    }
+
+
+def scan(ids=SYMBOLS[:2], *, breadth=.10, median=1, up=.20, rising=None, strong=True, valid=True):
+    return {'key': 'fuyao:concept:fixture', 'valid': valid, 'score': 3, 'coverage': [10, 10],
+            'rising': len(ids) if rising is None else rising, 'breadth_excess': breadth, 'up_excess': up,
+            'median_excess': median, 'support': list(ids), 'independent': list(ids), 'sealed_count': 0,
+            'overlap_with': None, 'relative': {code: median for code in SYMBOLS}, 'strong': strong,
+            'reason': None if valid else '归属或报价覆盖不足'}
+
+
+def take(state, current, observed, prior=None, quotes=None, close=None):
+    return rules.advance(state, current, observed, prior_signal=prior, prior_quotes=quotes, prior_close_signal=close)
+
+
+def marker(row, point):
+    return rules.signal(point, row) | {'strong': row['strong']}
+
+
+def new_round():
+    first = frame(DAYS[0], '0935')
+    second = frame(DAYS[0], '0945')
+    row = scan()
+    state, _ = take(None, row, first)
+    state, _ = take(state, row, second, marker(row, first))
+    return state, marker(row, second)
+
+
+def event_types(events):
+    return [item['type'] for item in events]
+
+
+def test_diffusion_acceleration_and_negative_feedback_with_replacement():
+    state, prior = new_round()
+    assert state['phase'] == 'tracking'
+    assert state['diffused_at'] is None and state['accelerated_at'] is None
+    assert state['core'] == [A, B]
+    growth = scan([A, B, C, D], breadth=.17, median=1.3)
+    third = frame(DAYS[0], '1000')
+    state, events = take(state, growth, third, prior)
+    assert state['phase'] == 'tracking' and 'diffusion' not in event_types(events)
+    fourth = frame(DAYS[0], '1030')
+    state, events = take(state, growth, fourth, marker(growth, third))
+    assert state['phase'] == 'diffusion' and event_types(events) == ['diffusion']
+    assert not any(item['role'] == 'late' for item in state['members'].values())
+    extra = scan(SYMBOLS, breadth=.23, median=2)
+    fifth = frame(DAYS[0], '1100')
+    state, events = take(state, extra, fifth, marker(growth, fourth))
+    assert state['phase'] == 'acceleration' and 'acceleration' in event_types(events)
+    assert state['accelerated_at'] == fifth['point']
+    weak_core = scan([B, C, D, E, F], breadth=.20, median=1)
+    weak_core['relative'][A] = -2.0
+    next_slot = frame(DAYS[0], 'noon')
+    next_slot['quotes'][A]['change_pct'] = -2.0
+    state, events = take(state, weak_core, next_slot, marker(extra, fifth),
+                         {A: {'change_pct': 4, 'sealed': False}})
+    assert state['phase'] == 'acceleration' and state['status'] == 'open'
+    assert 'leader_risk' in event_types(events) and 'retreat' not in event_types(events)
+    assert A not in state['core'] and 'core_change' in event_types(events)
+    next_slot2 = frame(DAYS[0], '1330')
+    state, events = take(state, weak_core, next_slot2, marker(weak_core, next_slot))
+    assert A not in state['core'] and 'core_change' not in event_types(events)
+    assert state['accelerated_at'] == fifth['point']
+
+
+def test_late_role_uses_pre_start_position_persistence_and_survives_same_wave_repair():
+    state, prior = new_round()
+    growth = scan([A, B, C, D], breadth=.18)
+    first = frame(DAYS[0], '1000')
+    state, events = take(state, growth, first, prior, {
+        C: {'excess': .1, 'group_excess': 1, 'change_pct': .2, 'sealed': False, 'at': prior['at']},
+        D: {'excess': 3, 'group_excess': 1, 'change_pct': 3, 'sealed': False, 'at': prior['at']},
+    })
+    assert 'late_join' not in event_types(events)
+    second = frame(DAYS[0], '1030')
+    state, events = take(state, growth, second, marker(growth, first))
+    assert state['phase'] == 'diffusion'
+    assert state['members'][C]['role'] == 'late' and state['members'][D]['role'] != 'late'
+    assert state['members'][C]['proofs'][-1]['before_start']['excess'] == .1
+    decline = scan([], up=-.25, median=-1, strong=False)
+    state, events = take(state, decline, frame(DAYS[0], '1100'))
+    assert state['phase'] == 'diffusion' and state['review']
+    assert 'divergence' in event_types(events)
+    noon = frame(DAYS[0], 'noon')
+    state, _ = take(state, growth, noon)
+    state, events = take(state, growth, frame(DAYS[0], '1330'), marker(growth, noon))
+    assert 'same_wave_repair' in event_types(events)
+    assert state['phase'] == 'diffusion' and not state['second_wave']
+    assert state['members'][C]['role'] == 'late'
+
+
+def test_retreat_requires_consecutive_verified_closes_and_multi_stock_repair():
+    state, _ = new_round()
+    weak = scan([], up=-.25, median=-1, strong=False)
+    close1 = frame(DAYS[1], 'close', close=True)
+    close1['quotes'][A]['change_pct'] = -4.5
+    state, events = take(state, weak, close1)
+    assert state['status'] == 'open' and 'leader_risk' not in event_types(events)
+    # Low price at noon never gets a formal MA10 event.
+    ma = {A: {'price': 9, 'ma10': 10, 'previous_price': 12, 'previous_ma10': 10.1}}
+    interim = frame(DAYS[2], '1100')
+    state, events = take(state, scan(valid=False, strong=False), interim)
+    assert state['exit_at'] is None
+    close2 = frame(DAYS[2], 'close', close=True, risk=ma)
+    state, events = take(state, weak, close2)
+    assert 'retreat' in event_types(events) and state['phase'] == 'retreat'
+    old_round = state['round_id']
+    assert any(event.get('evidence', {}).get('reason') == 'ma10_break' for event in events)
+    single = scan([E], strong=False)
+    state, events = take(state, single, frame(DAYS[3], '0935'))
+    assert not events and state['round_id'] == old_round
+    repair = scan([C, D, E], breadth=.14)
+    at = frame(DAYS[3], '0945')
+    state, events = take(state, repair, at)
+    assert event_types(events) == ['repair_watch'] and state['round_id'] == old_round
+    missing_slot = frame(DAYS[3], '1030')
+    state, events = take(state, repair, missing_slot)
+    assert state['round_id'] == old_round and not state['second_wave']
+    next_slot = frame(DAYS[3], '1100')
+    state, events = take(state, repair, next_slot, marker(repair, missing_slot))
+    assert state['round_id'] != old_round and state['previous_round_id'] == old_round
+    assert state['first_candidate'] == missing_slot['point'] and state['confirmed_at'] == next_slot['point']
+    assert state['second_wave'] and event_types(events) == ['second_wave']
+
+
+def test_missing_market_day_breaks_weakness_streak_but_verified_calendar_can_expire_round():
+    state, _ = new_round()
+    weak = scan([], up=-.25, median=-1, strong=False)
+    for index in (1, 3):
+        observed = frame(DAYS[index], 'close', close=True)
+        observed['quotes'][A]['change_pct'] = -4
+        weak['relative'][A] = -3
+        state, events = take(state, weak, observed)
+        assert 'retreat' not in event_types(events)
+    no_data = frame(DAYS[5], 'close', close=True)
+    state, events = take(state, scan(valid=False, strong=False), no_data)
+    assert state['status'] == 'expired' and state['phase'] == 'tracking'
+    assert state['exit_reason'] == 'idle_sessions' and event_types(events) == ['expired']
+    state, _ = new_round()
+    state['last_evidence'] = frame(DAYS[8], '1330')['point']
+    state, events = take(state, scan(valid=False, strong=False), frame(DAYS[9], 'close', close=True))
+    assert state['exit_reason'] == 'max_sessions'
+    assert 'retreat' not in event_types(events)
+
+
+def test_strict_quotes_market_breadth_overlaps_and_no_name_based_affiliation():
+    market_codes = [f'000{i:03}.SZ' for i in range(1, 21)]
+    quotes = {code: {'change_pct': 0, 'prev_close': 10, 'amount': 100} for code in market_codes}
+    for code in (A, B, C):
+        quotes[code].update(change_pct=4, amount=200)
+    quotes[E].update(change_pct=20, amount=300, prev_close=9)  # corporate-action/reference mismatch
+    quotes[F].update(amount=0)  # no traded amount, like a halted or invalid quote
+    left = 'fuyao:concept:785.N'
+    right = 'fuyao:industry:785.N'
+    names = [{'source': 'fuyao', 'kind': 'concept', 'topic_code': '785.N', 'name': '马年线索',
+              'observed_date': DAYS[0], 'instrument_ids': [A, B, C, D], 'members_complete': True},
+             {'source': 'fuyao', 'kind': 'industry', 'topic_code': '785.N', 'name': '羊年线索',
+              'observed_date': DAYS[0], 'instrument_ids': [A, B, C, F, D], 'members_complete': True}]
+    topics = sources.topic_index(names, DAYS[0])
+    assert set(topics) == {left, right} and E not in topics[right]['symbols']
+    scans, metrics, returns, _ = rules.scan_topics(
+        topics, quotes, dict.fromkeys(market_codes, 10), dict.fromkeys(market_codes, 100), set(), min_market=10)
+    assert {E, F}.isdisjoint(returns)
+    assert metrics['comparable_count'] == 18
+    assert sum(row['strong'] for row in scans) == 1
+    assert any(row['overlap_with'] and len(row['independent']) == 0 for row in scans)
+    single = {code: dict(values, change_pct=5, amount=200) for code, values in quotes.items()}
+    scans, _, _, _ = rules.scan_topics(
+        topics, single, dict.fromkeys(market_codes, 10), dict.fromkeys(market_codes, 100), {A}, min_market=10)
+    assert all(not row['strong'] for row in scans)  # broad market rise and one sealed stock
+    assert sources.topic_index([dict(names[0], observed_date=DAYS[1])], DAYS[0]) == {}
+
+
+def test_bound_reader_turns_replay_retries_into_one_record_and_never_writes(monkeypatch, tmp_path):
+    db = tmp_path / 'isolated.sqlite3'
+    schema = Path(__file__).resolve().parents[1] / 'app/migrations/053_intraday_mainline.sql'
+    with sqlite3.connect(db) as conn:
+        conn.executescript(schema.read_text())
+
+    @contextmanager
+    def connection():
+        with sqlite3.connect(db) as conn:
+            conn.row_factory = sqlite3.Row
+            conn.execute('PRAGMA foreign_keys=ON')
+            conn.execute('PRAGMA recursive_triggers=ON')
+            conn.execute('PRAGMA busy_timeout=10000')
+            yield conn
+
+    monkeypatch.setattr(mainline, 'connect', connection)
+    point = frame(DAYS[0], '0935')['point']
+    original = {'snapshot_id': point['snapshot_id'], 'content_sha256': 'a' * 64}
+    monkeypatch.setattr(mainline, '_next', lambda conn, cursor, today: (DAYS[0], 0, '0935', original))
+    monkeypatch.setattr(mainline, '_same_source', lambda *args: True)
+    monkeypatch.setattr(sources, 'capture_frame', lambda row: {
+        'point': point, 'topics': {}, 'proof': {'membership_generation': 'generation', 'previous_date': DAYS[0]}})
+    state, observation = new_round()
+    state['next_check'] = None
+    key = 'fuyao:concept:fixture'
+    topic = {'key': key, 'name': '证据主题'}
+    direction = {'topic': topic, 'round': state, 'observation': observation, 'events': [], 'last_change': None}
+    monkeypatch.setattr(mainline, 'project', lambda *args: (
+        {'state': 'available', 'point': point, 'items': [], 'singles': []}, {key: direction}))
+    assert mainline.step(today=DAYS[0])
+    assert not mainline.step(today=DAYS[0])
+    assert mainline.read(DAYS[0], '0935', point['snapshot_id'])['point'] == point
+    assert mainline.read(DAYS[0], '0935')['state'] == 'empty'
+    assert mainline.read(DAYS[0], '0945', 'fixture-future')['state'] == 'pending'
+    with pytest.raises(Exception, match='所选盘口身份不同'):
+        mainline.read(DAYS[0], '0935', 'mismatched')
+    assert all(route.methods == {'GET'} for route in router.routes if '/mainline' in route.path)
+    detail = mainline.read_direction(DAYS[0], '0935', point['snapshot_id'], key, None, 1, 1)
+    assert detail['member_count'] == 2
+    assert {item['instrument_id'] for item in detail['members']} == {A, B}
+    with connection() as conn:
+        assert conn.execute('SELECT count(*) FROM intraday_mainline_frame').fetchone()[0] == 1
+        assert conn.execute('SELECT count(*) FROM intraday_mainline_participants').fetchone()[0] == 1
+
+
+def test_manual_and_automatic_terminal_capture_freeze():
+    day = DAYS[3]
+    value = {'version': 'intraday-snapshot-v7', 'slot': '0935', 'id': 'stock-capture', 'date': day,
+             'collected_start_at': f'{day}T09:35:01+08:00', 'collected_end_at': f'{day}T09:35:25+08:00',
+             'comparison_input': {'stocks': [{'instrument_id': A}]},
+             'source_checks': [{'domain': domain, 'response_sha256': 'f' * 64, 'state': 'accepted'}
+                               for domain in ('calendar', 'stocks_page_1')]}
+    raw = json.dumps(value, separators=(',', ':'))
+    from hashlib import sha256
+    from app.services.noon_collection import CHINA
+    stamp = int(datetime.fromisoformat(f'{day}T09:35:26').replace(tzinfo=CHINA).timestamp() * 1000)
+    for mode in ('manual', 'automatic'):
+        params = {'operation': 'intraday_snapshot', 'source_id': 'fuyao',
+                  'version': value['version'], 'slot': '0935', 'date': day}
+        if mode == 'automatic':
+            params['automation'] = {'revision': 1, 'calendar_sha256': 'f' * 64}
+        row = dict(trade_date=day, slot='0935', snapshot_id=value['id'], finished_at_ms=stamp,
+                   payload_json=raw, content_sha256=sha256(raw.encode()).hexdigest(),
+                   requested_by=mode, parameters_json=json.dumps(params), parameters_hash=digest(params))
+        _, point, proof = sources.capture_input(row)
+        assert point['available_at'] == f'{day}T09:35:26+08:00'
+        assert proof['requested_by'] == mode
+        row['parameters_hash'] = 'b' * 64
+        with pytest.raises(ValueError, match='冻结输入'):
+            sources.capture_input(row)
+
+
+def test_cross_day_confirmation_requires_published_cohort_and_lunch_bridge():
+    previous = scan([A, B, C], breadth=.18, median=.6)
+    original_close = frame(DAYS[0], 'close', close=True)
+    now = frame(DAYS[1], '0935')
+    state, events = take(None, scan([A, B]), now, close=marker(previous, original_close))
+    assert event_types(events) == ['found', 'confirmed']
+    assert state['confirmed_at'] == now['point']
+    assert events[-1]['earlier'] == original_close['point']
+    start = f'{DAYS[1]}T13:30:01+08:00'
+    afternoon = frame(DAYS[1], '1330') | {'proof': {'collection_started_at': start}}
+    frozen_noon = {'trade_date': DAYS[1], 'slot': 'noon', 'available_at': f'{DAYS[1]}T11:37:00+08:00'}
+    assert mainline._adjacent(afternoon, frozen_noon, {'point': 'fixture'})
+    assert not mainline._adjacent(afternoon, {**frozen_noon, 'slot': '1100'}, {'point': 'fixture'})
+    assert not mainline._adjacent(afternoon, {**frozen_noon, 'available_at': f'{DAYS[1]}T13:31:00+08:00'}, {})
+
+
+def test_formal_ma10_refuses_actions_and_incomplete_sessions(monkeypatch):
+    from app.services import intraday_close
+    day = DAYS[10]
+    prices = [9.] * 9 + [12., 8.]
+    all_quotes = {(at, stock): {'close': price} for at, price in zip(DAYS[:11], prices)
+                  for stock in (A, B, C) if not (stock == C and at == DAYS[2])}
+
+    class Manifest:
+        def read_bytes(self):
+            return b'{"summary":{}}'
+
+    monkeypatch.setattr(sources, 'safe_object', lambda *args: Manifest())
+    monkeypatch.setattr(sources, '_prices', lambda *args, **kwargs: (
+        all_quotes, 'price-manifest-sha', {day: 'price-sha'}))
+    monkeypatch.setattr(intraday_close, '_action_days', lambda *args: ({B: {DAYS[3]}}, 'action-sha'))
+    basis = {'date': day, 'generation': 'market-fixture', 'reference': {'calendar': DAYS[:11]}}
+    observed = sources.ma10_crossings(basis, {A, B, C})
+    assert set(observed) == {A}
+    assert observed[A]['dates'] == DAYS[:11]
+    assert observed[A]['ma10'] == 9.2 and observed[A]['previous_ma10'] == 9.3
+    assert observed[A]['company_actions_sha256'] == 'action-sha'

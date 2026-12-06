@@ -584,6 +584,7 @@ def run(once=False):
             signal.signal(signum,lambda *_:stop.set())
         next_research_cleanup=0
         next_idle_heartbeat=0
+        next_mainline_check=0
         from app.services.automatic_tasks import AutomaticReviewScheduler
         automatic_scheduler=AutomaticReviewScheduler()
         from app.services.news_scheduler import NewsScheduler, PROTECTED_START, PROTECTED_END
@@ -604,6 +605,8 @@ def run(once=False):
                     logger.warning('个股研究缓存清理稍后重试')
                 try:
                     prune_historical()
+                    from app.services.intraday_mainline import prune as prune_mainline
+                    prune_mainline(now_china().date().isoformat())
                 except OSError:
                     logger.warning('历史盘面临时缓存清理稍后重试')
                 next_research_cleanup=time.monotonic()+3600
@@ -663,6 +666,14 @@ def run(once=False):
                 job=tasks.claim_next(owner)
             if not job:
                 if once:return
+                if time.monotonic() >= next_mainline_check:
+                    from app.services.intraday_mainline import step as project_mainline
+                    try:
+                        advanced = project_mainline()
+                        next_mainline_check = time.monotonic() + (0 if advanced else 20)
+                    except Exception as error:
+                        next_mainline_check = time.monotonic() + 60
+                        logger.warning('盘中主线本地留档稍后核验 %s', type(error).__name__)
                 try:
                     from app.services.core_observation_runtime import idle_maintenance as maintain_core
                     maintain_core()
@@ -704,6 +715,7 @@ def run(once=False):
                 worker_released(job['job_id'])
                 _tick_core_alerts()
                 next_idle_heartbeat = 0
+                next_mainline_check = 0
             if once:return
 
 

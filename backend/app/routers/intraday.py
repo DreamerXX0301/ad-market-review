@@ -27,6 +27,33 @@ def slot(date: str, slot: str = Query(min_length=1, max_length=30),
     return JSONResponse(content=intraday_read_views.read_slot(date, slot, snapshot_id))
 
 
+@router.get('/mainline')
+def mainline(date: str, slot: str | None = Query(None, max_length=30),
+             snapshot_id: str | None = Query(None, max_length=128)):
+    from app.services.intraday_mainline import read
+
+    return read(date, slot, snapshot_id)
+
+
+@router.get('/mainline/directions')
+def mainline_directions(date: str, slot: str = Query(max_length=30),
+                        snapshot_id: str = Query(max_length=128), q: str = Query('', max_length=80),
+                        page: int = Query(1, ge=1, le=100)):
+    from app.services.intraday_mainline import read_directions
+
+    return read_directions(date, slot, snapshot_id, q.strip(), page)
+
+
+@router.get('/mainline/direction')
+def mainline_direction(date: str, slot: str = Query(max_length=30),
+                       snapshot_id: str = Query(max_length=128), topic: str = Query(max_length=96),
+                       round_id: str | None = Query(None, max_length=32),
+                       page: int = Query(1, ge=1, le=1000), event_page: int = Query(1, ge=1, le=1000)):
+    from app.services.intraday_mainline import read_direction
+
+    return read_direction(date, slot, snapshot_id, topic, round_id, page, event_page)
+
+
 @router.post('/jobs')
 def create(payload: dict = Body(...)):
     return intraday_service.create_capture(payload)
