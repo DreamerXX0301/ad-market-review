@@ -542,6 +542,10 @@
   white-space: normal;
 }
 
+.mainline-line .mainline-representatives .mainline-stock {
+  flex: none;
+}
+
 .mainline-representatives li .mainline-number,
 .mainline-stock svg {
   font-size: 0.75rem;
