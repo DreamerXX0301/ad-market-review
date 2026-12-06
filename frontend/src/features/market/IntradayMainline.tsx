@@ -331,6 +331,29 @@ type EventAction = (
 ) => void;
 type FrameSelection = { slot?: string; snapshotId?: string };
 type Mode = "priority" | "all" | "early" | "day";
+type ActivityReturn = {
+  date: string;
+  hash: string;
+  slot: string;
+  href: string;
+  row: string;
+  expanded: string[];
+  offset: number;
+};
+
+function activityHistory() {
+  return window.history.state?.mainlineActivity as
+    (ActivityReturn & { entry: "origin" | "evidence" }) | undefined;
+}
+
+export function readMainlineActivityReturn(date: string) {
+  const state = activityHistory();
+  return state?.entry === "origin" &&
+    state.date === date &&
+    state.hash === window.location.hash
+    ? state
+    : null;
+}
 
 const eventLabels = { found: "新发现", confirmed: "首次确认" };
 const linkKeys = [
@@ -1766,7 +1789,7 @@ function ActivityDirection({
 }) {
   return (
     <li>
-      <details className="mainline-activity-entry">
+      <details className="mainline-activity-entry" data-activity-id={row.id}>
         <summary>
           <strong>{row.latest.topic.name}</strong>
           <span className="mainline-activity-count">
@@ -1849,7 +1872,7 @@ function ActivitySummary({
         </ul>
       )}
       {!!first.size && (
-        <details className="mainline-singles">
+        <details className="mainline-singles" data-activity-section="firsts">
           <summary>
             {representatives.length ? "其余首次复现" : "首次复现名录"}（
             {first.size}）
@@ -1862,7 +1885,10 @@ function ActivitySummary({
         </details>
       )}
       {!!later.length && (
-        <details className="mainline-singles">
+        <details
+          className="mainline-singles"
+          data-activity-section="continuing"
+        >
           <summary>同窗口延续（{later.length}）</summary>
           <ul className="mainline-activity-list">
             {later.map((row) => (
@@ -2101,6 +2127,8 @@ export default function IntradayMainline({
   >(null);
   const restore = useRef<{ origin: typeof origin.current } | null>(null);
   const heading = useRef<HTMLHeadingElement>(null);
+  const frameElement = useRef<HTMLDivElement>(null);
+  const crossDayReturn = useRef(readMainlineActivityReturn(date));
   const drilling = !!drill && (!slot || slot === drill.slot);
   const frame =
     drilling && origin.current ? origin.current : { slot, snapshotId };
@@ -2188,9 +2216,37 @@ export default function IntradayMainline({
     }
   }, [drill]);
 
+  useLayoutEffect(() => {
+    const target = crossDayReturn.current;
+    if (drilling || !target || target.slot !== frame.slot) return;
+    const root = frameElement.current;
+    const groups = Array.from(
+      root?.querySelectorAll<HTMLDetailsElement>(
+        "[data-activity-id], [data-activity-section]",
+      ) ?? [],
+    );
+    const row = groups.find(
+      (element) => element.dataset.activityId === target.row,
+    );
+    const link = Array.from(row?.querySelectorAll("a") ?? []).find(
+      (element) => element.getAttribute("href") === target.href,
+    );
+    if (!link) return;
+    crossDayReturn.current = null;
+    for (const group of groups) {
+      const id = group.dataset.activityId ?? group.dataset.activitySection;
+      if (id && target.expanded.includes(id)) group.open = true;
+    }
+    link.focus({ preventScroll: true });
+    const owner = noonReadingScrollOwner(link) || window;
+    owner.scrollBy({
+      top: link.getBoundingClientRect().top - target.offset,
+      behavior: "instant",
+    });
+  }, [drilling, frame.slot, overview.data]);
+
   const openEvent: EventAction = (event, item, from) => {
     if (
-      item.at.date !== date ||
       event.button !== 0 ||
       event.ctrlKey ||
       event.metaKey ||
@@ -2198,10 +2254,56 @@ export default function IntradayMainline({
       event.altKey
     )
       return;
-    event.preventDefault();
     const element = event.currentTarget;
-    const owner = noonReadingScrollOwner(element);
     const link = eventLink(item);
+    if (link.date !== date) {
+      const row =
+        element.closest<HTMLElement>("[data-activity-id]")?.dataset.activityId;
+      if (from !== "activity" || !row || !slot) return;
+      event.preventDefault();
+      const oldURL = window.location.href;
+      const args = new URLSearchParams(window.location.hash.split("?")[1]);
+      args.set("date", date);
+      const hash = `#intraday?${args}`;
+      const href = eventHref(link);
+      const expanded = Array.from(
+        frameElement.current?.querySelectorAll<HTMLElement>(
+          "[data-activity-id][open], [data-activity-section][open]",
+        ) ?? [],
+      ).flatMap((group) => {
+        const id = group.dataset.activityId ?? group.dataset.activitySection;
+        return id ? [id] : [];
+      });
+      const trail = {
+        date,
+        hash,
+        slot,
+        href,
+        row,
+        expanded,
+        offset: element.getBoundingClientRect().top,
+      };
+      const state = window.history.state;
+      window.history.replaceState(
+        { ...state, mainlineActivity: { ...trail, entry: "origin" } },
+        "",
+        hash,
+      );
+      window.history.pushState(
+        { ...state, mainlineActivity: { ...trail, entry: "evidence" } },
+        "",
+        href,
+      );
+      window.dispatchEvent(
+        new HashChangeEvent("hashchange", {
+          oldURL,
+          newURL: window.location.href,
+        }),
+      );
+      return;
+    }
+    event.preventDefault();
+    const owner = noonReadingScrollOwner(element);
     origin.current = {
       slot,
       snapshotId,
@@ -2230,10 +2332,12 @@ export default function IntradayMainline({
   }
 
   function returnFromEvent() {
+    const activity = activityHistory();
     if (
-      origin.current?.sourceHash &&
       drill &&
-      location.hash === eventHref(drill)
+      location.hash === eventHref(drill) &&
+      (origin.current?.sourceHash ||
+        (activity?.entry === "evidence" && activity.href === location.hash))
     ) {
       window.history.back();
       return;
@@ -2299,7 +2403,7 @@ export default function IntradayMainline({
           </label>
         )}
       </div>
-      <div hidden={drilling} className="mainline-frame">
+      <div ref={frameElement} hidden={drilling} className="mainline-frame">
         <MainlineFrame
           key={`${date}:${frame.slot}:${frame.snapshotId}`}
           selection={{ date, ...frame }}

@@ -15,7 +15,10 @@ import { Empty, ErrorBox, Loading, Panel, Warning } from "../../components/UI";
 import CopyStockCode from "../../components/CopyStockCode";
 import BriefCard from "./IntradayBriefCard";
 import IntradayPageNavigation from "./IntradayPageNavigation";
-import IntradayMainline, { readMainlineLink } from "./IntradayMainline";
+import IntradayMainline, {
+  readMainlineActivityReturn,
+  readMainlineLink,
+} from "./IntradayMainline";
 import { intradayReadingProps } from "./intradayReadingNavigation";
 import type { IntradayReadingKey } from "./intradayReadingNavigation";
 export { default as BriefCard } from "./IntradayBriefCard";
@@ -3467,7 +3470,10 @@ export default function IntradayObservation({
     [view],
   );
   const [selected, setSelected] = useState<string | null>(
-    () => readMainlineLink(date)?.slot ?? null,
+    () =>
+      readMainlineLink(date)?.slot ??
+      readMainlineActivityReturn(date)?.slot ??
+      null,
   );
   const [rotationBoard, setRotationBoard] = useState<string>();
   const [mainlineOrigin, setMainlineOrigin] =
