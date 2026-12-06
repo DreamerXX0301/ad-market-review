@@ -188,6 +188,10 @@
 }
 
 @media (max-width: 600px) {
+  .topbar .topbar-controls {
+    container: topbar-controls / inline-size;
+    flex-wrap: wrap;
+  }
   .topbar .topbar-controls > .instrument-search.compact {
     display: none;
   }
@@ -210,6 +214,18 @@
   }
   .app-layout .mobile-global-search {
     top: 115px;
+  }
+}
+
+@container topbar-controls (max-width: 330px) {
+  .topbar
+    .topbar-controls
+    .line-alert-notice-trigger:is(.has-unread, .has-daily) {
+    gap: 4px;
+    padding-inline: 4px;
+  }
+  .topbar .topbar-controls .line-alert-notice-label {
+    display: none;
   }
 }
 
