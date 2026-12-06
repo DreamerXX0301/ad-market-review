@@ -1,6 +1,6 @@
 import { useId, useLayoutEffect, useRef, useState } from "react";
 import type { ReactNode } from "react";
-import { ArrowLeft, ArrowUpRight, ChevronRight } from "lucide-react";
+import { ArrowLeft, ArrowUpRight, ChevronRight, Layers2 } from "lucide-react";
 import { useApi } from "../../lib/api";
 import { verifiedCoreAlertResponse } from "./coreAlertPresentation";
 import type { CoreAlertNavigationTarget } from "./coreAlertPresentation";
@@ -28,13 +28,22 @@ const nextLabels = {
   calendar_unknown: "当日收盘已发布 · 下一交易日待核",
   ready: "当日收盘已发布",
 };
+const closeFollowup = {
+  waiting_close: "待本日正式收盘发布，再核对原冻结条件。",
+  missing_projection: "缺本日核心观察收盘留档，暂无法核对收盘条件。",
+  missing_quote: "缺本股本日正式报价，暂无法核对收盘条件。",
+  suspended: "本日无收盘报价，需等复牌后的完整日线。",
+  calendar_unknown: "收盘留档缺本股同日可核报价。",
+  ready: "收盘留档缺本股同日可核报价。",
+};
 const compactShared: Partial<Record<CorePrimaryJudgment["scenario"], string>> =
   {
     repair_holding:
       "完整收盘 > 此价，保留本轮修复观察。≤ 此价，取消本轮修复保持判断。",
     strength_continuation:
       "完整收盘 > 此价，保留突破延续观察。≤ 此价，取消本轮突破保持判断并重评。",
-    risk_defense: "连续两日收盘均高于此价与同锚 MA10，才重评风险",
+    risk_defense:
+      "完整收盘未收复此价，维持风险观察。连续两个完整交易日收盘均高于此价与同锚 MA10，才重评风险。",
     stabilization_watch:
       "低点守住此价且收盘改善，保留观察。低点再跌破此价，取消观察",
   };
@@ -49,29 +58,48 @@ const chinaClock = new Intl.DateTimeFormat("zh-CN", {
   hourCycle: "h23",
 });
 
+function Change({ pct }: { pct?: number | null }) {
+  return finite(pct) ? (
+    <span data-tone={pct > 0 ? "positive" : pct < 0 ? "negative" : "unknown"}>
+      {percent(pct)}
+    </span>
+  ) : (
+    <span data-tone="unknown">涨幅待核</span>
+  );
+}
+
 function Quote({ price, pct }: { price: number; pct?: number | null }) {
   return (
     <span className="core-overview-quote">
-      {num(price)} 元
-      {finite(pct) ? (
-        <span
-          data-tone={pct > 0 ? "positive" : pct < 0 ? "negative" : "unknown"}
-        >
-          {percent(pct)}
-        </span>
-      ) : (
-        <span data-tone="unknown">涨幅待核</span>
-      )}
+      <strong>
+        {num(price)} <small>元</small>
+      </strong>
+      <Change pct={pct} />
     </span>
+  );
+}
+
+function rosterClue(item: CoreOverviewItem) {
+  if (item.board_state === "sealed" && finite(item.board_count)) {
+    if (item.board_count === 1) return "收盘首板";
+    if (item.board_count > 1) return `收盘 ${item.board_count} 连板`;
+  }
+  return (
+    text(item.setup?.label) ||
+    (item.reason.startsWith("收盘收复严格前日高点")
+      ? "收复前高"
+      : boardLabels[item.board_state || ""] || "")
   );
 }
 
 export function CoreJudgmentConditions({
   judgment,
   compact = false,
+  frozen = false,
 }: {
   judgment: CorePrimaryJudgment;
   compact?: boolean;
+  frozen?: boolean;
 }) {
   const key = judgment.key_condition;
   const defense = judgment.invalidation;
@@ -94,11 +122,17 @@ export function CoreJudgmentConditions({
     return (
       <div className="core-shared-condition">
         <strong>
-          {holding ? "完整收盘参照" : "观察 / 证伪参照"} · {num(key.price)} 元
+          {!frozen && `${holding ? "完整收盘参照" : "观察 / 证伪参照"} · `}
+          {num(key.price)} 元
         </strong>
-        {key.reference_date && <small>{key.reference_date} 形成</small>}
+        {!frozen && key.reference_date && (
+          <small>{key.reference_date} 形成</small>
+        )}
         {compactText ? (
-          <span>{compactText}</span>
+          <span>
+            {frozen && "原条件："}
+            {compactText}
+          </span>
         ) : (
           <>
             <span>{withoutPrice(key.text)}</span>
@@ -109,13 +143,7 @@ export function CoreJudgmentConditions({
     );
   }
   if (compact && !finite(key.price) && !finite(defense.price)) {
-    return (
-      <span>
-        {judgment.scenario === "unverified"
-          ? "可比日线与阶段证据待核"
-          : key.text}
-      </span>
-    );
+    return <span>{key.text}</span>;
   }
   return (
     <>
@@ -234,6 +262,10 @@ export function CoreFrozenEvidence({
       <section>
         <h3>{item.quote.date} 冻结名单依据</h3>
         <p>{item.reason}</p>
+        <p>
+          依据收盘{" "}
+          <Quote price={item.quote.price} pct={item.quote.change_pct} />
+        </p>
         {corePublishedTime(publishedAt) && (
           <p>发布于 {corePublishedTime(publishedAt)}（北京时间）</p>
         )}
@@ -310,6 +342,13 @@ export function CoreFrozenEvidence({
           {minute.label}
           {intraday.reason && ` · ${intraday.reason}`}
         </p>
+        {finite(intraday.price) && (
+          <p>
+            {intraday.slot}{" "}
+            {intraday.clock_quality === "batch_time_only" ? "采样档" : "报价档"}{" "}
+            <Quote price={intraday.price} pct={intraday.change_pct} />
+          </p>
+        )}
         {intraday.clock_quality === "batch_time_only" && (
           <p>证券报价时刻未知，留存时刻是批次采样档。</p>
         )}
@@ -412,7 +451,7 @@ function CoreStockAlertAction({
       className="core-text-button"
       onClick={() => actions.openAlert(item, risk)}
     >
-      核对 {alertClock.format(risk.created_at_ms)} 风险线索
+      原提醒 · {alertClock.format(risk.created_at_ms)}
     </button>
   ) : (
     <button
@@ -430,6 +469,7 @@ export default function CoreObservationOverview({
   sampling,
   actions,
   tools,
+  historical = false,
   selectedId,
   locateRequest = 0,
   onSelect,
@@ -438,6 +478,7 @@ export default function CoreObservationOverview({
   sampling?: CoreRecord;
   actions: Actions;
   tools?: ReactNode;
+  historical?: boolean;
   selectedId?: string;
   locateRequest?: number;
   onSelect: (id: string) => void;
@@ -508,7 +549,11 @@ export default function CoreObservationOverview({
     close && selected?.next.judgment?.basis_date === date
       ? selected.next.judgment
       : null;
-  const judgment = close ? closeJudgment : frozen;
+  const hasNextCondition =
+    closeJudgment &&
+    [closeJudgment.key_condition, closeJudgment.invalidation].some(
+      (condition) => condition.state === "conditional",
+    );
   const minute = selected && coreMinuteReading(selected, sampling, date);
 
   return (
@@ -531,9 +576,9 @@ export default function CoreObservationOverview({
       <div className="core-watch-grid">
         <aside className="core-watch-roster" aria-label="前一交易日重点名单">
           <header>
-            <h2>重点名单</h2>
+            <h2>冻结名单</h2>
             <span>
-              {items.length ? `前日冻结 · ${items.length} 只` : "暂无名单"}
+              {items.length ? `${items.length} 只 · 依据日涨幅` : "暂无名单"}
             </span>
           </header>
           {items.length > 0 ? (
@@ -554,13 +599,13 @@ export default function CoreObservationOverview({
                     <strong>{item.name}</strong>
                     <span className="core-watch-label">{item.label}</span>
                     <small>{item.instrument_id}</small>
-                    <small
-                      className="core-watch-reason"
-                      title={text(item.setup?.label) || item.reason}
-                    >
-                      {text(item.setup?.label) || item.reason}
+                    <small className="core-watch-reason">
+                      {rosterClue(item)}
                     </small>
-                    <ChevronRight size={16} aria-hidden="true" />
+                    <small className="core-watch-change">
+                      <Change pct={item.quote.change_pct} />
+                    </small>
+                    <ChevronRight size={15} aria-hidden="true" />
                   </button>
                 </li>
               ))}
@@ -591,92 +636,110 @@ export default function CoreObservationOverview({
               <h2 ref={title} tabIndex={-1}>
                 {selected.name}
               </h2>
-              <span>{selected.instrument_id}</span>
+              <span className="core-watch-observation">
+                {historical ? "回看" : "观察"}{" "}
+                <time dateTime={date}>{date.slice(5)}</time>
+              </span>
+              <span className="core-watch-symbol">
+                {selected.instrument_id}
+              </span>
               <button
                 type="button"
                 className="core-text-button"
                 onClick={() => actions.group(selected)}
               >
-                {text(selected.basis_candidate.direction) || "研究分组"} · 同组
+                <Layers2 size={15} aria-hidden="true" /> 同组
               </button>
             </header>
-            <section
-              className="core-watch-verdict"
-              aria-label="主判断与最重要变化"
-            >
-              <div className="core-watch-section-label">
-                {close ? "当日收盘结果" : "冻结主判断"}
-              </div>
-              <h3>
-                {close
-                  ? closeJudgment?.label || "收盘事实已留存"
-                  : frozen?.label || selected.label}
-              </h3>
-              <p>
-                {close
-                  ? closeJudgment?.reason || "本股当日收盘判断待核验。"
-                  : frozen?.reason || selected.reason}
-              </p>
-              <dl className="core-watch-facts">
-                <div>
-                  <dt>{selected.quote.date} 依据收盘</dt>
-                  <dd>
-                    <Quote
-                      price={selected.quote.price}
-                      pct={selected.quote.change_pct}
-                    />
-                  </dd>
-                </div>
-                {close && (
-                  <div>
-                    <dt>{close.date} 正式收盘</dt>
-                    <dd>
-                      <Quote price={close.price} pct={close.change_pct} />
-                    </dd>
+            <section className="core-watch-result" aria-label="观察日结果">
+              {close ? (
+                <>
+                  <h3 className="core-watch-section-label">
+                    <time dateTime={date}>{date.slice(5)}</time> 正式收盘
+                  </h3>
+                  <div className="core-watch-close">
+                    <Quote price={close.price} pct={close.change_pct} />
+                    {closeJudgment &&
+                      closeJudgment.scenario !== "unverified" && (
+                        <span
+                          data-tone={
+                            closeJudgment.scenario === "risk_defense"
+                              ? "caution"
+                              : "info"
+                          }
+                        >
+                          {closeJudgment.label}
+                        </span>
+                      )}
                   </div>
-                )}
-                <div>
-                  <dt>
-                    {finite(selected.intraday.price)
-                      ? `${date} ${selected.intraday.slot || ""} ${selected.intraday.clock_quality === "batch_time_only" ? "采样档" : "报价档"}`
-                      : "盘中采样"}
-                  </dt>
-                  {finite(selected.intraday.price) && (
-                    <dd>
+                  {closeJudgment?.reason && <p>{closeJudgment.reason}</p>}
+                </>
+              ) : (
+                <h3 className="core-watch-section-label">
+                  <time dateTime={date}>{date.slice(5)}</time>{" "}
+                  {nextLabels[selected.next.state]}
+                </h3>
+              )}
+              {selected.next.state !== "suspended" && (
+                <div className="core-watch-minute">
+                  <div className="core-watch-minute-reading">
+                    <span>
+                      {finite(selected.intraday.price)
+                        ? `${selected.intraday.slot || ""} ${selected.intraday.clock_quality === "batch_time_only" ? "采样档" : "报价档"}`
+                        : "盘中采样"}
+                    </span>
+                    {finite(selected.intraday.price) && (
                       <Quote
                         price={selected.intraday.price}
                         pct={selected.intraday.change_pct}
                       />
-                    </dd>
-                  )}
-                  <dd>
+                    )}
                     <CoreStatusMark tone={minute.tone}>
                       {minute.label}
                     </CoreStatusMark>
-                  </dd>
+                  </div>
                   {selected.intraday.reason && (
-                    <dd>
-                      <small>{selected.intraday.reason}</small>
-                    </dd>
+                    <p>{selected.intraday.reason}</p>
                   )}
                 </div>
-              </dl>
+              )}
+            </section>
+            <section className="core-watch-frozen" aria-label="原冻结条件">
+              <h3 className="core-watch-section-label">
+                <time dateTime={selected.quote.date}>
+                  {selected.quote.date.slice(5)}
+                </time>{" "}
+                冻结参照
+              </h3>
+              {frozen ? (
+                <CoreJudgmentConditions judgment={frozen} compact frozen />
+              ) : (
+                <p>该依据日缺原冻结条件留档。</p>
+              )}
+              <p className="core-watch-basis-quote">
+                依据收盘{" "}
+                <Quote
+                  price={selected.quote.price}
+                  pct={selected.quote.change_pct}
+                />
+              </p>
             </section>
             <section className="core-watch-next" aria-label="下次核验条件">
-              <div className="core-watch-section-label">
+              <h3 className="core-watch-section-label">
                 下次核验
-                {close && next_trade_date ? ` · ${next_trade_date}` : ""}
-              </div>
-              {!close && selected.next.state === "waiting_close" && (
-                <p>等待正式收盘</p>
-              )}
-              {!close && selected.next.state !== "waiting_close" && (
-                <p>{nextLabels[selected.next.state]}</p>
-              )}
-              {judgment ? (
-                <CoreJudgmentConditions judgment={judgment} compact />
+                {close && next_trade_date
+                  ? ` · ${next_trade_date.slice(5)}`
+                  : ""}
+              </h3>
+              {hasNextCondition ? (
+                <CoreJudgmentConditions judgment={closeJudgment} compact />
+              ) : close ? (
+                <p>
+                  {closeJudgment?.key_condition.text ||
+                    "缺该股同日收盘后的判断记录与新条件。"}
+                </p>
               ) : (
-                <p>待核验可比日线与阶段证据。</p>
+                <p>{closeFollowup[selected.next.state]}</p>
               )}
             </section>
             <footer className="core-watch-actions">

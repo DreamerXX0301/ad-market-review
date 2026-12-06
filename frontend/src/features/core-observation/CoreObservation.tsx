@@ -2290,6 +2290,7 @@ export function CoreObservationPage({
   const instrumentId =
     panel?.kind === "alerts" ? panel.instrumentId : undefined;
   const poolDate = view?.today_pool_date || view?.today;
+  const historical = !!poolDate && date < poolDate;
   const frozenGroup =
     panel?.kind === "research" && panel.basisCandidateId
       ? frozenItems.find((item) => item.candidate_id === panel.basisCandidateId)
@@ -2313,6 +2314,7 @@ export function CoreObservationPage({
             coreChartNavigation(
               frozenItems.map((row) => row.basis_candidate),
               basis,
+              date,
             ),
           );
         }
@@ -2469,32 +2471,38 @@ export function CoreObservationPage({
             <Settings2 size={15} aria-hidden="true" />
             采集设置
           </button>
-        </nav>
-        <div className="core-workspace-meta">
-          {poolDate && date < poolDate && <span>历史回看</span>}
-          <span>{basis ? `依据日 ${basis}` : "前一交易日依据待核"}</span>
           {poolDate && date !== poolDate && onDate && (
             <button
               type="button"
-              className="core-text-button"
+              className="core-text-button core-workspace-today"
               onClick={() => onDate(poolDate)}
             >
-              今日研究
+              回到今日 <ArrowUpRight size={13} aria-hidden="true" />
             </button>
           )}
-          {basis && (
-            <span>
-              {published
-                ? `名单发布 ${published}（北京时间）`
-                : "名单发布时间缺档"}
-            </span>
+        </nav>
+        <div className="core-workspace-meta">
+          {historical && (
+            <span className="core-workspace-history">历史回看</span>
           )}
+          <span
+            title={published ? `名单发布 ${published}（北京时间）` : undefined}
+          >
+            {basis ? (
+              <>
+                冻结依据 <time dateTime={basis}>{basis}</time>
+              </>
+            ) : (
+              "前一交易日依据待核"
+            )}
+          </span>
         </div>
       </header>
       {error && <ErrorBox message={error} retry={reload} />}
       {loading && !view && <Loading />}
       {view && (
         <CoreObservationOverview
+          key={date}
           overview={
             overview || {
               version: "core-observation-overview-v1",
@@ -2509,6 +2517,7 @@ export function CoreObservationPage({
             }
           }
           sampling={view.sampling}
+          historical={historical}
           selectedId={selectedId}
           locateRequest={locateRequest}
           onSelect={setSelectedId}

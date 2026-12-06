@@ -482,14 +482,19 @@ export function filterCandidates(
           .includes(query)),
   );
 }
-export function coreChartNavigation(candidates: Candidate[], date: string) {
+export function coreChartNavigation(
+  candidates: Candidate[],
+  date: string,
+  observationDate?: string,
+) {
   return createStockNavigation(candidates, {
     source: "market",
     asOf: date,
     maxChartDate: date,
     initialPriceBasis: "forward",
-    scopeKey: `core-observation:${date}`,
+    scopeKey: `core-observation:${observationDate || date}`,
     label: "核心观察",
+    observationDate,
   });
 }
 export function validateResearch(

@@ -287,6 +287,10 @@ assert.equal(
   "core navigation initializes only this chart scope to forward basis",
 );
 assert.equal(nav.items[0].id, candidate.instrument_id);
+const replayChart = helper.coreChartNavigation([candidate], "2026-11-18", day);
+assert.equal(replayChart.observationDate, day);
+assert.equal(replayChart.asOf, "2026-11-18");
+assert.equal(replayChart.maxChartDate, "2026-11-18");
 assert.equal(
   navigationHelper.coreWorkspaceDate("", {
     data: null,
@@ -1831,7 +1835,7 @@ const rosterStock = {
   quote: { date: basisDay, price: 18.68, change_pct: 1.1 },
   basis_candidate: { ...candidate, primary_judgment: sharedJudgment },
   label: "修复保持",
-  reason: "收盘收复前高",
+  reason: "收盘收复严格前日高点，转入日线修复观察；分钟保持仍待核验。",
   auction: { state: "no_plan", label: "缺冻结竞价参考" },
   intraday: {
     state: "review",
@@ -1876,8 +1880,10 @@ assert.doesNotMatch(rendered, /名单样本4|测试主板样本|竞价与自动�
 assert.equal(rendered.match(/18\.45/g).length, 1);
 assert.match(
   rendered,
-  /18\.68 元.*11:29 采样档.*18\.32 元.*结构待核.*等待正式收盘/,
+  /正式收盘暂缺.*11:29 采样档.*18\.32 元.*结构待核.*11-18 冻结参照.*18\.45 元.*18\.68 元.*下次核验.*待本日正式收盘发布/,
 );
+assert.match(rendered, /收复前高.*\+1\.10%/);
+assert.doesNotMatch(rendered, /转入日线修复观察/);
 assert.match(rendered, /缺冻结竞价参考 · 当日正式收盘暂缺 · 下一交易日待核/);
 assert.doesNotMatch(
   initial,
@@ -1907,13 +1913,53 @@ afterClose.items[0].next = {
   conditional: null,
 };
 const closed = visibleText(
-  renderWorkspace({ ...layoutView, kind: "daily_close", overview: afterClose }),
+  renderWorkspace({
+    ...layoutView,
+    kind: "daily_close",
+    today_pool_date: "2026-11-20",
+    overview: afterClose,
+  }),
 );
 assert.match(
   closed,
-  /前日冻结样本.*名单样本0.*名单样本3.*当日收盘结果.*18\.18 元/,
+  /历史回看.*冻结依据 2026-11-18.*前日冻结样本.*名单样本0.*名单样本3.*回看 11-19.*11-19 正式收盘.*18\.18 元.*-2\.68%.*公司行动留存不足.*11-18 冻结参照.*18\.45 元.*原条件.*完整收盘 > 此价.*≤ 此价.*下次核验.*补齐同日完整日线后重评/,
 );
-assert.doesNotMatch(closed, /等待正式收盘|18\.45/);
+assert.equal(closed.match(/18\.45/g).length, 1);
+assert.doesNotMatch(closed, /待本日正式收盘发布|18\.32 元.*失守/);
+
+const conditionalAfterClose = structuredClone(afterClose);
+conditionalAfterClose.next_trade_date = "2026-11-20";
+conditionalAfterClose.items[0].next.judgment = {
+  ...sharedJudgment,
+  basis_date: day,
+  key_condition: {
+    ...sharedJudgment.key_condition,
+    price: 18.25,
+  },
+  invalidation: {
+    ...sharedJudgment.invalidation,
+    price: 18.25,
+  },
+};
+assert.match(
+  visibleText(
+    renderWorkspace({ ...layoutView, overview: conditionalAfterClose }),
+  ),
+  /18\.45 元.*下次核验 · 11-20.*18\.25 元/,
+);
+
+const wrongCloseDate = structuredClone(afterClose);
+wrongCloseDate.items[0].next.close.date = basisDay;
+wrongCloseDate.items[0].next.state = "missing_quote";
+wrongCloseDate.items[0].intraday = { state: "missing" };
+const unknown = visibleText(
+  renderWorkspace({ ...layoutView, overview: wrongCloseDate }),
+);
+assert.match(
+  unknown,
+  /本股正式收盘报价缺档.*未见匹配采样.*18\.45 元.*缺本股本日正式报价/,
+);
+assert.doesNotMatch(unknown, /18\.18 元|18\.32 元/);
 
 const evidenceSections = (item) =>
   Array.from(

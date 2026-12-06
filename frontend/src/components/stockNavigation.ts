@@ -14,6 +14,7 @@ export type StockNavigation = {
   scopeKey: string;
   label: string;
   asOf?: string;
+  observationDate?: string;
   initialPriceBasis?: "none" | "forward";
   maxChartDate?: string;
   items: StockNavigationItem[];

@@ -3948,7 +3948,15 @@ export function StockDrawer({
         role="dialog"
         aria-modal="true"
         aria-label="个股行情详情"
+        data-core-replay={navigation?.observationDate ? "" : undefined}
       >
+        {navigation?.observationDate && (
+          <div className="core-chart-context">
+            <span>核心观察</span>
+            <span>观察日 <time>{navigation.observationDate}</time></span>
+            <span>图表截至 <time>{asOf}</time></span>
+          </div>
+        )}
         <div className="entry-page-bar">
           <div className="entry-header-identity">
             <strong>
@@ -4132,7 +4140,7 @@ export function StockDrawer({
                   asOf={asOf}
                 />
               </div>
-              {position && (
+              {position && !navigation?.observationDate && (
                 <div className="stock-navigation-scope">
                   <span>{navigation?.label}</span>
                   <span>
