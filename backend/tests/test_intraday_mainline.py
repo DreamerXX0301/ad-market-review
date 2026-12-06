@@ -277,9 +277,10 @@ def test_wide_qualification_tags_cannot_claim_independent_evidence_and_single_st
 @pytest.fixture
 def isolated_mainline(monkeypatch, tmp_path):
     db = tmp_path / 'isolated.sqlite3'
-    schema = Path(__file__).resolve().parents[1] / 'app/migrations/053_intraday_mainline.sql'
+    schema = Path(__file__).resolve().parents[1] / 'app/migrations'
     with sqlite3.connect(db) as conn:
-        conn.executescript(schema.read_text())
+        conn.executescript((schema / '053_intraday_mainline.sql').read_text())
+        conn.executescript((schema / '055_intraday_mainline_activity.sql').read_text())
 
     @contextmanager
     def connection():
@@ -606,3 +607,119 @@ def test_tracking_groups_only_frozen_and_substantially_overlapping_sources(isola
         related = _related_sources(conn, {'membership_catalog': sha}, current, point)
     assert [(item['primary']['round_id'], item['secondary']['round_id'], item['shared_count'],
              item['secondary_remainder']) for item in related] == [('primary', 'related', 3, 1)]
+
+
+def test_activity_uses_distinct_days_and_freezes_the_first_repeat(monkeypatch, isolated_mainline):
+    from app.services import intraday_mainline_activity as activity
+
+    monkeypatch.setattr(activity, 'connect', isolated_mainline)
+    first_day = '2026-11-13'  # Friday. Both boundaries count calendar days.
+    monday, seventh, eighth = '2026-11-16', '2026-11-20', '2026-11-21'
+    # Use the second day after the boundary, a verified trading day, for the reset.
+    new_day = '2026-11-23'
+    until_seventh = 'fixture:concept:boundary'
+    weekend = 'fixture:industry:weekend'
+    next_day = 'fixture:concept:next'
+    after_eighth = 'fixture:concept:eighth'
+    prior_state, _ = new_round()
+
+    def store(day, slot, keys, *, prior_slot=None, partial=False, review=False, coverage=None,
+              late=False, shifted=False, milestone=None):
+        point = frame(day, slot)['point']
+        hour = point['available_at'].split('T')[1][:5]
+        start = f'{day}T{hour}:00+08:00'
+        if late:
+            point['available_at'] = f'{day}T12:00:00+08:00'
+        if shifted:
+            point['observed_at'] = f'{eighth}T09:35:25+08:00'
+        recorded = int(sources.local_time(point['available_at']).timestamp() * 1000) + 5
+        scope = (mainline.VERSION, day, sources.SLOTS.index(slot))
+        body = {'point': point, 'source': {'collection_started_at': start},
+                'state': 'partial' if partial else 'available', 'coverage': {'amount_ok': not partial},
+                'prior_slot': prior_slot, 'items': [], 'singles': []}
+        with isolated_mainline() as conn:
+            conn.execute('INSERT INTO intraday_mainline_frame VALUES (?,?,?,?,?,?,?,?,?,?)',
+                         (*scope, slot, point['snapshot_id'], 'a' * 64, point['available_at'], recorded,
+                          *mainline._pack(body, mainline.MAX_FRAME)))
+            for key in keys:
+                obs = marker(scan(), {'point': point})
+                if coverage:
+                    obs['coverage'] = coverage
+                events = ([{'type': milestone, 'at': point, 'earlier': frame(day, prior_slot)['point'],
+                            'evidence': obs}] if milestone else [])
+                state = {**prior_state, 'review': review, 'next_check': None}
+                topic = {'key': key, 'name': '同名', 'membership_sha256': 'same'}
+                item = {'topic': topic, 'round': state, 'observation': obs, 'events': events,
+                        'last_change': events[0] if events else None, 'representatives': [],
+                        'participants_sha256': None}
+                conn.execute('INSERT INTO intraday_mainline_direction VALUES (?,?,?,?,?,?,?,?,?,?,?,?)',
+                             (*scope, key, topic['name'], state['round_id'], 'open', 0, len(events), None,
+                              *mainline._pack_blob(item)))
+        return point, recorded
+
+    def bound(point):
+        with isolated_mainline() as conn:
+            row = mainline._read_frame(conn, point['date'], point['slot'], point['snapshot_id'])
+            return activity.read_bound(conn, row, point)
+
+    store(first_day, '0935', [until_seventh, weekend])
+    baseline, _ = store(first_day, '0945', [until_seventh, weekend], prior_slot='0935')
+    same_day, _ = store(first_day, '1000', [until_seventh, weekend], prior_slot='0945')
+    stale, _ = store(monday, '0935', [until_seventh], shifted=True)
+    partial, _ = store(monday, '0945', [until_seventh], prior_slot='0935', partial=True)
+    store(monday, '1000', [weekend, until_seventh], prior_slot='0945', review=True)
+    repeat, repeat_recorded = store(monday, '1030', [weekend], prior_slot='1000', milestone='same_wave_repair')
+    store(monday, '1400', [next_day, after_eighth])
+    store(monday, '1430', [next_day, after_eighth], prior_slot='1400')
+    store('2026-11-17', '1030', [next_day])
+    direct, _ = store('2026-11-17', '1100', [next_day], prior_slot='1030')
+    for day in ('2026-11-17', seventh):
+        store(day, '0935', [until_seventh, weekend])
+        last, _ = store(day, '0945', [until_seventh, weekend], prior_slot='0935',
+                        coverage=[8, 10] if day == '2026-11-17' else [10, 10])
+    store(new_day, '0935', [weekend, until_seventh], late=True)
+    unavailable, _ = store(new_day, '0945', [weekend, until_seventh], prior_slot='0935')
+    store(new_day, '1000', [weekend, until_seventh], prior_slot=None)
+    new, _ = store(new_day, '1030', [weekend, until_seventh], prior_slot='1000')
+    store('2026-11-24', '0935', [after_eighth])
+    eighth_day, _ = store('2026-11-24', '0945', [after_eighth], prior_slot='0935')
+
+    assert bound(baseline)['state'] == 'pending'
+    monkeypatch.setattr(activity, 'now_ms', lambda: repeat_recorded + 500)
+    while activity.step():
+        pass
+    assert bound(baseline)['active_count'] == bound(same_day)['active_count'] == 2
+    assert all(not bound(point)['items'] for point in (baseline, same_day, stale, partial, unavailable, new))
+    one, = bound(repeat)['items']
+    assert one['id'] and one['first_repeat'] and one['first']['at'] == baseline
+    assert one['latest']['at'] == repeat
+    assert one['latest']['method'] == 'same_wave_repair'
+    assert one['recorded_at_ms'] == repeat_recorded < one['published_at_ms']
+    final = {row['latest']['topic']['key']: row for row in bound(last)['items']}
+    assert final[weekend]['id'] == one['id'] and not final[weekend]['first_repeat']
+    assert final[until_seventh]['first_repeat']
+    assert bound(unavailable)['active_count'] == 0 and bound(new)['active_count'] == 2
+    adjacent_day, = bound(direct)['items']
+    assert adjacent_day['first']['at']['date'] == monday and adjacent_day['first_repeat']
+    assert bound(eighth_day)['active_count'] == 1 and not bound(eighth_day)['items']
+    assert activity.live(first_day)['items'] == []
+    notice, = activity.live(monday)['items']
+    assert notice['id'] == one['id'] and notice['source_at_ms'] < notice['published_at_ms']
+    monkeypatch.setattr(activity, 'now_ms', lambda: repeat_recorded + activity.LIVE_DELAY_MS + 10)
+    assert not activity.live(monday)['items']
+
+    with isolated_mainline() as conn:
+        rows = conn.execute('SELECT trade_date,topic_key,anchor_date,repeat_date FROM intraday_mainline_activity_day')
+        assert sorted(map(tuple, rows)) == sorted([
+            (first_day, weekend, first_day, None),
+            (first_day, until_seventh, first_day, None),
+            (monday, weekend, first_day, monday),
+            (monday, next_day, monday, None),
+            (monday, after_eighth, monday, None),
+            ('2026-11-17', next_day, monday, '2026-11-17'),
+            (seventh, weekend, first_day, monday),
+            (seventh, until_seventh, first_day, seventh),
+            (new_day, weekend, new_day, None),
+            (new_day, until_seventh, new_day, None),
+            ('2026-11-24', after_eighth, '2026-11-24', None),
+        ])

@@ -11,6 +11,7 @@ import {
 import { ArrowLeft, ArrowUpRight, ChevronDown } from "lucide-react";
 import { useApi, usePageActive } from "../../lib/api";
 import { noonReadingScrollOwner } from "./noonReadingScroll";
+import { useMainlineNotices } from "./useMainlineNotices";
 import "./IntradayMainline.css";
 
 type Point = {
@@ -113,6 +114,24 @@ type RelatedSource = {
   membership_overlap: [number, number, number];
 };
 
+type ActivityEvidence = DirectionIdentity & {
+  at: Point;
+  earlier: Point;
+  independent_count: number;
+  related?: DirectionIdentity[];
+};
+
+type Activity = {
+  state: "available" | "pending" | "unknown";
+  active_count: number;
+  items: {
+    id: string;
+    first: ActivityEvidence;
+    latest: ActivityEvidence;
+    first_repeat: boolean;
+  }[];
+};
+
 type Overview = {
   date: string;
   requested_slot?: string;
@@ -133,6 +152,7 @@ type Overview = {
   risks?: TrackingRisk[];
   risk_count?: number;
   related_sources?: RelatedSource[];
+  activity?: Activity;
 };
 
 type Detail = {
@@ -295,7 +315,11 @@ type DayRead = {
   unavailable_slots: string[];
   items: DayEvent[];
 };
-type EventLink = Scope & { topic: string; round: string; kind: DayEventKind };
+type EventLink = Scope & {
+  topic: string;
+  round: string;
+  kind: DayEventKind | "evidence";
+};
 type BoardAction = (code: string, origin: HTMLButtonElement) => void;
 type EventAction = (
   event: MouseEvent<HTMLAnchorElement>,
@@ -335,20 +359,22 @@ export function readMainlineLink(
     topic.length > 96 ||
     !round ||
     round.length > 32 ||
-    (kind !== "found" && kind !== "confirmed")
+    (kind !== "found" && kind !== "confirmed" && kind !== "evidence")
   )
     return null;
   return { date, slot, snapshotId, topic, round, kind };
 }
 
-function eventLink(event: DayEvent): EventLink {
+function eventLink(
+  event: DirectionIdentity & { at: Point; type?: DayEventKind },
+): EventLink {
   return {
     date: event.at.date,
     slot: event.at.slot,
     snapshotId: event.at.snapshot_id,
     topic: event.topic.key,
     round: event.round_id,
-    kind: event.type,
+    kind: event.type ?? "evidence",
   };
 }
 
@@ -800,6 +826,7 @@ function DirectionDetail({
   const detail = resolved ?? retained;
   const row = detail?.direction ?? fallback;
   const linkedRound = !!event && detail?.direction.round_id === event.round;
+  const evidenceLink = event?.kind === "evidence" && linkedRound;
   const originEvent =
     event && linkedRound
       ? detail?.events.find(
@@ -813,7 +840,8 @@ function DirectionDetail({
     if (originEvent) setLinkedChange(originEvent);
   }, [originEvent]);
   const original = originEvent ?? linkedChange;
-  const eventMissing = event && resolved && !original && round === event.round;
+  const eventMissing =
+    event && resolved && !evidenceLink && !original && round === event.round;
   const historicalRound =
     detail && detail.rounds[0]?.id !== detail.direction.round_id;
   const currentChange = row?.last_change;
@@ -826,7 +854,7 @@ function DirectionDetail({
       ? detail.round.first_candidate
       : null;
   const firstIsPrevious = first?.snapshot_id === previous?.at.snapshot_id;
-  const summary = event ? original : currentChange;
+  const summary = event && !evidenceLink ? original : currentChange;
   const distinctFirst =
     first && first.snapshot_id !== summary?.at.snapshot_id ? first : null;
   const eventCount = original?.evidence?.independent?.length;
@@ -876,7 +904,7 @@ function DirectionDetail({
       ) : (
         <>
           <p className="mainline-evidence-summary">
-            {event && original ? (
+            {event && event.kind !== "evidence" && original ? (
               <>
                 <strong className="mainline-kind" data-kind={event.kind}>
                   {eventLabels[event.kind]}
@@ -909,6 +937,16 @@ function DirectionDetail({
                 >
                   对应原档链接 <ArrowUpRight size={13} aria-hidden="true" />
                 </a>
+              </>
+            ) : evidenceLink ? (
+              <>
+                <strong>活跃证据原档</strong>
+                <span className="mainline-number">{pointAt(detail.point)}</span>
+                {observation && (
+                  <span className="mainline-number">
+                    {observation.independent.length} 只独立响应
+                  </span>
+                )}
               </>
             ) : summary ? (
               <>
@@ -1664,6 +1702,106 @@ function TrackingArchives({
   );
 }
 
+function ActivityProof({
+  label,
+  proof,
+}: {
+  label: string;
+  proof: ActivityEvidence;
+}) {
+  return (
+    <div className="mainline-activity-proof">
+      <a className="mainline-origin-link" href={eventHref(eventLink(proof))}>
+        {label} · {pointAt(proof.at)} · {proof.independent_count} 只独立响应
+        <ArrowUpRight size={13} aria-hidden="true" />
+      </a>
+      {proof.earlier && <small>前置核验 {pointAt(proof.earlier)}</small>}
+      {!!proof.related?.length && (
+        <small>
+          关联来源{" "}
+          {proof.related.map((row) => (
+            <a
+              key={row.topic.key}
+              className="mainline-origin-link"
+              href={eventHref(eventLink({ ...row, at: proof.at }))}
+            >
+              {row.topic.name}（{row.topic.source}/{row.topic.code}）
+            </a>
+          ))}
+        </small>
+      )}
+    </div>
+  );
+}
+
+function ActivitySummary({
+  activity,
+  covered,
+  tracking,
+}: {
+  activity: Activity;
+  covered: boolean;
+  tracking: Direction[];
+}) {
+  if (activity.state === "pending")
+    return (
+      <p className="mainline-note" role="status">
+        跨日活跃证据等待本地核验。
+      </p>
+    );
+  if (!activity.items.length)
+    return (
+      <p className="mainline-note">
+        {activity.active_count > 0
+          ? "首次有效活跃已留档。可从本档强方向或早期原档核对，接下来 7 个自然日内继续观察。"
+          : covered && activity.state === "available"
+            ? "截至本档，所选日暂无跨日重复活跃。可展开本档强方向或查看早期原档。"
+            : "跨日重复活跃待核。可查看已有档位的原档。"}
+      </p>
+    );
+  const priority = new Map(
+    tracking.map((row, index) => [row.topic.key, index]),
+  );
+  const rank = (item: Activity["items"][number]) =>
+    priority.get(item.latest.topic.key) ?? tracking.length;
+  const items = [...activity.items].sort(
+    (a, b) =>
+      Number(b.first_repeat) - Number(a.first_repeat) ||
+      (b.latest.at.available_at || "").localeCompare(
+        a.latest.at.available_at || "",
+      ) ||
+      rank(a) - rank(b),
+  );
+  function direction(row: Activity["items"][number]) {
+    const topic = row.latest.topic;
+    return (
+      <li key={row.id}>
+        <strong>{topic.name}</strong>
+        <small>
+          {topic.source}/{topic.code}
+        </small>
+        <ActivityProof label="首次活跃" proof={row.first} />
+        <ActivityProof label="再次活跃" proof={row.latest} />
+      </li>
+    );
+  }
+  return (
+    <>
+      <ul className="mainline-activity-list">
+        {items.slice(0, 3).map(direction)}
+      </ul>
+      {items.length > 3 && (
+        <details className="mainline-singles">
+          <summary>其余重复活跃方向（{activity.items.length - 3}）</summary>
+          <ul className="mainline-activity-list">
+            {items.slice(3).map(direction)}
+          </ul>
+        </details>
+      )}
+    </>
+  );
+}
+
 function MainlineFrame({
   overview,
   selection,
@@ -1756,13 +1894,24 @@ function MainlineFrame({
       </div>
       {mode === "priority" && (
         <div className="mainline-overview">
-          <section className="mainline-priority" aria-label="已确认主线">
+          <section className="mainline-priority" aria-label="跨日重复活跃">
             <div className="mainline-section-title">
-              <h3>{slot === "close" ? "收盘跟踪" : "本档跟踪"}</h3>
+              <h3>跨日重复活跃</h3>
+              <small>首次活跃后 7 个自然日</small>
               {data?.replay && <small>留档回放</small>}
             </div>
             {frameStatus}
-            {scope && data && (
+            {data?.activity && (
+              <ActivitySummary
+                activity={data.activity}
+                covered={data.state === "available"}
+                tracking={data.items}
+              />
+            )}
+          </section>
+          {scope && data && (
+            <details className="mainline-singles mainline-archive-fold">
+              <summary>本档强方向（{data.items.length}）</summary>
               <DirectionTable
                 rows={data.items}
                 scope={scope}
@@ -1771,11 +1920,11 @@ function MainlineFrame({
                 onEvent={onEvent}
                 related={data.related_sources}
               />
-            )}
-            {data?.state === "available" && !data.items.length && (
-              <p className="mainline-note">本档暂无达到门槛的主线。</p>
-            )}
-          </section>
+              {!data.items.length && data.state === "available" && (
+                <p className="mainline-note">本档暂无达到门槛的主线。</p>
+              )}
+            </details>
+          )}
         </div>
       )}
       {dayMode && (
@@ -1839,6 +1988,7 @@ export default function IntradayMainline({
   slot,
   snapshotId,
   refresh,
+  followLive,
   restDay,
   slotOptions,
   onSlot,
@@ -1851,6 +2001,7 @@ export default function IntradayMainline({
   slot?: string;
   snapshotId?: string;
   refresh: number;
+  followLive: boolean;
   restDay: boolean;
   slotOptions: { key: string; label: string }[];
   onSlot: (slot: string) => void;
@@ -1862,7 +2013,9 @@ export default function IntradayMainline({
   const [drill, setDrill] = useState<EventLink | null>(() =>
     readMainlineLink(date),
   );
-  const [initialDeepLink, setInitialDeepLink] = useState(!!drill);
+  const [initialDeepLink, setInitialDeepLink] = useState(
+    !!drill && drill.kind !== "evidence",
+  );
   const origin = useRef<
     | (FrameSelection & {
         element: HTMLAnchorElement;
@@ -1884,17 +2037,25 @@ export default function IntradayMainline({
     date && !restDay ? `/market/intraday/mainline?${query}` : null,
     [refresh],
   );
+  useMainlineNotices(
+    date,
+    active && followLive && date === today && !restDay && !drill,
+    overview.reload,
+  );
   useEffect(() => {
     const state = overview.data?.state;
     const boundArchive =
       frame.snapshotId &&
-      (state === "available" || state === "partial" || state === "unknown");
+      (state === "available" || state === "partial" || state === "unknown") &&
+      overview.data?.activity?.state !== "pending";
     if (
       !active ||
       !date ||
       restDay ||
       boundArchive ||
-      (date !== today && state !== "pending")
+      (date !== today &&
+        state !== "pending" &&
+        overview.data?.activity?.state !== "pending")
     )
       return;
     const timer = window.setInterval(() => {
@@ -1908,6 +2069,7 @@ export default function IntradayMainline({
     restDay,
     frame.snapshotId,
     overview.data?.state,
+    overview.data?.activity?.state,
     overview.reload,
   ]);
 
@@ -1922,7 +2084,7 @@ export default function IntradayMainline({
     const link = readMainlineLink(date);
     if (!link) return;
     origin.current = null;
-    setInitialDeepLink(true);
+    setInitialDeepLink(link.kind !== "evidence");
     setDrill(link);
     onSlot(link.slot);
   });
@@ -2072,7 +2234,7 @@ export default function IntradayMainline({
           eventName={origin.current?.topicName}
           identity={matched ? "bound" : slot ? "mismatch" : "checking"}
           returnLabel={
-            origin.current?.from === "priority"
+            origin.current?.from === "priority" || drill.kind === "evidence"
               ? "返回主线跟踪"
               : "返回早期线索"
           }

@@ -36,6 +36,13 @@ def mainline(date: str, slot: str | None = Query(None, max_length=30),
     return read(date, slot, snapshot_id, tracking=view == 'tracking')
 
 
+@router.get('/mainline/activity-notices')
+def mainline_activity_notices(date: str):
+    from app.services.intraday_mainline_activity import live
+
+    return live(date)
+
+
 @router.get('/mainline/directions')
 def mainline_directions(date: str, slot: str = Query(max_length=30),
                         snapshot_id: str = Query(max_length=128), q: str = Query('', max_length=80),

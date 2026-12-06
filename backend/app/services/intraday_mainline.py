@@ -501,9 +501,11 @@ def read(day, slot=None, snapshot_id=None, *, tracking=False):
             try:
                 value, _ = _frame_point(row) if tracking else (_unpack(row, MAX_FRAME), None)
                 if tracking:
+                    from app.services.intraday_mainline_activity import read_bound
                     from app.services.intraday_mainline_tracking import summarize
 
                     value.update(summarize(conn, row, value))
+                    value['activity'] = read_bound(conn, row, value['point'])
             except (OSError, ValueError, KeyError, TypeError):
                 reason = '主线留存投影SHA或来源身份待核' if tracking else '主线留存投影SHA核验失败'
                 return {**base, 'state': 'unknown', 'reason': reason,

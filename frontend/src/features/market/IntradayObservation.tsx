@@ -3765,6 +3765,7 @@ export default function IntradayObservation({
           slot={view ? selectedSlot : undefined}
           snapshotId={sample?.id}
           refresh={mainlineRefresh}
+          followLive={!!view && !result.error && selected === null}
           restDay={
             selectedPhase === "non_trading" || selectedPhase === "weekend"
           }

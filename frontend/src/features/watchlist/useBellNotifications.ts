@@ -35,7 +35,7 @@ function remember(date: string, seen: Set<string>) {
   }
 }
 
-function savedToastPreference() {
+export function savedToastPreference() {
   try {
     return window.sessionStorage.getItem(TOAST_STORAGE) !== "off";
   } catch {

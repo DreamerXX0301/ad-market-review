@@ -663,9 +663,11 @@ def run(once=False):
                 if once:return
                 if time.monotonic() >= next_mainline_check:
                     from app.services.intraday_mainline import step as project_mainline
+                    from app.services.intraday_mainline_activity import step as project_activity
                     try:
                         advanced = project_mainline()
-                        next_mainline_check = time.monotonic() + (0 if advanced else 20)
+                        activity_advanced = project_activity()
+                        next_mainline_check = time.monotonic() + (0 if advanced or activity_advanced else 20)
                     except Exception as error:
                         next_mainline_check = time.monotonic() + 60
                         logger.warning('盘中主线本地留档稍后核验 %s', type(error).__name__)
