@@ -9,6 +9,9 @@ from app.services import intraday_mainline_tracking as tracking
 
 WINDOW_DAYS = 7
 LIVE_DELAY_MS = 120_000
+OPENING_PAIR_MS = 15 * 60_000
+MORNING = ('0935', '0945', '1000', '1030', '1100', 'noon')
+AFTERNOON = ('1330', '1400', '1430')
 ADVANCES = tracking.STAGES | {'confirmed'}
 
 
@@ -135,18 +138,11 @@ def step():
 
 
 def _empty(state):
-    return {'state': state, 'items': [], 'active_count': 0}
+    return {'state': state, 'items': [], 'active_count': 0, 'representative_ids': []}
 
 
-def read_bound(conn, frame, point):
-    """No row may pass the selected V2 ordinal or original available time."""
-    scope = (archive.VERSION, frame['trade_date'], frame['ordinal'])
-    if conn.execute('''SELECT 1 FROM intraday_mainline_activity_frame
-        WHERE version=? AND trade_date=? AND ordinal=?''', scope).fetchone() is None:
-        return _empty('pending')
-    if not point['available_at']:
-        return _empty('unknown')
-    rows = conn.execute('''SELECT a.*, base.evidence_json AS anchor_json, af.published_at_ms,
+def _activity_rows(conn, day, first_ordinal, last_ordinal):
+    return conn.execute('''SELECT a.*, base.evidence_json AS anchor_json, af.published_at_ms,
         vf.recorded_at_ms FROM intraday_mainline_activity_day a
         JOIN intraday_mainline_activity_day base
             ON (base.version,base.trade_date,base.topic_key)=(a.version,a.anchor_date,a.topic_key)
@@ -154,52 +150,186 @@ def read_bound(conn, frame, point):
             ON (af.version,af.trade_date,af.ordinal)=(a.version,a.trade_date,a.ordinal)
         JOIN intraday_mainline_frame vf
             ON (vf.version,vf.trade_date,vf.ordinal)=(a.version,a.trade_date,a.ordinal)
-        WHERE a.version=? AND a.trade_date=? AND a.ordinal<=?
-        ORDER BY a.ordinal,a.topic_key''', scope)
+        WHERE a.version=? AND a.trade_date=? AND a.ordinal BETWEEN ? AND ?
+        ORDER BY a.ordinal,a.topic_key''', (archive.VERSION, day, first_ordinal, last_ordinal))
+
+
+def _item(row, first, latest):
+    return {'id': digest([archive.VERSION, row['topic_key'], row['anchor_date'], row['repeat_date']]),
+            'first': first, 'latest': latest, 'first_repeat': row['repeat_date'] == row['trade_date'],
+            'published_at_ms': row['published_at_ms'], 'recorded_at_ms': row['recorded_at_ms']}
+
+
+def _bind_earlier(conn, proof):
+    point = proof['earlier']
+    row = conn.execute('''SELECT d.round_id FROM intraday_mainline_direction d
+        JOIN intraday_mainline_frame f USING (version,trade_date,ordinal)
+        WHERE d.version=? AND d.trade_date=? AND d.ordinal=? AND d.topic_key=? AND f.source_id=?''',
+                       (archive.VERSION, point['date'], sources.SLOTS.index(point['slot']),
+                        proof['topic']['key'], point['snapshot_id'])).fetchone()
+    if row:
+        proof['earlier_round_id'] = row['round_id']
+
+
+def _proof_signal(conn, proof):
+    point = proof['at']
+    row = conn.execute('''SELECT d.* FROM intraday_mainline_direction d
+        JOIN intraday_mainline_frame f USING (version,trade_date,ordinal)
+        WHERE d.version=? AND d.trade_date=? AND d.ordinal=?
+        AND d.topic_key=? AND d.round_id=? AND f.source_id=?''',
+                       (archive.VERSION, point['date'], sources.SLOTS.index(point['slot']),
+                        proof['topic']['key'], proof['round_id'], point['snapshot_id'])).fetchone()
+    direction = archive._unpack_direction(row)
+    signal = direction['observation'] if direction else None
+    if tracking._strong(signal) and signal['at'] == point and len(signal['independent']) == proof['independent_count']:
+        return signal
+    return None
+
+
+def _qualified(conn, items):
+    for item in items:
+        first, latest = (_proof_signal(conn, item[key]) for key in ('first', 'latest'))
+        if first is None or latest is None:
+            continue
+        count = min(len(first['independent']), len(latest['independent']))
+        breadth = min(first['breadth_excess'], latest['breadth_excess'])
+        median = min(first['median_excess'], latest['median_excess'])
+        item['comparison'] = {'breadth_excess': breadth, 'median_excess': median}
+        if (count >= 5 and breadth >= .08 and median >= .50) or (count >= 12 and median >= .60):
+            strength = min(count, 50) * min(breadth, .30) * min(median, 1.50)
+            yield item, strength, set(latest['independent'])
+
+
+def _representatives(conn, candidates, limit):
+    """Prefer qualifying directions also tracked in the first day's known close."""
+    by_day = {}
+
+    def order(candidate):
+        item, strength, _ = candidate
+        first, latest = item['first'], item['latest']
+        day, key = first['at']['date'], first['topic']['key']
+        if first['round_id'] != latest['round_id']:
+            return 0, -strength, key
+        if day not in by_day:
+            frame = conn.execute('''SELECT * FROM intraday_mainline_frame
+                WHERE version=? AND trade_date=? AND slot='close' ''',
+                                 (archive.VERSION, day)).fetchone()
+            rows = []
+            if frame is not None:
+                body, origin = archive._frame_point(frame)
+                if tracking._known(origin, latest['at']):
+                    rows = tracking.summarize(conn, frame, body)['items']
+            by_day[day] = {(row['topic']['key'], row['round_id']) for row in rows}
+        tracked = (key, first['round_id']) in by_day[day]
+        return -int(tracked), -strength, key
+
+    selected = []
+    for item, _, symbols in sorted(candidates, key=order):
+        name = item['latest']['topic']['name'].strip().casefold()
+        if any(name == label or len(symbols & other) >= .60 * min(len(symbols), len(other))
+               for label, other in selected):
+            continue
+        selected.append((name, symbols))
+        yield item
+        if len(selected) == limit:
+            break
+
+
+def read_bound(conn, frame, point):
+    """No row may pass the selected V2 ordinal or original available time."""
+    day, ordinal = frame['trade_date'], frame['ordinal']
+    if conn.execute('''SELECT 1 FROM intraday_mainline_activity_frame
+        WHERE version=? AND trade_date=? AND ordinal=?''', (archive.VERSION, day, ordinal)).fetchone() is None:
+        return _empty('pending')
+    if not point['available_at']:
+        return _empty('unknown')
     items, active_count = [], 0
-    for row in rows:
+    for row in _activity_rows(conn, day, 0, ordinal):
         latest = json.loads(row['evidence_json'])
         first = json.loads(row['anchor_json'])
         if not tracking._known(latest['at'], point) or not tracking._known(first['at'], latest['at']):
             continue
         active_count += 1
-        if row['repeat_date'] is None:
+        if row['repeat_date'] is not None:
+            _bind_earlier(conn, first)
+            _bind_earlier(conn, latest)
+            items.append(_item(row, first, latest))
+    candidates = _qualified(conn, (item for item in items if item['first_repeat']))
+    representatives = [item['id'] for item in _representatives(conn, candidates, 3)]
+    return {'state': 'available', 'items': items, 'active_count': active_count,
+            'representative_ids': representatives}
+
+
+def _timely_frame(frame, day, now):
+    if not frame['available_at']:
+        return None
+    at = sources.local_time(frame['available_at'])
+    ms = int(at.timestamp() * 1000)
+    published = frame['published_at_ms']
+    if (at.date().isoformat() == day and ms <= frame['recorded_at_ms'] <= published <= now
+            and published - ms < LIVE_DELAY_MS):
+        return ms
+    return None
+
+
+def _live_batch(conn, day, now, session, slots):
+    start, end = map(sources.SLOTS.index, (slots[0], slots[-1]))
+    frames = conn.execute('''SELECT f.*, a.published_at_ms FROM intraday_mainline_activity_frame a
+        JOIN intraday_mainline_frame f USING (version,trade_date,ordinal)
+        WHERE a.version=? AND a.trade_date=? AND a.ordinal BETWEEN ? AND ?
+        ORDER BY a.ordinal''', (archive.VERSION, day, start, end)).fetchall()
+    opening = None
+    for frame in frames:
+        slot, ordinal = frame['slot'], frame['ordinal']
+        source_ms = _timely_frame(frame, day, now)
+        if source_ms is None:
             continue
-        first_repeat = row['repeat_date'] == row['trade_date']
-        items.append({'id': digest([archive.VERSION, row['topic_key'], row['anchor_date'], row['repeat_date']]),
-                      'first': first, 'latest': latest, 'first_repeat': first_repeat,
-                      'published_at_ms': row['published_at_ms'], 'recorded_at_ms': row['recorded_at_ms']})
-    return {'state': 'available', 'items': items, 'active_count': active_count}
+        if slot == '0935':
+            opening = source_ms, frame['published_at_ms'], ordinal
+            continue
+        first_ordinal = ordinal
+        if (slot == '0945' and opening and 0 < source_ms - opening[0] <= OPENING_PAIR_MS
+                and opening[1] <= source_ms):
+            first_ordinal = opening[2]
+        body, point = archive._frame_point(frame)
+        if not tracking._covered(body):
+            continue
+        repeats = []
+        for row in _activity_rows(conn, day, first_ordinal, ordinal):
+            if row['repeat_date'] != day:
+                continue
+            first, latest = (json.loads(row[key]) for key in ('anchor_json', 'evidence_json'))
+            if tracking._known(latest['at'], point) and tracking._known(first['at'], latest['at']):
+                repeats.append(_item(row, first, latest))
+        candidates = list(_qualified(conn, repeats))
+        if not candidates:
+            continue
+        # The earliest qualified batch owns this half-day even after its delivery window.
+        if now - source_ms >= LIVE_DELAY_MS:
+            return None
+        examples = [
+            {'name': item['latest']['topic']['name'], 'slot': item['latest']['at']['slot'],
+             'first_count': item['first']['independent_count'], 'latest_count': item['latest']['independent_count']}
+            for item in _representatives(conn, candidates, 2)
+        ]
+        return {'id': digest([archive.VERSION, day, session]), 'session': session, 'slot': slot,
+                'source_at_ms': source_ms, 'published_at_ms': frame['published_at_ms'],
+                'qualified_count': len(candidates), 'representatives': examples}
+    return None
 
 
 def live(day):
-    """Return same-session first repeats near their original and local publication."""
+    """Return at most the current half-day's earliest timely qualified batch."""
     day = archive.intraday.day_value(day)
     now = now_ms()
-    if day != sources.local_stamp(now).date().isoformat():
-        return {'date': day, 'checked_at_ms': now, 'items': []}
+    stamp = sources.local_stamp(now)
+    feed = {'date': day, 'checked_at_ms': now, 'items': []}
+    if day != stamp.date().isoformat() or not 9 <= stamp.hour < 15:
+        return feed
+    session, slots = ('am', MORNING) if stamp.hour < 13 else ('pm', AFTERNOON)
     with connect() as conn:
         conn.execute('BEGIN')
-        # The latest derived frame can lag V2 very briefly. Read through that
-        # cursor so the prior alert remains visible while the worker catches up.
-        frame = conn.execute('''SELECT f.* FROM intraday_mainline_activity_frame a
-            JOIN intraday_mainline_frame f USING (version,trade_date,ordinal)
-            WHERE a.version=? AND a.trade_date=? AND json_extract(f.payload_json,'$.state')='available'
-            ORDER BY a.ordinal DESC LIMIT 1''',
-                             (archive.VERSION, day)).fetchone()
-        if frame is None:
-            return {'date': day, 'checked_at_ms': now, 'items': []}
-        _, point = archive._frame_point(frame)
-        result = read_bound(conn, frame, point)
-    items = []
-    for item in result['items']:
-        source_at = sources.local_time(item['latest']['at']['available_at'])
-        source_ms = int(source_at.timestamp() * 1000)
-        published = item['published_at_ms']
-        if (item['first_repeat'] and source_at.date().isoformat() == day
-                and source_ms <= item['recorded_at_ms'] <= published <= now
-                and now - source_ms <= LIVE_DELAY_MS):
-            items.append({'id': item['id'], 'name': item['latest']['topic']['name'],
-                          'slot': item['latest']['at']['slot'], 'source_at_ms': source_ms,
-                          'published_at_ms': published})
-    return {'date': day, 'checked_at_ms': now, 'items': items}
+        batch = _live_batch(conn, day, now, session, slots)
+    if batch:
+        feed['items'].append(batch)
+    return feed

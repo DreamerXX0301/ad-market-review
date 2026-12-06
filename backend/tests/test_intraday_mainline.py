@@ -609,6 +609,42 @@ def test_tracking_groups_only_frozen_and_substantially_overlapping_sources(isola
              item['secondary_remainder']) for item in related] == [('primary', 'related', 3, 1)]
 
 
+def store_activity_frame(connect, prior_state, day, slot, keys, *, prior_slot=None, partial=False,
+                         review=False, coverage=None, late=False, shifted=False, milestone=None, scans=None):
+    point = frame(day, slot)['point']
+    hour = point['available_at'].split('T')[1][:5]
+    start = f'{day}T{hour}:00+08:00'
+    if late:
+        point['available_at'] = f'{day}T12:00:00+08:00'
+    if shifted:
+        point['observed_at'] = '2026-11-21T09:35:25+08:00'
+    recorded = int(sources.local_time(point['available_at']).timestamp() * 1000) + 5
+    scope = (mainline.VERSION, day, sources.SLOTS.index(slot))
+    body = {'point': point, 'source': {'collection_started_at': start},
+            'state': 'partial' if partial else 'available', 'coverage': {'amount_ok': not partial},
+            'prior_slot': prior_slot, 'items': [], 'singles': []}
+    with connect() as conn:
+        conn.execute('INSERT INTO intraday_mainline_frame VALUES (?,?,?,?,?,?,?,?,?,?)',
+                     (*scope, slot, point['snapshot_id'], 'a' * 64, point['available_at'], recorded,
+                      *mainline._pack(body, mainline.MAX_FRAME)))
+        for key in keys:
+            obs = marker(scans[key] if scans else scan(), {'point': point})
+            if coverage:
+                obs['coverage'] = coverage
+            earlier = frame(day, prior_slot)['point'] if prior_slot else prior_state['first_candidate']
+            events = ([{'type': milestone, 'at': point, 'earlier': earlier,
+                        'evidence': obs}] if milestone else [])
+            state = {**prior_state, 'review': review, 'next_check': None}
+            topic = {'key': key, 'name': key.rsplit(':', 1)[-1], 'membership_sha256': 'same'}
+            item = {'topic': topic, 'round': state, 'observation': obs, 'events': events,
+                    'last_change': events[0] if events else None, 'representatives': [],
+                    'participants_sha256': None}
+            conn.execute('INSERT INTO intraday_mainline_direction VALUES (?,?,?,?,?,?,?,?,?,?,?,?)',
+                         (*scope, key, topic['name'], state['round_id'], 'open', 0, len(events), None,
+                          *mainline._pack_blob(item)))
+    return point, recorded
+
+
 def test_activity_uses_distinct_days_and_freezes_the_first_repeat(monkeypatch, isolated_mainline):
     from app.services import intraday_mainline_activity as activity
 
@@ -623,39 +659,8 @@ def test_activity_uses_distinct_days_and_freezes_the_first_repeat(monkeypatch, i
     after_eighth = 'fixture:concept:eighth'
     prior_state, _ = new_round()
 
-    def store(day, slot, keys, *, prior_slot=None, partial=False, review=False, coverage=None,
-              late=False, shifted=False, milestone=None):
-        point = frame(day, slot)['point']
-        hour = point['available_at'].split('T')[1][:5]
-        start = f'{day}T{hour}:00+08:00'
-        if late:
-            point['available_at'] = f'{day}T12:00:00+08:00'
-        if shifted:
-            point['observed_at'] = f'{eighth}T09:35:25+08:00'
-        recorded = int(sources.local_time(point['available_at']).timestamp() * 1000) + 5
-        scope = (mainline.VERSION, day, sources.SLOTS.index(slot))
-        body = {'point': point, 'source': {'collection_started_at': start},
-                'state': 'partial' if partial else 'available', 'coverage': {'amount_ok': not partial},
-                'prior_slot': prior_slot, 'items': [], 'singles': []}
-        with isolated_mainline() as conn:
-            conn.execute('INSERT INTO intraday_mainline_frame VALUES (?,?,?,?,?,?,?,?,?,?)',
-                         (*scope, slot, point['snapshot_id'], 'a' * 64, point['available_at'], recorded,
-                          *mainline._pack(body, mainline.MAX_FRAME)))
-            for key in keys:
-                obs = marker(scan(), {'point': point})
-                if coverage:
-                    obs['coverage'] = coverage
-                events = ([{'type': milestone, 'at': point, 'earlier': frame(day, prior_slot)['point'],
-                            'evidence': obs}] if milestone else [])
-                state = {**prior_state, 'review': review, 'next_check': None}
-                topic = {'key': key, 'name': '同名', 'membership_sha256': 'same'}
-                item = {'topic': topic, 'round': state, 'observation': obs, 'events': events,
-                        'last_change': events[0] if events else None, 'representatives': [],
-                        'participants_sha256': None}
-                conn.execute('INSERT INTO intraday_mainline_direction VALUES (?,?,?,?,?,?,?,?,?,?,?,?)',
-                             (*scope, key, topic['name'], state['round_id'], 'open', 0, len(events), None,
-                              *mainline._pack_blob(item)))
-        return point, recorded
+    def store(day, slot, keys, **options):
+        return store_activity_frame(isolated_mainline, prior_state, day, slot, keys, **options)
 
     def bound(point):
         with isolated_mainline() as conn:
@@ -703,8 +708,7 @@ def test_activity_uses_distinct_days_and_freezes_the_first_repeat(monkeypatch, i
     assert adjacent_day['first']['at']['date'] == monday and adjacent_day['first_repeat']
     assert bound(eighth_day)['active_count'] == 1 and not bound(eighth_day)['items']
     assert activity.live(first_day)['items'] == []
-    notice, = activity.live(monday)['items']
-    assert notice['id'] == one['id'] and notice['source_at_ms'] < notice['published_at_ms']
+    assert not activity.live(monday)['items']  # Two responding stocks qualify for the archive.
     monkeypatch.setattr(activity, 'now_ms', lambda: repeat_recorded + activity.LIVE_DELAY_MS + 10)
     assert not activity.live(monday)['items']
 
@@ -723,3 +727,58 @@ def test_activity_uses_distinct_days_and_freezes_the_first_repeat(monkeypatch, i
             (new_day, until_seventh, new_day, None),
             ('2026-11-24', after_eighth, '2026-11-24', None),
         ])
+
+
+def test_activity_notices_batch_opening_and_spend_each_half_day_once(monkeypatch, isolated_mainline):
+    from app.services import intraday_mainline_activity as activity
+
+    first, repeat, empty = '2026-11-23', '2026-11-24', '2026-11-25'
+    prior_state, _ = new_round()
+    scans = {'weak': scan(), 'early': scan(SYMBOLS[:5]), 'overlap': scan(SYMBOLS[:5], median=.75),
+             'opening': scan([f'002{i:03}.SZ' for i in range(1, 7)], median=1.5),
+             'later': scan(SYMBOLS), 'afternoon': scan(SYMBOLS), 'late_pm': scan(SYMBOLS)}
+    monkeypatch.setattr(activity, 'connect', isolated_mainline)
+
+    def store(day, slot, keys, *, prior_slot=None):
+        point, recorded = store_activity_frame(
+            isolated_mainline, prior_state, day, slot, keys, prior_slot=prior_slot,
+            milestone=None if day == first else 'diffusion', scans=scans)
+        monkeypatch.setattr(activity, 'now_ms', lambda: recorded + 500)
+        assert activity.step()
+        return point, recorded
+
+    store(first, '0935', scans)
+    store(first, '0945', scans, prior_slot='0935')
+    assert not activity.live(first)['items']
+    store(repeat, '0935', ['weak', 'early', 'overlap'])
+    assert not activity.live(repeat)['items']
+    opening, recorded = store(repeat, '0945', ['opening'], prior_slot='0935')
+    batch, = activity.live(repeat)['items']
+    assert batch['session'] == 'am' and batch['slot'] == '0945'
+    assert batch['source_at_ms'] < batch['published_at_ms']
+    assert batch['qualified_count'] == 3
+    assert batch['representatives'] == [
+        {'name': 'opening', 'slot': '0945', 'first_count': 6, 'latest_count': 6},
+        {'name': 'early', 'slot': '0935', 'first_count': 5, 'latest_count': 5},
+    ]
+    assert activity.live(repeat)['items'] == [batch]
+    with isolated_mainline() as conn:
+        row = mainline._read_frame(conn, repeat, '0945', opening['snapshot_id'])
+        summary = activity.read_bound(conn, row, opening)
+    assert {item['latest']['topic']['name'] for item in summary['items']} == {'weak', 'early', 'overlap', 'opening'}
+    assert summary['representative_ids'] == [
+        next(item['id'] for item in summary['items'] if item['latest']['topic']['name'] == name)
+        for name in ('opening', 'early')
+    ]
+    store(repeat, '1000', ['later'], prior_slot='0945')
+    assert not activity.live(repeat)['items']
+    monkeypatch.setattr(activity, 'now_ms', lambda: recorded + activity.LIVE_DELAY_MS)
+    assert not activity.live(repeat)['items']
+    store(repeat, '1330', ['afternoon'], prior_slot='1000')
+    afternoon, = activity.live(repeat)['items']
+    assert afternoon['id'] != batch['id'] and afternoon['session'] == 'pm'
+    store(repeat, '1400', ['late_pm'], prior_slot='1330')
+    assert not activity.live(repeat)['items']
+    assert not activity.live(first)['items']
+    monkeypatch.setattr(activity, 'now_ms', lambda: int(sources.opening(empty).timestamp() * 1000))
+    assert not activity.live(empty)['items']

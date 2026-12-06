@@ -117,6 +117,7 @@ type RelatedSource = {
 type ActivityEvidence = DirectionIdentity & {
   at: Point;
   earlier: Point;
+  earlier_round_id?: string;
   independent_count: number;
   related?: DirectionIdentity[];
 };
@@ -124,11 +125,13 @@ type ActivityEvidence = DirectionIdentity & {
 type Activity = {
   state: "available" | "pending" | "unknown";
   active_count: number;
+  representative_ids?: string[];
   items: {
     id: string;
     first: ActivityEvidence;
     latest: ActivityEvidence;
     first_repeat: boolean;
+    comparison?: { breadth_excess: number; median_excess: number };
   }[];
 };
 
@@ -1709,13 +1712,31 @@ function ActivityProof({
   label: string;
   proof: ActivityEvidence;
 }) {
+  const priorRound = proof.earlier_round_id;
   return (
     <div className="mainline-activity-proof">
       <a className="mainline-origin-link" href={eventHref(eventLink(proof))}>
         {label} · {pointAt(proof.at)} · {proof.independent_count} 只独立响应
         <ArrowUpRight size={13} aria-hidden="true" />
       </a>
-      {proof.earlier && <small>前置核验 {pointAt(proof.earlier)}</small>}
+      <small>
+        {proof.topic.source}/{proof.topic.code}
+      </small>
+      <small>
+        {priorRound ? (
+          <a
+            className="mainline-origin-link"
+            href={eventHref(
+              eventLink({ ...proof, at: proof.earlier, round_id: priorRound }),
+            )}
+          >
+            前置核验 · {pointAt(proof.earlier)}
+            <ArrowUpRight size={13} aria-hidden="true" />
+          </a>
+        ) : (
+          <>前置核验 · {pointAt(proof.earlier)}</>
+        )}
+      </small>
       {!!proof.related?.length && (
         <small>
           关联来源{" "}
@@ -1734,14 +1755,49 @@ function ActivityProof({
   );
 }
 
+function ActivityDirection({ row }: { row: Activity["items"][number] }) {
+  return (
+    <li>
+      <details className="mainline-activity-entry">
+        <summary>
+          <strong>{row.latest.topic.name}</strong>
+          <span className="mainline-activity-count">
+            独立响应 {row.first.independent_count} →{" "}
+            {row.latest.independent_count} 只
+          </span>
+          {row.comparison && (
+            <small className="mainline-activity-comparison">
+              <span>两日最低超额（百分点）</span>
+              <span>
+                强势占比 +{(row.comparison.breadth_excess * 100).toFixed(1)}
+              </span>
+              <span>中位涨幅 +{row.comparison.median_excess.toFixed(2)}</span>
+            </small>
+          )}
+          <ChevronDown
+            className="mainline-activity-expand"
+            size={15}
+            aria-hidden="true"
+          />
+        </summary>
+        <div className="mainline-activity-origins">
+          <ActivityProof label="首次活跃" proof={row.first} />
+          <ActivityProof
+            label={row.first_repeat ? "首次复现" : "本日延续"}
+            proof={row.latest}
+          />
+        </div>
+      </details>
+    </li>
+  );
+}
+
 function ActivitySummary({
   activity,
   covered,
-  tracking,
 }: {
   activity: Activity;
   covered: boolean;
-  tracking: Direction[];
 }) {
   if (activity.state === "pending")
     return (
@@ -1759,42 +1815,48 @@ function ActivitySummary({
             : "跨日重复活跃待核。可查看已有档位的原档。"}
       </p>
     );
-  const priority = new Map(
-    tracking.map((row, index) => [row.topic.key, index]),
+  const first = new Map(
+    activity.items
+      .filter((row) => row.first_repeat)
+      .map((row) => [row.id, row]),
   );
-  const rank = (item: Activity["items"][number]) =>
-    priority.get(item.latest.topic.key) ?? tracking.length;
-  const items = [...activity.items].sort(
-    (a, b) =>
-      Number(b.first_repeat) - Number(a.first_repeat) ||
-      (b.latest.at.available_at || "").localeCompare(
-        a.latest.at.available_at || "",
-      ) ||
-      rank(a) - rank(b),
-  );
-  function direction(row: Activity["items"][number]) {
-    const topic = row.latest.topic;
-    return (
-      <li key={row.id}>
-        <strong>{topic.name}</strong>
-        <small>
-          {topic.source}/{topic.code}
-        </small>
-        <ActivityProof label="首次活跃" proof={row.first} />
-        <ActivityProof label="再次活跃" proof={row.latest} />
-      </li>
-    );
-  }
+  const representatives = (activity.representative_ids ?? [])
+    .slice(0, 3)
+    .flatMap((id) => {
+      const row = first.get(id);
+      first.delete(id);
+      return row ? [row] : [];
+    });
+  const later = activity.items.filter((row) => !row.first_repeat);
   return (
     <>
-      <ul className="mainline-activity-list">
-        {items.slice(0, 3).map(direction)}
-      </ul>
-      {items.length > 3 && (
+      {!!representatives.length && (
+        <ul className="mainline-activity-list" aria-label="首次复现代表">
+          {representatives.map((row) => (
+            <ActivityDirection key={row.id} row={row} />
+          ))}
+        </ul>
+      )}
+      {!!first.size && (
         <details className="mainline-singles">
-          <summary>其余重复活跃方向（{activity.items.length - 3}）</summary>
+          <summary>
+            {representatives.length ? "其余首次复现" : "首次复现名录"}（
+            {first.size}）
+          </summary>
           <ul className="mainline-activity-list">
-            {items.slice(3).map(direction)}
+            {[...first.values()].map((row) => (
+              <ActivityDirection key={row.id} row={row} />
+            ))}
+          </ul>
+        </details>
+      )}
+      {!!later.length && (
+        <details className="mainline-singles">
+          <summary>同窗口延续（{later.length}）</summary>
+          <ul className="mainline-activity-list">
+            {later.map((row) => (
+              <ActivityDirection key={row.id} row={row} />
+            ))}
           </ul>
         </details>
       )}
@@ -1905,7 +1967,6 @@ function MainlineFrame({
               <ActivitySummary
                 activity={data.activity}
                 covered={data.state === "available"}
-                tracking={data.items}
               />
             )}
           </section>
