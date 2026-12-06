@@ -338,3 +338,28 @@ def test_summary_counts_only_opportunities_and_ack_is_idempotent(alert_env):
     assert env.client.get(BASE+'/summary').json()['items'] == []
     assert tick(env)['state'] == 'baselined'
     assert env.client.get(BASE+'/summary').json()['unread_count'] == 1
+
+
+def test_history_filters_find_exact_original_event_outside_recent_list(alert_env):
+    env = alert_env
+    event = {'type': 'price_low_risk_clue', 'severity': 'risk', 'title': '原风险线索',
+             'detail': '当时的采样证据', 'evidence': {'source_label': '合成测试留样'}}
+    stamp = int(env.clock[0].timestamp() * 1000)
+    with core.connect() as c:
+        for i in range(201):
+            alerts._record(c, env.day, {**event, 'dedupe_key': f'exact-test-{i}'},
+                           source_key='exact-test', stamp=stamp,
+                           candidate={'instrument_id': SYMBOL if i == 0 else '600999.SH'})
+        original = c.execute('SELECT event_id FROM core_observation_alert_event ORDER BY sequence LIMIT 1').fetchone()[0]
+    newest = env.client.get(BASE, params={'date': env.day, 'limit': 200}).json()
+    assert newest['total'] == 201 and all(row['event_id'] != original for row in newest['items'])
+    exact = env.client.get(BASE, params={'date': env.day, 'event_id': original, 'limit': 1}).json()
+    assert exact['total'] == exact['unread_count'] == 1
+    assert exact['items'][0]['evidence'] == event['evidence']
+    assert exact['items'][0]['event_id'] == original
+    stock = env.client.get(BASE, params={'date': env.day, 'instrument_id': SYMBOL}).json()
+    assert stock['items'] == exact['items']
+    assert env.client.get(BASE, params={'date': '2020-01-01', 'event_id': original}).json()['total'] == 0
+    assert env.client.get(BASE, params={'instrument_id': '600999'}).status_code == 422
+    with core.connect() as c:
+        assert c.execute('SELECT count(*) FROM core_observation_alert_read').fetchone()[0] == 0

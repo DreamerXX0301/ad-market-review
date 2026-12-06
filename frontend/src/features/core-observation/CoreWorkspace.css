@@ -1,0 +1,417 @@
+.core-workspace {
+  --core-watch-accent: var(--blue);
+  --core-watch-rule: var(--border);
+  min-width: 0;
+  gap: 12px;
+}
+
+.core-workspace-header {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 6px 18px;
+  padding: 2px 0 4px;
+}
+
+.core-workspace-controls,
+.core-workspace-nav,
+.core-workspace-meta {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.core-workspace-meta {
+  color: var(--muted);
+  font-size: 12px;
+  grid-column: 1 / -1;
+  flex-wrap: wrap;
+  gap: 0 14px;
+  line-height: 1.55;
+}
+
+.core-workspace-nav > button,
+.core-workspace-controls > button {
+  min-height: 34px;
+  white-space: nowrap;
+}
+
+.core-workspace-reload {
+  padding-inline: 7px;
+}
+
+.core-watch-grid {
+  display: grid;
+  grid-template-columns: minmax(235px, 296px) minmax(0, 1fr);
+  align-items: start;
+  gap: 18px;
+}
+
+.core-watch-roster,
+.core-watch-detail,
+.core-watch-no-detail {
+  min-width: 0;
+  border: 1px solid var(--core-watch-rule);
+  border-radius: 12px;
+  background: var(--surface);
+  overflow-wrap: anywhere;
+}
+
+.core-watch-roster {
+  position: sticky;
+  top: 96px;
+}
+
+.core-watch-roster > header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+  padding: 14px 15px 10px;
+}
+
+.core-watch-roster h2,
+.core-watch-detail h2,
+.core-watch-no-detail h2 {
+  margin: 0;
+  font-size: 17px;
+}
+
+.core-watch-roster header span,
+.core-watch-stock > span,
+.core-watch-section-label,
+.core-watch-roster button > small,
+.core-watch-gaps,
+.core-panel-context {
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.core-watch-roster ul {
+  list-style: none;
+  margin: 0;
+  padding: 3px 7px;
+}
+
+.core-watch-roster li > button {
+  position: relative;
+  width: 100%;
+  display: grid;
+  grid-template-columns: 67px minmax(0, 1fr) auto;
+  align-items: baseline;
+  gap: 2px 6px;
+  padding: 8px 27px 8px 9px;
+  border: 1px solid transparent;
+  border-radius: 7px;
+  text-align: left;
+  color: var(--text);
+  background: transparent;
+  font: inherit;
+  cursor: pointer;
+}
+
+.core-watch-roster li > button:hover,
+.core-watch-roster li > button[aria-current="true"] {
+  background: color-mix(in srgb, var(--core-watch-accent) 9%, var(--surface));
+}
+
+.core-watch-roster li > button[aria-current="true"] {
+  border-color: color-mix(in srgb, var(--core-watch-accent) 55%, var(--border));
+}
+
+.core-watch-label {
+  color: var(--core-watch-accent);
+  font-size: 12px;
+  font-weight: 650;
+  text-align: right;
+}
+
+.core-watch-roster li strong {
+  grid-column: span 2;
+}
+
+.core-watch-reason {
+  grid-column: span 2;
+  line-height: 1.35;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.core-watch-roster li svg {
+  position: absolute;
+  top: 10px;
+  right: 7px;
+  color: var(--muted);
+}
+
+.core-watch-roster > footer,
+.core-watch-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px 12px;
+  padding: 10px 14px;
+  border-top: 1px solid var(--core-watch-rule);
+}
+
+.core-watch-roster > footer button {
+  display: inline-flex;
+  align-items: center;
+  min-height: 29px;
+  gap: 4px;
+}
+
+.core-watch-empty,
+.core-watch-no-detail {
+  padding: 14px 16px;
+}
+
+.core-watch-empty,
+.core-watch-no-detail p {
+  color: var(--muted);
+}
+
+.core-watch-detail {
+  padding: 16px 18px 0;
+}
+
+.core-watch-stock {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 3px 10px;
+}
+
+.core-watch-stock h2 {
+  font-size: 22px;
+}
+
+.core-watch-stock button {
+  margin-left: auto;
+  min-height: 30px;
+  text-align: left;
+}
+
+.core-watch-verdict {
+  margin-top: 10px;
+  padding: 11px 13px;
+  border-left: 3px solid var(--core-watch-accent);
+  background: color-mix(in srgb, var(--core-watch-accent) 5%, var(--surface2));
+}
+
+.core-watch-detail h3,
+.core-watch-detail p {
+  margin: 3px 0;
+}
+
+.core-watch-verdict h3 {
+  font-size: 18px;
+}
+
+.core-watch-facts {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(150px, 100%), 1fr));
+  gap: 6px 12px;
+  margin: 10px 0 0;
+}
+
+.core-watch-facts > div {
+  border-top: 1px solid var(--core-watch-rule);
+  padding-top: 6px;
+}
+
+.core-watch-facts dt,
+.core-watch-facts small {
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.core-watch-facts dd {
+  margin: 2px 0 0;
+}
+
+.core-overview-quote {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 8px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+.core-overview-quote [data-tone="positive"] {
+  color: var(--red);
+}
+.core-overview-quote [data-tone="negative"] {
+  color: var(--green);
+}
+.core-overview-quote [data-tone="unknown"] {
+  color: var(--muted);
+}
+
+.core-watch-next {
+  padding: 10px 0 12px;
+}
+
+.core-watch-next .core-shared-condition,
+.core-watch-next > div:has(> small) {
+  display: grid;
+  gap: 2px;
+  margin-top: 5px;
+}
+
+.core-watch-next .core-shared-condition small {
+  color: var(--muted);
+}
+
+.core-watch-next .core-shared-condition strong {
+  font-variant-numeric: tabular-nums;
+}
+
+.core-watch-actions {
+  padding-inline: 0;
+}
+
+.core-watch-actions .btn,
+.core-watch-actions > button {
+  min-height: 34px;
+}
+
+.core-watch-gaps {
+  margin: 8px 0 0;
+  padding: 6px 0;
+}
+
+.core-watch-back {
+  display: none;
+}
+
+.core-workspace :is(button, summary):focus-visible,
+.core-workspace-panel :is(button, summary):focus-visible {
+  outline: 2px solid var(--blue);
+  outline-offset: 2px;
+}
+
+.core-workspace-panel {
+  gap: 12px;
+  overflow-wrap: anywhere;
+}
+
+.core-workspace-panel .core-workbench {
+  grid-template-columns: minmax(215px, 280px) minmax(0, 1fr);
+}
+
+.core-workspace-panel .core-detail {
+  min-width: 0;
+}
+
+.core-evidence-sections > section + section,
+.core-evidence-sections > details,
+.core-workspace-panel > details {
+  border-top: 1px solid var(--border);
+  margin-top: 10px;
+  padding-top: 10px;
+}
+
+.core-evidence-sections h3,
+.core-evidence-sections p {
+  margin: 3px 0 6px;
+}
+
+.core-workspace-panel summary {
+  cursor: pointer;
+  min-height: 28px;
+}
+
+.core-frozen-peers {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.core-frozen-peers > span {
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.core-alert-return {
+  display: flex;
+  gap: 12px;
+  align-items: center;
+}
+
+@media (max-width: 1000px) {
+  .core-watch-grid {
+    grid-template-columns: minmax(208px, 235px) minmax(0, 1fr);
+    gap: 11px;
+  }
+
+  .core-watch-stock button {
+    margin-left: 0;
+  }
+}
+
+@media (max-width: 760px) {
+  .core-workspace-header {
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 7px;
+  }
+
+  .core-workspace-controls,
+  .core-workspace-nav {
+    grid-column: 1 / -1;
+  }
+
+  .core-workspace-nav {
+    gap: 4px;
+  }
+
+  .core-workspace-nav button {
+    padding-inline: 6px;
+  }
+
+  .core-watch-grid {
+    display: block;
+  }
+
+  .core-watch-roster {
+    position: static;
+  }
+
+  .core-watch-detail,
+  .core-watch-no-detail,
+  .core-watch[data-mobile-detail="true"] .core-watch-roster {
+    display: none;
+  }
+
+  .core-watch[data-mobile-detail="true"] .core-watch-detail {
+    display: block;
+  }
+
+  .core-watch-back {
+    display: inline-flex;
+    margin-bottom: 8px;
+    min-height: 34px;
+  }
+
+  .core-watch-detail {
+    scroll-margin-top: 94px;
+    padding: 10px 11px 0;
+  }
+
+  .core-workspace-panel .core-workbench {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .modal-backdrop:has(> .modal > .core-workspace-panel) {
+    padding: 6px;
+  }
+
+  .modal:has(> .core-workspace-panel) > .modal-title,
+  .core-workspace-panel {
+    padding: 10px;
+  }
+}

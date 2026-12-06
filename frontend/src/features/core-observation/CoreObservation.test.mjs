@@ -158,7 +158,7 @@ const emptyHtml = render(ui.CoreObservationContent, { view: empty, date: day });
 assert.match(emptyHtml, /持续观察池尚为空/);
 assert.match(emptyHtml, /不会预置历史案例/);
 assert.doesNotMatch(emptyHtml, /九阳|上海电影|600001/);
-assert.match(emptyHtml, /暂无所选时段的冻结观察/);
+assert.doesNotMatch(emptyHtml, /core-tactical-tabs|core-auction-matrix/);
 assert.doesNotMatch(emptyHtml, /core-growth-group|core-session-notice/);
 
 const details = render(ui.CoreCandidateDetails, { candidate, date: day });
@@ -798,6 +798,12 @@ const queue = Array.from({ length: 10 }, (_, index) => ({
   observation_priority: index === 0 ? "retained" : "focus",
   lifecycle: index === 1 ? "archived" : "focus",
 }));
+assert.deepEqual(
+  queue
+    .filter((item) => helper.attentionMatches(item, "archived"))
+    .map((item) => item.candidate_id),
+  [queue[1].candidate_id],
+);
 const queueBefore = structuredClone(queue);
 assert.deepEqual(
   helper.focusedCandidates(queue).map((item) => item.candidate_id),
@@ -949,15 +955,18 @@ for (const actual of engineRun.daily.candidates) {
   assert.match(html, /偏强候选|分歧待确认/);
   assert.doesNotMatch(html, /\[object Object\]|undefined|NaN/);
 }
-const actualDailyHtml = render(ui.CoreObservationContent, {
-  initialTacticalTab: "directions",
-  view: {
-    ...engineRun.daily,
-    kind: "daily_close",
-    snapshot: { kind: "daily_close", snapshot_id: "test-engine-only" },
-  },
-  date: day,
-});
+const dailyDirectionView = {
+  ...engineRun.daily,
+  kind: "daily_close",
+  snapshot: { kind: "daily_close", snapshot_id: "test-engine-only" },
+};
+const actualDailyHtml =
+  render(ui.CoreDirectionOverview, { view: dailyDirectionView }) +
+  render(ui.CoreDirectionGroups, {
+    view: dailyDirectionView,
+    candidates: dailyDirectionView.candidates,
+    factDate: day,
+  });
 assert.match(actualDailyHtml, /市场环境/);
 assert.match(actualDailyHtml, /不是主板专属统计/);
 assert.match(actualDailyHtml, /观察与否定要点/);
@@ -1078,24 +1087,13 @@ assert.match(
   /需复核的旧核心/,
   "retained downside evidence remains visible even when the current focus pool is empty",
 );
-const disclosedContent = render(ui.CoreObservationContent, {
-  view: {
-    ...engineRun.daily,
-    kind: "daily_close",
-    snapshot: { kind: "daily_close", snapshot_id: "test-engine-only" },
-  },
-  date: day,
+const disclosedContent = render(ui.CoreSessionArchive, {
+  view: dailyDirectionView,
+  dates: [],
 });
-assert.match(
-  disclosedContent,
-  /class="core-workbench".*class="core-auxiliary"/,
-);
-assert.match(disclosedContent, /aria-selected="true"[^>]*>三时段速览/);
+assert.match(disclosedContent, /当日正式收盘投影/);
 assert.match(disclosedContent, /core-brief-matrix/);
-assert.doesNotMatch(
-  disclosedContent,
-  /core-tactical-disclosures|core-brief-disclosure/,
-);
+assert.doesNotMatch(disclosedContent, /core-tactical-tabs|盘中自动观察设置/);
 
 // Every selected stock uses the correct system period and its own next conditions.
 const periodNames = {
@@ -1204,12 +1202,13 @@ const backgroundView = {
   },
 };
 assert.equal(helper.coreResearchBackground(backgroundView).basis_date, day);
-const backgroundHtml = render(ui.CoreObservationContent, {
-  initialTacticalTab: "directions",
-  view: backgroundView,
-  date: backgroundDay,
-  initialPoolStatus: "all",
-});
+const backgroundHtml =
+  render(ui.CoreDirectionOverview, { view: backgroundView }) +
+  render(ui.CoreObservationContent, {
+    view: backgroundView,
+    date: backgroundDay,
+    initialPoolStatus: "all",
+  });
 assert.match(backgroundHtml, /2026-11-19 收盘依据/);
 assert.match(backgroundHtml, /2026-11-19收盘依据 · 2026-11-20观察/);
 assert.match(backgroundHtml, />9\.90<\/strong>/);
@@ -1744,21 +1743,13 @@ assert.match(
   closedLayout,
   /<details class="core-extra-metrics core-metric-summary"><summary>收益与年内板况.*近30交易日.*年内收盘涨停.*年内涨幅.*主判断与关键价位.*修复保持.*关键保持位.*16\.80 元.*观察收盘是否守住保持位.*失效 \/ 防守位.*16\.30 元/,
 );
-assert.match(closedLayout, /三时段速览.*方向强弱队列.*竞价与自动设置/);
-const settingsLayout = render(ui.CoreObservationContent, {
+assert.doesNotMatch(closedLayout, /core-tactical-tabs|核心竞价设置/);
+const sessionsLayout = render(ui.CoreSessionArchive, {
   view: { ...layoutView, kind: "session_plan" },
-  date: day,
-  initialTacticalTab: "automation",
-  onMaintain() {},
+  dates: [],
 });
-assert.match(
-  settingsLayout,
-  /重点股 09:25 竞价对照.*core-auction-matrix.*16\.80/,
-);
-assert.match(
-  settingsLayout,
-  /盘中 5 分钟自动观察.*核心观察提醒记录.*自动发现与来源.*人工补充.*来源与快照边界/,
-);
+assert.match(sessionsLayout, /当日观察计划.*重点股 09:25 竞价对照.*16\.80/);
+assert.match(sessionsLayout, /留存执行回执/);
 const differentDirections = {
   ...evaluatedView,
   candidates: [
@@ -1794,63 +1785,171 @@ assert.match(
   /另有 1 只缺依据日行情已折叠.*测试数据：依据日停牌/,
 );
 
-const { default: Overview, CoreJudgmentConditions } = await load(
+const { CoreJudgmentConditions, coreMinuteReading } = await load(
   "./CoreObservationOverview.tsx",
 );
+const basisDay = "2026-11-18";
 const sharedJudgment = {
   ...nextSystemItem.primary_judgment,
+  basis_date: basisDay,
   scenario: "repair_holding",
   key_condition: {
     ...nextSystemItem.primary_judgment.key_condition,
-    price: 20.8,
-    text: "完整收盘高于20.80元，保留观察。",
+    price: 18.45,
+    reference_date: basisDay,
+    text: "完整收盘高于18.45元，保留观察。",
   },
   invalidation: {
     ...nextSystemItem.primary_judgment.invalidation,
-    price: 20.8,
-    text: "完整收盘等于或低于20.80元，判断失效。",
+    price: 18.45,
+    reference_date: basisDay,
+    text: "完整收盘等于或低于18.45元，判断失效。",
   },
 };
 const merged = visibleText(
   render(CoreJudgmentConditions, { judgment: sharedJudgment, compact: true }),
 );
-assert.equal(merged.match(/20\.80/g).length, 1);
-assert.match(merged, /完整收盘高于此价保留，等于或低于此价失效/);
+assert.equal(merged.match(/18\.45/g).length, 1);
+assert.match(merged, /完整收盘 > 此价.*≤ 此价/);
+const differentScale = {
+  ...sharedJudgment,
+  invalidation: {
+    ...sharedJudgment.invalidation,
+    confirmation: "evidence_required",
+  },
+};
+assert.match(
+  visibleText(
+    render(CoreJudgmentConditions, { judgment: differentScale, compact: true }),
+  ),
+  /关键保持位.*失效 \/ 防守位/,
+);
+
+const rosterStock = {
+  ...candidate,
+  instrument_id: "000101.SZ",
+  name: "前日冻结样本",
+  quote: { date: basisDay, price: 18.68, change_pct: 1.1 },
+  basis_candidate: { ...candidate, primary_judgment: sharedJudgment },
+  label: "修复保持",
+  reason: "收盘收复前高",
+  auction: { state: "no_plan", label: "缺冻结竞价参考" },
+  intraday: {
+    state: "review",
+    label: "有报价 · 结构待核",
+    reason: "公司行动留存不足",
+    price: 18.32,
+    slot: "11:29",
+    clock_quality: "batch_time_only",
+  },
+  next: { state: "waiting_close", conditional: sharedJudgment },
+};
+const roster = [
+  rosterStock,
+  ...Array.from({ length: 5 }, (_, index) => ({
+    ...rosterStock,
+    candidate_id: `fixture-frozen-${index}`,
+    name: `名单样本${index}`,
+    instrument_id: `00010${index + 2}.SZ`,
+  })),
+];
 const overview = {
   version: "core-observation-overview-v1",
   date: day,
-  basis_date: "2026-11-18",
+  basis_date: basisDay,
   next_trade_date: null,
   state: "ready",
-  items: [
-    {
-      ...candidate,
-      quote: { date: "2026-11-18", price: 20.8, change_pct: 1.1 },
-      basis_candidate: candidate,
-      label: "修复保持",
-      reason: "收盘收复前高",
-      auction: { state: "no_sample", label: "本股无 09:25 样本" },
-      intraday: { state: "missing", label: "本股无匹配 5 分钟采样" },
-      next: { state: "waiting_close", conditional: sharedJudgment },
-    },
-  ],
+  items: roster,
 };
-const overviewHtml = render(Overview, {
-  overview,
-  renderDetails: () => "按需加载证据",
-});
+const renderWorkspace = (view) =>
+  render(ui.CoreObservationPage, {
+    view,
+    date: day,
+    reload() {},
+    onStock() {},
+  });
+const initial = renderWorkspace({ ...layoutView, overview });
+const rendered = visibleText(initial);
+assert.equal((initial.match(/class="core-watch-label"/g) || []).length, 5);
+assert.equal((initial.match(/class="core-watch-detail"/g) || []).length, 1);
+assert.match(rendered, /前日冻结样本.*名单样本0.*名单样本3/);
+assert.doesNotMatch(rendered, /名单样本4|测试主板样本|竞价与自动设置/);
+assert.equal(rendered.match(/18\.45/g).length, 1);
 assert.match(
-  visibleText(overviewHtml),
-  /上一交易日候选.*09:25 竞价对照.*盘中承接或突破.*下一交易日核验.*收盘收复前高.*无 09:25 样本.*无匹配 5 分钟采样.*待正式收盘/,
+  rendered,
+  /18\.68 元.*11:29 采样档.*18\.32 元.*结构待核.*等待正式收盘/,
 );
-assert.match(overviewHtml, /aria-expanded="false" aria-controls=/);
-assert.doesNotMatch(overviewHtml, /按需加载证据/);
-const pageWithOverview = render(ui.CoreObservationContent, {
-  view: { ...layoutView, overview },
-  date: day,
-});
+assert.match(rendered, /缺冻结竞价参考 · 当日正式收盘暂缺 · 下一交易日待核/);
+assert.doesNotMatch(
+  initial,
+  /core-workbench|core-brief-matrix|core-auction-matrix/,
+);
+
+const afterClose = structuredClone(overview);
+afterClose.items[0].next = {
+  state: "calendar_unknown",
+  close: { date: day, price: 19.2, change_pct: 3 },
+  judgment: { ...sharedJudgment, basis_date: day },
+};
+const closed = visibleText(
+  renderWorkspace({ ...layoutView, kind: "daily_close", overview: afterClose }),
+);
 assert.match(
-  pageWithOverview,
-  /前日候选与当日核验.*<details class="core-research-pool"><summary>研究池与当前观察/,
+  closed,
+  /前日冻结样本.*名单样本0.*名单样本3.*当日收盘结果.*19\.20 元/,
 );
-assert.doesNotMatch(pageWithOverview, /core-workbench/);
+assert.doesNotMatch(closed, /等待正式收盘/);
+const absent = visibleText(
+  renderWorkspace({
+    ...layoutView,
+    overview: { ...overview, items: [], reason: "未核相邻日历" },
+  }),
+);
+assert.match(absent, /未核相邻日历.*研究池与档案.*时段资料与快照/);
+assert.doesNotMatch(absent, /18\.45|测试主板样本/);
+
+const missingMinute = { ...rosterStock, intraday: { state: "missing" } };
+assert.match(coreMinuteReading(missingMinute).label, /未见匹配采样/);
+assert.match(
+  coreMinuteReading(
+    missingMinute,
+    {
+      samples: [
+        {
+          quote: { instrument_id: rosterStock.instrument_id, trade_date: day },
+        },
+      ],
+    },
+    day,
+  ).label,
+  /匹配证据不足/,
+);
+assert.match(
+  coreMinuteReading(missingMinute, {
+    execution: {
+      succeeded_batch_count: 0,
+      partial_batch_count: 0,
+      failed_batch_count: 2,
+    },
+  }).label,
+  /采样失败回执/,
+);
+assert.match(
+  coreMinuteReading({ ...missingMinute, next: { state: "suspended" } }).label,
+  /全天停牌/,
+);
+assert.match(
+  coreMinuteReading({ ...rosterStock, intraday: { state: "watching" } }).label,
+  /尚无确认/,
+);
+assert.deepEqual(
+  coreMinuteReading({
+    ...rosterStock,
+    intraday: {
+      state: "watching",
+      label: "两档站上",
+      confirmation: { windows: [] },
+    },
+  }),
+  { label: "两档站上", tone: "info" },
+);

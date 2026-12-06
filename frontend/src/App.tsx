@@ -756,6 +756,7 @@ export default function App() {
           );
         return (
           <CoreObservation
+            key={coreWorkspace.date}
             date={coreWorkspace.date}
             onServerToday={observeCoreToday}
             dates={dates}

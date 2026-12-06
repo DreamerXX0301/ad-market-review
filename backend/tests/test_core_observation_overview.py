@@ -1,4 +1,4 @@
-"""Regression coverage for the read-only four-column projection."""
+"""Regression coverage for the read-only prior roster and dated evidence projection."""
 from copy import deepcopy
 from datetime import datetime
 from types import SimpleNamespace
@@ -75,6 +75,9 @@ def test_weekend_roster_stays_as_known_through_close_and_ignores_unmatched_sampl
         assert first['intraday']['change_pct'] == pytest.approx((19 / 18.68 - 1) * 100)
         assert second['intraday']['state'] == 'missing'
         assert first['next']['state'] == 'waiting_close' and first['next']['conditional']
+        incomplete = {**matched, 'state': 'unverified', 'reason': '最近收口窗口无有效样本'}
+        pending = overview.build(c, DAY, DAY, clock(), {**same, 'items': [incomplete]})
+        assert pending['items'][0]['intraday']['label'] == '有留样 · 收口证据不足'
         for bad in ({'date': NEXT}, {'basis_date': DAY}, {'primary_snapshot_id': 'other'}):
             assert overview.build(c, DAY, DAY, clock(), {**same, **bad})['items'][0]['intraday']['state'] == 'missing'
         insert_daily(c, 'monday', DAY, clock(DAY, 18), [candidate(1, DAY), candidate(9, DAY)], calendar=receipt(DAY))
@@ -176,3 +179,19 @@ def test_board_divergence_uses_five_sessions_from_before_the_run(monkeypatch):
     assert setups.board_divergence(proof, stock, calendar, rows, [{'date': calendar[-5]}]) is None
     monkeypatch.setattr(setups, 'source_board_process', lambda *_: {'open_count': None})
     assert setups.board_divergence(proof, stock, calendar, rows, []) is None
+
+
+def test_missing_quote_and_verified_full_session_suspension_are_distinct(ws):
+    with core.connect() as c:
+        items = prepare(c)
+        no_quote = {**candidate(1, DAY), 'quote': None}
+        suspended = {**candidate(2, DAY), 'quote': None,
+                     'facts': {'basis_date': DAY, 'suspension': {
+                        'instrument_id': items[1]['instrument_id'], 'state': 'suspended',
+                        'full_session': True, 'start_date': DAY, 'end_date': NEXT,
+                        'source': 'exchange', 'source_url': 'https://www.szse.cn/test-fixture'}}}
+        insert_daily(c, 'monday', DAY, clock(DAY, 18), [no_quote, suspended], calendar=receipt(DAY))
+        output = overview.build(c, DAY, NEXT, clock(NEXT, 9), {})
+    assert output['items'][0]['next']['state'] == 'missing_quote'
+    assert output['items'][1]['next']['state'] == 'suspended'
+    assert output['items'][1]['next']['close'] is None

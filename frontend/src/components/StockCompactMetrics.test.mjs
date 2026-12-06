@@ -92,6 +92,10 @@ for (const text of [
 ])
   assert.ok(html.includes(text), text);
 assert.equal((html.match(/class="entry-header-metric"/g) || []).length, 5);
+const coreHistory = render(summary, detail, { showDatedLabels: true });
+assert.ok(coreHistory.includes(`${asOf}收盘`));
+assert.ok(coreHistory.includes(`${asOf}涨幅`));
+assert.doesNotMatch(coreHistory, /今日收盘|今日涨幅/);
 for (const s of [
   null,
   { ...summary, instrument_id: "600519.SH" },
