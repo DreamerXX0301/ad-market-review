@@ -252,6 +252,14 @@ def _summary(item):
             'next_check': state['next_check'], 'exit_reason': state['exit_reason']}
 
 
+def _listed_direction(item):
+    # Prefer the phase milestone in this archived slot when, for example, a
+    # same-wave repair and a core replacement share that original frame.
+    milestone = next((event for event in reversed(item['events']) if event['type'] in (
+        'diffusion', 'acceleration', 'same_wave_repair', 'second_wave')), None)
+    return {**_summary(item), 'frame_milestone': milestone}
+
+
 def _shortlist(tracked):
     interesting = sorted(
         (item for item in tracked if item['events'] or item['observation'] and
@@ -477,26 +485,35 @@ def _read_frame(conn, day, slot, snapshot_id):
     return row
 
 
-def read(day, slot=None, snapshot_id=None):
+def read(day, slot=None, snapshot_id=None, *, tracking=False):
     day = intraday.day_value(day)
     base = {'version': VERSION, 'date': day, 'requested_slot': slot, 'requested_snapshot_id': snapshot_id}
     if slot is not None and snapshot_id is None:
         return {**base, 'state': 'empty', 'reason': '所选档位没有可绑定的盘口留档', 'items': [], 'singles': []}
     with connect() as conn:
+        if tracking:
+            conn.execute('BEGIN')
         row = _read_frame(conn, day, slot, snapshot_id)
         if row is None:
             head = conn.execute('''SELECT trade_date,ordinal FROM intraday_mainline_frame WHERE version=?
                                     ORDER BY trade_date DESC,ordinal DESC LIMIT 1''', (VERSION,)).fetchone()
+        if row is not None:
+            try:
+                value, _ = _frame_point(row) if tracking else (_unpack(row, MAX_FRAME), None)
+                if tracking:
+                    from app.services.intraday_mainline_tracking import summarize
+
+                    value.update(summarize(conn, row, value))
+            except (OSError, ValueError, KeyError, TypeError):
+                reason = '主线留存投影SHA或来源身份待核' if tracking else '主线留存投影SHA核验失败'
+                return {**base, 'state': 'unknown', 'reason': reason,
+                        'items': [], 'singles': []}
     if row is None:
         pending = slot in sources.SLOTS and (head is None or
             (head['trade_date'], head['ordinal']) < (day, sources.SLOTS.index(slot)))
         return {**base, 'state': 'pending' if pending else 'empty',
                 'reason': '本档留存等待本地核验' if pending else '该日、该档没有同口径的主线证据',
                 'items': [], 'singles': []}
-    try:
-        value = _unpack(row, MAX_FRAME)
-    except (ValueError, KeyError, TypeError):
-        return {**base, 'state': 'unknown', 'reason': '主线留存投影SHA核验失败', 'items': [], 'singles': []}
     value.pop('close_signals', None)
     value.pop('membership_catalog', None)
     return {**base, **value, 'recorded_at_ms': row['recorded_at_ms'],
@@ -524,13 +541,13 @@ def read_directions(day, slot, snapshot_id, q, page, *, early=False):
             candidates = (_unpack_direction(item) for item in rows)
             items = sorted((item for item in candidates if _early_event(item)), key=_early_priority)
             return {'point': _unpack(row, MAX_FRAME)['point'], 'page': page, 'total': len(items), 'limit': limit,
-                    'items': [_summary(item) for item in items[offset:offset + limit]]}
+                    'items': [_listed_direction(item) for item in items[offset:offset + limit]]}
         total = conn.execute('SELECT count(*) FROM intraday_mainline_direction ' + where, args).fetchone()[0]
         rows = conn.execute('SELECT * FROM intraday_mainline_direction ' + where +
                             ''' ORDER BY (status='open') DESC,sort_score DESC,topic_key
                                 LIMIT ? OFFSET ?''', (*args, limit, offset)).fetchall()
     return {'point': _unpack(row, MAX_FRAME)['point'], 'page': page, 'total': total, 'limit': limit,
-            'items': [_summary(_unpack_direction(item)) for item in rows]}
+            'items': [_listed_direction(_unpack_direction(item)) for item in rows]}
 
 
 def _frame_point(row):
@@ -677,6 +694,14 @@ def read_direction(day, slot, snapshot_id, key, round_id, page, event_page):
             if original:
                 participants_sha = _unpack_direction(original)['participants_sha256']
         participants = _participants(conn, participants_sha)
+        continuation = None
+        if selected_current_round and current == saved and proof.get('state') == 'available':
+            from app.services.intraday_mainline_tracking import direction_continuation
+
+            try:
+                continuation = direction_continuation(conn, proof, item)
+            except (OSError, ValueError, KeyError, TypeError):
+                pass  # The bound direction and its original events remain readable.
     entries = sorted(participants.values(), key=_member_order)
     members = entries[(page - 1) * member_limit:page * member_limit]
     links = _affiliations(_unpack(catalog_row, MAX_MEMBERSHIP) or {}, {stock['instrument_id'] for stock in members})
@@ -686,7 +711,7 @@ def read_direction(day, slot, snapshot_id, key, round_id, page, event_page):
             'evidence_point': proof['point'], 'previous_stage': previous_stage,
             'rounds': [{'id': row['round_id'], 'last_date': row['last'].split(':')[0]} for row in rounds],
             'round': {name: value for name, value in state.items() if name not in ('members', 'growth_pending')},
-            'source': proof.get('source'), 'coverage': proof.get('coverage'), 'page': page,
+            'source': proof.get('source'), 'coverage': proof.get('coverage'), 'continuation': continuation, 'page': page,
             'member_count': len(entries), 'member_limit': member_limit,
             'members': [{**stock, 'affiliations': links[stock['instrument_id']]} for stock in members],
             'events': events, 'event_page': event_page, 'event_slot_count': mark_count, 'event_slot_limit': event_limit}

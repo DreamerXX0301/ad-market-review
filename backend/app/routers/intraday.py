@@ -29,10 +29,11 @@ def slot(date: str, slot: str = Query(min_length=1, max_length=30),
 
 @router.get('/mainline')
 def mainline(date: str, slot: str | None = Query(None, max_length=30),
-             snapshot_id: str | None = Query(None, max_length=128)):
+             snapshot_id: str | None = Query(None, max_length=128),
+             view: str = Query('archive', pattern='^(archive|tracking)$')):
     from app.services.intraday_mainline import read
 
-    return read(date, slot, snapshot_id)
+    return read(date, slot, snapshot_id, tracking=view == 'tracking')
 
 
 @router.get('/mainline/directions')

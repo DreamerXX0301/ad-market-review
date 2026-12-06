@@ -423,6 +423,13 @@ def test_full_frame_replay_uses_original_sources_and_keeps_previous_rule_frames(
             {'半导体设备', '华为昇腾'} if expected else set())
         assert early['total'] == len(early['items'])
         assert not mainline.read_directions(day, slot, snapshot_id, '融资融券', 1)['items']
+        tracking = mainline.read(day, slot, snapshot_id, tracking=True)
+        assert tracking['point'] == overview['point']
+        assert len(tracking['items']) == (0 if expected == 'found' else 2)
+        for direction in tracking['items']:
+            assert [item['type'] for item in direction['tracking']['early_events']] == ['found', 'confirmed']
+            assert direction['observation']['at'] == overview['point']
+    assert mainline.read(day, '1330', tracking=True)['items'] == []
     assert mainline.read(day, '1330')['items'] == []
     assert mainline.read(day, '1330', 'fixture-pending')['state'] == 'pending'
     assert mainline.read_directions(day, '1000', first_id, '昇腾', 1, early=True)['total'] == 1
@@ -526,3 +533,76 @@ def test_formal_ma10_refuses_actions_and_incomplete_sessions(monkeypatch):
     assert observed[A]['dates'] == DAYS[:11]
     assert observed[A]['ma10'] == 9.2 and observed[A]['previous_ma10'] == 9.3
     assert observed[A]['company_actions_sha256'] == 'action-sha'
+
+
+def test_tracking_cross_day_uses_bound_formal_day_and_never_jumps_a_gap(isolated_mainline):
+    day = DAYS[2]
+    state, original = new_round()
+    confirmed = original['at']
+    key = 'fuyao:concept:fixture'
+    topic = {'key': key, 'name': '多股方向', 'membership_sha256': 'fixed'}
+    actual_prior = frame(DAYS[1], 'close', close=True)['point']
+    selected = frame(day, '0935')['point']
+    binding = {'date': actual_prior['date'], 'snapshot_id': actual_prior['snapshot_id']}
+
+    def store(point, source, *, confirmed_here=False, partial=False):
+        packed_state = {k: v for k, v in state.items() if k != 'members'}
+        observation = marker(scan([A, B]), {'point': point})
+        direction = {
+            'topic': topic, 'round': {**packed_state, 'next_check': None},
+            'observation': observation, 'participants_sha256': None, 'representatives': [],
+            'last_change': None, 'events': (
+                [{'at': point, 'type': 'confirmed', 'evidence': observation}] if confirmed_here else []),
+        }
+        value = {
+            'point': point, 'source': source, 'state': 'partial' if partial else 'available',
+            'coverage': {'amount_ok': not partial}, 'items': [], 'singles': [],
+            'close_signals': {key: {'topic': topic, 'observation': observation}},
+        }
+        scope = (mainline.VERSION, point['date'], sources.SLOTS.index(point['slot']))
+        with isolated_mainline() as conn:
+            conn.execute('INSERT OR REPLACE INTO intraday_mainline_frame VALUES (?,?,?,?,?,?,?,?,?,?)',
+                         (*scope, point['slot'], point['snapshot_id'], 'a' * 64, point['available_at'], 1,
+                          *mainline._pack(value, mainline.MAX_FRAME)))
+            conn.execute('INSERT INTO intraday_mainline_direction VALUES (?,?,?,?,?,?,?,?,?,?,?,?)',
+                         (*scope, key, topic['name'], state['round_id'], state['status'], 0, len(direction['events']),
+                          None, *mainline._pack_blob(direction)))
+
+    store(confirmed, {}, confirmed_here=True)
+    store(frame(DAYS[0], 'close', close=True)['point'], {})
+    proof = {'previous_date': DAYS[1], 'membership_generation': actual_prior['snapshot_id'],
+             'previous_close': binding, 'previous_close_known_at': actual_prior['available_at'],
+             'collection_started_at': f'{day}T09:35:00+08:00'}
+    store(selected, proof)
+    args = (day, '0935', selected['snapshot_id'])
+    assert mainline.read(*args, tracking=True)['items'] == []
+    store(actual_prior, {'close': binding, 'sql_sha256': 'a' * 64}, partial=True)
+    assert mainline.read(*args, tracking=True)['items'] == []
+    store(actual_prior, {'close': binding, 'sql_sha256': 'a' * 64})
+    view = mainline.read(*args, tracking=True)
+    expected = {'at': actual_prior, 'independent_count': 2}
+    assert [row['tracking']['continuation'] for row in view['items']] == [expected]
+    assert mainline.read_direction(*args, key, state['round_id'], 1, 1)['continuation'] == expected
+
+
+def test_tracking_groups_only_frozen_and_substantially_overlapping_sources(isolated_mainline):
+    from app.services.intraday_mainline_tracking import _related_sources
+
+    point = frame(DAYS[0], '0935')['point']
+    current, catalog = {}, {}
+    G, H = '000007.SZ', '000008.SZ'
+    for key, symbols, support, independent in (
+            ('primary', [A, B, C, D], [A, B, C], [A, B, C]),
+            ('related', [A, B, C, D, E], [A, B, C, E], []),
+            ('own_support', [A, B, C, D, E, F], [A, B, C, E, F], [E, F]),
+            ('name_only', [A, B, G, H], [A, B, G, H], [])):
+        topic = {'key': key, 'name': '同名', 'membership_sha256': key}
+        catalog[key] = {'topic': topic, 'members': symbols}
+        current[key] = {'topic': topic, 'round': {'round_id': key, 'confirmed_at': point},
+                        'observation': {'at': point, 'support': support, 'independent': independent}}
+    payload, sha = mainline._pack(catalog, mainline.MAX_MEMBERSHIP)
+    with isolated_mainline() as conn:
+        conn.execute('INSERT INTO intraday_mainline_membership VALUES (?,?)', (sha, payload))
+        related = _related_sources(conn, {'membership_catalog': sha}, current, point)
+    assert [(item['primary']['round_id'], item['secondary']['round_id'], item['shared_count'],
+             item['secondary_remainder']) for item in related] == [('primary', 'related', 3, 1)]

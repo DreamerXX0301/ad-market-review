@@ -8,7 +8,7 @@ import {
   type MouseEvent,
   type Ref,
 } from "react";
-import { ArrowDown, ArrowLeft, ArrowUpRight, ChevronDown } from "lucide-react";
+import { ArrowLeft, ArrowUpRight, ChevronDown } from "lucide-react";
 import { useApi, usePageActive } from "../../lib/api";
 import { noonReadingScrollOwner } from "./noonReadingScroll";
 import "./IntradayMainline.css";
@@ -72,6 +72,7 @@ type Direction = {
   status: string;
   second_wave: boolean;
   last_change: Change | null;
+  frame_milestone?: Change | null;
   early_event?: "found" | "confirmed" | null;
   confirmed_at: Point | null;
   last_evidence: Point;
@@ -88,6 +89,28 @@ type Direction = {
   representatives: Stock[];
   next_check?: { date: string | null; slot: string; reason: string };
   exit_reason?: string;
+  tracking?: {
+    changes: Change[];
+    continuation: { at: Point; independent_count: number } | null;
+    early_events: DayEvent[];
+  };
+};
+
+type DirectionIdentity = Pick<Direction, "topic" | "round_id">;
+type TrackingRisk = DirectionIdentity & {
+  event: Change | null;
+  withdrawn: boolean;
+  independent_count: number | null;
+};
+type RelatedSource = {
+  primary: DirectionIdentity;
+  secondary: DirectionIdentity;
+  shared_count: number;
+  primary_support: number;
+  secondary_support: number;
+  secondary_independent: number;
+  secondary_remainder: number;
+  membership_overlap: [number, number, number];
 };
 
 type Overview = {
@@ -107,6 +130,9 @@ type Overview = {
   items: Direction[];
   singles: Pick<Stock, "instrument_id" | "name" | "change_pct">[];
   replay?: boolean;
+  risks?: TrackingRisk[];
+  risk_count?: number;
+  related_sources?: RelatedSource[];
 };
 
 type Detail = {
@@ -133,6 +159,7 @@ type Detail = {
     previous_close_known_at: string;
     same_slot: { date: string; slot: string } | null;
   };
+  continuation?: { at: Point; independent_count: number } | null;
   members: Stock[];
   member_count: number;
   member_limit: number;
@@ -505,11 +532,13 @@ function Representatives({
   date,
   onStock,
   limit = 3,
+  showRole = false,
 }: {
   stocks: Stock[];
   date: string;
   onStock?: OpenStock;
   limit?: number;
+  showRole?: boolean;
 }) {
   if (!stocks.length) return <span className="muted">暂无</span>;
   return (
@@ -518,8 +547,14 @@ function Representatives({
         <li key={stock.instrument_id}>
           <StockButton stock={stock} point={stock.last_at} onStock={onStock} />
           {stock.independent === false && <small>共享</small>}
-          <PriceChange value={stock.change_pct} />
-          {stock.last_at.date !== date && (
+          {showRole ? (
+            <small>
+              {roles[stock.role]} · {pointAt(stock.last_at, date)}
+            </small>
+          ) : (
+            <PriceChange value={stock.change_pct} />
+          )}
+          {!showRole && stock.last_at.date !== date && (
             <small>{stock.last_at.date.slice(5)}</small>
           )}
         </li>
@@ -696,9 +731,9 @@ function DirectionDetail({
   scope,
   event,
   eventName,
+  roundId,
   identity = "bound",
   returnLabel,
-  earliest,
   onBoard,
   onStock,
   onClose,
@@ -708,16 +743,16 @@ function DirectionDetail({
   scope: Scope;
   event?: EventLink;
   eventName?: string;
+  roundId?: string;
   identity?: "bound" | "checking" | "mismatch";
   returnLabel?: string;
-  earliest?: DayEvent;
   onBoard?: BoardAction;
   onStock?: OpenStock;
   onClose: () => void;
 }) {
   const [page, setPage] = useState(1);
   const [eventPage, setEventPage] = useState(1);
-  const [round, setRound] = useState(event?.round || "");
+  const [round, setRound] = useState(event?.round || roundId || "");
   const roundSelect = useRef<HTMLSelectElement>(null);
   const heading = useRef<HTMLHeadingElement>(null);
   const panelId = useId();
@@ -787,10 +822,9 @@ function DirectionDetail({
   const observation = row?.observation;
   const previous = detail?.previous_stage;
   const first =
-    earliest?.at ??
-    (detail?.round.first_candidate.date === scope.date
+    detail?.round.first_candidate.date === scope.date
       ? detail.round.first_candidate
-      : null);
+      : null;
   const firstIsPrevious = first?.snapshot_id === previous?.at.snapshot_id;
   const summary = event ? original : currentChange;
   const distinctFirst =
@@ -867,6 +901,14 @@ function DirectionDetail({
                     <b>{eventCount}</b> 只独立响应
                   </span>
                 )}
+                <a
+                  href={eventHref(event)}
+                  target="_blank"
+                  rel="noopener"
+                  className="mainline-origin-link"
+                >
+                  对应原档链接 <ArrowUpRight size={13} aria-hidden="true" />
+                </a>
               </>
             ) : summary ? (
               <>
@@ -912,6 +954,15 @@ function DirectionDetail({
             )}
           </div>
           <dl className="mainline-decision">
+            {detail.continuation && (
+              <div>
+                <dt>前一正式交易日延续</dt>
+                <dd>
+                  {pointAt(detail.continuation.at)} ·{" "}
+                  {detail.continuation.independent_count} 只独立响应
+                </dd>
+              </div>
+            )}
             {(previous ||
               distinctFirst ||
               (event && !linkedRound && currentChange)) && (
@@ -1085,17 +1136,17 @@ function DirectionDetail({
 function DirectionTable({
   rows,
   scope,
-  day,
   onBoard,
   onStock,
-  compact = false,
+  onEvent,
+  related,
 }: {
   rows: Direction[];
   scope: Scope;
-  day?: DayRead;
   onBoard?: BoardAction;
   onStock?: OpenStock;
-  compact?: boolean;
+  onEvent?: EventAction;
+  related?: RelatedSource[];
 }) {
   const [selection, setSelection] = useState<{
     key: string;
@@ -1108,8 +1159,8 @@ function DirectionTable({
   }
   if (!rows.length) return null;
   return (
-    <div className="mainline-directions" data-compact={compact}>
-      {!compact && (
+    <div className="mainline-directions" data-tracking={!!onEvent}>
+      {!onEvent && (
         <div
           className="mainline-line mainline-column-headings"
           aria-hidden="true"
@@ -1122,7 +1173,10 @@ function DirectionTable({
       )}
       {rows.map((row) => {
         const open = selection?.key === row.topic.key;
-        const change = row.last_change;
+        const aliases =
+          related?.filter((pair) => pair.primary.round_id === row.round_id) ??
+          [];
+        const change = row.frame_milestone ?? row.last_change;
         const current = change && inScope(change.at, scope);
         return (
           <div
@@ -1149,56 +1203,63 @@ function DirectionTable({
                   <ChevronDown size={14} aria-hidden="true" />
                 </button>
                 <Phase direction={row} />
-              </div>
-              <div data-label="变化与本档证据" className="mainline-event">
-                {row.early_event ? (
-                  <strong>
-                    {row.early_event === "confirmed"
-                      ? "本档首次确认"
-                      : "本档新发现"}
-                  </strong>
-                ) : change ? (
-                  <span>
-                    {current ? "本档" : eventSlot(change.at, scope)} ·{" "}
-                    {recentChangeText(change)}
-                  </span>
-                ) : (
-                  <span className="muted">暂无阶段变化</span>
+                {aliases.length > 0 && (
+                  <small className="mainline-note">
+                    关联{" "}
+                    {aliases
+                      .map((pair) => pair.secondary.topic.name)
+                      .join("、")}
+                  </small>
                 )}
-                {row.status === "open" &&
-                  (row.review || row.reason || !row.observation) && (
-                    <span className="mainline-review">
-                      {row.review ? "分歧待复核" : "本档待核"}
-                    </span>
-                  )}
-                <small>
-                  <ObservationFact observation={row.observation} />
-                </small>
               </div>
-              {!compact && (
-                <>
-                  <div data-label="代表股">
-                    <Representatives
-                      stocks={row.representatives}
-                      date={scope.date}
-                      onStock={onStock}
-                      limit={2}
-                    />
-                  </div>
-                  <span data-label="下一观察" className="mainline-note">
-                    {nextCheck(row, scope.date)}
-                  </span>
-                </>
+              {row.tracking && onEvent ? (
+                <TrackingFacts row={row} scope={scope} onEvent={onEvent} />
+              ) : (
+                <div data-label="变化与本档证据" className="mainline-event">
+                  {row.early_event ? (
+                    <strong>
+                      {row.early_event === "confirmed"
+                        ? "本档首次确认"
+                        : "本档新发现"}
+                    </strong>
+                  ) : change ? (
+                    <span>
+                      {current ? "本档" : eventSlot(change.at, scope)} ·{" "}
+                      {recentChangeText(change)}
+                    </span>
+                  ) : (
+                    <span className="muted">暂无阶段变化</span>
+                  )}
+                  {row.status === "open" &&
+                    (row.review || row.reason || !row.observation) && (
+                      <span className="mainline-review">
+                        {row.review ? "分歧待复核" : "本档待核"}
+                      </span>
+                    )}
+                  <small>
+                    <ObservationFact observation={row.observation} />
+                  </small>
+                </div>
               )}
+              <div data-label="代表股">
+                <Representatives
+                  stocks={row.representatives}
+                  date={scope.date}
+                  onStock={onStock}
+                  limit={2}
+                  showRole={!!row.tracking}
+                />
+              </div>
+              <span data-label="下一核验" className="mainline-note">
+                {nextCheck(row, scope.date)}
+              </span>
             </div>
             {open && (
               <DirectionDetail
                 topic={row.topic.key}
                 fallback={row}
+                roundId={row.round_id}
                 scope={scope}
-                earliest={day?.items.find(
-                  (event) => event.topic.key === row.topic.key,
-                )}
                 onBoard={onBoard}
                 onStock={onStock}
                 onClose={close}
@@ -1214,13 +1275,11 @@ function DirectionTable({
 function AllDirections({
   scope,
   early,
-  day,
   onBoard,
   onStock,
 }: {
   scope: Scope;
   early: boolean;
-  day?: DayRead;
   onBoard?: BoardAction;
   onStock?: OpenStock;
 }) {
@@ -1268,7 +1327,6 @@ function AllDirections({
           key={`${q}:${page}`}
           rows={data.items}
           scope={scope}
-          day={day}
           onBoard={onBoard}
           onStock={onStock}
         />
@@ -1291,17 +1349,20 @@ function EventAnchor({
   from,
   onEvent,
   children,
+  compact = false,
 }: {
   item: DayEvent;
   from: "priority" | "day";
   onEvent: EventAction;
   children: React.ReactNode;
+  compact?: boolean;
 }) {
   const link = eventLink(item);
   return (
     <a
-      className="mainline-event-link"
+      className={compact ? "mainline-origin-link" : "mainline-event-link"}
       href={eventHref(link)}
+      title={compact ? pointAt(item.at, item.at.date) : undefined}
       onClick={(event) => onEvent(event, item, from)}
     >
       {children}
@@ -1337,59 +1398,6 @@ function DayCoverage({ day }: { day: DayRead }) {
   );
 }
 
-function DayPreview({ day, onEvent }: { day: DayRead; onEvent: EventAction }) {
-  const ranked = [...day.items].sort(
-    (a, b) => b.independent_count - a.independent_count,
-  );
-  const lead = ranked.find((item) => item.type === "found") || ranked[0];
-  const related =
-    lead &&
-    day.items.find(
-      (item) =>
-        item.type === "confirmed" &&
-        item.topic.key === lead.topic.key &&
-        item.round_id === lead.round_id &&
-        item !== lead,
-    );
-  const second =
-    related || ranked.find((item) => item.topic.key !== lead?.topic.key);
-  return (
-    <>
-      <DayCoverage day={day} />
-      {lead ? (
-        <ol className="mainline-preview-events">
-          {[lead, second].map(
-            (item) =>
-              item && (
-                <li key={eventKey(item)}>
-                  <EventAnchor item={item} from="priority" onEvent={onEvent}>
-                    <span className="mainline-event-time">
-                      {slotLabel(item.at.slot)}
-                    </span>
-                    <span className="mainline-event-copy">
-                      <span>
-                        <strong>{item.topic.name}</strong>{" "}
-                        <span className="mainline-kind" data-kind={item.type}>
-                          {eventLabels[item.type]}
-                        </span>
-                      </span>
-                      <small>
-                        {item.at.available_at?.slice(11, 19)} 可知 ·{" "}
-                        <b>{item.independent_count}</b> 只独立响应
-                      </small>
-                    </span>
-                  </EventAnchor>
-                </li>
-              ),
-          )}
-        </ol>
-      ) : day.checked_slots.length ? (
-        <p className="mainline-note">已核档位中未留存新发现或首次确认。</p>
-      ) : null}
-    </>
-  );
-}
-
 function DayEvents({ day, onEvent }: { day: DayRead; onEvent: EventAction }) {
   const [input, setInput] = useState("");
   const [filter, setFilter] = useState("");
@@ -1397,7 +1405,7 @@ function DayEvents({ day, onEvent }: { day: DayRead; onEvent: EventAction }) {
   const size = 15;
   const earliest = new Map<string, Point>();
   for (const item of day.items) {
-    if (!earliest.has(item.topic.key)) earliest.set(item.topic.key, item.at);
+    if (!earliest.has(item.round_id)) earliest.set(item.round_id, item.at);
   }
   const events = day.items.filter(
     (item) =>
@@ -1406,7 +1414,7 @@ function DayEvents({ day, onEvent }: { day: DayRead; onEvent: EventAction }) {
   );
   return (
     <section aria-label="当日新发现与首次接力" className="mainline-day-list">
-      <h3>当日新发现 / 首次接力</h3>
+      <h3>当日新接力 · {day.items.length} 条原档</h3>
       <DayCoverage day={day} />
       <Search
         label="搜索当日接力"
@@ -1438,9 +1446,9 @@ function DayEvents({ day, onEvent }: { day: DayRead; onEvent: EventAction }) {
                       <b>{item.independent_count}</b> 只独立响应
                     </small>
                   </span>
-                  {earliest.get(item.topic.key) !== item.at && (
+                  {earliest.get(item.round_id) !== item.at && (
                     <small className="mainline-first">
-                      当日最早 {slotLabel(earliest.get(item.topic.key)!.slot)}
+                      当日最早 {slotLabel(earliest.get(item.round_id)!.slot)}
                     </small>
                   )}
                 </EventAnchor>
@@ -1468,10 +1476,198 @@ function DayEvents({ day, onEvent }: { day: DayRead; onEvent: EventAction }) {
   );
 }
 
+function DayArchive({
+  selection,
+  refresh,
+  onEvent,
+}: {
+  selection: FrameSelection & { date: string };
+  refresh: number;
+  onEvent: EventAction;
+}) {
+  const { date, slot, snapshotId } = selection;
+  const query = new URLSearchParams({ date, slot: slot ?? "" });
+  if (snapshotId) query.set("snapshot_id", snapshotId);
+  const read = useApi<DayRead>(
+    slot ? `/market/intraday/mainline/day-events?${query}` : null,
+    [refresh],
+  );
+  const data = read.data;
+  if (read.error) return <ReadError error={read.error} retry={read.reload} />;
+  if (
+    !data ||
+    data.date !== date ||
+    data.slot !== slot ||
+    (data.snapshot_id ?? undefined) !== snapshotId
+  ) {
+    return (
+      <p className="mainline-note" role="status">
+        正在核对当日接力留档…
+      </p>
+    );
+  }
+  return <DayEvents day={data} onEvent={onEvent} />;
+}
+
+function TrackingFacts({
+  row,
+  scope,
+  onEvent,
+}: {
+  row: Direction;
+  scope: Scope;
+  onEvent: EventAction;
+}) {
+  const signal = row.observation;
+  const tracking = row.tracking;
+  if (!signal || !tracking) return null;
+  const { changes: stages, continuation, early_events: early } = tracking;
+  const change = stages.at(-1);
+  return (
+    <div className="mainline-event">
+      <strong className="mainline-number">
+        {scope.slot === "close" ? "收盘" : slotLabel(scope.slot)}{" "}
+        {signal.independent.length} 只独立响应
+      </strong>
+      <small className="mainline-number">
+        强势占比 {signed(signal.breadth_excess * 100)} 个百分点 · 中位涨幅{" "}
+        {signed(signal.median_excess)} 个百分点
+        <span className="mainline-comparison"> 相对市场</span>
+      </small>
+      {early.length > 0 && (
+        <div className="mainline-origin-links">
+          {early.map((item) => (
+            <EventAnchor
+              key={eventKey(item)}
+              item={item}
+              from="priority"
+              onEvent={onEvent}
+              compact
+            >
+              {eventSlot(item.at, scope)}
+              {item.type === "found" ? "初现" : "首次确认"} ·{" "}
+              {item.independent_count} 只
+            </EventAnchor>
+          ))}
+        </div>
+      )}
+      {change && (
+        <small>
+          {eventSlot(change.at, scope)} · {recentChangeText(change)}
+        </small>
+      )}
+      {continuation && (
+        <small>
+          前一交易日 {continuation.at.date.slice(5)} 收盘 ·{" "}
+          {continuation.independent_count} 只独立响应
+        </small>
+      )}
+    </div>
+  );
+}
+
+function TrackingArchives({
+  data,
+  scope,
+  onBoard,
+  onStock,
+}: {
+  data: Overview;
+  scope: Scope;
+  onBoard?: BoardAction;
+  onStock?: OpenStock;
+}) {
+  const [opened, setOpened] = useState<{
+    row: DirectionIdentity;
+    origin: HTMLButtonElement;
+  }>();
+  function link(row: DirectionIdentity) {
+    return (
+      <button
+        type="button"
+        className="mainline-more"
+        onClick={(event) => setOpened({ row, origin: event.currentTarget })}
+      >
+        {row.topic.name}
+      </button>
+    );
+  }
+  return (
+    <>
+      {!!data.risks?.length && (
+        <details className="mainline-singles mainline-archive-fold">
+          <summary>回落、风险与退出</summary>
+          <ul>
+            {data.risks.map((row) => (
+              <li key={row.round_id}>
+                {link(row)}
+                {" · "}
+                {row.withdrawn &&
+                  `本档 ${row.independent_count} 只独立响应，已失去多股支撑`}
+                {row.withdrawn && row.event && " · "}
+                {row.event &&
+                  `${eventSlot(row.event.at, scope)} · ${changeText(row.event)}`}
+              </li>
+            ))}
+          </ul>
+          {(data.risk_count ?? 0) > data.risks.length && (
+            <p className="mainline-note">
+              其余方向的事件可在「全部留存方向」查阅。
+            </p>
+          )}
+        </details>
+      )}
+      {!!data.related_sources?.length && (
+        <details className="mainline-singles mainline-archive-fold">
+          <summary>同档关联来源</summary>
+          <ul>
+            {data.related_sources.map((pair) => {
+              const [overlap, smaller, larger] = pair.membership_overlap;
+              return (
+                <li key={pair.secondary.round_id}>
+                  {link(pair.primary)}
+                  {" / "}
+                  {link(pair.secondary)}
+                  <span>
+                    {" "}
+                    · 共同 {pair.shared_count} 只（原响应 {pair.primary_support}
+                    /{pair.secondary_support} 只）
+                  </span>
+                  <small>
+                    冻结归属交集 {overlap}/{smaller}、{overlap}/{larger} ·
+                    次来源扣共同股余 {pair.secondary_remainder} 只 · V2 独立{" "}
+                    {pair.secondary_independent} 只
+                  </small>
+                </li>
+              );
+            })}
+          </ul>
+        </details>
+      )}
+      {opened && (
+        <DirectionDetail
+          key={opened.row.round_id}
+          scope={scope}
+          topic={opened.row.topic.key}
+          roundId={opened.row.round_id}
+          eventName={opened.row.topic.name}
+          onBoard={onBoard}
+          onStock={onStock}
+          onClose={() => {
+            opened.origin.focus({ preventScroll: true });
+            opened.origin.scrollIntoView({ block: "nearest" });
+            setOpened(undefined);
+          }}
+        />
+      )}
+    </>
+  );
+}
+
 function MainlineFrame({
   overview,
-  day,
   selection,
+  refresh,
   showDay,
   restDay,
   onEvent,
@@ -1479,7 +1675,7 @@ function MainlineFrame({
   onStock,
 }: {
   overview: ReturnType<typeof useApi<Overview>>;
-  day: ReturnType<typeof useApi<DayRead>>;
+  refresh: number;
   selection: FrameSelection & { date: string };
   showDay: boolean;
   restDay: boolean;
@@ -1504,19 +1700,6 @@ function MainlineFrame({
       ? { date, slot: point.slot, snapshotId: point.snapshot_id }
       : null;
   const coverage = data?.coverage;
-  const history =
-    day.data?.date === date &&
-    day.data.slot === slot &&
-    (day.data.snapshot_id ?? undefined) === snapshotId
-      ? day.data
-      : undefined;
-  const dayStatus = day.error ? (
-    <ReadError error={day.error} retry={day.reload} />
-  ) : !history ? (
-    <p className="mainline-note" role="status">
-      {slot ? "正在核对当日接力留档…" : "正在确认观察档位…"}
-    </p>
-  ) : null;
   const frameStatus = overview.error ? (
     <ReadError error={overview.error} retry={overview.reload} />
   ) : data?.reason ? (
@@ -1547,17 +1730,14 @@ function MainlineFrame({
           aria-pressed={mode === "priority"}
           onClick={() => setMode("priority")}
         >
-          概览
+          主线跟踪
         </button>
         <button
           type="button"
           aria-pressed={dayMode}
           onClick={() => setMode("day")}
         >
-          当日新接力
-          {history?.items.length ? (
-            <span>{history.items.length} 条</span>
-          ) : null}
+          早期线索 / 原档
         </button>
         <button
           type="button"
@@ -1576,23 +1756,9 @@ function MainlineFrame({
       </div>
       {mode === "priority" && (
         <div className="mainline-overview">
-          <section className="mainline-preview" aria-label="当日接力摘要">
+          <section className="mainline-priority" aria-label="已确认主线">
             <div className="mainline-section-title">
-              <h3>当日接力时间线</h3>
-              <button
-                type="button"
-                onClick={() => setMode("day")}
-                className="mainline-more"
-              >
-                查看全部 <ArrowDown size={13} aria-hidden="true" />
-              </button>
-            </div>
-            {dayStatus ||
-              (history && <DayPreview day={history} onEvent={onEvent} />)}
-          </section>
-          <section className="mainline-priority" aria-label="本档优先方向">
-            <div className="mainline-section-title">
-              <h3>{slot === "close" ? "收盘方向" : "本档优先方向"}</h3>
+              <h3>{slot === "close" ? "收盘跟踪" : "本档跟踪"}</h3>
               {data?.replay && <small>留档回放</small>}
             </div>
             {frameStatus}
@@ -1600,21 +1766,29 @@ function MainlineFrame({
               <DirectionTable
                 rows={data.items}
                 scope={scope}
-                day={history}
                 onBoard={onBoard}
                 onStock={onStock}
-                compact
+                onEvent={onEvent}
+                related={data.related_sources}
               />
             )}
             {data?.state === "available" && !data.items.length && (
-              <p className="mainline-note">本档暂无达到门槛的优先方向。</p>
+              <p className="mainline-note">本档暂无达到门槛的主线。</p>
             )}
           </section>
         </div>
       )}
-      {dayMode &&
-        (dayStatus ||
-          (history && <DayEvents day={history} onEvent={onEvent} />))}
+      {dayMode && (
+        <DayArchive selection={selection} refresh={refresh} onEvent={onEvent} />
+      )}
+      {mode === "priority" && scope && data && (
+        <TrackingArchives
+          data={data}
+          scope={scope}
+          onBoard={onBoard}
+          onStock={onStock}
+        />
+      )}
       {directionsMode &&
         (scope && coverage ? (
           <>
@@ -1625,7 +1799,6 @@ function MainlineFrame({
               key={mode}
               scope={scope}
               early={mode === "early"}
-              day={history}
               onBoard={onBoard}
               onStock={onStock}
             />
@@ -1704,31 +1877,28 @@ export default function IntradayMainline({
   const drilling = !!drill && (!slot || slot === drill.slot);
   const frame =
     drilling && origin.current ? origin.current : { slot, snapshotId };
-  const query = new URLSearchParams({ date });
+  const query = new URLSearchParams({ date, view: "tracking" });
   if (frame.slot) query.set("slot", frame.slot);
   if (frame.snapshotId) query.set("snapshot_id", frame.snapshotId);
   const overview = useApi<Overview>(
     date && !restDay ? `/market/intraday/mainline?${query}` : null,
     [refresh],
   );
-  const day = useApi<DayRead>(
-    date && !restDay && frame.slot
-      ? `/market/intraday/mainline/day-events?${query}`
-      : null,
-    [refresh],
-  );
-
   useEffect(() => {
+    const state = overview.data?.state;
+    const boundArchive =
+      frame.snapshotId &&
+      (state === "available" || state === "partial" || state === "unknown");
     if (
       !active ||
       !date ||
       restDay ||
-      (date !== today && overview.data?.state !== "pending")
+      boundArchive ||
+      (date !== today && state !== "pending")
     )
       return;
     const timer = window.setInterval(() => {
       overview.reload();
-      day.reload();
     }, 30000);
     return () => window.clearInterval(timer);
   }, [
@@ -1736,9 +1906,9 @@ export default function IntradayMainline({
     date,
     today,
     restDay,
+    frame.snapshotId,
     overview.data?.state,
     overview.reload,
-    day.reload,
   ]);
 
   useEffect(() => {
@@ -1855,7 +2025,9 @@ export default function IntradayMainline({
             {!drilling && selectedLabel && <> · {selectedLabel}</>}
             {!drilling &&
               point?.available_at &&
+              point.date === date &&
               point.slot === slot &&
+              point.snapshot_id === snapshotId &&
               ` · ${point.available_at.slice(11, 19)} 可知`}
           </p>
         </div>
@@ -1881,7 +2053,7 @@ export default function IntradayMainline({
           key={`${date}:${frame.slot}:${frame.snapshotId}`}
           selection={{ date, ...frame }}
           overview={overview}
-          day={day}
+          refresh={refresh}
           showDay={initialDeepLink}
           restDay={restDay}
           onEvent={openEvent}
@@ -1900,11 +2072,10 @@ export default function IntradayMainline({
           eventName={origin.current?.topicName}
           identity={matched ? "bound" : slot ? "mismatch" : "checking"}
           returnLabel={
-            origin.current?.from === "priority" ? "返回概览" : "返回当日新接力"
+            origin.current?.from === "priority"
+              ? "返回主线跟踪"
+              : "返回早期线索"
           }
-          earliest={day.data?.items.find(
-            (item) => item.topic.key === drill.topic,
-          )}
           onBoard={boardFor(drill.slot)}
           onStock={onStock}
           onClose={returnFromEvent}
