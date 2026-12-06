@@ -55,6 +55,7 @@
 -- 052_tracking_level_prune.sql sha256=a5b6b3d942324bf45489cab09ff99d61c75748082967dd28064c4b9c102e07e5
 -- 053_intraday_mainline.sql sha256=f3dacef140dee21dbefadd2517340a61e475bfff625064339559c0c12a2d3bdb
 -- 054_core_observation_manual.sql sha256=e85a295eb7516938329b6002f0608432c74f18b59a47618f01413270257e260d
+-- 055_intraday_mainline_activity.sql sha256=e3df66d0ee5b0200f4b2c51ca555a00df8363d56342015628dedbab4051ae9dc
 PRAGMA foreign_keys=ON;
 PRAGMA recursive_triggers=ON;
 BEGIN IMMEDIATE;
@@ -501,6 +502,31 @@ CREATE TABLE intraday_core_sample (
     slot_key TEXT NOT NULL,
     payload_json TEXT NOT NULL CHECK(json_valid(payload_json) AND length(payload_json) <= 8192),
     PRIMARY KEY(trade_date, instrument_id, slot_key)
+) STRICT;
+
+CREATE TABLE intraday_mainline_activity_day (
+    version TEXT NOT NULL,
+    trade_date TEXT NOT NULL,
+    topic_key TEXT NOT NULL,
+    ordinal INTEGER NOT NULL,
+    anchor_date TEXT NOT NULL,
+    repeat_date TEXT,
+    evidence_json TEXT NOT NULL CHECK (json_valid(evidence_json)),
+    PRIMARY KEY (version, trade_date, topic_key),
+    FOREIGN KEY (version, trade_date, ordinal)
+        REFERENCES intraday_mainline_activity_frame(version, trade_date, ordinal) ON DELETE CASCADE,
+    CHECK (anchor_date <= trade_date),
+    CHECK (repeat_date IS NULL OR (anchor_date < repeat_date AND repeat_date <= trade_date))
+) STRICT;
+
+CREATE TABLE intraday_mainline_activity_frame (
+    version TEXT NOT NULL,
+    trade_date TEXT NOT NULL,
+    ordinal INTEGER NOT NULL,
+    published_at_ms INTEGER NOT NULL,
+    PRIMARY KEY (version, trade_date, ordinal),
+    FOREIGN KEY (version, trade_date, ordinal)
+        REFERENCES intraday_mainline_frame(version, trade_date, ordinal) ON DELETE CASCADE
 ) STRICT;
 
 CREATE TABLE intraday_mainline_direction (
@@ -1585,6 +1611,9 @@ CREATE INDEX core_observation_sample_instrument ON core_observation_sample(instr
 CREATE INDEX core_observation_session_plan_day ON core_observation_session_plan(session_date,published_at_ms DESC,snapshot_id);
 
 CREATE INDEX core_observation_snapshot_day ON core_observation_snapshot(trade_date,published_at_ms DESC,snapshot_id);
+
+CREATE INDEX intraday_mainline_activity_day_frame
+    ON intraday_mainline_activity_day(version, trade_date, ordinal);
 
 CREATE INDEX intraday_mainline_latest_directions
     ON intraday_mainline_direction(version, trade_date, ordinal);

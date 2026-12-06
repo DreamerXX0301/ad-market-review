@@ -1,7 +1,7 @@
 {
   "source": "repository migrations applied to disposable in-memory SQLite",
   "runtime_initialization": "python -m app.cli migrate",
-  "migration_version": 54,
+  "migration_version": 55,
   "migrations": [
     {
       "name": "001_initial.sql",
@@ -214,15 +214,19 @@
     {
       "name": "054_core_observation_manual.sql",
       "sha256": "e85a295eb7516938329b6002f0608432c74f18b59a47618f01413270257e260d"
+    },
+    {
+      "name": "055_intraday_mainline_activity.sql",
+      "sha256": "e3df66d0ee5b0200f4b2c51ca555a00df8363d56342015628dedbab4051ae9dc"
     }
   ],
   "counts": {
-    "table": 116,
-    "index": 71,
+    "table": 118,
+    "index": 72,
     "view": 1,
     "trigger": 186
   },
-  "schema_sha256": "5a01f244785d209df2fb6f3bd6a5eba6e60e6b333777074009767b69174fba7e",
+  "schema_sha256": "193f1a380ea173288cf8a2f335656fbf5fcbba3274d65845196f326969c1cbc8",
   "tables": {
     "_schema_migration": {
       "columns": [
@@ -3679,6 +3683,168 @@
           "table": "intraday_core_plan",
           "from": "trade_date",
           "to": "trade_date",
+          "on_update": "NO ACTION",
+          "on_delete": "CASCADE",
+          "match": "NONE"
+        }
+      ],
+      "triggers": []
+    },
+    "intraday_mainline_activity_day": {
+      "columns": [
+        {
+          "cid": 0,
+          "name": "version",
+          "type": "TEXT",
+          "notnull": 1,
+          "dflt_value": null,
+          "pk": 1
+        },
+        {
+          "cid": 1,
+          "name": "trade_date",
+          "type": "TEXT",
+          "notnull": 1,
+          "dflt_value": null,
+          "pk": 2
+        },
+        {
+          "cid": 2,
+          "name": "topic_key",
+          "type": "TEXT",
+          "notnull": 1,
+          "dflt_value": null,
+          "pk": 3
+        },
+        {
+          "cid": 3,
+          "name": "ordinal",
+          "type": "INTEGER",
+          "notnull": 1,
+          "dflt_value": null,
+          "pk": 0
+        },
+        {
+          "cid": 4,
+          "name": "anchor_date",
+          "type": "TEXT",
+          "notnull": 1,
+          "dflt_value": null,
+          "pk": 0
+        },
+        {
+          "cid": 5,
+          "name": "repeat_date",
+          "type": "TEXT",
+          "notnull": 0,
+          "dflt_value": null,
+          "pk": 0
+        },
+        {
+          "cid": 6,
+          "name": "evidence_json",
+          "type": "TEXT",
+          "notnull": 1,
+          "dflt_value": null,
+          "pk": 0
+        }
+      ],
+      "foreign_keys": [
+        {
+          "id": 0,
+          "seq": 0,
+          "table": "intraday_mainline_activity_frame",
+          "from": "version",
+          "to": "version",
+          "on_update": "NO ACTION",
+          "on_delete": "CASCADE",
+          "match": "NONE"
+        },
+        {
+          "id": 0,
+          "seq": 1,
+          "table": "intraday_mainline_activity_frame",
+          "from": "trade_date",
+          "to": "trade_date",
+          "on_update": "NO ACTION",
+          "on_delete": "CASCADE",
+          "match": "NONE"
+        },
+        {
+          "id": 0,
+          "seq": 2,
+          "table": "intraday_mainline_activity_frame",
+          "from": "ordinal",
+          "to": "ordinal",
+          "on_update": "NO ACTION",
+          "on_delete": "CASCADE",
+          "match": "NONE"
+        }
+      ],
+      "triggers": []
+    },
+    "intraday_mainline_activity_frame": {
+      "columns": [
+        {
+          "cid": 0,
+          "name": "version",
+          "type": "TEXT",
+          "notnull": 1,
+          "dflt_value": null,
+          "pk": 1
+        },
+        {
+          "cid": 1,
+          "name": "trade_date",
+          "type": "TEXT",
+          "notnull": 1,
+          "dflt_value": null,
+          "pk": 2
+        },
+        {
+          "cid": 2,
+          "name": "ordinal",
+          "type": "INTEGER",
+          "notnull": 1,
+          "dflt_value": null,
+          "pk": 3
+        },
+        {
+          "cid": 3,
+          "name": "published_at_ms",
+          "type": "INTEGER",
+          "notnull": 1,
+          "dflt_value": null,
+          "pk": 0
+        }
+      ],
+      "foreign_keys": [
+        {
+          "id": 0,
+          "seq": 0,
+          "table": "intraday_mainline_frame",
+          "from": "version",
+          "to": "version",
+          "on_update": "NO ACTION",
+          "on_delete": "CASCADE",
+          "match": "NONE"
+        },
+        {
+          "id": 0,
+          "seq": 1,
+          "table": "intraday_mainline_frame",
+          "from": "trade_date",
+          "to": "trade_date",
+          "on_update": "NO ACTION",
+          "on_delete": "CASCADE",
+          "match": "NONE"
+        },
+        {
+          "id": 0,
+          "seq": 2,
+          "table": "intraday_mainline_frame",
+          "from": "ordinal",
+          "to": "ordinal",
           "on_update": "NO ACTION",
           "on_delete": "CASCADE",
           "match": "NONE"
