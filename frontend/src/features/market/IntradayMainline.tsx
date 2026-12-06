@@ -1,4 +1,13 @@
-import { useEffect, useState, type Ref } from "react";
+import {
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type MouseEvent,
+  type Ref,
+} from "react";
+import { ArrowDown, ArrowLeft, ArrowUpRight, ChevronDown } from "lucide-react";
 import { useApi, usePageActive } from "../../lib/api";
 import "./IntradayMainline.css";
 
@@ -100,6 +109,10 @@ type Overview = {
 
 type Detail = {
   point: Point;
+  evidence_point: Point;
+  previous_stage:
+    | (Pick<Direction, "phase" | "status" | "second_wave"> & { at: Point })
+    | null;
   direction: Direction;
   round: {
     started_at: Point;
@@ -182,9 +195,11 @@ function slotLabel(slot: string) {
   return /^\d{4}$/.test(slot) ? `${slot.slice(0, 2)}:${slot.slice(2)}` : slot;
 }
 
-function stageLabel(direction: Direction) {
+function stageLabel(
+  direction: Pick<Direction, "status" | "second_wave" | "phase">,
+) {
   if (direction.status === "expired") return "跟踪到期";
-  return `${direction.second_wave && direction.phase !== "retreat" ? "二波 · " : ""}${stages[direction.phase]}`;
+  return `${direction.second_wave && direction.phase !== "retreat" ? "二波 · " : ""}${stages[direction.phase] || direction.phase}`;
 }
 
 function pointAt(point?: Point | null) {
@@ -230,6 +245,132 @@ function inScope(point: Point | undefined, scope: Scope) {
   );
 }
 
+type DayEventKind = "found" | "confirmed";
+type DayEvent = {
+  type: DayEventKind;
+  topic: Topic;
+  round_id: string;
+  at: Point;
+  independent_count: number;
+};
+type DayRead = {
+  date: string;
+  slot: string;
+  snapshot_id: string | null;
+  point: Point | null;
+  cutoff_at: string;
+  coverage: "none" | "partial" | "complete";
+  checked_slots: string[];
+  missing_slots: string[];
+  partial_slots: string[];
+  unavailable_slots: string[];
+  items: DayEvent[];
+};
+type EventLink = Scope & { topic: string; round: string; kind: DayEventKind };
+type BoardAction = (code: string, origin: HTMLButtonElement) => void;
+type EventAction = (
+  event: MouseEvent<HTMLAnchorElement>,
+  link: EventLink,
+) => void;
+type FrameSelection = { slot?: string; snapshotId?: string };
+type Mode = "priority" | "all" | "early" | "day";
+
+const eventLabels = { found: "新发现", confirmed: "首次确认" };
+const linkKeys = [
+  "mainline_date",
+  "slot",
+  "snapshot_id",
+  "topic",
+  "round_id",
+  "event",
+];
+
+export function readMainlineLink(
+  date: string,
+  hash = window.location.hash,
+): EventLink | null {
+  const [route, query] = hash.split("?");
+  if (route !== "#intraday") return null;
+  const args = new URLSearchParams(query);
+  const [day, slot, snapshotId, topic, round, kind] = linkKeys.map((key) =>
+    args.get(key),
+  );
+  if (
+    day !== date ||
+    !slot ||
+    !/^(09[34]5|10[03]0|1100|noon|1330|1400|1430|close)$/.test(slot) ||
+    !snapshotId ||
+    snapshotId.length > 128 ||
+    !topic ||
+    topic.length > 96 ||
+    !round ||
+    round.length > 32 ||
+    (kind !== "found" && kind !== "confirmed")
+  )
+    return null;
+  return { date, slot, snapshotId, topic, round, kind };
+}
+
+function eventLink(event: DayEvent): EventLink {
+  return {
+    date: event.at.date,
+    slot: event.at.slot,
+    snapshotId: event.at.snapshot_id,
+    topic: event.topic.key,
+    round: event.round_id,
+    kind: event.type,
+  };
+}
+
+function eventHref(link: EventLink) {
+  return `#intraday?${new URLSearchParams({
+    date: link.date,
+    mainline_date: link.date,
+    slot: link.slot,
+    snapshot_id: link.snapshotId,
+    topic: link.topic,
+    round_id: link.round,
+    event: link.kind,
+  })}`;
+}
+
+function clearMainlineLink(date: string) {
+  if (!readMainlineLink(date)) return;
+  const args = new URLSearchParams(window.location.hash.split("?")[1]);
+  linkKeys.forEach((key) => args.delete(key));
+  window.history.replaceState(window.history.state, "", `#intraday?${args}`);
+}
+
+function eventKey(event: DayEvent) {
+  return `${event.topic.key}:${event.round_id}:${event.type}:${event.at.snapshot_id}`;
+}
+
+function signed(value: number, digits = 2) {
+  return `${value > 0 ? "+" : value < 0 ? "−" : ""}${Math.abs(value).toFixed(digits)}`;
+}
+
+function Phase({
+  direction,
+}: {
+  direction: Pick<Direction, "phase" | "status" | "second_wave">;
+}) {
+  const label = stageLabel(direction);
+  return (
+    <span
+      className="mainline-phase"
+      data-phase={
+        direction.status !== "open"
+          ? "closed"
+          : direction.second_wave
+            ? "second-wave"
+            : direction.phase
+      }
+    >
+      {label}
+    </span>
+  );
+}
+
 function Pager({
   page,
   size,
@@ -245,7 +386,11 @@ function Pager({
 }) {
   if (total <= size && page === 1) return null;
   return (
-    <div className="mainline-controls" role="group" aria-label={label}>
+    <div
+      className="mainline-controls mainline-pager"
+      role="group"
+      aria-label={label}
+    >
       <button
         type="button"
         className="btn small"
@@ -254,7 +399,9 @@ function Pager({
       >
         上一页
       </button>
-      <span>第 {page} 页</span>
+      <span>
+        第 {page} / {Math.max(1, Math.ceil(total / size))} 页
+      </span>
       <button
         type="button"
         className="btn small"
@@ -264,6 +411,52 @@ function Pager({
         下一页
       </button>
     </div>
+  );
+}
+
+function Search({
+  label,
+  text,
+  onText,
+  onSubmit,
+}: {
+  label: string;
+  text: string;
+  onText: (text: string) => void;
+  onSubmit: () => void;
+}) {
+  return (
+    <form
+      className="mainline-controls mainline-search"
+      onSubmit={(event) => {
+        event.preventDefault();
+        onSubmit();
+      }}
+    >
+      <label>
+        {label}
+        <input
+          value={text}
+          placeholder="题材名称或代码"
+          maxLength={80}
+          onChange={(event) => onText(event.target.value)}
+        />
+      </label>
+      <button type="submit" className="btn small">
+        搜索
+      </button>
+    </form>
+  );
+}
+
+function ReadError({ error, retry }: { error: string; retry: () => void }) {
+  return (
+    <p className="mainline-alert" role="status">
+      {error}{" "}
+      <button type="button" className="btn small" onClick={retry}>
+        重试
+      </button>
+    </p>
   );
 }
 
@@ -278,349 +471,673 @@ function StockButton({
 }) {
   return onStock ? (
     <button
-      className="mainline-link"
+      className="mainline-stock"
       type="button"
+      title="查看个股日K"
       onClick={() => onStock(stock.instrument_id, point)}
     >
       {stock.name}
+      <ArrowUpRight size={12} aria-hidden="true" />
     </button>
   ) : (
     <span>{stock.name}</span>
   );
 }
 
-function DirectionDetail({
-  direction,
-  scope,
+function PriceChange({ value }: { value: number }) {
+  return (
+    <span
+      className="mainline-number"
+      data-price={value > 0 ? "up" : value < 0 ? "down" : "flat"}
+    >
+      {signed(value)}%
+    </span>
+  );
+}
+
+function Representatives({
+  stocks,
+  date,
+  onStock,
+  limit = 3,
+}: {
+  stocks: Stock[];
+  date: string;
+  onStock?: OpenStock;
+  limit?: number;
+}) {
+  if (!stocks.length) return <span className="muted">暂无</span>;
+  return (
+    <ul className="mainline-representatives">
+      {stocks.slice(0, limit).map((stock) => (
+        <li key={stock.instrument_id}>
+          <StockButton stock={stock} point={stock.last_at} onStock={onStock} />
+          {stock.independent === false && <small>共享</small>}
+          <PriceChange value={stock.change_pct} />
+          {stock.last_at.date !== date && (
+            <small>{stock.last_at.date.slice(5)}</small>
+          )}
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+function nextCheck(row: Direction, date: string, withReason = false) {
+  if (row.status !== "open")
+    return exits[row.exit_reason || ""] || "本轮已结束";
+  if (!row.next_check) return "等待核验";
+  const { date: nextDate, slot, reason } = row.next_check;
+  const when =
+    nextDate === date
+      ? slotLabel(slot)
+      : `${nextDate || "下一已核交易日"} ${slotLabel(slot)}`;
+  return withReason ? `${when} · ${reason}` : when;
+}
+
+function ObservationFact({
+  observation,
+}: {
+  observation: Direction["observation"];
+}) {
+  if (!observation) return <span className="muted">本档暂无可比证据</span>;
+  return (
+    <span className="mainline-number">
+      {observation.independent.length} 只独立响应 ·{" "}
+      {observation.coverage.join("/")} 只可比
+    </span>
+  );
+}
+
+function Timeline({ detail }: { detail: Detail }) {
+  const wave = detail.round;
+  const milestones = [
+    { label: "首次候选", point: wave.first_candidate },
+    { label: "首次确认", point: wave.confirmed_at },
+    { label: "首次扩散", point: wave.diffused_at },
+    { label: "首次加速", point: wave.accelerated_at },
+    { label: "最近有效证据", point: wave.last_evidence },
+    { label: exits[wave.exit_reason || ""] || "本轮结束", point: wave.exit_at },
+  ];
+  return (
+    <>
+      <dl className="mainline-milestones">
+        {milestones
+          .filter(({ point }) => point)
+          .map(({ label, point }) => (
+            <div key={label}>
+              <dt>{label}</dt>
+              <dd>{pointAt(point)}</dd>
+            </div>
+          ))}
+      </dl>
+      <ol className="mainline-history">
+        {detail.events.map((change, index) => (
+          <li key={`${change.at.snapshot_id}:${change.type}:${index}`}>
+            <strong>{changeText(change)}</strong>
+            <small>{pointAt(change.at)}</small>
+            {change.first_weak_close && (
+              <small>上一弱势收盘 {change.first_weak_close}</small>
+            )}
+            {change.evidence?.dates && (
+              <small>
+                完整未复权日线 {change.evidence.dates[0]} 至{" "}
+                {change.evidence.dates.at(-1)} · 收盘{" "}
+                {change.evidence.price?.toFixed(2)} 元 · MA10{" "}
+                {change.evidence.ma10?.toFixed(2)} 元
+              </small>
+            )}
+            {change.evidence?.independent && (
+              <small>独立响应 {change.evidence.independent.length} 只</small>
+            )}
+          </li>
+        ))}
+      </ol>
+    </>
+  );
+}
+
+function MemberList({
+  detail,
   onStock,
 }: {
-  direction: Direction;
-  scope: Scope;
+  detail: Detail;
   onStock?: OpenStock;
+}) {
+  if (!detail.members.length)
+    return <p className="muted">本轮暂未形成逐股证据。</p>;
+  return (
+    <table className="mainline-members">
+      <thead>
+        <tr>
+          <th scope="col">证券</th>
+          <th scope="col">角色 / 响应</th>
+          <th scope="col">留档涨跌幅</th>
+          <th scope="col">最近响应</th>
+          <th scope="col">归属与证明</th>
+        </tr>
+      </thead>
+      <tbody>
+        {detail.members.map((stock) => (
+          <tr key={stock.instrument_id}>
+            <th scope="row">
+              <StockButton
+                stock={stock}
+                point={stock.last_at}
+                onStock={onStock}
+              />
+              <small className="mainline-number">{stock.instrument_id}</small>
+            </th>
+            <td data-label="角色 / 响应">
+              {roles[stock.role] || stock.role}
+              <small>
+                {stock.independent === false
+                  ? "共享响应"
+                  : stock.independent
+                    ? "独立响应"
+                    : "响应归类待核"}
+              </small>
+              {stock.under_review && (
+                <small className="mainline-review">
+                  {riskLabels[stock.under_review]} ·{" "}
+                  {stock.risk_date || "日期待核"}
+                </small>
+              )}
+            </td>
+            <td data-label="留档涨跌幅">
+              <PriceChange value={stock.change_pct} />
+              <small>同档额比 {stock.same_slot_ratio.toFixed(2)}</small>
+            </td>
+            <td data-label="最近响应" className="mainline-number">
+              {pointAt(stock.last_at)}
+            </td>
+            <td data-label="归属与证明">
+              <details className="mainline-stock-proof">
+                <summary>冻结归属 {stock.affiliations?.length ?? 0} 项</summary>
+                <small>初见 {pointAt(stock.first_at)}</small>
+                {stock.proofs?.map((proof) => (
+                  <small key={proof.role}>
+                    {roles[proof.role]} {pointAt(proof.at)}
+                  </small>
+                ))}
+                {!!stock.affiliations?.length && (
+                  <ul>
+                    {stock.affiliations.map((topic) => (
+                      <li key={topic.key}>
+                        <strong>{topic.name}</strong>
+                        <small>
+                          {topic.kind === "concept" ? "概念" : "行业"} ·{" "}
+                          {topic.source}/{topic.code} · {topic.membership_date}
+                        </small>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </details>
+            </td>
+          </tr>
+        ))}
+      </tbody>
+    </table>
+  );
+}
+
+function DirectionDetail({
+  topic,
+  fallback,
+  scope,
+  event,
+  earliest,
+  onBoard,
+  onStock,
+  onClose,
+}: {
+  topic: string;
+  fallback?: Direction;
+  scope: Scope;
+  event?: EventLink;
+  earliest?: DayEvent;
+  onBoard?: BoardAction;
+  onStock?: OpenStock;
+  onClose: () => void;
 }) {
   const [page, setPage] = useState(1);
   const [eventPage, setEventPage] = useState(1);
-  const [round, setRound] = useState("");
+  const [round, setRound] = useState(event?.round || "");
+  const roundSelect = useRef<HTMLSelectElement>(null);
+  const heading = useRef<HTMLHeadingElement>(null);
+  const panelId = useId();
+  useLayoutEffect(() => {
+    heading.current?.focus({ preventScroll: true });
+    heading.current?.scrollIntoView({ block: "nearest" });
+  }, []);
+
+  function selectRound(value: string) {
+    setRound(value);
+    setPage(1);
+    setEventPage(1);
+  }
+
   const query = new URLSearchParams({
     ...scopedQuery(scope),
-    topic: direction.topic.key,
+    topic,
     page: String(page),
     event_page: String(eventPage),
   });
   if (round) query.set("round_id", round);
   const result = useApi<Detail>(`/market/intraday/mainline/direction?${query}`);
-  const detail =
+  const resolved =
     inScope(result.data?.point, scope) &&
-    result.data?.direction.topic.key === direction.topic.key
+    result.data?.direction.topic.key === topic
       ? result.data
       : null;
-  if (result.error)
-    return (
-      <p role="status">
-        {result.error}{" "}
-        <button type="button" className="btn small" onClick={result.reload}>
-          重试
-        </button>
-      </p>
+  const [retained, setRetained] = useState<Detail | null>(null);
+  useEffect(() => {
+    if (resolved) setRetained(resolved);
+  }, [resolved]);
+  const detail = resolved ?? retained;
+  const row = detail?.direction ?? fallback;
+  const originEvent =
+    event &&
+    detail?.events.find(
+      (change) => change.type === event.kind && inScope(change.at, event),
     );
-  if (!detail) return <p role="status">正在读取本轮证据…</p>;
-  const { direction: row, round: wave } = detail;
+  // The linked event is always on the first page of its own round. Once the
+  // reader pages the timeline, keep the heading tied to that same event.
+  const [linkedChange, setLinkedChange] = useState<Change>();
+  useEffect(() => {
+    if (originEvent) setLinkedChange(originEvent);
+  }, [originEvent]);
+  const original = originEvent ?? linkedChange;
+  const eventMissing =
+    event && resolved && !original && eventPage === 1 && round === event.round;
+  const historicalRound =
+    detail && detail.rounds[0]?.id !== detail.direction.round_id;
+  const currentChange = historicalRound
+    ? row?.last_change
+    : (original ?? row?.last_change);
+  const current =
+    currentChange && inScope(currentChange.at, scope) && !historicalRound;
+  const observation = row?.observation;
+  const first =
+    earliest?.at ??
+    (detail?.round.first_candidate.date === scope.date
+      ? detail.round.first_candidate
+      : null);
+
   return (
-    <div className="mainline-detail">
-      <div className="mainline-controls">
-        <span>
-          {row.topic.source === "fuyao" ? "扶摇" : row.topic.source} ·{" "}
-          {row.topic.kind === "concept" ? "概念" : "行业"} · {row.topic.code} ·
-          归属观测 {row.topic.membership_date}
-        </span>
-        {detail.rounds.length > 1 && (
-          <label>
-            轮次{" "}
-            <select
-              value={round || detail.rounds[0].id}
-              onChange={(e) => {
-                setRound(e.target.value);
-                setPage(1);
-                setEventPage(1);
-              }}
-            >
-              {detail.rounds.map((item, i) => (
-                <option key={item.id} value={item.id}>
-                  第 {detail.rounds.length - i} 个留存轮次 · {item.last_date}
-                </option>
-              ))}
-            </select>
-          </label>
-        )}
+    <section
+      className="mainline-detail"
+      aria-labelledby={panelId}
+      aria-busy={result.loading}
+      onKeyDown={(key) => {
+        if (key.key === "Escape" && !key.defaultPrevented) {
+          key.stopPropagation();
+          onClose();
+        }
+      }}
+    >
+      <div className="mainline-detail-title">
+        <div>
+          <h3 id={panelId} ref={heading} tabIndex={-1}>
+            {row?.topic.name || (event ? "当日新接力 · 原档证据" : "方向证据")}
+          </h3>
+          {row && <Phase direction={row} />}
+          {row?.review && row.status === "open" && (
+            <span className="mainline-review">分歧待复核</span>
+          )}
+        </div>
+        <button type="button" className="btn small" onClick={onClose}>
+          <ArrowLeft size={14} aria-hidden="true" />
+          {event ? "返回当日新接力" : "收起证据"}
+        </button>
       </div>
-      {wave.previous_round_id &&
-        detail.rounds.some((item) => item.id === wave.previous_round_id) && (
-          <button
-            type="button"
-            className="mainline-link"
-            onClick={() => {
-              setRound(wave.previous_round_id || "");
-              setPage(1);
-              setEventPage(1);
-            }}
-          >
-            查看关联前轮
-          </button>
-        )}
-      <dl className="mainline-facts">
-        <div>
-          <dt>首次候选</dt>
-          <dd>{pointAt(wave.first_candidate)}</dd>
+      {event && (
+        <div className="mainline-original">
+          <strong>
+            {eventLabels[event.kind]} · 原档 {slotLabel(scope.slot)}
+          </strong>
+          {original && (
+            <span className="mainline-number">
+              {pointAt(original.at)}
+              {original.evidence?.independent &&
+                ` · ${original.evidence.independent.length} 只独立响应`}
+            </span>
+          )}
         </div>
-        <div>
-          <dt>首次确认</dt>
-          <dd>{pointAt(wave.confirmed_at)}</dd>
-        </div>
-        {wave.diffused_at && (
-          <div>
-            <dt>扩散</dt>
-            <dd>{pointAt(wave.diffused_at)}</dd>
-          </div>
-        )}
-        {wave.accelerated_at && (
-          <div>
-            <dt>加速</dt>
-            <dd>{pointAt(wave.accelerated_at)}</dd>
-          </div>
-        )}
-        <div>
-          <dt>最近有效证据</dt>
-          <dd>{pointAt(wave.last_evidence)}</dd>
-        </div>
-        <div>
-          <dt>前日正式行情可知</dt>
-          <dd>{timeLabel(detail.source?.previous_close_known_at)}</dd>
-        </div>
-        <div>
-          <dt>同档量能基准</dt>
-          <dd>
-            {detail.source?.same_slot
-              ? `${detail.source.same_slot.date} ${slotLabel(detail.source.same_slot.slot)}`
-              : "待核"}
-          </dd>
-        </div>
-        <div>
-          <dt>原下次核验</dt>
-          <dd>
-            {row.next_check
-              ? `${row.next_check.date || "交易日待核"} ${slotLabel(row.next_check.slot)} · ${row.next_check.reason}`
-              : "—"}
-          </dd>
-        </div>
-        {wave.exit_at && (
-          <div>
-            <dt>结束</dt>
-            <dd>
-              {pointAt(wave.exit_at)} ·{" "}
-              {wave.exit_reason && exits[wave.exit_reason]}
-            </dd>
-          </div>
-        )}
-      </dl>
-      {row.observation && (
-        <p className="muted">
-          可比 {row.observation.coverage[0]}/{row.observation.coverage[1]} ·
-          相对强势 {row.observation.rising} 只 · 独立响应{" "}
-          {row.observation.independent.length} 只 · 强势占比超市场{" "}
-          {(row.observation.breadth_excess * 100).toFixed(1)} 个百分点
-          {row.observation.overlap_with &&
-            ` · 共享响应扣除依据 ${row.observation.overlap_with}`}
-        </p>
       )}
-      {row.reason && <p className="muted">待核 · {row.reason}</p>}
-      <div>
-        <h4>本轮跟踪名单 · {detail.member_count} 只</h4>
-        {detail.members.length === 0 && (
-          <p className="muted">本轮暂未形成逐股证据。</p>
-        )}
-        <ul className="mainline-evidence">
-          {detail.members.map((stock) => (
-            <li key={stock.instrument_id}>
-              <StockButton
-                stock={stock}
-                point={stock.last_at}
+      {result.error ? (
+        <ReadError error={result.error} retry={result.reload} />
+      ) : !detail ? (
+        <p role="status">正在读取留档证据…</p>
+      ) : eventMissing ? (
+        <p className="mainline-alert" role="status">
+          原档未核验到此类型的事件。请核对来源链接。
+        </p>
+      ) : (
+        <>
+          {result.loading && (
+            <p className="mainline-note" role="status">
+              正在读取所选轮次或证据页…
+            </p>
+          )}
+          {historicalRound && (
+            <p className="mainline-note">
+              关联原轮 · 证据截至 {pointAt(detail.evidence_point)}
+            </p>
+          )}
+          <dl className="mainline-decision">
+            <div>
+              <dt>最新变化</dt>
+              <dd>
+                {currentChange
+                  ? recentChangeText(currentChange)
+                  : "暂无已记录变化"}
+              </dd>
+              {currentChange && (
+                <dd className="mainline-note">
+                  {current ? "本档事件" : "历史事件"} ·{" "}
+                  {pointAt(currentChange.at)}
+                </dd>
+              )}
+              {detail.previous_stage && (
+                <dd className="mainline-note">
+                  上一留档阶段 · {stageLabel(detail.previous_stage)} ·{" "}
+                  {eventSlot(detail.previous_stage.at, scope)}
+                </dd>
+              )}
+            </div>
+            <div>
+              <dt>为何跟踪</dt>
+              <dd>
+                <ObservationFact observation={observation} />
+              </dd>
+              {observation && (
+                <dd className="mainline-note">
+                  强势占比相对市场 {signed(observation.breadth_excess * 100, 1)}{" "}
+                  个百分点
+                </dd>
+              )}
+              {observation?.overlap_with && (
+                <dd className="mainline-note">已扣除共享响应</dd>
+              )}
+              {row?.reason && <dd className="mainline-review">{row.reason}</dd>}
+            </div>
+            <div>
+              <dt>下一观察</dt>
+              <dd>{nextCheck(detail.direction, scope.date, true)}</dd>
+              {first && (
+                <dd className="mainline-note">
+                  当日最早线索 · {pointAt(first)}
+                </dd>
+              )}
+            </div>
+          </dl>
+          <div className="mainline-detail-actions">
+            <div>
+              <strong>代表股</strong>
+              <Representatives
+                stocks={detail.direction.representatives}
+                date={scope.date}
                 onStock={onStock}
               />
-              <span>
-                {stock.instrument_id} · {roles[stock.role]}
-                {stock.independent === false ? "（共享响应）" : ""} ·{" "}
-                {stock.change_pct.toFixed(2)}% · 同档额比{" "}
-                {stock.same_slot_ratio.toFixed(2)}
-              </span>
-              {stock.under_review && (
-                <strong>
-                  {riskLabels[stock.under_review]}
-                  {stock.risk_date && ` · ${stock.risk_date}`}
-                </strong>
+            </div>
+            {onBoard && (
+              <button
+                type="button"
+                className="btn small"
+                onClick={(e) =>
+                  onBoard(detail.direction.topic.code, e.currentTarget)
+                }
+              >
+                查看该档轮动与成员
+              </button>
+            )}
+          </div>
+          {detail.rounds.length > 1 && (
+            <div className="mainline-controls">
+              <label>
+                留存轮次{" "}
+                <select
+                  ref={roundSelect}
+                  value={round || detail.direction.round_id}
+                  onChange={(e) => selectRound(e.target.value)}
+                >
+                  {detail.rounds.map((item, index) => (
+                    <option key={item.id} value={item.id}>
+                      {index === 0 ? "所选档最新轮" : "关联历史轮"} ·{" "}
+                      {item.last_date}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              {detail.round.previous_round_id &&
+                detail.rounds.some(
+                  (item) => item.id === detail.round.previous_round_id,
+                ) && (
+                  <button
+                    type="button"
+                    className="btn small"
+                    onClick={() => {
+                      selectRound(detail.round.previous_round_id!);
+                      roundSelect.current?.focus({ preventScroll: true });
+                    }}
+                  >
+                    查看关联前轮
+                  </button>
+                )}
+            </div>
+          )}
+          <details className="mainline-disclosure">
+            <summary>阶段时间线</summary>
+            <Timeline detail={detail} />
+            <Pager
+              page={eventPage}
+              size={detail.event_slot_limit}
+              total={detail.event_slot_count}
+              onPage={setEventPage}
+              label="阶段事件分页"
+            />
+          </details>
+          <details className="mainline-disclosure">
+            <summary>
+              本轮跟踪名单{" "}
+              <span className="mainline-number">{detail.member_count} 只</span>
+            </summary>
+            <MemberList detail={detail} onStock={onStock} />
+            <Pager
+              page={page}
+              size={detail.member_limit}
+              total={detail.member_count}
+              onPage={setPage}
+              label="跟踪名单分页"
+            />
+          </details>
+          <details className="mainline-disclosure">
+            <summary>归属与原始来源</summary>
+            <dl className="mainline-milestones">
+              <div>
+                <dt>冻结归属</dt>
+                <dd>
+                  {detail.direction.topic.source === "fuyao"
+                    ? "扶摇"
+                    : detail.direction.topic.source}{" "}
+                  ·{" "}
+                  {detail.direction.topic.kind === "concept" ? "概念" : "行业"}{" "}
+                  · {detail.direction.topic.code} ·{" "}
+                  {detail.direction.topic.membership_date}
+                </dd>
+              </div>
+              {observation?.overlap_with && (
+                <div>
+                  <dt>共享响应扣除依据</dt>
+                  <dd>
+                    <code>{observation.overlap_with}</code>
+                  </dd>
+                </div>
               )}
-              <small>
-                初见 {pointAt(stock.first_at)} · 最近响应{" "}
-                {pointAt(stock.last_at)}
-              </small>
-              {stock.proofs?.map((proof) => (
-                <small key={proof.role}>
-                  {roles[proof.role]} {pointAt(proof.at)}
-                </small>
-              ))}
-              {!!stock.affiliations?.length && (
-                <details>
-                  <summary>冻结归属 · {stock.affiliations.length} 项</summary>
-                  <ul>
-                    {stock.affiliations.map((topic) => (
-                      <li key={topic.key}>
-                        {topic.name} ·{" "}
-                        {topic.kind === "concept" ? "概念" : "行业"} ·{" "}
-                        {topic.source}/{topic.code} · {topic.membership_date}
-                      </li>
-                    ))}
-                  </ul>
-                </details>
+              <div>
+                <dt>所选盘口</dt>
+                <dd>
+                  {pointAt(detail.point)}
+                  <code>{detail.point.snapshot_id}</code>
+                </dd>
+              </div>
+              {detail.evidence_point.snapshot_id !==
+                detail.point.snapshot_id && (
+                <div>
+                  <dt>本轮名单证据</dt>
+                  <dd>
+                    {pointAt(detail.evidence_point)}
+                    <code>{detail.evidence_point.snapshot_id}</code>
+                  </dd>
+                </div>
               )}
-            </li>
-          ))}
-        </ul>
-        <Pager
-          page={page}
-          size={detail.member_limit}
-          total={detail.member_count}
-          onPage={setPage}
-          label="跟踪名单分页"
-        />
-      </div>
-      <div>
-        <h4>本轮要点</h4>
-        <ul className="mainline-evidence">
-          {detail.events.map((change, i) => (
-            <li key={`${change.at.snapshot_id}:${change.type}:${i}`}>
-              <strong>{changeText(change)}</strong>{" "}
-              <span>{pointAt(change.at)}</span>
-              {change.first_weak_close && (
-                <small>上一弱势收盘 {change.first_weak_close}</small>
-              )}
-              {change.evidence?.dates && (
-                <small>
-                  完整未复权日线 {change.evidence.dates[0]} 至{" "}
-                  {change.evidence.dates.at(-1)} · 收盘{" "}
-                  {change.evidence.price?.toFixed(2)} 元 · MA10{" "}
-                  {change.evidence.ma10?.toFixed(2)} 元
-                </small>
-              )}
-              {change.evidence?.independent && (
-                <small>独立响应 {change.evidence.independent.length} 只</small>
-              )}
-            </li>
-          ))}
-        </ul>
-        <Pager
-          page={eventPage}
-          size={detail.event_slot_limit}
-          total={detail.event_slot_count}
-          onPage={setEventPage}
-          label="阶段事件分页"
-        />
-      </div>
-    </div>
+              <div>
+                <dt>前日正式行情可知</dt>
+                <dd>{timeLabel(detail.source?.previous_close_known_at)}</dd>
+              </div>
+              <div>
+                <dt>同档量能基准</dt>
+                <dd>
+                  {detail.source?.same_slot
+                    ? `${detail.source.same_slot.date} ${slotLabel(detail.source.same_slot.slot)}`
+                    : "待核"}
+                </dd>
+              </div>
+            </dl>
+          </details>
+        </>
+      )}
+    </section>
   );
 }
 
-function DirectionRow({
-  row,
+function DirectionTable({
+  rows,
   scope,
+  day,
   onBoard,
   onStock,
-  detailOpen,
-  onToggle,
+  compact = false,
 }: {
-  row: Direction;
+  rows: Direction[];
   scope: Scope;
-  onBoard?: (code: string, origin: HTMLButtonElement) => void;
+  day?: DayRead;
+  onBoard?: BoardAction;
   onStock?: OpenStock;
-  detailOpen: boolean;
-  onToggle: () => void;
+  compact?: boolean;
 }) {
+  const [selection, setSelection] = useState<{
+    key: string;
+    origin: HTMLButtonElement;
+  }>();
+  function close() {
+    selection?.origin.focus({ preventScroll: true });
+    selection?.origin.scrollIntoView({ block: "nearest" });
+    setSelection(undefined);
+  }
+  if (!rows.length) return null;
   return (
-    <div className="mainline-direction" data-expanded={detailOpen}>
-      <div className="mainline-line">
-        <button
-          type="button"
-          className="mainline-link mainline-name"
-          aria-expanded={detailOpen}
-          onClick={onToggle}
+    <div className="mainline-directions" data-compact={compact}>
+      {!compact && (
+        <div
+          className="mainline-line mainline-column-headings"
+          aria-hidden="true"
         >
-          {row.topic.name}
-        </button>
-        <strong className="mainline-phase">{stageLabel(row)}</strong>
-        <span className="mainline-event">
-          {row.early_event ? (
-            <>
-              {row.early_event === "confirmed" ? "本档首次接力" : "本档新发现"}
-              {row.observation &&
-                ` · ${row.observation.independent.length} 只独立响应`}
-            </>
-          ) : (
-            row.last_change && (
-              <>
-                {eventSlot(row.last_change.at, scope)} ·{" "}
-                {recentChangeText(row.last_change)}
-              </>
-            )
-          )}
-          {row.status === "open" &&
-            (row.review || row.reason || !row.observation) && (
-              <>
-                {" "}
-                <span className="mainline-review">
-                  {row.review ? "分歧待复核" : "本档待核"}
-                </span>
-              </>
-            )}
-        </span>
-        <span className="mainline-stocks" role="group" aria-label="代表股">
-          {row.representatives.map((stock) => (
-            <span key={stock.instrument_id}>
-              <StockButton
-                stock={stock}
-                point={stock.last_at}
-                onStock={onStock}
-              />
-              {stock.last_at.date !== scope.date && (
-                <small> · {stock.last_at.date.slice(5)}</small>
-              )}
-            </span>
-          ))}
-        </span>
-        <small className="mainline-next">
-          {row.next_check && row.status === "open"
-            ? `下次核验 ${row.next_check.date && row.next_check.date === scope.date ? "" : (row.next_check.date || "下一个已核交易日") + " "}${slotLabel(row.next_check.slot)}`
-            : row.exit_reason
-              ? exits[row.exit_reason]
-              : "等待核验"}
-        </small>
-      </div>
-      {detailOpen && (
-        <>
-          {onBoard && (
-            <button
-              type="button"
-              className="btn small mainline-rotation"
-              onClick={(event) => onBoard(row.topic.code, event.currentTarget)}
-            >
-              查看该档轮动与成员
-            </button>
-          )}
-          <DirectionDetail
-            key={`${row.topic.key}:${scope.snapshotId}`}
-            direction={row}
-            scope={scope}
-            onStock={onStock}
-          />
-        </>
+          <span>题材 / 阶段</span>
+          <span>变化与本档证据</span>
+          <span>代表股</span>
+          <span>下一观察</span>
+        </div>
       )}
+      {rows.map((row) => {
+        const open = selection?.key === row.topic.key;
+        const change = row.last_change;
+        const current = change && inScope(change.at, scope);
+        return (
+          <div
+            className="mainline-direction"
+            data-expanded={open}
+            key={row.topic.key}
+          >
+            <div className="mainline-line">
+              <div className="mainline-identity">
+                <button
+                  type="button"
+                  className="mainline-name"
+                  aria-expanded={open}
+                  onClick={(e) => {
+                    if (open) close();
+                    else
+                      setSelection({
+                        key: row.topic.key,
+                        origin: e.currentTarget,
+                      });
+                  }}
+                >
+                  {row.topic.name}
+                  <ChevronDown size={14} aria-hidden="true" />
+                </button>
+                <Phase direction={row} />
+              </div>
+              <div data-label="变化与本档证据" className="mainline-event">
+                {row.early_event ? (
+                  <strong>
+                    {row.early_event === "confirmed"
+                      ? "本档首次确认"
+                      : "本档新发现"}
+                  </strong>
+                ) : change ? (
+                  <span>
+                    {current ? "本档" : eventSlot(change.at, scope)} ·{" "}
+                    {recentChangeText(change)}
+                  </span>
+                ) : (
+                  <span className="muted">暂无阶段变化</span>
+                )}
+                {row.status === "open" &&
+                  (row.review || row.reason || !row.observation) && (
+                    <span className="mainline-review">
+                      {row.review ? "分歧待复核" : "本档待核"}
+                    </span>
+                  )}
+                <small>
+                  <ObservationFact observation={row.observation} />
+                </small>
+              </div>
+              {!compact && (
+                <>
+                  <div data-label="代表股">
+                    <Representatives
+                      stocks={row.representatives}
+                      date={scope.date}
+                      onStock={onStock}
+                      limit={2}
+                    />
+                  </div>
+                  <span data-label="下一观察" className="mainline-note">
+                    {nextCheck(row, scope.date)}
+                  </span>
+                </>
+              )}
+            </div>
+            {open && (
+              <DirectionDetail
+                topic={row.topic.key}
+                fallback={row}
+                scope={scope}
+                earliest={day?.items.find(
+                  (event) => event.topic.key === row.topic.key,
+                )}
+                onBoard={onBoard}
+                onStock={onStock}
+                onClose={close}
+              />
+            )}
+          </div>
+        );
+      })}
     </div>
   );
 }
@@ -628,19 +1145,17 @@ function DirectionRow({
 function AllDirections({
   scope,
   early,
-  open,
-  onOpen,
+  day,
   onBoard,
   onStock,
 }: {
   scope: Scope;
   early: boolean;
-  open: string;
-  onOpen: (key: string) => void;
-  onBoard?: (code: string, origin: HTMLButtonElement) => void;
+  day?: DayRead;
+  onBoard?: BoardAction;
   onStock?: OpenStock;
 }) {
-  const [text, setText] = useState("");
+  const [input, setInput] = useState("");
   const [q, setQuery] = useState("");
   const [page, setPage] = useState(1);
   const query = new URLSearchParams({
@@ -657,68 +1172,418 @@ function AllDirections({
   }>(`/market/intraday/mainline/directions?${query}`);
   const data = inScope(result.data?.point, scope) ? result.data : null;
   return (
-    <div className="mainline-all">
-      <form
-        className="mainline-controls"
-        onSubmit={(event) => {
-          event.preventDefault();
-          setQuery(text.trim());
+    <>
+      <Search
+        label={early ? "搜索本档早期方向" : "搜索留存方向"}
+        text={input}
+        onText={setInput}
+        onSubmit={() => {
+          setQuery(input.trim());
           setPage(1);
-          onOpen("");
         }}
-      >
-        <label>
-          搜索留存方向{" "}
-          <input
-            value={text}
-            maxLength={80}
-            onChange={(event) => setText(event.target.value)}
-          />
-        </label>
-        <button type="submit" className="btn small">
-          搜索
-        </button>
-      </form>
+      />
       {result.error ? (
-        <p role="status">
-          {result.error}{" "}
-          <button type="button" className="btn small" onClick={result.reload}>
-            重试
-          </button>
-        </p>
+        <ReadError error={result.error} retry={result.reload} />
       ) : !data || result.loading ? (
-        <p role="status">正在读取跟踪方向…</p>
-      ) : data.items.length === 0 ? (
-        <p className="muted" role="status">
+        <p className="mainline-note" role="status">
+          正在读取跟踪方向…
+        </p>
+      ) : !data.items.length ? (
+        <p className="mainline-note" role="status">
           {early && !q
-            ? "本档没有新发现或首次接力。"
+            ? "本档没有新发现或首次确认。"
             : "本档没有符合条件的留存方向。"}
         </p>
       ) : (
+        <DirectionTable
+          key={`${q}:${page}`}
+          rows={data.items}
+          scope={scope}
+          day={day}
+          onBoard={onBoard}
+          onStock={onStock}
+        />
+      )}
+      {data && (
+        <Pager
+          page={page}
+          size={data.limit}
+          total={data.total}
+          label="跟踪方向分页"
+          onPage={setPage}
+        />
+      )}
+    </>
+  );
+}
+
+function EventAnchor({
+  item,
+  onEvent,
+  children,
+}: {
+  item: DayEvent;
+  onEvent: EventAction;
+  children: React.ReactNode;
+}) {
+  const link = eventLink(item);
+  return (
+    <a
+      className="mainline-event-link"
+      href={eventHref(link)}
+      onClick={(event) => onEvent(event, link)}
+    >
+      {children}
+      <ArrowUpRight size={14} aria-hidden="true" />
+    </a>
+  );
+}
+
+function DayCoverage({ day }: { day: DayRead }) {
+  const gaps = [
+    day.missing_slots.length &&
+      `缺档 ${day.missing_slots.map(slotLabel).join("、")}`,
+    day.unavailable_slots.length &&
+      `来源待核 ${day.unavailable_slots.map(slotLabel).join("、")}`,
+    day.partial_slots.length &&
+      `部分留存 ${day.partial_slots.map(slotLabel).join("、")}`,
+  ]
+    .filter(Boolean)
+    .join(" · ");
+  return (
+    <p className="mainline-note">
+      {day.coverage === "none" ? (
+        "截至所选档位无可核的当日主线留档，发现情况未知。"
+      ) : (
         <>
-          {data.items.map((row) => (
-            <DirectionRow
-              key={row.topic.key}
-              row={row}
-              scope={scope}
-              onBoard={onBoard}
-              onStock={onStock}
-              detailOpen={open === row.topic.key}
-              onToggle={() =>
-                onOpen(open === row.topic.key ? "" : row.topic.key)
-              }
-            />
-          ))}
+          截至{" "}
+          <time dateTime={day.cutoff_at}>{day.cutoff_at.slice(11, 19)}</time>{" "}
+          可知 · 已核 {day.checked_slots.length} 档
+        </>
+      )}
+      {gaps && <span className="mainline-gaps"> · {gaps}</span>}
+    </p>
+  );
+}
+
+function DayPreview({ day, onEvent }: { day: DayRead; onEvent: EventAction }) {
+  const ranked = [...day.items].sort(
+    (a, b) => b.independent_count - a.independent_count,
+  );
+  const lead = ranked.find((item) => item.type === "found") || ranked[0];
+  const related =
+    lead &&
+    day.items.find(
+      (item) =>
+        item.type === "confirmed" &&
+        item.topic.key === lead.topic.key &&
+        item.round_id === lead.round_id &&
+        item !== lead,
+    );
+  const second =
+    related || ranked.find((item) => item.topic.key !== lead?.topic.key);
+  return (
+    <>
+      <DayCoverage day={day} />
+      {lead ? (
+        <ol className="mainline-preview-events">
+          {[lead, second].map(
+            (item) =>
+              item && (
+                <li key={eventKey(item)}>
+                  <EventAnchor item={item} onEvent={onEvent}>
+                    <span className="mainline-event-time">
+                      {slotLabel(item.at.slot)}
+                    </span>
+                    <span className="mainline-event-copy">
+                      <span>
+                        <strong>{item.topic.name}</strong>{" "}
+                        <span className="mainline-kind" data-kind={item.type}>
+                          {eventLabels[item.type]}
+                        </span>
+                      </span>
+                      <small>
+                        {item.at.available_at?.slice(11, 19)} 可知 ·{" "}
+                        <b>{item.independent_count}</b> 只独立响应
+                      </small>
+                    </span>
+                  </EventAnchor>
+                </li>
+              ),
+          )}
+        </ol>
+      ) : day.checked_slots.length ? (
+        <p className="mainline-note">已核档位中未留存新发现或首次确认。</p>
+      ) : null}
+    </>
+  );
+}
+
+function DayEvents({ day, onEvent }: { day: DayRead; onEvent: EventAction }) {
+  const [input, setInput] = useState("");
+  const [filter, setFilter] = useState("");
+  const [page, setPage] = useState(1);
+  const size = 15;
+  const earliest = new Map<string, Point>();
+  for (const item of day.items) {
+    if (!earliest.has(item.topic.key)) earliest.set(item.topic.key, item.at);
+  }
+  const events = day.items.filter(
+    (item) =>
+      item.topic.name.toLowerCase().includes(filter) ||
+      item.topic.key.toLowerCase().includes(filter),
+  );
+  return (
+    <section aria-label="当日新发现与首次接力" className="mainline-day-list">
+      <h3>当日新发现 / 首次接力</h3>
+      <DayCoverage day={day} />
+      <Search
+        label="搜索当日接力"
+        text={input}
+        onText={setInput}
+        onSubmit={() => {
+          setFilter(input.trim().toLowerCase());
+          setPage(1);
+        }}
+      />
+      {events.length > 0 ? (
+        <>
+          <ol className="mainline-day-events">
+            {events.slice((page - 1) * size, page * size).map((item) => (
+              <li key={eventKey(item)}>
+                <EventAnchor item={item} onEvent={onEvent}>
+                  <span className="mainline-event-time">
+                    {slotLabel(item.at.slot)}
+                  </span>
+                  <span className="mainline-event-copy">
+                    <span>
+                      <strong>{item.topic.name}</strong>{" "}
+                      <span className="mainline-kind" data-kind={item.type}>
+                        {eventLabels[item.type]}
+                      </span>
+                    </span>
+                    <small>
+                      {item.at.available_at?.slice(11, 19)} 可知 ·{" "}
+                      <b>{item.independent_count}</b> 只独立响应
+                    </small>
+                  </span>
+                  {earliest.get(item.topic.key) !== item.at && (
+                    <small className="mainline-first">
+                      当日最早 {slotLabel(earliest.get(item.topic.key)!.slot)}
+                    </small>
+                  )}
+                </EventAnchor>
+              </li>
+            ))}
+          </ol>
           <Pager
             page={page}
-            size={data.limit}
-            total={data.total}
-            label="跟踪方向分页"
+            size={size}
+            total={events.length}
+            label="当日接力分页"
             onPage={setPage}
           />
         </>
+      ) : (
+        day.checked_slots.length > 0 && (
+          <p className="mainline-note" role="status">
+            {filter
+              ? "已核档位中没有符合搜索的接力事件。"
+              : "已核档位中未留存新发现或首次确认。"}
+          </p>
+        )
       )}
-    </div>
+    </section>
+  );
+}
+
+function MainlineFrame({
+  overview,
+  day,
+  selection,
+  showDay,
+  restDay,
+  onEvent,
+  onBoard,
+  onStock,
+}: {
+  overview: ReturnType<typeof useApi<Overview>>;
+  day: ReturnType<typeof useApi<DayRead>>;
+  selection: FrameSelection & { date: string };
+  showDay: boolean;
+  restDay: boolean;
+  onEvent: EventAction;
+  onBoard?: BoardAction;
+  onStock?: OpenStock;
+}) {
+  const { date, slot, snapshotId } = selection;
+  const [mode, setMode] = useState<Mode>(showDay ? "day" : "priority");
+  const dayMode = mode === "day";
+  const directionsMode = mode === "all" || mode === "early";
+  const data =
+    overview.data?.date === date &&
+    overview.data.requested_slot === slot &&
+    (overview.data.requested_snapshot_id ?? undefined) === snapshotId
+      ? overview.data
+      : null;
+  const point = data?.point;
+  const scope =
+    point &&
+    (slot ? point.slot === slot && point.snapshot_id === snapshotId : true)
+      ? { date, slot: point.slot, snapshotId: point.snapshot_id }
+      : null;
+  const coverage = data?.coverage;
+  const history =
+    day.data?.date === date &&
+    day.data.slot === slot &&
+    (day.data.snapshot_id ?? undefined) === snapshotId
+      ? day.data
+      : undefined;
+  const dayStatus = day.error ? (
+    <ReadError error={day.error} retry={day.reload} />
+  ) : !history ? (
+    <p className="mainline-note" role="status">
+      {slot ? "正在核对当日接力留档…" : "正在确认观察档位…"}
+    </p>
+  ) : null;
+  const frameStatus = overview.error ? (
+    <ReadError error={overview.error} retry={overview.reload} />
+  ) : data?.reason ? (
+    <p className="mainline-note" role="status">
+      {data.reason}
+    </p>
+  ) : !data ? (
+    <p className="mainline-note" role="status">
+      正在核对本档留档…
+    </p>
+  ) : null;
+
+  if (restDay)
+    return (
+      <p className="mainline-note" role="status">
+        休市日 · 无当日盘中观察，主线留档不适用。
+      </p>
+    );
+  return (
+    <>
+      <div
+        className="mainline-controls mainline-actions"
+        role="group"
+        aria-label="主线视图"
+      >
+        <button
+          type="button"
+          aria-pressed={mode === "priority"}
+          onClick={() => setMode("priority")}
+        >
+          概览
+        </button>
+        <button
+          type="button"
+          aria-pressed={dayMode}
+          onClick={() => setMode("day")}
+        >
+          当日新接力
+          {history?.items.length ? <span>{history.items.length}</span> : null}
+        </button>
+        <button
+          type="button"
+          aria-pressed={mode === "all"}
+          onClick={() => setMode("all")}
+        >
+          全部留存方向
+        </button>
+        <button
+          type="button"
+          aria-pressed={mode === "early"}
+          onClick={() => setMode("early")}
+        >
+          本档新发现
+        </button>
+      </div>
+      {mode === "priority" && (
+        <div className="mainline-overview">
+          <section className="mainline-preview" aria-label="当日接力摘要">
+            <div className="mainline-section-title">
+              <h3>当日接力时间线</h3>
+              <button
+                type="button"
+                onClick={() => setMode("day")}
+                className="mainline-more"
+              >
+                查看全部 <ArrowDown size={13} aria-hidden="true" />
+              </button>
+            </div>
+            {dayStatus ||
+              (history && <DayPreview day={history} onEvent={onEvent} />)}
+          </section>
+          <section className="mainline-priority" aria-label="本档优先方向">
+            <div className="mainline-section-title">
+              <h3>{slot === "close" ? "收盘方向" : "本档优先方向"}</h3>
+              {data?.replay && <small>留档回放</small>}
+            </div>
+            {frameStatus}
+            {scope && data && (
+              <DirectionTable
+                rows={data.items}
+                scope={scope}
+                day={history}
+                onBoard={onBoard}
+                onStock={onStock}
+                compact
+              />
+            )}
+            {data?.state === "available" && !data.items.length && (
+              <p className="mainline-note">本档暂无达到门槛的优先方向。</p>
+            )}
+          </section>
+        </div>
+      )}
+      {dayMode &&
+        (dayStatus ||
+          (history && <DayEvents day={history} onEvent={onEvent} />))}
+      {directionsMode &&
+        (scope && coverage ? (
+          <>
+            {mode === "early" && (
+              <p className="mainline-note">只看所选档的新发现与首次确认。</p>
+            )}
+            <AllDirections
+              key={mode}
+              scope={scope}
+              early={mode === "early"}
+              day={history}
+              onBoard={onBoard}
+              onStock={onStock}
+            />
+          </>
+        ) : (
+          frameStatus
+        ))}
+      {coverage && !dayMode && (
+        <p className="mainline-footer mainline-number">
+          本档可比 {coverage.comparable_count}/{coverage.market_declared} 只 ·
+          同档量能 {coverage.same_slot_count} 只 · 核验{" "}
+          {coverage.topics_comparable}/{coverage.topics_scanned} 方向
+        </p>
+      )}
+      {mode === "priority" && !!data?.singles.length && point && (
+        <details className="mainline-singles">
+          <summary>独立个股线索</summary>
+          <p className="mainline-note">
+            个股有强势报价，当前档位缺少足够的题材独立响应。
+          </p>
+          <ul className="mainline-controls">
+            {data.singles.map((stock) => (
+              <li key={stock.instrument_id}>
+                <StockButton stock={stock} point={point} onStock={onStock} />{" "}
+                <PriceChange value={stock.change_pct} />
+              </li>
+            ))}
+          </ul>
+        </details>
+      )}
+    </>
   );
 }
 
@@ -728,6 +1593,7 @@ export default function IntradayMainline({
   slot,
   snapshotId,
   refresh,
+  restDay,
   slotOptions,
   onSlot,
   headingRef,
@@ -739,6 +1605,7 @@ export default function IntradayMainline({
   slot?: string;
   snapshotId?: string;
   refresh: number;
+  restDay: boolean;
   slotOptions: { key: string; label: string }[];
   onSlot: (slot: string) => void;
   headingRef: Ref<HTMLHeadingElement>;
@@ -746,191 +1613,210 @@ export default function IntradayMainline({
   onStock?: OpenStock;
 }) {
   const active = usePageActive();
-  const scope = slot && snapshotId ? { date, slot, snapshotId } : null;
-  const query = new URLSearchParams(
-    scope ? scopedQuery(scope) : slot ? { date, slot } : { date },
+  const [drill, setDrill] = useState<EventLink | null>(() =>
+    readMainlineLink(date),
   );
-  const result = useApi<Overview>(
-    date ? `/market/intraday/mainline?${query}` : null,
+  const [initialDeepLink, setInitialDeepLink] = useState(!!drill);
+  const origin = useRef<
+    (FrameSelection & { element: HTMLAnchorElement }) | null
+  >(null);
+  const restore = useRef<HTMLElement | null>(null);
+  const heading = useRef<HTMLHeadingElement>(null);
+  const drilling = !!drill && (!slot || slot === drill.slot);
+  const frame =
+    drilling && origin.current ? origin.current : { slot, snapshotId };
+  const query = new URLSearchParams({ date });
+  if (frame.slot) query.set("slot", frame.slot);
+  if (frame.snapshotId) query.set("snapshot_id", frame.snapshotId);
+  const overview = useApi<Overview>(
+    date && !restDay ? `/market/intraday/mainline?${query}` : null,
     [refresh],
   );
-  const data =
-    result.data?.date === date &&
-    (scope
-      ? result.data?.requested_slot === slot &&
-        result.data.requested_snapshot_id === snapshotId
-      : (result.data.requested_slot ?? undefined) === slot)
-      ? result.data
-      : null;
+  const day = useApi<DayRead>(
+    date && !restDay && frame.slot
+      ? `/market/intraday/mainline/day-events?${query}`
+      : null,
+    [refresh],
+  );
+
   useEffect(() => {
-    if (!active || !date || (date !== today && data?.state !== "pending"))
+    if (
+      !active ||
+      !date ||
+      restDay ||
+      (date !== today && overview.data?.state !== "pending")
+    )
       return;
-    const timer = window.setInterval(result.reload, 30000);
+    const timer = window.setInterval(() => {
+      overview.reload();
+      day.reload();
+    }, 30000);
     return () => window.clearInterval(timer);
-  }, [active, date, today, data?.state, result.reload]);
-  const point = data?.point;
-  const mainScope = point
-    ? { date, slot: point.slot, snapshotId: point.snapshot_id }
-    : null;
-  const board =
-    onBoard && point && scope && inScope(point, scope)
-      ? (code: string, origin: HTMLButtonElement) =>
-          onBoard(point.slot, code, origin)
-      : undefined;
+  }, [
+    active,
+    date,
+    today,
+    restDay,
+    overview.data?.state,
+    overview.reload,
+    day.reload,
+  ]);
+
+  useEffect(() => {
+    if (!drill || !slot || slot === drill.slot) return;
+    origin.current = null;
+    setDrill(null);
+    clearMainlineLink(date);
+  }, [date, drill, slot]);
+
+  useEffect(() => {
+    const followLink = () => {
+      const link = readMainlineLink(date);
+      if (!link) return;
+      origin.current = null;
+      setInitialDeepLink(true);
+      setDrill(link);
+      onSlot(link.slot);
+    };
+    window.addEventListener("hashchange", followLink);
+    return () => window.removeEventListener("hashchange", followLink);
+  }, [date, onSlot]);
+
+  useLayoutEffect(() => {
+    const target = restore.current;
+    if (drill || !target) return;
+    restore.current = null;
+    const focus = target.isConnected ? target : heading.current;
+    focus?.focus({ preventScroll: true });
+    focus?.scrollIntoView({ block: "nearest" });
+  }, [drill]);
+
+  function openEvent(event: MouseEvent<HTMLAnchorElement>, link: EventLink) {
+    if (
+      event.button !== 0 ||
+      event.ctrlKey ||
+      event.metaKey ||
+      event.shiftKey ||
+      event.altKey
+    )
+      return;
+    event.preventDefault();
+    origin.current = { slot, snapshotId, element: event.currentTarget };
+    setDrill(link);
+    onSlot(link.slot);
+  }
+
+  function returnFromEvent() {
+    const from = origin.current;
+    restore.current = from?.element || heading.current;
+    origin.current = null;
+    setDrill(null);
+    clearMainlineLink(date);
+    if (from?.slot) onSlot(from.slot);
+  }
+
+  function manualSlot(value: string) {
+    origin.current = null;
+    setDrill(null);
+    setInitialDeepLink(false);
+    clearMainlineLink(date);
+    onSlot(value);
+  }
+
+  const point = overview.data?.point;
+  const matched =
+    drill && slot === drill.slot && snapshotId === drill.snapshotId;
+  const boardFor = (target: string): BoardAction | undefined =>
+    onBoard ? (code, element) => onBoard(target, code, element) : undefined;
+  const selectedLabel = slotOptions.find(
+    (option) => option.key === slot,
+  )?.label;
   return (
     <section className="panel intraday-mainline" aria-label="主线发现与跟踪">
       <div className="mainline-title">
-        <h2 ref={headingRef} tabIndex={-1}>
-          主线发现与跟踪
-        </h2>
-        {slot && slotOptions.length > 1 && (
-          <select
-            className="mainline-slot"
-            aria-label="切换主线观察档位"
-            value={slot}
-            onChange={(event) => onSlot(event.target.value)}
+        <div>
+          <h2
+            ref={(element) => {
+              heading.current = element;
+              if (typeof headingRef === "function") headingRef(element);
+              else if (headingRef) headingRef.current = element;
+            }}
+            tabIndex={-1}
           >
-            {slotOptions.map((option) => (
-              <option key={option.key} value={option.key}>
-                {option.label}
-              </option>
-            ))}
-          </select>
+            主线发现与跟踪
+          </h2>
+          <p>
+            <time dateTime={date}>{date}</time>
+            {selectedLabel && <> · {selectedLabel}</>}
+            {matched
+              ? " · 原档证据"
+              : point?.available_at && point.slot === slot
+                ? ` · ${point.available_at.slice(11, 19)} 可知`
+                : ""}
+          </p>
+        </div>
+        {slot && slotOptions.length > 1 && (
+          <label className="mainline-slot-label">
+            <span>观察档位</span>
+            <select
+              aria-label="切换主线观察档位"
+              value={slot}
+              onChange={(event) => manualSlot(event.target.value)}
+            >
+              {slotOptions.map((option) => (
+                <option key={option.key} value={option.key}>
+                  {option.label}
+                </option>
+              ))}
+            </select>
+          </label>
         )}
       </div>
-      {point && (
-        <small className="mainline-point" role="status">
-          {slotLabel(point.slot)} ·{" "}
-          {point.available_at
-            ? point.available_at.slice(11, 19) + "可知"
-            : "时间待核"}
-          {data?.replay && " · 留档回放"}
-        </small>
-      )}
-      {result.error ? (
-        <p role="status">
-          {result.error}{" "}
-          <button type="button" className="btn small" onClick={result.reload}>
-            重试
-          </button>
-        </p>
-      ) : !data ? (
-        <p role="status">正在核对主线留档…</p>
-      ) : (
-        <>
-          {data.reason && (
-            <p className="muted" role="status">
-              {data.reason}
-            </p>
-          )}
-          {point && mainScope && (
-            <MainlineFrame
-              key={point.snapshot_id}
-              data={data}
-              point={point}
-              scope={mainScope}
-              onBoard={board}
-              onStock={onStock}
-            />
-          )}
-        </>
-      )}
-    </section>
-  );
-}
-
-function MainlineFrame({
-  data,
-  point,
-  scope,
-  onBoard,
-  onStock,
-}: {
-  data: Overview;
-  point: Point;
-  scope: Scope;
-  onBoard?: (code: string, origin: HTMLButtonElement) => void;
-  onStock?: OpenStock;
-}) {
-  const [open, setOpen] = useState("");
-  const [mode, setMode] = useState<"priority" | "all" | "early">("priority");
-  const coverage = data.coverage;
-  return (
-    <>
-      {coverage && (
-        <div
-          className="mainline-controls mainline-actions"
-          role="group"
-          aria-label="留存方向筛选"
-        >
-          <button
-            type="button"
-            className="mainline-link"
-            aria-pressed={mode === "all"}
-            onClick={() => setMode(mode === "all" ? "priority" : "all")}
-          >
-            全部留存方向
-          </button>
-          <button
-            type="button"
-            className="mainline-link"
-            aria-pressed={mode === "early"}
-            onClick={() => setMode(mode === "early" ? "priority" : "early")}
-          >
-            新发现 / 首次接力
-          </button>
-        </div>
-      )}
-      {mode !== "priority" && coverage ? (
-        <AllDirections
-          key={mode}
-          scope={scope}
-          early={mode === "early"}
-          open={open}
-          onOpen={setOpen}
-          onBoard={onBoard}
+      <div hidden={drilling} className="mainline-frame">
+        <MainlineFrame
+          key={`${date}:${frame.slot}:${frame.snapshotId}`}
+          selection={{ date, ...frame }}
+          overview={overview}
+          day={day}
+          showDay={initialDeepLink}
+          restDay={restDay}
+          onEvent={openEvent}
+          onBoard={
+            frame.slot && frame.snapshotId ? boardFor(frame.slot) : undefined
+          }
           onStock={onStock}
         />
-      ) : data.items.length ? (
-        data.items.map((row) => (
-          <DirectionRow
-            key={row.topic.key}
-            row={row}
-            scope={scope}
-            onBoard={onBoard}
+      </div>
+      {drilling &&
+        (matched ? (
+          <DirectionDetail
+            key={eventHref(drill)}
+            topic={drill.topic}
+            scope={drill}
+            event={drill}
+            earliest={day.data?.items.find(
+              (item) => item.topic.key === drill.topic,
+            )}
+            onBoard={boardFor(drill.slot)}
             onStock={onStock}
-            detailOpen={open === row.topic.key}
-            onToggle={() =>
-              setOpen(open === row.topic.key ? "" : row.topic.key)
-            }
+            onClose={returnFromEvent}
           />
-        ))
-      ) : data.state === "available" ? (
-        <p className="muted">该档没有达到门槛的优先方向。</p>
-      ) : null}
-      {coverage && (
-        <small className="mainline-footer">
-          可比 {coverage.comparable_count}/{coverage.market_declared} 只 ·
-          同档量能 {coverage.same_slot_count} 只 · 核验{" "}
-          {coverage.topics_comparable}/{coverage.topics_scanned} 方向
-        </small>
-      )}
-      {mode === "priority" && !!data.singles.length && (
-        <details className="mainline-singles">
-          <summary>独立个股线索（精选最多 6 条）</summary>
-          <p className="muted">
-            个股有强势报价，当前档位缺少足够的题材独立响应。
-          </p>
-          <ul className="mainline-controls">
-            {data.singles.map((stock) => (
-              <li key={stock.instrument_id}>
-                <StockButton stock={stock} point={point} onStock={onStock} />{" "}
-                {stock.change_pct.toFixed(2)}%
-              </li>
-            ))}
-          </ul>
-        </details>
-      )}
-    </>
+        ) : (
+          <div className="mainline-detail">
+            <button
+              className="btn small"
+              type="button"
+              onClick={returnFromEvent}
+            >
+              返回当日新接力
+            </button>
+            <p className="mainline-alert" role="status">
+              {slot
+                ? "原盘口身份与当前留档无法绑定，请核对来源快照。"
+                : "正在核对原盘口身份…"}
+            </p>
+          </div>
+        ))}
+    </section>
   );
 }

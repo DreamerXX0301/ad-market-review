@@ -44,6 +44,14 @@ def mainline_directions(date: str, slot: str = Query(max_length=30),
     return read_directions(date, slot, snapshot_id, q.strip(), page, early=early)
 
 
+@router.get('/mainline/day-events')
+def mainline_day_events(date: str, slot: str = Query(max_length=30),
+                        snapshot_id: str | None = Query(None, max_length=128)):
+    from app.services.intraday_mainline import read_day_events
+
+    return read_day_events(date, slot, snapshot_id)
+
+
 @router.get('/mainline/direction')
 def mainline_direction(date: str, slot: str = Query(max_length=30),
                        snapshot_id: str = Query(max_length=128), topic: str = Query(max_length=96),

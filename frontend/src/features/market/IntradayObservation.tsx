@@ -15,7 +15,7 @@ import { Empty, ErrorBox, Loading, Panel, Warning } from "../../components/UI";
 import CopyStockCode from "../../components/CopyStockCode";
 import BriefCard from "./IntradayBriefCard";
 import IntradayPageNavigation from "./IntradayPageNavigation";
-import IntradayMainline from "./IntradayMainline";
+import IntradayMainline, { readMainlineLink } from "./IntradayMainline";
 import { intradayReadingProps } from "./intradayReadingNavigation";
 import type { IntradayReadingKey } from "./intradayReadingNavigation";
 export { default as BriefCard } from "./IntradayBriefCard";
@@ -3466,7 +3466,9 @@ export default function IntradayObservation({
       ),
     [view],
   );
-  const [selected, setSelected] = useState<string | null>(null);
+  const [selected, setSelected] = useState<string | null>(
+    () => readMainlineLink(date)?.slot ?? null,
+  );
   const [rotationBoard, setRotationBoard] = useState<string>();
   const [mainlineOrigin, setMainlineOrigin] =
     useState<HTMLButtonElement | null>(null);
@@ -3763,6 +3765,9 @@ export default function IntradayObservation({
           slot={view ? selectedSlot : undefined}
           snapshotId={sample?.id}
           refresh={mainlineRefresh}
+          restDay={
+            selectedPhase === "non_trading" || selectedPhase === "weekend"
+          }
           headingRef={mainlineHeading}
           slotOptions={slots.map((slot) => ({
             key: slot.key,

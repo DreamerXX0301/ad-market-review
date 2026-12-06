@@ -367,11 +367,40 @@ def test_full_frame_replay_uses_original_sources_and_keeps_previous_rule_frames(
     assert mainline.read(day, '1330')['items'] == []
     assert mainline.read(day, '1330', 'fixture-pending')['state'] == 'pending'
     assert mainline.read_directions(day, '1000', first_id, '昇腾', 1, early=True)['total'] == 1
+    end_id = frames['1100']['point']['snapshot_id']
+    early_day = mainline.read_day_events(day, '1000', first_id)
+    assert {row['type'] for row in early_day['items']} == {'found'}
+    assert all(row['at']['snapshot_id'] == first_id for row in early_day['items'])
+    missing = mainline.read_day_events(day, '0945', None)
+    assert missing['coverage'] == 'none' and not missing['items']
+    later_gap = mainline.read_day_events(day, '1330', None)
+    assert later_gap['point'] is None and later_gap['cutoff_at'] == f'{day}T13:30:00+08:00'
+    assert later_gap['coverage'] == 'partial' and '1330' in later_gap['missing_slots']
+    daily = mainline.read_day_events(day, '1100', end_id)
+    hw = [row for row in daily['items'] if row['topic']['name'] == '华为昇腾']
+    assert [(row['type'], row['at']['slot'], row['independent_count']) for row in hw] == [
+        ('found', '1000', 2), ('confirmed', '1030', 2),
+    ]
+    assert hw[0]['round_id'] == hw[1]['round_id']
+    assert daily['point'] == frames['1100']['point']
+    detail = mainline.read_direction(day, '1030', hw[1]['at']['snapshot_id'], hw[1]['topic']['key'],
+                                     hw[1]['round_id'], 1, 1)
+    assert detail['previous_stage']['phase'] == 'found'
+    assert detail['previous_stage']['at']['snapshot_id'] == first_id
+    with pytest.raises(Exception, match='所选盘口身份不同'):
+        mainline.read_day_events(day, '1100', first_id)
+    with pytest.raises(Exception, match='主线档位无效'):
+        mainline.read_day_events(day, '0930', None)
     with isolated_mainline() as conn:
         rows = conn.execute('SELECT * FROM intraday_mainline_frame ORDER BY version, ordinal').fetchall()
         assert [tuple(row) for row in rows if row['version'] == mainline.PREVIOUS_VERSION] == legacy
         assert [(row['source_id'], row['source_sha256']) for row in rows if row['version'] == rules.VERSION] == [
             (row['snapshot_id'], row['content_sha256']) for _, _, _, row in input_rows]
+        conn.execute('''UPDATE intraday_mainline_frame SET content_sha256=? WHERE
+            version=? AND trade_date=? AND slot='1030' ''', ('0' * 64, rules.VERSION, day))
+    bad = mainline.read_day_events(day, '1100', end_id)
+    assert bad['unavailable_slots'] == ['1030'] and bad['coverage'] == 'partial'
+    assert {row['type'] for row in bad['items']} == {'found'}
 
 
 def test_manual_and_automatic_terminal_capture_freeze():

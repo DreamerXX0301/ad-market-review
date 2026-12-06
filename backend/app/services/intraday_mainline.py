@@ -532,6 +532,81 @@ def read_directions(day, slot, snapshot_id, q, page, *, early=False):
             'items': [_summary(_unpack_direction(item)) for item in rows]}
 
 
+def _frame_point(row):
+    body = _unpack(row, MAX_FRAME)
+    point = body['point']
+    if (point['date'], point['slot'], point['snapshot_id'], point['available_at']) != (
+            row['trade_date'], row['slot'], row['source_id'], row['available_at']):
+        raise ValueError('主线原帧身份待核')
+    return body, point
+
+
+def read_day_events(day, slot, snapshot_id):
+    day = intraday.day_value(day)
+    if slot not in sources.SLOTS:
+        raise HTTPException(422, '主线档位无效')
+    ordinal = sources.SLOTS.index(slot)
+    scheduled = {'noon': '11:30', 'close': '15:00'}.get(slot, f'{slot[:2]}:{slot[2:]}')
+    cutoff = f'{day}T{scheduled}:00+08:00'
+    cutoff_time = sources.local_time(cutoff)
+    point = None
+    checked, partial, unavailable, events = [], [], [], {}
+    with connect() as conn:
+        conn.execute('BEGIN')
+        bound = _read_frame(conn, day, slot, snapshot_id) if snapshot_id else None
+        if bound:
+            try:
+                _, bound_point = _frame_point(bound)
+                if bound_point['available_at']:
+                    cutoff_time = sources.local_time(bound_point['available_at'])
+                    cutoff = bound_point['available_at']
+                point = bound_point
+            except (ValueError, KeyError, TypeError):
+                pass
+        # These reads use the existing version/date/ordinal indexes. Only
+        # event-bearing direction blobs within usable frames need decoding.
+        frames = conn.execute('''SELECT * FROM intraday_mainline_frame
+            WHERE version=? AND trade_date=? AND ordinal<=? ORDER BY ordinal''',
+                              (VERSION, day, ordinal if bound else ordinal - 1)).fetchall()
+        for frame in frames:
+            try:
+                body, origin = _frame_point(frame)
+                if (body['state'] not in ('available', 'partial') or not origin['available_at']
+                        or sources.local_time(origin['available_at']) > cutoff_time):
+                    unavailable.append(frame['slot'])
+                    continue
+                checked.append(frame['slot'])
+                if body['state'] == 'partial':
+                    partial.append(frame['slot'])
+            except (ValueError, KeyError, TypeError):
+                unavailable.append(frame['slot'])
+                continue
+            rows = conn.execute('''SELECT * FROM intraday_mainline_direction
+                WHERE version=? AND trade_date=? AND ordinal=? AND event_count>0''',
+                                (VERSION, day, frame['ordinal']))
+            for row in rows:
+                try:
+                    item = _unpack_direction(row)
+                    for event in item['events']:
+                        kind = event['type']
+                        if kind not in ('found', 'confirmed') or event['at'] != origin:
+                            continue
+                        evidence = event['evidence']
+                        key = (row['topic_key'], row['round_id'], kind, origin['snapshot_id'])
+                        events[key] = {'type': kind, 'topic': item['topic'], 'round_id': row['round_id'],
+                                       'at': origin, 'independent_count': len(evidence['independent'])}
+                except (OSError, ValueError, KeyError, TypeError):
+                    if frame['slot'] not in partial:
+                        partial.append(frame['slot'])
+    ordered = sorted(events.values(), key=lambda event: (
+        sources.local_time(event['at']['available_at']), event['topic']['key'], event['type'] != 'found'))
+    missing = [key for key in sources.SLOTS[:ordinal + 1] if key not in checked and key not in unavailable]
+    return {'date': day, 'slot': slot, 'snapshot_id': snapshot_id, 'point': point, 'cutoff_at': cutoff,
+            'coverage': 'none' if not checked else 'partial' if missing or partial or unavailable else 'complete',
+            'checked_slots': checked, 'missing_slots': missing, 'partial_slots': partial,
+            'unavailable_slots': unavailable, 'items': ordered}
+
+
 def _affiliations(catalog, symbols):
     result = {symbol: [] for symbol in symbols}
     for item in catalog.values():
@@ -560,6 +635,20 @@ def read_direction(day, slot, snapshot_id, key, round_id, page, event_page):
                              (*scope, selected)).fetchone()
         if saved is None:
             raise HTTPException(404, '所选轮次在该时点尚无留存')
+        selected_current_round = selected == current['round_id']
+        comparison = current if selected_current_round else saved
+        previous = conn.execute('''SELECT d.*, f.slot, f.source_id, f.available_at
+            FROM intraday_mainline_direction d JOIN intraday_mainline_frame f
+            USING (version, trade_date, ordinal)
+            WHERE d.version=? AND d.topic_key=? AND (d.trade_date,d.ordinal)<(?,?)
+            ORDER BY d.trade_date DESC,d.ordinal DESC LIMIT 1''',
+                                (VERSION, key, comparison['trade_date'], comparison['ordinal'])).fetchone()
+        previous_stage = None
+        if previous:
+            prior = _unpack_direction(previous)['round']
+            previous_stage = {'phase': prior['phase'], 'status': prior['status'], 'second_wave': prior['second_wave'],
+                              'at': {'date': previous['trade_date'], 'slot': previous['slot'],
+                                     'snapshot_id': previous['source_id'], 'available_at': previous['available_at']}}
         marks = conn.execute(f'''SELECT * FROM intraday_mainline_direction
             WHERE {where} AND round_id=? AND event_count>0 ORDER BY trade_date DESC,ordinal DESC
             LIMIT ? OFFSET ?''', (*scope, selected, event_limit, (event_page - 1) * event_limit)).fetchall()
@@ -585,7 +674,9 @@ def read_direction(day, slot, snapshot_id, key, round_id, page, event_page):
     members = entries[(page - 1) * member_limit:page * member_limit]
     links = _affiliations(_unpack(catalog_row, MAX_MEMBERSHIP) or {}, {stock['instrument_id'] for stock in members})
     events = [event for row in marks for event in _unpack_direction(row)['events']]
-    return {'point': _unpack(frame, MAX_FRAME)['point'], 'direction': _summary(item),
+    return {'point': _unpack(frame, MAX_FRAME)['point'],
+            'direction': _summary(_unpack_direction(current) if selected_current_round and current != saved else item),
+            'evidence_point': proof['point'], 'previous_stage': previous_stage,
             'rounds': [{'id': row['round_id'], 'last_date': row['last'].split(':')[0]} for row in rounds],
             'round': {name: value for name, value in state.items() if name not in ('members', 'growth_pending')},
             'source': proof.get('source'), 'coverage': proof.get('coverage'), 'page': page,
