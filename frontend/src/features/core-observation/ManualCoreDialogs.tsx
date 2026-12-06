@@ -4,6 +4,7 @@ import { api, useApi } from "../../lib/api";
 import {
   latestManualSlot,
   manualDayPath,
+  manualEvidenceTime,
   manualGroupsPath,
   manualPoolPath,
   manualSettingsPath,
@@ -430,14 +431,6 @@ const stageLabels: Record<string, string> = {
   reactivated: "重复活跃",
 };
 
-const evidenceTime = new Intl.DateTimeFormat("zh-CN", {
-  timeZone: "Asia/Shanghai",
-  hour: "2-digit",
-  minute: "2-digit",
-  second: "2-digit",
-  hourCycle: "h23",
-});
-
 function AdoptSuggestion({
   date,
   cutoff,
@@ -607,8 +600,8 @@ export function ManualSuggestionsDialog({
             <p>
               {manualTime(suggestion.observed_at) || "时点待核验"} ·{" "}
               {suggestion.members.length} 只来源成员
-              {Number.isFinite(Date.parse(suggestion.available_at)) &&
-                ` · ${evidenceTime.format(new Date(suggestion.available_at))} 可知`}
+              {suggestion.available_at &&
+                ` · ${manualEvidenceTime(suggestion.available_at) || "时点待核验"} 可知`}
             </p>
             {suggestion.reason && <p>{suggestion.reason}</p>}
             {suggestion.source_id && (

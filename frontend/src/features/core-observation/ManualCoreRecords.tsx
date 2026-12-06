@@ -11,6 +11,7 @@ import {
   groupFirstPositive,
   knownNumber,
   manualStatus,
+  manualEvidenceTime,
   manualTime,
   memberInGroup,
 } from "./coreManualApi";
@@ -271,8 +272,7 @@ export function ManualIntraday({
           <div className="manual-core-archive-body">
             {archive.observed_at && (
               <p>
-                记录时点{" "}
-                {manualTime(archive.observed_at) || archive.observed_at}
+                记录时点 {manualEvidenceTime(archive.observed_at) || "待核验"}
               </p>
             )}
             {archive.reason && (
@@ -291,7 +291,7 @@ export function ManualIntraday({
                     </div>
                     <QuoteChange value={item.change_pct} />
                     <small>
-                      {manualTime(item.sampled_at) || "时点待核"}
+                      {manualEvidenceTime(item.sampled_at) || "时点待核"}
                       {item.clock_quality === "batch_time_only" && " 批次"}
                       {knownNumber(item.price) && ` · ${num(item.price)} 元`}
                     </small>
@@ -441,9 +441,7 @@ export function ManualClose({
     if (!knownNumber(x) || !knownNumber(y))
       return Number(!knownNumber(x)) - Number(!knownNumber(y));
     const basis = (entry: (typeof grouped)[number]) =>
-      rank === "pullback"
-        ? entry.pullback_basis || entry.change_basis
-        : entry.change_basis;
+      rank === "pullback" ? entry.max_pullback_basis : entry.change_basis;
     return (
       Number(basis(b) === "official_close") -
         Number(basis(a) === "official_close") ||
@@ -520,7 +518,7 @@ export function ManualClose({
               <div>
                 <span>
                   组内最大回落 ·{" "}
-                  {basisName(entry.pullback_basis || entry.change_basis)}
+                  {basisName(entry.max_pullback_basis ?? undefined)}
                 </span>
                 <QuoteChange value={entry.max_pullback_pct} />
                 <small>
@@ -536,10 +534,21 @@ export function ManualClose({
                   </summary>
                   <p>
                     {entry.stage.reason || "升阶原件待核验。"}
-                    {entry.stage.as_of && ` · ${manualTime(entry.stage.as_of)}`}
-                    {entry.stage.source_id &&
-                      ` · 来源 ${entry.stage.source_id}`}
+                    {entry.stage.as_of &&
+                      ` · 核验截至 ${manualEvidenceTime(entry.stage.as_of)}`}
                   </p>
+                  {entry.stage.milestone_at && (
+                    <p>
+                      原变化 {manualEvidenceTime(entry.stage.milestone_at)}
+                      {entry.stage.milestone_source_id &&
+                        ` · 来源 ${entry.stage.milestone_source_id}`}
+                    </p>
+                  )}
+                  {entry.stage.source_id &&
+                    entry.stage.source_id !==
+                      entry.stage.milestone_source_id && (
+                      <p>核验档来源 {entry.stage.source_id}</p>
+                    )}
                 </details>
               )}
             </li>

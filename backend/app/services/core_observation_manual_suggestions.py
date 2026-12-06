@@ -193,9 +193,17 @@ def stage_for_groups(day, now, groups):
                     state = 'second_wave'
                 if record['status'] == 'expired' or (not direction.get('observation') and milestone.get('at', {}).get('date') != day):
                     state = 'unknown'
+                point = milestone.get('at') or {}
+                event_source = connection.execute('''SELECT source_sha256 FROM intraday_mainline_frame
+                    WHERE version=? AND trade_date=? AND slot=? AND source_id=? AND available_at=?''',
+                    (mainline.VERSION, day, point.get('slot'), point.get('snapshot_id'), point.get('available_at'))
+                ).fetchone() if point.get('date') == day else None
                 stages[key] = {'state': state, 'reason': '对应题材原盘中主线同轮或原件明确关联的再起留档',
                     'milestone': milestone.get('type'), 'as_of': row['available_at'],
                     'source_id': row['source_id'], 'source_sha256': row['source_sha256']}
+                if event_source:
+                    stages[key].update(milestone_at=point['available_at'], milestone_source_id=point['snapshot_id'],
+                                       milestone_source_sha256=event_source['source_sha256'])
             except (KeyError, TypeError, ValueError, OSError):
                 continue
     return stages

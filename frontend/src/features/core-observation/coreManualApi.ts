@@ -127,11 +127,13 @@ export type ManualGroupSummary = {
   change_max?: number | null;
   change_basis?: "official_close" | "last_sample";
   max_pullback_pct?: number | null;
-  pullback_basis?: "official_close" | "last_sample";
+  max_pullback_basis?: "official_close" | "last_sample" | null;
   stage?: {
     state: string;
     reason?: string | null;
     as_of?: string;
+    milestone_at?: string;
+    milestone_source_id?: string;
     source_id?: string;
     source_sha256?: string;
   };
@@ -201,6 +203,19 @@ const shanghaiTime = new Intl.DateTimeFormat("zh-CN", {
   minute: "2-digit",
   hourCycle: "h23",
 });
+const shanghaiEvidenceTime = new Intl.DateTimeFormat("zh-CN", {
+  timeZone: "Asia/Shanghai",
+  hour: "2-digit",
+  minute: "2-digit",
+  second: "2-digit",
+  hourCycle: "h23",
+});
+export function manualEvidenceTime(value?: string | null) {
+  const timestamp = value ? Date.parse(value) : NaN;
+  return Number.isFinite(timestamp)
+    ? shanghaiEvidenceTime.format(timestamp)
+    : "";
+}
 export function manualTime(value?: string | null) {
   if (!value) return "";
   if (/^\d{2}:\d{2}(?::\d{2})?$/.test(value)) return value.slice(0, 5);
