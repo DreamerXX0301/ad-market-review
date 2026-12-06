@@ -1,5 +1,6 @@
 import {
   useEffect,
+  useEffectEvent,
   useId,
   useLayoutEffect,
   useRef,
@@ -1742,18 +1743,20 @@ export default function IntradayMainline({
     clearMainlineLink(date);
   }, [date, drill, slot]);
 
+  const followLink = useEffectEvent(() => {
+    const link = readMainlineLink(date);
+    if (!link) return;
+    origin.current = null;
+    setInitialDeepLink(true);
+    setDrill(link);
+    onSlot(link.slot);
+  });
+
   useEffect(() => {
-    const followLink = () => {
-      const link = readMainlineLink(date);
-      if (!link) return;
-      origin.current = null;
-      setInitialDeepLink(true);
-      setDrill(link);
-      onSlot(link.slot);
-    };
-    window.addEventListener("hashchange", followLink);
-    return () => window.removeEventListener("hashchange", followLink);
-  }, [date, onSlot]);
+    const handleHashChange = () => followLink();
+    window.addEventListener("hashchange", handleHashChange);
+    return () => window.removeEventListener("hashchange", handleHashChange);
+  }, []);
 
   useLayoutEffect(() => {
     if (drill || !restore.current) return;
