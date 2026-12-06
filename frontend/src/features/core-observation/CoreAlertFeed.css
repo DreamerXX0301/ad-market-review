@@ -123,6 +123,23 @@
 .core-alert-feed-list > li:last-child {
   border-bottom: 0;
 }
+.core-alert-feed-exact {
+  max-height: none;
+  overflow: visible;
+}
+.core-alert-feed-exact > li {
+  display: block;
+  padding: 0;
+}
+.core-alert-feed-exact .core-alert-event-heading h4 {
+  font-size: 14px;
+}
+.core-alert-fact > b {
+  font-weight: 600;
+}
+.core-alert-feed-exact .core-alert-event-tools {
+  margin-top: 8px;
+}
 .core-alert-time {
   font-size: 10px;
   line-height: 19px;

@@ -321,20 +321,20 @@ export function CoreSamplingSettingsForm({
       </p>
       <section className="core-auto-follow-list" aria-label="自动跟随名单">
         <div className="core-auto-follow-heading">
-          <strong>
-            {isAutomatic ? "当前自动跟随" : "切换后跟随的系统重点"}
-          </strong>
-          <span>{today} · 最多5只主板</span>
+          <h4>{isAutomatic ? "当前自动跟随" : "切换后跟随的系统重点"}</h4>
+          <span>
+            配置日期 <time dateTime={today}>{today}</time> · 最多 5 只主板
+          </span>
         </div>
         {members.length ? (
-          <div className="core-auto-follow-members">
+          <ul className="core-auto-follow-members" role="list">
             {members.map((item) => (
-              <span key={item.candidate_id}>
+              <li key={item.candidate_id}>
                 <strong>{item.name}</strong>
                 <small>{item.instrument_id}</small>
-              </span>
+              </li>
             ))}
-          </div>
+          </ul>
         ) : (
           <p className="core-note">
             暂未发现符合条件的重点，系统将在资料更新后继续筛选；开启后可自动等待，不必手工补名单。

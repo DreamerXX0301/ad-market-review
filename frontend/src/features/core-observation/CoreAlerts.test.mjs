@@ -420,3 +420,84 @@ const gapEvidence = renderToStaticMarkup(
 );
 assert.match(gapEvidence, /缺少有效采样的分钟：09:30、09:31/);
 assert.match(gapEvidence, /已恢复有效采样的分钟：09:32、09:33/);
+
+const priceSummary = "相邻两批采样价9.99、10.02均低于同日采样低点10.03元。";
+const priceNotice = "证券报价时刻未知；两批读数不能证明证券价格先后。";
+const legacyRisk = event(1, {
+  type: "price_low_risk_clue",
+  severity: "risk",
+  title: "两批采样价低于此前盘中低点（时刻待核验）",
+  detail: `测试对象：${priceSummary} ${priceNotice}`,
+  evidence: {
+    summary: priceSummary,
+    evidence_strength: "batch_time_only",
+    source_label: "测试盘中快照",
+    reference_price: 10.03,
+    reference_at_ms: now - 120000,
+    samples: [{ latest_price: 9.99 }, { latest_price: 10.02 }],
+  },
+});
+const alertList = (items, exact) =>
+  renderToStaticMarkup(
+    createElement(ui.CoreAlertList, {
+      items,
+      exact,
+      history: true,
+      onOpen() {},
+      onRead() {},
+    }),
+  );
+const exactHtml = alertList([legacyRisk], true);
+const collapsed = (markup) =>
+  markup.replace(/<details\b[^>]*>[\s\S]*?<\/details>/g, "");
+const exactVisible = collapsed(exactHtml);
+assert.doesNotMatch(exactHtml, /<details[^>]* open/);
+assert.equal(exactHtml.match(/<details\b/g)?.length, 1);
+assert.equal(exactVisible.match(/9\.99、10\.02/g)?.length, 1);
+assert.equal(exactVisible.match(/证券报价时刻未知/g)?.length, 1);
+assert.match(exactVisible, /测试对象 · 600001\.SH/);
+assert.match(exactVisible, /观察日 2026-11-22/);
+assert.match(exactVisible, /02:29:59/);
+assert.match(exactVisible, /风险线索/);
+assert.match(exactVisible, /当时可知/);
+assert.match(exactVisible, /接下来观察/);
+assert.match(exactVisible, /定位观察对象/);
+assert.match(exactVisible, /标为已读/);
+assert.doesNotMatch(exactVisible, /测试盘中快照|批次来源时间/);
+assert.ok(exactHtml.includes(legacyRisk.detail));
+assert.match(exactHtml, /测试盘中快照/);
+assert.match(exactHtml, /批次来源时间/);
+
+const otherEvents = [
+  event(2, {
+    type: "core_joined",
+    severity: "info",
+    title: "进入重点名单",
+    detail: "正式收盘后完成名单核验。",
+    evidence: {},
+  }),
+  event(3, {
+    type: "data_gap",
+    severity: "data",
+    title: "采样资料缺档",
+    detail: "计划分钟没有留存有效报价。",
+    evidence: { missing_slots: ["09:32"] },
+  }),
+  event(4, {
+    type: "core_5m_trigger",
+    severity: "watch",
+    title: "5分钟观察已触发",
+    detail: "连续两个5分钟窗口站上关键位 10.03 元",
+    evidence: {
+      evidence_strength: "security_time",
+      summary: "原确认另有公司行动核验依据。",
+    },
+  }),
+];
+const historyHtml = alertList([legacyRisk, ...otherEvents], false);
+for (const item of otherEvents) {
+  assert.ok(collapsed(historyHtml).includes(item.title));
+  assert.ok(collapsed(alertList([item], true)).includes(item.detail));
+}
+assert.match(historyHtml, /原确认另有公司行动核验依据/);
+assert.match(collapsed(historyHtml), /打开原提醒/);

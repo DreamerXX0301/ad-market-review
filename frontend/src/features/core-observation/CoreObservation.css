@@ -839,6 +839,43 @@
 .core-sampling-settings-form > p {
   margin: 0;
 }
+.core-auto-follow-heading,
+.core-auto-follow-members,
+.core-auto-follow-members > li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+}
+.core-auto-follow-heading {
+  gap: 3px 12px;
+}
+.core-auto-follow-heading > h4 {
+  margin: 0;
+  font-size: 13px;
+}
+.core-auto-follow-heading > span,
+.core-auto-follow-members small {
+  color: var(--muted);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+.core-auto-follow-members {
+  list-style: none;
+  padding: 0;
+  margin: 8px 0 0;
+  gap: 6px;
+}
+.core-auto-follow-members > li {
+  gap: 2px 6px;
+  max-width: 100%;
+  padding: 4px 7px;
+  border: 1px solid var(--border-soft);
+  border-radius: 5px;
+  font-size: 12px;
+}
+.core-auto-follow-members small {
+  white-space: nowrap;
+}
 .core-sampling-mode {
   display: flex;
   flex-wrap: wrap;

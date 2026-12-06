@@ -193,6 +193,8 @@ HTTP读取、刷新、展开、检查revision均不取行情或标记成交。�
 
 读取历史提醒时，`GET /alerts` 可按可选 `event_id` 与 `instrument_id` 缩小同日范围；两个条件同时给出时取交集。分页截取前先按条件过滤，条数与未读数也采用相同范围。GET 保留更正指向，读状态由显式回执写入。
 
+工作台日期选择器标明核心观察自己的日期作用域。按日列表提供各条提醒的短摘要。按原观察日、事件及证券定位到单条原提醒时，默认展示记录时间、状态、当时可知的事实及下一观察条件。「详情与依据」展开原文及留存的出处、参照和采样字段。批次读数中未核验的逐股报价时刻保持未知。
+
 list与summary包含 `date/today/server_now_ms/stream_id/latest_sequence/total/unread_count/items/health`。item含event_id、sequence、trade_date、可空instrument_id、name、type、severity(info/watch/risk/data)、title、detail、watch_next、evidence、evidence_strength、source_key、dedupe_key、observed_at_ms、created_at_ms、read_at_ms、unread。历史查询返回实际查询日，不伪装今日通知；打开列表不自动已读。
 
 `health:{state,label,attention,worker_alive,enabled}` 为纯SQLite当前状态，不写成历史事件、不计未读。正式交易窗口内worker心跳过期可立即显示中断状态；当前来源开关/凭据引用、严格前一交易日、日历和名单未就绪分别等待。非采样时段保持待命，未知日历不猜测交易日。只解最多两档当前参数并与实际成员修订比较，不能用同数量旧名单冒称新范围正常。

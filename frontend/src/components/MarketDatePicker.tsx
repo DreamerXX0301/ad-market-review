@@ -14,6 +14,7 @@ export default function MarketDatePicker({
   onLatest,
   fixed = false,
   scope = "market",
+  dateCopy,
 }: {
   value: string;
   dates: string[];
@@ -21,6 +22,7 @@ export default function MarketDatePicker({
   onLatest?: () => void;
   fixed?: boolean;
   scope?: "market" | "chart";
+  dateCopy?: { label: string; title: string; help: string };
 }) {
   const retained = useMemo(() => retainedMarketDates(dates), [dates]);
   const previous = adjacentMarketDate(retained, value, -1),
@@ -48,12 +50,13 @@ export default function MarketDatePicker({
         allowedDates={retained}
         onChange={onChange}
         compact
-        ariaLabel={chart ? "图表观察日期" : "盘面观察日期"}
-        title={chart ? "跳转图表日期" : "盘面观察日"}
+        ariaLabel={dateCopy?.label ?? (chart ? "图表观察日期" : "盘面观察日期")}
+        title={dateCopy?.title ?? (chart ? "跳转图表日期" : "盘面观察日")}
         help={
-          chart
+          dateCopy?.help ??
+          (chart
             ? "选择已发布交易日，仅切换当前图表"
-            : "仅改变盘面研究，策略与跟踪保持独立"
+            : "仅改变盘面研究，策略与跟踪保持独立")
         }
         shortcut={{ label: "回到最新", date: newest }}
         onShortcut={onLatest}

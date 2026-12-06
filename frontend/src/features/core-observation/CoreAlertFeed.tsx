@@ -23,6 +23,18 @@ const severityLabel = {
   risk: "风险线索",
   data: "数据状态",
 };
+const recordClock = new Intl.DateTimeFormat("zh-CN", {
+  timeZone: "Asia/Shanghai",
+  hour: "2-digit",
+  minute: "2-digit",
+  second: "2-digit",
+  hourCycle: "h23",
+});
+const savedPriceClues = new Set([
+  "price_reclaim_clue",
+  "price_loss_clue",
+  "price_low_risk_clue",
+]);
 const evidenceTime = (value: unknown) =>
   typeof value === "number" && Number.isSafeInteger(value) && value > 0
     ? dateTime(value)
@@ -31,7 +43,13 @@ const evidencePrice = (value: unknown) =>
   typeof value === "number" && Number.isFinite(value) && value > 0
     ? `${num(value)} 元`
     : "未知";
-export function CoreAlertEvidence({ event }: { event: CoreAlert }) {
+export function CoreAlertEvidence({
+  event,
+  inline = false,
+}: {
+  event: CoreAlert;
+  inline?: boolean;
+}) {
   const evidence = event.evidence;
   const windows = rows(evidence.windows).slice(0, 2);
   const reference = record(evidence.reference);
@@ -64,9 +82,8 @@ export function CoreAlertEvidence({ event }: { event: CoreAlert }) {
     !Object.hasOwn(evidence, "reference_price")
   )
     return null;
-  return (
-    <details className="core-alert-evidence">
-      <summary>查看采样依据</summary>
+  const fields = (
+    <>
       <p>
         依据日{" "}
         {typeof evidence.basis_date === "string"
@@ -123,9 +140,32 @@ export function CoreAlertEvidence({ event }: { event: CoreAlert }) {
       )}
       {missing.length > 0 && <p>缺少有效采样的分钟：{missing.join("、")}</p>}
       {valid.length > 0 && <p>已恢复有效采样的分钟：{valid.join("、")}</p>}
+    </>
+  );
+  return inline ? (
+    <div className="core-alert-evidence">{fields}</div>
+  ) : (
+    <details className="core-alert-evidence">
+      <summary>查看采样依据</summary>
+      {fields}
     </details>
   );
 }
+
+function CoreAlertWatchNext({ event }: { event: CoreAlert }) {
+  if (!event.watch_next.length) return null;
+  return (
+    <div className="core-alert-watch-next">
+      <b>接下来观察</b>
+      <ul>
+        {event.watch_next.map((line, i) => (
+          <li key={i}>{line}</li>
+        ))}
+      </ul>
+    </div>
+  );
+}
+
 export function openCoreAlert(
   event: CoreAlertNavigationTarget,
   onNavigate?: (route: string) => void,
@@ -150,7 +190,10 @@ export function CoreAlertList({
   history?: boolean;
 }) {
   return (
-    <ul className="core-alert-feed-list" aria-label="核心观察提醒记录">
+    <ul
+      className={`core-alert-feed-list${exact ? " core-alert-feed-exact" : ""}`}
+      aria-label="核心观察提醒记录"
+    >
       {items.map((event) => {
         const title =
           event.name && !event.title.includes(event.name)
@@ -162,6 +205,25 @@ export function CoreAlertList({
         const batchOnly =
           (event.evidence_strength || event.evidence.evidence_strength) ===
           "batch_time_only";
+        const evidenceSummary = text(event.evidence.summary).trim();
+        const savedPriceSummary =
+          exact &&
+          batchOnly &&
+          savedPriceClues.has(event.type) &&
+          !!event.instrument_id &&
+          !!event.name &&
+          !!evidenceSummary &&
+          event.detail.includes(evidenceSummary);
+        const heading = savedPriceSummary
+          ? `${event.name} · ${event.instrument_id}`
+          : title;
+        const namePrefix = `${event.name}：`;
+        const fact =
+          savedPriceSummary && event.detail.startsWith(namePrefix)
+            ? event.detail.slice(namePrefix.length).trim()
+            : event.detail;
+        const separateClockStatus =
+          batchOnly && (!exact || !fact.includes("证券报价时刻未知"));
         const correction = event.superseded_by;
         return (
           <li
@@ -170,18 +232,20 @@ export function CoreAlertList({
             data-unread={event.unread}
             data-superseded={!!correction}
           >
-            <time
-              className="core-alert-time"
-              dateTime={new Date(event.created_at_ms).toISOString()}
-              title={dateTime(event.created_at_ms)}
-            >
-              {new Date(event.created_at_ms).toLocaleTimeString("zh-CN", {
-                timeZone: "Asia/Shanghai",
-                hour: "2-digit",
-                minute: "2-digit",
-                hour12: false,
-              })}
-            </time>
+            {!exact && (
+              <time
+                className="core-alert-time"
+                dateTime={new Date(event.created_at_ms).toISOString()}
+                title={dateTime(event.created_at_ms)}
+              >
+                {new Date(event.created_at_ms).toLocaleTimeString("zh-CN", {
+                  timeZone: "Asia/Shanghai",
+                  hour: "2-digit",
+                  minute: "2-digit",
+                  hour12: false,
+                })}
+              </time>
+            )}
             <div className="core-alert-event-body">
               {correction && (
                 <div className="core-alert-correction" role="note">
@@ -208,59 +272,71 @@ export function CoreAlertList({
                 </div>
               )}
               <div className="core-alert-event-heading">
-                <h4>{correction ? `原提醒 · ${title}` : title}</h4>
+                <h4>
+                  {correction && !exact ? `原提醒 · ${heading}` : heading}
+                </h4>
                 <small>{event.unread ? "未读" : "已读"}</small>
               </div>
-              {!correction && <p className="core-alert-preview">{preview}</p>}
+              {!exact && !correction && (
+                <p className="core-alert-preview">{preview}</p>
+              )}
               <div className="core-alert-event-meta">
                 <span>
-                  {correction
+                  {correction && !exact
                     ? "原记录保留"
                     : event.type === "membership_reconciled"
                       ? "数据状态"
                       : severityLabel[event.severity]}
                 </span>
-                {batchOnly && <span>证券报价时刻未知</span>}
+                {separateClockStatus && <span>证券报价时刻未知</span>}
+                {exact && (
+                  <>
+                    <span>观察日 {event.trade_date}</span>
+                    <span>
+                      记录于{" "}
+                      <time
+                        dateTime={new Date(event.created_at_ms).toISOString()}
+                      >
+                        {recordClock.format(event.created_at_ms)}
+                      </time>
+                    </span>
+                  </>
+                )}
               </div>
+              {exact && (
+                <>
+                  <p className="core-alert-fact">
+                    <b>当时可知</b> {fact || "详情未留存。"}
+                  </p>
+                  <CoreAlertWatchNext event={event} />
+                </>
+              )}
               <div className="core-alert-event-tools">
-                <details
-                  className="core-alert-event-detail"
-                  open={exact || undefined}
-                >
+                <details className="core-alert-event-detail">
                   <summary>
                     {correction ? "原提醒详情与依据" : "详情与依据"}
                   </summary>
                   <div>
+                    {savedPriceSummary && <b>{event.title}</b>}
                     <p>{event.detail}</p>
-                    <small className="core-alert-event-date">
-                      观察日 {event.trade_date} · 记录时间{" "}
-                      {dateTime(event.created_at_ms)}
-                    </small>
-                    {batchOnly && (
-                      <p className="core-alert-clock-note">
-                        证券报价时刻未知，仅为批次采样线索。
-                      </p>
+                    {!exact && (
+                      <small className="core-alert-event-date">
+                        观察日 {event.trade_date} · 记录时间{" "}
+                        {dateTime(event.created_at_ms)}
+                      </small>
                     )}
-                    {typeof event.evidence.summary === "string" && (
-                      <p>{event.evidence.summary}</p>
-                    )}
+                    {evidenceSummary &&
+                      !event.detail.includes(evidenceSummary) && (
+                        <p>{evidenceSummary}</p>
+                      )}
                     {typeof event.evidence.quote_time_ms === "number" && (
                       <small>
                         来源证券报价时间{" "}
                         {dateTime(event.evidence.quote_time_ms)}
                       </small>
                     )}
-                    {event.watch_next.length > 0 && (
-                      <div className="core-alert-watch-next">
-                        <b>接下来观察</b>
-                        <ul>
-                          {event.watch_next.map((line, i) => (
-                            <li key={i}>{line}</li>
-                          ))}
-                        </ul>
-                      </div>
-                    )}
-                    <CoreAlertEvidence event={event} />
+                    {!exact && <CoreAlertWatchNext event={event} />}
+                    <CoreAlertEvidence event={event} inline={exact} />
                   </div>
                 </details>
                 <div className="core-alert-event-actions">
@@ -268,7 +344,7 @@ export function CoreAlertList({
                     type="button"
                     className="core-alert-link"
                     aria-label={
-                      exact || !history ? "查看对象与依据" : undefined
+                      !exact && !history ? "查看对象与依据" : undefined
                     }
                     onClick={() => onOpen(event)}
                   >
@@ -338,35 +414,37 @@ export function CoreAlertPanel({
   }
   return (
     <div className="core-alert-panel">
-      <div className="core-alert-toolbar">
-        <span>
-          {summary
-            ? `${summary.date} · ${summary.unread_count} 未读 / ${summary.total} 条`
-            : "提醒数量待核验"}
-        </span>
-        <button
-          type="button"
-          className="icon-btn core-alert-reload"
-          aria-label="重新读取核心提醒"
-          title="重新读取核心提醒"
-          onClick={onReload}
-        >
-          <RefreshCw size={14} />
-        </button>
-        {sound && (
+      {(!exact || !summary?.total) && (
+        <div className="core-alert-toolbar">
+          <span>
+            {summary
+              ? `${summary.date} · ${summary.unread_count} 未读 / ${summary.total} 条`
+              : "提醒数量待核验"}
+          </span>
           <button
             type="button"
-            className="core-alert-sound"
-            aria-pressed={sound.enabled}
-            aria-label={sound.enabled ? "关闭提醒声音" : "开启提醒声音"}
-            title={sound.enabled ? "关闭提醒声音" : "开启提醒声音"}
-            onClick={sound.toggle}
+            className="icon-btn core-alert-reload"
+            aria-label="重新读取核心提醒"
+            title="重新读取核心提醒"
+            onClick={onReload}
           >
-            {sound.enabled ? <Volume2 size={13} /> : <VolumeX size={13} />}
-            {sound.enabled ? "声音开" : "声音关"}
+            <RefreshCw size={14} />
           </button>
-        )}
-      </div>
+          {sound && (
+            <button
+              type="button"
+              className="core-alert-sound"
+              aria-pressed={sound.enabled}
+              aria-label={sound.enabled ? "关闭提醒声音" : "开启提醒声音"}
+              title={sound.enabled ? "关闭提醒声音" : "开启提醒声音"}
+              onClick={sound.toggle}
+            >
+              {sound.enabled ? <Volume2 size={13} /> : <VolumeX size={13} />}
+              {sound.enabled ? "声音开" : "声音关"}
+            </button>
+          )}
+        </div>
+      )}
       {!history &&
         summary?.health &&
         (summary.health.attention ? (
@@ -447,10 +525,14 @@ export function CoreAlertPanel({
         </>
       )}
       {saveError && <ErrorBox message={saveError} />}
-      <details className="core-alert-boundary">
-        <summary>价格提醒仅为采样线索</summary>
-        <p>不能据此确认旧结构修复、连续承接或买点。记录与证据日期分别保留。</p>
-      </details>
+      {!exact && (
+        <details className="core-alert-boundary">
+          <summary>价格提醒仅为采样线索</summary>
+          <p>
+            不能据此确认旧结构修复、连续承接或买点。记录与证据日期分别保留。
+          </p>
+        </details>
+      )}
     </div>
   );
 }

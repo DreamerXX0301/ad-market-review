@@ -423,6 +423,22 @@ assert.equal(
 );
 assert.match(content(tree), /无需逐只勾选/);
 assert.match(content(tree), /核心名单、阶段和盘后总结由系统自动维护/);
+const followMembers = flatten(tree).find(
+  (item) =>
+    item.type === "ul" && item.props.className === "core-auto-follow-members",
+);
+assert.deepEqual(
+  followMembers.props.children.map((item) => [
+    item.type,
+    ...item.props.children.map(content),
+  ]),
+  pool.slice(0, 2).map((item) => ["li", item.name, item.instrument_id]),
+);
+assert.ok(
+  flatten(tree).some(
+    (item) => item.type === "time" && item.props.dateTime === today,
+  ),
+);
 assert.doesNotMatch(
   content(tree),
   /不应可选的测试套利|不应可选的测试归档|未来才已知/,

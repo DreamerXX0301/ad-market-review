@@ -2434,6 +2434,11 @@ export function CoreObservationPage({
             value={date}
             dates={calendar}
             onChange={(day) => onDate?.(day)}
+            dateCopy={{
+              label: "核心观察日期",
+              title: "核心观察日",
+              help: "选择已留存交易日，仅切换核心观察日期",
+            }}
           />
           <button
             className="btn small core-workspace-reload"
@@ -2548,7 +2553,12 @@ export function CoreObservationPage({
       {(panel || alert) && (
         <Modal title={title} wide escapeUnderStock onClose={close}>
           <div className="modal-body core-workspace-panel">
-            <div ref={panelStart} tabIndex={-1} className="core-panel-context">
+            <div
+              ref={panelStart}
+              tabIndex={-1}
+              className="core-panel-context"
+              hidden={!!alert}
+            >
               {panel?.kind === "settings"
                 ? `当前本机配置 · ${poolDate || "服务今日"} · 页面观察日 ${date}`
                 : `观察日 ${date}`}
@@ -2593,6 +2603,7 @@ export function CoreObservationPage({
                       key={alert.event_id}
                       date={date}
                       eventId={alert.event_id}
+                      instrumentId={alert.instrument_id || undefined}
                       onOpen={chooseAlert}
                     />
                   </>
