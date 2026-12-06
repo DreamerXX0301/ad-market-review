@@ -1,4 +1,5 @@
-import { useRef, useState } from "react";
+import { ArrowLeft, ChevronDown, ChevronRight, Search, X } from "lucide-react";
+import { useId, useLayoutEffect, useRef, useState } from "react";
 import { ErrorBox, Loading, Modal } from "../../components/UI";
 import { api, useApi } from "../../lib/api";
 import {
@@ -431,6 +432,19 @@ const stageLabels: Record<string, string> = {
   reactivated: "重复活跃",
 };
 
+function SuggestionFacts({ suggestion }: { suggestion: ManualSuggestion }) {
+  const knownAt = manualEvidenceTime(suggestion.available_at);
+  return (
+    <div className="manual-core-candidate-facts">
+      <span className="manual-core-candidate-stage">
+        {stageLabels[suggestion.stage] || "阶段待核验"}
+      </span>
+      <span>{suggestion.members.length} 只已核成员</span>
+      <span>{knownAt ? `${knownAt} 可知` : "可知时点待核验"}</span>
+    </div>
+  );
+}
+
 function AdoptSuggestion({
   date,
   cutoff,
@@ -457,7 +471,7 @@ function AdoptSuggestion({
   const withinCapacity = existing.size + added <= pool.capacity;
   return (
     <form
-      className="manual-core-form"
+      className="manual-core-candidate-review"
       onSubmit={async (event) => {
         event.preventDefault();
         if (!name.trim() || !selected.length || !withinCapacity) return;
@@ -480,65 +494,94 @@ function AdoptSuggestion({
         }
       }}
     >
-      <label className="manual-core-field">
-        新分组名称
-        <input
-          required
-          maxLength={80}
-          value={name}
-          onChange={(event) => setName(event.target.value)}
-        />
-      </label>
-      <fieldset
-        className="manual-core-checks"
-        disabled={write.busy || write.conflict}
-      >
-        <legend>核对来源成员，勾选后入组</legend>
-        <div>
-          {suggestion.members.map((member) => (
-            <label key={member.instrument_id}>
-              <input
-                type="checkbox"
-                checked={selected.includes(member.instrument_id)}
-                onChange={(event) =>
-                  setSelected(
-                    updateSelection(
-                      selected,
-                      member.instrument_id,
-                      event.target.checked,
-                    ),
-                  )
-                }
-              />
-              <span>
-                {member.name}
-                <small>
-                  {member.instrument_id}
-                  {existing.has(member.instrument_id) && " · 已在池"}
-                </small>
-              </span>
-            </label>
-          ))}
+      <div className="manual-core-candidate-review-body manual-core-form">
+        <div className="manual-core-candidate-review-heading">
+          <h3>{suggestion.name}</h3>
+          <SuggestionFacts suggestion={suggestion} />
+          <span className="manual-core-candidate-scope">
+            观察日 {date}
+            {cutoff && ` · 截止 ${cutoff}`}
+          </span>
         </div>
-      </fieldset>
-      <p className={withinCapacity ? undefined : "manual-core-warn"}>
-        选中 {selected.length} 只 · 新增 {added} 只 · 保存后{" "}
-        {existing.size + added}/{pool.capacity} 只
-      </p>
-      <WriteError {...write} />
-      <button
-        type="submit"
-        className="btn primary"
-        disabled={
-          write.busy ||
-          write.conflict ||
-          !selected.length ||
-          !withinCapacity ||
-          !name.trim()
-        }
-      >
-        {write.busy ? "创建中…" : "确认创建分组并加入所选"}
-      </button>
+        <details className="manual-core-candidate-source">
+          <summary>查看阶段依据与来源</summary>
+          <p>来源观察档 {manualTime(suggestion.observed_at) || "待核验"}</p>
+          {suggestion.reason && <p>{suggestion.reason}</p>}
+          {suggestion.source_id && <p>来源编号 {suggestion.source_id}</p>}
+        </details>
+        <label className="manual-core-field">
+          新分组名称
+          <input
+            required
+            maxLength={80}
+            value={name}
+            disabled={write.busy || write.conflict}
+            onChange={(event) => setName(event.target.value)}
+          />
+        </label>
+        <fieldset
+          className="manual-core-checks"
+          disabled={write.busy || write.conflict}
+        >
+          <legend>勾选要入组的成员</legend>
+          <div>
+            {suggestion.members.map((member) => (
+              <label key={member.instrument_id}>
+                <input
+                  type="checkbox"
+                  checked={selected.includes(member.instrument_id)}
+                  onChange={(event) =>
+                    setSelected(
+                      updateSelection(
+                        selected,
+                        member.instrument_id,
+                        event.target.checked,
+                      ),
+                    )
+                  }
+                />
+                <span>
+                  {member.name}
+                  <small>
+                    {member.instrument_id}
+                    {existing.has(member.instrument_id) && " · 已在池"}
+                  </small>
+                </span>
+              </label>
+            ))}
+          </div>
+        </fieldset>
+      </div>
+      <div className="manual-core-candidate-footer">
+        <WriteError {...write} />
+        <div>
+          <p
+            role="status"
+            className={withinCapacity ? undefined : "manual-core-warn"}
+          >
+            选中 {selected.length} 只 · 新增 {added} 只 · 池容量{" "}
+            {existing.size + added}/{pool.capacity}
+          </p>
+          <p>
+            {date === pool.today
+              ? "采纳至当前观察池"
+              : "历史候选采纳至当前观察池"}
+          </p>
+        </div>
+        <button
+          type="submit"
+          className="btn primary"
+          disabled={
+            write.busy ||
+            write.conflict ||
+            !selected.length ||
+            !withinCapacity ||
+            !name.trim()
+          }
+        >
+          {write.busy ? "创建中…" : "确认采纳并建组"}
+        </button>
+      </div>
     </form>
   );
 }
@@ -557,8 +600,21 @@ export function ManualSuggestionsDialog({
   onClose: () => void;
 }) {
   const [cutoff, setCutoff] = useState("");
-  const [chosen, setChosen] = useState("");
+  const [draftCutoff, setDraftCutoff] = useState("");
+  const [cutoffOpen, setCutoffOpen] = useState(false);
+  const [query, setQuery] = useState("");
+  const [chosen, setChosen] = useState<ManualSuggestion | null>(null);
   const [busy, setBusy] = useState(false);
+  const cutoffId = useId();
+  const cutoffHelpId = useId();
+  const cutoffButton = useRef<HTMLButtonElement>(null);
+  const searchInput = useRef<HTMLInputElement>(null);
+  const listScroll = useRef<HTMLDivElement>(null);
+  const backButton = useRef<HTMLButtonElement>(null);
+  const listOrigin = useRef<{
+    button: HTMLButtonElement;
+    scrollTop: number;
+  } | null>(null);
   const read = useApi<ManualSuggestions>(
     manualDayPath("suggestions", date, cutoff),
   );
@@ -568,74 +624,202 @@ export function ManualSuggestionsDialog({
     !read.error
       ? read.data
       : null;
+  const needle = query.trim().toLowerCase();
+  const matches =
+    current?.items.filter((suggestion) =>
+      suggestion.name.toLowerCase().includes(needle),
+    ) ?? [];
+
+  useLayoutEffect(() => {
+    if (chosen) {
+      backButton.current?.focus({ preventScroll: true });
+    } else if (listOrigin.current) {
+      if (listScroll.current)
+        listScroll.current.scrollTop = listOrigin.current.scrollTop;
+      const origin = listOrigin.current.button;
+      (origin.isConnected && !origin.disabled
+        ? origin
+        : searchInput.current
+      )?.focus({ preventScroll: true });
+      listOrigin.current = null;
+    }
+  }, [chosen]);
+
+  function applyCutoff(value: string) {
+    setCutoff(value);
+    setDraftCutoff(value);
+    setCutoffOpen(false);
+    cutoffButton.current?.focus();
+  }
+
   return (
-    <Modal title="系统候选组" onClose={onClose} closeDisabled={busy} wide>
-      <div className="manual-core-form">
-        <p>{date} 的来源记录。确认分组名称及成员后才写入当前观察池。</p>
-        <label className="manual-core-field">
-          截止时点（北京时间，留空查看已留存档位）
-          <input
-            type="time"
-            value={cutoff}
+    <Modal
+      title="系统候选组"
+      onClose={onClose}
+      closeDisabled={busy}
+      actions={
+        chosen && (
+          <button
+            type="button"
+            className="btn manual-core-candidate-back"
+            ref={backButton}
             disabled={busy}
-            onChange={(event) => {
-              setCutoff(event.target.value);
-              setChosen("");
-            }}
-          />
-        </label>
-        {read.error && <ErrorBox message={read.error} retry={read.reload} />}
-        {read.loading && !current && <Loading />}
-        {current && !current.items.length && (
-          <ManualState title="暂无可核验的候选组" reason={current.reason} />
-        )}
-        {current?.items.map((suggestion) => (
-          <section className="manual-core-setting" key={suggestion.id}>
-            <div className="manual-core-setting-head">
-              <h3>{suggestion.name}</h3>
-              <span className="manual-core-warn">
-                {stageLabels[suggestion.stage] || "阶段待核验"}
-              </span>
-            </div>
-            <p>
-              {manualTime(suggestion.observed_at) || "时点待核验"} ·{" "}
-              {suggestion.members.length} 只来源成员
-              {suggestion.available_at &&
-                ` · ${manualEvidenceTime(suggestion.available_at) || "时点待核验"} 可知`}
-            </p>
-            {suggestion.reason && <p>{suggestion.reason}</p>}
-            {suggestion.source_id && (
-              <details>
-                <summary>查看来源</summary>
-                <p>{suggestion.source_id}</p>
-              </details>
-            )}
+            onClick={() => setChosen(null)}
+          >
+            <ArrowLeft size={14} aria-hidden="true" />
+            返回列表
+          </button>
+        )
+      }
+    >
+      <div className="manual-core-candidate-list" hidden={Boolean(chosen)}>
+        <div className="manual-core-candidate-controls">
+          <div className="manual-core-candidate-toolbar">
+            <span>观察日 {date}</span>
             <button
               type="button"
-              className="btn"
-              aria-expanded={chosen === suggestion.id}
-              disabled={!pool || !suggestion.members.length || busy}
-              onClick={() =>
-                setChosen(chosen === suggestion.id ? "" : suggestion.id)
-              }
+              className="btn manual-core-candidate-cutoff-toggle"
+              data-active={cutoff ? true : undefined}
+              aria-expanded={cutoffOpen}
+              aria-controls={cutoffId}
+              ref={cutoffButton}
+              onClick={() => {
+                setDraftCutoff(cutoff);
+                setCutoffOpen(!cutoffOpen);
+              }}
             >
-              {chosen === suggestion.id ? "收起成员" : "复核成员并创建分组"}
+              {cutoff ? `截止 ${cutoff}` : "截止时点"}
+              <ChevronDown size={14} aria-hidden="true" />
             </button>
-            {pool && chosen === suggestion.id && (
-              <AdoptSuggestion
-                key={suggestion.id}
-                date={date}
-                cutoff={cutoff}
-                suggestion={suggestion}
-                pool={pool}
-                onSaved={onSaved}
-                onConflict={onConflict}
-                onBusy={setBusy}
-              />
+          </div>
+          <form
+            id={cutoffId}
+            className="manual-core-candidate-cutoff"
+            hidden={!cutoffOpen}
+            onSubmit={(event) => {
+              event.preventDefault();
+              applyCutoff(draftCutoff);
+            }}
+          >
+            <p id={cutoffHelpId}>北京时间 · 仅显示截至该时点已可知的候选</p>
+            <input
+              type="time"
+              aria-label="截止时点（北京时间）"
+              aria-describedby={cutoffHelpId}
+              required
+              value={draftCutoff}
+              onChange={(event) => setDraftCutoff(event.currentTarget.value)}
+            />
+            <button type="submit" className="btn" disabled={!draftCutoff}>
+              应用
+            </button>
+            {cutoff && (
+              <button
+                type="button"
+                className="btn"
+                onClick={() => applyCutoff("")}
+              >
+                清除时点
+              </button>
             )}
-          </section>
-        ))}
+          </form>
+          <div className="manual-core-candidate-search">
+            <Search size={16} aria-hidden="true" />
+            <input
+              type="text"
+              ref={searchInput}
+              aria-label="按题材名称筛选"
+              placeholder="按题材名称筛选"
+              value={query}
+              onChange={(event) => setQuery(event.currentTarget.value)}
+            />
+            {query && (
+              <button
+                type="button"
+                className="icon-btn"
+                aria-label="清除题材筛选"
+                onClick={() => {
+                  setQuery("");
+                  searchInput.current?.focus();
+                }}
+              >
+                <X size={15} aria-hidden="true" />
+              </button>
+            )}
+          </div>
+        </div>
+        <div className="manual-core-candidate-scroll" ref={listScroll}>
+          {read.error && <ErrorBox message={read.error} retry={read.reload} />}
+          {!read.error && !current && <Loading />}
+          {current && !current.items.length && (
+            <ManualState title="暂无可核验的候选组" reason={current.reason} />
+          )}
+          {Boolean(current?.items.length) && (
+            <>
+              <p className="manual-core-candidate-count" role="status">
+                {needle
+                  ? `匹配 ${matches.length} / ${current?.items.length} 组`
+                  : `${matches.length} 个候选组`}
+              </p>
+              {!pool && (
+                <p className="manual-core-candidate-count">
+                  当前观察池未就绪，暂无法复核采纳。
+                </p>
+              )}
+              {!matches.length ? (
+                <ManualState
+                  title="没有匹配的题材"
+                  reason={
+                    cutoff
+                      ? `截止 ${cutoff} 已可知的候选中没有该题材。`
+                      : "试试题材名称的一部分。"
+                  }
+                />
+              ) : (
+                <ul className="manual-core-candidate-rows">
+                  {matches.map((suggestion) => (
+                    <li
+                      key={suggestion.id}
+                      className="manual-core-candidate-row"
+                    >
+                      <h3>{suggestion.name}</h3>
+                      <SuggestionFacts suggestion={suggestion} />
+                      <button
+                        type="button"
+                        className="btn manual-core-candidate-open"
+                        aria-label={`查看成员：${suggestion.name}`}
+                        disabled={!pool || !suggestion.members.length}
+                        onClick={(event) => {
+                          listOrigin.current = {
+                            button: event.currentTarget,
+                            scrollTop: listScroll.current?.scrollTop ?? 0,
+                          };
+                          setChosen(suggestion);
+                        }}
+                      >
+                        查看成员
+                        <ChevronRight size={14} aria-hidden="true" />
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </>
+          )}
+        </div>
       </div>
+      {pool && chosen && (
+        <AdoptSuggestion
+          key={chosen.id}
+          date={date}
+          cutoff={cutoff}
+          suggestion={chosen}
+          pool={pool}
+          onSaved={onSaved}
+          onConflict={onConflict}
+          onBusy={setBusy}
+        />
+      )}
     </Modal>
   );
 }

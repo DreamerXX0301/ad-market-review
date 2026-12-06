@@ -521,7 +521,11 @@ export default function ManualCoreObservation({
             <button
               className="manual-core-suggestion-entry"
               type="button"
-              onClick={() => setDialog("suggestions")}
+              aria-haspopup="dialog"
+              onClick={(event) => {
+                event.currentTarget.focus({ preventScroll: true });
+                setDialog("suggestions");
+              }}
             >
               <Sparkles size={15} />
               系统候选组
@@ -675,6 +679,7 @@ export default function ManualCoreObservation({
       )}
       {dialog === "suggestions" && (
         <ManualSuggestionsDialog
+          key={date}
           date={date}
           pool={pool}
           onSaved={commitPool}
