@@ -6,6 +6,7 @@
   --manual-positive: var(--red);
   --manual-negative: var(--green);
   --manual-unknown: var(--amber);
+  --sealed-board-color: var(--manual-positive);
 }
 
 :root[data-theme="light"] .manual-core {
@@ -310,7 +311,7 @@
 .manual-core-member-grid {
   display: grid;
   grid-template-columns:
-    minmax(116px, 1.3fr) minmax(94px, 1.2fr) minmax(67px, 0.65fr)
+    minmax(116px, 1.3fr) minmax(94px, 1.2fr) minmax(100px, 0.75fr)
     minmax(52px, 0.55fr) minmax(75px, 0.53fr);
   align-items: center;
   gap: 8px;
@@ -374,6 +375,14 @@
   font-weight: 650;
   white-space: nowrap;
   font-variant-numeric: tabular-nums;
+}
+
+.manual-core-quote-line,
+.manual-core-board-observation {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0 4px;
 }
 
 .manual-core-quote[data-kind="up"] {
@@ -569,7 +578,7 @@
 
 .manual-core-archive-stocks li {
   display: grid;
-  grid-template-columns: 1fr auto auto;
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, auto);
   align-items: center;
   gap: 8px;
   padding: 4px 5px;
@@ -579,6 +588,7 @@
 
 .manual-core-archive-stocks li > small {
   color: var(--subtle);
+  overflow-wrap: anywhere;
 }
 
 .manual-core-group-summary {
@@ -612,14 +622,10 @@
 
 .manual-core-close-stock {
   display: grid;
-  grid-template-columns: minmax(0, 1.3fr) repeat(4, minmax(0, 1fr));
+  grid-template-columns: minmax(0, 1.3fr) repeat(3, minmax(0, 1fr));
   align-items: center;
   gap: 5px;
   padding: 6px 2px 4px;
-}
-
-.manual-core-auction-stock {
-  grid-template-columns: minmax(0, 1.3fr) repeat(3, minmax(0, 1fr));
 }
 
 .manual-core-close-proof {

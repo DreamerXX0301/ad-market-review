@@ -56,6 +56,7 @@
 -- 053_intraday_mainline.sql sha256=f3dacef140dee21dbefadd2517340a61e475bfff625064339559c0c12a2d3bdb
 -- 054_core_observation_manual.sql sha256=e85a295eb7516938329b6002f0608432c74f18b59a47618f01413270257e260d
 -- 055_intraday_mainline_activity.sql sha256=e3df66d0ee5b0200f4b2c51ca555a00df8363d56342015628dedbab4051ae9dc
+-- 056_intraday_mainline_sealed_activity.sql sha256=6af00963ef6bcae889c4855e35f48bcf5447b08deb93486047830e23a00c282e
 PRAGMA foreign_keys=ON;
 PRAGMA recursive_triggers=ON;
 BEGIN IMMEDIATE;

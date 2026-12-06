@@ -4,11 +4,13 @@ from datetime import datetime, time
 import json
 import re
 
+from fastapi import HTTPException
+
 from app.analytics.market_storage import safe_object, verify_immutable_file
 from app.core import connect, digest, published_dir
 from app.services import intraday_service as intraday
 from app.services.auction_topic_summary import _load_original_topics
-from app.services.intraday_board_changes import _pools, _record_payload, frame_quotes
+from app.services.intraday_board_changes import _pools, _record_payload, frame_quotes, sealed_heights
 from app.services.intraday_close import closing_data, _prices
 from app.services.noon_membership_context import GENERATION, MAX_TOPICS, MAX_MEMBERS
 from app.services.noon_collection import CHINA, STOCK_CODE
@@ -138,15 +140,49 @@ def verify_sql_close(record):
         raise ValueError('正式收盘发布清单身份待核')
 
 
-def read_close(record):
+def read_close(record, *, with_names=True):
     if record is None or not GENERATION.fullmatch(str(record['snapshot_id'])):
         raise ValueError('缺少指定日原正式发布回执')
     verify_sql_close(record)
-    value = closing_data(record['trade_date'], record['snapshot_id'], allow_missing_pool=True, with_names=True)
+    value = closing_data(record['trade_date'], record['snapshot_id'], allow_missing_pool=True, with_names=with_names)
     stamp = local_stamp(record['published_at_ms'])
     if abs((local_time(value['published_at']) - stamp).total_seconds()) > 300:
         raise ValueError('正式收盘发布时点无法对账')
     return value, max(stamp, local_time(value['published_at']))
+
+
+def read_frame_boards(connection, frame, point, *, source=None):
+    """Return original quotes and positive seal heights for one archived observation."""
+    day, slot, identity = (point[field] for field in ('date', 'slot', 'snapshot_id'))
+    if slot not in SLOTS or (day, slot, identity, point.get('available_at')) != (
+            frame['trade_date'], frame['slot'], frame['source_id'], frame['available_at']):
+        return {}, {}
+    try:
+        if slot == 'close':
+            record = close_record(connection, day, generation=identity)
+            if (not record or record['manifest_sha256'] != frame['source_sha256']
+                    or not source or source.get('sql_sha256') != frame['source_sha256']):
+                return {}, {}
+            value, known = read_close(record, with_names=False)
+            binding = value['source_binding']
+            if (binding != source.get('close') or value['date'] != day or value['generation'] != identity
+                    or binding['content_sha256'] != source.get('sha256')
+                    or binding['collected_end_at'] != point['observed_at'] or known.isoformat() != point['available_at']):
+                return {}, {}
+            quotes = value['quotes']
+            return quotes, {row['instrument_id']: row.get('continue_day_cnt')
+                            for row in value['pools']['limit_up']['items'] if row['instrument_id'] in quotes}
+        record = capture_record(connection, day, slot)
+        if (record is None or record['snapshot_id'] != identity
+                or record['content_sha256'] != frame['source_sha256']):
+            return {}, {}
+        value, captured, proof = capture_input(record)
+        if captured != point or source is not None and source.get('sha256') != proof['sha256']:
+            return {}, {}
+        quotes = frame_quotes(value)
+        return quotes, sealed_heights(value, quotes)
+    except (HTTPException, OSError, KeyError, TypeError, ValueError):
+        return {}, {}
 
 
 def topic_index(rows, day):

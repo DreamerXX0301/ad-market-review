@@ -51,6 +51,12 @@ export type ManualAuctionQuote = {
   state?: string | null;
   reason?: string | null;
 };
+type ManualIntradayBoard = {
+  state: string;
+  source_id: string;
+  observed_at: string;
+  board_count?: number | null;
+};
 export type ManualQuote = ManualMember & {
   sampled_at?: string | null;
   change_pct?: number | null;
@@ -60,10 +66,12 @@ export type ManualQuote = ManualMember & {
   source_sha256?: string | null;
   state?: string | null;
   reason?: string | null;
+  intraday_board?: ManualIntradayBoard | null;
 };
 export type ManualItem = ManualQuote & {
   first_positive_slot?: string | null;
   first_positive_state?: string | null;
+  quote_board?: ManualIntradayBoard | null;
   auction?: ManualAuctionQuote | null;
   close?: {
     date?: string;
@@ -83,11 +91,6 @@ export type ManualItem = ManualQuote & {
   } | null;
   support?: ManualLevel | null;
   resistance?: ManualLevel | null;
-  intraday_board?: {
-    state: string;
-    source_id: string;
-    observed_at: string;
-  } | null;
   prior_movement?: {
     state: string;
     reason?: string | null;

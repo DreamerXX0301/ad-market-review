@@ -292,6 +292,9 @@ def isolated_mainline(monkeypatch, tmp_path):
             yield conn
 
     monkeypatch.setattr(mainline, 'connect', connection)
+    monkeypatch.setattr(sources, 'read_frame_boards',
+                        lambda conn, frame, point, *, source=None: ({}, (source or {}).get('fixture_seals', {})),
+                        raising=False)
     return connection
 
 
@@ -610,7 +613,8 @@ def test_tracking_groups_only_frozen_and_substantially_overlapping_sources(isola
 
 
 def store_activity_frame(connect, prior_state, day, slot, keys, *, prior_slot=None, partial=False,
-                         review=False, coverage=None, late=False, shifted=False, milestone=None, scans=None):
+                         review=False, coverage=None, late=False, shifted=False, milestone=None,
+                         scans=None, unsealed=()):
     point = frame(day, slot)['point']
     hour = point['available_at'].split('T')[1][:5]
     start = f'{day}T{hour}:00+08:00'
@@ -620,10 +624,18 @@ def store_activity_frame(connect, prior_state, day, slot, keys, *, prior_slot=No
         point['observed_at'] = '2026-11-21T09:35:25+08:00'
     recorded = int(sources.local_time(point['available_at']).timestamp() * 1000) + 5
     scope = (mainline.VERSION, day, sources.SLOTS.index(slot))
-    body = {'point': point, 'source': {'collection_started_at': start},
+    seal_symbol = {key: f'2{index:05}.SZ' for index, key in enumerate(sorted(keys))}
+    topics = {key: {'key': key, 'name': key.rsplit(':', 1)[-1], 'membership_sha256': 'same'} for key in keys}
+    catalog = {key: {'topic': topics[key], 'members': [*SYMBOLS, seal_symbol[key]]} for key in keys}
+    catalog_payload, catalog_sha = mainline._pack(catalog, mainline.MAX_MEMBERSHIP)
+    body = {'point': point, 'source': {'collection_started_at': start,
+                                     'fixture_seals': {seal_symbol[key]: None for key in keys if key not in unsealed}},
+            'membership_catalog': catalog_sha,
             'state': 'partial' if partial else 'available', 'coverage': {'amount_ok': not partial},
             'prior_slot': prior_slot, 'items': [], 'singles': []}
     with connect() as conn:
+        conn.execute('INSERT OR IGNORE INTO intraday_mainline_membership VALUES (?,?)',
+                     (catalog_sha, catalog_payload))
         conn.execute('INSERT INTO intraday_mainline_frame VALUES (?,?,?,?,?,?,?,?,?,?)',
                      (*scope, slot, point['snapshot_id'], 'a' * 64, point['available_at'], recorded,
                       *mainline._pack(body, mainline.MAX_FRAME)))
@@ -635,7 +647,7 @@ def store_activity_frame(connect, prior_state, day, slot, keys, *, prior_slot=No
             events = ([{'type': milestone, 'at': point, 'earlier': earlier,
                         'evidence': obs}] if milestone else [])
             state = {**prior_state, 'review': review, 'next_check': None}
-            topic = {'key': key, 'name': key.rsplit(':', 1)[-1], 'membership_sha256': 'same'}
+            topic = topics[key]
             item = {'topic': topic, 'round': state, 'observation': obs, 'events': events,
                     'last_change': events[0] if events else None, 'representatives': [],
                     'participants_sha256': None}
@@ -782,3 +794,45 @@ def test_activity_notices_batch_opening_and_spend_each_half_day_once(monkeypatch
     assert not activity.live(first)['items']
     monkeypatch.setattr(activity, 'now_ms', lambda: int(sources.opening(empty).timestamp() * 1000))
     assert not activity.live(empty)['items']
+
+
+def test_activity_recurrence_needs_a_verified_seal_on_both_original_days(monkeypatch, isolated_mainline):
+    from app.services import intraday_mainline_activity as activity
+
+    monday, tuesday, wednesday = '2026-11-23', '2026-11-24', '2026-11-25'
+    missing_first, missing_repeat = 'first_unsealed', 'repeat_unsealed'
+    groups = [missing_first, missing_repeat]
+    prior_state, _ = new_round()
+    scans = {key: scan(SYMBOLS) for key in groups}
+    monkeypatch.setattr(activity, 'connect', isolated_mainline)
+
+    def produce(day, groups, unsealed=()):
+        point, recorded = store_activity_frame(
+            isolated_mainline, prior_state, day, '0945', groups, milestone='diffusion',
+            scans=scans, unsealed=unsealed)
+        monkeypatch.setattr(activity, 'now_ms', lambda: recorded + 500)
+        assert activity.step()
+        with isolated_mainline() as conn:
+            row = mainline._read_frame(conn, day, '0945', point['snapshot_id'])
+            return activity.read_bound(conn, row, point)
+
+    assert produce(monday, groups, [missing_first])['active_count'] == 1
+    on_tuesday = produce(tuesday, groups, [missing_repeat])
+    assert on_tuesday['active_count'] == 1 and not on_tuesday['items']
+    assert not activity.live(tuesday)['items']
+
+    both = produce(wednesday, [missing_first])
+    item, = both['items']
+    assert item['first_repeat'] and item['first']['at']['date'] == tuesday
+    assert item['first']['sealed_count'] == item['latest']['sealed_count'] == 1
+    assert item['first']['independent_count'] == len(SYMBOLS)
+    notice, = activity.live(wednesday)['items']
+    assert [x['name'] for x in notice['representatives']] == [missing_first]
+
+    migration = Path(__file__).resolve().parents[1] / 'app/migrations/056_intraday_mainline_sealed_activity.sql'
+    with isolated_mainline() as conn:
+        original = conn.execute('SELECT content_sha256 FROM intraday_mainline_frame ORDER BY trade_date').fetchall()
+        conn.executescript(migration.read_text())
+        assert not conn.execute('SELECT 1 FROM intraday_mainline_activity_frame').fetchall()
+        assert not conn.execute('SELECT 1 FROM intraday_mainline_activity_day').fetchall()
+        assert conn.execute('SELECT content_sha256 FROM intraday_mainline_frame ORDER BY trade_date').fetchall() == original

@@ -223,7 +223,7 @@ def read(date=None):
         board = read_monitor_boards(day, mode='intraday')
         if board.get('snapshot_id') and board.get('observed_at') and datetime.fromisoformat(board['observed_at']) <= now:
             board_by_id = {item['instrument_id']: {'state': item['type'], 'source_id': board['snapshot_id'],
-                'observed_at': board['observed_at']} for item in board['items']}
+                'observed_at': board['observed_at'], 'board_count': item.get('board_count')} for item in board['items']}
     from app.services.market_suspensions import suspensions_for_date
     suspended = suspensions_for_date(day) if batches or auction_by_id else {}
     group_defs, identities = {}, {}
@@ -278,6 +278,12 @@ def read(date=None):
                         by_group[key][symbol].append(fact)
         slots.append({'slot': slot, 'status': status, 'reason': reason, 'observed_at': None,
                       'items': [], 'groups': [], 'coverage': _coverage(expected, 0)})
+    from app.services.intraday_board_changes import read_sample_boards
+    sampled_rows = [item for slot in slots if slot['status'] in ('succeeded', 'partial') for item in slot['items']]
+    sample_boards = read_sample_boards(day, sampled_rows, now=now)
+    for item in sampled_rows:
+        if board := sample_boards.get((item['instrument_id'], item['sampled_at'])):
+            item['intraday_board'] = board
     close_by_id = {symbol: close_for_stock(official, symbol) for symbol in identities}
     from app.services.core_observation_manual_suggestions import stage_for_groups
     stages = stage_for_groups(day, now, group_defs.values())
@@ -298,6 +304,9 @@ def read(date=None):
         'auction': (auction_by_id.get(symbol) or {}).get('auction'), 'intraday_board': board_by_id.get(symbol),
         'suspension': suspended.get(symbol) if not any(finite(r['change_pct']) for r in by_stock[symbol]) else None}
         for symbol, member in identities.items()]
+    for item in items:
+        if board := sample_boards.get((item['instrument_id'], item['sampled_at'])):
+            item['quote_board'] = board
     items.extend({**row, **_stock_facts([], None), 'intraday_board': board_by_id.get(symbol),
         'suspension': suspended.get(symbol) if row['auction']['state'] != 'observed' else None}
         for symbol, row in auction_by_id.items() if symbol not in identities)

@@ -518,6 +518,9 @@ def read(day, slot=None, snapshot_id=None, *, tracking=False):
                 'items': [], 'singles': []}
     value.pop('close_signals', None)
     value.pop('membership_catalog', None)
+    if value['items']:
+        with connect() as conn:
+            _attach_representative_boards(conn, value['items'], value['point'])
     return {**base, **value, 'recorded_at_ms': row['recorded_at_ms'],
             'replay': sources.local_stamp(row['recorded_at_ms']).date().isoformat() > day}
 
@@ -541,15 +544,18 @@ def read_directions(day, slot, snapshot_id, q, page, *, early=False):
             # Only a recorded event at this bound frame can qualify.
             rows = conn.execute('SELECT * FROM intraday_mainline_direction ' + where + ' AND event_count>0', args)
             candidates = (_unpack_direction(item) for item in rows)
-            items = sorted((item for item in candidates if _early_event(item)), key=_early_priority)
-            return {'point': _unpack(row, MAX_FRAME)['point'], 'page': page, 'total': len(items), 'limit': limit,
-                    'items': [_listed_direction(item) for item in items[offset:offset + limit]]}
-        total = conn.execute('SELECT count(*) FROM intraday_mainline_direction ' + where, args).fetchone()[0]
-        rows = conn.execute('SELECT * FROM intraday_mainline_direction ' + where +
-                            ''' ORDER BY (status='open') DESC,sort_score DESC,topic_key
-                                LIMIT ? OFFSET ?''', (*args, limit, offset)).fetchall()
-    return {'point': _unpack(row, MAX_FRAME)['point'], 'page': page, 'total': total, 'limit': limit,
-            'items': [_listed_direction(_unpack_direction(item)) for item in rows]}
+            candidates = sorted((item for item in candidates if _early_event(item)), key=_early_priority)
+            total = len(candidates)
+            items = [_listed_direction(item) for item in candidates[offset:offset + limit]]
+        else:
+            total = conn.execute('SELECT count(*) FROM intraday_mainline_direction ' + where, args).fetchone()[0]
+            rows = conn.execute('SELECT * FROM intraday_mainline_direction ' + where +
+                                ''' ORDER BY (status='open') DESC,sort_score DESC,topic_key
+                                    LIMIT ? OFFSET ?''', (*args, limit, offset))
+            items = [_listed_direction(_unpack_direction(item)) for item in rows]
+        point = _frame_point(row)[1]
+        _attach_representative_boards(conn, items, point)
+    return {'point': point, 'page': page, 'total': total, 'limit': limit, 'items': items}
 
 
 def _frame_point(row):
@@ -559,6 +565,43 @@ def _frame_point(row):
             row['trade_date'], row['slot'], row['source_id'], row['available_at']):
         raise ValueError('主线原帧身份待核')
     return body, point
+
+
+def _point_boards(conn, point, cutoff, cache):
+    try:
+        day, slot, identity = (point[field] for field in ('date', 'slot', 'snapshot_id'))
+        if (slot not in sources.SLOTS or not point['observed_at'] or not cutoff['available_at']
+                or sources.local_time(point['available_at']) > sources.local_time(cutoff['available_at'])):
+            return {}, {}
+        key = (day, slot, identity)
+        if key not in cache:
+            row = conn.execute('''SELECT * FROM intraday_mainline_frame
+                WHERE version=? AND trade_date=? AND slot=? AND source_id=?''', (VERSION, *key)).fetchone()
+            body, original = _frame_point(row) if row is not None else ({}, None)
+            evidence = (sources.read_frame_boards(conn, row, original, source=body.get('source'))
+                        if original else ({}, {}))
+            cache[key] = original, evidence
+        original, evidence = cache[key]
+        return evidence if original == point else ({}, {})
+    except (OSError, KeyError, TypeError, ValueError):
+        return {}, {}
+
+
+def _with_stock_board(conn, stock, cutoff, cache):
+    quotes, heights = _point_boards(conn, stock.get('last_at'), cutoff, cache)
+    code = stock['instrument_id']
+    change = stock.get('change_pct')
+    if (code in heights and type(change) in (float, int) and isfinite(change)
+            and quotes.get(code, {}).get('change_pct') == change):
+        return {**stock, 'board': {'state': 'sealed', 'count': heights[code]}}
+    return stock
+
+
+def _attach_representative_boards(conn, items, cutoff, cache=None):
+    cache = {} if cache is None else cache
+    for item in items:
+        item['representatives'] = [_with_stock_board(conn, stock, cutoff, cache)
+                                   for stock in item['representatives']]
 
 
 def read_day_events(day, slot, snapshot_id):
@@ -706,14 +749,27 @@ def read_direction(day, slot, snapshot_id, key, round_id, page, event_page):
                 pass  # The bound direction and its original events remain readable.
     entries = sorted(participants.values(), key=_member_order)
     members = entries[(page - 1) * member_limit:page * member_limit]
-    links = _affiliations(_unpack(catalog_row, MAX_MEMBERSHIP) or {}, {stock['instrument_id'] for stock in members})
+    catalog = _unpack(catalog_row, MAX_MEMBERSHIP) or {}
+    links = _affiliations(catalog, {stock['instrument_id'] for stock in members})
     events = [event for row in marks for event in _unpack_direction(row)['events']]
-    return {'point': _unpack(frame, MAX_FRAME)['point'],
-            'direction': _summary(_unpack_direction(current) if selected_current_round and current != saved else item),
+    cutoff = _frame_point(frame)[1]
+    direction = _summary(_unpack_direction(current) if selected_current_round and current != saved else item)
+    topic_sealed_count = None
+    with connect() as conn:
+        cache = {}
+        _attach_representative_boards(conn, [direction], cutoff, cache)
+        members = [_with_stock_board(conn, {**stock, 'affiliations': links[stock['instrument_id']]}, cutoff, cache)
+                   for stock in members]
+        roster = catalog.get(key)
+        if (selected_current_round and current == saved and (item['observation'] or {}).get('at') == proof['point']
+                and _basis_compatible(roster, item['topic'])):
+            _, sealed = _point_boards(conn, proof['point'], cutoff, cache)
+            topic_sealed_count = len(sealed.keys() & set(roster['members'])) or None
+    return {'point': cutoff, 'direction': direction, 'topic_sealed_count': topic_sealed_count,
             'evidence_point': proof['point'], 'previous_stage': previous_stage,
             'rounds': [{'id': row['round_id'], 'last_date': row['last'].split(':')[0]} for row in rounds],
             'round': {name: value for name, value in state.items() if name not in ('members', 'growth_pending')},
             'source': proof.get('source'), 'coverage': proof.get('coverage'), 'continuation': continuation, 'page': page,
             'member_count': len(entries), 'member_limit': member_limit,
-            'members': [{**stock, 'affiliations': links[stock['instrument_id']]} for stock in members],
+            'members': members,
             'events': events, 'event_page': event_page, 'event_slot_count': mark_count, 'event_slot_limit': event_limit}

@@ -531,15 +531,17 @@
 
 .mainline-representatives li {
   display: flex;
-  align-items: center;
+  flex-wrap: wrap;
+  align-items: baseline;
   gap: 0.275rem;
-  white-space: nowrap;
+  min-width: 0;
 }
 
-.mainline-line .mainline-representatives li {
-  min-width: 0;
+.mainline-stock-change {
+  display: inline-flex;
+  flex-wrap: wrap;
   align-items: baseline;
-  white-space: normal;
+  gap: 0 0.25rem;
 }
 
 .mainline-line .mainline-representatives .mainline-stock {
@@ -808,6 +810,11 @@
 .mainline-activity-count,
 .mainline-activity-comparison {
   font-variant-numeric: tabular-nums;
+}
+
+.mainline-activity-count {
+  display: grid;
+  gap: 0.1rem;
 }
 
 .mainline-activity-comparison {

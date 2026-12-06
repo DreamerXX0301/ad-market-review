@@ -247,6 +247,40 @@ def frame_quotes(snapshot, cache=None):
     return saved[1]
 
 
+def sealed_heights(snapshot, quotes, *, pools=None):
+    """Index price-checked positives from this source observation only."""
+    up = (pools if pools is not None else _pools(snapshot))['limit_up'][0]
+    heights = {}
+    for code in quotes.keys() & up.keys():
+        event, quote = up[code], quotes[code]
+        price = event.get('latest_price')
+        # Modern compact rows retain only the identity which passed the original
+        # pool/quote price verification. Noon retains the matched event price.
+        if price is not None and (number(price, positive=True) is None
+                                  or abs(price - quote['latest_price']) > .011):
+            continue
+        values = [event[key] for key in ('continue_day_cnt', 'board_count') if event.get(key) is not None]
+        heights[code] = (values[0] if values and all(type(value) is int and value == values[0] and value > 0
+                                                    for value in values) else None)
+
+    if (snapshot.get('slot') != 'noon'
+            and snapshot.get('board_pool_evidence', {}).get('version') != EVIDENCE_VERSION):
+        # Older captures keep the explicit source heights in same-frame ladder
+        # samples, while their compact enumerations retain only identities.
+        old_heights = {}
+        for group in snapshot.get('ladder', {}).get('groups', ()):
+            for item in group.get('items', ()):
+                code, count = item.get('instrument_id'), item.get('board_count')
+                if (code in heights and type(count) is int and count > 0 and count == group.get('board_count')
+                        and item.get('state') == 'sealed' and item.get('change_pct') == quotes[code]['change_pct']):
+                    old_heights.setdefault(code, set()).add(count)
+        for code, counts in old_heights.items():
+            if heights[code] is not None:
+                counts.add(heights[code])
+            heights[code] = next(iter(counts)) if len(counts) == 1 else None
+    return heights
+
+
 def _read_binding(snapshot, row, cache):
     if cache is None:
         return _binding(snapshot, row)
@@ -405,11 +439,77 @@ def read_monitor_boards(day=None, mode='auto'):
         resealed = {code for code in prior_broken.keys() & pools['limit_up'][0].keys()
                     if code in current_quotes and code in old_quotes
                     and current_quotes[code]['prev_close'] == old_quotes[code]['prev_close']}
-    items = [{'instrument_id': code, 'type': 'resealed' if code in resealed else kind}
+    heights = sealed_heights(current, frame_quotes(current, read_cache), pools=pools)
+    items = [{'instrument_id': code, 'type': 'resealed' if code in resealed else kind,
+              'board_count': heights.get(code)}
              for pool, kind in (('limit_up', 'sealed'), ('limit_break', 'broken'), ('limit_down', 'limit_down'))
              for code in sorted(pools[pool][0])]
     return {**body, 'snapshot_id': binding['snapshot_id'], 'observed_at': binding['collected_end_at'],
             'items': items, 'notice': '显示该档来源池已核验样本。回封依据相邻两档；缺席不代表未触板。'}
+
+
+def read_sample_boards(day, samples, *, now):
+    """Match independent samples only to the identical source clock and quote."""
+    from fastapi import HTTPException
+    from app.core import connect
+    from app.services.intraday_service import MAX_PAYLOAD, decode_snapshot
+
+    by_time = {}
+    for sample in samples:
+        if (sample['state'] == 'observed' and sample['sampled_at'] and sample['price'] is not None
+                and sample['change_pct'] is not None
+                and re.fullmatch('[a-f0-9]{64}', str(sample['source_sha256']))):
+            by_time.setdefault(sample['sampled_at'], {})[sample['instrument_id']] = sample
+    if not by_time:
+        return {}
+    # The JSON predicate is only a prefilter for the few fixed intraday slots.
+    # Each returned body is still checked against its original SHA and receipts.
+    with connect() as connection:
+        rows = connection.execute('''SELECT c.* FROM market_intraday_capture c JOIN job j USING(job_id)
+            WHERE c.trade_date=? AND c.snapshot_id IS NOT NULL AND c.slot GLOB '[0-9][0-9][0-9][0-9]'
+              AND length(CAST(c.payload_json AS BLOB))<=? AND j.target_date=c.trade_date
+              AND j.status IN ('succeeded','partial','no_change') AND j.finished_at_ms<=?
+              AND EXISTS (SELECT 1 FROM json_each(CASE WHEN json_valid(c.payload_json)
+                  THEN c.payload_json ELSE '{}' END, '$.source_checks') source
+                  WHERE json_extract(CASE WHEN source.type='object' THEN source.value END,
+                      '$.domain')='limit_up_page_1'
+                  AND json_extract(CASE WHEN source.type='object' THEN source.value END,
+                      '$.source_time') IN (SELECT value FROM json_each(?)))''',
+            (day, MAX_PAYLOAD, int(now.timestamp() * 1000), json.dumps(list(by_time)))).fetchall()
+    matches, conflicts = {}, set()
+    for row in rows:
+        try:
+            cache = {}
+            snapshot = decode_snapshot(row, read_context=cache)
+            binding = _binding(snapshot, row, read_cache=cache)
+            if not binding or datetime.fromisoformat(binding['collected_end_at']) > now:
+                continue
+            # Compact saved rows have no individual page number. All accepted
+            # pages must therefore share the same clock before joining samples.
+            checks = [item for item in snapshot['source_checks'] if isinstance(item, dict)
+                      and item.get('domain', '') in ('limit_up_page_1', 'limit_up_page_2')
+                      and item.get('state') == 'accepted']
+            stamps = {item.get('source_time') for item in checks}
+            if (len(stamps) != 1 or not all(re.fullmatch('[a-f0-9]{64}', str(item.get('response_sha256')))
+                                            for item in checks)):
+                continue
+            stamp = next(iter(stamps))
+            candidates = by_time.get(stamp, {})
+            quotes = frame_quotes(snapshot)
+            for code, height in sealed_heights(snapshot, quotes).items():
+                sample = candidates.get(code)
+                quote = quotes[code]
+                if (not sample or sample['price'] != quote['latest_price'] or sample['previous_close'] != quote['prev_close']
+                        or abs(sample['change_pct'] - quote['change_pct']) > .001):
+                    continue
+                key = (code, stamp)
+                if key in matches:
+                    conflicts.add(key)
+                matches[key] = {'state': 'sealed', 'board_count': height, 'source_id': binding['snapshot_id'],
+                                'observed_at': stamp}
+        except (HTTPException, ValueError, TypeError, KeyError):
+            continue
+    return {key: value for key, value in matches.items() if key not in conflicts}
 
 
 def attach_changes(snapshots, rows, noon_row=None, *, read_cache=None, cache_market=None):

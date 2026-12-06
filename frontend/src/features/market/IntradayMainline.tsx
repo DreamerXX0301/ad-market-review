@@ -9,6 +9,7 @@ import {
   type Ref,
 } from "react";
 import { ArrowLeft, ArrowUpRight, ChevronDown } from "lucide-react";
+import SealedBoardBadge from "../../components/SealedBoardBadge";
 import { useApi, usePageActive } from "../../lib/api";
 import { noonReadingScrollOwner } from "./noonReadingScroll";
 import { useMainlineNotices } from "./useMainlineNotices";
@@ -39,6 +40,7 @@ type Stock = {
   first_at: Point;
   last_at: Point;
   change_pct?: number | null;
+  board?: { state: "sealed"; count: number | null } | null;
   same_slot_ratio: number;
   independent?: boolean;
   under_review?: string;
@@ -85,6 +87,7 @@ type Direction = {
     breadth_excess: number;
     median_excess: number;
     independent: string[];
+    sealed_count?: number | null;
     overlap_with: string | null;
   };
   representatives: Stock[];
@@ -119,6 +122,7 @@ type ActivityEvidence = DirectionIdentity & {
   earlier: Point;
   earlier_round_id?: string;
   independent_count: number;
+  sealed_count?: number | null;
   related?: DirectionIdentity[];
 };
 
@@ -161,6 +165,7 @@ type Overview = {
 type Detail = {
   point: Point;
   evidence_point: Point;
+  topic_sealed_count?: number | null;
   previous_stage:
     | (Pick<Direction, "phase" | "status" | "second_wave"> & { at: Point })
     | null;
@@ -579,6 +584,21 @@ function PriceChange({ value }: { value?: number | null }) {
   );
 }
 
+function StockChange({
+  stock,
+}: {
+  stock: Pick<Stock, "change_pct" | "board">;
+}) {
+  return (
+    <span className="mainline-stock-change">
+      <PriceChange value={stock.change_pct} />
+      {stock.board?.state === "sealed" && (
+        <SealedBoardBadge count={stock.board.count} />
+      )}
+    </span>
+  );
+}
+
 function Representatives({
   stocks,
   date,
@@ -599,12 +619,11 @@ function Representatives({
         <li key={stock.instrument_id}>
           <StockButton stock={stock} point={stock.last_at} onStock={onStock} />
           {stock.independent === false && <small>共享</small>}
-          {showRole ? (
+          <StockChange stock={stock} />
+          {showRole && (
             <small>
               {roles[stock.role]} · {pointAt(stock.last_at, date)}
             </small>
-          ) : (
-            <PriceChange value={stock.change_pct} />
           )}
           {!showRole && stock.last_at.date !== date && (
             <small>{stock.last_at.date.slice(5)}</small>
@@ -627,6 +646,17 @@ function nextCheck(row: Direction, date: string, withReason = false) {
   return withReason ? `${when} · ${reason}` : when;
 }
 
+function sealedCount(count?: number | null) {
+  return typeof count === "number" && Number.isSafeInteger(count) && count >= 0
+    ? count
+    : null;
+}
+
+function sealedCountText(count?: number | null) {
+  const known = sealedCount(count);
+  return known === null ? "封板数待核" : `封板 ${known} 只`;
+}
+
 function ObservationFact({
   observation,
 }: {
@@ -635,7 +665,8 @@ function ObservationFact({
   if (!observation) return <span className="muted">本档暂无可比证据</span>;
   return (
     <span className="mainline-number">
-      {observation.independent.length} 只独立响应 ·{" "}
+      {observation.independent.length} 只独立响应 · 独立
+      {sealedCountText(observation.sealed_count)} ·{" "}
       {observation.coverage.join("/")} 只可比
     </span>
   );
@@ -740,7 +771,7 @@ function MemberList({
               )}
             </td>
             <td data-label={changeLabel}>
-              <PriceChange value={stock.change_pct} />
+              <StockChange stock={stock} />
               <small>同档额比 {stock.same_slot_ratio.toFixed(2)}</small>
             </td>
             <td data-label="最近响应" className="mainline-number">
@@ -966,13 +997,20 @@ function DirectionDetail({
               </>
             ) : evidenceLink ? (
               <>
-                <strong>活跃证据原档</strong>
+                <strong>
+                  {(sealedCount(detail.topic_sealed_count) ?? 0) > 0
+                    ? "活跃证据原档"
+                    : "方向原档"}
+                </strong>
                 <span className="mainline-number">{pointAt(detail.point)}</span>
                 {observation && (
                   <span className="mainline-number">
                     {observation.independent.length} 只独立响应
                   </span>
                 )}
+                <span className="mainline-number">
+                  题材{sealedCountText(detail.topic_sealed_count)}
+                </span>
               </>
             ) : summary ? (
               <>
@@ -1591,7 +1629,8 @@ function TrackingFacts({
     <div className="mainline-event">
       <strong className="mainline-number">
         {scope.slot === "close" ? "收盘" : slotLabel(scope.slot)}{" "}
-        {signal.independent.length} 只独立响应
+        {signal.independent.length} 只独立响应 · 独立
+        {sealedCountText(signal.sealed_count)}
       </strong>
       <small className="mainline-number">
         强势占比 {signed(signal.breadth_excess * 100)} 个百分点 · 中位涨幅{" "}
@@ -1750,7 +1789,8 @@ function ActivityProof({
   return (
     <div className="mainline-activity-proof">
       <a {...linkProps(proof)}>
-        {label} · {pointAt(proof.at)} · {proof.independent_count} 只独立响应
+        {label} · {pointAt(proof.at)} · {proof.independent_count} 只独立响应 ·{" "}
+        题材{sealedCountText(proof.sealed_count)}
         <ArrowUpRight size={13} aria-hidden="true" />
       </a>
       <small>
@@ -1793,8 +1833,14 @@ function ActivityDirection({
         <summary>
           <strong>{row.latest.topic.name}</strong>
           <span className="mainline-activity-count">
-            独立响应 {row.first.independent_count} →{" "}
-            {row.latest.independent_count} 只
+            <span>
+              独立响应 {row.first.independent_count} →{" "}
+              {row.latest.independent_count} 只
+            </span>
+            <span>
+              题材封板 {sealedCount(row.first.sealed_count) ?? "待核"} →{" "}
+              {sealedCount(row.latest.sealed_count) ?? "待核"} 只
+            </span>
           </span>
           {row.comparison && (
             <small className="mainline-activity-comparison">

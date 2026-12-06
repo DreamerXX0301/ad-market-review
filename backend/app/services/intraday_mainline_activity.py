@@ -19,9 +19,34 @@ def _date_offset(day, offset):
     return (date.fromisoformat(day) + timedelta(days=offset)).isoformat()
 
 
-def _evidence(item, point, method, earlier):
+def _evidence(item, point, method, earlier, seals):
     return {**tracking._identity(item), 'at': point, 'method': method,
-            'independent_count': len(item['observation']['independent']), 'earlier': earlier}
+            'independent_count': len(item['observation']['independent']),
+            'sealed_count': seals, 'earlier': earlier}
+
+
+def _sealed(proof):
+    count = proof.get('sealed_count')
+    return type(count) is int and count > 0
+
+
+def _sealed_topics(conn, frame, body, point):
+    catalog_sha = body.get('membership_catalog')
+    if not catalog_sha:
+        return {}
+    _, sealed = sources.read_frame_boards(conn, frame, point, source=body.get('source'))
+    if not sealed:
+        return {}
+    row = conn.execute('SELECT * FROM intraday_mainline_membership WHERE content_sha256=?',
+                       (catalog_sha,)).fetchone()
+    catalog = archive._unpack(row, archive.MAX_MEMBERSHIP) or {}
+    sealed_symbols = set(sealed)
+    result = {}
+    for key, entry in catalog.items():
+        count = len(sealed_symbols.intersection(entry['members']))
+        if count:
+            result[key] = entry['topic']['membership_sha256'], count
+    return result
 
 
 def _same_day_observation(point):
@@ -63,12 +88,17 @@ def _paired(old, item, origin):
 def _daily_evidence(conn, frame, body, point):
     if not tracking._covered(body) or not point['available_at'] or not _same_day_observation(point):
         return {}
+    sealed_topics = _sealed_topics(conn, frame, body, point)
+    if not sealed_topics:
+        return {}
     origin, earlier_items = _pair(conn, frame, body, point)
     current = tracking._rows(conn, frame)
     evidence = {}
     for key, item in current.items():
         state, signal = item['round'], item['observation']
+        membership, seals = sealed_topics.get(key, (None, 0))
         if (state['status'] != 'open' or state['review'] or not tracking._strong(signal)
+                or not seals or membership != item['topic']['membership_sha256']
                 or signal['at'] != point or not tracking._known(state['confirmed_at'], point)):
             continue
         event = next((event for event in item['events'] if event['type'] in ADVANCES
@@ -76,15 +106,16 @@ def _daily_evidence(conn, frame, body, point):
                       and event['evidence']['independent'] == signal['independent']), None)
         earlier = event.get('earlier', event.get('first_candidate')) if event else None
         if event and tracking._known(earlier, point):
-            evidence[key] = _evidence(item, point, event['type'], earlier)
+            evidence[key] = _evidence(item, point, event['type'], earlier, seals)
         elif _paired(earlier_items.get(key), item, origin):
-            evidence[key] = _evidence(item, point, 'adjacent', origin)
+            evidence[key] = _evidence(item, point, 'adjacent', origin, seals)
 
     if evidence:
         for relation in tracking._related_sources(conn, body, current, point):
             key = relation['primary']['topic']['key']
-            if key in evidence:
-                evidence[key].setdefault('related', []).append(relation['secondary'])
+            secondary = relation['secondary']
+            if key in evidence and secondary['topic']['key'] in sealed_topics:
+                evidence[key].setdefault('related', []).append(secondary)
     return evidence
 
 
@@ -181,7 +212,8 @@ def _proof_signal(conn, proof):
                         proof['topic']['key'], proof['round_id'], point['snapshot_id'])).fetchone()
     direction = archive._unpack_direction(row)
     signal = direction['observation'] if direction else None
-    if tracking._strong(signal) and signal['at'] == point and len(signal['independent']) == proof['independent_count']:
+    if (tracking._strong(signal) and _sealed(proof) and signal['at'] == point
+            and len(signal['independent']) == proof['independent_count']):
         return signal
     return None
 
@@ -247,7 +279,9 @@ def read_bound(conn, frame, point):
     for row in _activity_rows(conn, day, 0, ordinal):
         latest = json.loads(row['evidence_json'])
         first = json.loads(row['anchor_json'])
-        if not tracking._known(latest['at'], point) or not tracking._known(first['at'], latest['at']):
+        if (not _sealed(first) or not _sealed(latest)
+                or not tracking._known(latest['at'], point)
+                or not tracking._known(first['at'], latest['at'])):
             continue
         active_count += 1
         if row['repeat_date'] is not None:

@@ -6,6 +6,7 @@ import {
   Pencil,
   Trash2,
 } from "lucide-react";
+import SealedBoardBadge from "../../components/SealedBoardBadge";
 import { num, percent } from "../../lib/format";
 import {
   groupFirstPositive,
@@ -21,6 +22,7 @@ import type {
   ManualGroupSelection,
   ManualItem,
   ManualMember,
+  ManualQuote,
   ManualSession,
 } from "./coreManualApi";
 import type { PoolEditor } from "./ManualCoreDialogs";
@@ -69,6 +71,12 @@ function QuoteChange({ value }: { value?: number | null }) {
       {kind === "unknown" ? "待核" : percent(value)}
     </span>
   );
+}
+
+function sealedIntradayBoard(board: ManualQuote["intraday_board"]) {
+  return board?.state === "sealed" || board?.state === "resealed"
+    ? board
+    : null;
 }
 
 function memberLabels(member: ManualMember, names: Map<string, string>) {
@@ -132,6 +140,8 @@ export function ManualMembers({
         {members.map((member) => {
           const quote = quotes.get(member.instrument_id);
           const observation = manualTime(quote?.sampled_at);
+          const quoteBoard = sealedIntradayBoard(quote?.quote_board);
+          const board = sealedIntradayBoard(quote?.intraday_board);
           const first = manualTime(quote?.first_positive_slot);
           const origin = `manual-member-chart-${member.instrument_id}`;
           return (
@@ -144,16 +154,29 @@ export function ManualMembers({
                 <span className="manual-core-member-groups">
                   {memberLabels(member, names) || "未分组"}
                 </span>
-                <div
-                  className="manual-core-stock-metric"
-                  aria-label={`最新留档 ${knownNumber(quote?.change_pct) ? percent(quote.change_pct) : "待核验"}`}
-                >
-                  <QuoteChange value={quote?.change_pct} />
+                <div className="manual-core-stock-metric">
+                  <span className="manual-core-quote-line">
+                    <QuoteChange value={quote?.change_pct} />
+                    {quoteBoard && (
+                      <SealedBoardBadge count={quoteBoard.board_count} />
+                    )}
+                  </span>
                   {observation && (
                     <small>
                       {observation}
                       {quote?.clock_quality === "batch_time_only" && " 批次"}
                     </small>
+                  )}
+                  {board && board.source_id !== quoteBoard?.source_id && (
+                    <span
+                      className="manual-core-board-observation"
+                      title={`板况 ${manualEvidenceTime(board.observed_at) || "时点待核"} · 来源 ${board.source_id}`}
+                    >
+                      <small>
+                        盘口 {manualTime(board.observed_at) || "时点待核"}
+                      </small>
+                      <SealedBoardBadge count={board.board_count} />
+                    </span>
                   )}
                 </div>
                 <span
@@ -282,29 +305,37 @@ export function ManualIntraday({
               <p>这个分组在该时段暂无股票报价档案。</p>
             ) : (
               <ul className="manual-core-archive-stocks">
-                {stockRows.map((item) => (
-                  <li key={item.instrument_id}>
-                    <div className="manual-core-stock">
-                      <strong>{item.name}</strong>
-                      <small>{item.instrument_id}</small>
-                      {item.reason && <small>{item.reason}</small>}
-                    </div>
-                    <QuoteChange value={item.change_pct} />
-                    <small>
-                      {manualEvidenceTime(item.sampled_at) || "时点待核"}
-                      {item.clock_quality === "batch_time_only" && " 批次"}
-                      {knownNumber(item.price) && ` · ${num(item.price)} 元`}
-                    </small>
-                    {item.source_sha256 && (
-                      <small
-                        className="manual-core-source"
-                        title={item.source_sha256}
-                      >
-                        来源指纹 {item.source_sha256.slice(0, 12)}…
+                {stockRows.map((item) => {
+                  const board = sealedIntradayBoard(item.intraday_board);
+                  return (
+                    <li key={item.instrument_id}>
+                      <div className="manual-core-stock">
+                        <strong>{item.name}</strong>
+                        <small>{item.instrument_id}</small>
+                        {item.reason && <small>{item.reason}</small>}
+                      </div>
+                      <span className="manual-core-quote-line">
+                        <QuoteChange value={item.change_pct} />
+                        {board && (
+                          <SealedBoardBadge count={board.board_count} />
+                        )}
+                      </span>
+                      <small>
+                        {manualEvidenceTime(item.sampled_at) || "时点待核"}
+                        {item.clock_quality === "batch_time_only" && " 批次"}
+                        {knownNumber(item.price) && ` · ${num(item.price)} 元`}
                       </small>
-                    )}
-                  </li>
-                ))}
+                      {item.source_sha256 && (
+                        <small
+                          className="manual-core-source"
+                          title={item.source_sha256}
+                        >
+                          来源指纹 {item.source_sha256.slice(0, 12)}…
+                        </small>
+                      )}
+                    </li>
+                  );
+                })}
               </ul>
             )}
           </div>
@@ -557,7 +588,10 @@ export function ManualClose({
       )}
       <ul className="manual-core-close-stocks" aria-label="逐股盘后事实">
         {closeMembers.map((member) => {
-          const board = closeBoards[member.close?.board_type || ""];
+          const boardType = member.close?.board_type;
+          const board = closeBoards[boardType || ""];
+          const closeSealed =
+            boardType === "sealed" || boardType === "limit_up";
           const slot = manualTime(member.first_positive_slot);
           const published = manualTime(member.close?.published_at);
           const pb = member.pullback;
@@ -585,16 +619,23 @@ export function ManualClose({
                   <>
                     <div>
                       <span>收盘</span>
-                      <QuoteChange value={member.close?.change_pct} />
+                      <span className="manual-core-quote-line">
+                        <QuoteChange value={member.close?.change_pct} />
+                        {closeSealed && (
+                          <SealedBoardBadge
+                            count={member.close?.board_count}
+                            fallback="收盘涨停"
+                          />
+                        )}
+                      </span>
                       {knownNumber(member.close?.price) && (
                         <small>{num(member.close.price)} 元</small>
                       )}
-                    </div>
-                    <div>
-                      <span>收盘板况</span>
-                      <strong className={board ? "" : "manual-core-warn"}>
-                        {board || "待核"}
-                      </strong>
+                      {!closeSealed && (
+                        <small className={board ? "" : "manual-core-warn"}>
+                          {board || "板况待核"}
+                        </small>
+                      )}
                     </div>
                     <div>
                       <span>留档回落</span>
@@ -627,8 +668,17 @@ export function ManualClose({
                 {intradayBoard && intradayBoards[intradayBoard.state] && (
                   <p>
                     {intradayBoards[intradayBoard.state]} ·{" "}
-                    {manualTime(intradayBoard.observed_at) || "时点待核"} · 来源{" "}
-                    {intradayBoard.source_id}
+                    {manualEvidenceTime(intradayBoard.observed_at) ||
+                      "时点待核"}{" "}
+                    · 来源 {intradayBoard.source_id}
+                    {sealedIntradayBoard(intradayBoard) &&
+                      intradayBoard.board_count != null && (
+                        <>
+                          {" "}
+                          ·{" "}
+                          <SealedBoardBadge count={intradayBoard.board_count} />
+                        </>
+                      )}
                   </p>
                 )}
                 {prior?.basis_date &&
@@ -644,8 +694,6 @@ export function ManualClose({
                   )}
                 <p>
                   收盘 · {published ? `发布于 ${published}` : "发布时间待核验"}
-                  {knownNumber(member.close?.board_count) &&
-                    ` · 板数 ${member.close.board_count}`}
                 </p>
                 {pb && (
                   <p>
