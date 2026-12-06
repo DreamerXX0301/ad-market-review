@@ -2,6 +2,7 @@ type Selection = {
   slot: string;
   snapshotId?: string;
   closingDate?: string;
+  retainObservation?: boolean;
 };
 
 const validDay = (value: string) => {
@@ -25,12 +26,15 @@ export function intradayChartSelection(
     published.includes(day) ||
     selection?.closingDate === day ||
     selection?.slot === "close";
-  if (closed) return { asOf: day };
-  if (!previousClose || !validDay(previousClose) || previousClose >= day)
+  if (closed && !selection?.retainObservation) return { asOf: day };
+  if (
+    !closed &&
+    (!previousClose || !validDay(previousClose) || previousClose >= day)
+  )
     return null;
   const snapshot = selection?.snapshotId;
   return {
-    asOf: previousClose,
+    asOf: closed ? day : previousClose!,
     ...(selection?.slot === "noon" && snapshot
       ? { noonSnapshotId: snapshot }
       : {}),

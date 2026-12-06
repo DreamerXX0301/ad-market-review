@@ -15,6 +15,7 @@ import { Empty, ErrorBox, Loading, Panel, Warning } from "../../components/UI";
 import CopyStockCode from "../../components/CopyStockCode";
 import BriefCard from "./IntradayBriefCard";
 import IntradayPageNavigation from "./IntradayPageNavigation";
+import IntradayMainline from "./IntradayMainline";
 import { intradayReadingProps } from "./intradayReadingNavigation";
 import type { IntradayReadingKey } from "./intradayReadingNavigation";
 export { default as BriefCard } from "./IntradayBriefCard";
@@ -123,7 +124,13 @@ const evidenceCount = (value: number | null | undefined, state: unknown) =>
 
 type OpenStock = (
   id: string,
-  context?: { slot: string; snapshotId?: string; closingDate?: string },
+  context?: {
+    slot: string;
+    snapshotId?: string;
+    closingDate?: string;
+    date?: string;
+    retainObservation?: boolean;
+  },
 ) => void;
 type StockHistoryScope = { date: string; slot: string };
 type MemberScope = StockHistoryScope & {
@@ -3495,7 +3502,9 @@ export default function IntradayObservation({
   const reload = result.reload;
   const job = view?.latest_job;
   const running = activeStatus(job?.status) || activeStatus(view?.state);
+  const [mainlineRefresh, setMainlineRefresh] = useState(0);
   function refresh() {
+    setMainlineRefresh((sequence) => sequence + 1);
     refreshedConflict.current = null;
     reload();
     if (slotPath) slotRead.reload();
@@ -3680,6 +3689,25 @@ export default function IntradayObservation({
         {job?.error_summary && !running && (
           <Warning>{job.error_summary}</Warning>
         )}
+        <IntradayMainline
+          date={date}
+          today={today}
+          slot={view ? selectedSlot : undefined}
+          snapshotId={sample?.id}
+          refresh={mainlineRefresh}
+          onBoard={selectDirection}
+          onStock={
+            onStock
+              ? (id, point) =>
+                  onStock(id, {
+                    date: point.date,
+                    slot: point.slot,
+                    snapshotId: point.snapshot_id,
+                    retainObservation: true,
+                  })
+              : undefined
+          }
+        />
         {slots.length > 0 && (
           <div
             className="intraday-timeline"

@@ -1,0 +1,120 @@
+.intraday-mainline {
+  margin-block: 0.75rem;
+  padding: 0.85rem 1rem;
+}
+.mainline-title,
+.mainline-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0.45rem 0.85rem;
+}
+.mainline-title h2 {
+  font-size: 1.05rem;
+  margin: 0;
+}
+.mainline-title small,
+.mainline-line small,
+.mainline-detail small {
+  color: var(--muted);
+}
+.mainline-direction {
+  border-block-start: 1px solid var(--border);
+  padding-block: 0.5rem;
+}
+.mainline-direction:first-of-type {
+  margin-block-start: 0.55rem;
+}
+.mainline-line {
+  display: grid;
+  align-items: baseline;
+  grid-template-columns:
+    minmax(6.5rem, 0.85fr) auto minmax(9rem, 1.55fr)
+    minmax(8rem, 1.3fr) minmax(8.5rem, 1fr);
+  gap: 0.35rem 0.7rem;
+}
+.mainline-phase {
+  white-space: nowrap;
+}
+.mainline-stocks {
+  display: flex;
+  gap: 0.25rem 0.6rem;
+  flex-wrap: wrap;
+}
+.mainline-link {
+  max-width: 100%;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--blue);
+  text-align: start;
+  font: inherit;
+  cursor: pointer;
+  overflow-wrap: anywhere;
+}
+.mainline-link:hover {
+  text-decoration: underline;
+}
+.mainline-name {
+  font-weight: 650;
+}
+.mainline-detail {
+  display: grid;
+  gap: 0.6rem;
+  padding-block: 0.7rem 0.4rem;
+  overflow-wrap: anywhere;
+}
+.mainline-detail p,
+.mainline-detail h4,
+.mainline-detail dl {
+  margin-block: 0;
+}
+.mainline-facts {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 15rem), 1fr));
+  gap: 0.5rem 1rem;
+}
+.mainline-facts dt {
+  color: var(--muted);
+}
+.mainline-facts dd {
+  margin-inline-start: 0;
+}
+.mainline-evidence {
+  padding-inline-start: 1.2rem;
+  margin-block: 0.4rem;
+}
+.mainline-evidence li {
+  margin-block: 0.45rem;
+}
+.mainline-evidence small {
+  display: block;
+}
+.mainline-rotation,
+.mainline-singles,
+.mainline-all {
+  margin-block-start: 0.5rem;
+}
+.mainline-singles ul {
+  padding: 0;
+  list-style: none;
+}
+.mainline-footer {
+  margin-block-start: 0.4rem;
+}
+.mainline-all input,
+.mainline-detail select {
+  max-width: 100%;
+}
+.intraday-mainline :is(button, summary, select, input):focus-visible {
+  outline: 2px solid var(--blue);
+  outline-offset: 2px;
+}
+@media (max-width: 760px) {
+  .mainline-line {
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+  .mainline-line > :nth-child(n + 3) {
+    grid-column: 1 / -1;
+  }
+}

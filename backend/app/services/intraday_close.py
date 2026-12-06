@@ -23,7 +23,7 @@ POOL_NAMES = {'limit_up': 'limitup', 'limit_break': 'breakpool', 'limit_down': '
 _source_projections = ChartReadCache(entries=16, bytes_limit=12 * 1024 * 1024)
 
 
-def _prices(root, generation, summary, days):
+def _prices(root, generation, summary, days, *, symbols=None):
     from app.analytics.market_storage import safe_object, verify_immutable_file
     from app.services.noon_prior_events import _file, _json, MAX_MANIFEST, MAX_PRICE_FILE, _day
 
@@ -49,10 +49,11 @@ def _prices(root, generation, summary, days):
             raise ValueError('收盘行情对象不覆盖指定交易日')
         price_path = safe_object(root, part['object_key'])
         verify_immutable_file(price_path, digest, size)
-        key = ('prices', price_path, digest, tuple(wanted))
+        symbol_key = tuple(sorted(symbols)) if symbols is not None else None
+        key = ('prices', price_path, digest, tuple(wanted), symbol_key)
         projection = _source_projections.read(key)
         if projection is None:
-            projection = _price_rows(price_path, wanted)
+            projection = _price_rows(price_path, wanted, symbols=symbol_key)
             verify_immutable_file(price_path, digest, size)
             _source_projections.remember(key, projection)
         output.update(projection)
@@ -60,12 +61,15 @@ def _prices(root, generation, summary, days):
     return output, manifest_sha, hashes
 
 
-def _price_rows(path, wanted):
+def _price_rows(path, wanted, *, symbols=None):
     metadata = pq.ParquetFile(path).metadata
     if metadata.num_rows > 500000 or metadata.num_row_groups > 128:
         raise ValueError('收盘行情对象超过有界读取预算')
     columns = ['instrument_id', 'date', 'open', 'high', 'low', 'close', 'volume', 'amount', 'source', 'price_basis']
-    rows = pq.read_table(path, columns=columns, filters=[('date', 'in', wanted)]).to_pylist()
+    filters = [('date', 'in', wanted)]
+    if symbols is not None:
+        filters.append(('instrument_id', 'in', symbols))
+    rows = pq.read_table(path, columns=columns, filters=filters).to_pylist()
     if len(rows) > MAX_QUOTES:
         raise ValueError('收盘两日股票报价超过读取预算')
     ids = Counter((row.get('date'), row.get('instrument_id')) for row in rows)
@@ -111,7 +115,7 @@ def _action_days(root, generation, summary, symbols):
         return None, None  # Missing evidence is not proof of no actions.
 
 
-def closing_data(day, generation, *, allow_missing_pool=False):
+def closing_data(day, generation, *, allow_missing_pool=False, with_names=False):
     """Private shared source context: complete current quotes and three dated pools."""
     from app.core import published_dir
     from app.analytics.market_storage import safe_object, load_reference
@@ -137,8 +141,16 @@ def closing_data(day, generation, *, allow_missing_pool=False):
                                 for row in selected.values())
                 or sum(row['bytes'] for row in selected.values()) > MAX_REFERENCE):
             raise ValueError('收盘原代际成员及日历超过有界资料预算')
-        reference = load_reference(path, document={'storage_version': descriptor['storage_version'],
-                                                  'fields': selected, 'indices': {}})
+        selected_descriptor = {'storage_version': descriptor['storage_version'], 'fields': selected, 'indices': {}}
+        master_columns = descriptor.get('master_columns')
+        if with_names and isinstance(master_columns, dict) and isinstance(master_columns.get('columns'), dict):
+            keys = master_columns.get('keys')
+            name = master_columns['columns'].get('name')
+            name_ref = name.get('reference') if isinstance(name, dict) else None
+            if all(isinstance(item, dict) and type(item.get('bytes')) is int
+                   and 0 < item['bytes'] <= 1024 * 1024 for item in (keys, name_ref)):
+                selected_descriptor['master_columns'] = {'keys': keys, 'columns': {'name': name}}
+        reference = load_reference(path, document=selected_descriptor)
     else:
         reference = descriptor
     calendar = reference.get('calendar')

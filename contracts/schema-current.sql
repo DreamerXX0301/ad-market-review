@@ -53,6 +53,7 @@
 -- 050_core_observation_alerts.sql sha256=17eca070f201eb023c123941581a09343232bdb42acb0fbc1e910fc23f95cdae
 -- 051_core_observation_auction.sql sha256=3b38a193c337e857b860975e6d110a7007065d4eb8a68964ae5c1b2cb46fdc1c
 -- 052_tracking_level_prune.sql sha256=a5b6b3d942324bf45489cab09ff99d61c75748082967dd28064c4b9c102e07e5
+-- 053_intraday_mainline.sql sha256=f3dacef140dee21dbefadd2517340a61e475bfff625064339559c0c12a2d3bdb
 PRAGMA foreign_keys=ON;
 PRAGMA recursive_triggers=ON;
 BEGIN IMMEDIATE;
@@ -470,6 +471,49 @@ CREATE TABLE intraday_core_sample (
     slot_key TEXT NOT NULL,
     payload_json TEXT NOT NULL CHECK(json_valid(payload_json) AND length(payload_json) <= 8192),
     PRIMARY KEY(trade_date, instrument_id, slot_key)
+) STRICT;
+
+CREATE TABLE intraday_mainline_direction (
+    version TEXT NOT NULL,
+    trade_date TEXT NOT NULL,
+    ordinal INTEGER NOT NULL,
+    topic_key TEXT NOT NULL,
+    topic_name TEXT NOT NULL,
+    round_id TEXT NOT NULL,
+    status TEXT NOT NULL,
+    sort_score REAL NOT NULL,
+    event_count INTEGER NOT NULL,
+    participants_sha256 TEXT REFERENCES intraday_mainline_participants(content_sha256),
+    payload_gzip BLOB NOT NULL,
+    content_sha256 TEXT NOT NULL CHECK (length(content_sha256)=64),
+    PRIMARY KEY (version, topic_key, trade_date, ordinal),
+    FOREIGN KEY (version, trade_date, ordinal)
+        REFERENCES intraday_mainline_frame(version, trade_date, ordinal) ON DELETE CASCADE
+) STRICT;
+
+CREATE TABLE intraday_mainline_frame (
+    version TEXT NOT NULL,
+    trade_date TEXT NOT NULL,
+    ordinal INTEGER NOT NULL,
+    slot TEXT NOT NULL,
+    source_id TEXT NOT NULL,
+    source_sha256 TEXT NOT NULL CHECK (length(source_sha256)=64),
+    available_at TEXT,
+    recorded_at_ms INTEGER NOT NULL,
+    payload_json TEXT NOT NULL CHECK (json_valid(payload_json)),
+    content_sha256 TEXT NOT NULL CHECK (length(content_sha256)=64),
+    PRIMARY KEY (version, trade_date, ordinal),
+    UNIQUE (version, trade_date, slot)
+) STRICT;
+
+CREATE TABLE intraday_mainline_membership (
+    content_sha256 TEXT PRIMARY KEY CHECK (length(content_sha256)=64),
+    payload_json TEXT NOT NULL CHECK (json_valid(payload_json))
+) STRICT;
+
+CREATE TABLE intraday_mainline_participants (
+    content_sha256 TEXT PRIMARY KEY CHECK (length(content_sha256)=64),
+    payload_gzip BLOB NOT NULL
 ) STRICT;
 
 CREATE TABLE intraday_monitor_baseline (
@@ -1507,6 +1551,12 @@ CREATE INDEX core_observation_sample_instrument ON core_observation_sample(instr
 CREATE INDEX core_observation_session_plan_day ON core_observation_session_plan(session_date,published_at_ms DESC,snapshot_id);
 
 CREATE INDEX core_observation_snapshot_day ON core_observation_snapshot(trade_date,published_at_ms DESC,snapshot_id);
+
+CREATE INDEX intraday_mainline_latest_directions
+    ON intraday_mainline_direction(version, trade_date, ordinal);
+
+CREATE INDEX intraday_mainline_participant_refs
+    ON intraday_mainline_direction(participants_sha256) WHERE participants_sha256 IS NOT NULL;
 
 CREATE INDEX intraday_monitor_event_day ON intraday_monitor_event(trade_date DESC,last_seen_at_ms DESC,event_id);
 
