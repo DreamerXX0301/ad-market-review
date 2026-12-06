@@ -326,8 +326,8 @@ type EventLink = Scope & {
 type BoardAction = (code: string, origin: HTMLButtonElement) => void;
 type EventAction = (
   event: MouseEvent<HTMLAnchorElement>,
-  item: DayEvent,
-  from: "priority" | "day",
+  item: Parameters<typeof eventLink>[0],
+  from: "priority" | "day" | "activity",
 ) => void;
 type FrameSelection = { slot?: string; snapshotId?: string };
 type Mode = "priority" | "all" | "early" | "day";
@@ -1708,14 +1708,25 @@ function TrackingArchives({
 function ActivityProof({
   label,
   proof,
+  onEvent,
 }: {
   label: string;
   proof: ActivityEvidence;
+  onEvent: EventAction;
 }) {
   const priorRound = proof.earlier_round_id;
+  const earlier = priorRound
+    ? { ...proof, at: proof.earlier, round_id: priorRound }
+    : null;
+  const linkProps = (item: Parameters<typeof eventLink>[0]) => ({
+    className: "mainline-origin-link",
+    href: eventHref(eventLink(item)),
+    onClick: (event: MouseEvent<HTMLAnchorElement>) =>
+      onEvent(event, item, "activity"),
+  });
   return (
     <div className="mainline-activity-proof">
-      <a className="mainline-origin-link" href={eventHref(eventLink(proof))}>
+      <a {...linkProps(proof)}>
         {label} · {pointAt(proof.at)} · {proof.independent_count} 只独立响应
         <ArrowUpRight size={13} aria-hidden="true" />
       </a>
@@ -1723,13 +1734,8 @@ function ActivityProof({
         {proof.topic.source}/{proof.topic.code}
       </small>
       <small>
-        {priorRound ? (
-          <a
-            className="mainline-origin-link"
-            href={eventHref(
-              eventLink({ ...proof, at: proof.earlier, round_id: priorRound }),
-            )}
-          >
+        {earlier ? (
+          <a {...linkProps(earlier)}>
             前置核验 · {pointAt(proof.earlier)}
             <ArrowUpRight size={13} aria-hidden="true" />
           </a>
@@ -1741,11 +1747,7 @@ function ActivityProof({
         <small>
           关联来源{" "}
           {proof.related.map((row) => (
-            <a
-              key={row.topic.key}
-              className="mainline-origin-link"
-              href={eventHref(eventLink({ ...row, at: proof.at }))}
-            >
+            <a key={row.topic.key} {...linkProps({ ...row, at: proof.at })}>
               {row.topic.name}（{row.topic.source}/{row.topic.code}）
             </a>
           ))}
@@ -1755,7 +1757,13 @@ function ActivityProof({
   );
 }
 
-function ActivityDirection({ row }: { row: Activity["items"][number] }) {
+function ActivityDirection({
+  row,
+  onEvent,
+}: {
+  row: Activity["items"][number];
+  onEvent: EventAction;
+}) {
   return (
     <li>
       <details className="mainline-activity-entry">
@@ -1781,10 +1789,11 @@ function ActivityDirection({ row }: { row: Activity["items"][number] }) {
           />
         </summary>
         <div className="mainline-activity-origins">
-          <ActivityProof label="首次活跃" proof={row.first} />
+          <ActivityProof label="首次活跃" proof={row.first} onEvent={onEvent} />
           <ActivityProof
             label={row.first_repeat ? "首次复现" : "本日延续"}
             proof={row.latest}
+            onEvent={onEvent}
           />
         </div>
       </details>
@@ -1795,9 +1804,11 @@ function ActivityDirection({ row }: { row: Activity["items"][number] }) {
 function ActivitySummary({
   activity,
   covered,
+  onEvent,
 }: {
   activity: Activity;
   covered: boolean;
+  onEvent: EventAction;
 }) {
   if (activity.state === "pending")
     return (
@@ -1833,7 +1844,7 @@ function ActivitySummary({
       {!!representatives.length && (
         <ul className="mainline-activity-list" aria-label="首次复现代表">
           {representatives.map((row) => (
-            <ActivityDirection key={row.id} row={row} />
+            <ActivityDirection key={row.id} row={row} onEvent={onEvent} />
           ))}
         </ul>
       )}
@@ -1845,7 +1856,7 @@ function ActivitySummary({
           </summary>
           <ul className="mainline-activity-list">
             {[...first.values()].map((row) => (
-              <ActivityDirection key={row.id} row={row} />
+              <ActivityDirection key={row.id} row={row} onEvent={onEvent} />
             ))}
           </ul>
         </details>
@@ -1855,7 +1866,7 @@ function ActivitySummary({
           <summary>同窗口延续（{later.length}）</summary>
           <ul className="mainline-activity-list">
             {later.map((row) => (
-              <ActivityDirection key={row.id} row={row} />
+              <ActivityDirection key={row.id} row={row} onEvent={onEvent} />
             ))}
           </ul>
         </details>
@@ -1967,6 +1978,7 @@ function MainlineFrame({
               <ActivitySummary
                 activity={data.activity}
                 covered={data.state === "available"}
+                onEvent={onEvent}
               />
             )}
           </section>
@@ -2081,8 +2093,9 @@ export default function IntradayMainline({
     | (FrameSelection & {
         element: HTMLAnchorElement;
         scroll: { owner: HTMLElement | Window; top: number };
-        from: "priority" | "day";
+        from: Parameters<EventAction>[2];
         topicName: string;
+        sourceHash?: string;
       })
     | null
   >(null);
@@ -2143,7 +2156,10 @@ export default function IntradayMainline({
 
   const followLink = useEffectEvent(() => {
     const link = readMainlineLink(date);
-    if (!link) return;
+    if (!link) {
+      if (origin.current?.sourceHash === window.location.hash) restoreFrame();
+      return;
+    }
     origin.current = null;
     setInitialDeepLink(link.kind !== "evidence");
     setDrill(link);
@@ -2172,12 +2188,9 @@ export default function IntradayMainline({
     }
   }, [drill]);
 
-  function openEvent(
-    event: MouseEvent<HTMLAnchorElement>,
-    item: DayEvent,
-    from: "priority" | "day",
-  ) {
+  const openEvent: EventAction = (event, item, from) => {
     if (
+      item.at.date !== date ||
       event.button !== 0 ||
       event.ctrlKey ||
       event.metaKey ||
@@ -2188,6 +2201,7 @@ export default function IntradayMainline({
     event.preventDefault();
     const element = event.currentTarget;
     const owner = noonReadingScrollOwner(element);
+    const link = eventLink(item);
     origin.current = {
       slot,
       snapshotId,
@@ -2198,19 +2212,33 @@ export default function IntradayMainline({
       },
       from,
       topicName: item.topic.name,
+      sourceHash: from === "activity" ? window.location.hash : undefined,
     };
-    const link = eventLink(item);
+    if (from === "activity")
+      window.history.pushState(window.history.state, "", eventHref(link));
     setDrill(link);
     onSlot(link.slot);
-  }
+  };
 
-  function returnFromEvent() {
+  function restoreFrame() {
     const from = origin.current;
     restore.current = { origin: from };
     origin.current = null;
     setDrill(null);
     clearMainlineLink(date);
     if (from?.slot) onSlot(from.slot);
+  }
+
+  function returnFromEvent() {
+    if (
+      origin.current?.sourceHash &&
+      drill &&
+      location.hash === eventHref(drill)
+    ) {
+      window.history.back();
+      return;
+    }
+    restoreFrame();
   }
 
   function manualSlot(value: string) {
