@@ -222,6 +222,10 @@ export function CoreFrozenEvidence({
   children?: ReactNode;
 }) {
   const { auction, intraday, next, setup } = item;
+  const frozenJudgment = primaryJudgmentFor(
+    item.basis_candidate,
+    item.quote.date,
+  );
   const pressure = record(setup?.pressure);
   const defense = record(setup?.defense);
   const minute = coreMinuteReading(item, sampling, date);
@@ -232,6 +236,11 @@ export function CoreFrozenEvidence({
         <p>{item.reason}</p>
         {corePublishedTime(publishedAt) && (
           <p>发布于 {corePublishedTime(publishedAt)}（北京时间）</p>
+        )}
+        {frozenJudgment?.basis_date === item.quote.date && (
+          <div className="core-frozen-conditions">
+            <CoreJudgmentConditions judgment={frozenJudgment} />
+          </div>
         )}
         {boardLabels[item.board_state || ""] && (
           <p>

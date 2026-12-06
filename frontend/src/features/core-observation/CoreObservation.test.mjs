@@ -1785,9 +1785,8 @@ assert.match(
   /另有 1 只缺依据日行情已折叠.*测试数据：依据日停牌/,
 );
 
-const { CoreJudgmentConditions, coreMinuteReading } = await load(
-  "./CoreObservationOverview.tsx",
-);
+const { CoreFrozenEvidence, CoreJudgmentConditions, coreMinuteReading } =
+  await load("./CoreObservationOverview.tsx");
 const basisDay = "2026-11-18";
 const sharedJudgment = {
   ...nextSystemItem.primary_judgment,
@@ -1796,14 +1795,14 @@ const sharedJudgment = {
   key_condition: {
     ...nextSystemItem.primary_judgment.key_condition,
     price: 18.45,
-    reference_date: basisDay,
-    text: "完整收盘高于18.45元，保留观察。",
+    reference_date: "2026-11-17",
+    text: "后续完整收盘继续高于18.45元，保留本轮修复保持观察。",
   },
   invalidation: {
     ...nextSystemItem.primary_judgment.invalidation,
     price: 18.45,
-    reference_date: basisDay,
-    text: "完整收盘等于或低于18.45元，判断失效。",
+    reference_date: "2026-11-17",
+    text: "后续完整收盘回到18.45元及以下，取消本轮修复保持判断；旧失败仍留档。",
   },
 };
 const merged = visibleText(
@@ -1886,19 +1885,67 @@ assert.doesNotMatch(
 );
 
 const afterClose = structuredClone(overview);
+const missingCondition = {
+  state: "unavailable",
+  price: null,
+  reference_date: null,
+  confirmation: "evidence_required",
+  text: "补齐同日完整日线后重评。",
+};
 afterClose.items[0].next = {
   state: "calendar_unknown",
-  close: { date: day, price: 19.2, change_pct: 3 },
-  judgment: { ...sharedJudgment, basis_date: day },
+  close: { date: day, price: 18.18, change_pct: -2.68 },
+  judgment: {
+    ...sharedJudgment,
+    basis_date: day,
+    scenario: "unverified",
+    label: "待核验",
+    reason: "当日收盘走弱，承接待核。",
+    key_condition: missingCondition,
+    invalidation: missingCondition,
+  },
+  conditional: null,
 };
 const closed = visibleText(
   renderWorkspace({ ...layoutView, kind: "daily_close", overview: afterClose }),
 );
 assert.match(
   closed,
-  /前日冻结样本.*名单样本0.*名单样本3.*当日收盘结果.*19\.20 元/,
+  /前日冻结样本.*名单样本0.*名单样本3.*当日收盘结果.*18\.18 元/,
 );
-assert.doesNotMatch(closed, /等待正式收盘/);
+assert.doesNotMatch(closed, /等待正式收盘|18\.45/);
+
+const evidenceSections = (item) =>
+  Array.from(
+    render(CoreFrozenEvidence, { item, date: day }).matchAll(
+      /<section>(.*?)<\/section>/gs,
+    ),
+    ([, body]) => visibleText(body),
+  );
+const [frozenBasis, , , formalClose] = evidenceSections(afterClose.items[0]);
+assert.match(
+  frozenBasis,
+  /2026-11-18 冻结名单依据.*完整收盘参照 · 18\.45 元.*2026-11-17 形成/,
+);
+assert.equal(frozenBasis.match(/18\.45/g).length, 1);
+assert.match(
+  frozenBasis,
+  /后续完整收盘继续高于此价，保留本轮修复保持观察。.*后续完整收盘回到此价及以下，取消本轮修复保持判断；旧失败仍留档。/,
+);
+assert.doesNotMatch(frozenBasis, /18\.18/);
+assert.match(
+  formalClose,
+  /2026-11-19 当日正式收盘结果.*18\.18 元.*当日收盘走弱，承接待核。/,
+);
+assert.doesNotMatch(formalClose, /18\.45|取消本轮修复保持判断/);
+const [priorToClose] = evidenceSections(rosterStock);
+assert.match(priorToClose, /18\.45 元.*保留本轮修复保持观察/);
+const [missingFrozenBasis] = evidenceSections({
+  ...afterClose.items[0],
+  basis_candidate: candidate,
+});
+assert.doesNotMatch(missingFrozenBasis, /18\.45|18\.18|完整收盘参照/);
+
 const absent = visibleText(
   renderWorkspace({
     ...layoutView,

@@ -256,17 +256,18 @@
 }
 
 .core-watch-next .core-shared-condition,
-.core-watch-next > div:has(> small) {
+.core-watch-next > div:has(> small),
+.core-frozen-conditions > div {
   display: grid;
   gap: 2px;
   margin-top: 5px;
 }
 
-.core-watch-next .core-shared-condition small {
+:is(.core-watch-next, .core-frozen-conditions) .core-shared-condition small {
   color: var(--muted);
 }
 
-.core-watch-next .core-shared-condition strong {
+:is(.core-watch-next, .core-frozen-conditions) .core-shared-condition strong {
   font-variant-numeric: tabular-nums;
 }
 
