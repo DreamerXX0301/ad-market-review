@@ -4019,6 +4019,7 @@ export function StockDrawer({
               instrumentId={id}
               asOf={asOf || detailData?.data_date}
               isIndex={meta.kind === "index"}
+              showDatedLabels={navigation?.scopeKey.startsWith("core-observation:")}
             />
           )}
           <div className="entry-header-actions">

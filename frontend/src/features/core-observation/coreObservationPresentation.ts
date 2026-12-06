@@ -125,7 +125,7 @@ export function candidateStage(candidate: Candidate) {
 
 export type CoreTone = "positive" | "negative" | "caution" | "unknown" | "info";
 export type CorePoolStatus =
-  "all" | "focus" | "candidate" | "risk" | "insufficient";
+  "all" | "focus" | "candidate" | "risk" | "insufficient" | "archived";
 export function attentionAssessment(candidate: Candidate) {
   const value = record(candidate.attention_assessment);
   const assessment = text(value.state)
@@ -200,6 +200,7 @@ export function focusedCandidates(candidates: Candidate[], limit = 5) {
     .slice(0, limit);
 }
 export function attentionMatches(candidate: Candidate, status: CorePoolStatus) {
+  if (status === "archived") return candidate.lifecycle === "archived";
   return (
     status === "all" ||
     (status === "focus"

@@ -1,38 +1,39 @@
-import { useId, useRef, useState } from "react";
+import { useId, useLayoutEffect, useRef, useState } from "react";
 import type { ReactNode } from "react";
-import { ChevronDown } from "lucide-react";
+import { ArrowLeft, ArrowUpRight, ChevronRight } from "lucide-react";
+import { useApi } from "../../lib/api";
+import { verifiedCoreAlertResponse } from "./coreAlertPresentation";
+import type { CoreAlertNavigationTarget } from "./coreAlertPresentation";
 import { num, percent } from "../../lib/format";
+import { primaryJudgmentFor } from "./corePrimaryJudgment";
 import { CoreStatusMark } from "./CoreSemanticText";
 import { finite, record, rows, text } from "./coreObservationPresentation";
 import type {
   CoreObservationOverview as Overview,
+  CoreRecord,
   CoreOverviewItem,
   CorePrimaryJudgment,
 } from "./coreObservationApi";
 
-const columns = [
-  "上一交易日候选",
-  "09:25 竞价对照",
-  "盘中承接或突破",
-  "下一交易日核验",
-];
 const boardLabels: Record<string, string> = {
   sealed: "正式封板",
   broken: "正式炸板",
   limit_down: "正式跌停",
-  none: "当日无正式涨跌停或炸板",
 };
 const nextLabels = {
-  waiting_close: "待正式收盘",
-  missing_projection: "正式收盘已发布 · 核心条件缺档",
+  waiting_close: "当日正式收盘暂缺",
+  missing_projection: "正式收盘已发布 · 核心结果缺档",
   missing_quote: "本股正式收盘报价缺档",
-  calendar_unknown: "下一交易日待核验",
-  ready: "按同日正式收盘复核",
+  suspended: "已核实当日全天停牌",
+  calendar_unknown: "当日收盘已发布 · 下一交易日待核",
+  ready: "当日收盘已发布",
 };
 const compactShared: Partial<Record<CorePrimaryJudgment["scenario"], string>> =
   {
-    repair_holding: "完整收盘高于此价保留，等于或低于此价失效",
-    strength_continuation: "完整收盘高于此价保留，等于或低于此价失效",
+    repair_holding:
+      "完整收盘 > 此价，保留本轮修复观察。≤ 此价，取消本轮修复保持判断。",
+    strength_continuation:
+      "完整收盘 > 此价，保留突破延续观察。≤ 此价，取消本轮突破保持判断并重评。",
     risk_defense: "连续两日收盘均高于此价与同锚 MA10，才重评风险",
     stabilization_watch:
       "低点守住此价且收盘改善，保留观察。低点再跌破此价，取消观察",
@@ -44,6 +45,7 @@ const chinaClock = new Intl.DateTimeFormat("zh-CN", {
   day: "2-digit",
   hour: "2-digit",
   minute: "2-digit",
+  second: "2-digit",
   hourCycle: "h23",
 });
 
@@ -76,7 +78,11 @@ export function CoreJudgmentConditions({
   const holding = ["repair_holding", "strength_continuation"].includes(
     judgment.scenario,
   );
-  const shared = finite(key.price) && key.price === defense.price;
+  const shared =
+    finite(key.price) &&
+    key.price === defense.price &&
+    key.reference_date === defense.reference_date &&
+    key.confirmation === defense.confirmation;
   const compactText = compact ? compactShared[judgment.scenario] : undefined;
   if (shared) {
     const withoutPrice = (value: string) =>
@@ -88,8 +94,9 @@ export function CoreJudgmentConditions({
     return (
       <div className="core-shared-condition">
         <strong>
-          {holding ? "保持 / 失效" : "观察 / 证伪"} · {num(key.price)} 元
+          {holding ? "完整收盘参照" : "观察 / 证伪参照"} · {num(key.price)} 元
         </strong>
+        {key.reference_date && <small>{key.reference_date} 形成</small>}
         {compactText ? (
           <span>{compactText}</span>
         ) : (
@@ -139,313 +146,564 @@ export function CoreJudgmentConditions({
   );
 }
 
-function OverviewRow({
+export function corePublishedTime(stamp: unknown) {
+  return finite(stamp) &&
+    stamp > 0 &&
+    Number.isFinite(new Date(stamp).getTime())
+    ? chinaClock.format(stamp)
+    : "";
+}
+
+function rosterGaps(overview: Overview) {
+  const { items, next_trade_date } = overview;
+  return [
+    items.length > 0 && items.every((item) => item.auction.state === "no_plan")
+      ? "缺冻结竞价参考"
+      : "",
+    items.length > 0 &&
+    items.every((item) => item.next.state === "waiting_close")
+      ? "当日正式收盘暂缺"
+      : "",
+    !next_trade_date ? "下一交易日待核" : "",
+  ].filter(Boolean);
+}
+
+export function coreMinuteReading(
+  item: CoreOverviewItem,
+  sampling?: CoreRecord,
+  date?: string,
+) {
+  const { intraday } = item;
+  if (item.next.state === "suspended")
+    return { label: "已核实当日全天停牌", tone: "unknown" } as const;
+  if (intraday.state === "invalidated")
+    return { label: intraday.label, tone: "negative" } as const;
+  if (intraday.confirmation)
+    return { label: intraday.label, tone: "info" } as const;
+  if (intraday.state === "review")
+    return { label: intraday.label, tone: "caution" } as const;
+  if (intraday.state === "watching")
+    return { label: "有可比采样 · 尚无确认", tone: "info" } as const;
+
+  const samples = rows(sampling?.samples).filter((sample) => {
+    const quote = record(sample.quote);
+    return (
+      quote.instrument_id === item.instrument_id && quote.trade_date === date
+    );
+  });
+  if (samples.length)
+    return { label: "有本股采样 · 匹配证据不足", tone: "caution" } as const;
+
+  const execution = record(sampling?.execution);
+  if (
+    execution.succeeded_batch_count === 0 &&
+    execution.partial_batch_count === 0 &&
+    finite(execution.failed_batch_count) &&
+    execution.failed_batch_count > 0
+  )
+    return {
+      label: "有采样失败回执 · 本股暂无可核采样",
+      tone: "caution",
+    } as const;
+  return { label: "本股未见匹配采样", tone: "unknown" } as const;
+}
+
+export function CoreFrozenEvidence({
   item,
   date,
-  open,
-  onToggle,
+  publishedAt,
+  sampling,
   children,
 }: {
   item: CoreOverviewItem;
   date: string;
-  open: boolean;
-  onToggle: () => void;
+  publishedAt?: number | null;
+  sampling?: CoreRecord;
   children?: ReactNode;
 }) {
-  const id = useId();
-  const trigger = useRef<HTMLButtonElement>(null);
   const { auction, intraday, next, setup } = item;
-  const normalRatio = setup?.normal_volume_ratio;
   const pressure = record(setup?.pressure);
   const defense = record(setup?.defense);
-  const board = item.board_state ? boardLabels[item.board_state] : "";
-  const historicalReference =
-    auction.reference_state === "historical_reference" &&
-    finite(auction.lower_pct) &&
-    finite(auction.upper_pct);
+  const minute = coreMinuteReading(item, sampling, date);
   return (
-    <li className="core-overview-item" data-open={open}>
-      <div className="core-overview-grid">
-        <div className="core-overview-cell">
-          <span className="core-overview-mobile-label">
-            {columns[0]} · {item.quote.date}
-          </span>
-          <div className="core-overview-name">
-            <button
-              type="button"
-              ref={trigger}
-              aria-expanded={open}
-              aria-controls={id}
-              aria-label={`${item.name} ${item.instrument_id} · 依据与图表`}
-              onClick={onToggle}
-            >
-              {item.name} <ChevronDown size={15} aria-hidden="true" />
-            </button>
-            <span>{item.instrument_id}</span>
-          </div>
-          <Quote price={item.quote.price} pct={item.quote.change_pct} />
-          <strong>{text(setup?.label) || item.label}</strong>
-          {finite(normalRatio) ? (
-            <span>较一字段前常态交易日中位成交量 {num(normalRatio)} 倍</span>
-          ) : setup?.kind === "pullback_levels" ? (
-            <>
-              <span>
-                前高 {num(pressure.price)} 元 · 防守 {num(defense.price)} 元
-              </span>
-              <small>{text(setup.breakout_status)}</small>
-            </>
-          ) : (
-            <span className="core-overview-reason">{item.reason}</span>
-          )}
-          {board && item.board_state !== "none" && (
-            <small>
-              {board}
-              {item.board_count === 1
-                ? " · 首板"
-                : item.board_count
-                  ? ` · ${item.board_count}连板`
-                  : ""}
-            </small>
-          )}
-        </div>
-        <div className="core-overview-cell">
-          <span className="core-overview-mobile-label">
-            {columns[1]} · {date}
-          </span>
-          <CoreStatusMark
-            tone={
-              auction.state === "compared"
-                ? "info"
-                : auction.state === "not_comparable"
-                  ? "caution"
-                  : "unknown"
-            }
-          >
-            {auction.label}
-          </CoreStatusMark>
-          {finite(auction.price) && (
-            <Quote price={auction.price} pct={auction.change_pct} />
-          )}
-          {historicalReference ? (
-            <small>
-              同股同类参考 {percent(auction.lower_pct)} 至{" "}
-              {percent(auction.upper_pct)} · {auction.sample_count} 例
-            </small>
-          ) : (
-            auction.plan_id && (
-              <small>
-                同股同类历史样本 {auction.sample_count} 例 · 区间待核
-              </small>
-            )
-          )}
-          {auction.generated_date === date && <small>当日盘前冻结</small>}
-          {auction.reason && <small>{auction.reason}</small>}
-        </div>
-        <div className="core-overview-cell">
-          <span className="core-overview-mobile-label">
-            {columns[2]} · {date}
-          </span>
-          <CoreStatusMark
-            tone={
-              intraday.state === "invalidated"
-                ? "negative"
-                : intraday.state === "watching"
-                  ? "info"
-                  : intraday.state === "review"
-                    ? "caution"
-                    : "unknown"
-            }
-          >
-            {intraday.label}
-          </CoreStatusMark>
-          {finite(intraday.price) && (
-            <span>
-              {intraday.slot}{" "}
-              {intraday.clock_quality === "batch_time_only"
-                ? "采样档"
-                : "报价档"}{" "}
-              · <Quote price={intraday.price} pct={intraday.change_pct} />
-            </span>
-          )}
-          {intraday.reference && (
-            <small>
-              {intraday.reference.source} {num(intraday.reference.price)} 元
-              {intraday.confirmed_window &&
-                ` · ${intraday.confirmed_window} 两档核验`}
-            </small>
-          )}
-          {intraday.reason && <small>{intraday.reason}</small>}
-        </div>
-        <div className="core-overview-cell">
-          <span className="core-overview-mobile-label">
-            {columns[3]}
-            {next.date && ` · ${next.date}`}
-          </span>
-          <CoreStatusMark tone={next.state === "ready" ? "info" : "unknown"}>
-            {nextLabels[next.state]}
-          </CoreStatusMark>
-          {next.close && (
-            <span>
-              {next.close.date} 收盘 ·{" "}
-              <Quote price={next.close.price} pct={next.close.change_pct} />
-            </span>
-          )}
-          {next.judgment && (
-            <CoreJudgmentConditions judgment={next.judgment} compact />
-          )}
-          {next.conditional && (
-            <details className="core-overview-conditional">
-              <summary>{item.quote.date} 条件预案</summary>
-              <CoreJudgmentConditions judgment={next.conditional} compact />
-            </details>
-          )}
-        </div>
-      </div>
-      <div id={id} hidden={!open} className="core-overview-evidence">
-        {open && (
-          <>
-            <div className="core-overview-evidence-heading">
-              <strong>
-                {item.name} · {date} 观察证据
-              </strong>
-              <button
-                type="button"
-                className="core-text-button"
-                onClick={() => {
-                  onToggle();
-                  trigger.current?.focus();
-                }}
-              >
-                收起并返回候选
-              </button>
-            </div>
-            <ul>
-              <li>
-                {item.quote.date} 正式收盘依据 · {item.reason}
-              </li>
-              {finite(item.volume_ratio_median5) && (
-                <li>
-                  依据日前 5 个交易日成交量中位数口径 ·{" "}
-                  {num(item.volume_ratio_median5)} 倍
-                </li>
-              )}
-              {setup?.kind === "board_divergence" && (
-                <li>
-                  可比常态交易日 ·{" "}
-                  {rows(setup.normal_days)
-                    .map(
-                      (row) =>
-                        `${text(row.date)} ${num(row.volume_shares, 0)} 股`,
-                    )
-                    .join("、")}
-                </li>
-              )}
-              {setup?.kind === "pullback_levels" && (
-                <li>
-                  前高形成 {text(pressure.date)} · 防守位形成{" "}
-                  {text(defense.date)} · {text(setup.breakout_status)}
-                </li>
-              )}
-              {auction.generated_at_ms && (
-                <li>
-                  竞价参考冻结于 {chinaClock.format(auction.generated_at_ms)}
-                  （北京时间） · {auction.plan_id}
-                </li>
-              )}
-              {auction.source_snapshot_id && (
-                <li>
-                  终态来源 {auction.source_snapshot_id} · SHA{" "}
-                  {auction.source_sha256}
-                </li>
-              )}
-              {intraday.sample_id && (
-                <li>
-                  5 分钟计划 {intraday.session_plan_id} · 采样{" "}
-                  {intraday.sample_id} · SHA {intraday.source_sha256}
-                </li>
-              )}
-              {intraday.confirmation && (
-                <li>
-                  收口证据 ·{" "}
-                  {rows(intraday.confirmation.windows)
-                    .map(
-                      (window) =>
-                        `${text(window.window_end)} ${num(window.close_5m)} 元`,
-                    )
-                    .join("、")}
-                </li>
-              )}
-              {board && <li>正式板况 · {board}</li>}
-              {next.snapshot_id && <li>同日正式收盘投影 {next.snapshot_id}</li>}
-            </ul>
-            {next.judgment && (
-              <details className="core-overview-conditional">
-                <summary>{next.basis_date} 收盘核验条件</summary>
-                <CoreJudgmentConditions judgment={next.judgment} />
-              </details>
-            )}
-            {children}
-          </>
+    <div className="core-evidence-sections">
+      <section>
+        <h3>{item.quote.date} 冻结名单依据</h3>
+        <p>{item.reason}</p>
+        {corePublishedTime(publishedAt) && (
+          <p>发布于 {corePublishedTime(publishedAt)}（北京时间）</p>
         )}
-      </div>
-    </li>
+        {boardLabels[item.board_state || ""] && (
+          <p>
+            {boardLabels[item.board_state || ""]}
+            {item.board_count === 1
+              ? " · 首板"
+              : item.board_count
+                ? ` · ${item.board_count}连板`
+                : ""}
+          </p>
+        )}
+        {finite(setup?.normal_volume_ratio) ? (
+          <p>较一字段前常态成交量中位数 {num(setup.normal_volume_ratio)} 倍</p>
+        ) : finite(item.volume_ratio_median5) ? (
+          <p>
+            较依据日前 5 个交易日成交量中位数 {num(item.volume_ratio_median5)}{" "}
+            倍
+          </p>
+        ) : null}
+        {setup?.kind === "board_divergence" &&
+          rows(setup.normal_days).length > 0 && (
+            <p>
+              常态成交量基期{" "}
+              {rows(setup.normal_days)
+                .map(
+                  (row) => `${text(row.date)} ${num(row.volume_shares, 0)} 股`,
+                )
+                .join("、")}
+            </p>
+          )}
+        {setup?.kind === "pullback_levels" && (
+          <p>
+            前高 {num(pressure.price)} 元（{text(pressure.date)}） · 防守{" "}
+            {num(defense.price)} 元（{text(defense.date)}） ·{" "}
+            {text(setup.breakout_status)}
+          </p>
+        )}
+      </section>
+      <section>
+        <h3>{date} 09:25 竞价对照</h3>
+        <p>
+          {auction.label}
+          {auction.reason && ` · ${auction.reason}`}
+        </p>
+        {finite(auction.price) && (
+          <p>
+            <Quote price={auction.price} pct={auction.change_pct} />
+          </p>
+        )}
+        {auction.plan_id && (
+          <p>
+            同股同类历史样本 {auction.sample_count ?? "待核"} 例
+            {auction.reference_state === "historical_reference" &&
+            finite(auction.lower_pct) &&
+            finite(auction.upper_pct)
+              ? ` · ${percent(auction.lower_pct)} 至 ${percent(auction.upper_pct)}`
+              : " · 区间待核"}
+          </p>
+        )}
+        {auction.generated_at_ms && (
+          <p>冻结于 {corePublishedTime(auction.generated_at_ms)}（北京时间）</p>
+        )}
+      </section>
+      <section>
+        <h3>{date} 盘中采样</h3>
+        <p>
+          {minute.label}
+          {intraday.reason && ` · ${intraday.reason}`}
+        </p>
+        {intraday.clock_quality === "batch_time_only" && (
+          <p>证券报价时刻未知，留存时刻是批次采样档。</p>
+        )}
+        {intraday.reference && (
+          <p>
+            盘中参照 · {intraday.reference.source}{" "}
+            {num(intraday.reference.price)} 元 （
+            {intraday.reference.reference_date}）
+          </p>
+        )}
+        {intraday.confirmation && (
+          <p>
+            核验档位{" "}
+            {rows(intraday.confirmation.windows)
+              .map((row) => `${text(row.window_end)} ${num(row.close_5m)} 元`)
+              .join("、")}
+          </p>
+        )}
+      </section>
+      <section>
+        <h3>{date} 当日正式收盘结果</h3>
+        <p>{nextLabels[next.state]}</p>
+        {next.close && (
+          <p>
+            <Quote price={next.close.price} pct={next.close.change_pct} />
+          </p>
+        )}
+        {next.judgment && (
+          <p>
+            {next.judgment.label} · {next.judgment.reason}
+          </p>
+        )}
+      </section>
+      {children}
+      <details>
+        <summary>核验来源标识</summary>
+        <ul>
+          {auction.plan_id && <li>竞价预案 {auction.plan_id}</li>}
+          {auction.source_snapshot_id && (
+            <li>
+              竞价终态 {auction.source_snapshot_id} · SHA{" "}
+              {auction.source_sha256}
+            </li>
+          )}
+          {intraday.sample_id && (
+            <li>
+              盘中计划 {intraday.session_plan_id} · 采样 {intraday.sample_id} ·
+              SHA {intraday.source_sha256}
+            </li>
+          )}
+          {next.snapshot_id && <li>当日正式收盘投影 {next.snapshot_id}</li>}
+        </ul>
+      </details>
+    </div>
+  );
+}
+
+type Actions = {
+  evidence: (item: CoreOverviewItem) => void;
+  chart?: (item: CoreOverviewItem) => void;
+  group: (item: CoreOverviewItem) => void;
+  alerts: (item: CoreOverviewItem) => void;
+  openAlert: (item: CoreOverviewItem, event: CoreAlertNavigationTarget) => void;
+};
+
+const alertClock = new Intl.DateTimeFormat("zh-CN", {
+  timeZone: "Asia/Shanghai",
+  hour: "2-digit",
+  minute: "2-digit",
+  hourCycle: "h23",
+});
+
+function CoreStockAlertAction({
+  item,
+  date,
+  actions,
+}: {
+  item: CoreOverviewItem;
+  date: string;
+  actions: Actions;
+}) {
+  const params = new URLSearchParams({
+    date,
+    instrument_id: item.instrument_id,
+    limit: "20",
+  });
+  const result = useApi<unknown>(`/core-observation/alerts?${params}`);
+  const events = result.error
+    ? null
+    : verifiedCoreAlertResponse(result.data, date);
+  const risk = events?.items.find(
+    (event) =>
+      event.instrument_id === item.instrument_id &&
+      event.severity === "risk" &&
+      !event.superseded_by,
+  );
+  return risk ? (
+    <button
+      type="button"
+      className="core-text-button"
+      onClick={() => actions.openAlert(item, risk)}
+    >
+      核对 {alertClock.format(risk.created_at_ms)} 风险线索
+    </button>
+  ) : (
+    <button
+      type="button"
+      className="core-text-button"
+      onClick={() => actions.alerts(item)}
+    >
+      个股提醒
+    </button>
   );
 }
 
 export default function CoreObservationOverview({
   overview,
-  renderDetails,
+  sampling,
+  actions,
+  tools,
+  selectedId,
+  locateRequest = 0,
+  onSelect,
 }: {
   overview: Overview;
-  renderDetails: (item: CoreOverviewItem) => ReactNode;
+  sampling?: CoreRecord;
+  actions: Actions;
+  tools?: ReactNode;
+  selectedId?: string;
+  locateRequest?: number;
+  onSelect: (id: string) => void;
 }) {
-  const [openId, setOpenId] = useState("");
-  const { basis_date: basis, date, next_trade_date: next } = overview;
-  const dates = [basis, date, date, next];
+  const detailId = useId();
+  const [mobileDetail, setMobileDetail] = useState(false);
+  const rowButtons = useRef(new Map<string, HTMLButtonElement>());
+  const title = useRef<HTMLHeadingElement>(null);
+  const detail = useRef<HTMLElement>(null);
+  const located = useRef(0);
+  const returnPoint = useRef<{ x: number; y: number } | null>(null);
+  const { date, next_trade_date } = overview;
+  const items = overview.items.slice(0, 5);
+  const selected =
+    items.find((item) => item.candidate_id === selectedId) || items[0];
+  const gaps = rosterGaps(overview);
+
+  useLayoutEffect(() => {
+    if (mobileDetail) {
+      title.current?.focus({ preventScroll: true });
+      detail.current?.scrollIntoView({ block: "start" });
+    } else if (returnPoint.current) {
+      const { x, y } = returnPoint.current;
+      returnPoint.current = null;
+      if (selected)
+        rowButtons.current
+          .get(selected.candidate_id)
+          ?.focus({ preventScroll: true });
+      window.scrollTo(x, y);
+    }
+  }, [mobileDetail, selected?.candidate_id]);
+
+  useLayoutEffect(() => {
+    if (!locateRequest || located.current === locateRequest || !selected)
+      return;
+    located.current = locateRequest;
+    requestAnimationFrame(() => {
+      if (window.matchMedia("(max-width: 760px)").matches) {
+        if (!returnPoint.current)
+          returnPoint.current = { x: window.scrollX, y: window.scrollY };
+        setMobileDetail(true);
+        title.current?.focus({ preventScroll: true });
+      } else {
+        rowButtons.current
+          .get(selected.candidate_id)
+          ?.focus({ preventScroll: true });
+      }
+    });
+  }, [locateRequest, selected?.candidate_id]);
+
+  function choose(item: CoreOverviewItem) {
+    onSelect(item.candidate_id);
+    if (window.matchMedia("(max-width: 760px)").matches) {
+      returnPoint.current = { x: window.scrollX, y: window.scrollY };
+      setMobileDetail(true);
+    }
+  }
+
+  const frozen = selected
+    ? [
+        selected.next.conditional,
+        primaryJudgmentFor(selected.basis_candidate, selected.quote.date),
+      ].find((value) => value?.basis_date === selected.quote.date)
+    : null;
+  const close =
+    selected?.next.close?.date === date ? selected.next.close : null;
+  const closeJudgment =
+    close && selected?.next.judgment?.basis_date === date
+      ? selected.next.judgment
+      : null;
+  const judgment = close ? closeJudgment : frozen;
+  const minute = selected && coreMinuteReading(selected, sampling, date);
+
   return (
-    <section className="core-overview" aria-label="前日候选与当日核验">
-      <header className="core-overview-header">
-        <h2>前日候选与当日核验</h2>
-        <span>
-          {date} 观察{basis && ` · ${basis} 正式收盘依据`}
-        </span>
-      </header>
-      {overview.items.length ? (
-        <>
-          <div
-            className="core-overview-grid core-overview-column-headings"
-            aria-hidden="true"
+    <section
+      className="core-watch"
+      aria-label="重点名单与核验"
+      data-mobile-detail={mobileDetail && !!selected}
+      onKeyDown={(event) => {
+        if (
+          event.key === "Escape" &&
+          !event.defaultPrevented &&
+          mobileDetail &&
+          window.matchMedia("(max-width: 760px)").matches
+        ) {
+          event.stopPropagation();
+          setMobileDetail(false);
+        }
+      }}
+    >
+      <div className="core-watch-grid">
+        <aside className="core-watch-roster" aria-label="前一交易日重点名单">
+          <header>
+            <h2>重点名单</h2>
+            <span>
+              {items.length ? `前日冻结 · ${items.length} 只` : "暂无名单"}
+            </span>
+          </header>
+          {items.length > 0 ? (
+            <ul>
+              {items.map((item) => (
+                <li key={item.candidate_id}>
+                  <button
+                    type="button"
+                    ref={(button) => {
+                      if (button)
+                        rowButtons.current.set(item.candidate_id, button);
+                      else rowButtons.current.delete(item.candidate_id);
+                    }}
+                    aria-current={selected === item ? "true" : undefined}
+                    aria-controls={detailId}
+                    onClick={() => choose(item)}
+                  >
+                    <strong>{item.name}</strong>
+                    <span className="core-watch-label">{item.label}</span>
+                    <small>{item.instrument_id}</small>
+                    <small
+                      className="core-watch-reason"
+                      title={text(item.setup?.label) || item.reason}
+                    >
+                      {text(item.setup?.label) || item.reason}
+                    </small>
+                    <ChevronRight size={16} aria-hidden="true" />
+                  </button>
+                </li>
+              ))}
+            </ul>
+          ) : (
+            <p className="core-watch-empty" role="status">
+              {overview.reason || "暂无可核验的前一交易日冻结名单。"}
+            </p>
+          )}
+          <footer>{tools}</footer>
+        </aside>
+        {selected && minute ? (
+          <article
+            id={detailId}
+            ref={detail}
+            className="core-watch-detail"
+            aria-label={`${selected.name}观察详情`}
           >
-            {columns.map((label, i) => (
-              <div key={label}>
-                <strong>{label}</strong>
-                <span>{dates[i] || "交易日待核验"}</span>
-              </div>
-            ))}
-          </div>
-          <ul className="core-overview-list">
-            {overview.items.map((item) => (
-              <OverviewRow
-                key={item.candidate_id}
-                item={item}
-                date={date}
-                open={openId === item.candidate_id}
-                onToggle={() =>
-                  setOpenId(
-                    openId === item.candidate_id ? "" : item.candidate_id,
-                  )
-                }
+            <button
+              type="button"
+              className="core-watch-back btn small"
+              onClick={() => setMobileDetail(false)}
+            >
+              <ArrowLeft size={15} aria-hidden="true" />
+              返回重点名单
+            </button>
+            <header className="core-watch-stock">
+              <h2 ref={title} tabIndex={-1}>
+                {selected.name}
+              </h2>
+              <span>{selected.instrument_id}</span>
+              <button
+                type="button"
+                className="core-text-button"
+                onClick={() => actions.group(selected)}
               >
-                {openId === item.candidate_id && renderDetails(item)}
-              </OverviewRow>
-            ))}
-          </ul>
-        </>
-      ) : (
-        <p className="core-overview-empty" role="status">
-          {overview.reason}
-        </p>
-      )}
+                {text(selected.basis_candidate.direction) || "研究分组"} · 同组
+              </button>
+            </header>
+            <section
+              className="core-watch-verdict"
+              aria-label="主判断与最重要变化"
+            >
+              <div className="core-watch-section-label">
+                {close ? "当日收盘结果" : "冻结主判断"}
+              </div>
+              <h3>
+                {close
+                  ? closeJudgment?.label || "收盘事实已留存"
+                  : frozen?.label || selected.label}
+              </h3>
+              <p>
+                {close
+                  ? closeJudgment?.reason || "本股当日收盘判断待核验。"
+                  : frozen?.reason || selected.reason}
+              </p>
+              <dl className="core-watch-facts">
+                <div>
+                  <dt>{selected.quote.date} 依据收盘</dt>
+                  <dd>
+                    <Quote
+                      price={selected.quote.price}
+                      pct={selected.quote.change_pct}
+                    />
+                  </dd>
+                </div>
+                {close && (
+                  <div>
+                    <dt>{close.date} 正式收盘</dt>
+                    <dd>
+                      <Quote price={close.price} pct={close.change_pct} />
+                    </dd>
+                  </div>
+                )}
+                <div>
+                  <dt>
+                    {finite(selected.intraday.price)
+                      ? `${date} ${selected.intraday.slot || ""} ${selected.intraday.clock_quality === "batch_time_only" ? "采样档" : "报价档"}`
+                      : "盘中采样"}
+                  </dt>
+                  {finite(selected.intraday.price) && (
+                    <dd>
+                      <Quote
+                        price={selected.intraday.price}
+                        pct={selected.intraday.change_pct}
+                      />
+                    </dd>
+                  )}
+                  <dd>
+                    <CoreStatusMark tone={minute.tone}>
+                      {minute.label}
+                    </CoreStatusMark>
+                  </dd>
+                  {selected.intraday.reason && (
+                    <dd>
+                      <small>{selected.intraday.reason}</small>
+                    </dd>
+                  )}
+                </div>
+              </dl>
+            </section>
+            <section className="core-watch-next" aria-label="下次核验条件">
+              <div className="core-watch-section-label">
+                下次核验
+                {close && next_trade_date ? ` · ${next_trade_date}` : ""}
+              </div>
+              {!close && selected.next.state === "waiting_close" && (
+                <p>等待正式收盘</p>
+              )}
+              {!close && selected.next.state !== "waiting_close" && (
+                <p>{nextLabels[selected.next.state]}</p>
+              )}
+              {judgment ? (
+                <CoreJudgmentConditions judgment={judgment} compact />
+              ) : (
+                <p>待核验可比日线与阶段证据。</p>
+              )}
+            </section>
+            <footer className="core-watch-actions">
+              <button
+                type="button"
+                className="btn small"
+                onClick={() => actions.evidence(selected)}
+              >
+                判断依据
+              </button>
+              {actions.chart && (
+                <button
+                  type="button"
+                  className="btn small"
+                  onClick={() => actions.chart?.(selected)}
+                >
+                  日 K 至 {selected.quote.date.slice(5)}{" "}
+                  <ArrowUpRight size={14} aria-hidden="true" />
+                </button>
+              )}
+              <CoreStockAlertAction
+                key={selected.instrument_id}
+                item={selected}
+                date={date}
+                actions={actions}
+              />
+            </footer>
+          </article>
+        ) : (
+          <div className="core-watch-no-detail">
+            <h2>所选日观察资料</h2>
+            <p>可从研究池与档案核对所选日已有的资料。</p>
+          </div>
+        )}
+      </div>
+      {gaps.length > 0 && <p className="core-watch-gaps">{gaps.join(" · ")}</p>}
     </section>
   );
 }

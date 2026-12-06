@@ -66,11 +66,21 @@ def _item(row):
     return value
 
 
-def _read(day, limit, *, summary=False):
+def _read(day, limit, *, summary=False, event_id=None, instrument_id=None):
     observed = now_china().astimezone(CHINA)
     current = observed.date().isoformat()
     selected = domain.valid_day(day) if day is not None else current
-    opportunity = ' AND ' + OPPORTUNITY_FILTER if summary else ''
+    conditions = ['e.trade_date=?']
+    args = [selected]
+    if summary:
+        conditions.append(OPPORTUNITY_FILTER)
+    if event_id is not None:
+        conditions.append('e.event_id=?')
+        args.append(event_id)
+    if instrument_id is not None:
+        conditions.append('e.instrument_id=?')
+        args.append(instrument_id)
+    where = ' AND '.join(conditions)
     with connect() as c:
         c.execute('BEGIN')
         meta = _load(c, 'meta')
@@ -82,10 +92,10 @@ def _read(day, limit, *, summary=False):
         else:
             counts = c.execute('''SELECT count(*),coalesce(sum(a.event_id IS NULL),0),coalesce(max(e.sequence),0)
                 FROM core_observation_alert_event e LEFT JOIN core_observation_alert_read a USING(event_id)
-                WHERE e.trade_date=?'''+opportunity, (selected,)).fetchone()
+                WHERE '''+where, args).fetchone()
             rows = c.execute('''SELECT e.*,a.read_at_ms FROM core_observation_alert_event e
-                LEFT JOIN core_observation_alert_read a USING(event_id) WHERE e.trade_date=?'''+opportunity+
-                ' ORDER BY e.sequence DESC LIMIT ?', (selected,limit)).fetchall()
+                LEFT JOIN core_observation_alert_read a USING(event_id) WHERE '''+where+
+                ' ORDER BY e.sequence DESC LIMIT ?', (*args,limit)).fetchall()
         superseded = {}
         if rows:
             ids=[r['event_id'] for r in rows]
@@ -105,10 +115,10 @@ def _read(day, limit, *, summary=False):
         'total':counts[0],'unread_count':counts[1],'items':items, 'health':health}
 
 
-def read_events(day=None, limit=100):
+def read_events(day=None, limit=100, *, event_id=None, instrument_id=None):
     if type(limit) is not int or not 1<=limit<=200:
         raise HTTPException(422,'核心提醒列表数量须为1至200')
-    return _read(day,limit)
+    return _read(day,limit,event_id=event_id,instrument_id=instrument_id)
 
 
 def read_summary():

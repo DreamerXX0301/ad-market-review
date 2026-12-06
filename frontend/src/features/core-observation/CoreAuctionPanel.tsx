@@ -100,11 +100,13 @@ export function CoreCloseSummary({
 export function CoreAuctionDisclosure({
   view,
   focus = [],
+  nextFocus = focus,
   basisDate = view.basis_date || view.date,
   onSelect,
 }: {
   view: CoreObservationView;
   focus?: Candidate[];
+  nextFocus?: Candidate[];
   basisDate?: string;
   onSelect?: (symbol: string) => void;
 }) {
@@ -123,9 +125,14 @@ export function CoreAuctionDisclosure({
       : "";
   const [useNext, setUseNext] = useState(false);
   const retained = !!retainedBasis && !useNext;
-  const tableBasis = retained ? retainedBasis : basisDate;
   const upcoming = view.kind === "daily_close" && !retained;
+  const tableBasis = retained
+    ? retainedBasis
+    : upcoming
+      ? view.date
+      : basisDate;
   const planTarget = upcoming ? auction?.next_target_date : view.date;
+  const displayed = upcoming ? nextFocus : focus;
   const plans = upcoming ? auction?.next_plans : auction?.plans;
   return (
     <section className="core-auction-overview" aria-label="竞价预案与结果">
@@ -144,7 +151,7 @@ export function CoreAuctionDisclosure({
           </button>
         )}
       </header>
-      {focus.length ? (
+      {displayed.length ? (
         <div className="core-matrix-scroll">
           <table className="core-auction-matrix">
             <thead>
@@ -158,7 +165,7 @@ export function CoreAuctionDisclosure({
               </tr>
             </thead>
             <tbody>
-              {focus.map((item) => {
+              {displayed.map((item) => {
                 const plan = plans?.find(
                   (value) =>
                     value.instrument_id === item.instrument_id &&
@@ -182,7 +189,7 @@ export function CoreAuctionDisclosure({
                 const actual = record(result?.actual);
                 const judgment = retained
                   ? null
-                  : primaryJudgmentFor(item, basisDate) ||
+                  : primaryJudgmentFor(item, tableBasis) ||
                     primaryJudgmentFor(
                       systemObservationFor(
                         view,
@@ -215,11 +222,7 @@ export function CoreAuctionDisclosure({
                 const label =
                   text(result?.label) ||
                   samplingLabels[text(plan?.sampling_state)] ||
-                  (plan
-                    ? "预案已冻结"
-                    : auction?.settings?.enabled === false
-                      ? "自动采集关闭"
-                      : "暂无冻结对照");
+                  (plan ? "预案已冻结" : "暂无冻结对照");
                 return (
                   <tr
                     key={item.candidate_id}

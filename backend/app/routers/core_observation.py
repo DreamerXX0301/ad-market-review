@@ -66,9 +66,14 @@ def revision(date: str | None = Query(None, min_length=10, max_length=10, patter
 
 
 @router.get('/alerts')
-def alerts(date: str | None = None, limit: int = Query(100, ge=1, le=200)):
+def alerts(
+    date: str | None = None,
+    limit: int = Query(100, ge=1, le=200),
+    event_id: str | None = Query(None, min_length=1, max_length=128),
+    instrument_id: str | None = Query(None, pattern=r'^\d{6}\.(SH|SZ)$'),
+):
     from app.services.core_observation_alerts import read_events
-    return read_events(date, limit)
+    return read_events(date, limit, event_id=event_id, instrument_id=instrument_id)
 
 
 @router.get('/alerts/summary')

@@ -9,12 +9,14 @@ export default function StockCompactMetrics({
   instrumentId,
   asOf,
   isIndex = false,
+  showDatedLabels = false,
 }: {
   summary: Record<string, any> | null;
   detail: Record<string, any> | null;
   instrumentId: string;
   asOf?: string;
   isIndex?: boolean;
+  showDatedLabels?: boolean;
 }) {
   const sameSnapshot =
     typeof summary?.snapshot_id === "string" &&
@@ -40,9 +42,10 @@ export default function StockCompactMetrics({
             : quote.reason,
           known: dailyChange != null,
         };
+  const labelDay = showDatedLabels && asOf ? asOf : "今日";
   const items = [
     {
-      label: "今日收盘",
+      label: `${labelDay}收盘`,
       value:
         close == null
           ? suspended
@@ -57,7 +60,7 @@ export default function StockCompactMetrics({
           : quote.reason,
       known: close != null,
     },
-    { label: "今日涨幅", ...daily },
+    { label: `${labelDay}涨幅`, ...daily },
     { label: "近30交易日", ...view.thirty },
     {
       label: `${view.recent.qualifier || "最近"}涨停`,
@@ -76,7 +79,7 @@ export default function StockCompactMetrics({
           title={item.reason}
         >
           <span>{item.label}</span>
-          {suspended && item.label === "今日涨幅" ? (
+          {suspended && item.label === `${labelDay}涨幅` ? (
             <span className="badge warn">停牌</span>
           ) : (
             <b className={item.known ? item.tone : "unknown"}>{item.value}</b>

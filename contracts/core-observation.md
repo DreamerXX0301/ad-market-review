@@ -44,7 +44,9 @@
 | 依据日候选 | 证券、对象修订、短理由、依据价与涨跌幅、同日板况及按需展开的冻结候选资料。价格为元，涨跌幅为百分数。 |
 | `auction` | 最早可对账的同股同代际预案和原 `plan_id`，配合 SHA、严格前收、终态和原公司行动可比证明。采集范围绑定其他计划时标明不可比。合法已留存原件可用于只读对照，原件清理后可用原计划对应的已核结果台账。分别给出缺预案、采集未授权、待终态、缺本股样本或口径不可比。 |
 | `intraday` | 同日、同股、同对象修订、同依据市场和主快照代际的 5 分钟留存样本。注明采样档与单股时刻质量。价位可比后展示站上或回踩的实际档位。两档跌破须为同一连续时段的有效相邻档。单凭价位时承接待核，旧采样缺公司行动证据时只显示报价与缺口。 |
-| `next` | 观察日正式收盘及已留存的下一市场日历。区分待正式收盘、核心投影缺档、本股报价缺档及下一日未核验。收盘前可展开原依据日条件预案，收盘后独立读同日判断。 |
+| `next` | 观察日正式收盘及已留存的下一市场日历。区分待正式收盘、核心投影缺档、本股报价缺档、已从同日正式投影核验的全天停牌（`suspended`）及下一日未核验。收盘前可展开原依据日条件预案，收盘后独立读同日判断。 |
+
+页面沿用 `overview.items` 的原冻结顺序，当日盘后发布只更新对应股票的结果。没有冻结名单时，可通过独立入口打开所选日已有的收盘或观察计划。全市场/研究方向、历史提醒和当前采集配置各有入口。主工作台的 K 线上限为 `overview.basis_date`，用前复权展示已有正式图表；冻结判断价保留原口径。仅相同参照价、形成日及确认尺度允许合并展示，盘中批次线索与完整收盘条件分别核验。
 
 板况证据仅在同日同代际正式收盘发布中追加。`overview_setup_version` 参与该次准备的来源指纹，旧缓存允许在正式收盘当日重新准备。跨日准备沿用原历史留存，首屏继续按当日发布时间核验前日名单。前段正式 4/5 连板后，至少核验相邻两日同股未复权一字行情与明确未开板证据。放量分歧还需同日正式板况、开板或日高至收盘回撤，以及前段连板之前完整 5 个市场日中至少 3 日已核正常成交区间的股数中位数。缺常态基期时保留已核板况及普通成交量比的完整口径名称。前高与防守展示依赖原锚定价位、形成日和已核历史窗口。换手需要独立核验流通股本。
 
@@ -74,7 +76,7 @@ worker冻结池成员修订、行情head、发布回执与来源指纹，事务�
 
 自动账本版本 `core-observation-automation-v2`（旧v1事件继续保留），沿用049的不可变事件表，不修改旧迁移或增加schema。仅唯一worker在空闲本地准备后同步，HTTP不触发。自动纳入日和knowledge_date均为实际服务日；旧依据日的发现不能回填旧已知池。同步前核验实际CAS、行情head、SQL/题材修订、发现算法、发现ID/指纹及事实引擎SHA；已有阶段仅来自同池修订的事实投影。盘中pending发现不能借同head旧发现绕过保护。
 
-发现批次最多30条全部作为候选持续核验；不再用主板3+2、创业板1+1或自动活动20条限制截掉候选。全档案仍最多200，满额时明确capacity/skipped原因，不删除旧档案或复活归档。重点资格由同依据日结构证据决定，可以超过5；首屏按前一交易日冻结名单展示最多5条，完整评估池在「研究池与当前观察」。主板分钟采样独立最多5只。退出重点以retained继续风险跟踪。
+发现批次最多30条全部作为候选持续核验；不再用主板3+2、创业板1+1或自动活动20条限制截掉候选。全档案仍最多200，满额时明确capacity/skipped原因，不删除旧档案或复活归档。重点资格由同依据日结构证据决定，可以超过5；首屏按前一交易日冻结名单展示最多5条，完整评估池在「研究池与档案」。主板分钟采样独立最多5只。退出重点以retained继续风险跟踪。
 
 池条目增加只读 `management=automatic/manual`、`automation` 和 `observation_priority=focus/retained`。automation保存version、basis_date、source_fingerprint、stage/state/reasons/evidence、previous、failure及priority。人工API仍仅接收原研究字段，不允许伪造自动来源；纠正自动档案时由服务保留自动身份及原observation_priority并记manual_override_date。当日及行情依据尚未超过纠正日时保留纠正，新的依据日才重新核验。候选 `analysis.stage` 公开code/label/state/basis_date/reasons/evidence/previous/failure/context/boundary；人工纠正标manual_override，原自动结果另存automatic_assessment。`repair` 是新增研究阶段，unknown不回退成人工旧标签。
 
@@ -97,7 +99,7 @@ worker冻结池成员修订、行情head、发布回执与来源指纹，事务�
 | 字段 | 约定 |
 | --- | --- |
 | `scenario/label` | 固定五种：`repair_holding`修复保持、`strength_continuation`强势延续、`risk_defense`风险防守、`stabilization_watch`等待止跌、`unverified`待核验 |
-| `summary/reason` | 一句主判断、其依据；首屏以summary为主，reason按需展开，不把修复、风险、止跌的相反可能性机械重列 |
+| `summary/reason` | 一句主判断、其依据；首屏显示主判断及简短依据，完整证据按需展开，不把修复、风险、止跌的相反可能性机械重列 |
 | `basis_date/evidence_state` | 明确依据日；`verified_daily/background_only/unknown`区分该日完整事实、较早日线背景与缺资料。背景不宣称当日仍强或已修复 |
 | `interpretation` | 新冻结说明为 `frozen_evidence`；旧投影只读追加的解释为 `retained_evidence`，不冒称历史当时已写出的新观点 |
 | `key_condition/invalidation` | 各一个 `{state,text,price,reference_date,confirmation}`；前者支持继续观察主判断，后者取消或重评该判断。state为 `conditional/unavailable`，confirmation为 `daily_close/evidence_required`；缺资料时price/reference_date为null，不填虚拟阈值 |
@@ -185,9 +187,11 @@ HTTP读取、刷新、展开、检查revision均不取行情或标记成交。�
 
 | 方法/路径 | 作用 |
 | --- | --- |
-| `GET /alerts?date=&limit=100` | 只读指定日提醒，limit为1—200；默认上海今日 |
+| `GET /alerts?date=&limit=100&event_id=&instrument_id=` | 只读指定日提醒，limit为1—200；默认上海今日 |
 | `GET /alerts/summary` | 仅计今日机会，返回该范围总数、未读数和最新5条。机会为 `watch` 的 `core_5m_trigger` 或正向竞价 `above_reference/positive_open`。无worker提醒流时返回空摘要 |
 | `POST /alerts/read` | 显式 `{event_ids:[...]}`，1—100个身份；幂等返回updated/already_read/missing，不修改原事件 |
+
+读取历史提醒时，`GET /alerts` 可按可选 `event_id` 与 `instrument_id` 缩小同日范围；两个条件同时给出时取交集。分页截取前先按条件过滤，条数与未读数也采用相同范围。GET 保留更正指向，读状态由显式回执写入。
 
 list与summary包含 `date/today/server_now_ms/stream_id/latest_sequence/total/unread_count/items/health`。item含event_id、sequence、trade_date、可空instrument_id、name、type、severity(info/watch/risk/data)、title、detail、watch_next、evidence、evidence_strength、source_key、dedupe_key、observed_at_ms、created_at_ms、read_at_ms、unread。历史查询返回实际查询日，不伪装今日通知；打开列表不自动已读。
 

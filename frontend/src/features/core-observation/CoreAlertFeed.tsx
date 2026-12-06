@@ -8,7 +8,6 @@ import {
   CORE_ALERTS_CHANGED,
   coreAlertCorrectionTarget,
   coreAlertHash,
-  coreAlertTarget,
   verifiedCoreAlertResponse,
 } from "./coreAlertPresentation";
 import type {
@@ -140,11 +139,15 @@ export function CoreAlertList({
   onOpen,
   onRead,
   busy = false,
+  exact = false,
+  history = false,
 }: {
   items: CoreAlert[];
   onOpen: (event: CoreAlertNavigationTarget) => void;
   onRead: (ids: string[]) => void;
   busy?: boolean;
+  exact?: boolean;
+  history?: boolean;
 }) {
   return (
     <ul className="core-alert-feed-list" aria-label="核心观察提醒记录">
@@ -220,7 +223,10 @@ export function CoreAlertList({
                 {batchOnly && <span>证券报价时刻未知</span>}
               </div>
               <div className="core-alert-event-tools">
-                <details className="core-alert-event-detail">
+                <details
+                  className="core-alert-event-detail"
+                  open={exact || undefined}
+                >
                   <summary>
                     {correction ? "原提醒详情与依据" : "详情与依据"}
                   </summary>
@@ -261,10 +267,16 @@ export function CoreAlertList({
                   <button
                     type="button"
                     className="core-alert-link"
-                    aria-label="查看对象与依据"
+                    aria-label={
+                      exact || !history ? "查看对象与依据" : undefined
+                    }
                     onClick={() => onOpen(event)}
                   >
-                    查看对象
+                    {exact
+                      ? "定位观察对象"
+                      : history
+                        ? "打开原提醒"
+                        : "查看对象"}
                   </button>
                   {event.unread && (
                     <button
@@ -292,6 +304,8 @@ export function CoreAlertPanel({
   onReload,
   onOpen,
   sound,
+  exact = false,
+  history = false,
 }: {
   summary: CoreAlertSummary | null;
   error?: string;
@@ -299,6 +313,8 @@ export function CoreAlertPanel({
   onReload: () => void;
   onOpen: (event: CoreAlertNavigationTarget) => void;
   sound?: { enabled: boolean; error: string; toggle: () => void };
+  exact?: boolean;
+  history?: boolean;
 }) {
   const [busy, setBusy] = useState(false),
     [saveError, setSaveError] = useState("");
@@ -351,7 +367,8 @@ export function CoreAlertPanel({
           </button>
         )}
       </div>
-      {summary?.health &&
+      {!history &&
+        summary?.health &&
         (summary.health.attention ? (
           <p
             className="core-alert-clock-note core-alert-health-warning"
@@ -384,7 +401,11 @@ export function CoreAlertPanel({
         <p className="core-note">尚未取得所选日有效提醒，请重新读取。</p>
       ) : summary.total === 0 ? (
         <p className="core-note">
-          本日尚无已保存的核心提醒。名单或有效采样条件变化后，由后台自动留存；打开页面不会发起采样。
+          {exact
+            ? "未找到这个观察日的原提醒记录。"
+            : history
+              ? "当前范围暂无已保存的核心提醒。"
+              : "本日尚无已保存的核心提醒。名单或有效采样条件变化后，由后台自动留存；打开页面不会发起采样。"}
         </p>
       ) : (
         <>
@@ -393,33 +414,36 @@ export function CoreAlertPanel({
             onOpen={onOpen}
             onRead={mark}
             busy={busy}
+            exact={exact}
+            history={history}
           />
-          {(summary.total > summary.items.length ||
-            summary.items.some((item) => item.unread)) && (
-            <div className="core-alert-toolbar">
-              {summary.total > summary.items.length && (
-                <small>
-                  最近 {summary.items.length} 条 / 共 {summary.total} 条
-                </small>
-              )}
-              {summary.items.some((item) => item.unread) && (
-                <button
-                  type="button"
-                  className="btn small"
-                  disabled={busy}
-                  onClick={() =>
-                    mark(
-                      summary.items
-                        .filter((item) => item.unread)
-                        .map((item) => item.event_id),
-                    )
-                  }
-                >
-                  已读当前列表
-                </button>
-              )}
-            </div>
-          )}
+          {!exact &&
+            (summary.total > summary.items.length ||
+              summary.items.some((item) => item.unread)) && (
+              <div className="core-alert-toolbar">
+                {summary.total > summary.items.length && (
+                  <small>
+                    最近 {summary.items.length} 条 / 共 {summary.total} 条
+                  </small>
+                )}
+                {summary.items.some((item) => item.unread) && (
+                  <button
+                    type="button"
+                    className="btn small"
+                    disabled={busy}
+                    onClick={() =>
+                      mark(
+                        summary.items
+                          .filter((item) => item.unread)
+                          .map((item) => item.event_id),
+                      )
+                    }
+                  >
+                    已读当前列表
+                  </button>
+                )}
+              </div>
+            )}
         </>
       )}
       {saveError && <ErrorBox message={saveError} />}
@@ -430,15 +454,34 @@ export function CoreAlertPanel({
     </div>
   );
 }
-function CoreAlertReader({ date }: { date: string }) {
+export function CoreAlertReader({
+  date,
+  instrumentId,
+  eventId,
+  onOpen = openCoreAlert,
+}: {
+  date: string;
+  instrumentId?: string;
+  eventId?: string;
+  onOpen?: (event: CoreAlertNavigationTarget) => void;
+}) {
   const active = usePageActive();
-  const result = useApi<unknown>(
-    `/core-observation/alerts?date=${encodeURIComponent(date)}&limit=100`,
-    [date],
-  );
-  const summary = !result.error
+  const params = new URLSearchParams({ date, limit: eventId ? "1" : "100" });
+  if (eventId) params.set("event_id", eventId);
+  if (instrumentId) params.set("instrument_id", instrumentId);
+  const result = useApi<unknown>(`/core-observation/alerts?${params}`);
+  const response = !result.error
     ? verifiedCoreAlertResponse(result.data, date)
     : null;
+  const summary =
+    response &&
+    response.items.every(
+      (item) =>
+        (!eventId || item.event_id === eventId) &&
+        (!instrumentId || item.instrument_id === instrumentId),
+    )
+      ? response
+      : null;
   useEffect(() => {
     if (!active) return;
     const refresh = () => {
@@ -461,36 +504,9 @@ function CoreAlertReader({ date }: { date: string }) {
       error={result.error}
       loading={result.loading}
       onReload={result.reload}
-      onOpen={(event) => openCoreAlert(event)}
+      onOpen={onOpen}
+      exact={!!eventId}
+      history
     />
-  );
-}
-export function CoreAlertDisclosure({ date }: { date: string }) {
-  const [open, setOpen] = useState(false);
-  useEffect(() => {
-    const select = () => {
-      const target = coreAlertTarget(window.location.hash);
-      if (target?.date === date) setOpen(true);
-    };
-    select();
-    window.addEventListener("hashchange", select);
-    window.addEventListener("core-observation-alert-open", select);
-    return () => {
-      window.removeEventListener("hashchange", select);
-      window.removeEventListener("core-observation-alert-open", select);
-    };
-  }, [date]);
-  return (
-    <details
-      className="core-alert-disclosure"
-      open={open}
-      onToggle={(event) => setOpen(event.currentTarget.open)}
-    >
-      <summary>
-        <strong>核心观察提醒记录</strong>
-        <span>名单变化 · 价格与风险线索 · 数据异常</span>
-      </summary>
-      {open && <CoreAlertReader date={date} />}
-    </details>
   );
 }

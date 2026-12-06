@@ -11,6 +11,7 @@ from app.services import core_observation_auction as auction
 from app.services.core_observation_engine import _quote as daily_quote, candidate_primary_judgment
 from app.services.core_observation_setups import pullback_levels
 from app.services.core_observation_sampling import _calendar
+from app.services.market_suspensions import _archive_item
 
 VERSION = 'core-observation-overview-v1'
 LIMIT = 5
@@ -291,6 +292,8 @@ def _intraday_view(day, basis, basis_row, sample_view, item):
         return {**projected, 'state': 'review', 'label': '有报价 · 结构待核',
                 'reason': minute.get('reason') or '原计划仅核到前收一致，公司行动留存不足'}
     confirmation = minute.get('confirmation')
+    if minute['state'] == 'unverified':
+        return {**projected, 'state': 'review', 'label': '有留样 · 收口证据不足'}
     if minute['state'] == 'invalidated_today':
         defense = minute.get('defense_evidence')
         return {**projected, 'label': '两档跌破防守位 · 盘中失效' if defense else '收口低于防守位 · 失效待复核',
@@ -342,6 +345,10 @@ def build(c, day, current, observed, sample_view):
         judgment = _judgment(basis_view, item, basis)
         today_item = _match((close or {}).get('candidates', []), item, revision=False)
         today_quote = _quote(today_item, day) if today_item else None
+        today_facts = (today_item or {}).get('facts') or {}
+        suspension = _archive_item(today_facts.get('suspension')) if today_facts.get('basis_date') == day else None
+        suspended = (not today_quote and suspension is not None and suspension['instrument_id'] == symbol
+                     and suspension['start_date'] <= day <= suspension['end_date'])
         next_judgment = _judgment(close, today_item, day) if today_quote else None
         stage = ((item.get('analysis') or {}).get('stage') or {})
         stage = stage.get('automatic_assessment') or stage
@@ -361,7 +368,7 @@ def build(c, day, current, observed, sample_view):
             'auction': _auction_view(c, day, stamp, current, plans.get(symbol), raw, terminal, symbol, enabled),
             'intraday': _intraday_view(day, basis, basis_row, sample_view, item),
             'next': {'state': ('waiting_close' if not official_close else 'missing_projection' if not close else
-                               'missing_quote' if not today_quote else
+                               'suspended' if suspended else 'missing_quote' if not today_quote else
                                'calendar_unknown' if not next_day else 'ready'),
                      'date': next_day, 'basis_date': day, 'close': today_quote,
                      'snapshot_id': close_row['snapshot_id'] if close else None,

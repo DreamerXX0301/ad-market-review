@@ -276,6 +276,7 @@ export type CoreOverviewItem = {
       | "waiting_close"
       | "missing_projection"
       | "missing_quote"
+      | "suspended"
       | "calendar_unknown"
       | "ready";
     date: string | null;
