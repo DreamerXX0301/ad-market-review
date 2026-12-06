@@ -3,8 +3,9 @@ from collections import defaultdict
 from statistics import median
 
 from app.core import digest
+from app.services.market_outlook import NORMALIZED_NON_DIRECTION_LABELS
 
-VERSION = 'intraday-mainline-v1'
+VERSION = 'intraday-mainline-v2'
 MIN_MARKET_QUOTES = 1000
 MIN_COVERAGE = .8
 IDLE_SESSIONS = 5
@@ -58,6 +59,9 @@ def scan_topics(topics, quotes, prior_close, same_slot, sealed, *, min_market=MI
                'market_ok': market_ok, 'amount_ok': amount_ok}
     scans = []
     for topic in topics.values():
+        if (topic['kind'] == 'concept'
+                and topic['name'].strip().casefold() in NORMALIZED_NON_DIRECTION_LABELS):
+            continue
         valid = returns.keys() & topic['symbols']
         count = len(valid)
         size = len(topic['symbols'])

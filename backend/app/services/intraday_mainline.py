@@ -12,6 +12,7 @@ from app.services import intraday_mainline_rules as rules, intraday_mainline_sou
 from app.services import intraday_service as intraday
 
 VERSION = rules.VERSION
+PREVIOUS_VERSION = 'intraday-mainline-v1'
 REPLAY_DAYS = 30
 KEEP_DAYS = 60
 MAX_FRAME = 512 * 1024
@@ -178,14 +179,15 @@ def _member_catalog(topics):
             for key, topic in topics.items()}
 
 
-def _representatives(state):
+def _representatives(state, *, exclude=()):
     if not state.get('members') and 'final_representatives' in state:
-        return state['final_representatives']
+        return [item for item in state['final_representatives'] if item['instrument_id'] not in exclude]
     if not state.get('members'):
         return []
     role_order = {'leader': 0, 'early': 1, 'capacity': 2, 'late': 3, 'follower': 4}
     point = state['signal']['at']
-    return sorted(state['members'].values(), key=lambda item: (
+    members = (item for code, item in state['members'].items() if code not in exclude)
+    return sorted(members, key=lambda item: (
         item['last_at'] != point, not item['independent'], bool(item.get('under_review')),
         item['instrument_id'] not in state.get('core', ()), role_order[item['role']],
         -item['change_pct'], item['instrument_id']))[:3]
@@ -222,14 +224,62 @@ def _priority(item):
             -(score + .30 * min(event, 6) + .35 * bool(state['confirmed_at'])), item['topic']['key'])
 
 
+def _early_event(item):
+    observation = item['observation']
+    if not observation or not observation['strong'] or item['round']['status'] != 'open':
+        return None
+    kinds = {event['type'] for event in item['events'] if event['at'] == observation['at']}
+    return next((kind for kind in ('confirmed', 'found') if kind in kinds), None)
+
+
+def _early_priority(item):
+    observation = item['observation']
+    independent = len(observation['independent'])
+    # Keep the market-relative score but credit only independent responses.
+    score = observation['score'] - .14 * (min(len(observation['support']), 15) - min(independent, 15))
+    return (-round(score, 5), -independent, item['topic']['key'])
+
+
 def _summary(item):
     state = item['round']
     return {'topic': item['topic'], 'round_id': state['round_id'], 'phase': state['phase'],
             'status': state['status'], 'second_wave': state['second_wave'], 'last_change': item['last_change'],
             'started_at': state['started_at'], 'confirmed_at': state['confirmed_at'],
             'last_evidence': state['last_evidence'], 'review': state['review'], 'reason': state['reason'],
-            'observation': item['observation'], 'representatives': item.get('representatives') or _representatives(state),
+            'observation': item['observation'], 'early_event': _early_event(item),
+            'representatives': item['representatives'] if 'representatives' in item else _representatives(state),
             'next_check': state['next_check'], 'exit_reason': state['exit_reason']}
+
+
+def _shortlist(tracked):
+    interesting = sorted(
+        (item for item in tracked if item['events'] or item['observation'] and
+         item['observation']['strong'] and item['round']['status'] == 'open'), key=_priority)
+    early = min((item for item in interesting if _early_event(item)), key=_early_priority, default=None)
+    # Each of these events can share the shortlist with an early direction.
+    critical = [next((item for item in interesting if any(event['type'] == kind for event in item['events'])), None)
+                for kind in ('second_wave', 'retreat')]
+    picked, seen, claimed, shown = [], set(), set(), set()
+    for item in (early, *critical, *interesting):
+        if item is None or item['topic']['key'] in seen:
+            continue
+        signal = item['observation'] or item['round']['signal']
+        support = set(signal['independent'] or item['round'].get('last_strong_support', ()))
+        shared = support & claimed
+        if shared and len(shared) >= len(support) * .60 and len(support - claimed) < 2:
+            continue
+        state = item['round']
+        exclude = shown | claimed
+        if item is early:
+            exclude |= state['members'].keys() - support
+        representatives = _representatives(state, exclude=exclude)
+        shown.update(stock['instrument_id'] for stock in representatives)
+        picked.append(_summary({**item, 'representatives': representatives}))
+        seen.add(item['topic']['key'])
+        claimed.update(support)
+        if len(picked) == 3:
+            break
+    return picked
 
 
 def project(frame, states, close_states, head, head_body):
@@ -294,26 +344,11 @@ def project(frame, states, close_states, head, head_body):
         change = max(events, key=lambda event: EVENT_PRIORITY[event['type']], default=None)
         tracked[key] = {'topic': _topic_info(topic), 'round': state, 'events': events,
                         'observation': observation, 'last_change': change or old['last_change']}
-    interesting = sorted(
-        (item for item in tracked.values() if item['events'] or item['observation'] and
-         item['observation']['strong'] and item['round']['status'] == 'open'),
-        key=lambda item: _priority(item))
-    picked = []
-    claimed = set()
-    for item in interesting:
-        signal = item['observation'] or item['round']['signal']
-        current = set(signal['independent'] or item['round'].get('last_strong_support', ()))
-        if current and len(current & claimed) >= len(current) * .60 and len(current - claimed) < max(2, len(current) * .20):
-            continue
-        picked.append(_summary(item))
-        claimed.update(current)
-        if len(picked) == 3:
-            break
     payload = {'point': frame['point'], 'source': frame['proof'], 'coverage': coverage | {
         'topics_scanned': len(scans), 'topics_comparable': sum(scan['valid'] for scan in scans),
         'signals': sum(scan.get('strong', False) for scan in scans),
         'market_declared': frame['declared'], 'tracked': len(tracked)},
-        'prior_slot': head['slot'] if adjacent else None, 'items': picked,
+        'prior_slot': head['slot'] if adjacent else None, 'items': _shortlist(tracked.values()),
         'singles': _single_rows(frame, scans, returns, ratios), 'close_signals': close_signals,
         'state': 'available' if coverage['amount_ok'] else 'partial',
         'reason': None if coverage['amount_ok'] else frame.get('reason', '严格可比报价或前日同档成交额覆盖不足')}
@@ -417,9 +452,11 @@ def prune(today):
     cutoff = (date.fromisoformat(today) - timedelta(days=KEEP_DAYS - 1)).isoformat()
     with connect() as conn:
         conn.execute('BEGIN IMMEDIATE')
-        conn.execute('''DELETE FROM intraday_mainline_frame WHERE version=? AND trade_date<?
-            AND trade_date IN (SELECT trade_date FROM intraday_mainline_frame WHERE version=?
-                AND trade_date<? ORDER BY trade_date LIMIT ?)''', (VERSION, cutoff, VERSION, cutoff, MAX_SOURCE_PASSES))
+        for version in (VERSION, PREVIOUS_VERSION):
+            conn.execute('''DELETE FROM intraday_mainline_frame WHERE version=? AND trade_date<?
+                AND trade_date IN (SELECT trade_date FROM intraday_mainline_frame WHERE version=?
+                    AND trade_date<? ORDER BY trade_date LIMIT ?)''',
+                         (version, cutoff, version, cutoff, MAX_SOURCE_PASSES))
         conn.execute('''DELETE FROM intraday_mainline_participants
             WHERE NOT EXISTS (SELECT 1 FROM intraday_mainline_direction d
                 WHERE d.participants_sha256=intraday_mainline_participants.content_sha256)''')
@@ -472,17 +509,25 @@ def _query_scope(conn, day, slot, snapshot_id):
     return row, (VERSION, day, row['ordinal'])
 
 
-def read_directions(day, slot, snapshot_id, q, page):
+def read_directions(day, slot, snapshot_id, q, page, *, early=False):
     limit = 20
     with connect() as conn:
         row, scope = _query_scope(conn, day, slot, snapshot_id)
         where = '''WHERE version=? AND trade_date=? AND ordinal=?
                    AND (?='' OR instr(topic_name,?)>0 OR instr(lower(topic_key),lower(?))>0)'''
         args = (*scope, q, q, q)
+        offset = (page - 1) * limit
+        if early:
+            # Only a recorded event at this bound frame can qualify.
+            rows = conn.execute('SELECT * FROM intraday_mainline_direction ' + where + ' AND event_count>0', args)
+            candidates = (_unpack_direction(item) for item in rows)
+            items = sorted((item for item in candidates if _early_event(item)), key=_early_priority)
+            return {'point': _unpack(row, MAX_FRAME)['point'], 'page': page, 'total': len(items), 'limit': limit,
+                    'items': [_summary(item) for item in items[offset:offset + limit]]}
         total = conn.execute('SELECT count(*) FROM intraday_mainline_direction ' + where, args).fetchone()[0]
         rows = conn.execute('SELECT * FROM intraday_mainline_direction ' + where +
                             ''' ORDER BY (status='open') DESC,sort_score DESC,topic_key
-                                LIMIT ? OFFSET ?''', (*args, limit, (page - 1) * limit)).fetchall()
+                                LIMIT ? OFFSET ?''', (*args, limit, offset)).fetchall()
     return {'point': _unpack(row, MAX_FRAME)['point'], 'page': page, 'total': total, 'limit': limit,
             'items': [_summary(_unpack_direction(item)) for item in rows]}
 

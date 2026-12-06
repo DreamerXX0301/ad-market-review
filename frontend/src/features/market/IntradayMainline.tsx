@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useState, type Ref } from "react";
 import { useApi, usePageActive } from "../../lib/api";
 import "./IntradayMainline.css";
 
@@ -30,6 +30,7 @@ type Stock = {
   same_slot_ratio: number;
   independent?: boolean;
   under_review?: string;
+  risk_date?: string;
   affiliations?: Topic[];
   proofs?: { role: string; at: Point; same_slot_ratio?: number }[];
 };
@@ -60,6 +61,7 @@ type Direction = {
   status: string;
   second_wave: boolean;
   last_change: Change | null;
+  early_event?: "found" | "confirmed" | null;
   confirmed_at: Point | null;
   last_evidence: Point;
   review: boolean;
@@ -128,9 +130,9 @@ type OpenStock = (symbol: string, point: Point) => void;
 
 const stages: Record<string, string> = {
   found: "发现候选",
-  tracking: "自动跟踪",
-  diffusion: "扩散",
-  acceleration: "加速",
+  tracking: "已跟踪",
+  diffusion: "已扩散",
+  acceleration: "已加速",
   retreat: "退潮",
 };
 
@@ -191,6 +193,11 @@ function pointAt(point?: Point | null) {
     : "待核";
 }
 
+function eventSlot(point: Point, scope: Scope) {
+  const label = point.slot === "close" ? "收盘" : slotLabel(point.slot);
+  return `${point.date === scope.date ? "" : point.date.slice(5) + " "}${label}`;
+}
+
 function changeText(change: Change) {
   const name = changes[change.type] || change.type;
   const risk = change.evidence?.reason && riskLabels[change.evidence.reason];
@@ -202,6 +209,13 @@ function changeText(change: Change) {
   ]
     .filter(Boolean)
     .join(" · ");
+}
+
+function recentChangeText(change: Change) {
+  const risk = change.evidence?.reason && riskLabels[change.evidence.reason];
+  return risk && change.instrument_id && change.type === "leader_risk"
+    ? `${change.instrument_id} ${risk}`
+    : changeText(change);
 }
 
 function scopedQuery(scope: Scope) {
@@ -439,7 +453,10 @@ function DirectionDetail({
                 {stock.same_slot_ratio.toFixed(2)}
               </span>
               {stock.under_review && (
-                <strong>{riskLabels[stock.under_review]}</strong>
+                <strong>
+                  {riskLabels[stock.under_review]}
+                  {stock.risk_date && ` · ${stock.risk_date}`}
+                </strong>
               )}
               <small>
                 初见 {pointAt(stock.first_at)} · 最近响应{" "}
@@ -521,13 +538,13 @@ function DirectionRow({
 }: {
   row: Direction;
   scope: Scope;
-  onBoard?: (code: string) => void;
+  onBoard?: (code: string, origin: HTMLButtonElement) => void;
   onStock?: OpenStock;
   detailOpen: boolean;
   onToggle: () => void;
 }) {
   return (
-    <div className="mainline-direction">
+    <div className="mainline-direction" data-expanded={detailOpen}>
       <div className="mainline-line">
         <button
           type="button"
@@ -538,21 +555,46 @@ function DirectionRow({
           {row.topic.name}
         </button>
         <strong className="mainline-phase">{stageLabel(row)}</strong>
-        <span>
-          {row.last_change ? changeText(row.last_change) : "待核"}
-          {row.last_change ? ` · ${slotLabel(row.last_change.at.slot)}` : ""}
+        <span className="mainline-event">
+          {row.early_event ? (
+            <>
+              {row.early_event === "confirmed" ? "本档首次接力" : "本档新发现"}
+              {row.observation &&
+                ` · ${row.observation.independent.length} 只独立响应`}
+            </>
+          ) : (
+            row.last_change && (
+              <>
+                {eventSlot(row.last_change.at, scope)} ·{" "}
+                {recentChangeText(row.last_change)}
+              </>
+            )
+          )}
+          {row.status === "open" &&
+            (row.review || row.reason || !row.observation) && (
+              <>
+                {" "}
+                <span className="mainline-review">
+                  {row.review ? "分歧待复核" : "本档待核"}
+                </span>
+              </>
+            )}
         </span>
         <span className="mainline-stocks" role="group" aria-label="代表股">
           {row.representatives.map((stock) => (
-            <StockButton
-              key={stock.instrument_id}
-              stock={stock}
-              point={stock.last_at}
-              onStock={onStock}
-            />
+            <span key={stock.instrument_id}>
+              <StockButton
+                stock={stock}
+                point={stock.last_at}
+                onStock={onStock}
+              />
+              {stock.last_at.date !== scope.date && (
+                <small> · {stock.last_at.date.slice(5)}</small>
+              )}
+            </span>
           ))}
         </span>
-        <small>
+        <small className="mainline-next">
           {row.next_check && row.status === "open"
             ? `下次核验 ${row.next_check.date && row.next_check.date === scope.date ? "" : (row.next_check.date || "下一个已核交易日") + " "}${slotLabel(row.next_check.slot)}`
             : row.exit_reason
@@ -566,7 +608,7 @@ function DirectionRow({
             <button
               type="button"
               className="btn small mainline-rotation"
-              onClick={() => onBoard(row.topic.code)}
+              onClick={(event) => onBoard(row.topic.code, event.currentTarget)}
             >
               查看该档轮动与成员
             </button>
@@ -585,25 +627,34 @@ function DirectionRow({
 
 function AllDirections({
   scope,
+  early,
+  open,
+  onOpen,
   onBoard,
   onStock,
 }: {
   scope: Scope;
-  onBoard?: (code: string) => void;
+  early: boolean;
+  open: string;
+  onOpen: (key: string) => void;
+  onBoard?: (code: string, origin: HTMLButtonElement) => void;
   onStock?: OpenStock;
 }) {
   const [text, setText] = useState("");
   const [q, setQuery] = useState("");
   const [page, setPage] = useState(1);
-  const [open, setOpen] = useState("");
+  const query = new URLSearchParams({
+    ...scopedQuery(scope),
+    q,
+    page: String(page),
+  });
+  if (early) query.set("early", "true");
   const result = useApi<{
     point: Point;
     items: Direction[];
     total: number;
     limit: number;
-  }>(
-    `/market/intraday/mainline/directions?${new URLSearchParams({ ...scopedQuery(scope), q, page: String(page) })}`,
-  );
+  }>(`/market/intraday/mainline/directions?${query}`);
   const data = inScope(result.data?.point, scope) ? result.data : null;
   return (
     <div className="mainline-all">
@@ -613,11 +664,11 @@ function AllDirections({
           event.preventDefault();
           setQuery(text.trim());
           setPage(1);
-          setOpen("");
+          onOpen("");
         }}
       >
         <label>
-          查已跟踪方向{" "}
+          搜索留存方向{" "}
           <input
             value={text}
             maxLength={80}
@@ -638,7 +689,11 @@ function AllDirections({
       ) : !data || result.loading ? (
         <p role="status">正在读取跟踪方向…</p>
       ) : data.items.length === 0 ? (
-        <p className="muted">本档没有符合条件的跟踪方向。</p>
+        <p className="muted" role="status">
+          {early && !q
+            ? "本档没有新发现或首次接力。"
+            : "本档没有符合条件的留存方向。"}
+        </p>
       ) : (
         <>
           {data.items.map((row) => (
@@ -650,7 +705,7 @@ function AllDirections({
               onStock={onStock}
               detailOpen={open === row.topic.key}
               onToggle={() =>
-                setOpen(open === row.topic.key ? "" : row.topic.key)
+                onOpen(open === row.topic.key ? "" : row.topic.key)
               }
             />
           ))}
@@ -673,6 +728,9 @@ export default function IntradayMainline({
   slot,
   snapshotId,
   refresh,
+  slotOptions,
+  onSlot,
+  headingRef,
   onBoard,
   onStock,
 }: {
@@ -681,12 +739,13 @@ export default function IntradayMainline({
   slot?: string;
   snapshotId?: string;
   refresh: number;
-  onBoard?: (slot: string, code: string) => void;
+  slotOptions: { key: string; label: string }[];
+  onSlot: (slot: string) => void;
+  headingRef: Ref<HTMLHeadingElement>;
+  onBoard?: (slot: string, code: string, origin: HTMLButtonElement) => void;
   onStock?: OpenStock;
 }) {
   const active = usePageActive();
-  const [open, setOpen] = useState("");
-  const [all, setAll] = useState(false);
   const scope = slot && snapshotId ? { date, slot, snapshotId } : null;
   const query = new URLSearchParams(
     scope ? scopedQuery(scope) : slot ? { date, slot } : { date },
@@ -715,22 +774,39 @@ export default function IntradayMainline({
     : null;
   const board =
     onBoard && point && scope && inScope(point, scope)
-      ? (code: string) => onBoard(point.slot, code)
+      ? (code: string, origin: HTMLButtonElement) =>
+          onBoard(point.slot, code, origin)
       : undefined;
   return (
     <section className="panel intraday-mainline" aria-label="主线发现与跟踪">
       <div className="mainline-title">
-        <h2>主线发现与跟踪</h2>
-        {point && (
-          <small>
-            {slotLabel(point.slot)} ·{" "}
-            {point.available_at
-              ? point.available_at.slice(11, 19) + "可知"
-              : "时间待核"}
-            {data?.replay && " · 留档回放"}
-          </small>
+        <h2 ref={headingRef} tabIndex={-1}>
+          主线发现与跟踪
+        </h2>
+        {slot && slotOptions.length > 1 && (
+          <select
+            className="mainline-slot"
+            aria-label="切换主线观察档位"
+            value={slot}
+            onChange={(event) => onSlot(event.target.value)}
+          >
+            {slotOptions.map((option) => (
+              <option key={option.key} value={option.key}>
+                {option.label}
+              </option>
+            ))}
+          </select>
         )}
       </div>
+      {point && (
+        <small className="mainline-point" role="status">
+          {slotLabel(point.slot)} ·{" "}
+          {point.available_at
+            ? point.available_at.slice(11, 19) + "可知"
+            : "时间待核"}
+          {data?.replay && " · 留档回放"}
+        </small>
+      )}
       {result.error ? (
         <p role="status">
           {result.error}{" "}
@@ -748,75 +824,113 @@ export default function IntradayMainline({
             </p>
           )}
           {point && mainScope && (
-            <>
-              {data.items.length
-                ? data.items.map((row) => (
-                    <DirectionRow
-                      key={row.topic.key}
-                      row={row}
-                      scope={mainScope}
-                      onBoard={board}
-                      onStock={onStock}
-                      detailOpen={open === row.topic.key}
-                      onToggle={() =>
-                        setOpen(open === row.topic.key ? "" : row.topic.key)
-                      }
-                    />
-                  ))
-                : data.state === "available" && (
-                    <p className="muted">该档没有达到门槛的优先方向。</p>
-                  )}
-              {data.coverage && (
-                <div className="mainline-controls mainline-footer">
-                  <small>
-                    可比 {data.coverage.comparable_count}/
-                    {data.coverage.market_declared} 只 · 同档量能{" "}
-                    {data.coverage.same_slot_count} 只 · 核验{" "}
-                    {data.coverage.topics_comparable}/
-                    {data.coverage.topics_scanned} 方向
-                  </small>
-                  <button
-                    type="button"
-                    className="mainline-link"
-                    aria-expanded={all}
-                    onClick={() => setAll(!all)}
-                  >
-                    全部留存方向
-                  </button>
-                </div>
-              )}
-              {all && data.coverage && (
-                <AllDirections
-                  key={mainScope.snapshotId}
-                  scope={mainScope}
-                  onBoard={board}
-                  onStock={onStock}
-                />
-              )}
-              {!!data.singles.length && (
-                <details className="mainline-singles">
-                  <summary>独立个股线索</summary>
-                  <p className="muted">
-                    个股有强势报价，当前档位缺少足够的题材独立响应。
-                  </p>
-                  <ul className="mainline-controls">
-                    {data.singles.map((stock) => (
-                      <li key={stock.instrument_id}>
-                        <StockButton
-                          stock={stock}
-                          point={point}
-                          onStock={onStock}
-                        />{" "}
-                        {stock.change_pct.toFixed(2)}%
-                      </li>
-                    ))}
-                  </ul>
-                </details>
-              )}
-            </>
+            <MainlineFrame
+              key={point.snapshot_id}
+              data={data}
+              point={point}
+              scope={mainScope}
+              onBoard={board}
+              onStock={onStock}
+            />
           )}
         </>
       )}
     </section>
+  );
+}
+
+function MainlineFrame({
+  data,
+  point,
+  scope,
+  onBoard,
+  onStock,
+}: {
+  data: Overview;
+  point: Point;
+  scope: Scope;
+  onBoard?: (code: string, origin: HTMLButtonElement) => void;
+  onStock?: OpenStock;
+}) {
+  const [open, setOpen] = useState("");
+  const [mode, setMode] = useState<"priority" | "all" | "early">("priority");
+  const coverage = data.coverage;
+  return (
+    <>
+      {coverage && (
+        <div
+          className="mainline-controls mainline-actions"
+          role="group"
+          aria-label="留存方向筛选"
+        >
+          <button
+            type="button"
+            className="mainline-link"
+            aria-pressed={mode === "all"}
+            onClick={() => setMode(mode === "all" ? "priority" : "all")}
+          >
+            全部留存方向
+          </button>
+          <button
+            type="button"
+            className="mainline-link"
+            aria-pressed={mode === "early"}
+            onClick={() => setMode(mode === "early" ? "priority" : "early")}
+          >
+            新发现 / 首次接力
+          </button>
+        </div>
+      )}
+      {mode !== "priority" && coverage ? (
+        <AllDirections
+          key={mode}
+          scope={scope}
+          early={mode === "early"}
+          open={open}
+          onOpen={setOpen}
+          onBoard={onBoard}
+          onStock={onStock}
+        />
+      ) : data.items.length ? (
+        data.items.map((row) => (
+          <DirectionRow
+            key={row.topic.key}
+            row={row}
+            scope={scope}
+            onBoard={onBoard}
+            onStock={onStock}
+            detailOpen={open === row.topic.key}
+            onToggle={() =>
+              setOpen(open === row.topic.key ? "" : row.topic.key)
+            }
+          />
+        ))
+      ) : data.state === "available" ? (
+        <p className="muted">该档没有达到门槛的优先方向。</p>
+      ) : null}
+      {coverage && (
+        <small className="mainline-footer">
+          可比 {coverage.comparable_count}/{coverage.market_declared} 只 ·
+          同档量能 {coverage.same_slot_count} 只 · 核验{" "}
+          {coverage.topics_comparable}/{coverage.topics_scanned} 方向
+        </small>
+      )}
+      {mode === "priority" && !!data.singles.length && (
+        <details className="mainline-singles">
+          <summary>独立个股线索（精选最多 6 条）</summary>
+          <p className="muted">
+            个股有强势报价，当前档位缺少足够的题材独立响应。
+          </p>
+          <ul className="mainline-controls">
+            {data.singles.map((stock) => (
+              <li key={stock.instrument_id}>
+                <StockButton stock={stock} point={point} onStock={onStock} />{" "}
+                {stock.change_pct.toFixed(2)}%
+              </li>
+            ))}
+          </ul>
+        </details>
+      )}
+    </>
   );
 }

@@ -2708,11 +2708,13 @@ export function AnchorDetails({
   onStock,
   requestedBoard,
   historyScope,
+  mainlineReturn,
 }: {
   snapshot: Row;
   onStock?: (id: string) => void;
   requestedBoard?: string;
   historyScope: StockHistoryScope;
+  mainlineReturn?: ReactNode;
 }) {
   const boards = stageBoards(snapshot);
   const [selected, setSelected] = useState(
@@ -2756,6 +2758,7 @@ export function AnchorDetails({
           <Panel
             title="方向观察"
             subtitle="行业、概念分别列出，选择后查看对应个股。"
+            actions={mainlineReturn}
             className="intraday-direction-list intraday-anchor-direction-list"
           >
             <div className="intraday-anchor-groups">
@@ -2800,6 +2803,16 @@ export function AnchorDetails({
               ))}
             </div>
           </Panel>
+          {mainlineReturn &&
+            requestedBoard &&
+            selected === requestedBoard &&
+            !board && (
+              <Panel>
+                <p role="status">
+                  本档轮动未留存该方向，主线详情仍可查看本轮跟踪名单。
+                </p>
+              </Panel>
+            )}
           {board && (
             <Ranking
               key={board.instrument_id}
@@ -2845,11 +2858,13 @@ export function StrengthView({
   onStock,
   historyScope,
   requestedBoard,
+  mainlineReturn,
 }: {
   snapshot: Row;
   onStock?: (id: string) => void;
   historyScope: StockHistoryScope;
   requestedBoard?: string;
+  mainlineReturn?: ReactNode;
 }) {
   const discoveries = discoveryDirections(
     snapshot,
@@ -2983,6 +2998,15 @@ export function StrengthView({
     ["industry", "行业"],
     ["concept", "概念"],
   ];
+  if (mainlineReturn && selectedBoard === requestedBoard && !board) {
+    return (
+      <Panel title="本档轮动" actions={mainlineReturn}>
+        <p role="status">
+          本档轮动未留存该方向，主线详情仍可查看本轮跟踪名单。
+        </p>
+      </Panel>
+    );
+  }
   return (
     <div
       className="intraday-direction-workspace"
@@ -3195,6 +3219,7 @@ export function StrengthView({
             </span>
             <h2>{board?.name || "盘中个股线索"}</h2>
           </div>
+          {mainlineReturn}
           {board && (
             <button className="btn small" onClick={() => selectDirection(null)}>
               全部方向
@@ -3443,6 +3468,10 @@ export default function IntradayObservation({
   );
   const [selected, setSelected] = useState<string | null>(null);
   const [rotationBoard, setRotationBoard] = useState<string>();
+  const [mainlineOrigin, setMainlineOrigin] =
+    useState<HTMLButtonElement | null>(null);
+  const mainlineHeading = useRef<HTMLHeadingElement>(null);
+  const returnToMainline = useRef<HTMLButtonElement>(null);
   const pendingDrill = useRef<{ date: string; slot: string } | null>(null);
   const refreshedConflict = useRef<string | null>(null);
   const details = useRef<HTMLDivElement>(null);
@@ -3509,22 +3538,35 @@ export default function IntradayObservation({
     reload();
     if (slotPath) slotRead.reload();
   }
-  function focusDirection() {
+  function focusDirection(origin?: HTMLButtonElement | null) {
     const target =
+      (origin && returnToMainline.current) ||
       details.current?.querySelector<HTMLElement>(
         "[data-intraday-reading='directions']",
-      ) || details.current;
-    target?.setAttribute("tabindex", "-1");
+      ) ||
+      details.current;
+    if (target !== returnToMainline.current)
+      target?.setAttribute("tabindex", "-1");
     target?.focus({ preventScroll: true });
     target?.scrollIntoView({ block: "start", inline: "nearest" });
   }
-  function selectDirection(slot: string, board: string) {
+  function selectDirection(
+    slot: string,
+    board: string,
+    origin?: HTMLButtonElement,
+  ) {
     if (slot === "auction") {
       window.location.hash = `#auction?date=${encodeURIComponent(date)}`;
       return;
     }
     if (!slots.some((item) => item.key === slot)) return;
-    if (selectedSlot === slot && rotationBoard === board && snapshot) {
+    setMainlineOrigin(origin ?? null);
+    if (
+      !origin &&
+      selectedSlot === slot &&
+      rotationBoard === board &&
+      snapshot
+    ) {
       focusDirection();
       return;
     }
@@ -3532,10 +3574,18 @@ export default function IntradayObservation({
     setSelected(slot);
     setRotationBoard(board);
   }
-  function selectSlot(slot: string) {
+  function selectSlot(slot: string, focusMainline = false) {
     pendingDrill.current = null;
+    setMainlineOrigin(null);
     setSelected(slot);
     setRotationBoard(undefined);
+    if (focusMainline && slot !== selectedSlot) {
+      mainlineHeading.current?.focus({ preventScroll: true });
+      mainlineHeading.current?.scrollIntoView({
+        block: "start",
+        inline: "nearest",
+      });
+    }
   }
   useEffect(() => {
     if (
@@ -3545,8 +3595,8 @@ export default function IntradayObservation({
     )
       return;
     pendingDrill.current = null;
-    focusDirection();
-  }, [date, selectedSlot, rotationBoard, snapshot]);
+    focusDirection(mainlineOrigin);
+  }, [date, selectedSlot, rotationBoard, snapshot, mainlineOrigin]);
   useEffect(() => {
     if (
       !slotPath ||
@@ -3588,6 +3638,7 @@ export default function IntradayObservation({
         request_key: lastRequest.current.key,
       });
       pendingDrill.current = null;
+      setMainlineOrigin(null);
       setSelected(null);
       setRotationBoard(undefined);
       setSubmitted(task.job_id || null);
@@ -3618,6 +3669,23 @@ export default function IntradayObservation({
   const selectedLabel =
     sample?.label || sample?.slot_label || selectedWindow?.label;
   const pulse = sample?.market_pulse;
+  const mainlineReturn = mainlineOrigin && snapshot && (
+    <button
+      ref={returnToMainline}
+      type="button"
+      className="btn small mainline-return"
+      onClick={() => {
+        const target = mainlineOrigin.isConnected
+          ? mainlineOrigin
+          : mainlineHeading.current;
+        target?.focus({ preventScroll: true });
+        target?.scrollIntoView({ block: "center", inline: "nearest" });
+        setMainlineOrigin(null);
+      }}
+    >
+      返回主线方向
+    </button>
+  );
   return (
     <div className="intraday-workbench">
       <section className="panel intraday-header" aria-label="盘中观察">
@@ -3695,6 +3763,12 @@ export default function IntradayObservation({
           slot={view ? selectedSlot : undefined}
           snapshotId={sample?.id}
           refresh={mainlineRefresh}
+          headingRef={mainlineHeading}
+          slotOptions={slots.map((slot) => ({
+            key: slot.key,
+            label: `${slot.start} ${samples.get(slot.key)?.label || slot.label}${samples.has(slot.key) ? "" : " · 暂无快照"}`,
+          }))}
+          onSlot={selectSlot}
           onBoard={selectDirection}
           onStock={
             onStock
@@ -3740,7 +3814,7 @@ export default function IntradayObservation({
                   data-available={!!item}
                   title={partialSnapshotNote(item) || undefined}
                   aria-pressed={selectedSlot === slot.key}
-                  onClick={() => selectSlot(slot.key)}
+                  onClick={() => selectSlot(slot.key, true)}
                 >
                   <time>{slot.start}</time>
                   <span>{item?.label || slot.label}</span>
@@ -3793,13 +3867,17 @@ export default function IntradayObservation({
         )}
         <div className="intraday-stage-details" ref={details} tabIndex={-1}>
           {anchor ? (
-            <AnchorDetails
-              key={`${anchor.id}:${rotationBoard || ""}`}
-              snapshot={anchor}
-              requestedBoard={rotationBoard}
-              onStock={openStock}
-              historyScope={historyScope}
-            />
+            <>
+              {!stageBoards(anchor).length && mainlineReturn}
+              <AnchorDetails
+                key={`${anchor.id}:${rotationBoard || ""}`}
+                snapshot={anchor}
+                requestedBoard={rotationBoard}
+                onStock={openStock}
+                historyScope={historyScope}
+                mainlineReturn={mainlineReturn}
+              />
+            </>
           ) : snapshot ? (
             <>
               <IntradaySnapshotFeedback
@@ -3818,6 +3896,7 @@ export default function IntradayObservation({
                   onStock={openStock}
                   requestedBoard={rotationBoard}
                   historyScope={historyScope}
+                  mainlineReturn={mainlineReturn}
                 />
               ) : (
                 <div
@@ -3825,6 +3904,7 @@ export default function IntradayObservation({
                   key={snapshot.id}
                   {...intradayReadingProps("legacyRankings")}
                 >
+                  {mainlineReturn}
                   <Ranking
                     rows={snapshot.sectors || []}
                     sector
@@ -3929,7 +4009,7 @@ export default function IntradayObservation({
                             type="button"
                             className="btn small"
                             key={slot.key}
-                            onClick={() => selectSlot(slot.key)}
+                            onClick={() => selectSlot(slot.key, true)}
                           >
                             查看 {slot.start} {slot.label}
                           </button>

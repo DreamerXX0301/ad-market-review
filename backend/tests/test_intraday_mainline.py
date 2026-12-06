@@ -200,7 +200,82 @@ def test_strict_quotes_market_breadth_overlaps_and_no_name_based_affiliation():
     assert sources.topic_index([dict(names[0], observed_date=DAYS[1])], DAYS[0]) == {}
 
 
-def test_bound_reader_turns_replay_retries_into_one_record_and_never_writes(monkeypatch, tmp_path):
+def pool_frame(day, slot, cohorts, *, close=False, extra=None):
+    codes = [f'000{i:03}.SZ' for i in range(1, 1201)]
+    quotes = {code: {'change_pct': 0, 'prev_close': 10, 'amount': 100} for code in codes}
+    for members, strong, change in cohorts.values():
+        for code in strong:
+            quotes[code].update(change_pct=change, amount=220)
+    topics = sources.topic_index([
+        {'source': 'fuyao', 'kind': kind, 'topic_code': f'{index + 800}.TI', 'name': name,
+         'observed_date': DAYS[0], 'instrument_ids': members, 'members_complete': True}
+        for index, ((kind, name), (members, _, _)) in enumerate(cohorts.items())
+    ], day)
+    return frame(day, slot, close=close, quotes=quotes) | {
+        'topics': topics, 'proof': {'membership_generation': 'generation', 'previous_date': DAYS[0]},
+        'prior_close': dict.fromkeys(codes, 10), 'same_slot': dict.fromkeys(codes, 100),
+        'declared': len(codes), **(extra or {}),
+    }
+
+
+def test_projection_protects_same_slot_early_and_critical_events_and_dedupes_stock_evidence():
+    old, _ = new_round()
+    at = frame(DAYS[1], '1030')['point']
+    past = frame(DAYS[0], 'close', close=True)['point']
+
+    def item(name, support, score, *kinds):
+        observed = scan(support) | {'score': score}
+        evidence = rules.signal({'point': at}, observed) | {'strong': len(support) >= 2}
+        members = {code: dict(old['members'][A], instrument_id=code, last_at=at) for code in support}
+        direction = dict(old, signal=evidence, next_check=None, last_strong_support=support, members=members)
+        events = [{'type': kind, 'at': at} for kind in kinds]
+        return {'topic': {'key': name}, 'round': direction, 'observation': evidence, 'events': events,
+                'last_change': events[-1] if events else {'type': 'leader_risk', 'at': past}}
+
+    left = SYMBOLS + [f'001{i:03}.SZ' for i in range(10)]
+    early = item('早期接力', left, 3, 'found', 'confirmed')
+    second = item('二波', left + ['002001.SZ', '002002.SZ'], 7, 'second_wave')
+    shown = mainline._shortlist([item('冰洗', left, 9), item('彩电', [A, B], 8),
+                                 item('退潮', [], 1, 'retreat'), second, early])
+    assert [row['topic']['key'] for row in shown] == ['早期接力', '二波', '退潮']
+    assert shown[0]['early_event'] == 'confirmed'
+    assert {stock['instrument_id'] for stock in shown[1]['representatives']} == {'002001.SZ', '002002.SZ'}
+    carried = mainline._shortlist([item('通信服务', [C, D], 8), item('冰洗', [A, B], 7),
+                                  item('彩电', [E, F], 6)])
+    assert [row['topic']['key'] for row in carried] == ['通信服务', '冰洗', '彩电']
+    assert carried[0]['last_change']['at'] == past
+    assert all(not row['early_event'] for row in carried)
+
+
+def test_wide_qualification_tags_cannot_claim_independent_evidence_and_single_stock_does_not_upgrade():
+    cohorts = {
+        ('concept', '融资融券'): ([A, B, C], [A, B, C], 5),
+        ('concept', ' 深股通 '): ([A, B, C], [A, B, C], 5),
+        ('concept', ' MsCi概念 '): ([A, B, C], [A, B, C], 5),
+        ('industry', '半导体设备'): ([A, B, D, E, F], [A, B], 5),
+        ('concept', '华为昇腾'): ([C, '000007.SZ', '000008.SZ'], [C, '000007.SZ'], 3),
+        ('industry', '激光设备'): (['000009.SZ', '000010.SZ'], ['000009.SZ'], 13.483553),
+    }
+    observed = pool_frame(DAYS[1], '1000', cohorts)
+    laser = next(topic for topic in observed['topics'].values() if topic['name'] == '激光设备')
+    old, old_signal = new_round()
+    previous = {'topic': mainline._topic_info(laser), 'round': old, 'observation': old_signal,
+                'last_change': {'type': 'confirmed', 'at': old['confirmed_at']}}
+    overview, tracked = mainline.project(observed, {laser['key']: previous}, {}, None, None)
+    assert overview['coverage']['topics_scanned'] == 3
+    assert overview['coverage']['comparable_count'] == 1200
+    assert {row['topic']['name'] for row in overview['items']} == {'华为昇腾', '半导体设备'}
+    assert tracked[laser['key']]['round']['round_id'] == old['round_id']
+    assert not tracked[laser['key']]['events'] and not tracked[laser['key']]['observation']['strong']
+    industry = next(row for row in overview['items'] if row['topic']['name'] == '半导体设备')
+    assert industry['observation']['independent'] == [A, B] and industry['observation']['overlap_with'] is None
+    catalog = mainline._member_catalog(observed['topics'])
+    assert {topic['name'] for topic in mainline._affiliations(catalog, {A})[A]} == {
+        '融资融券', ' 深股通 ', ' MsCi概念 ', '半导体设备'}
+
+
+@pytest.fixture
+def isolated_mainline(monkeypatch, tmp_path):
     db = tmp_path / 'isolated.sqlite3'
     schema = Path(__file__).resolve().parents[1] / 'app/migrations/053_intraday_mainline.sql'
     with sqlite3.connect(db) as conn:
@@ -216,6 +291,10 @@ def test_bound_reader_turns_replay_retries_into_one_record_and_never_writes(monk
             yield conn
 
     monkeypatch.setattr(mainline, 'connect', connection)
+    return connection
+
+
+def test_bound_reader_turns_replay_retries_into_one_record_and_never_writes(monkeypatch, isolated_mainline):
     point = frame(DAYS[0], '0935')['point']
     original = {'snapshot_id': point['snapshot_id'], 'content_sha256': 'a' * 64}
     monkeypatch.setattr(mainline, '_next', lambda conn, cursor, today: (DAYS[0], 0, '0935', original))
@@ -240,9 +319,59 @@ def test_bound_reader_turns_replay_retries_into_one_record_and_never_writes(monk
     detail = mainline.read_direction(DAYS[0], '0935', point['snapshot_id'], key, None, 1, 1)
     assert detail['member_count'] == 2
     assert {item['instrument_id'] for item in detail['members']} == {A, B}
-    with connection() as conn:
+    with isolated_mainline() as conn:
         assert conn.execute('SELECT count(*) FROM intraday_mainline_frame').fetchone()[0] == 1
         assert conn.execute('SELECT count(*) FROM intraday_mainline_participants').fetchone()[0] == 1
+
+
+def test_full_frame_replay_uses_original_sources_and_keeps_previous_rule_frames(monkeypatch, isolated_mainline):
+    day = DAYS[1]
+    slots = ['1000', '1030', '1100']
+    cohorts = {
+        ('concept', '融资融券'): ([A, B, C], [A, B, C], 5),
+        ('industry', '半导体设备'): ([A, B, D, E], [A, B], 5),
+        ('concept', '华为昇腾'): ([C, F], [C, F], 3),
+    }
+    frames = {slot: pool_frame(day, slot, cohorts, extra={'planned': slots}) for slot in slots}
+    input_rows = [(day, sources.SLOTS.index(slot), slot,
+                   {'snapshot_id': entry['point']['snapshot_id'], 'content_sha256': 'a' * 64})
+                  for slot, entry in frames.items()]
+    legacy = [(mainline.PREVIOUS_VERSION, day, ordinal, slot, row['snapshot_id'], row['content_sha256'],
+               frames[slot]['point']['available_at'], 1, *mainline._pack({
+                   'state': 'available', 'point': frames[slot]['point'], 'items': ['旧排序'], 'singles': [],
+               }, mainline.MAX_FRAME)) for _, ordinal, slot, row in input_rows]
+    with isolated_mainline() as conn:
+        conn.executemany('INSERT INTO intraday_mainline_frame VALUES (?,?,?,?,?,?,?,?,?,?)', legacy)
+    monkeypatch.setattr(mainline, '_next', lambda conn, cursor, today: next(
+        (row for row in input_rows if cursor is None or row[1] > cursor['ordinal']), None))
+    monkeypatch.setattr(mainline, '_same_source', lambda *args: True)
+    monkeypatch.setattr(sources, 'capture_frame', lambda row: next(value.copy() for value in frames.values()
+                        if value['point']['snapshot_id'] == row['snapshot_id']))
+    monkeypatch.setattr(mainline, '_previous_quotes', lambda head, observed: {
+        code: {'change_pct': row['change_pct'], 'sealed': False, 'at': frames[head['slot']]['point']}
+        for code, row in frames[head['slot']]['quotes'].items()})
+    first_id = frames['1000']['point']['snapshot_id']
+    assert mainline.read(day, '1000', first_id)['state'] == 'pending'
+    assert all(mainline.step(today=day) for _ in slots)
+    assert not mainline.step(today=day)
+    for slot, expected in zip(slots, ('found', 'confirmed', None)):
+        snapshot_id = frames[slot]['point']['snapshot_id']
+        overview = mainline.read(day, slot, snapshot_id)
+        assert overview['point'] == frames[slot]['point']
+        assert overview['items'][0]['early_event'] == expected
+        early = mainline.read_directions(day, slot, snapshot_id, '', 1, early=True)
+        assert {row['topic']['name'] for row in early['items']} == (
+            {'半导体设备', '华为昇腾'} if expected else set())
+        assert early['total'] == len(early['items'])
+        assert not mainline.read_directions(day, slot, snapshot_id, '融资融券', 1)['items']
+    assert mainline.read(day, '1330')['items'] == []
+    assert mainline.read(day, '1330', 'fixture-pending')['state'] == 'pending'
+    assert mainline.read_directions(day, '1000', first_id, '昇腾', 1, early=True)['total'] == 1
+    with isolated_mainline() as conn:
+        rows = conn.execute('SELECT * FROM intraday_mainline_frame ORDER BY version, ordinal').fetchall()
+        assert [tuple(row) for row in rows if row['version'] == mainline.PREVIOUS_VERSION] == legacy
+        assert [(row['source_id'], row['source_sha256']) for row in rows if row['version'] == rules.VERSION] == [
+            (row['snapshot_id'], row['content_sha256']) for _, _, _, row in input_rows]
 
 
 def test_manual_and_automatic_terminal_capture_freeze():

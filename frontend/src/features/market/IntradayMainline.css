@@ -12,11 +12,32 @@
 .mainline-title h2 {
   font-size: 1.05rem;
   margin: 0;
+  scroll-margin-top: var(--intraday-directory-anchor-offset, 112px);
 }
-.mainline-title small,
+.mainline-slot {
+  max-width: 100%;
+  min-height: 2rem;
+}
+.mainline-point {
+  display: block;
+  margin-block: 0.35rem;
+}
+.mainline-point,
 .mainline-line small,
-.mainline-detail small {
+.mainline-detail small,
+.mainline-footer {
   color: var(--muted);
+}
+.mainline-actions {
+  margin-block: 0.25rem 0.4rem;
+}
+.mainline-actions button {
+  min-height: 2rem;
+}
+.mainline-actions [aria-pressed="true"] {
+  font-weight: 650;
+  text-decoration: underline;
+  text-underline-offset: 0.25em;
 }
 .mainline-direction {
   border-block-start: 1px solid var(--border);
@@ -35,6 +56,14 @@
 }
 .mainline-phase {
   white-space: nowrap;
+}
+.mainline-event {
+  overflow-wrap: anywhere;
+}
+.mainline-review {
+  color: var(--amber);
+  font-weight: 600;
+  margin-inline-start: 0.5em;
 }
 .mainline-stocks {
   display: flex;
@@ -100,13 +129,19 @@
   list-style: none;
 }
 .mainline-footer {
+  display: block;
   margin-block-start: 0.4rem;
+}
+.mainline-return {
+  margin-block: 0 0.5rem;
+  scroll-margin-top: var(--intraday-directory-anchor-offset, 112px);
 }
 .mainline-all input,
 .mainline-detail select {
   max-width: 100%;
 }
-.intraday-mainline :is(button, summary, select, input):focus-visible {
+.intraday-mainline :is(button, summary, select, input, h2):focus-visible,
+.mainline-return:focus-visible {
   outline: 2px solid var(--blue);
   outline-offset: 2px;
 }
@@ -116,5 +151,9 @@
   }
   .mainline-line > :nth-child(n + 3) {
     grid-column: 1 / -1;
+  }
+  .mainline-direction[data-expanded="false"]
+    :is(.mainline-stocks, .mainline-next) {
+    display: none;
   }
 }

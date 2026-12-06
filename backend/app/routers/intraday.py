@@ -38,10 +38,10 @@ def mainline(date: str, slot: str | None = Query(None, max_length=30),
 @router.get('/mainline/directions')
 def mainline_directions(date: str, slot: str = Query(max_length=30),
                         snapshot_id: str = Query(max_length=128), q: str = Query('', max_length=80),
-                        page: int = Query(1, ge=1, le=100)):
+                        page: int = Query(1, ge=1, le=100), early: bool = False):
     from app.services.intraday_mainline import read_directions
 
-    return read_directions(date, slot, snapshot_id, q.strip(), page)
+    return read_directions(date, slot, snapshot_id, q.strip(), page, early=early)
 
 
 @router.get('/mainline/direction')
