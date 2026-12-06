@@ -225,12 +225,13 @@ def _revision(connection, selected, current):
     discovery_day=connection.execute('SELECT max(basis_date) FROM core_observation_discovery WHERE basis_date<=? AND version=?',(selected,discovery_version)).fetchone()[0]
     discovery=([discovery_day,_revision_records(connection,'core_observation_discovery','basis_date',discovery_day,'discovery_id','created_at_ms')]
                if discovery_day else None)
+    from app.services.core_observation_sampling import VERSION as sampling_version
     batches=[list(row) for row in connection.execute('''SELECT status,count(*),max(batch_id),max(completed_at_ms),max(scheduled_at_ms)
-        FROM core_observation_sample_batch WHERE trade_date=? GROUP BY status ORDER BY status''',(selected,))]
+        FROM core_observation_sample_batch WHERE trade_date=? AND sampling_version=? GROUP BY status ORDER BY status''',(selected,sampling_version))]
     last=connection.execute('''SELECT batch_id,slot_key,status,completed_at_ms,reason FROM core_observation_sample_batch
-        WHERE trade_date=? ORDER BY slot_key DESC,batch_id DESC LIMIT 1''',(selected,)).fetchone()
+        WHERE trade_date=? AND sampling_version=? ORDER BY slot_key DESC,batch_id DESC LIMIT 1''',(selected,sampling_version)).fetchone()
     samples=list(connection.execute('''SELECT count(*),max(s.sample_id),max(s.observed_at_ms) FROM core_observation_sample s
-        JOIN core_observation_sample_batch b USING(batch_id) WHERE b.trade_date=?''',(selected,)).fetchone())
+        JOIN core_observation_sample_batch b USING(batch_id) WHERE b.trade_date=? AND b.sampling_version=?''',(selected,sampling_version)).fetchone())
     # Small settings are hashed as their stored text. This detects multiple
     # config/runtime writes within one millisecond, without decoding a snapshot.
     settings=[list(row) for row in connection.execute('''SELECT key,updated_at_ms,length(CAST(value_json AS BLOB)),

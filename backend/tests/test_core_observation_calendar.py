@@ -24,9 +24,7 @@ def independent(pilot):
 
 
 def prepare(env, revision=0):
-    response = env.client.post(BASE + '/prepare', json={'expected_revision': revision})
-    assert response.status_code == 200, response.text
-    return response.json()['job_id']
+    return sampling.prepare_calendar({'expected_revision': revision})['job_id']
 
 
 def execute(env):
@@ -39,7 +37,7 @@ def execute(env):
 def test_independent_off_monitor_can_explicitly_prepare_then_enable_only_its_own_pilot(independent):
     env = independent
     assert env.client.get(BASE + '/settings').json()['enabled'] is False
-    assert env.client.put(BASE + '/settings', json=settings(enabled=False, symbols=[])).status_code == 200
+    assert sampling.save_settings(settings(enabled=False, symbols=[]))['enabled'] is False
     assert sampling.read_status(env.day)['calendar_ready'] is False
     assert env.source.calls == []
     # A legacy explicit empty fixed list changes the fresh automatic default.
@@ -122,7 +120,9 @@ def test_calendar_failure_consumes_one_transport_attempt_and_cannot_retry_today(
     with pytest.raises(ProviderError):
         sampling.execute_calendar(job)
     tasks.finish(identifier, 'failed', 'synthetic source failure', lease_owner=job['lease_owner'])
-    assert env.client.post(BASE + '/prepare', json={'expected_revision': 0}).status_code == 409
+    with pytest.raises(HTTPException) as error:
+        prepare(env)
+    assert error.value.status_code == 409
     with core.connect() as connection:
         assert monitor._json(connection, sampling.CALENDAR_ATTEMPT_KEY, {})['request_count'] == 1
     assert sampling.read_settings()['enabled'] is False
@@ -169,11 +169,17 @@ def test_non_trading_day_is_verified_closed_without_starting_a_sampling_plan(ind
 
 
 def test_explicit_prepare_rejects_historical_scope_and_stale_revision(independent):
-    assert independent.client.post(BASE + '/prepare', json={'expected_revision': -1}).status_code == 422
-    assert independent.client.post(BASE + '/prepare', json={'expected_revision': 0, 'date': '2000-01-01'}).status_code == 422
-    assert independent.client.post(BASE + '/prepare', json={'expected_revision': 1}).status_code == 409
+    for config in ({'expected_revision': -1}, {'expected_revision': 0, 'date': '2000-01-01'}):
+        with pytest.raises(HTTPException) as error:
+            sampling.prepare_calendar(config)
+        assert error.value.status_code == 422
+    with pytest.raises(HTTPException) as error:
+        prepare(independent, revision=1)
+    assert error.value.status_code == 409
     set_clock(independent, '15:00:00')
-    assert independent.client.post(BASE + '/prepare', json={'expected_revision': 0}).status_code == 409
+    with pytest.raises(HTTPException) as error:
+        prepare(independent)
+    assert error.value.status_code == 409
     assert independent.source.calls == []
 
 

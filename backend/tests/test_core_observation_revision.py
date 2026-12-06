@@ -69,7 +69,7 @@ def test_same_millisecond_new_snapshot_and_relevant_discovery_change_hash(env):
 def test_today_pool_revisions_and_same_ms_config_runtime_updates_change_probe(env):
     before=revision(env);created=add(env);assert revision(env)!=before
     update=research(env[2],lifecycle='archived');update.pop('instrument_id');update['expected_revision']=1
-    before=revision(env);env[1].post(BASE+'/pool/'+created['candidate_id']+'/events',json=update)
+    before=revision(env);service.revise_candidate(created['candidate_id'], update)
     assert revision(env)!=before
     with core.connect() as c:c.execute("INSERT INTO platform_setting VALUES('core-observation-runtime-v1','{\"state\":\"pending\"}',100)")
     old=revision(env)

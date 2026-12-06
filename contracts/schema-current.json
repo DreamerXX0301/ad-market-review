@@ -1,7 +1,7 @@
 {
   "source": "repository migrations applied to disposable in-memory SQLite",
   "runtime_initialization": "python -m app.cli migrate",
-  "migration_version": 53,
+  "migration_version": 54,
   "migrations": [
     {
       "name": "001_initial.sql",
@@ -210,15 +210,19 @@
     {
       "name": "053_intraday_mainline.sql",
       "sha256": "f3dacef140dee21dbefadd2517340a61e475bfff625064339559c0c12a2d3bdb"
+    },
+    {
+      "name": "054_core_observation_manual.sql",
+      "sha256": "e85a295eb7516938329b6002f0608432c74f18b59a47618f01413270257e260d"
     }
   ],
   "counts": {
-    "table": 113,
-    "index": 69,
+    "table": 116,
+    "index": 71,
     "view": 1,
-    "trigger": 180
+    "trigger": 186
   },
-  "schema_sha256": "d17c80299614d986cbe5c1a5cef39eea49137acc7b7122108756e9c0792a4b12",
+  "schema_sha256": "5a01f244785d209df2fb6f3bd6a5eba6e60e6b333777074009767b69174fba7e",
   "tables": {
     "_schema_migration": {
       "columns": [
@@ -2077,6 +2081,140 @@
         "line_alert_rule_update"
       ]
     },
+    "core_manual_auction_scope": {
+      "columns": [
+        {
+          "cid": 0,
+          "name": "trade_date",
+          "type": "TEXT",
+          "notnull": 1,
+          "dflt_value": null,
+          "pk": 1
+        },
+        {
+          "cid": 1,
+          "name": "job_id",
+          "type": "TEXT",
+          "notnull": 1,
+          "dflt_value": null,
+          "pk": 0
+        },
+        {
+          "cid": 2,
+          "name": "scope_json",
+          "type": "TEXT",
+          "notnull": 1,
+          "dflt_value": null,
+          "pk": 0
+        }
+      ],
+      "foreign_keys": [
+        {
+          "id": 0,
+          "seq": 0,
+          "table": "job",
+          "from": "job_id",
+          "to": "job_id",
+          "on_update": "NO ACTION",
+          "on_delete": "NO ACTION",
+          "match": "NONE"
+        }
+      ],
+      "triggers": [
+        "core_manual_auction_scope_immutable_delete",
+        "core_manual_auction_scope_immutable_update"
+      ]
+    },
+    "core_manual_pool_revision": {
+      "columns": [
+        {
+          "cid": 0,
+          "name": "revision",
+          "type": "INTEGER",
+          "notnull": 0,
+          "dflt_value": null,
+          "pk": 1
+        },
+        {
+          "cid": 1,
+          "name": "recorded_at_ms",
+          "type": "INTEGER",
+          "notnull": 1,
+          "dflt_value": null,
+          "pk": 0
+        },
+        {
+          "cid": 2,
+          "name": "payload_json",
+          "type": "TEXT",
+          "notnull": 1,
+          "dflt_value": null,
+          "pk": 0
+        }
+      ],
+      "foreign_keys": [],
+      "triggers": [
+        "core_manual_pool_immutable_delete",
+        "core_manual_pool_immutable_update"
+      ]
+    },
+    "core_manual_settings_revision": {
+      "columns": [
+        {
+          "cid": 0,
+          "name": "revision",
+          "type": "INTEGER",
+          "notnull": 0,
+          "dflt_value": null,
+          "pk": 1
+        },
+        {
+          "cid": 1,
+          "name": "recorded_at_ms",
+          "type": "INTEGER",
+          "notnull": 1,
+          "dflt_value": null,
+          "pk": 0
+        },
+        {
+          "cid": 2,
+          "name": "sampling_enabled",
+          "type": "INTEGER",
+          "notnull": 1,
+          "dflt_value": null,
+          "pk": 0
+        },
+        {
+          "cid": 3,
+          "name": "auction_enabled",
+          "type": "INTEGER",
+          "notnull": 1,
+          "dflt_value": null,
+          "pk": 0
+        },
+        {
+          "cid": 4,
+          "name": "sampling_revision",
+          "type": "INTEGER",
+          "notnull": 1,
+          "dflt_value": null,
+          "pk": 0
+        },
+        {
+          "cid": 5,
+          "name": "auction_revision",
+          "type": "INTEGER",
+          "notnull": 1,
+          "dflt_value": null,
+          "pk": 0
+        }
+      ],
+      "foreign_keys": [],
+      "triggers": [
+        "core_manual_settings_immutable_delete",
+        "core_manual_settings_immutable_update"
+      ]
+    },
     "core_observation_alert_event": {
       "columns": [
         {
@@ -3030,6 +3168,14 @@
           "type": "TEXT",
           "notnull": 0,
           "dflt_value": null,
+          "pk": 0
+        },
+        {
+          "cid": 12,
+          "name": "sampling_version",
+          "type": "TEXT",
+          "notnull": 1,
+          "dflt_value": "'core-observation-sampling-pilot-v1'",
           "pk": 0
         }
       ],

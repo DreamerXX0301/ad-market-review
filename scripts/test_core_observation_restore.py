@@ -227,3 +227,23 @@ def test_restore_revokes_independent_core_auction_but_keeps_frozen_plan(source,t
             c.execute("UPDATE core_observation_auction_plan SET name='changed'")
     with connect_sqlite(source/'business/app.sqlite3','ro') as c:
         assert json.loads(c.execute("SELECT value_json FROM platform_setting WHERE key='core-observation-auction-v1'").fetchone()[0])['enabled'] is True
+
+
+def test_restore_disables_both_manual_switches_and_keeps_frozen_pool(source, tmp_path):
+    setup_core(source)
+    pool = dumps({'items': [{'instrument_id': '600001.SH', 'name': '合成股票', 'group_ids': ['fixture']}],
+        'groups': [{'id': 'fixture', 'name': '合成主题'}]})
+    with connect_sqlite(source / 'business/app.sqlite3') as connection:
+        connection.executescript((ROOT / 'backend/app/migrations/054_core_observation_manual.sql').read_text())
+        connection.execute('INSERT INTO core_manual_pool_revision VALUES(1,1,?)', (pool,))
+        connection.execute('INSERT INTO core_manual_settings_revision VALUES(1,1,1,1,1,1)')
+    bundle = tmp_path / 'manual-core-bundle'
+    perform_backup(source, bundle)
+    restored = tmp_path / 'manual-core-restored'
+    assert perform_restore(bundle, restored)['manual_core_observation_disabled'] is True
+    with connect_sqlite(restored / 'business/app.sqlite3', 'ro') as connection:
+        settings = connection.execute('''SELECT revision,sampling_enabled,auction_enabled
+            FROM core_manual_settings_revision ORDER BY revision''').fetchall()
+        assert [tuple(row) for row in settings] == [(1, 1, 1), (2, 0, 0)]
+        assert connection.execute('SELECT payload_json FROM core_manual_pool_revision').fetchone()[0] == pool
+        assert connection.execute('PRAGMA foreign_key_check').fetchall() == []

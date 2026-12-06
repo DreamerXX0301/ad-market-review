@@ -127,10 +127,10 @@ def test_idle_worker_checks_existing_automatic_plans_before_core(independent, mo
     from app.services import automatic_tasks, auction_automation, intraday_service
     order = []
     monkeypatch.setattr(automatic_tasks.AutomaticReviewScheduler, 'tick', lambda self: order.append('review'))
-    monkeypatch.setattr(auction_automation, 'tick', lambda: order.append('auction'))
+    monkeypatch.setattr(auction_automation, 'tick', lambda *, manual_core: order.append('auction' if manual_core else 'legacy-auction'))
     monkeypatch.setattr(intraday_service, 'tick_automatic', lambda: order.append('intraday'))
     monkeypatch.setattr(monitor, 'tick_automatic', lambda: order.append('monitor'))
-    monkeypatch.setattr(sampling, 'tick_automatic', lambda: order.append('core'))
+    monkeypatch.setattr(sampling, 'tick_automatic', lambda *, manual_mode: order.append('core' if manual_mode else 'legacy-core'))
     handlers = {n: signal.getsignal(n) for n in (signal.SIGINT, signal.SIGTERM)}
     try:
         worker.run(once=True)
@@ -145,11 +145,12 @@ def test_core_does_not_register_ahead_of_an_existing_due_auction(independent, mo
     from app.services import automatic_tasks, auction_automation
     dispatched = []
     monkeypatch.setattr(automatic_tasks.AutomaticReviewScheduler, 'tick', lambda self: None)
-    def due_auction():
+    def due_auction(*, manual_core):
+        assert manual_core
         tasks.create_task('source_check', {'operation': 'test_existing_auction_admission'},
                           target_date=independent.day, request_key='test-existing-due-auction')
     monkeypatch.setattr(auction_automation, 'tick', due_auction)
-    def forbidden_core():
+    def forbidden_core(**_kwargs):
         pytest.fail('core admission must yield to the already due auction task')
     monkeypatch.setattr(sampling, 'tick_automatic', forbidden_core)
     def dispatch(job):
@@ -168,25 +169,21 @@ def test_core_does_not_register_ahead_of_an_existing_due_auction(independent, mo
         assert c.execute('select count(*) from core_observation_sample_batch').fetchone()[0] == 0
 
 
-def test_real_worker_consumes_saved_sample_in_post_dispatch_alert_hook(independent, monkeypatch):
+def test_real_worker_finishes_original_sample_without_resuming_legacy_alerts(independent, monkeypatch):
     from app.services import core_observation_alerts as alerts
     monkeypatch.setattr(worker, "now_ms", lambda:int(independent.clock[0].timestamp()*1000))
     calendar(independent)
     sampling.save_settings(settings())
     identifier = enqueue(independent)
-    observed = []
-    def observe():
-        with core.connect() as c:
-            status = c.execute('SELECT status FROM job WHERE job_id=?', (identifier,)).fetchone()[0]
-            observed.append((status,c.execute('SELECT count(*) FROM core_observation_sample').fetchone()[0]))
-    monkeypatch.setattr(alerts, 'worker_tick', observe)
+    monkeypatch.setattr(alerts, 'worker_tick', lambda: pytest.fail('legacy alerts no longer run during idle ticks'))
     handlers = {n:signal.getsignal(n) for n in (signal.SIGINT,signal.SIGTERM)}
     try:
         worker.run(once=True)
     finally:
         for number, handler in handlers.items():signal.signal(number,handler)
-    assert observed[0] == ('queued',0)
-    assert observed[-1] == ('succeeded',1)
+    with core.connect() as connection:
+        assert connection.execute('SELECT status FROM job WHERE job_id=?', (identifier,)).fetchone()[0] == 'succeeded'
+        assert connection.execute('SELECT count(*) FROM core_observation_sample').fetchone()[0] == 1
     assert len(independent.source.calls) == 1
 
 

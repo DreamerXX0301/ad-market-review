@@ -17,6 +17,7 @@ from fastapi import HTTPException
 from app.core import connect, digest, dumps, new_id, now_ms
 from app.services import task_service as tasks
 from app.services import core_observation as domain
+from app.services import core_observation_manual as manual
 from app.services import intraday_monitor as monitor
 from app.services.increment_access import require_business_unlocked
 from app.services.intraday_monitor_capture import collect_quotes
@@ -32,11 +33,15 @@ CALENDAR_ATTEMPT_KEY = 'core-observation-calendar-attempt-v1'
 CALENDAR_OPERATION = 'core_observation_calendar'
 CALENDAR_VERSION = 'core-observation-calendar-v1'
 AUTO_CALENDAR_VERSION = 'core-observation-calendar-auto-v1'
+MANUAL_CALENDAR_VERSION = 'core-observation-manual-calendar-v1'
+CALENDAR_VERSIONS = (CALENDAR_VERSION, AUTO_CALENDAR_VERSION, MANUAL_CALENDAR_VERSION)
 MAX_STOCKS = 5
 CREATION_SECONDS = 15
 CAPTURE_SECONDS = 20
 SLOTS = tuple(f'{m // 60:02d}:{m % 60:02d}' for start in (570, 780) for m in range(start, start + 120))
 SLOT_POSITIONS = {key: i for i, key in enumerate(SLOTS)}
+MANUAL_SLOTS = SLOTS[::manual.INTERVAL_MINUTES]
+MANUAL_POSITIONS = {key: i for i, key in enumerate(MANUAL_SLOTS)}
 _next_check = 0.0
 
 
@@ -50,10 +55,10 @@ def _local(at):
     return at.astimezone(CHINA)
 
 
-def slot_at(at, *, creation=False):
+def slot_at(at, *, creation=False, manual_mode=False):
     at = _local(at)
     key = at.strftime('%H:%M')
-    if at.weekday() >= 5 or key not in SLOT_POSITIONS:
+    if at.weekday() >= 5 or key not in (MANUAL_POSITIONS if manual_mode else SLOT_POSITIONS):
         return None
     scheduled = at.replace(second=0, microsecond=0)
     if not 0 <= (at - scheduled).total_seconds() < (CREATION_SECONDS if creation else CAPTURE_SECONDS):
@@ -230,9 +235,10 @@ def claim_calendar_rejection(connection, job, *, at_ms):
     try:
         params = json.loads(job['parameters_json'])
         auth = monitor._json(connection, CALENDAR_AUTH_KEY, {})
-        automatic = params.get('version') == AUTO_CALENDAR_VERSION
+        automatic = params.get('version') != CALENDAR_VERSION
+        manual_mode = params.get('version') == MANUAL_CALENDAR_VERSION
         if (job['kind'] != 'source_check' or job['requested_by'] != ('automatic' if automatic else 'manual')
-                or params.get('operation') != CALENDAR_OPERATION or params.get('version') not in (CALENDAR_VERSION, AUTO_CALENDAR_VERSION)
+                or params.get('operation') != CALENDAR_OPERATION or params.get('version') not in CALENDAR_VERSIONS
                 or job['parameters_hash'] != digest(params) or auth.get('parameters_hash') != digest(params)
                 or auth.get('job_id') != job['job_id'] or auth.get('date') != params.get('date')
                 or job['target_date'] != params.get('date') or auth.get('state') not in ('queued', 'running')
@@ -244,10 +250,18 @@ def claim_calendar_rejection(connection, job, *, at_ms):
                 or observed.date().isoformat() != params['date'] or observed.weekday() >= 5
                 or observed.strftime('%H:%M') >= '15:00'):
             return '日历准备已错过原当日有界窗口，不自动继续或跨日补跑'
-        if automatic and (observed.strftime('%H:%M') < '08:30'
-                or params['config'].get('selection_mode') != 'automatic_focus' or not params['config']['enabled']):
-            return '自动日历准备缺少当前全局自动观察授权或已离开准备窗口'
-        if (not _calendar_config_matches(connection, _config(connection), params['config']) or monitor._head(connection) != params['head']
+        if manual_mode:
+            current = manual.calendar_config(connection)
+            authorized = any(current[key] and params['config'][key] and current[key.replace('_enabled', '_revision')]
+                == params['config'][key.replace('_enabled', '_revision')] for key in ('sampling_enabled', 'auction_enabled'))
+            allowed_config = authorized and bool(manual.pool(connection)['items'])
+        else:
+            allowed_config = _calendar_config_matches(connection, _config(connection), params['config'])
+            if automatic:
+                allowed_config = allowed_config and params['config'].get('selection_mode') == 'automatic_focus' and params['config']['enabled']
+        if automatic and observed.strftime('%H:%M') < '08:30':
+            return '自动日历准备已离开授权窗口'
+        if (not allowed_config or monitor._head(connection) != params['head']
                 or _source_signature(connection) != params['source_signature']):
             return '日历准备期间来源、核心设置或已发布代际已变化'
         allowed, reason = monitor._preconditions(connection, observed)
@@ -281,7 +295,7 @@ def execute_calendar(job):
         with connect() as current:
             check(current)
     guard()
-    if params.get('operation') != CALENDAR_OPERATION or params.get('version') not in (CALENDAR_VERSION, AUTO_CALENDAR_VERSION):
+    if params.get('operation') != CALENDAR_OPERATION or params.get('version') not in CALENDAR_VERSIONS:
         raise ValueError('日历准备版本不受支持')
     with connect() as connection:
         ready = _calendar(connection, params['date'], include_closed=True)
@@ -354,7 +368,7 @@ def execute_calendar(job):
         raise
 
 
-def _tick_calendar_automatic(observed):
+def _tick_calendar_automatic(observed, *, manual_mode=False):
     """Global opt-in authorizes one bounded current-day calendar preparation.
 
     Read/configuration never call this hook. Existing attempts, cancellations,
@@ -366,9 +380,14 @@ def _tick_calendar_automatic(observed):
     day = observed.date().isoformat()
     with connect() as connection:
         connection.execute('BEGIN IMMEDIATE')
-        config = _config(connection)
-        if not config['enabled'] or _selection_mode(config) != 'automatic_focus':
-            return None
+        if manual_mode:
+            config = manual.calendar_config(connection)
+            if not (config['sampling_enabled'] or config['auction_enabled']) or not manual.pool(connection)['items']:
+                return None
+        else:
+            config = _config(connection)
+            if not config['enabled'] or _selection_mode(config) != 'automatic_focus':
+                return None
         require_business_unlocked(connection)
         if connection.execute("SELECT 1 FROM job WHERE status IN ('queued','running') LIMIT 1").fetchone():
             return None
@@ -389,7 +408,7 @@ def _tick_calendar_automatic(observed):
             return None
         identifier = new_id('job')
         deadline = min(current + timedelta(seconds=30), current.replace(hour=15, minute=0, second=0, microsecond=0))
-        params = {'operation': CALENDAR_OPERATION, 'version': AUTO_CALENDAR_VERSION, 'date': day,
+        params = {'operation': CALENDAR_OPERATION, 'version': MANUAL_CALENDAR_VERSION if manual_mode else AUTO_CALENDAR_VERSION, 'date': day,
             'created_at_ms': int(current.timestamp() * 1000), 'deadline_at_ms': int(deadline.timestamp() * 1000),
             'config': config, 'head': head, 'source_signature': _source_signature(connection)}
         connection.execute('''INSERT INTO job(job_id,request_key,logical_key,kind,target_date,requested_by,
@@ -397,12 +416,12 @@ def _tick_calendar_automatic(observed):
             VALUES(?,?,?,'source_check',?,'automatic',?,?,'queued',100,?)''',
             (identifier, 'core-observation-calendar-auto:' + day, digest(params), day, dumps(params), digest(params), now_ms()))
         monitor._save(connection, CALENDAR_AUTH_KEY, {'date': day, 'job_id': identifier,
-            'parameters_hash': digest(params), 'state': 'queued', 'selection_mode': 'automatic_focus'})
+            'parameters_hash': digest(params), 'state': 'queued', 'selection_mode': 'manual_pool' if manual_mode else 'automatic_focus'})
         tasks.append_event(connection, identifier, 'queued', '按已保存的全局自动观察授权准备当日日历；不补历史、不单独开启股票')
     return identifier
 
 
-def _preflight(connection, at, config):
+def _market_preflight(connection, at):
     allowed, reason = monitor._preconditions(connection, at)
     if not allowed:
         raise ValueError(reason)
@@ -416,7 +435,12 @@ def _preflight(connection, at, config):
     head = monitor._head(connection)
     if not position or head['business_date'] != receipt['days'][position - 1]:
         raise ValueError('严格前一市场交易日行情尚未发布，核心验证不启动')
-    members = _members(connection, config, day)
+    return head, receipt
+
+
+def _preflight(connection, at, config):
+    head, receipt = _market_preflight(connection, at)
+    members = _members(connection, config, at.date().isoformat())
     if not members:
         raise ValueError('系统主板重点池为空，自动观察保持待命；无需逐只开启，不发送空名单请求')
     return head, receipt, members
@@ -483,14 +507,15 @@ def save_settings(payload):
 
 
 def evaluate_sample(quote, previous=None, *, trade_date, slot_key, scheduled_at_ms, deadline_at_ms,
-                    config_revision, plan_signature):
+                    config_revision, plan_signature, version=VERSION):
     """Pure freshness/continuity reducer; deliberately never confirms a trade.
 
     Distinct batch timestamps prove distinct source responses, not a continuous
     per-security trade path. Invalid, duplicate and missing samples break the
     soft continuity; a retained high-water mark rejects replay after a gap.
     """
-    if (slot_key not in SLOT_POSITIONS or type(config_revision) is not int or config_revision < 1
+    positions = MANUAL_POSITIONS if version == manual.SAMPLE_VERSION else SLOT_POSITIONS
+    if (slot_key not in positions or type(config_revision) is not int or config_revision < 1
             or not isinstance(plan_signature, str) or not plan_signature
             or type(scheduled_at_ms) is not int or type(deadline_at_ms) is not int
             or deadline_at_ms - scheduled_at_ms != CAPTURE_SECONDS * 1000):
@@ -512,7 +537,7 @@ def evaluate_sample(quote, previous=None, *, trade_date, slot_key, scheduled_at_
     stamp, received, own = (quote.get(k) for k in ('source_time_ms', 'received_at_ms', 'quote_time_ms'))
     reason = None
     if (quote.get('valid') is not True or quote.get('trade_date') != trade_date or quote.get('price_basis') != 'none'
-            or not isinstance(quote.get('instrument_id'), str) or not monitor.SYMBOL.fullmatch(quote['instrument_id'])
+            or not isinstance(quote.get('instrument_id'), str) or not (manual.STOCK_CODE if version == manual.SAMPLE_VERSION else monitor.SYMBOL).fullmatch(quote['instrument_id'])
             or not isinstance(source, str) or not source
             or type(quote.get('latest_price')) not in (int, float) or not math.isfinite(quote['latest_price']) or quote['latest_price'] <= 0):
         reason = 'invalid_quote'
@@ -529,9 +554,9 @@ def evaluate_sample(quote, previous=None, *, trade_date, slot_key, scheduled_at_
         reason = 'same_time_conflict' if stamp == prior['last_source_time_ms'] and fingerprint != prior.get('last_sample_fingerprint') else 'duplicate_or_reordered_source'
     valid = reason is None
     continuous = (valid and prior.get('valid') is True and prior.get('config_revision') == config_revision
-        and prior.get('plan_signature') == plan_signature and prior.get('slot_key') in SLOT_POSITIONS
-        and SLOT_POSITIONS[slot_key] == SLOT_POSITIONS[prior['slot_key']] + 1 and slot_key != '13:00')
-    return {'version': VERSION, 'trade_date': trade_date, 'slot_key': slot_key,
+        and prior.get('plan_signature') == plan_signature and prior.get('slot_key') in positions
+        and positions[slot_key] == positions[prior['slot_key']] + 1 and slot_key != '13:00')
+    return {'version': version, 'trade_date': trade_date, 'slot_key': slot_key,
         'instrument_id': quote.get('instrument_id'), 'source_id': source, 'config_revision': config_revision,
         'plan_signature': plan_signature, 'valid': valid, 'reason': reason,
         'continuity': 'continuous_batch_samples' if continuous else 'reseeded' if valid else 'unknown',
@@ -544,7 +569,7 @@ def evaluate_sample(quote, previous=None, *, trade_date, slot_key, scheduled_at_
         'signal_status': 'not_evaluated', 'minute_signals_verified': False}
 
 
-def tick_automatic(*, at=None, monotonic=None):
+def tick_automatic(*, at=None, monotonic=None, manual_mode=False):
     """Idle-worker hook only; never preempts or stacks behind an active task."""
     global _next_check
     clock = time.monotonic() if monotonic is None else monotonic
@@ -552,34 +577,47 @@ def tick_automatic(*, at=None, monotonic=None):
         return None
     _next_check = clock + 2
     observed = _local(at or now_china())
-    calendar_job = _tick_calendar_automatic(observed)
+    calendar_job = _tick_calendar_automatic(observed, manual_mode=True) if manual_mode else _tick_calendar_automatic(observed)
     if calendar_job:
         return calendar_job
-    slot = slot_at(observed, creation=True)
+    slot = slot_at(observed, creation=True, manual_mode=manual_mode)
     if not slot:
         return None
     day = observed.date().isoformat()
     with connect() as connection:
         connection.execute('BEGIN IMMEDIATE')
-        config = _config(connection)
+        config = manual.switch(connection, 'sampling') if manual_mode else _config(connection)
         if not config['enabled'] or connection.execute("SELECT 1 FROM job WHERE status IN ('queued','running') LIMIT 1").fetchone():
             return None
         require_business_unlocked(connection)
         if connection.execute('SELECT 1 FROM core_observation_sample_batch WHERE trade_date=? AND slot_key=?', (day, slot['key'])).fetchone():
             return None
         try:
-            head, calendar, members = _preflight(connection, observed, config)
+            if manual_mode:
+                head, calendar = _market_preflight(connection, observed)
+                frozen = manual.pool(connection)
+                members = frozen['items']
+                if not members:
+                    return None
+            else:
+                head, calendar, members = _preflight(connection, observed, config)
         except ValueError:
             return None
         current = _local(now_china())
-        if slot_at(current, creation=True) != slot:
+        if slot_at(current, creation=True, manual_mode=manual_mode) != slot:
             return None
         batch_id, job_id = new_id('core-sample'), new_id('job')
-        params = {'operation': OPERATION, 'version': VERSION, 'batch_id': batch_id, 'date': day,
+        version = manual.SAMPLE_VERSION if manual_mode else VERSION
+        params = {'operation': OPERATION, 'version': version, 'batch_id': batch_id, 'date': day,
             'slot_key': slot['key'], 'scheduled_at_ms': int(slot['scheduled_at'].timestamp() * 1000),
             'deadline_at_ms': int(slot['deadline_at'].timestamp() * 1000), 'config': config, 'head': head,
             'members': members, 'plan_signature': digest(members), 'calendar_sha256': calendar['source_sha256'],
             'source_signature': _source_signature(connection)}
+        if manual_mode:
+            position = calendar['days'].index(day)
+            params.update(groups=frozen['groups'], pool_revision=frozen['revision'],
+                prior_days=calendar['days'][max(0, position - 6):position],
+                support=manual.freeze_support(connection, members, timestamp=int(current.timestamp() * 1000)))
         request_key = f'core-observation-sample:{day}:{slot["key"]}'
         if connection.execute('SELECT 1 FROM job WHERE request_key=?', (request_key,)).fetchone():
             return None
@@ -588,9 +626,9 @@ def tick_automatic(*, at=None, monotonic=None):
             VALUES(?,?,?,'source_check',?,'automatic',?,?,'queued',100,?)''',
             (job_id, request_key, digest(params), day, dumps(params), digest(params), now_ms()))
         connection.execute('''INSERT INTO core_observation_sample_batch(batch_id,job_id,trade_date,slot_key,
-            scheduled_at_ms,deadline_at_ms,config_revision,requested_count,status) VALUES(?,?,?,?,?,?,?,?,'queued')''',
-            (batch_id, job_id, day, slot['key'], params['scheduled_at_ms'], params['deadline_at_ms'], config['revision'], len(members)))
-        tasks.append_event(connection, job_id, 'queued', '核心一分钟验证已冻结；仅验证采样，不生成交易信号')
+            scheduled_at_ms,deadline_at_ms,config_revision,requested_count,status,sampling_version) VALUES(?,?,?,?,?,?,?,?,'queued',?)''',
+            (batch_id, job_id, day, slot['key'], params['scheduled_at_ms'], params['deadline_at_ms'], config['revision'], len(members), version))
+        tasks.append_event(connection, job_id, 'queued', '已冻结本档手动股票及分组' if manual_mode else '核心一分钟验证已冻结；仅验证采样，不生成交易信号')
     return job_id
 
 
@@ -601,12 +639,13 @@ def _guard(connection, job, params, *, window=True):
     if leased['parameters_hash'] != digest(params):
         raise ValueError('核心采样任务冻结参数不一致')
     require_business_unlocked(connection)
-    config = _config(connection)
+    manual_mode = params['version'] == manual.SAMPLE_VERSION
+    config = manual.switch(connection, 'sampling') if manual_mode else _config(connection)
     if config != params['config'] or not config['enabled'] or monitor._head(connection) != params['head']:
         raise ValueError('核心验证配置或已发布代际已变化，本轮不发布旧结果')
     if 'source_signature' in params and params['source_signature'] != _source_signature(connection):
         raise ValueError('核心采样来源授权已变化，本轮不发布旧结果')
-    if _members(connection, config, params['date']) != params['members']:
+    if not manual_mode and _members(connection, config, params['date']) != params['members']:
         raise ValueError('核心候选研究修订已变化，本轮不发布旧结果')
     calendar = _calendar(connection, params['date'])
     if not calendar or calendar['source_sha256'] != params['calendar_sha256']:
@@ -628,11 +667,12 @@ def claim_rejection(connection, job, *, at_ms):
     try:
         params = json.loads(job['parameters_json'])
         if (job['kind'] != 'source_check' or job['requested_by'] != 'automatic'
-                or params.get('operation') != OPERATION or params.get('version') != VERSION
+                or params.get('operation') != OPERATION or params.get('version') not in (VERSION, manual.SAMPLE_VERSION)
                 or job['parameters_hash'] != digest(params)):
             return '核心采样缺少唯一worker登记授权或原冻结参数不一致'
         batch = connection.execute('SELECT * FROM core_observation_sample_batch WHERE job_id=?', (job['job_id'],)).fetchone()
         if (not batch or batch['batch_id'] != params['batch_id'] or batch['status'] != 'queued'
+                or batch['sampling_version'] != params['version'] or job['target_date'] != params['date']
                 or (batch['trade_date'], batch['slot_key'], batch['scheduled_at_ms'], batch['deadline_at_ms'], batch['config_revision'], batch['requested_count']) !=
                 (params['date'], params['slot_key'], params['scheduled_at_ms'], params['deadline_at_ms'], params['config']['revision'], len(params['members']))
                 or job['request_key'] != f'core-observation-sample:{params["date"]}:{params["slot_key"]}'):
@@ -640,13 +680,23 @@ def claim_rejection(connection, job, *, at_ms):
         if not params['scheduled_at_ms'] <= at_ms < params['deadline_at_ms']:
             return '核心分钟窗口已错过，不恢复旧档或追赶补采'
         observed = datetime.fromtimestamp(at_ms / 1000, CHINA)
-        slot = slot_at(observed)
+        manual_mode = params['version'] == manual.SAMPLE_VERSION
+        slot = slot_at(observed, manual_mode=manual_mode)
         if not slot or slot['key'] != params['slot_key'] or observed.date().isoformat() != params['date']:
             return '核心采样不是原合法分钟'
-        config = _config(connection)
+        config = manual.switch(connection, 'sampling') if manual_mode else _config(connection)
         if config != params['config'] or not config['enabled']:
             return '原核心采样开关或配置版本已变化'
-        head, calendar, members = _preflight(connection, observed, config)
+        if manual_mode:
+            head, calendar = _market_preflight(connection, observed)
+            saved = connection.execute('SELECT payload_json FROM core_manual_pool_revision WHERE revision=?',
+                (params['pool_revision'],)).fetchone()
+            frozen = json.loads(saved[0]) if saved else {}
+            members = frozen.get('items')
+            if frozen.get('groups') != params['groups'] or params['plan_signature'] != digest(params['members']):
+                return '分组或手动采样冻结证据无效'
+        else:
+            head, calendar, members = _preflight(connection, observed, config)
         if head != params['head'] or members != params['members'] or calendar['source_sha256'] != params['calendar_sha256']:
             return '原核心研究、行情或日历冻结已变化'
         if 'source_signature' in params and params['source_signature'] != _source_signature(connection):
@@ -658,13 +708,14 @@ def claim_rejection(connection, job, *, at_ms):
 
 def execute_capture(job):
     params = json.loads(job['parameters_json'])
-    if params.get('operation') != OPERATION or params.get('version') != VERSION:
+    if params.get('operation') != OPERATION or params.get('version') not in (VERSION, manual.SAMPLE_VERSION):
         raise ValueError('不支持的核心采样冻结版本')
     batch_id = params['batch_id']
+    manual_mode = params['version'] == manual.SAMPLE_VERSION
     try:
         with connect() as connection:
             batch = connection.execute('SELECT * FROM core_observation_sample_batch WHERE batch_id=? AND job_id=?', (batch_id, job['job_id'])).fetchone()
-            if not batch or (batch['trade_date'], batch['slot_key'], batch['config_revision'], batch['scheduled_at_ms'], batch['deadline_at_ms']) != (
+            if not batch or batch['sampling_version'] != params['version'] or (batch['trade_date'], batch['slot_key'], batch['config_revision'], batch['scheduled_at_ms'], batch['deadline_at_ms']) != (
                     params['date'], params['slot_key'], params['config']['revision'], params['scheduled_at_ms'], params['deadline_at_ms']):
                 raise ValueError('核心验证批次不存在或冻结身份不一致')
             if batch['status'] not in ('queued', 'running'):
@@ -687,22 +738,27 @@ def execute_capture(job):
             raise ValueError('核心验证超过单批来源请求预算')
         states = []
         with connect() as connection:
+            prior = {}
+            rows = connection.execute('''SELECT s.instrument_id,s.state_json FROM core_observation_sample_batch b
+                JOIN core_observation_sample s USING(batch_id) JOIN json_each(?) ids ON ids.value=s.instrument_id
+                WHERE b.trade_date=? AND b.slot_key<? AND b.sampling_version=? ORDER BY b.slot_key''',
+                (dumps(frozen_symbols), params['date'], params['slot_key'], params['version']))
+            for row in rows:
+                prior[row['instrument_id']] = row['state_json']
             for symbol in frozen_symbols:
-                previous = connection.execute('''SELECT s.state_json FROM core_observation_sample_batch b
-                    JOIN core_observation_sample s ON s.batch_id=b.batch_id AND s.instrument_id=?
-                    WHERE b.trade_date=? AND b.slot_key<? ORDER BY b.slot_key DESC LIMIT 1''',
-                    (symbol, params['date'], params['slot_key'])).fetchone()
+                previous = prior.get(symbol)
                 quote = {**result['quotes_by_id'][symbol], 'source_id': 'fuyao'}
-                state = evaluate_sample(quote, json.loads(previous[0]) if previous else None,
+                state = evaluate_sample(quote, json.loads(previous) if previous else None,
                     trade_date=params['date'], slot_key=params['slot_key'], scheduled_at_ms=params['scheduled_at_ms'],
-                    deadline_at_ms=params['deadline_at_ms'], config_revision=params['config']['revision'], plan_signature=params['plan_signature'])
+                    deadline_at_ms=params['deadline_at_ms'], config_revision=params['config']['revision'], plan_signature=params['plan_signature'], version=params['version'])
                 states.append((symbol, quote, state))
         valid = sum(state['valid'] for _, _, state in states)
         status = 'succeeded' if valid == len(states) else 'partial'
-        result['pilot'] = {'acceptance': acceptance(), 'valid_count': valid,
+        result['pilot'] = {'acceptance': (dict(interval_seconds=300, max_stocks=manual.CAPACITY, max_quote_requests_per_slot=1)
+            if manual_mode else acceptance()), 'valid_count': valid,
             'schedule_lag_ms': round((datetime.fromisoformat(result['collected_start_at']).timestamp() * 1000) - params['scheduled_at_ms']),
             'provider_elapsed_ms': provider_elapsed_ms, 'persistence_elapsed_ms': None}
-        if len(dumps(result).encode()) > 524288:
+        if len(dumps(result).encode()) > (1048576 if manual_mode else 524288):
             raise ValueError('核心采样证据超过有界存储容量，未保存部分原件')
         with connect() as connection:
             connection.execute('BEGIN IMMEDIATE')
@@ -714,7 +770,8 @@ def execute_capture(job):
                     (new_id('core-quote'), batch_id, symbol, quote.get('source_time_ms'), quote.get('received_at_ms'), quote.get('quote_time_ms'), dumps(quote), dumps(state), now_ms()))
             connection.execute('''UPDATE core_observation_sample_batch SET status=?,capture_json=?,completed_at_ms=?,reason=? WHERE batch_id=?''',
                 (status, dumps(result), now_ms(), None if valid == len(states) else '部分分钟样本无效或过期，未做连续确认', batch_id))
-        tasks.finish(job['job_id'], status, f'核心验证采样已保存：{valid}/{len(states)}只；未生成参与信号', lease_owner=job.get('lease_owner'))
+        label = '手动池五分钟采样' if manual_mode else '核心验证采样'
+        tasks.finish(job['job_id'], status, f'{label}已保存：{valid}/{len(states)}只', lease_owner=job.get('lease_owner'))
     except (tasks.TaskPaused, tasks.TaskCancelled):
         raise
     except Exception as error:
@@ -728,13 +785,13 @@ def execute_capture(job):
 def _execution_summary(connection, day, observed, latest_samples, *, enabled, calendar_state):
     """Read at most one day's 240 batches/1200 immutable sample projections."""
     batches = connection.execute('''SELECT slot_key,status,reason FROM core_observation_sample_batch
-        WHERE trade_date=? ORDER BY slot_key LIMIT ?''', (day, len(SLOTS))).fetchall()
+        WHERE trade_date=? AND sampling_version=? ORDER BY slot_key LIMIT ?''', (day, VERSION, len(SLOTS))).fetchall()
     totals = connection.execute('''SELECT count(*) AS sample_count,
         coalesce(sum(json_type(state_json,'$.valid')='true'),0) AS valid_sample_count,
         max(received_at_ms) AS last_received_at_ms,max(source_time_ms) AS last_source_time_ms
         FROM (SELECT s.state_json,s.received_at_ms,s.source_time_ms FROM core_observation_sample_batch b
-            JOIN core_observation_sample s USING(batch_id) WHERE b.trade_date=?
-            ORDER BY b.slot_key,s.instrument_id LIMIT ?)''', (day, len(SLOTS) * MAX_STOCKS)).fetchone()
+            JOIN core_observation_sample s USING(batch_id) WHERE b.trade_date=? AND b.sampling_version=?
+            ORDER BY b.slot_key,s.instrument_id LIMIT ?)''', (day, VERSION, len(SLOTS) * MAX_STOCKS)).fetchone()
     current = observed.date().isoformat()
     authorization = connection.execute('SELECT updated_at_ms FROM platform_setting WHERE key=?', (CONFIG_KEY,)).fetchone()
     authorized_at = authorization['updated_at_ms'] if authorization else None
@@ -779,7 +836,7 @@ def read_status(day=None):
         connection.execute('BEGIN')
         config = _config(connection)
         selection = _selection_projection(connection, config, day)
-        latest = connection.execute('SELECT * FROM core_observation_sample_batch WHERE trade_date=? ORDER BY slot_key DESC LIMIT 1', (day,)).fetchone()
+        latest = connection.execute('SELECT * FROM core_observation_sample_batch WHERE trade_date=? AND sampling_version=? ORDER BY slot_key DESC LIMIT 1', (day, VERSION)).fetchone()
         samples = connection.execute('SELECT quote_json,state_json FROM core_observation_sample WHERE batch_id=? ORDER BY instrument_id', (latest['batch_id'],)).fetchall() if latest else []
         calendar_ready = _calendar(connection, day) is not None
         calendar_state = 'ready' if calendar_ready else 'closed' if _calendar(connection, day, include_closed=True) else 'unknown'

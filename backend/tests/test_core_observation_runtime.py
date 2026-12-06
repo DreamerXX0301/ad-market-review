@@ -119,7 +119,7 @@ def test_runtime_protected_today_pool_real_worker_engine_and_api(env,monkeypatch
     from app.services import intraday_monitor_metadata as metadata
     market,client,basis,head=env;day=market.days[71]
     monkeypatch.setattr(domain,'today',lambda:day)
-    client.post('/api/v1/core-observation/pool',json=research(day,'003002.SZ'))
+    domain.create_candidate(research(day,'003002.SZ'))
     _local_sources(env,monkeypatch,with_actions=True)
     monkeypatch.setattr(metadata,'_member_statistics',lambda *_a,**_k:pytest.fail('runtime protected may not warm full metrics'))
     monkeypatch.setattr(metadata,'_master',lambda *_:{'003002.SZ':{'instrument_id':'003002.SZ','name':'新核心研究','kind':'stock'}})

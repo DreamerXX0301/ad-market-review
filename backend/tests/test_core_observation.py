@@ -2,6 +2,7 @@
 from copy import deepcopy
 import sqlite3
 import pytest
+from fastapi import HTTPException
 from app import core
 from app.routers.core_observation import router
 from app.services import core_observation as service
@@ -38,9 +39,7 @@ def research(day, symbol='003001.SZ', **changes):
 
 
 def add(env, symbol='003001.SZ'):
-    r=env[1].post(BASE+'/pool',json=research(env[2],symbol))
-    assert r.status_code==200,r.text
-    return r.json()
+    return service.create_candidate(research(env[2],symbol))
 
 
 def frozen(env):return worker._freeze(env[3])
@@ -74,31 +73,40 @@ def test_board_scope_003_core_chinext_separate(env,symbol,scope):
 
 @pytest.mark.parametrize('symbol',['688001.SH','920001.BJ','600001.SZ','300001.SH','000001','abc'])
 def test_reject_wrong_board_or_ambiguous_identity(env,symbol):
-    assert env[1].post(BASE+'/pool',json=research(env[2],symbol)).status_code==422
+    with pytest.raises(HTTPException) as error:
+        service.create_candidate(research(env[2],symbol))
+    assert error.value.status_code == 422
 
 
 def test_reasons_evidence_and_falsification_required(env):
     _,client,day,_=env
     for field,invalid in [('reason',''),('direction',''),('batch',''),('paths',[]),('falsification',[]),('evidence',[])]:
-        assert client.post(BASE+'/pool',json=research(day,**{field:invalid})).status_code==422
+        with pytest.raises(HTTPException) as error:
+            service.create_candidate(research(day,**{field:invalid}))
+        assert error.value.status_code == 422
     request=research(day);request['evidence'][0]['date']='2099-01-01'
-    assert client.post(BASE+'/pool',json=request).status_code==422
-    assert client.post(BASE+'/pool',json=research(day,expected_revision=1)).status_code==422
+    for invalid in (request, research(day,expected_revision=1)):
+        with pytest.raises(HTTPException) as error:
+            service.create_candidate(invalid)
+        assert error.value.status_code == 422
 
 
 def test_past_note_has_knowledge_cutoff_and_archive_retained(env):
     market,client,day,_=env;old=market.days[69]
-    added=client.post(BASE+'/pool',json=research(old)).json()
+    added=service.create_candidate(research(old))
     assert client.get(BASE+'/pool',params={'date':old}).json()['items']==[]
     item=client.get(BASE+'/pool',params={'date':day}).json()['items'][0]
     assert item['retrospective'] is True and item['knowledge_date']==day
     archived=research(day,lifecycle='archived');archived.pop('instrument_id');archived['expected_revision']=1
-    path=BASE+'/pool/'+added['candidate_id']+'/events'
-    assert client.post(path,json=archived).json()['revision']==2
-    assert client.post(path,json=archived).status_code==409
+    assert service.revise_candidate(added['candidate_id'], archived)['revision']==2
+    with pytest.raises(HTTPException) as error:
+        service.revise_candidate(added['candidate_id'], archived)
+    assert error.value.status_code == 409
     assert client.get(BASE+'/pool').json()['items'][0]['lifecycle']=='archived'
     assert client.get(BASE+'/pool/'+added['candidate_id']+'/history').json()['total']==2
-    assert client.post(BASE+'/pool',json=research(day)).status_code==409
+    with pytest.raises(HTTPException) as error:
+        service.create_candidate(research(day))
+    assert error.value.status_code == 409
     with core.connect() as c:
         with pytest.raises(sqlite3.IntegrityError):c.execute('DELETE FROM core_observation_event')
         with pytest.raises(sqlite3.IntegrityError):c.execute('DELETE FROM core_observation_candidate')
@@ -113,7 +121,7 @@ def test_frozen_publication_idempotent_and_survives_later_pool_change(env):
     assert view['snapshot']['snapshot_id']==first['snapshot_id']
     assert view['mainboard_core']==['003001.SZ'] and view['growth_arbitrage']==[]
     update=research(day,lifecycle='archived');update.pop('instrument_id');update['expected_revision']=1
-    client.post(BASE+'/pool/'+added['candidate_id']+'/events',json=update)
+    service.revise_candidate(added['candidate_id'], update)
     after=client.get(BASE,params={'date':day}).json()
     assert after['candidates']==view['candidates']
     assert after['research_pool'][0]['lifecycle']=='archived'
@@ -125,7 +133,7 @@ def test_frozen_publication_idempotent_and_survives_later_pool_change(env):
 def test_midflight_pool_or_source_change_blocks_publication(env,monkeypatch):
     added=add(env);freeze=frozen(env);prepared=payload(env,freeze)
     update=research(env[2],lifecycle='divergence');update.pop('instrument_id');update['expected_revision']=1
-    env[1].post(BASE+'/pool/'+added['candidate_id']+'/events',json=update)
+    service.revise_candidate(added['candidate_id'], update)
     with pytest.raises(ValueError,match='准备期间'):worker.publish_observation_snapshot(prepared,freeze,guard=lambda:None)
     freeze=frozen(env);prepared=payload(env,freeze)
     monkeypatch.setattr(worker,'_source_sql',lambda *_:'c'*64)
@@ -215,7 +223,7 @@ def test_today_pool_session_uses_previous_prices_and_never_rewrites_basis(env, m
     original=worker.publish_observation_snapshot(payload(env,basis_freeze),basis_freeze,guard=lambda:None)
     session_day=market.days[71]
     monkeypatch.setattr(service,'today',lambda:session_day)
-    added=client.post(BASE+'/pool',json=research(session_day,'003002.SZ')).json()
+    added=service.create_candidate(research(session_day,'003002.SZ'))
     assert client.get(BASE,params={'date':basis}).json()['research_pool'][0]['instrument_id']=='003001.SZ'
     assert len(client.get(BASE,params={'date':basis}).json()['today_pool'])==2
     _local_sources(env,monkeypatch,with_actions=True)
@@ -335,7 +343,7 @@ def test_overview_setup_reprepares_same_day_cache_without_rewriting_history(env,
 def test_default_engine_session_binds_today_target_and_yesterday_facts(env,monkeypatch):
     market,client,basis,head=env;day=market.days[71]
     monkeypatch.setattr(service,'today',lambda:day)
-    client.post(BASE+'/pool',json=research(day,'003002.SZ'))
+    service.create_candidate(research(day,'003002.SZ'))
     _local_sources(env,monkeypatch,with_actions=True)
     receipt={'date':day,'state':'ready','source_id':'fuyao','source_sha256':'e'*64,'days':market.days}
     worker.prepare_core_session_plan(day,head,receipt,guard=lambda:None,market=market)
@@ -355,7 +363,7 @@ def test_bounded_session_reads_same_basis_pools_without_long_metrics(env,monkeyp
     from app.services import intraday_monitor_metadata as metadata,intraday_monitor_close
     market,client,basis,head=env;day=market.days[71]
     monkeypatch.setattr(service,'today',lambda:day)
-    client.post(BASE+'/pool',json=research(day,'003002.SZ'))
+    service.create_candidate(research(day,'003002.SZ'))
     rows=_local_sources(env,monkeypatch,with_actions=True)
     days=[d for d in market.days if d<=basis]
     def context(*_a,**options):
@@ -403,7 +411,7 @@ def test_bounded_metric_cache_requires_matching_full_source_fingerprint(env,monk
     from app.services import core_observation_discovery as discovery,intraday_monitor_metadata as metadata
     market,client,basis,head=env;day=market.days[71];symbol='003002.SZ'
     monkeypatch.setattr(service,'today',lambda:day)
-    client.post(BASE+'/pool',json=research(day,symbol));_local_sources(env,monkeypatch,with_actions=True)
+    service.create_candidate(research(day,symbol));_local_sources(env,monkeypatch,with_actions=True)
     monkeypatch.setattr(metadata,'_master',lambda *_:{symbol:{'instrument_id':symbol,'name':'已核候选','kind':'stock'}})
     monkeypatch.setattr(market,'actions_for_instruments',lambda ids:{s:[] for s in ids},raising=False)
     full_inputs={'head':head,'prices_sha256':'d'*64,'closing_pool_sources_sha256':'e'*64}

@@ -4,6 +4,7 @@ import json
 from types import SimpleNamespace
 
 import pytest
+from fastapi import HTTPException
 from app import core
 from app.routers.core_observation import router
 from app.services import core_observation as domain
@@ -116,15 +117,17 @@ def test_worker_publishes_once_and_reads_accepts_without_market(prepared,monkeyp
     with core.connect() as c:
         assert c.execute('SELECT count(*) FROM core_observation_candidate').fetchone()[0]==0
         assert c.execute("SELECT count(*) FROM platform_setting WHERE key='intraday-monitor-gainers-v1'").fetchone()[0]==0
-    path=BASE+'/discovery/'+first['discovery_id']+'/accept'
+    identifier=first['discovery_id']
     body={'instrument_id':suggestion['instrument_id'],'source_fingerprint':view['source_fingerprint']}
-    assert client.post(path,json={**body,'source_fingerprint':'x'}).status_code==409
-    accepted=client.post(path,json=body).json();assert accepted['state']=='accepted'
+    with pytest.raises(HTTPException) as error:
+        discovery.accept(identifier, {**body,'source_fingerprint':'x'})
+    assert error.value.status_code == 409
+    accepted=discovery.accept(identifier, body);assert accepted['state']=='accepted'
     assert accepted['research']['lifecycle']=='trial' and accepted['research']['reason']==suggestion['selection_reason']
     archived={key:accepted['research'][key] for key in domain.FIELDS}
     archived.update(lifecycle='archived',expected_revision=1)
-    assert client.post(BASE+'/pool/'+accepted['candidate_id']+'/events',json=archived).status_code==200
-    assert client.post(path,json=body).json()['state']=='already_maintained'
+    assert domain.revise_candidate(accepted['candidate_id'], archived)['revision'] == 2
+    assert discovery.accept(identifier, body)['state']=='already_maintained'
     assert client.get(BASE+'/pool').json()['items'][0]['lifecycle']=='archived'
     assert client.get(BASE+'/pool/'+accepted['candidate_id']+'/history').json()['total']==2
     assert client.get(BASE+'/discovery',params={'date':market.days[69]}).json()['suggestions']==[]

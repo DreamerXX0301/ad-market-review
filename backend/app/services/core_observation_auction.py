@@ -17,6 +17,7 @@ from statistics import median
 from fastapi import HTTPException
 
 from app.core import connect, digest, dumps, new_id, now_ms
+from app.services import core_observation_manual as manual, core_observation_manual_auction as manual_auction
 from app.services import core_observation as domain
 from app.services.increment_access import require_business_unlocked
 
@@ -764,10 +765,12 @@ def read_view(day=None):
 def creation_authorization(c, context, day):
     from app.services import auction_automation as shared
     shared.require_worker_creation(context)
-    config = _config(c)
+    manual_mode = context.get('manual_core') is True
+    config = manual.switch(c, 'auction') if manual_mode else _config(c)
     if not config['enabled'] or context.get('revision') != config['revision'] or not shared.in_window(day, now_china()):
         raise HTTPException(409, '核心竞价独立授权已改变或不在本日窗口')
-    if shared._config(c)['mode'] != 'off':
+    global_config = shared._config(c)
+    if global_config['mode'] == 'daily' or not manual_mode and global_config['mode'] != 'off':
         raise HTTPException(409, '既有全局竞价计划优先，核心只在其新冻结范围内按容量并入')
     from app.services.sync_progress import require_unlocked
     require_unlocked(c)
@@ -777,6 +780,11 @@ def creation_authorization(c, context, day):
         raise HTTPException(409, '当天已有竞价原任务，核心只读取原范围，不重复取数')
     allowed, reason = shared._eligibility(c)
     if not allowed: raise HTTPException(409, reason)
+    if manual_mode:
+        proof = manual_auction.freeze(c, day)
+        if not proof:
+            raise HTTPException(409, '缺少09:25前手动股票池授权、非空名单或当日交易日历')
+        return proof
     proof = capture_authorization(c, day)
     # No plan created at/after 09:25 can enter the collection.
     before = int(datetime.combine(datetime.strptime(day, '%Y-%m-%d').date(), time(9, 25), domain.CHINA).timestamp()*1000)
@@ -804,13 +812,19 @@ def guard_capture(job, *, require_window=False):
     proof = json.loads(job['parameters_json']).get('core_auction_authorization')
     if proof is None: return
     with connect() as c:
-        config = _config(c)
-        row = c.execute("SELECT value_json FROM platform_setting WHERE key='source-credential-revision:fuyao'").fetchone()
-        credential = json.loads(row[0]) if row else 'legacy'
-    if (not config['enabled'] or proof.get('version') != VERSION or proof.get('revision') != config['revision']
-            or proof.get('credential_revision') != credential or proof.get('source_version') != 'auction-snapshot-v1'
-            or proof.get('date') != job['target_date'] or proof.get('manual_takeover') is not False
-            or not isinstance(proof.get('instrument_ids'), list) or not 1 <= len(proof['instrument_ids']) <= MAX_CAPTURE):
+        if proof.get('version') == manual.AUCTION_VERSION:
+            allowed = manual_auction.authorized(c, proof, job['target_date'], job_id=job['job_id'])
+        else:
+            config = _config(c)
+            row = c.execute("SELECT value_json FROM platform_setting WHERE key='source-credential-revision:fuyao'").fetchone()
+            credential = json.loads(row[0]) if row else 'legacy'
+            allowed = (config['enabled'] and proof.get('version') == VERSION and proof.get('revision') == config['revision']
+                and proof.get('credential_revision') == credential and proof.get('source_version') == 'auction-snapshot-v1'
+                and proof.get('date') == job['target_date'] and proof.get('manual_takeover') is False
+                and isinstance(proof.get('instrument_ids'), list) and 1 <= len(proof['instrument_ids']) <= MAX_CAPTURE)
+        if not allowed and proof.get('version') == manual.AUCTION_VERSION:
+            manual_auction.pause_scope(c, job['job_id'])
+    if not allowed:
         raise tasks.TaskPaused()
     if require_window and not shared.in_window(job['target_date'], now_china()):
         from app.services.auction_collection import WindowExpired
@@ -831,7 +845,7 @@ def begin_attempt(job):
         if run['attempts'] >= 3: raise tasks.TaskPaused()
         c.execute('''UPDATE core_observation_auction_run SET state='running',attempts=attempts+1,last_attempt_owner=?,
             retry_after_at_ms=NULL,outcome=NULL,updated_at_ms=? WHERE job_id=?''', (job['lease_owner'], stamp, job['job_id']))
-        tasks.append_event(c, job['job_id'], 'core_auction_attempt', '按独立核心竞价授权仅核验原冻结最多5只')
+        tasks.append_event(c, job['job_id'], 'core_auction_attempt', '按独立核心竞价授权核验原冻结范围')
     return True
 
 
@@ -842,7 +856,8 @@ def record_outcome(job, outcome):
         c.execute('BEGIN IMMEDIATE')
         run = c.execute('SELECT * FROM core_observation_auction_run WHERE job_id=?', (job['job_id'],)).fetchone()
         if run is None or run['last_attempt_owner'] != job.get('lease_owner'): return
-        config = _config(c)
+        proof = json.loads(job['parameters_json']).get('core_auction_authorization') or {}
+        config = manual.switch(c, 'auction') if proof.get('version') == manual.AUCTION_VERSION else _config(c)
         state = c.execute('SELECT status,lease_owner FROM job WHERE job_id=?', (job['job_id'],)).fetchone()
         if not state: return
         if state['status'] in ('paused', 'cancelled'):
@@ -859,7 +874,7 @@ def record_outcome(job, outcome):
                   (status, outcome, retry, reason, stamp, job['job_id']))
 
 
-def tick_automatic():
+def tick_automatic(*, manual_mode=False):
     """Idle worker admission only; no source access and no global switch edits."""
     from app.services import auction_automation as shared
     from app.services import task_service as tasks
@@ -867,31 +882,35 @@ def tick_automatic():
     context = None
     with connect() as c:
         c.execute('BEGIN IMMEDIATE'); require_business_unlocked(c)
-        config = _config(c)
-        if not config['enabled']: return None
         run = c.execute('SELECT * FROM core_observation_auction_run WHERE target_date=?', (day,)).fetchone()
         if run:
             job = c.execute('SELECT * FROM job WHERE job_id=?', (run['job_id'],)).fetchone() if run['job_id'] else None
+            proof = (json.loads(job['parameters_json']).get('core_auction_authorization') or {}) if job else {}
+            config = manual.switch(c, 'auction') if proof.get('version') == manual.AUCTION_VERSION else _config(c)
             retained = c.execute('SELECT 1 FROM market_auction_snapshot WHERE trade_date=?', (day,)).fetchone()
             if retained:
                 c.execute("UPDATE core_observation_auction_run SET state='available',retry_after_at_ms=NULL,updated_at_ms=? WHERE target_date=?", (stamp, day))
             elif job and job['status'] in ('paused', 'cancelled'):
                 c.execute('UPDATE core_observation_auction_run SET state=?,retry_after_at_ms=NULL,updated_at_ms=? WHERE target_date=?', (job['status'], stamp, day))
             elif (job and job['status'] == 'failed' and run['state'] == 'waiting_retry' and run['revision'] == config['revision']
-                  and shared.in_window(day, observed) and run['attempts'] < 3 and run['retry_after_at_ms'] <= stamp):
+                  and config['enabled'] and shared.in_window(day, observed) and run['attempts'] < 3
+                  and run['retry_after_at_ms'] <= stamp):
                 from app.services.sync_progress import lock_record
                 if lock_record(c) or c.execute("SELECT 1 FROM job WHERE status IN ('running','queued') LIMIT 1").fetchone(): return None
                 c.execute("UPDATE job SET status='queued',phase='queued',error_summary=NULL,finished_at_ms=NULL,lease_owner=NULL,lease_expires_at_ms=NULL WHERE job_id=? AND status='failed'", (job['job_id'],))
                 c.execute("UPDATE core_observation_auction_run SET state='queued',retry_after_at_ms=NULL,updated_at_ms=? WHERE target_date=?", (stamp, day))
-                tasks.append_event(c, job['job_id'], 'core_auction_retry', '仅对原核心5只终态未就绪任务作窗口内有界重试')
+                tasks.append_event(c, job['job_id'], 'core_auction_retry', '仅对原冻结终态未就绪任务作窗口内有界重试')
             elif job and run['state'] == 'waiting_retry' and not shared.in_window(day, observed):
                 c.execute("UPDATE core_observation_auction_run SET state='expired',retry_after_at_ms=NULL,reason='已过终态窗口，不补采',updated_at_ms=? WHERE target_date=?", (stamp, day))
             return None
-        if shared._config(c)['mode'] != 'off' or not shared.in_window(day, observed): return None
+        config = manual.switch(c, 'auction') if manual_mode else _config(c)
+        global_config = shared._config(c)
+        global_active = global_config['mode'] == 'daily' or not manual_mode and global_config['mode'] != 'off'
+        if not config['enabled'] or global_active or not shared.in_window(day, observed): return None
         if c.execute('SELECT 1 FROM market_auction_capture WHERE trade_date=?', (day,)).fetchone(): return None
         from app.services.sync_progress import lock_record
         if lock_record(c) or c.execute("SELECT 1 FROM job WHERE status IN ('running','queued') LIMIT 1").fetchone(): return None
-        context = {'revision': config['revision'], 'core_only': True}
+        context = {'revision': config['revision'], 'core_only': True, 'manual_core': manual_mode}
     from app.services.auction_service import create_capture
     try:
         with shared.worker_creation_scope(context):
@@ -901,13 +920,17 @@ def tick_automatic():
         return None
 
 
-def worker_results(*, at=None):
+def worker_results(*, at=None, frozen_only=False):
     """Consume one current-day retained result, then append immutable bell events."""
     observed = _local(at or now_china()); day = observed.date().isoformat(); stamp = int(observed.timestamp()*1000)
     if observed.weekday() >= 5 or observed.time().replace(tzinfo=None) < time(9, 25, 30):
         return {'state': 'outside_result_window', 'created': 0}
     with connect() as c:
         c.execute('BEGIN')
+        if frozen_only and not c.execute('''SELECT 1 FROM market_auction_snapshot s JOIN job j USING(job_id)
+            WHERE s.trade_date=? AND coalesce(json_extract(j.parameters_json,'$.core_auction_authorization.version'),
+            json_extract(j.parameters_json,'$.automation.core_observation.version'))=?''', (day, VERSION)).fetchone():
+            return {'state': 'no_legacy_authorization', 'created': 0}
         config = _config(c)
         if not config['enabled']: return {'state': 'disabled', 'created': 0}
         from app.services import core_observation_sampling as sampling
@@ -926,10 +949,14 @@ def worker_results(*, at=None):
             original = c.execute('''SELECT coalesce(json_extract(parameters_json,'$.core_auction_authorization'),
                 json_extract(parameters_json,'$.automation.core_observation')) FROM job WHERE job_id=?''', (snapshot_meta['job_id'],)).fetchone()
             proof = json.loads(original[0]) if original and original[0] else None
+            if frozen_only and (not isinstance(proof, dict) or proof.get('version') != VERSION):
+                return {'state': 'no_legacy_authorization', 'created': 0}
             if isinstance(proof, dict) and proof.get('version') == VERSION:
                 frozen_codes = proof.get('instrument_ids')
                 if isinstance(frozen_codes, list) and 0 < len(frozen_codes) <= MAX_CAPTURE:
                     codes = list(frozen_codes)
+        if frozen_only and not snapshot_meta:
+            return {'state': 'no_legacy_authorization', 'created': 0}
         plans = []
         for code in codes:
             row = c.execute('''SELECT p.* FROM core_observation_auction_plan p WHERE target_date=? AND instrument_id=?

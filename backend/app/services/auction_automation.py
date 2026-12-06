@@ -295,7 +295,7 @@ def _receipt(connection, day, revision, state, reason, *, job_id=None, control=F
         (day, job_id, revision, state, int(control), reason, value, value))
 
 
-def tick():
+def tick(*, manual_core=False):
     """Nonblocking idle-worker scheduling; no source request or sleep here."""
     current = now_china(); today = current.date().isoformat(); create = None
     with connect() as connection:
@@ -354,7 +354,7 @@ def tick():
             _receipt(connection, day, config['revision'], 'failed', reason)
             return None
         create = {'date': day, 'request_key': f'auction-auto:{config["revision"]}:{day}'}
-        authorization = {'revision': config['revision']}
+        authorization = {'revision': config['revision'], 'manual_core': manual_core}
     from app.services.auction_service import create_capture
     try:
         with worker_creation_scope(authorization):

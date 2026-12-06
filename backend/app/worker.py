@@ -540,18 +540,13 @@ def dispatch(job):
     else:raise ValueError('该任务类型尚未实现工作进程执行，请通过对应模块手动运行')
 
 
-def _tick_core_alerts():
-    """Persist local observations without turning notification failure into a failed quote job."""
-    try:
-        from app.services.core_observation_alerts import worker_tick
-        worker_tick()
-    except Exception as error:
-        logger.warning('核心观察提醒稍后核验 %s', type(error).__name__)
+def _finish_legacy_core_auction():
+    """Complete the local comparison for a retained, originally authorized auction."""
     try:
         from app.services.core_observation_auction import worker_results
-        worker_results()
+        worker_results(frozen_only=True)
     except Exception as error:
-        logger.warning('核心竞价对照稍后核验 %s', type(error).__name__)
+        logger.warning('旧核心竞价留档稍后核验 %s', type(error).__name__)
 
 
 def run(once=False):
@@ -596,7 +591,7 @@ def run(once=False):
             if time.monotonic() >= next_idle_heartbeat:
                 set_setting('worker_heartbeat', {'owner': owner, 'at_ms': now_ms()})
                 next_idle_heartbeat = time.monotonic() + IDLE_HEARTBEAT_SECONDS
-            _tick_core_alerts()
+            _finish_legacy_core_auction()
             if time.monotonic()>=next_research_cleanup:
                 try:
                     from app.services.research_service import cleanup_expired
@@ -630,14 +625,14 @@ def run(once=False):
             if not job:
                 try:
                     from app.services.auction_automation import tick
-                    tick()
+                    tick(manual_core=True)
                 except Exception as error:
                     logger.warning('自动竞价计划核验稍后重试 %s',type(error).__name__)
                 job=tasks.claim_next(owner)
             if not job:
                 try:
                     from app.services.core_observation_auction import tick_automatic as tick_core_auction
-                    tick_core_auction()
+                    tick_core_auction(manual_mode=True)
                 except Exception as error:
                     logger.warning('核心竞价独立计划核验稍后重试 %s',type(error).__name__)
                 job=tasks.claim_next(owner)
@@ -657,12 +652,12 @@ def run(once=False):
                 job=tasks.claim_next(owner)
             if not job:
                 # Existing task and automatic-plan admission keeps priority.
-                # This opt-in pilot never interrupts a dispatch or catches up.
+                # Manual observation never interrupts a dispatch or catches up.
                 try:
                     from app.services.core_observation_sampling import tick_automatic as tick_core_sampling
-                    tick_core_sampling()
+                    tick_core_sampling(manual_mode=True)
                 except Exception as error:
-                    logger.warning('核心分钟验证尚未就绪 %s',type(error).__name__)
+                    logger.warning('手动核心采样尚未就绪 %s',type(error).__name__)
                 job=tasks.claim_next(owner)
             if not job:
                 if once:return
@@ -674,11 +669,6 @@ def run(once=False):
                     except Exception as error:
                         next_mainline_check = time.monotonic() + 60
                         logger.warning('盘中主线本地留档稍后核验 %s', type(error).__name__)
-                try:
-                    from app.services.core_observation_runtime import idle_maintenance as maintain_core
-                    maintain_core()
-                except Exception as error:
-                    logger.warning('核心本地观察投影稍后准备 %s',type(error).__name__)
                 if news_scheduler is not None:
                     try:news_scheduler.tick()
                     except Exception as error:
@@ -713,7 +703,7 @@ def run(once=False):
             finally:
                 heartbeat_stop.set();thread.join(timeout=2)
                 worker_released(job['job_id'])
-                _tick_core_alerts()
+                _finish_legacy_core_auction()
                 next_idle_heartbeat = 0
                 next_mainline_check = 0
             if once:return

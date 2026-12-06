@@ -1,5 +1,35 @@
 # 独立核心观察
 
+## 手动股票池与五分钟观察
+
+前缀 `/api/v1/core-observation`。日期默认上海服务日期。手动池只接收本地证券主表可核验的 A 股，兼容沪深北证券 ID。同一股票可以跨组，报价只请求一次。池内最多 100 只、最多 100 个分组。组名去掉首尾空白后 1—80 字，不区分大小写去重。股票删除只影响随后冻结，组删除只解除归属。空组、未分组、超限与缺档分别保留。
+
+| 方法和路径 | 请求与返回 |
+| --- | --- |
+| `GET /manual-pool` | `{revision,capacity,group_capacity,today,items:[{instrument_id,name,group_ids}],groups:[{id,name,origin?}]}` |
+| `POST /manual-pool` | `{revision,instrument_id,group_ids}` |
+| `PATCH /manual-pool/{instrument_id}` | `{revision,group_ids}` |
+| `DELETE /manual-pool/{instrument_id}?revision=` | 删除活跃池成员 |
+| `POST /manual-groups`、`PATCH /manual-groups/{id}` | `{revision,name}` |
+| `DELETE /manual-groups/{id}?revision=` | 解除归属并保留仍在池内的股票 |
+| `GET /manual-settings`、`PUT /manual-settings` | PUT `{revision,sampling_enabled?,auction_enabled?}`，至少提交一个布尔项。返回 `{revision,sampling_enabled,auction_enabled,interval_minutes:5,capacity,pool_count,selection_state,selection_reason,sampling_state,sampling_reason,auction_state,auction_reason}` |
+| `GET /manual-session?date=` | `{date,state,reason,as_of,groups,items,slots,summary,auction}` |
+| `GET /manual-suggestions?date=` | `{date,state,reason,items}`，建议附 `id,name,topic_id,round_id,source_id,source_sha256,observed_at,available_at,stage,reason,members` |
+| `POST /manual-suggestions/adopt` | `{date,suggestion_id,name,instrument_ids,revision}`，核对原建议后在同一短事务建组并只加所选股票 |
+
+增删改和采纳成功均返回刷新后的原对象。池版本与采集设置版本分别比较，冲突返回 409 并重读；两个采集开关各有独立执行版本，修改其中一项不会撤销另一项。新安装和恢复副本默认关闭两项，旧五股授权不继承；池、分组和历史留存保留。建议来自按当时原归属和独立多股响应核验的 V2 盘中主线初现或复核事件，同名、已采纳与高度重叠建议去重。建议本身只读，采纳不会打开采集开关。分组的来源、轮次与当时证据随采纳写入后续冻结。
+
+- 唯一 worker 在既有任务后检查当日交易日历、行情依据、来源和空池。上午 09:30—11:25、下午 13:00—14:55 每五分钟一档，午休断开，共 48 档。档首 15 秒内登记、20 秒内验收，每档最多一次报价请求。错过、忙碌、停牌、被拒、来源缺报均留可辨认缺口。每档按登记时冻结姓名、归属、设置、日历、已发布代际和来源。配置变更、租约变化及迟到不得发布无效结果。改组对下一次冻结生效。日历准备有当日窗口及一次有界来源预算。
+- 竞价在 09:25 前冻结股票、分组和授权，独立使用 09:25:30—09:30 前终态窗口。全局已有授权时优先维护原名单，手动池只共享已在名单内的报价和剩余容量，满额显示范围缺口。一日共用永久竞价日账，原任务范围保持冻结。单独核心任务不取短线基准或发现。
+- `slots[].status` 可为 `pending/disabled/empty_pool/calendar_unknown/closed/missed/queued/running/succeeded/partial/skipped/failed`。每档 `{slot,status,reason,observed_at,groups,items,coverage}`。覆盖的 `expected/observed/missing` 按股票数计，无法证明应采范围时为 null。逐股来源没有证券时间时，`clock_quality=batch_time_only` 和 `sampled_at` 保留批次时点。
+- `items[]` 记录 `instrument_id,name,group_ids,sampled_at,clock_quality,price,change_pct,first_positive_slot,first_positive_state,auction,close,pullback,support,resistance,intraday_board,prior_movement,suspension`。首次正涨幅是留样报价相对来源前收大于零。同档并列，前档不连续、跨午休或基准变化时只记首见。未知数值返回 null。盘中板况附 `state,source_id,observed_at`，只取已核封板、炸板、回封或跌停。正式收盘板况与盘中独立，缺板池时保持未知。
+- `summary.state` 为 `intraday/pending_close/closed/unavailable`。每组列出 `leader_ids,follower_ids,unknown_ids,change_min,change_max,change_basis,max_gainer_ids,max_pullback_ids,max_pullback_pct,max_pullback_basis,coverage,stage`。组内覆盖按已到期证券×档计，附 `expected_slots/observed_slots/missing_slots/close_observed`。同一期组间可跨组观察，先后表示在相应档位观察到上涨。回落的 `peak_price/peak_slot/end_price/end_slot/change_pct/basis` 使用最高已留样价格与正式收盘或末次留样。组最大回落取同口径可比成员的最小值，负值代表回落，零代表可核验的未回落，未知为 null，负值同幅并列。从 15:00 起等待已核同日正式发布，等待期间仍显示盘中口径。支撑和压力只使用采前冻结的同日未复权用户画线并注明参照时点。近 3/5 日依据首档冻结之前已发布的来源代际、连续市场日、真实收盘、未复权和公司行动核验。组的调整、扩散、加速和退潮从同来源同轮次有据阶段读取，缺证显示待核。
+- `auction` 返回 `{state,reason,as_of,coverage,groups,items,source_snapshot_id}`。覆盖状态为 `disabled/waiting/empty_pool/shared_unbound/missed/pending/partial/available/unknown/closed`。逐股附 `state,reason,auction_price,auction_pct,pre_close_price,observed_at,clock_quality`，终态报价重新核验原件 SHA、冻结范围、日期和终态标记。
+
+## 旧核心研究留档契约
+
+以下为旧投影、分钟试采、竞价预案及发现档的原契约，供读历史和核验原任务使用。应用保留原 GET 及提醒已读，旧研究的创建、修订、纳入、采样设置写入、日历准备及核心竞价设置写入返回 410。已授权的旧冻结任务沿用原五股上限、原来源及窗口，不再登记新的旧模式任务。
+
 版本 `core-observation-v1`。本模块使用唯一行情worker已发布的不可变本地来源，独立于旧 `intraday-core-plan-v1`、策略跟踪、自选与手动画线。研究身份、行情事实、价格假设、盘中采样质量、收盘结果分开；没有自动买卖、仓位分配或已确认弱转强信号。旧规则历史不补成新规则当时已经存在的计划，产品不导入ignored报告中的固定案例。
 
 ## 日期、范围与持续档案

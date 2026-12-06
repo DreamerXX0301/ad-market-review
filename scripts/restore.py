@@ -94,6 +94,16 @@ def disable_core_sampling(connection, now):
     return {'configuration_disabled': disabled, 'stopped_jobs': stopped}
 
 
+def disable_manual_core(connection, now):
+    if not connection.execute("SELECT 1 FROM sqlite_master WHERE name='core_manual_settings_revision'").fetchone():
+        return False
+    changed = connection.execute("""INSERT INTO core_manual_settings_revision
+        SELECT revision+1,?,0,0,revision+1,revision+1 FROM core_manual_settings_revision
+        WHERE revision=(SELECT max(revision) FROM core_manual_settings_revision) AND (sampling_enabled OR auction_enabled)""",
+        (now,)).rowcount
+    return bool(changed)
+
+
 def reset_core_alerts(connection):
     """Retain notifications and acknowledgements, revoke transient delivery/price cursors."""
     tables = {row[0] for row in connection.execute("SELECT name FROM sqlite_master WHERE type='table'")}
@@ -251,6 +261,7 @@ def perform_restore(bundle,target):
             intraday_automation_disabled=disable_intraday_automation(c,now)
             intraday_monitor_disabled=disable_intraday_monitor(c,now)
             core_sampling_disabled=disable_core_sampling(c,now)
+            manual_core_disabled=disable_manual_core(c,now)
             core_auction_disabled=disable_switch_automation(c,now,'core-observation-auction-v1')
             if c.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='core_observation_auction_run'").fetchone():
                 c.execute("""UPDATE core_observation_auction_run SET state='paused',last_attempt_owner=NULL,
@@ -292,6 +303,8 @@ def perform_restore(bundle,target):
         if core_sampling_disabled:
             result['core_observation_sampling_disabled'] = True
             result['core_observation_sampling_reset'] = core_sampling_disabled
+        if manual_core_disabled:
+            result['manual_core_observation_disabled'] = True
         if core_alerts_reset is not None:
             result['core_observation_alerts_reset'] = core_alerts_reset
         if core_auction_disabled:

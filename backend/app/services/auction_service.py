@@ -9,6 +9,7 @@ import sqlite3
 from fastapi import HTTPException
 
 from app.core import connect, digest, dumps, get_market, new_id
+from app.services import core_observation_manual as manual_core, core_observation_manual_auction as manual_auction
 from app.services import task_service as tasks
 from app.services.auction_collection import (CHINA, VERSION, CAPTURE_START, CAPTURE_END,
     STOCK_CODE, Collector, WindowExpired, canonical, contains_secret, in_window)
@@ -244,7 +245,8 @@ def create_capture(payload, *, automation=None, core_automation=None):
                 from app.services.auction_automation import creation_authorization
                 automatic = creation_authorization(connection, automation, day)
                 from app.services.core_observation_auction import capture_authorization
-                core_scope = capture_authorization(connection, day)
+                core_scope = (manual_auction.freeze(connection, day, shared=True) if automation.get('manual_core') is True
+                    else capture_authorization(connection, day))
                 if core_scope:
                     automatic['core_observation'] = core_scope
             prior = connection.execute('SELECT * FROM job WHERE request_key=?', (request_key,)).fetchone()
@@ -275,7 +277,7 @@ def create_capture(payload, *, automation=None, core_automation=None):
                     params.update(automatic=True, automation=automatic)
                 elif core_automatic:
                     params.update(automatic=True, core_auction_authorization=core_automatic,
-                                  max_symbols=5)
+                                  max_symbols=manual_core.CAPACITY if core_automatic.get('version') == manual_core.AUCTION_VERSION else 5)
                 identifier = new_id('job')
                 stamp = int(now_china().timestamp() * 1000)
                 logical = digest({'kind': 'source_check', 'target_date': day, 'parameters': params})
@@ -291,8 +293,11 @@ def create_capture(payload, *, automation=None, core_automation=None):
                     from app.services.core_observation_auction import bind_created
                     connection.execute("UPDATE job SET requested_by='core_auction_automation' WHERE job_id=?", (identifier,))
                     bind_created(connection, identifier, core_automatic, day, stamp)
+                core_proof = core_automatic or (automatic or {}).get('core_observation')
+                if core_proof and core_proof['version'] == manual_core.AUCTION_VERSION:
+                    manual_auction.bind(connection, day, identifier, core_proof)
                 tasks.append_event(connection, identifier, 'queued', '已开启的自动计划登记本日竞价，等待唯一worker核验终态'
-                                   if automatic else '已开启独立核心竞价计划，仅采原冻结最多5只' if core_automatic else '盘前竞价已手动提交，等待唯一工作进程核验终态',
+                                   if automatic else '已开启独立核心竞价计划，仅采原冻结范围' if core_automatic else '盘前竞价已手动提交，等待唯一工作进程核验终态',
                                    details={'operation': 'auction_snapshot', 'target_date': day,
                                             'authorization': 'auction_automation' if automatic else 'manual',
                                             'automation_revision': automatic['revision'] if automatic else None})
@@ -315,9 +320,22 @@ def _guard_job(job, *, require_window=False):
         raise tasks.TaskPaused()
     if row['status'] != 'running' or row['lease_owner'] != job.get('lease_owner'):
         raise tasks.TaskCancelled()
-    if json.loads(job.get('parameters_json', '{}')).get('core_auction_authorization') is not None:
+    params = json.loads(job.get('parameters_json', '{}'))
+    if params.get('core_auction_authorization') is not None:
         from app.services.core_observation_auction import guard_capture
         guard_capture(job, require_window=require_window)
+    else:
+        proof = (params.get('automation') or {}).get('core_observation') or {}
+        if proof.get('version') == manual_core.AUCTION_VERSION:
+            with connect() as connection:
+                saved = connection.execute('SELECT parameters_json FROM job WHERE job_id=?', (job['job_id'],)).fetchone()
+                prior = (json.loads(saved[0]).get('frozen_inputs') or {}) if saved else {}
+                revoked = prior.get('manual_augmentation') and not manual_auction.authorized(
+                    connection, proof, job['target_date'], job_id=job['job_id'])
+                if revoked:
+                    manual_auction.pause_scope(connection, job['job_id'])
+            if revoked:
+                raise tasks.TaskPaused()
     if require_window and not capture_window(job['target_date'])['allowed']:
         raise WindowExpired('竞价来源请求仅可在当天北京时间09:25:30至09:30前执行')
 
@@ -332,7 +350,7 @@ def _previous_context(market, day, previous, known_at):
                 'gaps': ['严格前日材料未通过核验，未读取更早日期或今天题材替代。']}
 
 
-def _universe(market, explicit, previous, known_at, *, discovery_overflow=False, core_members=(), core_only=False):
+def _universe(market, explicit, previous, known_at, *, discovery_overflow=False, core_members=(), core_only=False, manual_scope=False):
     try:
         names = {row['instrument_id']: row.get('name') or row['instrument_id']
                  for row in market.instruments(limit=10000) if isinstance(row, dict) and isinstance(row.get('instrument_id'), str)}
@@ -401,13 +419,15 @@ def _universe(market, explicit, previous, known_at, *, discovery_overflow=False,
     # A newly authorized core scope can occupy spare places only. It never
     # displaces the original 100 or mutates an already frozen task.
     by_symbol = {item['instrument_id']: item for item in selected}
-    for member in core_members[:5]:
+    augmented = []
+    for member in (core_members if manual_scope else core_members[:5]):
         symbol = member['instrument_id']
         if symbol not in by_symbol and len(selected) < MAX_SYMBOLS:
-            row = {'instrument_id': symbol, 'name': member['name'], 'reasons': ['已冻结核心竞价预案'],
+            row = {'instrument_id': symbol, 'name': member['name'], 'reasons': ['手动核心股票池' if manual_scope else '已冻结核心竞价预案'],
                    'previous_board_count': member.get('previous_board_count')}
             selected.append(row); by_symbol[symbol] = row
-        if symbol in by_symbol:
+            augmented.append(symbol)
+        if symbol in by_symbol and not manual_scope:
             by_symbol[symbol].update(core_plan_id=member['plan_id'], core_plan_sha256=member['plan_sha256'])
     if core_members:
         all_codes = {row['instrument_id'] for row in values} | {row['instrument_id'] for row in core_members}
@@ -415,7 +435,14 @@ def _universe(market, explicit, previous, known_at, *, discovery_overflow=False,
             core_observation={'requested': len(core_members), 'included': [m['instrument_id'] for m in core_members if m['instrument_id'] in by_symbol],
                               'omitted': [m['instrument_id'] for m in core_members if m['instrument_id'] not in by_symbol]})
     if core_only:
-        result.update(mode='core_observation_five', scope='独立核心竞价授权仅采当期分钟名单且已有预案的最多5只；不启用全局竞价100只或补充发现。')
+        result.update(mode='core_observation_manual' if manual_scope else 'core_observation_five',
+            scope='独立竞价，仅采09:25前冻结的手动池，最多100只。' if manual_scope else
+            '独立核心竞价授权仅采当期分钟名单且已有预案的最多5只；不启用全局竞价100只或补充发现。')
+        if manual_scope:
+            for item, member in zip(selected, core_members):
+                item.update(name=member['name'], reasons=['09:25前冻结手动核心股票池', *item['reasons'][1:]])
+    if manual_scope and not core_only:
+        result['manual_augmentation'] = augmented
     if discovery_overflow and not explicit:
         selected_codes = {row['instrument_id'] for row in selected}
         result['discovery_overflow'] = [row for row in values if row['instrument_id'] not in selected_codes][:40]
@@ -466,18 +493,25 @@ def _freeze_inputs(job, market, previous, known_at, adapter):
             discovery = False
     core_proof = params.get('core_auction_authorization') or (params.get('automation') or {}).get('core_observation')
     core_members = []
+    manual_scope = bool(core_proof and core_proof.get('version') == manual_core.AUCTION_VERSION)
     if core_proof is not None:
         from app.services.core_observation_auction import capture_members
         with connect() as connection:
-            core_members = capture_members(connection, core_proof, job['target_date'], previous, known_at)
+            core_members = (manual_auction.scoped_members(connection, core_proof, job['target_date'], job['job_id'])
+                if manual_scope else capture_members(connection, core_proof, job['target_date'], previous, known_at))
     core_only = params.get('core_auction_authorization') is not None
     if core_only and not core_members:
+        if manual_scope:
+            raise tasks.TaskPaused()
         raise ValueError('独立核心竞价没有与严格前日一致的原冻结预案，不扩大为其他候选')
     instruments = [m['instrument_id'] for m in core_members] if core_only else params.get('instrument_ids', [])
     universe = _universe(market, instruments, context, known_at, discovery_overflow=discovery,
-                         core_members=core_members, core_only=core_only)
+                         core_members=core_members, core_only=core_only, manual_scope=manual_scope)
+    augmented = universe.pop('manual_augmentation', [])
     frozen = {'previous_date': previous, 'known_at_ms': known_at, 'universe': universe,
               'previous_review': _compact_previous(context, universe)}
+    if augmented:
+        frozen['manual_augmentation'] = augmented
     if discovery:
         frozen['discovery_overflow'] = universe.pop('discovery_overflow', [])
         cohort = (context.get('event_cohorts') or {}).get('limit_up') or {}
@@ -664,7 +698,7 @@ def _execute_capture(job, callback=None):
             collector.gap('benchmark', '已到09:30，基准未取得，仅保存此前窗口内已核验竞价终态')
     benchmark = normalize_benchmark(benchmark_body, day)
     if params.get('core_auction_authorization') is not None:
-        benchmark['reason'] = '独立核心5只授权不额外请求市场短线基准'
+        benchmark['reason'] = '独立核心竞价不请求市场短线基准'
     payload = {'version': VERSION, 'date': day, 'collected_start_at': collector.started_at,
                'collected_end_at': collector.last_accepted_at, 'previous_date': frozen['previous_date'],
                'universe': universe, 'quotes': quotes, 'benchmark': benchmark,
@@ -685,6 +719,11 @@ def _execute_capture(job, callback=None):
         state = connection.execute('SELECT status,lease_owner FROM job WHERE job_id=?', (job['job_id'],)).fetchone()
         if not state or state['status'] != 'running' or state['lease_owner'] != job.get('lease_owner'):
             raise tasks.TaskCancelled()
+        proof = params.get('core_auction_authorization') or (params.get('automation') or {}).get('core_observation') or {}
+        if (proof.get('version') == manual_core.AUCTION_VERSION
+                and (params.get('core_auction_authorization') or frozen.get('manual_augmentation'))
+                and not manual_auction.authorized(connection, proof, day, job_id=job['job_id'])):
+            raise ValueError('留存前手动竞价来源或授权变化，未发布该次响应')
         existing = connection.execute('SELECT snapshot_id,quality FROM market_auction_snapshot WHERE job_id=?', (job['job_id'],)).fetchone()
         if existing:
             return {'quality': existing['quality'], 'snapshot_id': existing['snapshot_id'], 'message': '竞价终态已保存，复用原结果'}

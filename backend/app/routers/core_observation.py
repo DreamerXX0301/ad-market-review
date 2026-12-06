@@ -1,6 +1,6 @@
 """Independent core research; remote preparation requires an explicit worker task."""
-from fastapi import APIRouter, Body, Query
-from app.services import core_observation as service
+from fastapi import APIRouter, Body, HTTPException, Query
+from app.services import core_observation as service, core_observation_manual as manual
 
 router = APIRouter(prefix='/api/v1/core-observation', tags=['core-observation'])
 
@@ -17,12 +17,12 @@ def pool(date: str | None = None):
 
 @router.post('/pool')
 def add(payload: dict = Body(...)):
-    return service.create_candidate(payload)
+    raise HTTPException(410, '旧核心研究入口仅保留历史读取，请使用手动核心观察')
 
 
 @router.post('/pool/{candidate_id}/events')
 def revise(candidate_id: str, payload: dict = Body(...)):
-    return service.revise_candidate(candidate_id, payload)
+    raise HTTPException(410, '旧核心研究入口仅保留历史读取，请使用手动核心观察')
 
 
 @router.get('/pool/{candidate_id}/history')
@@ -38,14 +38,12 @@ def sampling_settings():
 
 @router.put('/sampling/settings')
 def save_sampling_settings(payload: dict = Body(...)):
-    from app.services.core_observation_sampling import save_settings
-    return save_settings(payload)
+    raise HTTPException(410, '旧核心研究入口仅保留历史读取，请使用手动核心观察')
 
 
 @router.post('/sampling/prepare')
 def prepare_sampling_calendar(payload: dict = Body(...)):
-    from app.services.core_observation_sampling import prepare_calendar
-    return prepare_calendar(payload)
+    raise HTTPException(410, '旧核心研究入口仅保留历史读取，请使用手动核心观察')
 
 
 @router.get('/discovery')
@@ -56,8 +54,7 @@ def discovery(date: str | None = None):
 
 @router.post('/discovery/{discovery_id}/accept')
 def accept_discovery(discovery_id: str, payload: dict = Body(...)):
-    from app.services.core_observation_discovery import accept
-    return accept(discovery_id, payload)
+    raise HTTPException(410, '旧核心研究入口仅保留历史读取，请使用手动核心观察')
 
 
 @router.get('/revision')
@@ -102,5 +99,70 @@ def auction_settings():
 
 @router.put('/auction/settings')
 def save_auction_settings(payload: dict = Body(...)):
-    from app.services.core_observation_auction import save_settings
-    return save_settings(payload)
+    raise HTTPException(410, '旧核心研究入口仅保留历史读取，请使用手动核心观察')
+
+
+@router.get('/manual-pool')
+def manual_pool():
+    return manual.read_pool()
+
+
+@router.post('/manual-pool')
+def add_manual_stock(payload: dict = Body(...)):
+    return manual.add_stock(payload)
+
+
+@router.patch('/manual-pool/{instrument_id}')
+def update_manual_stock(instrument_id: str, payload: dict = Body(...)):
+    manual._require_revision(payload, ('group_ids',))
+    return manual.update_stock(instrument_id, payload['revision'], payload['group_ids'])
+
+
+@router.delete('/manual-pool/{instrument_id}')
+def delete_manual_stock(instrument_id: str, revision: int = Query(..., ge=0)):
+    return manual.update_stock(instrument_id, revision, delete=True)
+
+
+@router.post('/manual-groups')
+def add_manual_group(payload: dict = Body(...)):
+    manual._require_revision(payload, ('name',))
+    return manual.edit_group(payload['revision'], operation='add', name=payload['name'])
+
+
+@router.patch('/manual-groups/{group_id}')
+def update_manual_group(group_id: str, payload: dict = Body(...)):
+    manual._require_revision(payload, ('name',))
+    return manual.edit_group(payload['revision'], operation='rename', group_id=group_id, name=payload['name'])
+
+
+@router.delete('/manual-groups/{group_id}')
+def delete_manual_group(group_id: str, revision: int = Query(..., ge=0)):
+    return manual.edit_group(revision, operation='delete', group_id=group_id)
+
+
+@router.get('/manual-settings')
+def manual_settings():
+    return manual.read_settings()
+
+
+@router.put('/manual-settings')
+def save_manual_settings(payload: dict = Body(...)):
+    return manual.save_settings(payload)
+
+
+@router.get('/manual-session')
+def manual_session(date: str | None = None):
+    from app.services.core_observation_manual_session import read
+    return read(date)
+
+
+@router.get('/manual-suggestions')
+def manual_suggestions(date: str | None = None):
+    from app.services.core_observation_manual_suggestions import read
+    return read(date)
+
+
+@router.post('/manual-suggestions/adopt')
+def adopt_manual_suggestion(payload: dict = Body(...)):
+    from app.services.core_observation_manual_suggestions import adopt
+    return adopt(payload)
