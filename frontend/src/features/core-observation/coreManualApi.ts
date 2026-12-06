@@ -6,7 +6,9 @@ export const manualSuggestionsPath = `${base}/manual-suggestions`;
 export const manualDayPath = (
   resource: "session" | "suggestions",
   date: string,
-) => `${base}/manual-${resource}?${new URLSearchParams({ date })}`;
+  cutoff?: string,
+) =>
+  `${base}/manual-${resource}?${new URLSearchParams(cutoff ? { date, cutoff } : { date })}`;
 
 export type ManualGroup = { id: string; name: string };
 export type ManualMember = {
@@ -165,6 +167,7 @@ export type ManualSuggestion = {
   name: string;
   topic_id: string;
   observed_at: string;
+  available_at: string;
   source_id: string;
   stage: string;
   reason: string;
@@ -172,6 +175,7 @@ export type ManualSuggestion = {
 };
 export type ManualSuggestions = {
   date: string;
+  cutoff: string | null;
   state: string;
   reason?: string | null;
   items: ManualSuggestion[];

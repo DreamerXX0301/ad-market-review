@@ -157,9 +157,9 @@ def manual_session(date: str | None = None):
 
 
 @router.get('/manual-suggestions')
-def manual_suggestions(date: str | None = None):
+def manual_suggestions(date: str | None = None, cutoff: str | None = None):
     from app.services.core_observation_manual_suggestions import read
-    return read(date)
+    return read(date, cutoff)
 
 
 @router.post('/manual-suggestions/adopt')

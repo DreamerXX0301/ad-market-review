@@ -427,8 +427,17 @@ const stageLabels: Record<string, string> = {
   reactivated: "重复活跃",
 };
 
+const evidenceTime = new Intl.DateTimeFormat("zh-CN", {
+  timeZone: "Asia/Shanghai",
+  hour: "2-digit",
+  minute: "2-digit",
+  second: "2-digit",
+  hourCycle: "h23",
+});
+
 function AdoptSuggestion({
   date,
+  cutoff,
   suggestion,
   pool,
   onSaved,
@@ -436,6 +445,7 @@ function AdoptSuggestion({
   onBusy,
 }: {
   date: string;
+  cutoff: string;
   suggestion: ManualSuggestion;
   pool: ManualPool;
   onSaved: (result: ManualPool) => void;
@@ -462,6 +472,7 @@ function AdoptSuggestion({
             method: "POST",
             body: {
               date,
+              cutoff: cutoff || undefined,
               suggestion_id: suggestion.id,
               name: name.trim(),
               instrument_ids: selected,
@@ -549,14 +560,34 @@ export function ManualSuggestionsDialog({
   onConflict: () => void;
   onClose: () => void;
 }) {
-  const read = useApi<ManualSuggestions>(manualDayPath("suggestions", date));
-  const current = read.data?.date === date && !read.error ? read.data : null;
+  const [cutoff, setCutoff] = useState("");
   const [chosen, setChosen] = useState("");
   const [busy, setBusy] = useState(false);
+  const read = useApi<ManualSuggestions>(
+    manualDayPath("suggestions", date, cutoff),
+  );
+  const current =
+    read.data?.date === date &&
+    read.data.cutoff === (cutoff || null) &&
+    !read.error
+      ? read.data
+      : null;
   return (
     <Modal title="系统候选组" onClose={onClose} closeDisabled={busy} wide>
       <div className="manual-core-form">
         <p>{date} 的来源记录。确认分组名称及成员后才写入当前观察池。</p>
+        <label className="manual-core-field">
+          截止时点（北京时间，留空查看已留存档位）
+          <input
+            type="time"
+            value={cutoff}
+            disabled={busy}
+            onChange={(event) => {
+              setCutoff(event.target.value);
+              setChosen("");
+            }}
+          />
+        </label>
         {read.error && <ErrorBox message={read.error} retry={read.reload} />}
         {read.loading && !current && <Loading />}
         {current && !current.items.length && (
@@ -573,6 +604,8 @@ export function ManualSuggestionsDialog({
             <p>
               {manualTime(suggestion.observed_at) || "时点待核验"} ·{" "}
               {suggestion.members.length} 只来源成员
+              {Number.isFinite(Date.parse(suggestion.available_at)) &&
+                ` · ${evidenceTime.format(new Date(suggestion.available_at))} 可知`}
             </p>
             {suggestion.reason && <p>{suggestion.reason}</p>}
             {suggestion.source_id && (
@@ -596,6 +629,7 @@ export function ManualSuggestionsDialog({
               <AdoptSuggestion
                 key={suggestion.id}
                 date={date}
+                cutoff={cutoff}
                 suggestion={suggestion}
                 pool={pool}
                 onSaved={onSaved}

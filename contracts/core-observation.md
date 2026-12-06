@@ -14,8 +14,8 @@
 | `DELETE /manual-groups/{id}?revision=` | 解除归属并保留仍在池内的股票 |
 | `GET /manual-settings`、`PUT /manual-settings` | PUT `{revision,sampling_enabled?,auction_enabled?}`，至少提交一个布尔项。返回 `{revision,sampling_enabled,auction_enabled,interval_minutes:5,capacity,pool_count,selection_state,selection_reason,sampling_state,sampling_reason,auction_state,auction_reason}` |
 | `GET /manual-session?date=` | `{date,state,reason,as_of,groups,items,slots,summary,auction}` |
-| `GET /manual-suggestions?date=` | `{date,state,reason,items}`，建议附 `id,name,topic_id,round_id,source_id,source_sha256,observed_at,available_at,stage,reason,members` |
-| `POST /manual-suggestions/adopt` | `{date,suggestion_id,name,instrument_ids,revision}`，核对原建议后在同一短事务建组并只加所选股票 |
+| `GET /manual-suggestions?date=&cutoff=` | `{date,cutoff,state,reason,items}`，可选截止时点为所选日北京时间 `HH:MM`，仅显示当时已可知的证据。建议附 `id,name,topic_id,round_id,source_id,source_sha256,observed_at,available_at,stage,reason,members` |
+| `POST /manual-suggestions/adopt` | `{date,cutoff?,suggestion_id,name,instrument_ids,revision}`，按同一可知截止核对原建议后在同一短事务建组并只加所选股票 |
 
 增删改和采纳成功均返回刷新后的原对象。池版本与采集设置版本分别比较，冲突返回 409 并重读；两个采集开关各有独立执行版本，修改其中一项不会撤销另一项。新安装和恢复副本默认关闭两项，旧五股授权不继承；池、分组和历史留存保留。建议来自按当时原归属和独立多股响应核验的 V2 盘中主线初现或复核事件，同名、已采纳与高度重叠建议去重。建议本身只读，采纳不会打开采集开关。分组的来源、轮次与当时证据随采纳写入后续冻结。
 

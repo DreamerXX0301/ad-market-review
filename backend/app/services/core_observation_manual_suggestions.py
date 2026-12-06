@@ -1,5 +1,6 @@
 """Candidate groups from archived, dated V2 direction evidence."""
 from datetime import datetime
+import re
 
 from fastapi import HTTPException
 
@@ -8,6 +9,14 @@ from app.services import core_observation_manual as manual, intraday_mainline as
 
 MAX_SUGGESTIONS = 6
 MAX_MEMBERS = 16
+
+
+def _as_of(day, cutoff, now):
+    if cutoff is None:
+        return now
+    if not isinstance(cutoff, str) or not re.fullmatch(r'(?:[01][0-9]|2[0-3]):[0-5][0-9]', cutoff):
+        raise HTTPException(422, '候选组截止时点使用北京时间 HH:MM')
+    return min(now, datetime.fromisoformat(f'{day}T{cutoff}').replace(tzinfo=now.tzinfo))
 
 
 def _visible(point, now):
@@ -98,22 +107,27 @@ def _suggestions(connection, day, now, *, wanted=None, excluded_topics=(), exclu
     return result
 
 
-def read(date=None):
+def read(date=None, cutoff=None):
     day, now = manual.day_value(date), manual.now_china()
+    as_of = _as_of(day, cutoff, now)
     with connect() as connection:
         connection.execute('BEGIN')
         groups = manual.pool(connection)['groups']
         names = {group['name'].strip().casefold() for group in groups}
         adopted = {(group.get('origin') or {}).get('topic_id') for group in groups}
-        items = (_suggestions(connection, day, now, excluded_topics=adopted, excluded_names=names)
+        items = (_suggestions(connection, day, as_of, excluded_topics=adopted, excluded_names=names)
                  if day <= now.date().isoformat() else [])
-    return {'date': day, 'state': 'available' if items else 'empty', 'items': items,
-            'reason': None if items else '该日没有尚未加入的、具备独立多股响应证据的题材初期候选'}
+    return {'date': day, 'cutoff': cutoff, 'state': 'available' if items else 'empty', 'items': items,
+            'reason': None if items else '截至所选时点没有尚未加入且具备独立多股响应证据的题材初期候选'}
 
 
 def adopt(payload):
-    manual._require_revision(payload, ('date', 'suggestion_id', 'name', 'instrument_ids'))
+    fields = ('date', 'suggestion_id', 'name', 'instrument_ids')
+    if isinstance(payload, dict) and 'cutoff' in payload:
+        fields += ('cutoff',)
+    manual._require_revision(payload, fields)
     day, now = manual.day_value(payload['date']), manual.now_china()
+    as_of = _as_of(day, payload.get('cutoff'), now)
     wanted, symbols = payload['suggestion_id'], payload['instrument_ids']
     if (not isinstance(wanted, str) or len(wanted) != 64 or day > now.date().isoformat()
             or not isinstance(symbols, list) or not 1 <= len(symbols) <= MAX_MEMBERS
@@ -122,7 +136,7 @@ def adopt(payload):
         raise HTTPException(422, '确认时须指定原建议及其中不重复的证券')
     with connect() as connection:
         connection.execute('BEGIN')
-        candidates = _suggestions(connection, day, now, wanted=wanted)
+        candidates = _suggestions(connection, day, as_of, wanted=wanted)
     if not candidates:
         raise HTTPException(409, '原建议已不可核验，请重新读取观察日留档')
     original = candidates[0]

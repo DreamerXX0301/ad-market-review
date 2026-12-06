@@ -251,12 +251,17 @@ def test_only_verified_v2_suggestion_and_one_transaction_to_adopt(manual_env, mo
     env.clock[0] = datetime.fromisoformat(point['point']['available_at']) + timedelta(seconds=1)
     collected = call(env, 'GET', '/manual-suggestions', params={'date': day})['items']
     assert len(collected) == 1 and collected[0]['name'] == '华为合成测试'
+    assert not call(env, 'GET', '/manual-suggestions', params={'date': day, 'cutoff': '10:00'})['items']
+    later = call(env, 'GET', '/manual-suggestions', params={'date': day, 'cutoff': '10:45'})
+    assert later['cutoff'] == '10:45' and later['items'] == collected
+    call(env, 'GET', '/manual-suggestions', expect=422, params={'date': day, 'cutoff': '10:70'})
     suggestion = collected[0]
     adopt = {'date': day, 'suggestion_id': suggestion['id'], 'name': '初期观察组',
              'instrument_ids': [suggestion['members'][0]['instrument_id']], 'revision': 0}
+    call(env, 'POST', '/manual-suggestions/adopt', expect=409, json={**adopt, 'cutoff': '10:00'})
     call(env, 'POST', '/manual-suggestions/adopt', expect=422, json={**adopt, 'instrument_ids': ['600000.SH']})
     assert call(env, 'GET', '/manual-pool')['revision'] == 0
-    pool = call(env, 'POST', '/manual-suggestions/adopt', json=adopt)
+    pool = call(env, 'POST', '/manual-suggestions/adopt', json={**adopt, 'cutoff': '10:45'})
     assert pool['revision'] == 1 and len(pool['items']) == len(pool['groups']) == 1
     assert pool['items'][0]['group_ids'] == [pool['groups'][0]['id']]
     assert pool['groups'][0]['origin']['source_id'] == source_row['snapshot_id']
