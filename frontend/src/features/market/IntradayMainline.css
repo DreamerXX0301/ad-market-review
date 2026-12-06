@@ -536,6 +536,12 @@
   white-space: nowrap;
 }
 
+.mainline-line .mainline-representatives li {
+  min-width: 0;
+  align-items: baseline;
+  white-space: normal;
+}
+
 .mainline-representatives li .mainline-number,
 .mainline-stock svg {
   font-size: 0.75rem;
