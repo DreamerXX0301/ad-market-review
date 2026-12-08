@@ -170,12 +170,14 @@ const { stockChartDates, stockNavigationPosition } = await import(
 let loaded = null,
   headerBoard = null,
   periodSelection = null,
-  stateIndex = 0;
+  stateIndex = 0,
+  marketDates = [];
 const requests = [];
 const scopeValues = {
   React,
   _jsx: jsx,
   _jsxs: jsxs,
+  _Fragment: React.Fragment,
   ...React,
   // Provide saved chart and header-board state, then use defaults for controls.
   useState: (initial) => [
@@ -184,7 +186,7 @@ const scopeValues = {
   ],
   useRef: (current) => ({ current }),
   useEffect: () => {},
-  useContext: () => [],
+  useContext: () => marketDates,
   useApi: (path) => {
     requests.push(path);
     return { data: detail };
@@ -196,8 +198,15 @@ const scopeValues = {
   stockChartDates,
   useStockEventBaseline: () => ({}),
   StockHeaderQuote,
-  CandleChart: ({ controlledPeriod }) =>
-    jsx("div", { "data-test-chart-period": controlledPeriod }),
+  CandleChart: ({ controlledPeriod, asOf, initialPriceBasis }) =>
+    jsx("div", {
+      "data-test-chart-period": controlledPeriod,
+      "data-chart-cutoff": asOf,
+      "data-price-basis": initialPriceBasis,
+    }),
+  MarketDatePicker: ({ dates }) => jsx("output", { children: dates.join(",") }),
+  StockEventBaseline: () => jsx("div", { children: "事件参照" }),
+  WatchlistButton: () => jsx("button", { children: "加入自选" }),
   StockCompactMetrics,
   CopyStockCode: ({ code }) =>
     jsx("button", { "data-copy-wired": true, children: code }),
@@ -372,6 +381,36 @@ const find = (node, label) => {
 find(tree, "上一只股票").props.onClick();
 find(tree, "下一只股票").props.onClick();
 assert.deepEqual(steps, [-1, 1]);
+
+stateIndex = 0;
+marketDates = ["2026-10-22", asOf, "2026-10-26"];
+const chartFirst = renderToStaticMarkup(
+  jsx(Drawer, {
+    id,
+    asOf,
+    embedded: "chart-first",
+    navigation: {
+      ...navigation,
+      source: "market",
+      scopeKey: "core-observation:manual:sample",
+      maxChartDate: asOf,
+      initialPriceBasis: "forward",
+    },
+    onStep() {},
+    onClose() {},
+  }),
+);
+marketDates = [];
+assert.match(chartFirst, /data-chart-first=""/);
+assert.match(chartFirst, /2026-10-22,2026-10-23/);
+assert.doesNotMatch(chartFirst, /2026-10-26|定位图表|查看顶部资料/);
+assert.match(chartFirst, /上一只股票.*2 \/ 3.*下一只股票.*资料与自选/);
+assert.match(
+  chartFirst,
+  /事件参照.*data-chart-cutoff="2026-10-23" data-price-basis="forward".*<summary>个股资料与自选<\/summary>.*加入自选/,
+);
+assert.match(navigable, /stock-title-row.*事件参照.*data-test-chart-period/);
+
 assert.equal(
   (currentHeader.match(/>地天板</g) || []).length,
   1,

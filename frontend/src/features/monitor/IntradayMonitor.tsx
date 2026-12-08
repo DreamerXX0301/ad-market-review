@@ -40,7 +40,6 @@ import {
 import { useMonitorRefresh } from "./useMonitorRefresh";
 import {
   MonitorSetupFilter,
-  MonitorSignalPrice,
   MonitorTypeBadge,
   MonitorTypeFilter,
 } from "./MonitorTypeControls";
@@ -49,6 +48,7 @@ import MonitorEventTopicSummary, {
   isMonitorTradingAttribute,
 } from "./MonitorEventTopicSummary";
 import {
+  MonitorSignalPrice,
   MonitorTodayChange,
   monitorChangeValue,
   monitorTodayChangeColumn,
@@ -692,11 +692,11 @@ function initialMonitorView() {
 }
 
 function initialEventType() {
-  return monitorEventFilter(
+  const type =
     typeof window === "undefined"
       ? null
-      : new URLSearchParams(window.location?.search || "").get("monitor_type"),
-  );
+      : new URLSearchParams(window.location?.search || "").get("monitor_type");
+  return type ? monitorEventFilter(type) : undefined;
 }
 
 function initialEventDate() {
@@ -722,17 +722,21 @@ export default function IntradayMonitor({
   );
   const data = overview.data;
   const needsEvents = view === "events" || view === "heat";
-  const day =
-    typeof data?.date === "string" && /^\d{4}-\d{2}-\d{2}$/.test(data.date)
-      ? data.date
-      : "";
+  const day = validDay(data?.date) ? data.date : "";
+  const defaultEventsDay =
+    validDay(data?.default_event_date) && data.default_event_date <= day
+      ? data.default_event_date
+      : day;
   const [eventDate, setEventDate] = useState(initialEventDate);
-  const historicalEvents =
-    view === "events" && !!day && !!eventDate && eventDate < day;
-  const eventsDay = historicalEvents ? eventDate : day;
-  const [eventType, setEventType] = useState(() =>
+  const selectedEventDate = eventDate && eventDate <= day ? eventDate : "";
+  const eventsDay =
+    view === "events" ? selectedEventDate || defaultEventsDay : day;
+  const historicalEvents = view === "events" && !!eventsDay && eventsDay < day;
+  const [pickedEventType, setEventType] = useState(() =>
     initialEventDate() ? "all" : initialEventType(),
   );
+  const defaultEventType = historicalEvents ? "all" : "active_strength";
+  const eventType = pickedEventType ?? defaultEventType;
   const [eventOrigin, setEventOrigin] = useState("all");
   const requestedEventType =
     view === "events" && eventType !== "all" ? eventType : null;
@@ -791,7 +795,9 @@ export default function IntradayMonitor({
           : null;
       setView("events");
       setEventDate(validDay(date) ? date : "");
-      setEventType(validDay(date) ? "all" : monitorEventFilter(type));
+      setEventType(
+        validDay(date) ? "all" : type ? monitorEventFilter(type) : undefined,
+      );
       setDetail(null);
       setEventOrigin("all");
       setSetupStage("all");
@@ -1362,12 +1368,22 @@ export default function IntradayMonitor({
     setPhase("all");
     setReadFilter("all");
     setBoardObservation("all");
-    if (eventType !== "all") setEventType("active_strength");
+    if (eventType !== "all") setEventType(undefined);
     setEventOrigin("all");
     setStockState("default");
     setStockSetup("all");
     setSetupStage("all");
     if (view === "stocks") stockSearch.current?.focus();
+  }
+  function selectEventDate(date: string) {
+    setEventDate(date);
+    setEventType(undefined);
+    setDetail(null);
+    setRowJump(undefined);
+    const url = new URL(window.location.href);
+    if (date) url.searchParams.set("monitor_date", date);
+    else url.searchParams.delete("monitor_date");
+    window.history.replaceState(window.history.state, "", url);
   }
   const resetFilterAction = (
     <button type="button" className="btn small" onClick={resetFilters}>
@@ -1531,23 +1547,24 @@ export default function IntradayMonitor({
                     max={day}
                     onChange={(event) => {
                       const date = event.target.value;
-                      if (!validDay(date) || date > day) return;
-                      setEventDate(date === day ? "" : date);
-                      setEventType(date === day ? "active_strength" : "all");
-                      setDetail(null);
-                      setRowJump(undefined);
-                      const url = new URL(window.location.href);
-                      if (date === day) url.searchParams.delete("monitor_date");
-                      else url.searchParams.set("monitor_date", date);
-                      window.history.replaceState(
-                        window.history.state,
-                        "",
-                        url,
-                      );
+                      if (validDay(date) && date <= day) selectEventDate(date);
                     }}
                   />
                 </label>
-                {historicalEvents && <span>历史留档 · 只读</span>}
+                {historicalEvents && (
+                  <span>
+                    {selectedEventDate ? "历史留档" : "最近留档"} · 只读
+                  </span>
+                )}
+                {selectedEventDate && (
+                  <button
+                    type="button"
+                    className="btn small"
+                    onClick={() => selectEventDate("")}
+                  >
+                    跟随默认日期
+                  </button>
+                )}
               </div>
             )}
             {view !== "settings" && (
@@ -1900,7 +1917,7 @@ export default function IntradayMonitor({
                 </div>
                 <p className="intraday-monitor-caption">
                   {eventsReady &&
-                    `当前匹配 ${num(visibleEvents.length, 0)} 条 · 当前来源和类型共 ${num(allEvents.length, 0)} 条 · ${historicalEvents ? eventsDay : "今日"}留档 ${num(events.data?.total, 0)} 条。默认按${historicalEvents ? "所选日" : "今日"}涨幅从高到低。`}
+                    `当前匹配 ${num(visibleEvents.length, 0)} 条 · 当前来源和类型共 ${num(allEvents.length, 0)} 条 · ${historicalEvents ? eventsDay : "今日"}留档 ${num(events.data?.total, 0)} 条。点击「提醒与行情」可按涨幅排序。`}
                   {chartAsOf
                     ? `点击股票名查看截至 ${chartAsOf} 的已发布日K，盘中报价另列。`
                     : "正式日K日期尚未就绪。"}
@@ -1957,17 +1974,12 @@ export default function IntradayMonitor({
                           { key: "name", title: "股票" },
                           {
                             ...monitorTodayChangeColumn,
-                            title: historicalEvents
-                              ? "触发 → 当日留存"
-                              : "触发 → 当前",
+                            title: "提醒与行情",
                             render: (_, row) => (
-                              <>
-                                <MonitorSignalPrice
-                                  row={row}
-                                  historical={historicalEvents}
-                                />
-                                {row.close && <MonitorTodayChange row={row} />}
-                              </>
+                              <MonitorSignalPrice
+                                row={row}
+                                historical={historicalEvents}
+                              />
                             ),
                           },
                           ...eventMetadataColumns,

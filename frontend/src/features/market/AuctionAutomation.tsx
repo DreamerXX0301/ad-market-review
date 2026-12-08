@@ -8,7 +8,10 @@ import {
 import type { Row } from "../../lib/api";
 import { Badge, ErrorBox } from "../../components/UI";
 import { noonClock } from "./noonPresentation";
-import { auctionAutomationView } from "./auctionPresentation";
+import {
+  auctionAutomationView,
+  auctionCaptureTimes,
+} from "./auctionPresentation";
 import { automaticStatusText } from "../data/automaticReviewPresentation";
 
 const RUN_STATES: Record<string, string> = {
@@ -44,6 +47,7 @@ export default function AuctionAutomation({
   const parsed = auctionAutomationView(value);
   const settings =
     parsed && typeof parsed.enabled === "boolean" ? parsed : null;
+  const times = auctionCaptureTimes(null, settings);
   const enabled =
     settings?.enabled === true &&
     settings.mode === "daily" &&
@@ -94,9 +98,12 @@ export default function AuctionAutomation({
         </div>
       </div>
       <div className="auction-automation-facts">
-        <span>
-          <Clock3 size={13} /> 北京时间09:25:30 · 当天09:30前有效
-        </span>
+        {times && (
+          <span>
+            <Clock3 size={13} />
+            {`北京时间${times.start} · 当天${times.end.slice(0, 5)}前有效`}
+          </span>
+        )}
         <span>服务运行时，浏览器可以关闭</span>
         <span>错过窗口不补跑</span>
         {settings && (

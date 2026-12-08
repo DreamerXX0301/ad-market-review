@@ -8,6 +8,7 @@ from app import core, worker
 from app.routers.core_observation import router
 from app.services import auction_automation as global_auction, core_observation_auction as core_auction
 from app.services import core_observation_manual as manual, core_observation_sampling as sampling
+from app.services import core_observation_manual_auction_reading as auction_reading
 from app.services import core_observation_manual_session as session, intraday_mainline as mainline
 from app.services import intraday_mainline_sources as sources, task_service as tasks
 from test_auction_snapshots import DAY, PREVIOUS, NOW, isolated
@@ -104,6 +105,9 @@ def test_frozen_groups_order_ties_missing_and_official_close(manual_env, monkeyp
         connection.execute('''INSERT INTO chart_annotation(annotation_id,instrument_id,price,color,price_basis,
             created_at_ms,updated_at_ms,line_type) VALUES('support-fixture',?,16,'green','none',?,?,'support')''',
             (A_STOCK, manual.timestamp(), manual.timestamp()))
+        connection.execute('''INSERT INTO chart_annotation(annotation_id,instrument_id,price,color,price_basis,
+            created_at_ms,updated_at_ms,line_type) VALUES('resistance-fixture',?,17.5,'red','none',?,?,'resistance')''',
+            (A_STOCK, manual.timestamp(), manual.timestamp()))
     sample(env, '09:30:05', monkeypatch, {A_STOCK: 17, B_STOCK: 15, C_STOCK: 17})
     assert env.source.calls[0]['params']['thscodes'].split(',') == [A_STOCK, B_STOCK, C_STOCK]
     sample(env, '09:35:05', monkeypatch, {A_STOCK: 18, B_STOCK: 17})
@@ -122,24 +126,93 @@ def test_frozen_groups_order_ties_missing_and_official_close(manual_env, monkeyp
     assert items[B_STOCK]['first_positive_state'] == 'observed_after_nonpositive'
     assert items[B_STOCK]['clock_quality'] == 'batch_time_only'
     assert items[A_STOCK]['support']['annotation_id'] == 'support-fixture'
+    first_quote = original['slots'][0]['items'][0]
+    assert first_quote['observation']['within_levels']
+    assert first_quote['observation']['direction'] == 'unknown'
+    next_reading = original['slots'][1]['items'][0]['observation']
+    assert next_reading['direction'] == 'rising'
+    assert next_reading['resistance']['state'] == 'breakout'
+    assert next_reading['resistance']['evidence_slot'] == '09:30'
     assert all(slot['slot'] not in ('11:30', '12:00', '15:00') for slot in original['slots'])
     set_clock(env, '15:02:00')
     pending = call(env, 'GET', '/manual-session', params={'date': env.day})
     assert pending['state'] == 'closed' and pending['summary']['state'] == 'pending_close'
-    monkeypatch.setattr(session, 'read_monitor_close', lambda *_args, **_kwargs: {
+    assert pending['items'][0]['close_observation']['last_sample_slot'] == '09:35'
+    official = {
         'date': env.day, 'generation': 'market-test', 'published_at': env.day + 'T15:01:00+08:00',
-        'quotes': {A_STOCK: {'latest_price': 15, 'change_pct': 0}, B_STOCK: {'latest_price': 17, 'change_pct': 13.3}},
-        'boards': {B_STOCK: ('broken', None)}, 'conflicts': set(), 'all_pools_complete': False})
+        'quotes': {A_STOCK: {'latest_price': 15, 'change_pct': 0, 'open': 17, 'high': 18.5, 'low': 14,
+                             'prev_close': first_quote['previous_close']},
+                   B_STOCK: {'latest_price': 17, 'change_pct': 13.3}},
+        'boards': {B_STOCK: ('broken', None)}, 'conflicts': set(), 'all_pools_complete': False}
+    monkeypatch.setattr(session, 'read_monitor_close', lambda *_args, **_kwargs: official)
     closed = call(env, 'GET', '/manual-session', params={'date': env.day})
     assert closed['summary']['state'] == 'closed'
     assert closed['summary']['groups'][0]['max_gainer_ids'] == [B_STOCK]
     assert closed['summary']['groups'][0]['max_pullback_ids'] == [A_STOCK]
     assert closed['summary']['groups'][0]['max_pullback_pct'] == pytest.approx((15 / 18 - 1) * 100)
     assert closed['items'][0]['support']['state'] == 'below'
+    reading = closed['items'][0]['close_observation']
+    assert reading['state'] == 'official' and reading['open_to_close_pct'] == pytest.approx((15 / 17 - 1) * 100)
+    assert reading['support']['state'] == 'broken'
+    assert reading['resistance']['state'] == 'failed_breakout'
+    assert reading['resistance']['evidence_basis'] == 'official_high'
+    assert reading['resistance']['evidence_slot'] is None
     assert closed['items'][1]['close']['board_type'] == 'broken'
     assert closed['items'][2]['close']['change_pct'] is None
+    official['quotes'][A_STOCK]['prev_close'] += 1
+    incomparable = call(env, 'GET', '/manual-session', params={'date': env.day})['items'][0]['close_observation']
+    assert incomparable['state'] == 'official' and incomparable['high'] == 18.5
+    assert incomparable['support']['state'] == incomparable['resistance']['state'] == 'unknown'
     with core.connect() as connection:
         assert connection.execute('SELECT count(*) FROM core_observation_candidate').fetchone()[0] == 0
+
+
+def test_reading_uses_each_frozen_line_without_borrowing_earlier_prices():
+    day = '2026-12-03'
+    stamp = lambda hhmm: manual.timestamp(session._at(day, hhmm))
+    support = {'annotation_id': 'support', 'price': 10, 'revision': 2, 'price_basis': 'none',
+               'updated_at_ms': stamp('09:33'), 'frozen_at_ms': stamp('09:35')}
+    resistance = {**support, 'annotation_id': 'resistance', 'price': 12}
+    early = {'slot': '09:30', 'price': 9, 'previous_close': 10, 'source_id': 'fuyao', 'levels': {}}
+    middle = {'slot': '09:35', 'price': 11, 'previous_close': 10, 'source_id': 'fuyao',
+              'levels': {'support': support, 'resistance': resistance}}
+    odd_anchor = {**early, 'previous_close': 8}
+    reading = session._sample_observation(middle, odd_anchor)
+    assert reading['direction'] == 'unknown' and reading['support']['state'] == 'above'
+    raw = {'open': 11, 'low': 9, 'high': 13, 'prev_close': 10}
+    close = {'price': 11}
+    reading = session._close_observation(day, [early, middle], close, raw)
+    assert reading['support']['state'] == 'above' and reading['resistance']['state'] == 'below'
+    touch = {**middle, 'slot': '09:40', 'price': 10}
+    at_pressure = {**middle, 'slot': '09:45', 'price': 12}
+    reading = session._close_observation(day, [early, middle, touch, at_pressure], close, raw)
+    assert reading['support']['state'] == 'bounced' and reading['support']['evidence_slot'] == '09:40'
+    assert reading['resistance']['state'] == 'rejected' and reading['resistance']['evidence_slot'] == '09:45'
+
+
+def test_three_slot_range_requires_a_continuous_comparable_reversal():
+    day = '2026-12-03'
+    frozen_at = manual.timestamp(session._at(day, '09:30'))
+    line = {'annotation_id': 'support', 'price': 10, 'revision': 1, 'price_basis': 'none',
+            'updated_at_ms': frozen_at - 60_000, 'frozen_at_ms': frozen_at}
+    levels = {'support': line, 'resistance': {**line, 'annotation_id': 'resistance', 'price': 12}}
+    first = {'slot': '09:30', 'price': 10.5, 'previous_close': 10, 'source_id': 'fuyao', 'levels': levels}
+    second = {**first, 'slot': '09:35', 'price': 11.5}
+    third = {**first, 'slot': '09:40', 'price': 11}
+    reading = session._sample_observation(third, second, first)
+    assert reading['within_levels'] and reading['oscillation_start_slot'] == '09:30'
+    assert reading['direction'] == 'falling'
+    for invalid in ({**first, 'price': None}, {**first, 'previous_close': 9}, {**first, 'source_id': 'other'},
+                    {**first, 'levels': {**levels, 'support': {**line, 'revision': 2}}}):
+        reading = session._sample_observation(third, second, invalid)
+        assert reading['within_levels'] and reading['oscillation_start_slot'] is None
+    assert session._sample_observation({**third, 'price': 11.8}, second, first)['oscillation_start_slot'] is None
+    assert session._sample_observation({**third, 'slot': '13:00'},
+        {**second, 'slot': '11:25'}, {**first, 'slot': '11:20'})['oscillation_start_slot'] is None
+    raw = {'open': 10.5, 'high': 12, 'low': 10, 'prev_close': 10}
+    assert session._close_observation(day, [first, second, third], {'price': 11}, raw)['range_held']
+    assert not session._close_observation(day, [first, second, third], {'price': 11}, {**raw, 'high': 12.1})['range_held']
+    assert not session._close_observation(day, [first, second, third], {'price': 11}, {**raw, 'prev_close': 9})['range_held']
 
 
 def test_empty_pool_and_revocation_or_expired_batch_never_request(manual_env):
@@ -194,17 +267,42 @@ def bell(isolated, monkeypatch):
 
 
 @pytest.mark.parametrize('shared', [False, True])
-def test_auction_independent_or_shared_has_single_daily_request_and_exact_frozen_groups(bell, shared):
+def test_auction_independent_or_shared_has_single_daily_request_and_exact_frozen_groups(bell, shared, monkeypatch):
     env = bell
+    monkeypatch.setattr(manual.monitor, '_head', lambda _connection: {'business_date': PREVIOUS})
+    generation = 'market-synthetic-auction-basis'
+    closing = {'date': PREVIOUS, 'generation': generation, 'published_at': PREVIOUS + 'T17:00:00+08:00',
+        'quotes': {A_STOCK: {'open': 10, 'high': 10, 'low': 10, 'close': 10},
+                   B_STOCK: {'open': 9.5, 'high': 10, 'low': 9.1, 'close': 10}},
+        'pools': {'limit_up': {'state': 'observed', 'items': [{'instrument_id': A_STOCK, 'open_times': 0},
+                                                            {'instrument_id': B_STOCK, 'open_times': 2}]},
+                  'limit_break': {'state': 'observed', 'items': []}, 'limit_down': {'state': 'observed', 'items': []}},
+        'conflicts': set()}
+    monkeypatch.setattr(auction_reading, 'monitor_close_generations', lambda *_args: (generation,))
+    monkeypatch.setattr(auction_reading, 'closing_data', lambda *_args, **_kwargs: closing)
     group = add_group(env, '收盘前组', 0)['groups'][0]
     add_stock(env, A_STOCK, [group['id']], 1)
     add_stock(env, B_STOCK, [], 2)
     settings(env, 0, auction_enabled=True)
     assert not call(env, 'GET', '/manual-settings')['sampling_enabled']
+    with core.connect() as connection:
+        receipt = sampling.monitor._json(connection, sampling.CALENDAR_KEY, {})
+        sampling.monitor._save(connection, sampling.CALENDAR_KEY, {**receipt, 'date': PREVIOUS})
+    preview = call(env, 'GET', '/manual-session', params={'date': DAY})
+    preview_auction = preview['auction']
+    assert preview['items'] == [] and preview_auction['preview'] is True
+    assert preview_auction['items'][0]['auction']['previous_session']['label'] == '一字涨停'
+    assert preview_auction['items'][1]['auction']['previous_session']['label'] == '分歧回封涨停'
+    assert preview_auction['items'][1]['auction']['expectation']['reference_pct'] == 0
+    assert preview_auction['items'][1]['auction']['comparison']['state'] == 'unknown'
+    assert env.source.calls == []
+    with core.connect() as connection:
+        sampling.monitor._save(connection, sampling.CALENDAR_KEY, receipt)
     if shared:
         global_auction.update_config({'mode': 'daily', 'expected_revision': 0})
     env.clock[0] = NOW
     call(env, 'PATCH', f'/manual-groups/{group["id"]}', json={'name': '盘中改名', 'revision': 3})
+    assert call(env, 'GET', '/manual-pool')['default_date'] == PREVIOUS
     scheduler = global_auction.tick if shared else core_auction.tick_automatic
     assert scheduler(**({'manual_core': True} if shared else {'manual_mode': True}))
     job = tasks.claim_next('synthetic-core-auction-worker')
@@ -217,8 +315,133 @@ def test_auction_independent_or_shared_has_single_daily_request_and_exact_frozen
     assert view['state'] == 'available' and view['groups'] == [group]
     assert view['coverage'] == {'expected': 2, 'observed': 2, 'missing': 0}
     assert view['items'][0]['auction']['auction_pct'] == 10
+    assert view['items'][0]['auction']['comparison']['label'] == '符合高开条件'
+    assert view['items'][0]['auction']['previous_session']['date'] == PREVIOUS
+    closing['published_at'] = DAY + 'T09:25:00+08:00'
+    late = call(env, 'GET', '/manual-session', params={'date': DAY})['auction']['items'][0]['auction']
+    assert late['auction_pct'] == 10 and late['comparison']['state'] == 'unknown'
+    assert late['previous_session']['state'] == 'unknown'
+    closing['published_at'] = PREVIOUS + 'T17:00:00+08:00'
+    closing['conflicts'].add(A_STOCK)
+    conflict = call(env, 'GET', '/manual-session', params={'date': DAY})['auction']['items'][0]['auction']
+    assert conflict['previous_session']['state'] == 'unknown'
+    assert conflict['expectation']['label'] == '昨收强弱分界'
+    assert call(env, 'GET', '/manual-pool')['default_date'] == DAY
     with core.connect() as connection:
         assert connection.execute('SELECT count(*) FROM market_auction_capture').fetchone()[0] == 1
+
+
+@pytest.mark.parametrize(('change', 'price', 'state'), (
+    (0.9, 10.09, 'below'), (1, 10.1, 'within'), (3, 10.3, 'within'), (3.1, 10.31, 'above'),
+    (0.99, 10.1, 'unknown'), (3.01, 10.3, 'unknown'), (2.99, 10.31, 'unknown'),
+))
+def test_manual_auction_compares_existing_frozen_range_with_price_basis(change, price, state):
+    shape = {'state': 'one_price', 'close': 10, 'source_id': 'market-test'}
+    plan = {'plan_id': 'fixture-plan', 'basis_close': 10, 'action_coverage_verified': True,
+            'source': {'market_snapshot_id': 'market-test'}, 'opening_reference': {
+                'state': 'historical_reference', 'lower_pct': 1, 'upper_pct': 3, 'sample_count': 5}}
+    quote = {'state': 'observed', 'auction_pct': change, 'auction_price': price, 'pre_close_price': 10}
+    expected, comparison = auction_reading._compare(shape, plan, quote, 'market-test')
+    assert expected['kind'] == 'range' and comparison['state'] == state
+    if state == 'unknown':
+        assert '跨越参考区间边界' in comparison['reason']
+    assert auction_reading._compare(shape, plan, {**quote, 'pre_close_price': 9.95}, 'market-test')[1]['state'] == 'unknown'
+    assert auction_reading._compare(shape, plan, quote, 'market-different')[1]['state'] == 'unknown'
+
+
+@pytest.mark.parametrize(('price', 'change', 'state'), (
+    (10, 0.01, 'flat'), (10, -0.01, 'flat'), (10.01, 0.05, 'above'),
+    (9.99, -0.05, 'below'), (0, 0.01, 'unknown'), (10.001, 0.01, 'unknown'),
+))
+def test_manual_auction_uses_cents_for_direction(price, change, state):
+    shape = {'state': 'one_price', 'close': 10, 'source_id': 'market-test'}
+    quote = {'state': 'observed', 'auction_pct': change, 'auction_price': price, 'pre_close_price': 10}
+    _, comparison = auction_reading._compare(shape, None, quote, None)
+    assert comparison['state'] == state
+
+
+@pytest.mark.parametrize(('opening', 'close'), ((10.01, 10), (9.99, 10.01), (8.99, 10), (9.99, 8.99)))
+def test_manual_auction_inconsistent_ohlc_keeps_only_verified_seal(opening, close):
+    closing = {'generation': 'market-test', 'published_at': PREVIOUS + 'T17:00:00+08:00'}
+    quote = {'open': opening, 'high': 10, 'low': 9, 'close': close}
+    shape = auction_reading._shape(PREVIOUS, closing, quote, {'open_times': 3}, 'sealed')
+    assert shape['state'] == 'sealed' and shape['label'] == '收盘涨停'
+    assert shape['ohlc_verified'] is False and all(shape[key] is None for key in ('open', 'high', 'low'))
+
+
+def test_next_auction_research_reads_official_close_without_terminal_or_next_calendar(bell, monkeypatch):
+    env = bell
+    generation = 'market-synthetic-next-session'
+    monkeypatch.setattr(manual.monitor, '_head', lambda _connection: {'business_date': PREVIOUS})
+    monkeypatch.setattr(auction_reading, 'monitor_close_generations', lambda _c, day, _head: (generation,) if day == PREVIOUS else ())
+    closing = {'date': PREVIOUS, 'generation': generation, 'published_at': PREVIOUS + 'T17:00:00+08:00',
+               'quotes': {A_STOCK: {'open': 10.05, 'high': 10.6, 'low': 10, 'close': 10.5,
+                                    'prev_close': 10, 'change_pct': 5}}, 'conflicts': set(),
+               'pools': {kind: {'state': 'observed', 'items': []} for kind in ('limit_up', 'limit_break', 'limit_down')}}
+    monkeypatch.setattr(auction_reading, 'closing_data', lambda *_args, **_kwargs: closing)
+    add_stock(env, A_STOCK, [], 0)
+    settings(env, 0, auction_enabled=True)
+    with core.connect() as connection:
+        receipt = sampling.monitor._json(connection, sampling.CALENDAR_KEY, {})
+        sampling.monitor._save(connection, sampling.CALENDAR_KEY, {**receipt, 'date': PREVIOUS, 'days': [PREVIOUS]})
+    for selected, state in ((PREVIOUS, 'disabled'), (DAY, 'waiting')):
+        view = call(env, 'GET', '/manual-session', params={'date': selected})['auction']
+        assert view['state'] == state and not view['items']
+        research = view['next_reference']
+        assert research['state'] == 'ready' and research['basis_date'] == PREVIOUS and research['target_date'] is None
+        row = research['items'][0]['auction']
+        assert row['previous_session']['label'] == '大涨'
+        assert row['expectation']['reference_price'] == 10.5
+        assert row['expectation']['strength_reference_price'] == 10.6
+        assert row['comparison']['state'] == 'unknown' and 'auction_pct' not in row
+    with core.connect() as connection:
+        sampling.monitor._save(connection, sampling.CALENDAR_KEY, receipt)
+    after = call(env, 'GET', '/manual-session', params={'date': PREVIOUS})['auction']
+    assert after['next_reference']['target_date'] == DAY and not after['items']
+    assert env.source.calls == []
+
+
+@pytest.mark.parametrize(('state', 'price', 'outcome'), (
+    ('large_gain', 10, 'flat'), ('large_gain', 10.03, 'within'), ('large_gain', 10.51, 'above'),
+    ('broken', 9.75, 'within'), ('broken', 9.49, 'below'), ('broken', 10.01, 'above'),
+))
+def test_manual_auction_directional_tiers_use_distinct_verified_raw_extremes(state, price, outcome):
+    shape = {'state': state, 'ohlc_verified': True, 'close': 10, 'low': 9.5, 'high': 10.5, 'source_id': 'market-test'}
+    quote = {'state': 'observed', 'auction_pct': (price / 10 - 1) * 100, 'auction_price': price, 'pre_close_price': 10}
+    reference, comparison = auction_reading._compare(shape, None, quote, None)
+    assert reference['reference_operator'] == ('<' if state == 'broken' else '>')
+    assert reference['strength_reference_price'] == (9.5 if state == 'broken' else 10.5)
+    assert comparison['state'] == outcome
+
+
+def test_manual_auction_uses_verified_volume_and_exact_opening_path_for_board_labels():
+    closing = {'generation': 'market-test', 'published_at': PREVIOUS + 'T17:00:00+08:00'}
+    quote = {'open': 9.5, 'high': 10, 'low': 9.4, 'close': 10, 'volume_ratio_previous': 1.5}
+    event = {'open_times': 3, 'first_limit_time': '10:30:02', 'last_limit_time': '14:39:09'}
+    shape = auction_reading._shape(PREVIOUS, closing, quote, event, 'sealed')
+    assert shape['label'] == '反复开板后回封（烂板观察） · 放量板'
+    assert shape['first_limit_time'] == '10:30:02' and shape['last_limit_time'] == '14:39:09'
+    shape = auction_reading._shape(PREVIOUS, closing, {**quote, 'volume_ratio_previous': None},
+                                   {**event, 'last_seal_time': '14:40:09'}, 'sealed')
+    assert shape['label'] == '分歧回封涨停'
+    shape = auction_reading._shape(PREVIOUS, closing, {**quote, 'prev_close': 9.8, 'change_pct': 2.04}, {}, 'unknown')
+    assert shape['label'] == '上涨收盘 · 板况待核' and shape['board_state'] == 'unknown'
+
+
+def test_manual_pool_keeps_prior_samples_until_next_verified_market_open(manual_env, monkeypatch):
+    env = manual_env
+    add_stock(env, A_STOCK, [], 0)
+    settings(env, 0, sampling_enabled=True)
+    sample(env, '09:30:05', monkeypatch, {A_STOCK: 17})
+    today = env.market.days[env.market.days.index(env.day) + 1]
+    env.clock[0] = datetime.fromisoformat(today + 'T00:00:00').replace(tzinfo=manual.CHINA)
+    pool = call(env, 'GET', '/manual-pool')
+    assert pool['today'] == today and pool['default_date'] == env.day
+    env.clock[0] = env.clock[0].replace(hour=9, minute=30)
+    assert call(env, 'GET', '/manual-pool')['default_date'] == today
+    old = call(env, 'GET', '/manual-session', params={'date': env.day})
+    assert old['items'][0]['price'] == 17
+    assert len(env.source.calls) == 1
 
 
 def test_auction_revoked_before_worker_no_replay(bell):

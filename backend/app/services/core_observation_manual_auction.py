@@ -56,7 +56,7 @@ def scoped_members(connection, proof, day, job_id):
 
 
 def read_session(connection, day):
-    row = connection.execute('''SELECT s.*,j.status,j.error_summary,j.parameters_json,
+    row = connection.execute('''SELECT s.*,j.status,j.error_summary,j.parameters_json,j.parameters_hash,
             coalesce(a.state,g.state) AS run_state,coalesce(a.reason,g.reason) AS run_reason
         FROM core_manual_auction_scope s JOIN job j ON s.job_id=j.job_id
         LEFT JOIN core_observation_auction_run a ON s.job_id=a.job_id

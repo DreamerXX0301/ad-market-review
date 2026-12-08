@@ -80,6 +80,7 @@ const common = {
   ChevronLeft: StubIcon,
   ChevronRight: StubIcon,
   ChevronDown: StubIcon,
+  ChevronUp: StubIcon,
 };
 function harness(code, name, extra = {}) {
   let states = [],
@@ -682,6 +683,43 @@ assert.deepEqual(
   before,
   "row interactions keep the strategy round data intact",
 );
+
+const bulkButton = (caption) =>
+  find(
+    panel.render(panelProps),
+    (node) => node.type === "button" && html(node).includes(caption),
+  );
+assert.equal(bulkButton("全部收起").props.disabled, false);
+bulkButton("全部展开").props.onClick();
+assert.equal(bulkButton("全部展开").props.disabled, true);
+tree = renderGroupRows();
+assert.match(html(tree), /a-one,a-two/);
+assert.match(html(tree), /b-one/);
+
+const pagedGroups = harness(tableCode, "Table");
+const renderPagedGroups = () =>
+  pagedGroups.render({ ...parentProps(), pageSize: 1 });
+tree = renderPagedGroups();
+assert.doesNotMatch(html(tree), /b-one/);
+find(tree, (node) => node.props["aria-label"] === "下一页").props.onClick();
+assert.match(html(renderPagedGroups()), /b-one/);
+
+panelProps = { ...panelProps, groups: [groups[1]], hasFilters: true };
+tree = renderGroupRows();
+stockRow(tree, "600002-SH").props.onClick(plainCellEvent());
+assert.doesNotMatch(html(renderGroupRows()), /b-one/);
+assert.equal(bulkButton("全部收起").props.disabled, false);
+bulkButton("全部收起").props.onClick();
+assert.equal(bulkButton("全部收起").props.disabled, true);
+panelProps = { ...panelProps, groups, hasFilters: false };
+assert.doesNotMatch(html(renderGroupRows()), /data-child-rounds/);
+
+panelProps = { ...panelProps, groups: [groups[1]], hasFilters: true };
+bulkButton("全部展开").props.onClick();
+panelProps = { ...panelProps, groups, hasFilters: false };
+tree = renderGroupRows();
+assert.doesNotMatch(html(tree), /a-one,a-two/);
+assert.match(html(tree), /b-one/);
 
 const normalRound = { ...roundsA[0], instrument_id: "600001.SH" };
 for (const [substate, lower, upper, priceText, emptyTitle] of [

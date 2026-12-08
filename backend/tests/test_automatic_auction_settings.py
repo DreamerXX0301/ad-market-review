@@ -47,7 +47,7 @@ def test_get_is_local_and_preserves_three_default_off_settings(configured, monke
     assert view['after_close'] == {'enabled': False, 'time': '17:00'}
     assert view['auction_discovery'] == {'enabled': False, 'revision': 0}
     assert view['auction'] == {'enabled': False, 'revision': 0, 'mode': 'off',
-        'fixed_time': '09:25:30', 'window_end': '09:30:00', 'can_enable': True, 'reason': None,
+        'fixed_time': '09:26:00', 'window_end': '09:30:00', 'can_enable': True, 'reason': None,
         'next_run_at': None, 'last_run': None, 'worker': {'alive': False, 'last_heartbeat_at_ms': None},
         'legacy_configuration': False, 'legacy_instrument_count': 0}
     assert facts() == before
@@ -227,7 +227,7 @@ def test_all_new_manual_creation_layers_reject_without_job_or_source(configured)
 
 def test_fixed_second_default_universe_and_restart_do_not_duplicate(configured):
     auction.update_config({'mode': 'daily', 'expected_revision': 0})
-    configured.clock[0] = NOW.replace(minute=25, second=29)
+    configured.clock[0] = NOW.replace(minute=25, second=59)
     assert auction.tick() is None
     assert facts()['job'] == []
     configured.clock[0] += timedelta(seconds=1)
@@ -266,7 +266,7 @@ def test_generic_and_internal_manual_resume_never_revive_original_request(config
 def test_attempt_cannot_request_source_before_fixed_second_or_after_window(configured):
     auction.update_config({'mode': 'daily', 'expected_revision': 0}); original = auction.tick()
     job = tasks.claim_next('synthetic-fixed-window')
-    configured.clock[0] = NOW.replace(minute=25, second=29, microsecond=999999)
+    configured.clock[0] = NOW.replace(minute=25, second=59, microsecond=999999)
     with pytest.raises(tasks.TaskPaused): worker.dispatch(job)
     assert configured.source.calls == [] and tasks.task_view(original['task_id'])['status'] == 'paused'
 

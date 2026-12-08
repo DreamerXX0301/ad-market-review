@@ -7,7 +7,6 @@ import {
 } from "./monitorTypes";
 import type { MonitorTypeDomain } from "./monitorTypes";
 import type { Row } from "../../lib/api";
-import { num, percent, tone } from "../../lib/format";
 import "./MonitorTypeControls.css";
 
 export function MonitorTypeBadge({
@@ -29,65 +28,6 @@ export function MonitorTypeBadge({
       <span className="monitor-type-dot" aria-hidden="true" />
       <span>{item.label}</span>
     </span>
-  );
-}
-
-export function MonitorSignalPrice({
-  row,
-  historical = false,
-}: {
-  row: Row;
-  historical?: boolean;
-}) {
-  const status = row.signal_status;
-  const priceKnown =
-    typeof row.today_price === "number" && Number.isFinite(row.today_price);
-  const stateLabel =
-    status === "quiet"
-      ? "观察留档"
-      : status === "faded"
-        ? "已回落"
-        : status === "pending"
-          ? historical
-            ? "后续待核验"
-            : "保持待核验"
-          : status === "active"
-            ? historical
-              ? "原日留档"
-              : priceKnown
-                ? "当前确认"
-                : "当下报价待核验"
-            : null;
-  const stateTone =
-    status === "faded"
-      ? "down"
-      : status === "pending"
-        ? "warn"
-        : status === "active" && priceKnown
-          ? "up"
-          : "info";
-  return (
-    <div className="monitor-signal-price">
-      <span>
-        触发 <strong>{num(row.latest_price, 2)}</strong>{" "}
-        <b className={tone(row.change_pct)}>({percent(row.change_pct)})</b>
-      </span>
-      <span title={row.today_quote_reason || "当日最新留存采样"}>
-        → {historical ? "当日留存" : "现"}{" "}
-        <strong>{num(row.today_price, 2)}</strong>{" "}
-        <b className={tone(row.today_change_pct)}>
-          ({percent(row.today_change_pct)})
-        </b>
-      </span>
-      {stateLabel && (
-        <span
-          className={`monitor-type-badge monitor-type-tone-${stateTone}`}
-          title={row.signal_status_reason || undefined}
-        >
-          {stateLabel}
-        </span>
-      )}
-    </div>
   );
 }
 

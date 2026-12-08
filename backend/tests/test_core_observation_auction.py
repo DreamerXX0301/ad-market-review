@@ -195,11 +195,15 @@ def test_settings_and_http_reads_never_enable_global_or_request_anything(core_au
 
 def test_independent_five_capture_end_to_end_reuses_real_terminal_and_emits_one_bell(core_auction):
     env = core_auction; enable(env)
+    env.clock[0] = NOW.replace(minute=25, second=59, microsecond=999999)
+    assert auction.tick_automatic() is None and env.source.calls == []
+    env.clock[0] = NOW
     assert auction.tick_automatic()
     assert auction.tick_automatic() is None
     job = tasks.claim_next('synthetic-core-auction-worker'); assert job
     params = json.loads(job['parameters_json'])
     assert 'automation' not in params and params['max_symbols'] == 5
+    assert params['window_start_at'] == DAY + 'T09:26:00+08:00'
     worker.dispatch(job)
     assert [path for path, _ in env.source.calls] == ['/api/a-share/calendar/trading-days', '/api/a-share/auction/snapshot']
     assert env.source.calls[-1][1]['thscodes'] == '600001.SH'

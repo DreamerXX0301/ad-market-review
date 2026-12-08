@@ -809,7 +809,8 @@ def bind_created(c, job_id, proof, day, stamp):
 def guard_capture(job, *, require_window=False):
     from app.services import task_service as tasks
     from app.services import auction_automation as shared
-    proof = json.loads(job['parameters_json']).get('core_auction_authorization')
+    parameters = json.loads(job['parameters_json'])
+    proof = parameters.get('core_auction_authorization')
     if proof is None: return
     with connect() as c:
         if proof.get('version') == manual.AUCTION_VERSION:
@@ -826,7 +827,7 @@ def guard_capture(job, *, require_window=False):
             manual_auction.pause_scope(c, job['job_id'])
     if not allowed:
         raise tasks.TaskPaused()
-    if require_window and not shared.in_window(job['target_date'], now_china()):
+    if require_window and not shared.in_task_window(job['target_date'], parameters, now_china()):
         from app.services.auction_collection import WindowExpired
         raise WindowExpired('核心竞价已过合法终态窗口，不能用盘中价补采')
 
@@ -856,7 +857,8 @@ def record_outcome(job, outcome):
         c.execute('BEGIN IMMEDIATE')
         run = c.execute('SELECT * FROM core_observation_auction_run WHERE job_id=?', (job['job_id'],)).fetchone()
         if run is None or run['last_attempt_owner'] != job.get('lease_owner'): return
-        proof = json.loads(job['parameters_json']).get('core_auction_authorization') or {}
+        parameters = json.loads(job['parameters_json'])
+        proof = parameters.get('core_auction_authorization') or {}
         config = manual.switch(c, 'auction') if proof.get('version') == manual.AUCTION_VERSION else _config(c)
         state = c.execute('SELECT status,lease_owner FROM job WHERE job_id=?', (job['job_id'],)).fetchone()
         if not state: return
@@ -867,7 +869,7 @@ def record_outcome(job, outcome):
         elif outcome == 'available': status, retry, reason = 'available', None, '原冻结核心竞价已留存'
         elif outcome == 'skipped': status, retry, reason = 'skipped', None, '来源确认非交易日，未请求股票竞价'
         elif (outcome == 'not_ready' and run['attempts'] < 3 and config['enabled'] and config['revision'] == run['revision']
-              and shared.in_window(job['target_date'], observed)):
+              and shared.in_task_window(job['target_date'], parameters, observed)):
             status, retry, reason = 'waiting_retry', stamp+(10000 if run['attempts'] == 1 else 20000), '原终态未就绪，窗口内最多3次原任务尝试'
         else: status, retry, reason = 'failed', None, '原终态未完成或已过窗口，不以盘中报价补造'
         c.execute('''UPDATE core_observation_auction_run SET state=?,outcome=?,retry_after_at_ms=?,reason=?,updated_at_ms=? WHERE job_id=?''',
@@ -885,7 +887,8 @@ def tick_automatic(*, manual_mode=False):
         run = c.execute('SELECT * FROM core_observation_auction_run WHERE target_date=?', (day,)).fetchone()
         if run:
             job = c.execute('SELECT * FROM job WHERE job_id=?', (run['job_id'],)).fetchone() if run['job_id'] else None
-            proof = (json.loads(job['parameters_json']).get('core_auction_authorization') or {}) if job else {}
+            parameters = json.loads(job['parameters_json']) if job else {}
+            proof = parameters.get('core_auction_authorization') or {}
             config = manual.switch(c, 'auction') if proof.get('version') == manual.AUCTION_VERSION else _config(c)
             retained = c.execute('SELECT 1 FROM market_auction_snapshot WHERE trade_date=?', (day,)).fetchone()
             if retained:
@@ -893,14 +896,14 @@ def tick_automatic(*, manual_mode=False):
             elif job and job['status'] in ('paused', 'cancelled'):
                 c.execute('UPDATE core_observation_auction_run SET state=?,retry_after_at_ms=NULL,updated_at_ms=? WHERE target_date=?', (job['status'], stamp, day))
             elif (job and job['status'] == 'failed' and run['state'] == 'waiting_retry' and run['revision'] == config['revision']
-                  and config['enabled'] and shared.in_window(day, observed) and run['attempts'] < 3
+                  and config['enabled'] and shared.in_task_window(day, parameters, observed) and run['attempts'] < 3
                   and run['retry_after_at_ms'] <= stamp):
                 from app.services.sync_progress import lock_record
                 if lock_record(c) or c.execute("SELECT 1 FROM job WHERE status IN ('running','queued') LIMIT 1").fetchone(): return None
                 c.execute("UPDATE job SET status='queued',phase='queued',error_summary=NULL,finished_at_ms=NULL,lease_owner=NULL,lease_expires_at_ms=NULL WHERE job_id=? AND status='failed'", (job['job_id'],))
                 c.execute("UPDATE core_observation_auction_run SET state='queued',retry_after_at_ms=NULL,updated_at_ms=? WHERE target_date=?", (stamp, day))
                 tasks.append_event(c, job['job_id'], 'core_auction_retry', '仅对原冻结终态未就绪任务作窗口内有界重试')
-            elif job and run['state'] == 'waiting_retry' and not shared.in_window(day, observed):
+            elif job and run['state'] == 'waiting_retry' and not shared.in_task_window(day, parameters, observed):
                 c.execute("UPDATE core_observation_auction_run SET state='expired',retry_after_at_ms=NULL,reason='已过终态窗口，不补采',updated_at_ms=? WHERE target_date=?", (stamp, day))
             return None
         config = manual.switch(c, 'auction') if manual_mode else _config(c)

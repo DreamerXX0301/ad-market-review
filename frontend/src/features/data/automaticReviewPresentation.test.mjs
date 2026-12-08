@@ -32,6 +32,14 @@ const base = {
   },
 };
 assert.equal(p.automaticReviewSettings(base), base);
+const delayed = {
+  ...base,
+  auction: { ...base.auction, fixed_time: "09:26:00" },
+};
+assert.equal(p.automaticReviewSettings(delayed), delayed);
+assert.deepEqual(p.automaticSettingsRequest(delayed).auction, {
+  enabled: false,
+});
 assert.equal(
   p.automaticStatusText("唯一worker未运行，API/worker需启动"),
   "采集服务未运行，服务需启动",

@@ -130,13 +130,13 @@ def claim(isolated):
     return claimed
 
 
-def seed_legacy_job(*, code='600001.SH'):
+def seed_legacy_job(*, code='600001.SH', created_at=NOW):
     """Seed a pre-upgrade original ledger, not a supported creation interface."""
     parameters = {'operation': 'auction_snapshot', 'version': service.VERSION, 'source_id': 'fuyao',
                   'date': DAY, 'stage': 'final', 'instrument_ids': [code], 'max_symbols': 100,
                   'window_end_at': NOW.replace(minute=30).isoformat()}
     identifier = 'job_legacy_fixture'
-    stamp = int(NOW.timestamp() * 1000)
+    stamp = int(created_at.timestamp() * 1000)
     with core.connect() as connection:
         connection.execute('''INSERT INTO job(job_id,request_key,logical_key,kind,target_date,parameters_json,
             parameters_hash,status,planned_batches,created_at_ms) VALUES(?,?,?,'source_check',?,?,?,'queued',100,?)''',
@@ -144,6 +144,19 @@ def seed_legacy_job(*, code='600001.SH'):
              DAY, core.dumps(parameters), core.digest(parameters), stamp))
         connection.execute('INSERT INTO market_auction_capture VALUES(?,?,?,?)', (DAY,identifier,'legacy-fixture',stamp))
     return identifier
+
+
+def test_registered_legacy_capture_keeps_original_window_without_rewriting_job(isolated):
+    identifier = seed_legacy_job(created_at=NOW.replace(minute=25, second=30))
+    isolated.clock[0] = NOW.replace(minute=25, second=45)
+    assert not service.capture_window(DAY)['allowed']
+    job = tasks.claim_next('legacy-window-fixture')
+    assert job['job_id'] == identifier
+    worker.dispatch(job)
+    assert 'window_start_at' not in tasks.task_view(identifier)['parameters']
+    assert isolated.source.calls[1][0] == '/api/a-share/auction/snapshot'
+    snapshot = service.read_view(DAY)['snapshot']
+    assert snapshot['payload']['collected_start_at'] == DAY + 'T09:25:45+08:00'
 
 
 def test_roundtrip_preserves_sha_and_sqlite_originals_but_get_only_returns_metadata(isolated):

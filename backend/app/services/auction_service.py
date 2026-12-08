@@ -11,8 +11,8 @@ from fastapi import HTTPException
 from app.core import connect, digest, dumps, get_market, new_id
 from app.services import core_observation_manual as manual_core, core_observation_manual_auction as manual_auction
 from app.services import task_service as tasks
-from app.services.auction_collection import (CHINA, VERSION, CAPTURE_START, CAPTURE_END,
-    STOCK_CODE, Collector, WindowExpired, canonical, contains_secret, in_window)
+from app.services.auction_collection import (CHINA, VERSION, CAPTURE_END,
+    STOCK_CODE, Collector, WindowExpired, canonical, contains_secret)
 from app.services.noon_collection import trading_days
 
 MAX_SYMBOLS = 100
@@ -42,6 +42,8 @@ def instrument_values(value):
 
 
 def capture_window(day, at=None):
+    from .auction_automation import START, in_window
+
     now = (at or now_china()).astimezone(CHINA)
     target = date.fromisoformat(day)
     allowed = in_window(day, now)
@@ -51,11 +53,7 @@ def capture_window(day, at=None):
     elif target.weekday() >= 5:
         reason = '周末不创建竞价；节假日由工作进程核验来源交易日历'
     elif not allowed:
-        reason = '自动竞价仅在本交易日北京时间09:25:30至09:30前执行，错过不补采'
-    from .auction_automation import START
-    allowed = allowed and now.time().replace(tzinfo=None) >= START
-    if not allowed and reason is None:
-        reason = '自动竞价固定从北京时间09:25:30开始执行'
+        reason = '自动竞价仅在本交易日北京时间09:26至09:30前执行，错过不补采'
     return {'allowed': allowed, 'reason': reason,
             'start_at': datetime.combine(target, START, CHINA).isoformat(),
             'end_at': datetime.combine(target, CAPTURE_END, CHINA).isoformat(),
@@ -187,7 +185,7 @@ def read_view(day=None):
     elif not configured:
         reason = '请先配置并启用扶摇数据源'
     elif window['allowed']:
-        reason = '新竞价仅由已开启的每天自动计划在09:25:30至09:30前登记，不提供手动采集'
+        reason = '新竞价仅由已开启的每天自动计划在09:26至09:30前登记，不提供手动采集'
     window['calendar_verified'] = retained is not None
     snapshot = _snapshot_view(retained)
     # Classification is a read projection, never part of the immutable quote body.
@@ -270,7 +268,7 @@ def create_capture(payload, *, automation=None, core_automation=None):
                 from app.services.market_suspensions import VERSION as SUSPENSION_VERSION
 
                 params = {'operation': 'auction_snapshot', 'version': VERSION, 'source_id': 'fuyao',
-                          'date': day, 'window_end_at': window['end_at'], 'stage': 'final',
+                          'date': day, 'window_start_at': window['start_at'], 'window_end_at': window['end_at'], 'stage': 'final',
                           'instrument_ids': instruments, 'max_symbols': MAX_SYMBOLS,
                           'suspension_evidence': SUSPENSION_VERSION}
                 if automatic:
@@ -336,8 +334,11 @@ def _guard_job(job, *, require_window=False):
                     manual_auction.pause_scope(connection, job['job_id'])
             if revoked:
                 raise tasks.TaskPaused()
-    if require_window and not capture_window(job['target_date'])['allowed']:
-        raise WindowExpired('竞价来源请求仅可在当天北京时间09:25:30至09:30前执行')
+    if require_window:
+        from .auction_automation import in_task_window
+
+        if not in_task_window(job['target_date'], params, now_china()):
+            raise WindowExpired('竞价来源请求仅可在当天任务冻结的终态窗口内执行')
 
 
 def _previous_context(market, day, previous, known_at):
@@ -638,8 +639,9 @@ def _execute_capture(job, callback=None):
     if not ledger or ledger['job_id'] != job['job_id']:
         raise ValueError('竞价任务与原始日台账不一致')
     _guard_job(job)
-    if not capture_window(day)['allowed']:
-        raise ValueError('原竞价采集窗口已结束，不使用当前行情补造盘前终态')
+    from .auction_automation import in_task_window
+    if not in_task_window(day, params, now_china()):
+        raise ValueError('当前不在原任务的终态采集窗口内')
     from app.services.source_service import client
     adapter = client('fuyao')
     collector = Collector(day, adapter, lambda: _guard_job(job, require_window=True), now_china, callback)

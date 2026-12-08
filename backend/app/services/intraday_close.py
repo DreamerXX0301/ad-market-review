@@ -115,7 +115,7 @@ def _action_days(root, generation, summary, symbols):
         return None, None  # Missing evidence is not proof of no actions.
 
 
-def closing_data(day, generation, *, allow_missing_pool=False, with_names=False):
+def closing_data(day, generation, *, allow_missing_pool=False, with_names=False, with_previous_volume=False):
     """Private shared source context: complete current quotes and three dated pools."""
     from app.core import published_dir
     from app.analytics.market_storage import safe_object, load_reference
@@ -174,6 +174,9 @@ def closing_data(day, generation, *, allow_missing_pool=False, with_names=False)
             'latest_price': row['close'], 'currency': 'CNY',
             'prev_close': prior['close'] if can_compare else None,
             'change_pct': (row['close'] / prior['close'] - 1) * 100 if can_compare else None}
+        if with_previous_volume:
+            ratio = row['volume'] / prior['volume'] if can_compare else None
+            quotes[code]['volume_ratio_previous'] = number(ratio, positive=True)
     cohorts = _event_cohorts({**original, '_supplement': {}}, day, current)
     coverage = record.get('pool_coverage') if record is original else record.get('coverage')
     coverage = coverage if isinstance(coverage, dict) else {}

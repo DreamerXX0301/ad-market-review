@@ -328,11 +328,20 @@ assert.equal(
 );
 assert.equal(
   navigationHelper.coreWorkspaceDate("", {
-    data: { date: "2026-11-20" },
+    data: { today: "2026-11-20" },
     loading: false,
     error: "",
   }).date,
   "2026-11-20",
+);
+assert.equal(
+  navigationHelper.coreWorkspaceDate("", {
+    data: { today: "2026-11-20", default_date: "2026-11-21" },
+    loading: false,
+    error: "",
+  }).date,
+  "2026-11-20",
+  "the server display date cannot be in the future",
 );
 assert.equal(
   navigationHelper.coreWorkspaceDate("2026-11-18", {

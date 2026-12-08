@@ -37,7 +37,7 @@ const { setData, requests } = await import(apiProbe), { setStates } = await impo
 const prefetch = await import(prefetchProbe);
 const day='2026-10-29';
 const original={date:'2026-10-28',state:'retained',recorded_at_ms:Date.parse('2026-10-28T20:00:00+08:00'),summary:['原留存氛围'],payload:{atmosphere:{summary:'原留存氛围'}},observations:[{instrument_id:'600001.SH',name:'合成观察甲',mainline:'昨日原线',latest_price:9999,reason:'午间临时缺报不应显示'}],mainlines:[{date:'2026-10-28',instrument_id:'600001.SH',display_mainline:'昨日原线',recorded_at_ms:Date.parse('2026-10-28T19:00:00+08:00'),attributions:[{user_note:'昨日我的原判断',source_reason:'昨日来源转述',source_name:'合成来源'}]}]};
-const view={date:day,today:day,now:day+'T09:00:00+08:00',state:'not_collected',can_capture:false,capture_window:{allowed:false,reason:'请在09:25后手动采集',start_at:day+'T09:25:30+08:00',end_at:day+'T09:30:00+08:00'}};
+const view={date:day,today:day,now:day+'T09:00:00+08:00',state:'not_collected',can_capture:false,capture_window:{allowed:false,start_at:day+'T09:26:00+08:00',end_at:day+'T09:30:00+08:00'}};
 // These legacy one/two-stock fixtures exercise the full association view.
 // Focus-mode folding is covered separately by presentation and browser checks.
 function render(packet,states={},close=null,automatic=null,observedDate=day,topics=null,feedback=null,resonance=null,discovery=null,history=null){setData(packet,close,automatic,topics,feedback,resonance,discovery,history);setStates({auctionScope:"all",...states});return renderToStaticMarkup(createElement(AuctionReview,{date:observedDate,onDate(){},onStock(){},chartDate:'2026-10-28'})).replaceAll(/<!--[^]*?-->/g,'');}
@@ -68,6 +68,8 @@ renderPrefetch({ ...retainedAnchor, task: { status: "running" } });
 assert.equal(prefetch.last[0], false, "an unfinished collection cannot start prefetch");
 html=render(retained);
 assert.match(html,/昨日复盘 → 今日竞价/);
+assert.match(html,/采集 [^<]*09:25:10 — [^<]*09:25:20/);
+assert.doesNotMatch(html,/09:26:00起采集/);
 assert.match(html,/昨日我的原判断/);
 assert.match(html,/我的判断/);
 assert.match(html,/来源转述/);
@@ -176,16 +178,19 @@ assert.match(html,/<td>10\.50<\/td>/);
 assert.match(html,/<td>11\.00<\/td>/);
 assert.match(html,/合成全差异甲/);
 assert.doesNotMatch(html,/999\.99/,'an all-mismatch report still never displays a comparable price difference');
-const automatic={version:'auction-automation-v1',revision:1,mode:'daily',date:null,instrument_ids:[],today:day,now:day+'T09:00:00+08:00',timezone:'Asia/Shanghai',start_time:'09:25:30',end_time:'09:30:00',enabled:true,next_run_at:day+'T09:25:30+08:00',can_enable:true,reason:null,last_run:null,worker:{alive:true,last_heartbeat_at_ms:Date.parse(day+'T09:00:00+08:00')}};
+const automatic={version:'auction-automation-v1',revision:1,mode:'daily',date:null,instrument_ids:[],today:day,now:day+'T09:00:00+08:00',timezone:'Asia/Shanghai',start_time:'09:26:00',end_time:'09:30:00',enabled:true,next_run_at:day+'T09:26:00+08:00',can_enable:true,reason:null,last_run:null,worker:{alive:true,last_heartbeat_at_ms:Date.parse(day+'T09:00:00+08:00')}};
 html=render(view,{},null,automatic);
 assert.match(html,/服务自动竞价：已开启/);
 assert.match(html,/每个交易日|每日自动/);
-assert.match(html,/09:25:30/);
+assert.match(html,/北京时间09:26:00起采集/);
+assert.doesNotMatch(html,/09:25:30/);
 assert.match(html,/尚未到竞价采集时间/);
 assert.match(html,/交易日仍待核验/);
 assert.doesNotMatch(html,/在交易日09:25后手动采集。没有留存/);
 assert.match(html,/服务运行中/);
-html=render({...view,now:day+'T09:25:30+08:00'}, {},null,automatic);
+html=render({...view,now:day+'T09:25:59+08:00'}, {},null,automatic);
+assert.match(html,/尚未到竞价采集时间/);
+html=render({...view,now:day+'T09:26:00+08:00'}, {},null,automatic);
 assert.match(html,/等待服务自动采集/);
 html=render({...view,now:day+'T09:30:00+08:00',preparation:{...original,frozen:false,relation:'last_published_day_pending_calendar_check'},available_dates:[{date:"2026-10-28",state:"available"},{date:"2026-10-27",state:"purged"}]}, {},null,automatic);
 assert.match(html,/竞价窗口已过/);

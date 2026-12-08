@@ -140,7 +140,7 @@ const replacements = {
     "export const ToastContext={Provider:'toast'};export const Empty='empty',ErrorBox='error',Loading='loading',Panel='panel';",
   ),
   "./components/AppShell": encode(
-    `export default 'shell';export const marketRoutes=new Set(${JSON.stringify(routes)});export const routeTitles=Object.fromEntries(${JSON.stringify([...routes, "topics", "strategy", "tracking", "data", "sources", "research", "backtest", "zodiac", "watchlist"])}.map(key=>[key,key]));`,
+    `export default 'shell';export const marketRoutes=new Set(${JSON.stringify(routes)});export const routeTitles=Object.fromEntries(${JSON.stringify([...routes, "topics", "strategy", "tracking", "data", "sources", "research", "backtest", "zodiac", "watchlist", "core-observation"])}.map(key=>[key,key]));`,
   ),
   "./components/LazyView": encode("export const lazyView=()=> 'page';"),
   "./components/taskActivity": encode("export function refreshTaskActivity(){globalThis.__dateStatusProbe()};export function setTaskActivityReviewDate(){};"),
@@ -593,6 +593,46 @@ assert.doesNotMatch(
   markup({ date: "2026-10-30", intraday: false, published: false }),
   /正在查看历史数据/,
 );
+const corePage = () =>
+  elements(tree).find((node) => node.type === "page" && node.props.poolRead)
+    .props;
+const corePoolPath = "/core-observation/manual-pool";
+packets[corePoolPath] = { today: "2026-11-02", default_date: "2026-10-30" };
+reset("#core-observation");
+assert.equal(corePage().date, "2026-10-30");
+assert.equal(corePage().today, "2026-11-02");
+assert.equal(corePage().fixedDate, false);
+corePage().onDate("2026-11-02");
+render();
+assert.equal(corePage().date, "2026-11-02");
+assert.equal(corePage().fixedDate, true);
+corePage().onDate(null);
+render();
+assert.equal(corePage().date, "2026-10-30");
+assert.equal(location.hash, "#core-observation");
+packets[corePoolPath] = { today: "2026-11-02", default_date: "2026-11-02" };
+render();
+assert.equal(corePage().date, "2026-11-02");
+assert.equal(navigate("market").date, "2026-10-29");
+reset("#core-observation?date=2026-10-30");
+assert.equal(corePage().date, "2026-10-30");
+assert.equal(corePage().fixedDate, true);
+navigate("tracking");
+navigate("core-observation");
+window.dispatchEvent(new Event("hashchange"));
+render();
+assert.equal(location.hash, "#core-observation?date=2026-10-30");
+assert.equal(corePage().fixedDate, true);
+reset("#core-observation");
+location.hash = "#core-observation?date=2026-10-30&view=manual-chart&instrument_id=603366.SH";
+window.dispatchEvent(new Event("hashchange"));
+render();
+assert.equal(corePage().date, "2026-10-30");
+location.hash = "#core-observation";
+window.dispatchEvent(new Event("hashchange"));
+render();
+assert.equal(corePage().date, "2026-11-02");
+assert.equal(corePage().fixedDate, false);
 console.log(
   "App date navigation: automatic today/latest, pinned history, deep links, publication, task completion, midnight and visible notices passed",
 );

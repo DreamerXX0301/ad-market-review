@@ -267,7 +267,8 @@ def collect_after_primary(job, primary_snapshot_id, authorization, callback=None
     if not saved or not saved_job:
         return
     primary = validate_snapshot(dict(saved))
-    frozen = json.loads(saved_job[0])['frozen_inputs']
+    parameters = json.loads(saved_job[0])
+    frozen = parameters['frozen_inputs']
     deadline = monotonic() + 20
     window_end = datetime.combine(datetime.fromisoformat(day).date(), CAPTURE_END, CHINA)
 
@@ -275,7 +276,7 @@ def collect_after_primary(job, primary_snapshot_id, authorization, callback=None
         return min(deadline - monotonic(), (window_end - auction_service.now_china()).total_seconds())
 
     def guard():
-        if monotonic() >= deadline or not auction_service.capture_window(day)['allowed']:
+        if monotonic() >= deadline or not automatic.in_task_window(day, parameters, auction_service.now_china()):
             raise WindowExpired('竞价发现已达单轮时间预算')
         with connect() as connection:
             if not _owns_lease(connection, job, auction_service.now_china()):

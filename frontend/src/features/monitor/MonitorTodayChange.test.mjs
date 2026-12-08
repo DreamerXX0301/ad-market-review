@@ -36,7 +36,7 @@ const source = (await compile("./MonitorTodayChange.tsx"))
     'from "react/jsx-runtime"',
     `from ${JSON.stringify(import.meta.resolve("react/jsx-runtime"))}`,
   );
-const { MonitorTodayChange, monitorTodayChangeColumn: column } = await import(
+const { MonitorSignalPrice, MonitorTodayChange, monitorTodayChangeColumn: column } = await import(
   encode(source)
 );
 const { sortTableRows } = await import(
@@ -59,8 +59,12 @@ const afterClose = { ...base, today_change_pct: 6.79, close: publishedClose };
 assert.match(render(afterClose), /<strong class="down">-4\.00%<\/strong>/);
 assert.match(render(afterClose), /10:10:04 盘中 \+6\.79%/);
 assert.equal(column.sortValue(afterClose), -4);
+const signal = (row) => renderToStaticMarkup(jsx(MonitorSignalPrice, { row, historical: true }));
+assert.match(signal(afterClose), /触发报价.*99\.99.*\+88\.88%.*留存采样.*12\.50.*\+6\.79%.*10:10:04.*正式收盘.*12\.25.*-4\.00%/);
+assert.doesNotMatch(signal({ ...afterClose, close: undefined }), /正式收盘/);
 const missingCloseChange = { ...afterClose, close: { ...publishedClose, change_pct: null } };
 assert.match(render(missingCloseChange), /<strong class="muted">—<\/strong>/);
+assert.match(signal(missingCloseChange), /正式收盘.*12\.25.*<b class="muted">—<\/b>/);
 assert.equal(column.sortValue(missingCloseChange), null, "missing close cannot backfill a stale intraday return");
 
 for (const [value, className, label] of [

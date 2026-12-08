@@ -120,6 +120,10 @@ const currentRoute = () => {
   if (hash === "flow") return "sectors";
   return routeTitles[hash] ? hash : "market";
 };
+
+function coreWorkspaceHash(day: string) {
+  return day ? `#core-observation?date=${day}` : "#core-observation";
+}
 function readInitialTheme() {
   try {
     return localStorage.getItem("shixu-theme") || "dark";
@@ -195,10 +199,7 @@ export default function App() {
     visited.includes("core-observation") ? manualPoolPath : null,
   );
   const coreToday = coreServerDay(coreClock.data?.today, null);
-  const coreWorkspace = coreWorkspaceDate(coreDate, {
-    ...coreClock,
-    data: coreToday ? { date: coreToday } : null,
-  });
+  const coreWorkspace = coreWorkspaceDate(coreDate, coreClock);
   const reviewDates = route === "auction" ? auctionDates : noonDates;
   const [knownToday, setKnownToday] = useState("");
   const responseToday =
@@ -286,15 +287,19 @@ export default function App() {
     (message: string, kind = "success") => setToast({ message, kind }),
     [],
   );
-  const navigate = useCallback((next: string, ctx?: Row) => {
-    if (next === "flow") next = "sectors";
-    if (next === "ai" && currentRoute() === "ai" && !ctx) return;
-    window.dispatchEvent(new Event("workbench-before-route"));
-    if (ctx) setContext((v) => ({ ...v, [next]: ctx }));
-    location.hash = next;
-    setRoute(next);
-    setVisited((v) => (v.includes(next) ? v : [...v, next]));
-  }, []);
+  const navigate = useCallback(
+    (next: string, ctx?: Row) => {
+      if (next === "flow") next = "sectors";
+      if (next === "ai" && currentRoute() === "ai" && !ctx) return;
+      window.dispatchEvent(new Event("workbench-before-route"));
+      if (ctx) setContext((v) => ({ ...v, [next]: ctx }));
+      location.hash =
+        next === "core-observation" ? coreWorkspaceHash(coreDate) : next;
+      setRoute(next);
+      setVisited((v) => (v.includes(next) ? v : [...v, next]));
+    },
+    [coreDate],
+  );
   useEffect(() => {
     const update = () => setVisible(!document.hidden);
     document.addEventListener("visibilitychange", update);
@@ -308,7 +313,7 @@ export default function App() {
         const coreDay = new URLSearchParams(location.hash.split("?")[1]).get(
           "date",
         );
-        if (coreDay && isCalendarDate(coreDay)) setCoreDate(coreDay);
+        setCoreDate(coreDay && isCalendarDate(coreDay) ? coreDay : "");
       }
       const day =
         auctionInitialDate(location.hash) ||
@@ -754,17 +759,19 @@ export default function App() {
         return (
           <CoreObservation
             date={coreWorkspace.date}
+            defaultDate={coreWorkspace.defaultDate}
+            fixedDate={!!coreDate}
             today={coreToday}
             poolRead={coreClock}
             dates={dates}
             onDate={(day) => {
-              if (!isCalendarDate(day)) return;
-              setCoreDate(day);
+              if (day !== null && !isCalendarDate(day)) return;
+              setCoreDate(day || "");
               if (currentRoute() === "core-observation")
                 window.history.replaceState(
                   window.history.state,
                   "",
-                  `#core-observation?${new URLSearchParams({ date: day })}`,
+                  coreWorkspaceHash(day || ""),
                 );
             }}
           />

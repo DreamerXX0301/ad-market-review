@@ -1,6 +1,16 @@
-.intraday-monitor-group-note {
-  margin: 0;
+.intraday-monitor-event-groups {
+  container-type: inline-size;
+}
+.intraday-monitor-group-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 14px;
   padding: 12px 18px;
+}
+.intraday-monitor-group-note {
+  flex: 1 1 260px;
+  margin: 0;
   color: var(--muted);
   line-height: 1.7;
 }
@@ -38,7 +48,7 @@
 .monitor-event-history {
   position: sticky;
   left: 0;
-  width: min(100%, calc(100vw - 56px));
+  width: min(100%, 100cqi);
   padding: 14px 18px;
   display: grid;
   gap: 12px;
@@ -63,23 +73,27 @@
   border: 1px solid var(--border-soft);
   border-radius: 8px;
   display: grid;
-  gap: 10px;
+  gap: 7px;
+  min-width: 0;
 }
 .monitor-event-history header,
-.monitor-event-history footer,
+.monitor-event-history-actions,
 .monitor-event-history-facts {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: 8px 16px;
 }
-.monitor-event-history header > span:last-child,
+.monitor-event-history-phase,
 .monitor-event-history-facts {
   color: var(--muted);
   font-size: 12px;
 }
-.monitor-event-history footer {
-  justify-content: flex-end;
+.monitor-event-history-actions {
+  gap: 6px;
+}
+.monitor-event-history-actions > button {
+  white-space: nowrap;
 }
 .intraday-monitor-event-display {
   display: flex;

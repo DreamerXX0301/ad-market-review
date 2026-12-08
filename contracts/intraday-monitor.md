@@ -25,7 +25,7 @@
 | `GET /intraday-monitor` | 今日总览、设置、worker状态、真实范围计数、最近批次、已加载股票与最近100张提醒卡；不取数 |
 | `GET /intraday-monitor?view=summary` | 与完整总览相同的日期、版本、设置、状态、范围计数、最近批次和提醒计数；`stocks_deferred=true`，省略 stocks，events.items 为空。今日提醒和采集设置使用此视图。监控股票、板况观察和行业概念按 `view=full` 加载。原无参数默认 full，统一铃铛使用 `/watchlist/bell-summary` |
 | `GET /intraday-monitor/summary?type=` | 当前服务日期、`server_now_ms/enabled/total/unread_count/items`（最近最多5条原始事件）及 `stock_total/unread_stock_count/stock_items`（最近最多5只不同股票）；全日计数与分组在同一只读事务内完成，不扫描股票历史 |
-| `GET /intraday-monitor/revision` | 返回上海日期与总览版本，读取批次和配置摘要。完整总览包含同一版本字段 |
+| `GET /intraday-monitor/revision` | 返回 `date/default_event_date/revision`，读取批次和配置摘要。完整总览与精简总览包含相同的三个字段 |
 | `GET /intraday-monitor/board-observations?date=&mode=` | 默认 `mode=auto`。同日正式来源可核验时返回 `phase=close`、`published_at` 和带 `close` 的封板、炸板及跌停条目。`mode=intraday` 或未核验正式收盘时返回原盘中观察 `phase=intraday`、`observed_at` 和比较档。响应带 `mode`。不请求行情或创建提醒 |
 | `GET /intraday-monitor/core-plan?date=` | 只读当日或指定已留存计划，返回 `date/available_dates/plan/reason`，周末默认回看最近计划。没有计划时 `plan=null` |
 | `GET /intraday-monitor/events?date=&limit=&type=&origin=&scope=` | 按事件交易日、提醒类型及监控来源读取。默认 `scope=recent` 取最近 limit 条，limit 1..500，默认200。`scope=day` 返回所选交易日和筛选范围的全部提醒。两种模式均返回全日及当前来源和类型计数 |
@@ -33,6 +33,8 @@
 | `POST /intraday-monitor/events/read` | 显式提交1..200个event_ids及逐条 `expected_last_seen_at_ms` 映射，仅确认用户已查看的保存版本；兼容旧的仅ID请求，详见下文；GET不修改已读 |
 
 总览date是服务的上海日期，提醒按实际事件交易日归档；`chart_as_of` 是最新已发布收盘业务日，不与盘面view date联动。盘中采样不冒充今日完整日K；股票名打开已有正式K线，观察日使用chart_as_of。事件依据可独立展开。
+
+「今日提醒」默认使用 `default_event_date`。开盘前和休市日读取最近已有监控留档或已发布行情的日期。北京时间 09:30 起，在本地日历已核验当日交易时切换；缺日历时可由同日已保存的有效采样、提醒或正式行情确认，等待时继续保留原日。默认日期纳入总览版本。手选日期及提醒深链优先，旧日默认全部类型并只读。其他页签、采样、已读权限与新通知继续使用服务日。`GET /events` 无日期参数时仍读取服务日。
 
 ### 提醒类型与全日计数
 
@@ -85,6 +87,8 @@
 ### 同日正式收盘
 
 提醒明细与完整监控总览返回 `close_date`，表示该日正式来源通过核验。提醒、监控股票和核心候选可读取 `close`，字段为 `date/price/change_pct/board_type/board_count/published_at`。未通过该日来源核验时为 `null`。来源通过但个股缺可用收盘价时，保留日期和发布时间，数值及板况为 `null`。供今日涨幅优先显示、排序和筛选的收盘涨幅不覆盖 `today_change_pct` 或提醒发生时的 `change_pct`。
+
+股票汇总和逐条提醒列表的「提醒与行情」列分别标示触发报价、留存采样及接收时间、正式收盘。汇总展开后，每条记录标题旁提供对应依据的入口。
 
 只读事务中绑定指定日已保存收盘锚点及同日正式发布头。当发布头已切换交易日时，从发布台账补查所选日最早一份仍可用的盘后原价日行情代际。事务外读取并核验命名的不可变来源、原价正成交量日线及事件池。有公司行动或基准缺失时保留收盘价，涨幅未知。缺少同日收盘池时，正式价格和可比涨幅仍可独立显示，板况页说明该项缺口。`board_type` 为 `sealed/broken/limit_down/none` 或 `null`。仅三池均核验完整且该股报价有效时可把缺席确定为 `none`；来源冲突保留未知。封板高度需为已经核验的正整数，首板对应正式封板且 `board_count=1`。盘中回封及原状态继续保存在盘中观察。
 

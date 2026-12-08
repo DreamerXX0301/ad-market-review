@@ -232,7 +232,7 @@ export default function AutomaticReviewSettings({
             </label>
             <div className="automatic-review-time automatic-review-auction-time">
               <Clock3 size={14} aria-hidden="true" />
-              <strong>09:25:30</strong>
+              <strong>{value?.auction.fixed_time ?? "待核验"}</strong>
             </div>
             {value?.auction_discovery && (
               <label className="automatic-review-toggle automatic-review-discovery">

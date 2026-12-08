@@ -134,15 +134,21 @@ def _selection_projection(connection, config, day):
         'selection_members': [{**m, 'name': pool[m['instrument_id']]['name']} for m in members]}
 
 
-def _calendar(connection, day, *, include_closed=False):
+def _calendar(connection, day, *, include_closed=False, fallback_since=None):
     # No slow calendar request in the protected minute fast path. Missing
     # receipts block this pilot; the existing authorized worker may prewarm it.
     from app.services.intraday_service import AUTOMATION_CALENDAR_KEY
     from app.services.automatic_tasks import CALENDAR_KEY as AUTOMATIC_CALENDAR_KEY
+    fallback = None
     for key in (CALENDAR_KEY, monitor.CALENDAR_KEY, AUTOMATION_CALENDAR_KEY, AUTOMATIC_CALENDAR_KEY):
         receipt = monitor._json(connection, key, {})
-        days = receipt.get('days') if isinstance(receipt, dict) else None
-        if (not isinstance(receipt, dict) or receipt.get('date') != day or receipt.get('state') != 'ready'
+        if not isinstance(receipt, dict):
+            continue
+        receipt_day, days = receipt.get('date'), receipt.get('days')
+        if receipt_day != day and (fallback_since is None or not monitor._day(receipt_day)
+                or not fallback_since <= receipt_day < day):
+            continue
+        if (receipt.get('state') != 'ready'
                 or receipt.get('source_id') != 'fuyao' or not isinstance(days, list) or not 0 < len(days) <= 4096
                 or not all(monitor._day(d) for d in days) or days != sorted(set(days))
                 or not days[0] <= day <= days[-1] or not isinstance(receipt.get('source_sha256'), str)
@@ -150,8 +156,11 @@ def _calendar(connection, day, *, include_closed=False):
             continue
         # An explicit verified closed receipt must not fall through to an
         # older conflicting cache that happens to list today as open.
-        return receipt if day in days or include_closed else None
-    return None
+        if receipt_day == day:
+            return receipt if day in days or include_closed else None
+        if fallback is None or receipt_day > fallback['date']:
+            fallback = receipt
+    return fallback if fallback and (day in fallback['days'] or include_closed) else None
 
 
 def _source_signature(connection):

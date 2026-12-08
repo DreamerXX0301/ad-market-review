@@ -123,19 +123,6 @@
   opacity: 0.5;
   cursor: default;
 }
-.monitor-signal-price {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 4px 8px;
-  font-variant-numeric: tabular-nums;
-}
-.monitor-signal-price > span {
-  white-space: nowrap;
-}
-.monitor-signal-price .monitor-type-badge {
-  padding: 1px 5px;
-}
 .monitor-type-option:focus-visible {
   outline: 2px solid var(--blue);
   outline-offset: 3px;

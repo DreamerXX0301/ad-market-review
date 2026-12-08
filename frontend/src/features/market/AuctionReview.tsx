@@ -28,6 +28,7 @@ import {
   auctionBackgroundTags,
   auctionCanAct,
   auctionCaptureState,
+  auctionCaptureTimes,
   auctionNumber,
   auctionPayload,
   auctionPreviousFocus,
@@ -187,6 +188,10 @@ export default function AuctionReview({
   const automaticToday =
     auctionAutomaticToday(automation) && selected === automation?.today;
   const payload = auctionPayload(view, selected);
+  const captureTimes =
+    view?.today === selected && view?.state === "not_collected"
+      ? auctionCaptureTimes(view, automation)
+      : null;
   const primarySettled =
     !result.loading &&
     !result.error &&
@@ -279,7 +284,7 @@ export default function AuctionReview({
   useEffect(() => {
     if (!active || view?.today !== selected || view?.state !== "not_collected")
       return;
-    // Poll saved local state so a page opened before 09:25:30 can observe the automatic result.
+    // Poll saved local state so a page opened before the window can observe the automatic result.
     const timer = window.setInterval(result.reload, 20000);
     return () => window.clearInterval(timer);
   }, [active, view?.today, view?.state, selected, result.reload]);
@@ -495,9 +500,12 @@ export default function AuctionReview({
           <Badge tone={state === "available" ? "good" : "neutral"}>
             {auctionStates[state] || state}
           </Badge>
-          <span>
-            <Clock3 size={13} /> 北京时间09:25:30自动采集 · 09:30前截止
-          </span>
+          {captureTimes && (
+            <span>
+              <Clock3 size={13} />
+              {`北京时间${captureTimes.start}起采集 · ${captureTimes.end.slice(0, 5)}前截止`}
+            </span>
+          )}
           {payload && <span>前一交易日 {payload.previous_date || "未知"}</span>}
         </div>
         <p className="auction-control-reason" role="status">
@@ -566,9 +574,7 @@ export default function AuctionReview({
                               已留存关注，暂无逐股判断原文。
                             </p>
                           )}
-                          <small>
-                            竞价尚未采集，09:25:30后留存结果再逐项对照。
-                          </small>
+                          <small>竞价尚未采集，终态留存后再逐项对照。</small>
                         </article>
                       ))}
                     </div>
@@ -1501,7 +1507,7 @@ export default function AuctionReview({
             </div>
             <div>
               <span>02</span>
-              <strong>09:25:30自动核对</strong>
+              <strong>自动核对终态</strong>
               <p>
                 开启计划后由服务自动留存终态，比较高低开、竞价额与来源量比。
               </p>

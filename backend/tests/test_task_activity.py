@@ -267,9 +267,9 @@ def test_today_prefetch_windows_are_bounded_and_track_exact_clock_boundaries(iso
         assert all(len(signature) == 64 for signature in windows.values())
         return windows
 
-    assert windows_at('09:25:01') == windows_at('09:25:29.999999')
-    assert windows_at('09:25:29.999999')['auction'] != windows_at('09:25:30')['auction']
-    assert len({windows_at(clock)['auction'] for clock in ('09:24:59', '09:25:30', '09:30:00')}) == 3
+    assert windows_at('09:25:01') == windows_at('09:25:59.999999')
+    assert windows_at('09:25:59.999999')['auction'] != windows_at('09:26:00')['auction']
+    assert len({windows_at(clock)['auction'] for clock in ('09:24:59', '09:26:00', '09:30:00')}) == 3
     assert len({windows_at(clock)['noon'] for clock in ('11:30:59', '11:31:00', '13:00:00')}) == 3
     assert len({windows_at(clock)['intraday'] for clock in ('09:44:59', '09:45:00', '09:46:00')}) == 3
     assert len({windows_at(clock)['news'] for clock in ('12:29:59', '12:30:00', '12:35:00')}) == 3

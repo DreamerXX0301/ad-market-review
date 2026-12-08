@@ -14,7 +14,7 @@ import { coreResearchBackground } from "./coreObservationPresentation";
 const day = (value: unknown): string | null =>
   typeof value === "string" && isCalendarDate(value) ? value : null;
 type ClockRead = {
-  data: { date?: unknown } | null;
+  data: { today?: unknown; default_date?: unknown } | null;
   loading: boolean;
   error: string;
 };
@@ -32,16 +32,26 @@ export function coreServerDay(
 export function coreWorkspaceDate(
   requested: string,
   clock: ClockRead,
-): { state: "ready" | "loading" | "error"; date: string; reason: string } {
-  if (day(requested)) return { state: "ready", date: requested, reason: "" };
-  if (day(clock.data?.date))
-    return { state: "ready", date: clock.data!.date as string, reason: "" };
-  if (clock.error) return { state: "error", date: "", reason: clock.error };
+): {
+  state: "ready" | "loading" | "error";
+  date: string;
+  defaultDate: string;
+  reason: string;
+} {
+  const today = day(clock.data?.today);
+  const retained = day(clock.data?.default_date);
+  const defaultDate =
+    today && retained && retained <= today ? retained : today || "";
+  const date = day(requested) || defaultDate;
+  if (date) return { state: "ready", date, defaultDate, reason: "" };
+  if (clock.error)
+    return { state: "error", date, defaultDate, reason: clock.error };
   if (clock.loading || !clock.data)
-    return { state: "loading", date: "", reason: "" };
+    return { state: "loading", date, defaultDate, reason: "" };
   return {
     state: "error",
-    date: "",
+    date,
+    defaultDate,
     reason: "服务尚未返回有效的上海今日日期，请重新读取。",
   };
 }

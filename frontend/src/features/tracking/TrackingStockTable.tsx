@@ -1,6 +1,6 @@
 import { useState } from "react";
 import type { ReactNode } from "react";
-import { ChevronDown, ChevronRight } from "lucide-react";
+import { ChevronDown, ChevronRight, ChevronUp } from "lucide-react";
 import type { Row } from "../../lib/api";
 import { num, percent, tone } from "../../lib/format";
 import { Badge, Table } from "../../components/UI";
@@ -50,6 +50,42 @@ export default function TrackingStockTable({
     `tracking-stock-rounds-${String(row.instrument_id).replace(/[^\w-]/g, "-")}`;
   return (
     <div className="tracking-stock-groups">
+      {(groups.length > 0 || expanded.size > 0) && (
+        <div
+          className="button-group tracking-stock-expansion-actions"
+          role="group"
+          aria-label="股票策略轮次批量操作"
+        >
+          <button
+            type="button"
+            className="btn small"
+            disabled={groups.every((group) =>
+              expanded.has(group.instrument_id),
+            )}
+            onClick={() =>
+              setExpanded(
+                (previous) =>
+                  new Set([
+                    ...previous,
+                    ...groups.map((group) => group.instrument_id),
+                  ]),
+              )
+            }
+          >
+            <ChevronDown size={14} aria-hidden="true" />
+            全部展开
+          </button>
+          <button
+            type="button"
+            className="btn small"
+            disabled={expanded.size === 0}
+            onClick={() => setExpanded(new Set())}
+          >
+            <ChevronUp size={14} aria-hidden="true" />
+            全部收起
+          </button>
+        </div>
+      )}
       <Table
         rows={groups}
         rowKey="instrument_id"

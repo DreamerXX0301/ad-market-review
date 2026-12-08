@@ -304,7 +304,7 @@ worker在业务事务内重新核对冻结范围、自选保护和任务租约�
 
 普通周/月信号日期与入池日分开。入池始终用业务日 T 的真实日收盘，不能拿最近周/月价冒充。运行与核对有任务租约、真实进度和取消；同步 API 用例不支持后台任务式暂停/重试。
 
-数据中心自动计划使用`GET/PUT /settings/automatic-tasks`，与盘面观察日无关，详细窗口与调度规则见[自动计划契约](automatic-review-tasks.md)。GET在同一业务SQLite读事务返回原`timezone/revision/noon/after_close/last_checks/policy`及`auction`投影；竞价含`enabled/revision/mode/fixed_time/window_end/can_enable/reason/next_run_at/last_run/worker/legacy_configuration/legacy_instrument_count`，其中时间固定09:25:30至09:30:00，旧`once`仅作兼容只读状态。午评默认12:05、盘后默认17:00，最早盘后时间17:00；已保存的自定义时间不强制覆盖。新安装三个开关均关闭。
+数据中心自动计划使用`GET/PUT /settings/automatic-tasks`，与盘面观察日无关，详细窗口与调度规则见[自动计划契约](automatic-review-tasks.md)。GET在同一业务SQLite读事务返回原`timezone/revision/noon/after_close/last_checks/policy`及`auction`投影；竞价含`enabled/revision/mode/fixed_time/window_end/can_enable/reason/next_run_at/last_run/worker/legacy_configuration/legacy_instrument_count`，其中新任务时间固定09:26:00至09:30:00，旧`once`仅作兼容只读状态。午评默认12:05、盘后默认17:00，最早盘后时间17:00；已保存的自定义时间不强制覆盖。新安装三个开关均关闭。
 
 PUT保留完整`noon/after_close={enabled,time}`与可选`expected_revision`；新增可选`auction={enabled}`，提供竞价开关时必须同时提供非负整数`expected_auction_revision`，不接受竞价时间、日期、模式或名单。两个版本在同一短事务内核验，冲突409时全部不写；未带auction的旧客户端不改变竞价配置，完全相同的规范配置不增加修订号。旧单次、日期或手工名单经显式保存规范为off/daily及空名单时，即使有效enabled仍为false也可能增加竞价修订号。仅启用状态实际改变时重新核验竞价可启用权限，临时来源不可用不阻断已有daily开关的noop。保存不创建任务、不启用初始化、不绕过整链运行锁；兼容`POST /market/auction/automation`也仅接受off/daily和当前修订号，拒绝once、日期、名单及时间。
 
@@ -441,6 +441,8 @@ PUT保留完整`noon/after_close={enabled,time}`与可选`expected_revision`；�
 `stock_total/unread_stock_count/unread_stock_ids` 按 `date + instrument_id` 聚合当前仍有效的确认，未读为 `last_seen_at_ms>read_at_ms`。已回落或保持待核验的 v4 确认可查看原记录及读状态。完整 `observed_stock_ids` 包括当日曾确认的股票，用于会话去重。最多返回 20 个 `stock_items`，按未读、仍确认、`latest_at_ms` 降序和证券 ID 升序排列，`record_stock_total` 表示包括历史状态的股票数。每股含 `confirmed`、信号、证据来源与逐条已读凭据。浏览器同一标签页会话保存当日已见证券 ID，首读、恢复可见、换日或换提醒流时建立基线；同日已见 ID 随重载和换提醒流保留。后续首次确认且仍未读的股票在 60 秒内合并为一条可关闭的页内消息，声音默认关闭。
 
 「回看历史记录」进入盘中监控的指定日只读留档。历史日期和记录不参与铃铛当前计数，历史页面无已读写入操作。
+
+当盘中监控默认展示旧交易日且该日有留存提醒时，`monitor_archive` 提供 `{date,event_count,stock_count,stocks}`，按证券去重，预览最近最多五只股票的代码、名称、提醒数和类型名称。铃铛显示独立的留档角标，支持打开全日或指定股原记录。当前 `date` 和未读字段仍对应服务日，留档不用于已读提交、页内提示或声音。
 
 `POST /watchlist/bell-read` 接收 `monitor_events` 事件 ID 到已查看的 `last_seen_at_ms` 映射；确认后的回落记录也可按原令牌显式已读。继续接受旧客户端已取得的 `core_event_ids`。另支持 `{"scope":"all_today","date":"YYYY-MM-DD"}`，确认写事务开始时该日全部当前确认，包括二十只预览以外的记录。服务日期变化返回 409。请求均使用有写入门禁的短事务，返回 `updated/stale/missing/already_read`，单位为事件。
 

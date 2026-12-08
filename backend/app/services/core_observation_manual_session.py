@@ -6,6 +6,7 @@ import json
 from app.core import connect, digest, get_market
 from app.services import core_observation_manual as manual, core_observation_sampling as sampling
 from app.services import core_observation_manual_auction as auction_scope
+from app.services import core_observation_manual_auction_reading as auction_reading
 from app.services.intraday_monitor_close import close_for_stock, monitor_close_generations, read_monitor_close
 from app.services.noon_collection import finite
 
@@ -31,15 +32,16 @@ def _sample(row):
     valid = state['valid']
     stamp = (row['quote_time_ms'] or row['source_time_ms']) if valid else None
     return {'state': 'observed' if valid else 'unknown', 'reason': None if valid else quote.get('reason') or state['reason'],
-            'sampled_at': _iso(stamp), 'clock_quality': state['clock_quality'], 'source_sha256': quote.get('source_sha256'),
+            'sampled_at': _iso(stamp), 'clock_quality': state['clock_quality'], 'source_id': state.get('source_id') if valid else None,
+            'source_sha256': quote.get('source_sha256'),
             **{key: quote.get(key) if valid else None for key in ('change_pct', 'previous_close')},
             'price': quote.get('latest_price') if valid else None}
 
 
-def _auction(day, now, market_day, receipt, intended, scope):
+def _auction(day, now, market_day, receipt, intended, scope, *, verified_preview=False):
     saved, snapshot, other = scope
     if not saved:
-        state, reason = 'waiting', '等待09:25:30至09:30前唯一worker记录终态竞价'
+        state, reason = 'waiting', '09:25集合竞价结束，等待09:26至09:30前记录来源确认的终态'
         if market_day is False:
             state, reason = 'closed', '当日休市'
         elif not intended[0]['auction_enabled']:
@@ -51,8 +53,17 @@ def _auction(day, now, market_day, receipt, intended, scope):
         elif now >= _at(day, '09:30'):
             state, reason = 'missed', ('当天没有合法终态留档；可能错过窗口、唯一worker忙碌或授权已改变' if receipt
                 else '当日交易日历或竞价窗口缺证，未留存手动池竞价')
+        preview = (state == 'waiting' and now.date().isoformat() == day
+                   and (market_day is True or verified_preview))
+        items = [{**member, 'auction': {'state': 'unknown', 'reason': reason}}
+                 for member in intended[1]['items']] if preview else []
         return {'state': state, 'reason': reason, 'as_of': None, 'source_snapshot_id': None,
-                'coverage': _coverage(None, 0), 'groups': [], 'items': []}
+                'preview': preview, 'coverage': _coverage(len(items) if preview else None, 0),
+                'groups': intended[1]['groups'] if preview else [], 'items': items}
+    return _saved_auction(day, now, saved, snapshot, other)
+
+
+def _saved_auction(day, now, saved, snapshot, other):
     proof = json.loads(saved['scope_json'])
     params = json.loads(saved['parameters_json'])
     universe = (params.get('frozen_inputs') or {}).get('universe') or {}
@@ -148,6 +159,130 @@ def _level_result(level, price, slot, *, relation):
             **level, 'observed_price': price, 'observed_slot': slot}
 
 
+def _positive_price(value):
+    return finite(value) and value > 0
+
+
+def _frozen_line(row, kind):
+    line = (row.get('levels') or {}).get(kind)
+    if (not isinstance(line, dict) or line.get('price_basis') != 'none'
+            or not _positive_price(line.get('price')) or not line.get('annotation_id')
+            or type(line.get('revision')) is not int or type(line.get('frozen_at_ms')) is not int
+            or type(line.get('updated_at_ms')) is not int or line['updated_at_ms'] > line['frozen_at_ms']):
+        return None
+    sampled_at = row.get('sampled_at')
+    if sampled_at and line['updated_at_ms'] > manual.timestamp(datetime.fromisoformat(sampled_at)):
+        return None
+    return line
+
+
+def _same_line(left, right):
+    return left is not None and right is not None and all(
+        left[key] == right[key] for key in ('annotation_id', 'revision', 'price', 'updated_at_ms'))
+
+
+def _level_observation(kind, line, price, earlier):
+    if line is None:
+        return None
+    reference = line['price']
+    state = 'unknown'
+    witness = None
+    if _positive_price(price):
+        state = 'below' if price < reference else 'above' if price > reference else 'at'
+        if state == 'above' and earlier:
+            point = min(earlier, key=lambda item: item['price'])
+            if point['price'] <= reference:
+                state = ('recovered' if point['price'] < reference else 'bounced') if kind == 'support' else 'breakout'
+                witness = point
+        elif state == 'below' and earlier:
+            point = max(earlier, key=lambda item: item['price'])
+            if point['price'] >= reference:
+                state = 'broken' if kind == 'support' else ('failed_breakout' if point['price'] > reference else 'rejected')
+                witness = point
+    return {'state': state, 'price': reference, 'annotation_id': line['annotation_id'],
+            'evidence_slot': witness.get('slot') if witness else None,
+            'evidence_price': witness['price'] if witness else None,
+            'evidence_basis': witness['basis'] if witness else None}
+
+
+def _within_levels(price, support, resistance):
+    return bool(_positive_price(price) and support and resistance
+                and support['price'] < price < resistance['price'])
+
+
+def _adjacent_prices(row, previous):
+    return (previous and 'levels' in previous and _positive_price(row.get('price')) and _positive_price(previous.get('price'))
+        and row.get('source_id') == previous.get('source_id') and _positive_price(row.get('previous_close'))
+        and row['previous_close'] == previous.get('previous_close') and row['slot'] != '13:00'
+        and sampling.MANUAL_POSITIONS[row['slot']] == sampling.MANUAL_POSITIONS[previous['slot']] + 1)
+
+
+def _sample_observation(row, previous, earliest=None):
+    price = row.get('price')
+    comparable = _adjacent_prices(row, previous)
+    direction = 'unknown'
+    if comparable:
+        prior = previous['price']
+        direction = 'rising' if price > prior else 'falling' if price < prior else 'flat'
+    levels = {}
+    lines = {kind: _frozen_line(row, kind) for kind in ('support', 'resistance')}
+    for kind, line in lines.items():
+        earlier = ([{**previous, 'basis': 'sample'}]
+                   if comparable and _same_line(line, _frozen_line(previous, kind)) else [])
+        levels[kind] = _level_observation(kind, line, price, earlier)
+    within = _within_levels(price, lines['support'], lines['resistance'])
+    reversal = (within and comparable and _adjacent_prices(previous, earliest)
+        and (price - previous['price']) * (previous['price'] - earliest['price']) < 0
+        and all(_within_levels(item['price'], lines['support'], lines['resistance'])
+                and all(_same_line(line, _frozen_line(item, kind)) for kind, line in lines.items())
+                for item in (earliest, previous)))
+    return {'direction': direction, 'previous_slot': previous['slot'] if comparable else None,
+            **levels, 'within_levels': within, 'oscillation_start_slot': earliest['slot'] if reversal else None}
+
+
+def _close_observation(day, records, close, raw):
+    recent = next((row for row in reversed(records) if _positive_price(row.get('price'))), None)
+    if not close or not _positive_price(close.get('price')):
+        return {'state': 'pending', 'last_sample_slot': recent['slot'] if recent else None,
+                'last_sample_price': recent['price'] if recent else None}
+    price = close['price']
+    opening, high, low = (raw.get(key) for key in ('open', 'high', 'low'))
+    ohl = (all(map(_positive_price, (opening, high, low)))
+           and low <= min(opening, price) <= max(opening, price) <= high)
+    if not ohl:
+        opening = high = low = None
+    prior_close = raw.get('prev_close')
+    source_id = raw.get('source', 'fuyao')
+    frozen = next((row for row in reversed(records) if 'levels' in row), {})
+    market_open_ms = manual.timestamp(_at(day, '09:30'))
+    levels = {}
+    lines = {kind: _frozen_line(frozen, kind) for kind in ('support', 'resistance')}
+    for kind, line in lines.items():
+        bound = [row for row in records if _positive_price(row.get('price'))
+                 and _same_line(line, _frozen_line(row, kind))] if line else []
+        comparable = (bound and _positive_price(prior_close) and bound[-1].get('previous_close') == prior_close
+                      and bound[-1].get('source_id') == source_id)
+        earlier = []
+        if comparable:
+            earlier = [{**row, 'basis': 'sample'} for row in bound if row.get('previous_close') == prior_close
+                       and row.get('source_id') == source_id]
+            # Daily high/low can support an end-of-day comparison only if
+            # this exact line existed before every trade in that range.
+            if ohl and line['updated_at_ms'] <= market_open_ms:
+                earlier.extend(({'price': low, 'basis': 'official_low'}, {'price': high, 'basis': 'official_high'}))
+        levels[kind] = _level_observation(kind, line, price if comparable else None, earlier)
+        if line and not comparable:
+            levels[kind]['reason'] = '缺少可与正式收盘按同源、同前收比较的冻线样本'
+    comparable_bounds = all(level and level['state'] != 'unknown' for level in levels.values())
+    range_held = bool(ohl and comparable_bounds and lines['support']['price'] < lines['resistance']['price']
+        and lines['support']['price'] <= low <= high <= lines['resistance']['price']
+        and all(line['updated_at_ms'] <= market_open_ms for line in lines.values()))
+    return {'state': 'official', 'open': opening, 'high': high, 'low': low,
+            'open_to_close_pct': (price / opening - 1) * 100 if ohl else None, **levels,
+            'within_levels': comparable_bounds and _within_levels(price, levels['support'], levels['resistance']),
+            'range_held': range_held}
+
+
 def _group_summary(group, members, facts, *, stage=None):
     known = {symbol: row['first_positive_slot'] for symbol, row in facts.items() if row['first_positive_slot']}
     earliest = min(known.values(), default=None)
@@ -202,21 +337,31 @@ def _load(day, now):
         bell = auction_scope.cutoff(day)
         auction_intent = manual.config(connection, before_ms=bell), manual.pool(connection, before_ms=bell)
         auction = auction_scope.read_session(connection, day)
+        auction_preview = (now.date().isoformat() == day and now < _at(day, '09:30')
+                           and auction_intent[0]['auction_enabled'] and auction_intent[1]['items'])
+        auction_basis = auction_reading.read_inputs(connection, day, now, calendar, basis, auction[0]) if (
+            auction[0] or auction_preview) else None
+        next_auction = auction_reading.next_inputs(connection, day, now, calendar, basis)
         close_generations = monitor_close_generations(connection, day, basis) if batches and now >= _at(day, '15:00') else ()
-    return calendar, batches, quotes, intent, auction_intent, auction, close_generations
+    return calendar, batches, quotes, intent, auction_intent, auction, close_generations, auction_basis, next_auction
 
 
 def read(date=None):
     day, now = manual.day_value(date), manual.now_china()
-    calendar, batches, quotes, intent, auction_intent, bound_auction, generations = _load(day, now)
+    calendar, batches, quotes, intent, auction_intent, bound_auction, generations, auction_basis, next_auction = _load(day, now)
     days = calendar['days'] if calendar else []
     if not days and day < now.date().isoformat() and (batches or intent or auction_intent[0]['auction_enabled']):
         days = get_market().calendar()  # Published reference, no provider access.
     market_day = (True if batches or bound_auction[1] or day in days else
         False if (days and days[0] <= day <= days[-1]) or _at(day, '00:00').weekday() >= 5 else None)
     official = read_monitor_close(day, generations, now=now)
-    auction = _auction(day, now, market_day, calendar, auction_intent, bound_auction)
-    auction_by_id = {row['instrument_id']: row for row in auction['items']}
+    auction = _auction(day, now, market_day, calendar, auction_intent, bound_auction,
+                       verified_preview=auction_basis is not None)
+    auction_reading.describe(auction, auction_basis)
+    next_reference = auction_reading.describe_next(next_auction)
+    if next_reference is not None:
+        auction['next_reference'] = next_reference
+    auction_by_id = {row['instrument_id']: row for row in auction['items']} if not auction.get('preview') else {}
     board_by_id = {}
     if batches:
         from app.services.intraday_board_changes import read_monitor_boards
@@ -244,11 +389,15 @@ def read(date=None):
                 if row['state'] == 'unknown' and symbol in suspended:
                     row.update(reason='独立来源有本日整日停牌证据，未填旧价', suspension=suspended[symbol])
                 identities[symbol] = member
-                rows.append({**member, **row})
+                item = {**member, **row}
+                rows.append(item)
                 fact = {'slot': slot, **row}
                 if status not in ('queued', 'running'):
                     if status in ('succeeded', 'partial'):
                         fact['levels'] = params.get('support', {}).get(symbol, {})
+                        prior_rows = by_stock[symbol]
+                        item['observation'] = _sample_observation(fact, prior_rows[-1] if prior_rows else None,
+                            prior_rows[-2] if len(prior_rows) >= 2 else None)
                     by_stock[symbol].append(fact)
                     for key in member['group_ids'] or [None]:
                         by_group[key][symbol].append(fact)
@@ -301,6 +450,8 @@ def read(date=None):
     from app.services.core_observation_manual_history import read_prior_movement
     prior = read_prior_movement(batches)
     items = [{**member, **_stock_facts(by_stock[symbol], close_by_id.get(symbol)), 'prior_movement': prior.get(symbol),
+        'close_observation': _close_observation(day, by_stock[symbol], close_by_id.get(symbol),
+            official['quotes'].get(symbol, {}) if official else {}),
         'auction': (auction_by_id.get(symbol) or {}).get('auction'), 'intraday_board': board_by_id.get(symbol),
         'suspension': suspended.get(symbol) if not any(finite(r['change_pct']) for r in by_stock[symbol]) else None}
         for symbol, member in identities.items()]
@@ -323,7 +474,7 @@ def read(date=None):
     summary_state = 'closed' if official else ('pending_close' if now >= _at(day, '15:00') else 'intraday') if batches else 'unavailable'
     reason = {'empty': '该日暂无手动核心观察采样留档', 'future': '未来日期没有观察留档',
               'market_closed': '当日休市', 'waiting_calendar': '该日正式交易日历待核'}.get(state)
-    catalog = {group['id']: group for group in auction['groups']}
+    catalog = {group['id']: group for group in auction['groups']} if not auction.get('preview') else {}
     catalog.update(group_defs)
     return {'date': day, 'state': state, 'reason': reason, 'as_of': as_of,
             'groups': list(catalog.values()), 'items': items, 'slots': slots,

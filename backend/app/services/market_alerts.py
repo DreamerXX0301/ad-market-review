@@ -186,13 +186,29 @@ def bell_summary():
         groups = _confirmation_stocks(c, day, observed)
         batch = c.execute("""SELECT slot_key,status,valid_count,reason FROM intraday_monitor_batch
             WHERE trade_date=? ORDER BY slot_key DESC LIMIT 1""", (day,)).fetchone()
+        archive = _monitor_archive(c, day, observed) if not groups else None
     unread_ids = [row['instrument_id'] for row in groups if row['unread']]
     return {'version': BELL_VERSION, 'date': day, 'unread_stock_count': len(unread_ids),
             'unread_stock_ids': unread_ids, 'observed_stock_ids': [row['instrument_id'] for row in groups],
             'stock_total': sum(row['confirmed'] for row in groups), 'record_stock_total': len(groups),
             'stock_items': groups[:STOCK_LIMIT], 'monitor_batch': dict(batch) if batch else None,
+            'monitor_archive': archive,
             'monitor_enabled': enabled, 'core_sampling_enabled': health['enabled'], 'core_health': health,
             'core_stream_id': meta.get('stream_id') if meta else None}
+
+
+def _monitor_archive(connection, today, observed):
+    day = monitor._default_event_date(connection, observed, monitor._head(connection))
+    if day >= today:
+        return None
+    count = connection.execute('SELECT count(*) FROM intraday_monitor_event WHERE trade_date=?', (day,)).fetchone()[0]
+    if not count:
+        return None
+    stocks = monitor._stock_event_summary(connection, day)
+    return {'date': day, 'event_count': count, 'stock_count': stocks['stock_total'],
+        'stocks': [{**{key: row[key] for key in ('instrument_id', 'name', 'code', 'event_count')},
+                    'types': list(dict.fromkeys(OPPORTUNITY_LABELS.get(item['type'], item['title'])
+                        for item in row['types']))} for row in stocks['stock_items']]}
 
 
 def _read_tokens(payload):

@@ -18,6 +18,7 @@ export type ManualMember = {
 };
 export type ManualPool = {
   today: string;
+  default_date?: string;
   revision: number;
   capacity: number;
   items: ManualMember[];
@@ -50,12 +51,66 @@ export type ManualAuctionQuote = {
   observed_at?: string | null;
   state?: string | null;
   reason?: string | null;
+  previous_session?: {
+    date: string | null;
+    label: string;
+    reason: string;
+    close?: number | null;
+    change_pct?: number | null;
+    source_id?: string | null;
+  };
+  expectation?: {
+    kind: "range" | "directional" | "unknown";
+    label: string;
+    reason?: string | null;
+    lower_pct?: number | null;
+    upper_pct?: number | null;
+    sample_count?: number | null;
+    source_id?: string | null;
+    source_type?: string | null;
+    reference_price?: number | null;
+    reference_operator?: ">" | "<" | null;
+    strength_reference_price?: number | null;
+    strength_reference_label?: string | null;
+    strength_reference_operator?: ">" | "<" | null;
+  };
+  comparison?: {
+    state: "above" | "within" | "below" | "flat" | "unknown";
+    label: string;
+    reason: string;
+  };
 };
 type ManualIntradayBoard = {
   state: string;
   source_id: string;
   observed_at: string;
   board_count?: number | null;
+};
+type ManualObservedLevel = {
+  state:
+    | "unknown"
+    | "above"
+    | "below"
+    | "at"
+    | "broken"
+    | "recovered"
+    | "bounced"
+    | "breakout"
+    | "failed_breakout"
+    | "rejected";
+  price: number;
+  annotation_id: string;
+  reason?: string | null;
+  evidence_slot?: string | null;
+  evidence_price?: number | null;
+  evidence_basis?: "sample" | "official_high" | "official_low" | null;
+};
+export type ManualObservedLevels = {
+  support?: ManualObservedLevel | null;
+  resistance?: ManualObservedLevel | null;
+  within_levels?: boolean;
+  oscillation_start_slot?: string | null;
+  range_held?: boolean;
 };
 export type ManualQuote = ManualMember & {
   sampled_at?: string | null;
@@ -67,6 +122,12 @@ export type ManualQuote = ManualMember & {
   state?: string | null;
   reason?: string | null;
   intraday_board?: ManualIntradayBoard | null;
+  observation?:
+    | (ManualObservedLevels & {
+        direction: "rising" | "falling" | "flat" | "unknown";
+        previous_slot?: string | null;
+      })
+    | null;
 };
 export type ManualItem = ManualQuote & {
   first_positive_slot?: string | null;
@@ -81,6 +142,17 @@ export type ManualItem = ManualQuote & {
     board_count?: number | null;
     published_at?: string | null;
   } | null;
+  close_observation?:
+    | (ManualObservedLevels & {
+        state: "pending" | "official";
+        open?: number | null;
+        high?: number | null;
+        low?: number | null;
+        open_to_close_pct?: number | null;
+        last_sample_slot?: string | null;
+        last_sample_price?: number | null;
+      })
+    | null;
   pullback?: {
     peak_price: number;
     peak_slot: string;
@@ -159,12 +231,22 @@ export type ManualSession = {
   } | null;
   auction: {
     state: string;
+    preview?: boolean;
     reason?: string | null;
     as_of?: string | null;
     source_snapshot_id?: string | null;
     coverage?: ManualCoverage | null;
     groups: ManualGroup[];
     items: ManualItem[];
+    next_reference?: {
+      basis_date: string;
+      target_date: string | null;
+      state: "ready" | "unknown";
+      reason?: string | null;
+      scope?: string | null;
+      groups: ManualGroup[];
+      items: ManualItem[];
+    } | null;
   } | null;
 };
 export type ManualSuggestion = {

@@ -432,6 +432,41 @@ test("bell history opens the completed business day without acknowledging alerts
   assert.deepEqual(s.calls, []);
 });
 
+test("bell previews the prior session with its actual date and opens a stock's archived reminders", (t) => {
+  const s = fixture(t, {
+    ...live,
+    stock_total: 0,
+    unread_stock_count: 0,
+    unread_stock_ids: [],
+    stock_items: [],
+    monitor_archive: {
+      date: businessDay,
+      event_count: 3,
+      stock_count: 2,
+      stocks: [
+        {
+          instrument_id: instrument,
+          name: "合成留档股",
+          code: instrument.slice(0, 6),
+          event_count: 2,
+          types: ["突破压力"],
+        },
+      ],
+    },
+  });
+  button(s.render(), `行情提醒 · ${businessDay} 留档 2 只`).onClick();
+  const tree = s.render();
+  assert.equal(button(tree, "全部标已读").disabled, true);
+  button(tree, "合成留档股").onClick();
+  assert.equal(window.location.searchParams.get("monitor_date"), businessDay);
+  assert.equal(window.location.searchParams.get("monitor_stock"), instrument);
+  assert.deepEqual(s.notifications.at(-1), [
+    "workbench-open-monitor-events",
+    { date: businessDay, type: "all", instrumentId: instrument },
+  ]);
+  assert.deepEqual(s.calls, []);
+});
+
 test("new unread stock identities batch for sixty seconds, including stocks beyond the visible cards", (t) => {
   const s = fixture(t);
   s.render();
@@ -490,7 +525,12 @@ test("new unread stock identities batch for sixty seconds, including stocks beyo
 test("a seen stock stays quiet after reload, recovery and source changes; the next date can notify", (t) => {
   const s = fixture(t);
   const update = (ids, extra = {}) => {
-    s.data[BELL] = { ...live, ...extra, unread_stock_ids: ids, unread_stock_count: ids.length };
+    s.data[BELL] = {
+      ...live,
+      ...extra,
+      unread_stock_ids: ids,
+      unread_stock_count: ids.length,
+    };
     return s.render();
   };
   s.render();

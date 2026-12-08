@@ -45,6 +45,7 @@ import {
 } from "./coreManualApi";
 import type {
   ManualGroupSelection,
+  ManualMember,
   ManualPool,
   ManualSession,
   ManualSettings,
@@ -67,16 +68,20 @@ type Section = (typeof tabs)[number]["id"];
 
 type Props = {
   date: string;
+  defaultDate: string;
+  fixedDate: boolean;
   today: string;
   dates: string[];
   poolRead: ReturnType<typeof useApi<ManualPool>>;
-  onDate: (date: string) => void;
+  onDate: (date: string | null) => void;
 };
 
 const all: ManualGroupSelection = { kind: "all" };
 
 export default function ManualCoreObservation({
   date,
+  defaultDate,
+  fixedDate,
   today,
   dates,
   poolRead,
@@ -110,13 +115,17 @@ export default function ManualCoreObservation({
   const auctionView = section === "auction";
   const sessionGroups = session?.groups || [];
   const auctionGroups = session?.auction?.groups || [];
+  const nextAuction = session?.auction?.next_reference;
   const frozenGroups = auctionView
-    ? [
-        ...auctionGroups,
-        ...sessionGroups.filter(
-          (entry) => !auctionGroups.some((group) => group.id === entry.id),
-        ),
-      ]
+    ? Array.from(
+        new Map(
+          [
+            ...sessionGroups,
+            ...auctionGroups,
+            ...(nextAuction?.groups || []),
+          ].map((entry) => [entry.id, entry]),
+        ).values(),
+      )
     : sessionGroups;
   const groups = editing
     ? pool?.groups || []
@@ -139,11 +148,26 @@ export default function ManualCoreObservation({
       : group.kind === "ungrouped"
         ? "未分组"
         : "全体";
+  const auctionMembers = new Map<string, ManualMember>();
+  if (auctionView) {
+    for (const member of [
+      ...(session?.auction?.items || []),
+      ...(nextAuction?.items || []),
+    ]) {
+      const existing = auctionMembers.get(member.instrument_id);
+      auctionMembers.set(member.instrument_id, {
+        ...member,
+        group_ids: Array.from(
+          new Set([...(existing?.group_ids || []), ...member.group_ids]),
+        ),
+      });
+    }
+  }
   const source =
     (editing
       ? pool?.items
       : auctionView
-        ? session?.auction?.items
+        ? Array.from(auctionMembers.values())
         : session?.items) || [];
   const members = source.filter((member) => memberInGroup(member, group));
   const scopedFirst =
@@ -179,13 +203,14 @@ export default function ManualCoreObservation({
   const refreshSettings = settingsRead.reload;
 
   useEffect(() => {
-    if (!active || !isToday || alertPage || chart || dialog) return;
+    if (!active || alertPage || chart || dialog || editor) return;
     const refresh = () => {
-      if (document.visibilityState === "visible") refreshSession();
+      if (document.visibilityState !== "visible") return;
+      refreshPool();
+      if (isToday) refreshSession();
     };
     const resume = () => {
       if (document.visibilityState !== "visible") return;
-      refreshPool();
       refreshSettings();
       refresh();
     };
@@ -203,15 +228,17 @@ export default function ManualCoreObservation({
     alertPage,
     chart,
     dialog,
+    editor,
     refreshSession,
     refreshPool,
     refreshSettings,
   ]);
 
-  function setDay(day: string) {
-    if (day === date) return;
-    setNotice("");
-    setSection("members");
+  function setDay(day: string | null) {
+    if ((day ?? defaultDate) !== date) {
+      setNotice("");
+      setSection("members");
+    }
     onDate(day);
   }
   function focusSearch() {
@@ -228,7 +255,11 @@ export default function ManualCoreObservation({
     const created = next.groups.find(
       (entry) => !pool?.groups.some((previous) => previous.id === entry.id),
     );
-    poolRead.setData({ ...next, today: next.today || today });
+    poolRead.setData({
+      ...next,
+      today: next.today || today,
+      default_date: next.default_date ?? pool?.default_date,
+    });
     const removedGroup = editor?.kind === "delete-group";
     if (created && isToday) {
       select({ kind: "group", id: created.id });
@@ -293,22 +324,32 @@ export default function ManualCoreObservation({
         </section>
       )}
       {chart && (
-        <section className="manual-core-subpage">
-          <button
-            className="btn"
-            type="button"
-            onClick={() => back({ kind: "work" })}
-          >
-            <ArrowLeft size={15} /> 返回{groupName}
-          </button>
-          <div className="manual-core-subhead">
+        <section className="manual-core-subpage manual-core-chart">
+          <header className="manual-core-chart-context">
+            <button
+              className="btn small"
+              type="button"
+              onClick={() => back({ kind: "work" })}
+            >
+              <ArrowLeft size={15} aria-hidden="true" /> 返回{groupName}
+            </button>
             <h2 tabIndex={-1} data-core-reading-heading>
-              个股日 K
+              个股 K 线
             </h2>
-            <p>
-              观察日 {date} · 图表截止 {chartDate || "待核验"}
-            </p>
-          </div>
+            <div className="manual-core-chart-dates">
+              <span>
+                观察日 <time dateTime={date}>{date}</time>
+              </span>
+              <span>
+                图表截止{" "}
+                {chartDate ? (
+                  <time dateTime={chartDate}>{chartDate}</time>
+                ) : (
+                  "待核验"
+                )}
+              </span>
+            </div>
+          </header>
           {canChart ? (
             <StockReading
               id={chart.symbol}
@@ -321,7 +362,7 @@ export default function ManualCoreObservation({
                 maxChartDate: chartDate,
                 initialPriceBasis: "forward",
               })}
-              embedded
+              embedded="chart-first"
               onStep={(direction) => {
                 const next =
                   chartMembers[
@@ -350,10 +391,14 @@ export default function ManualCoreObservation({
           <MarketDatePicker
             value={date}
             dates={
-              today ? [...dates.filter((day) => day <= today), today] : dates
+              today
+                ? [...dates.filter((day) => day <= today), defaultDate, today]
+                : dates
             }
             onChange={setDay}
-            onLatest={today ? () => setDay(today) : undefined}
+            onLatest={defaultDate ? () => setDay(null) : undefined}
+            latestDate={defaultDate}
+            fixed={fixedDate}
             dateCopy={{
               label: "核心观察日期",
               title: "切换核心观察日期",
@@ -422,7 +467,13 @@ export default function ManualCoreObservation({
         </div>
         <div className="manual-core-status">
           <span className="manual-core-date-kind">
-            {isToday ? "今日" : historical ? "历史回放" : "观察日"}
+            {isToday
+              ? "今日"
+              : historical
+                ? fixedDate
+                  ? "历史回放"
+                  : "最近交易日留档"
+                : "观察日"}
           </span>
           {isToday || !today ? (
             <>
@@ -647,14 +698,7 @@ export default function ManualCoreObservation({
               <ManualClose session={session} group={group} members={records} />
             )}
             {session && section === "auction" && (
-              <ManualAuction
-                session={session}
-                members={
-                  session.auction?.items.filter((member) =>
-                    memberInGroup(member, group),
-                  ) || []
-                }
-              />
+              <ManualAuction session={session} group={group} />
             )}
           </section>
         </div>

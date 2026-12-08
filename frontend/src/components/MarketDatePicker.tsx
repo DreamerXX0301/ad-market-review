@@ -12,6 +12,7 @@ export default function MarketDatePicker({
   dates,
   onChange,
   onLatest,
+  latestDate,
   fixed = false,
   scope = "market",
   dateCopy,
@@ -20,6 +21,7 @@ export default function MarketDatePicker({
   dates: string[];
   onChange: (date: string) => void;
   onLatest?: () => void;
+  latestDate?: string;
   fixed?: boolean;
   scope?: "market" | "chart";
   dateCopy?: { label: string; title: string; help: string };
@@ -27,7 +29,10 @@ export default function MarketDatePicker({
   const retained = useMemo(() => retainedMarketDates(dates), [dates]);
   const previous = adjacentMarketDate(retained, value, -1),
     next = adjacentMarketDate(retained, value, 1),
-    newest = retained.at(-1) || "";
+    newest =
+      latestDate && retained.includes(latestDate)
+        ? latestDate
+        : retained.at(-1) || "";
   const chart = scope === "chart";
   return (
     <div

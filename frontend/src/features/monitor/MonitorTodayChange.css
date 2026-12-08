@@ -4,6 +4,33 @@
   min-width: 105px;
   font-variant-numeric: tabular-nums;
 }
+
+.monitor-signal-price {
+  display: grid;
+  gap: 3px;
+  justify-items: start;
+  font-variant-numeric: tabular-nums;
+}
+
+.monitor-event-price {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px 7px;
+}
+
+.monitor-event-price > small {
+  color: var(--muted);
+}
+
+.monitor-event-price > strong {
+  min-width: 5ch;
+}
+
+.monitor-signal-price > .monitor-type-badge,
+.monitor-event-price .monitor-type-badge {
+  padding: 1px 5px;
+}
 .monitor-close-label {
   display: flex;
   align-items: center;

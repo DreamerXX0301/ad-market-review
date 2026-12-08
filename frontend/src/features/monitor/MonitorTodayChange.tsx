@@ -1,7 +1,19 @@
 import type { Row } from "../../lib/api";
-import { percent, tone } from "../../lib/format";
+import { num, percent, tone } from "../../lib/format";
 import { MonitorCloseBoard } from "./MonitorCloseFacts";
 import "./MonitorTodayChange.css";
+
+function sampleTime(at: unknown) {
+  return typeof at === "number" &&
+    Number.isSafeInteger(at) &&
+    at > 0 &&
+    Number.isFinite(new Date(at).valueOf())
+    ? new Date(at).toLocaleTimeString("zh-CN", {
+        timeZone: "Asia/Shanghai",
+        hour12: false,
+      })
+    : null;
+}
 
 export function monitorChangeValue(row: Row, field = "today_change_pct") {
   const value = row.close ? row.close.change_pct : row[field];
@@ -20,17 +32,9 @@ export function MonitorTodayChange({
     row,
     stock ? "change_pct" : "today_change_pct",
   );
-  const at = stock ? row.last_observed_at_ms : row.today_observed_at_ms;
-  const time =
-    typeof at === "number" &&
-    Number.isSafeInteger(at) &&
-    at > 0 &&
-    Number.isFinite(new Date(at).valueOf())
-      ? new Date(at).toLocaleTimeString("zh-CN", {
-          timeZone: "Asia/Shanghai",
-          hour12: false,
-        })
-      : null;
+  const time = sampleTime(
+    stock ? row.last_observed_at_ms : row.today_observed_at_ms,
+  );
   return (
     <div
       className="monitor-today-change"
@@ -55,6 +59,84 @@ export function MonitorTodayChange({
             : `${time} ${change === null ? "采样待核验" : "采样"}`
           : "暂无当日采样"}
       </small>
+    </div>
+  );
+}
+
+export function MonitorSignalPrice({
+  row,
+  historical = false,
+}: {
+  row: Row;
+  historical?: boolean;
+}) {
+  const status = row.signal_status;
+  const priceKnown =
+    typeof row.today_price === "number" && Number.isFinite(row.today_price);
+  const time = sampleTime(row.today_observed_at_ms);
+  const stateLabel =
+    status === "quiet"
+      ? "观察留档"
+      : status === "faded"
+        ? "已回落"
+        : status === "pending"
+          ? historical
+            ? "后续待核验"
+            : "保持待核验"
+          : status === "active"
+            ? historical
+              ? "原日留档"
+              : priceKnown
+                ? "当前确认"
+                : "当下报价待核验"
+            : null;
+  const stateTone =
+    status === "faded"
+      ? "down"
+      : status === "pending"
+        ? "warn"
+        : status === "active" && priceKnown
+          ? "up"
+          : "info";
+  return (
+    <div className="monitor-signal-price">
+      <span className="monitor-event-price">
+        <small>触发报价</small>
+        <strong>{num(row.latest_price, 2)}</strong>
+        <b className={tone(row.change_pct)}>{percent(row.change_pct)}</b>
+      </span>
+      <span
+        className="monitor-event-price"
+        title={row.today_quote_reason || "当日最新留存采样，时刻为接收时间"}
+      >
+        <small>留存采样</small>
+        <strong>{num(row.today_price, 2)}</strong>
+        <b className={tone(row.today_change_pct)}>
+          {percent(row.today_change_pct)}
+        </b>
+        {time && <small>{time}</small>}
+      </span>
+      {row.close && (
+        <span
+          className="monitor-event-price"
+          title={`${row.close.date} 正式行情`}
+        >
+          <small>正式收盘</small>
+          <strong>{num(row.close.price, 2)}</strong>
+          <b className={tone(row.close.change_pct)}>
+            {percent(row.close.change_pct)}
+          </b>
+          <MonitorCloseBoard close={row.close} />
+        </span>
+      )}
+      {stateLabel && (
+        <span
+          className={`monitor-type-badge monitor-type-tone-${stateTone}`}
+          title={row.signal_status_reason || undefined}
+        >
+          {stateLabel}
+        </span>
+      )}
     </div>
   );
 }

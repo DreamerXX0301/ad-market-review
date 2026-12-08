@@ -3761,8 +3761,9 @@ export function StockDrawer({
   navigation?: StockNavigation;
   onStep?: (direction: -1 | 1) => void;
   initialChartTool?: StockChartTool;
-  embedded?: boolean;
+  embedded?: boolean | "chart-first";
 }) {
+  const chartFirst = embedded === "chart-first";
   const [loaded, setLoaded] = useState<{
     id: string;
     asOf?: string;
@@ -3943,6 +3944,94 @@ export function StockDrawer({
       : null;
   const Frame = embedded ? "section" : "aside";
   const Details = embedded ? "details" : "div";
+  const stockDetails = (
+    <Details
+      className={
+        "drawer-heading" + (position && onStep ? " with-stock-navigation" : "")
+      }
+    >
+      {embedded && <summary>个股资料与自选</summary>}
+      <div>
+        <div className="eyebrow">个股行情详情</div>
+        <div className="stock-title-row">
+          <h2>
+            {meta.name || position?.current.name || id}{" "}
+            <CopyStockCode
+              code={meta.code || position?.current.code || id.slice(0, 6)}
+              instrumentId={id}
+            />
+          </h2>
+          <StockHeaderQuote data={detailData} instrumentId={id} asOf={asOf} />
+        </div>
+        {position && !navigation?.observationDate && (
+          <div className="stock-navigation-scope">
+            <span>{navigation?.label}</span>
+            <span>
+              {navigation?.source === "tracking"
+                ? "跟踪观察日"
+                : navigation?.source === "watchlist"
+                  ? "自选观察日"
+                  : navigation?.source === "market"
+                    ? "盘面观察日"
+                    : navigation?.source === "members"
+                      ? "成员报价日"
+                      : navigation?.source === "zodiac"
+                        ? "生肖观察日"
+                        : "选股观察日"}{" "}
+              {openedAsOf || latestMarketDate || "未指定"}
+            </span>
+          </div>
+        )}
+        <StockCurrentTopics data={detailData} instrumentId={id} />
+        <div className="tags">
+          {(detailData?.risk_labels || []).map((t: any, i: number) => (
+            <Badge key={i} tone="warn">
+              {textValue(t)}
+            </Badge>
+          ))}
+        </div>
+      </div>
+      <div className="stock-heading-actions">
+        <div className="button-group">
+          {["stock", "equity", "a_share", "A"].includes(
+            meta.kind || meta.asset_type,
+          ) && (
+            <WatchlistButton
+              instrumentId={id}
+              trackingRoundId={eventReference.sourceBaseline?.roundId}
+              sourceKind={
+                eventReference.sourceBaseline?.roundId ? "tracking" : "stock"
+              }
+              observedDate={asOf || detailData?.data_date}
+            />
+          )}
+          {onResearch && (
+            <button className="btn" onClick={() => onResearch(id)}>
+              个股研究
+            </button>
+          )}
+          {!embedded && (
+            <button
+              ref={closeButtonRef}
+              className="icon-btn"
+              aria-label="关闭个股详情"
+              onClick={onClose}
+            >
+              <X size={22} />
+            </button>
+          )}
+        </div>
+      </div>
+      {embedded && !selectedSnapshot && meta.kind === "stock" && (
+        <StockLimitSummary
+          instrumentId={id}
+          asOf={asOf}
+          showBoardTags={false}
+          onBoardData={setEntryHeaderBoard}
+        />
+      )}
+    </Details>
+  );
   return (
     <div
       className={embedded ? undefined : "drawer-backdrop"}
@@ -3957,6 +4046,7 @@ export function StockDrawer({
             ? "core-chart-reader single-page-stock-frame"
             : "stock-drawer single-page-stock-frame"
         }
+        data-chart-first={chartFirst ? "" : undefined}
         role={embedded ? undefined : "dialog"}
         aria-modal={embedded ? undefined : true}
         aria-label="个股行情详情"
@@ -4094,40 +4184,60 @@ export function StockDrawer({
                 <ChevronRight size={15} />
               </button>
             </div>
-            <button
-              className="link"
-              aria-label="查看顶部资料"
-              onClick={() =>
-                embedded
-                  ? drawerRef.current?.scrollIntoView({
-                      block: "start",
-                      behavior: "smooth",
-                    })
-                  : drawerRef.current
-                      ?.querySelector(".entry-page-scroll")
-                      ?.scrollTo({ top: 0, behavior: "smooth" })
-              }
-            >
-              <span className="entry-action-text">↑ 顶部资料</span>
-              <span className="entry-action-short" aria-hidden="true">
-                ↑ 资料
-              </span>
-            </button>
-            <button
-              className="link"
-              aria-label="定位图表"
-              onClick={() =>
-                focusEntrySection(
-                  drawerRef.current?.querySelector(".entry-single-stage") ||
-                    null,
-                )
-              }
-            >
-              <span className="entry-action-text">定位图表</span>
-              <span className="entry-action-short" aria-hidden="true">
-                图表
-              </span>
-            </button>
+            {chartFirst ? (
+              <button
+                type="button"
+                className="link"
+                onClick={() => {
+                  const details =
+                    drawerRef.current?.querySelector<HTMLDetailsElement>(
+                      "details.drawer-heading",
+                    );
+                  if (!details) return;
+                  details.open = true;
+                  focusEntrySection(details.querySelector("summary"));
+                }}
+              >
+                资料与自选
+              </button>
+            ) : (
+              <>
+                <button
+                  className="link"
+                  aria-label="查看顶部资料"
+                  onClick={() =>
+                    embedded
+                      ? drawerRef.current?.scrollIntoView({
+                          block: "start",
+                          behavior: "smooth",
+                        })
+                      : drawerRef.current
+                          ?.querySelector(".entry-page-scroll")
+                          ?.scrollTo({ top: 0, behavior: "smooth" })
+                  }
+                >
+                  <span className="entry-action-text">↑ 顶部资料</span>
+                  <span className="entry-action-short" aria-hidden="true">
+                    ↑ 资料
+                  </span>
+                </button>
+                <button
+                  className="link"
+                  aria-label="定位图表"
+                  onClick={() =>
+                    focusEntrySection(
+                      drawerRef.current?.querySelector(".entry-single-stage") ||
+                        null,
+                    )
+                  }
+                >
+                  <span className="entry-action-text">定位图表</span>
+                  <span className="entry-action-short" aria-hidden="true">
+                    图表
+                  </span>
+                </button>
+              </>
+            )}
             {!embedded && (
               <button
                 className="icon-btn"
@@ -4144,99 +4254,7 @@ export function StockDrawer({
           data-document-scroll={embedded ? "" : undefined}
           data-detail-loading={detail.loading || eventReference.loading}
         >
-          <Details
-            className={
-              "drawer-heading" +
-              (position && onStep ? " with-stock-navigation" : "")
-            }
-          >
-            {embedded && <summary>个股资料与自选</summary>}
-            <div>
-              <div className="eyebrow">个股行情详情</div>
-              <div className="stock-title-row">
-                <h2>
-                  {meta.name || position?.current.name || id}{" "}
-                  <CopyStockCode
-                    code={meta.code || position?.current.code || id.slice(0, 6)}
-                    instrumentId={id}
-                  />
-                </h2>
-                <StockHeaderQuote
-                  data={detailData}
-                  instrumentId={id}
-                  asOf={asOf}
-                />
-              </div>
-              {position && !navigation?.observationDate && (
-                <div className="stock-navigation-scope">
-                  <span>{navigation?.label}</span>
-                  <span>
-                    {navigation?.source === "tracking"
-                      ? "跟踪观察日"
-                      : navigation?.source === "watchlist"
-                        ? "自选观察日"
-                        : navigation?.source === "market"
-                          ? "盘面观察日"
-                          : navigation?.source === "members"
-                            ? "成员报价日"
-                            : navigation?.source === "zodiac"
-                              ? "生肖观察日"
-                              : "选股观察日"}{" "}
-                    {openedAsOf || latestMarketDate || "未指定"}
-                  </span>
-                </div>
-              )}
-              <StockCurrentTopics data={detailData} instrumentId={id} />
-              <div className="tags">
-                {(detailData?.risk_labels || []).map((t: any, i: number) => (
-                  <Badge key={i} tone="warn">
-                    {textValue(t)}
-                  </Badge>
-                ))}
-              </div>
-            </div>
-            <div className="stock-heading-actions">
-              <div className="button-group">
-                {["stock", "equity", "a_share", "A"].includes(
-                  meta.kind || meta.asset_type,
-                ) && (
-                  <WatchlistButton
-                    instrumentId={id}
-                    trackingRoundId={eventReference.sourceBaseline?.roundId}
-                    sourceKind={
-                      eventReference.sourceBaseline?.roundId
-                        ? "tracking"
-                        : "stock"
-                    }
-                    observedDate={asOf || detailData?.data_date}
-                  />
-                )}
-                {onResearch && (
-                  <button className="btn" onClick={() => onResearch(id)}>
-                    个股研究
-                  </button>
-                )}
-                {!embedded && (
-                  <button
-                    ref={closeButtonRef}
-                    className="icon-btn"
-                    aria-label="关闭个股详情"
-                    onClick={onClose}
-                  >
-                    <X size={22} />
-                  </button>
-                )}
-              </div>
-            </div>
-            {embedded && !selectedSnapshot && meta.kind === "stock" && (
-              <StockLimitSummary
-                instrumentId={id}
-                asOf={asOf}
-                showBoardTags={false}
-                onBoardData={setEntryHeaderBoard}
-              />
-            )}
-          </Details>
+          {!chartFirst && stockDetails}
           <div className="drawer-body">
             <StockEventBaseline state={eventReference} />
             {selectedSnapshot && !noonPreview && (
@@ -4277,6 +4295,7 @@ export function StockDrawer({
               historicalChecksReason={eventReference.historicalChecksReason}
               showDataNotes={false}
             />
+            {chartFirst && stockDetails}
             {["stock", "equity", "a_share", "A"].includes(
               meta.kind || meta.asset_type,
             ) &&

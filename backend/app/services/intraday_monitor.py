@@ -835,6 +835,18 @@ def slot_at(at, *, creation=False):
     return None
 
 
+def _default_event_date(connection, at, head):
+    from .observation_display_date import default_display_date
+
+    day = at.date().isoformat()
+    saved_event = connection.execute('''SELECT max(trade_date) FROM intraday_monitor_event
+        WHERE trade_date<=?''', (day,)).fetchone()[0]
+    saved_batch = connection.execute('''SELECT max(trade_date) FROM intraday_monitor_batch
+        WHERE trade_date<=? AND status IN ('succeeded','partial') AND valid_count>0 AND purged_at_ms IS NULL''',
+        (day,)).fetchone()[0]
+    return default_display_date(connection, at, saved_event, saved_batch, (head or {}).get('business_date'))
+
+
 def _view_revision(connection, at, config, head, latest, worker_alive, scheduler, busy):
     from .intraday_monitor_metadata import METADATA_KEY, POOL_KEY
 
@@ -843,8 +855,10 @@ def _view_revision(connection, at, config, head, latest, worker_alive, scheduler
         WHERE key IN ({','.join('?' for _ in keys)}) ORDER BY key''', keys)]
     batch = [latest[key] for key in ('batch_id', 'status', 'completed_at_ms')] if latest else None
     day = at.date().isoformat()
-    return digest([day, config['revision'], head, batch, worker_alive,
-                   scheduler, bool(busy), projections, _plan_members(connection, config, day, head)])
+    event_date = _default_event_date(connection, at, head)
+    return {'date': day, 'default_event_date': event_date,
+        'revision': digest([day, event_date, config['revision'], head, batch, worker_alive,
+            scheduler, bool(busy), projections, _plan_members(connection, config, day, head)])}
 
 
 def read_revision():
@@ -859,8 +873,7 @@ def read_revision():
             WHERE trade_date=? ORDER BY slot_key DESC LIMIT 1''', (day,)).fetchone()
         scheduler = _json(connection, STATUS_KEY, {})
         busy = connection.execute("SELECT 1 FROM job WHERE status='running' LIMIT 1").fetchone()
-        return {'date': day, 'revision': _view_revision(
-            connection, at, config, head, latest, _worker_alive(connection, at), scheduler, busy)}
+        return _view_revision(connection, at, config, head, latest, _worker_alive(connection, at), scheduler, busy)
 
 
 def read_view(view='full'):
@@ -887,7 +900,7 @@ def read_view(view='full'):
             'SELECT instrument_id,count(*) FROM intraday_monitor_event WHERE trade_date=? GROUP BY instrument_id', (day,))} if detailed else {}
         scheduler = _json(connection, STATUS_KEY, {})
         busy = connection.execute("SELECT job_id,kind FROM job WHERE status='running' LIMIT 1").fetchone()
-        revision = _view_revision(connection, at, config, head, latest, worker_alive, scheduler, busy)
+        version = _view_revision(connection, at, config, head, latest, worker_alive, scheduler, busy)
         generations = monitor_close_generations(connection, day, head) if detailed else ()
     closing = read_monitor_close(day, generations, now=at)
     events['items'] = [{**item, 'close': close_for_stock(closing, item['instrument_id'])} for item in events['items']]
@@ -934,7 +947,7 @@ def read_view(view='full'):
             state = 'blocked'
     batch = {key: latest[key] for key in ('batch_id', 'trade_date', 'slot_key', 'status', 'started_at_ms',
              'completed_at_ms', 'requested_count', 'valid_count', 'unknown_count', 'level_unknown_count', 'event_count', 'reason')} if latest else None
-    return {'date': day, 'revision': revision, 'chart_as_of': head['business_date'] if head else None, 'settings': config,
+    return {**version, 'chart_as_of': head['business_date'] if head else None, 'settings': config,
             'status': {'state': state, 'reason': reason, 'worker_alive': worker_alive, 'can_enable': allowed},
             'counts': counts, 'last_batch': batch,
             **({'stocks': _decorate(stocks, head), 'close_date': day if closing else None}

@@ -1,13 +1,14 @@
 import { useMemo, useState } from "react";
 import type { ComponentProps } from "react";
+import { ChevronDown, ChevronUp } from "lucide-react";
 import { Badge, Table } from "../../components/UI";
 import type { Row } from "../../lib/api";
 import { num } from "../../lib/format";
-import { MonitorSignalPrice, MonitorTypeBadge } from "./MonitorTypeControls";
+import { MonitorTypeBadge } from "./MonitorTypeControls";
 import { monitorVolumePace } from "./monitorTypes";
 import { groupMonitorEvents } from "./monitorEventGrouping";
 import {
-  MonitorTodayChange,
+  MonitorSignalPrice,
   monitorTodayChangeColumn,
 } from "./MonitorTodayChange";
 import "./MonitorEventGroups.css";
@@ -53,10 +54,48 @@ export default function MonitorEventGroups({
     });
   return (
     <div className="intraday-monitor-event-groups">
-      <p className="intraday-monitor-group-note">
-        当前筛选 {groups.length} 只股票 · {rows.length}{" "}
-        条记录。点行内空白展开记录。今日涨幅优先显示正式收盘，提醒时涨幅另列。
-      </p>
+      <div className="intraday-monitor-group-toolbar">
+        <p className="intraday-monitor-group-note">
+          当前筛选 {groups.length} 只股票 · {rows.length}{" "}
+          条记录。点行内空白展开记录。涨幅排序优先使用正式收盘。
+        </p>
+        {(groups.length > 0 || expanded.size > 0) && (
+          <div
+            className="button-group"
+            role="group"
+            aria-label="提醒记录批量展开操作"
+          >
+            <button
+              type="button"
+              className="btn small"
+              disabled={groups.every((group) =>
+                expanded.has(group.instrument_id),
+              )}
+              onClick={() =>
+                setExpanded(
+                  (previous) =>
+                    new Set([
+                      ...previous,
+                      ...groups.map((group) => group.instrument_id),
+                    ]),
+                )
+              }
+            >
+              <ChevronDown size={14} aria-hidden="true" />
+              全部展开
+            </button>
+            <button
+              type="button"
+              className="btn small"
+              disabled={expanded.size === 0}
+              onClick={() => setExpanded(new Set())}
+            >
+              <ChevronUp size={14} aria-hidden="true" />
+              全部收起
+            </button>
+          </div>
+        )}
+      </div>
       <Table
         {...tableProps}
         rows={groups}
@@ -89,11 +128,10 @@ export default function MonitorEventGroups({
           { key: "name", title: "股票" },
           {
             ...monitorTodayChangeColumn,
-            title: onMarkRead ? "触发 → 当前" : "触发 → 当日留存",
+            title: "提醒与行情",
             render: (_, row) => (
               <>
                 <MonitorSignalPrice row={row} historical={!onMarkRead} />
-                {row.close && <MonitorTodayChange row={row} />}
                 <div className="monitor-group-signal-tags">
                   {row.setup_label && <Badge>{row.setup_label}</Badge>}
                   {monitorVolumePace(row.volume_pace) && (
@@ -185,45 +223,45 @@ export default function MonitorEventGroups({
                       {event.unread ? "未读" : "已读"}
                     </Badge>
                     {event.setup_label && <Badge>{event.setup_label}</Badge>}
-                    <span>
+                    <span className="monitor-event-history-phase">
                       {monitorVolumePace(event.volume_pace) ||
                         (event.phase === "holding"
                           ? "再次采样仍满足"
                           : "首次观察")}
                     </span>
+                    <div className="monitor-event-history-actions">
+                      <button
+                        type="button"
+                        className="btn small"
+                        onClick={() => onEvidence(event)}
+                      >
+                        查看{" "}
+                        {Array.isArray(event.sources)
+                          ? event.sources.length
+                          : "—"}{" "}
+                        项依据
+                      </button>
+                      {onMarkRead && (
+                        <button
+                          type="button"
+                          className="btn small"
+                          disabled={busy || !event.unread}
+                          onClick={() => onMarkRead([event])}
+                        >
+                          {event.unread ? "标为已读" : "已读"}
+                        </button>
+                      )}
+                    </div>
                   </header>
                   <div className="monitor-event-history-facts">
-                    <span>首次 {when(event.first_seen_at_ms)}</span>
-                    <span>最近 {when(event.last_seen_at_ms)}</span>
+                    <span>首次触发 {when(event.first_seen_at_ms)}</span>
+                    <span>最近记录 {when(event.last_seen_at_ms)}</span>
                     <span>
                       价位区间 {num(event.lower_price, 4)} ～{" "}
                       {num(event.upper_price, 4)}
                     </span>
-                    <MonitorSignalPrice row={event} historical={!onMarkRead} />
                   </div>
-                  <footer>
-                    <button
-                      type="button"
-                      className="btn small"
-                      onClick={() => onEvidence(event)}
-                    >
-                      查看{" "}
-                      {Array.isArray(event.sources)
-                        ? event.sources.length
-                        : "—"}{" "}
-                      项依据
-                    </button>
-                    {onMarkRead && (
-                      <button
-                        type="button"
-                        className="btn small"
-                        disabled={busy || !event.unread}
-                        onClick={() => onMarkRead([event])}
-                      >
-                        {event.unread ? "标为已读" : "已读"}
-                      </button>
-                    )}
-                  </footer>
+                  <MonitorSignalPrice row={event} historical={!onMarkRead} />
                 </article>
               ))}
             </div>

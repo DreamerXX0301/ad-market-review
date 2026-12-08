@@ -54,6 +54,7 @@ const initial = {
   instrument_ids: [],
   today: "2026-10-29",
   start_time: "09:25:30",
+  end_time: "09:30:00",
   enabled: false,
   next_run_at: null,
   worker: { alive: false },
@@ -104,6 +105,11 @@ assert.match(html, /服务自动竞价：已开启/);
 assert.match(html, /北京时间09:25:30/);
 assert.equal((html.match(/09:25:30/g) || []).length, 1);
 assert.doesNotMatch(html, /固定时间|worker|工作进程/);
+html = render({ ...initial, start_time: "09:26:00" });
+assert.match(html, /北京时间09:26:00 · 当天09:30前有效/);
+assert.doesNotMatch(html, /09:25:30/);
+html = render({ ...initial, start_time: "09:25:00" });
+assert.doesNotMatch(html, /北京时间09:2[56]/);
 html = render({
   ...initial,
   reason: "唯一worker未运行",

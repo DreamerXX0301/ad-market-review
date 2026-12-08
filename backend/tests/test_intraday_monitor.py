@@ -602,3 +602,42 @@ def test_event_date_is_independent_of_published_close_and_invalid_read_payload_i
     for values in ({}, {'event_ids': []}, {'event_ids': ['one'], 'extra': True}, {'event_ids': [1]}):
         assert env.client.post(BASE + '/events/read', json=values).status_code == 422
     assert env.source.calls == [] and monitor_jobs() == []
+
+
+def test_default_event_date_retains_archive_until_verified_open(monitored):
+    env = monitored
+    env.head['business_date'] = '2026-12-03'
+    previous = '2026-12-04'
+    next_day = '2026-12-07'
+    days = ['2026-12-03', previous, next_day, '2026-12-08']
+    receipt = {'date': previous, 'state': 'ready', 'source_id': 'fuyao',
+        'days': days, 'source_sha256': 'a' * 64}
+    with core.connect() as connection:
+        connection.execute('''INSERT INTO intraday_monitor_event(event_id,instrument_id,name,trade_date,
+            type,phase,lower_price,upper_price,first_seen_at_ms,last_seen_at_ms,latest_price)
+            VALUES('retained-pressure',?,'测试股',?,'pressure_breakout','holding',10,11,1,1,12)''',
+            (SYMBOL, previous))
+        service._save(connection, service.CALENDAR_KEY, receipt)
+
+    def probe(at, expected):
+        env.clock[0] = datetime.fromisoformat(at).replace(tzinfo=CHINA)
+        result = env.client.get(BASE + '/revision').json()
+        view = env.client.get(BASE + '?view=summary').json()
+        assert result == {key: view[key] for key in ('date', 'default_event_date', 'revision')}
+        assert result['date'] == at[:10] and result['default_event_date'] == expected
+        return result['revision']
+
+    probe('2026-12-05T00:00:00', previous)
+    probe('2026-12-06T14:00:00', previous)
+    before = probe(next_day + 'T09:29:59', previous)
+    assert probe(next_day + 'T09:30:00', next_day) != before
+    with core.connect() as connection:
+        service._save(connection, service.CALENDAR_KEY, {
+            **receipt, 'date': next_day, 'days': [day for day in days if day != next_day]})
+    probe(next_day + 'T10:00:00', previous)
+    assert env.client.get(BASE + '/events').json()['date'] == next_day
+    env.head['business_date'] = env.market.entry
+    archive = env.client.get(BASE + '/events', params={'date': previous, 'scope': 'day'})
+    assert archive.status_code == 200, archive.text
+    assert archive.json()['total'] == 1
+    assert env.source.calls == [] and monitor_jobs() == []

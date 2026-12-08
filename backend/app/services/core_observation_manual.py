@@ -64,13 +64,34 @@ def calendar_config(connection):
     return {key: settings[key] for key in ('sampling_enabled', 'sampling_revision', 'auction_enabled', 'auction_revision')}
 
 
-def _public_pool(value):
-    return {**value, 'capacity': CAPACITY, 'group_capacity': GROUP_CAPACITY, 'today': day_value()}
+def _public_pool(value, *, today=None):
+    return {**value, 'capacity': CAPACITY, 'group_capacity': GROUP_CAPACITY, 'today': day_value(today)}
 
 
 def read_pool():
+    from app.services.core_observation_manual_auction import read_session as read_auction
+    from app.services.core_observation_manual_session import _saved_auction
+    from app.services.observation_display_date import default_display_date
+
+    at = now_china()
+    today = at.date().isoformat()
     with connect() as connection:
-        return _public_pool(pool(connection))
+        connection.execute('BEGIN')
+        current = pool(connection)
+        head = monitor._head(connection)
+        sampled = connection.execute('''SELECT max(trade_date) FROM core_observation_sample_batch
+            WHERE trade_date<=? AND sampling_version=? AND status IN ('succeeded','partial')''',
+            (today, SAMPLE_VERSION)).fetchone()[0]
+        auction = connection.execute('''SELECT scope.trade_date FROM core_manual_auction_scope scope
+            JOIN market_auction_snapshot snapshot USING(trade_date,job_id)
+            WHERE scope.trade_date<? ORDER BY scope.trade_date DESC LIMIT 1''', (today,)).fetchone()
+        default = default_display_date(connection, at, sampled, auction[0] if auction else None,
+            (head or {}).get('business_date'))
+        terminal = read_auction(connection, today) if default != today and at.strftime('%H:%M:%S') >= '09:25:30' else None
+    if terminal and terminal[1] and terminal[1]['recorded_at_ms'] <= timestamp(at):
+        if _saved_auction(today, at, *terminal)['coverage']['observed'] > 0:
+            default = today
+    return {**_public_pool(current, today=today), 'default_date': default}
 
 
 def _require_revision(payload, allowed):

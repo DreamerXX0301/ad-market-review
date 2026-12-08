@@ -20,10 +20,10 @@ from app.services.auction_integrity import TERMINAL_RETRY_POLICY
 VERSION = 'auction-automation-v1'
 DISCOVERY_VERSION = 'auction-discovery-v1'
 DISCOVERY_CONFIG_KEY = 'auction-discovery-automation-v1'
-# Operational delay after the 09:25 auction close; independent of source-time
-# validation and historical snapshot evidence. Existing daily switches use it
-# directly, without rewriting configuration revisions or frozen jobs.
-START = time(9, 25, 30)
+# Request timing is independent of the exchange's 09:25 terminal and the
+# source-time checks. Already registered jobs without a start retain their window.
+LEGACY_START = time(9, 25, 30)
+START = time(9, 26)
 END = time(9, 30)
 MAX_ATTEMPTS = 3
 _worker_creation = ContextVar('auction_worker_creation', default=None)
@@ -45,9 +45,23 @@ def stamp(at=None):
     return int((at or now_china()).timestamp() * 1000)
 
 
-def in_window(day, at=None):
+def in_window(day, at=None, *, start=START):
     current = (at or now_china()).astimezone(CHINA)
-    return current.date().isoformat() == day and current.weekday() < 5 and START <= current.time().replace(tzinfo=None) < END
+    return current.date().isoformat() == day and current.weekday() < 5 and start <= current.time().replace(tzinfo=None) < END
+
+
+def in_task_window(day, parameters, at=None):
+    if 'window_start_at' not in parameters:
+        return in_window(day, at, start=LEGACY_START)
+    try:
+        frozen = datetime.fromisoformat(parameters['window_start_at'])
+        if frozen.tzinfo is None:
+            return False
+        local = frozen.astimezone(CHINA)
+    except (TypeError, ValueError, OverflowError):
+        return False
+    start = local.time().replace(tzinfo=None)
+    return local.date().isoformat() == day and LEGACY_START <= start < END and in_window(day, at, start=start)
 
 
 def _config(connection):
@@ -79,7 +93,7 @@ def worker_creation_scope(authorization):
 
 def require_worker_creation(authorization):
     if not isinstance(authorization, dict) or _worker_creation.get() is not authorization:
-        raise HTTPException(403, '竞价仅由唯一worker按每天09:25:30自动计划创建，不支持手动采集')
+        raise HTTPException(403, '竞价仅由唯一worker按每天09:26自动计划创建，不支持手动采集')
 
 
 def _eligibility(connection):
@@ -319,7 +333,7 @@ def tick(*, manual_core=False):
             _receipt(connection, day, config['revision'], 'skipped', '周末不请求竞价；其他节假日由来源交易日历核实')
             return None
         if day < today or current.time().replace(tzinfo=None) >= END:
-            _receipt(connection, day, config['revision'], 'expired', '服务未在本日09:25:30至09:30前开始采集，已跳过，不补采')
+            _receipt(connection, day, config['revision'], 'expired', '服务未在本日09:26至09:30前开始采集，已跳过，不补采')
             return None
         if current.time().replace(tzinfo=None) < START:
             if config['mode'] == 'daily':
@@ -384,7 +398,7 @@ def _reconcile(connection, run, config, current):
     if (not run['automatic_control'] or not _matches(config, run['schedule_revision'], run['trade_date'])
             or run['state'] != 'waiting_retry' or job['status'] != 'failed'):
         return
-    if not in_window(run['trade_date'], current):
+    if not in_task_window(run['trade_date'], json.loads(job['parameters_json']), current):
         connection.execute("UPDATE market_auction_automation_run SET state='expired',retry_after_at_ms=NULL,reason='原竞价等待重试时已过采集窗口，不补采',updated_at_ms=? WHERE trade_date=?", (stamp(current), run['trade_date']))
         return
     if run['outcome'] != 'not_ready' or run['attempts'] >= MAX_ATTEMPTS or not run['retry_after_at_ms'] or stamp(current) < run['retry_after_at_ms']:
@@ -418,7 +432,7 @@ def begin_attempt(job):
                    and authorization.get('version') == VERSION and authorization.get('source_version') == SOURCE_VERSION
                    and authorization.get('revision') == run['schedule_revision']
                    and authorization.get('credential_revision') == credential_revision
-                   and in_window(run['trade_date'], current) and run['attempts'] < MAX_ATTEMPTS)
+                   and in_task_window(run['trade_date'], params, current) and run['attempts'] < MAX_ATTEMPTS)
         if not allowed:
             connection.execute("UPDATE job SET status='paused',phase='automatic_authorization_stopped',lease_owner=NULL,lease_expires_at_ms=NULL WHERE job_id=?", (job['job_id'],))
             connection.execute("UPDATE market_auction_automation_run SET state='paused',automatic_control=0,retry_after_at_ms=NULL,reason='自动配置、来源版本或采集窗口已改变，原任务等待明确手动操作',updated_at_ms=? WHERE job_id=?", (stamp(current), job['job_id']))
@@ -454,7 +468,8 @@ def record_outcome(job, outcome):
         elif outcome == 'skipped':
             state, reason, retry_at, control = 'skipped', '来源交易日历确认今天非交易日，已跳过竞价报价', None, 0
         elif (outcome == 'not_ready' and run['automatic_control'] and run['attempts'] < MAX_ATTEMPTS
-                and _matches(_config(connection), run['schedule_revision'], run['trade_date']) and in_window(run['trade_date'], current)):
+                and _matches(_config(connection), run['schedule_revision'], run['trade_date'])
+                and in_task_window(run['trade_date'], json.loads(job['parameters_json']), current)):
             state, reason, retry_at, control = 'waiting_retry', '来源竞价终态尚未就绪，窗口内等待有界重试原任务', stamp(current) + (10000 if run['attempts'] == 1 else 20000), 1
         else:
             state, retry_at, control = 'failed', None, 0

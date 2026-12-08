@@ -62,7 +62,7 @@ def test_get_configuration_and_post_are_local_only_default_off(auto, monkeypatch
     enabled = enable(auto)
     assert enabled['revision'] == 1 and enabled['mode'] == 'daily'
     assert enabled['instrument_ids'] == [] and enabled['last_run'] is None
-    assert enabled['start_time'] == '09:25:30' and enabled['end_time'] == '09:30:00'
+    assert enabled['start_time'] == '09:26:00' and enabled['end_time'] == '09:30:00'
 
 
 @pytest.mark.parametrize('payload', [{'mode': 'daily'}, {'mode': 'daily', 'expected_revision': True},
@@ -97,6 +97,8 @@ def test_idle_tick_registers_one_frozen_automatic_job_and_worker_collects_exact_
     params = json.loads(job['parameters_json'])
     assert params['automatic'] is True and job['requested_by'] == 'auction_automation'
     assert params['automation']['source_version'] == 'auction-snapshot-v1'
+    assert params['window_start_at'] == DAY + 'T09:26:00+08:00'
+    assert params['window_end_at'] == DAY + 'T09:30:00+08:00'
     worker.dispatch(job)
     value = automation.read_view()['last_run']
     assert value['state'] == 'available' and value['attempts'] == 1
@@ -154,7 +156,7 @@ def test_subsequent_ready_success_ends_waiting_and_keeps_original_inputs(auto):
     assert row()['attempts'] == 2
 
 
-@pytest.mark.parametrize('mode', ['permission', 'ready_invalid_price', 'ready_unit_mismatch', 'wrong_timestamp'])
+@pytest.mark.parametrize('mode', ['permission', 'ready_invalid_price', 'ready_unit_mismatch', 'ready_missing_symbol', 'wrong_timestamp'])
 def test_only_this_attempt_explicit_not_ready_is_retryable(auto, mode):
     enable(auto); auto.source.hook = not_ready(auto)
     first = claimed(auto); fail_attempt(first)
@@ -164,16 +166,19 @@ def test_only_this_attempt_explicit_not_ready_is_retryable(auto, mode):
             if mode == 'permission':
                 raise ProviderError('合成无权限', 403)
             stamp = int((auto.clock[0] - timedelta(days=1) if mode == 'wrong_timestamp' else auto.clock[0]).timestamp() * 1000)
-            record = quote(auction_pct=999) if mode == 'ready_invalid_price' else quote(auction_amount=1)
+            record = (quote(auction_pct=999) if mode == 'ready_invalid_price'
+                      else quote(auction_amount=1) if mode == 'ready_unit_mismatch' else quote())
             return {'code': 0, 'data': {'timestamp': stamp, 'auction_phase': 'final', 'data_status': 'ready',
                                       'total': 1, 'item': [record]}}
     auto.source.hook = invalid
     second = claimed(auto)
-    if mode == 'ready_unit_mismatch':
-        # A valid price plus unknown amount is an accepted partial snapshot,
-        # never a reason to refetch a successful day's evidence.
+    if mode in {'ready_unit_mismatch', 'ready_missing_symbol'}:
+        # Retain validated terminal quotes and expose unknown coverage without refetching.
         worker.dispatch(second)
         assert row()['state'] == 'available'
+        snapshot = service.read_view(DAY)['snapshot']
+        assert snapshot['quality'] == 'partial'
+        assert snapshot['payload']['quotes']['summary']['missing'] == 1
     else:
         fail_attempt(second)
         assert row()['state'] == 'failed' and row()['outcome'] == 'failed'
@@ -242,16 +247,18 @@ def test_source_revision_change_before_execution_is_not_implicitly_authorized(au
     assert auto.source.calls == [] and row()['state'] == 'paused'
 
 
-def test_enabled_daily_plan_waits_until92530_without_revision_or_daily_job_before_boundary(auto):
+def test_enabled_daily_plan_waits_until_0926_without_revision_or_daily_job_before_boundary(auto):
     auto.clock[0] = NOW.replace(hour=8, minute=0)
     enabled = enable(auto)
-    auto.clock[0] = NOW.replace(minute=25, second=29, microsecond=999999)
+    auto.clock[0] = NOW.replace(minute=25, second=30)
+    assert automation.tick() is None and row() is None and not auto.source.calls
+    auto.clock[0] = NOW.replace(minute=25, second=59, microsecond=999999)
     assert not automation.in_window(DAY, auto.clock[0])
     window = service.capture_window(DAY)
-    assert not window['allowed'] and window['start_at'] == DAY + 'T09:25:30+08:00'
+    assert not window['allowed'] and window['start_at'] == DAY + 'T09:26:00+08:00'
     automation.tick(); assert row() is None
-    assert tasks.claim_next('before-92530') is None and auto.source.calls == []
-    auto.clock[0] = NOW.replace(minute=25, second=30)
+    assert tasks.claim_next('before-0926') is None and auto.source.calls == []
+    auto.clock[0] = NOW
     assert automation.in_window(DAY, auto.clock[0]) and service.capture_window(DAY)['allowed']
     automation.tick(); assert row()['state'] == 'queued'
     assert row()['attempts'] == 0 and auto.source.calls == []
@@ -319,7 +326,7 @@ def test_once_cannot_authorize_an_expired_or_weekend_window(auto, at):
 def test_daily_first_enabled_after_cutoff_starts_next_window_without_false_missed_receipt(auto):
     auto.clock[0] = NOW.replace(hour=18,minute=0)
     value = enable(auto)
-    assert value['next_run_at'] == '2026-10-30T09:25:30+08:00'
+    assert value['next_run_at'] == '2026-10-30T09:26:00+08:00'
     automation.tick()
     assert row() is None and auto.source.calls == []
     auto.clock[0] = (NOW + timedelta(days=1)).replace(hour=8,minute=0)

@@ -95,6 +95,35 @@ export const auctionStates: Record<string, string> = {
   purged: "已到期清理",
 };
 
+export function auctionCaptureTimes(
+  view: AuctionRow | null,
+  automation?: AuctionRow | null,
+) {
+  const verifiedTimes = (start: unknown, end: unknown) =>
+    (start === "09:25:30" || start === "09:26:00") && end === "09:30:00"
+      ? { start, end }
+      : null;
+  const startAt = view?.capture_window?.start_at;
+  const endAt = view?.capture_window?.end_at;
+  if (
+    typeof view?.date === "string" &&
+    typeof startAt === "string" &&
+    typeof endAt === "string"
+  ) {
+    const prefix = `${view.date}T`;
+    const start = startAt.slice(prefix.length, -6);
+    const end = endAt.slice(prefix.length, -6);
+    if (
+      startAt === `${prefix}${start}+08:00` &&
+      endAt === `${prefix}${end}+08:00`
+    ) {
+      const times = verifiedTimes(start, end);
+      if (times) return times;
+    }
+  }
+  return verifiedTimes(automation?.start_time, automation?.end_time);
+}
+
 export function auctionCaptureState(
   view: AuctionRow | null,
   date: string,
@@ -140,6 +169,10 @@ export function auctionCaptureState(
     const [label, reason] = unavailable;
     return { disabled: true, label, reason };
   }
+  const times = auctionCaptureTimes(view, automation);
+  const schedule = times
+    ? `采集窗口为北京时间${times.start}至${times.end.slice(0, 5)}前。`
+    : "采集时间待核验。";
   if (auctionAutomaticToday(automation || null) && date === automation?.today)
     return {
       disabled: true,
@@ -151,16 +184,15 @@ export function auctionCaptureState(
             : "等待核验竞价窗口",
       reason:
         phase === "unverified"
-          ? "服务时间尚未核验。每日自动竞价仅在交易日北京时间09:25:30至09:30前执行。"
+          ? `服务时间尚未核验。${schedule}`
           : view.session_state === "trading"
-            ? "自动计划已开启，服务在北京时间09:25:30至09:30前采集系统名单。"
-            : "自动计划已开启，交易日仍待核验。通过核验后在北京时间09:25:30至09:30前采集。",
+            ? `自动计划已开启。${schedule}`
+            : `自动计划已开启，交易日仍待核验。${schedule}`,
     };
   return {
     disabled: true,
     label: "自动竞价尚未开启",
-    reason:
-      "请在数据中心开启每日自动竞价；采集时刻固定为北京时间09:25:30，不接受手动采集或手填名单。",
+    reason: `请在数据中心开启每日自动竞价。${schedule}`,
   };
 }
 

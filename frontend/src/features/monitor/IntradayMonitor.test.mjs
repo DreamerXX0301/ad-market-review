@@ -111,7 +111,8 @@ for (const name of ["monitorTypes", "MonitorTypeControls", "MonitorCloseFacts", 
   const code = ts.transpileModule(await fs.readFile(new URL(`./${name}.${ext}`,import.meta.url),"utf8"),{fileName:`${name}.${ext}`,compilerOptions:compiler}).outputText.replace(/^import ["'][^"']+\.css["'];?$/gm, "");
   modules[`./${name}`] = encode(linkImports(code));
 }
-const { MonitorSetupFilter, MonitorSignalPrice, MonitorTypeFilter } = await import(modules["./MonitorTypeControls"]);
+const { MonitorSetupFilter, MonitorTypeFilter } = await import(modules["./MonitorTypeControls"]);
+const { MonitorSignalPrice } = await import(modules["./MonitorTodayChange"]);
 source = linkImports(source);
 const {
   default: Monitor,
@@ -632,7 +633,7 @@ try {
   const eventTable = state.tables.at(-1);
   assert.deepEqual(eventTable.rowJump, { instrumentId: eventB.instrument_id });
   assert.equal(eventTable.columns[1].key, "today_change_pct");
-  assert.equal(eventTable.columns[1].title, "触发 → 当前");
+  assert.equal(eventTable.columns[1].title, "提醒与行情");
   assert.equal(eventTable.columns[1].sortable, true);
   button(
     eventTable.columns
@@ -1544,7 +1545,7 @@ try {
   result = render();
   assert.deepEqual(state.groupProps.rows.map(row => row.event_id), [touch.event_id, risk.event_id, faded.event_id]);
   const fadedQuote = renderToStaticMarkup(MonitorSignalPrice({ row: faded }));
-  assert.match(fadedQuote, /触发 .*8\.44.*3\.43%.*→ 现 .*8\.25.*1\.10?%.*已回落/);
+  assert.match(fadedQuote, /触发报价.*8\.44.*3\.43%.*留存采样.*8\.25.*1\.10?%.*已回落/);
   strengthControl.props.onChange("all");
   result = render();
   assert.match(result.html, /今日未读提醒（条）5/);
@@ -1585,6 +1586,59 @@ try {
   result = render();
   assert.equal(find(result.tree, node => node.type === MonitorTypeFilter && node.props.domain === "event").props.value, "all");
   assert.equal(globalThis.window.location.search, "?monitor_view=events", "explicit focus is consumed when retained page becomes active");
+
+  reset();
+  windowListeners.clear();
+  globalThis.window.location = {
+    href: "http://127.0.0.1/?monitor_view=events#monitor",
+    search: "?monitor_view=events",
+    pathname: "/",
+    hash: "#monitor",
+  };
+  const overnight = {
+    ...overview,
+    date: nextDay,
+    default_event_date: day,
+    revision: "before-open",
+  };
+  state.data[overviewPath] = overnight;
+  state.data[revisionPath] = { date: nextDay, revision: overnight.revision };
+  const currentEvents = `/intraday-monitor/events?date=${nextDay}&scope=day&type=active_strength`;
+  state.data[currentEvents] = {
+    ...state.data[strengthPath], date: nextDay, items: [], total: 0, filtered_total: 0,
+  };
+  result = render();
+  const reminderDate = () => find(result.tree, node => node.type === "input" && node.props.type === "date");
+  assert.equal(reminderDate().props.value, day);
+  assert.match(result.html, /最近留档 · 只读/);
+  assert.equal(state.groupProps.onMarkRead, undefined);
+  assert.ok(state.groupProps.rows.some(row => row.event_id === faded.event_id), "the archive initially includes saved pressure alerts that were no longer active");
+
+  reminderDate().props.onChange({ target: { value: nextDay } });
+  result = render();
+  assert.equal(reminderDate().props.value, nextDay);
+  assert.ok(state.readPaths.includes(currentEvents));
+  assert.match(globalThis.window.location.search, new RegExp(`monitor_date=${nextDay}`));
+  button(result.tree, "跟随默认日期").props.onClick();
+  result = render();
+  assert.equal(reminderDate().props.value, day);
+
+  reminderDate().props.onChange({ target: { value: historicalDate } });
+  state.data[overviewPath] = { ...overnight, default_event_date: nextDay, revision: "market-open" };
+  state.data[revisionPath] = { date: nextDay, revision: "market-open" };
+  result = render();
+  assert.equal(reminderDate().props.value, historicalDate, "an explicit archive stays selected at market open");
+  button(result.tree, "跟随默认日期").props.onClick();
+  result = render();
+  assert.equal(reminderDate().props.value, nextDay);
+  assert.doesNotMatch(result.html, /最近留档 · 只读/);
+
+  reminderDate().props.onChange({ target: { value: historicalDate } });
+  result = render();
+  reminderDate().props.onChange({ target: { value: nextDay } });
+  result = render();
+  assert.match(globalThis.window.location.search, new RegExp(`monitor_date=${nextDay}`));
+  assert.ok(button(result.tree, "跟随默认日期"), "an explicit selection of the current date is also pinned");
 
   console.log(
     "intraday monitor: saved-read polling, date isolation, published chart navigation, multi-source evidence, explicit read mutation and revision-confirmed settings passed",

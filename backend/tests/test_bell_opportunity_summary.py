@@ -135,6 +135,27 @@ def test_shared_stock_dedup_keeps_confirmed_sources_and_excludes_price_only_and_
     assert read(client, core_event_ids=[core_id])['updated'] == 1
 
 
+def test_preopen_archive_preview_is_separate_from_live_unread_and_acknowledgements(bell, monkeypatch):
+    _, client = bell
+    at = [datetime.fromtimestamp(STAMP / 1000, CHINA).replace(hour=0)]
+    monkeypatch.setattr(intraday_monitor, 'now_china', lambda: at[0])
+    with core.connect() as c:
+        monitor_event(c, 'overnight', day=OLDER, stamp=STAMP - 86_400_000)
+        monitor_event(c, 'other-source', kind='breakout_pullback', day=OLDER, stamp=STAMP - 86_400_010)
+        intraday_monitor._save(c, intraday_monitor.CALENDAR_KEY, {
+            'date': OLDER, 'days': [OLDER, TODAY], 'state': 'ready', 'source_id': 'fuyao', 'source_sha256': 'a' * 64})
+    result = client.get(SUMMARY).json()
+    assert result['date'] == TODAY and result['unread_stock_ids'] == [] and result['stock_items'] == []
+    assert result['monitor_archive'] == {'date': OLDER, 'event_count': 2, 'stock_count': 1,
+        'stocks': [{'instrument_id': STOCK, 'name': STOCK, 'code': '600001', 'event_count': 2,
+                    'types': ['突破回踩企稳', '突破压力']}]}
+    assert read(client, scope='all_today', date=TODAY)['updated'] == 0
+    at[0] = at[0].replace(hour=9, minute=30)
+    assert client.get(SUMMARY).json()['monitor_archive'] is None
+    with core.connect() as c:
+        assert c.execute('SELECT count(*) FROM intraday_monitor_event WHERE read_at_ms=0').fetchone()[0] == 2
+
+
 def test_restore_holds_core_receipt_until_worker_baseline(bell):
     _, client = bell
     with core.connect() as c:
