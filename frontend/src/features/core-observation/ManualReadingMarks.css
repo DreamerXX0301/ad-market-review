@@ -1,0 +1,33 @@
+.manual-reading-mark[data-tone="positive"] {
+  color: var(--manual-positive);
+}
+.manual-reading-mark[data-tone="negative"] {
+  color: var(--manual-negative);
+}
+.manual-reading-mark[data-tone="info"] {
+  color: var(--blue);
+}
+.manual-reading-mark[data-tone="unknown"] {
+  color: var(--muted);
+}
+
+.manual-reading-legend {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 16px;
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  font-size: 12px;
+}
+
+.manual-reading-legend .manual-reading-mark::before {
+  content: "";
+  display: inline-block;
+  margin-inline-end: 5px;
+  width: 0.55em;
+  height: 0.55em;
+  border-radius: 50%;
+  background: currentColor;
+}

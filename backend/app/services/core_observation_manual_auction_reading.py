@@ -334,7 +334,8 @@ def close_comparison(day, symbol, actual, auction_source, closing):
     detail = f'竞价 {auction:.2f} 元（{start:+.2f}%）→ 收盘 {close:.2f} 元（{end:+.2f}%）。{verdict}。'
     return {'previous_close': float(previous), 'auction_price': float(auction), 'close_price': float(close),
             'auction_pct': float(start), 'close_pct': float(end), 'change_pp': float(change),
-            'auction_snapshot_id': auction_source, 'close_generation': closing['generation'], 'detail': detail}
+            'auction_snapshot_id': auction_source, 'close_generation': closing['generation'],
+            'verdict': verdict, 'detail': detail}
 
 
 def describe_next(inputs):

@@ -31,6 +31,16 @@ _CROSSINGS = {
     'breakout': '突破冻结压力', 'failed_breakout': '突破后退回冻结压力下方', 'rejected': '触及冻结压力后回落',
 }
 
+_REFERENCE_TONES = {
+    'breakout': 'positive', 'recovered': 'positive', 'bounced': 'positive', 'crossed_above': 'positive',
+    'broken': 'negative', 'failed_breakout': 'negative', 'lost_breakout': 'negative',
+    'rejected': 'negative', 'crossed_below': 'negative', 'tested': 'info',
+}
+
+
+def reference_tone(state):
+    return _REFERENCE_TONES.get(state, 'unknown')
+
 
 def _line_evidence(observation):
     found = []
@@ -42,14 +52,14 @@ def _line_evidence(observation):
             point = line.get('evidence_price')
             basis = {'official_low': '日低', 'official_high': '日高'}.get(line.get('evidence_basis'))
             witness = f'，{slot or basis} {point:.2f} 元' if (slot or basis) and finite(point) else ''
-            found.append((label, f'{label} {line["price"]:.2f} 元{witness}'))
+            found.append((line['state'], f'{label} {line["price"]:.2f} 元{witness}'))
     return found
 
 
 def describe_sample(row, observation, preceding):
     """Preceding holds at most five *adjacent, comparable* earlier observations."""
     price = row.get('price')
-    result = dict(label='本档缺报价', detail=row.get('reason') or '未留存有效报价',
+    result = dict(label='本档缺报价', tone='unknown', detail=row.get('reason') or '未留存有效报价',
                   strength=None, step_pct=None, vs_open_pct=None, reference=None)
     if not finite(price) or price <= 0:
         return result
@@ -58,7 +68,7 @@ def describe_sample(row, observation, preceding):
     opening = row.get('open')
     vs_open = _pct(price, opening)
     change = row.get('change_pct')
-    label = '本段首档'
+    label, tone = '本段首档', 'unknown'
     reference = None
     details = []
     crossings = _line_evidence(observation)
@@ -69,22 +79,25 @@ def describe_sample(row, observation, preceding):
         reference = {'basis': 'prior_samples', 'from_slot': preceding[0]['slot'],
                      'to_slot': prior['slot'], 'low': low, 'high': high, 'state': state}
         if state == 'above':
-            label = '越过前段采样高点'
+            label, tone = '越过前段采样高点', 'positive'
         elif state == 'below':
-            label = '跌破前段采样低点'
+            label, tone = '跌破前段采样低点', 'negative'
         elif high == low == price:
-            label = '连续留样持平'
+            label, tone = '连续留样持平', 'info'
         else:
             prices = [point['price'] for point in preceding] + [price]
             moves = [b - a for a, b in zip(prices, prices[1:]) if a != b]
             turns = sum(left * right < 0 for left, right in zip(moves, moves[1:]))
             label = ('区间内往返震荡' if turns >= 2 else '区间内折返' if turns else
                      '区间内回升' if step > 0 else '区间内回落' if step < 0 else '区间内持平')
+            tone = 'info' if turns or step == 0 else 'positive' if step > 0 else 'negative'
         details.append(f'前 {len(preceding)} 档 {preceding[0]["slot"]}–{prior["slot"]} 报价 {low:.2f}–{high:.2f} 元')
     elif prior:
         label = '相邻留样走强' if step > 0 else '相邻留样走弱' if step < 0 else '相邻留样持平'
+        tone = 'positive' if step > 0 else 'negative' if step < 0 else 'info'
     if crossings:
-        label = crossings[0][0]
+        state = crossings[0][0]
+        label, tone = _CROSSINGS[state], reference_tone(state)
         details[:0] = [text for _, text in crossings]
     if step is not None:
         details.append(f'较 {prior["slot"]} {_signed(step)}')
@@ -92,20 +105,20 @@ def describe_sample(row, observation, preceding):
         details.append(f'较开盘 {opening:.2f} 元 {_signed(vs_open)}')
     if finite(change):
         details.append(f'较昨收 {_signed(change)}')
-    return dict(label=label, strength=_strength(price, opening, row.get('previous_close')),
+    return dict(label=label, tone=tone, strength=_strength(price, opening, row.get('previous_close')),
                 detail='，'.join(details) or f'本档报价 {price:.2f} 元',
                 step_pct=step, vs_open_pct=vs_open, reference=reference)
 
 
-def _path_summary(quotes, low, high):
+def _path_parts(quotes, low, high):
     first, last = quotes[0], quotes[-1]
     if first is last:
-        return f'仅 {last["slot"]} 一档有效报价 {last["price"]:.2f} 元，走势仍待后续留样。'
+        return [{'text': f'仅 {last["slot"]} 一档有效报价 {last["price"]:.2f} 元，走势仍待后续留样。'}]
     if not low or not high:
-        return f'留样的报价来源或前收发生变化，末次有效报价为 {last["slot"]} 的 {last["price"]:.2f} 元。'
+        return [{'text': f'留样的报价来源或前收发生变化，末次有效报价为 {last["slot"]} 的 {last["price"]:.2f} 元。'}]
     start, end = first['price'], last['price']
     if high['price'] == low['price']:
-        return f'{first["slot"]} 至 {last["slot"]} 的 {len(quotes)} 档有效报价均为 {end:.2f} 元。'
+        return [{'text': f'{first["slot"]} 至 {last["slot"]} 的 {len(quotes)} 档有效报价均为 {end:.2f} 元。', 'tone': 'info'}]
     low_first = low['slot'] < high['slot']
     earlier, later = (low, high) if low_first else (high, low)
     side, opposite = ('低', '高') if low_first else ('高', '低')
@@ -117,9 +130,9 @@ def _path_summary(quotes, low, high):
                      if earlier['slot'] < row['slot'] <= later['slot'])
     if continuous:
         move = '随后回升至' if low_first else '随后回落至'
-        turn_label = f'{move} {later["slot"]} 的 {later["price"]:.2f} 元'
+        turn = {'text': f'{move} {later["slot"]} 的 {later["price"]:.2f} 元', 'tone': 'positive' if low_first else 'negative'}
     else:
-        turn_label = f'{later["slot"]} 又见采样{opposite}点 {later["price"]:.2f} 元'
+        turn = {'text': f'{later["slot"]} 又见采样{opposite}点 {later["price"]:.2f} 元'}
     if last['slot'] == later['slot']:
         finish = f'末档即留样{opposite}点'
     elif end == high['price'] or end == low['price']:
@@ -134,7 +147,11 @@ def _path_summary(quotes, low, high):
     relation = (f'比首档高 {net:.2f}%' if net > 0 else
                 f'比首档低 {-net:.2f}%' if net < 0 else '与首档持平')
     background = last['reading'].get('strength')
-    return start_label + '，' + turn_label + '。' + finish + '，' + relation + ('，' + background if background else '') + '。'
+    return [
+        {'text': start_label + '，'}, turn, {'text': '。' + finish + '，'},
+        {'text': relation, 'tone': 'positive' if net > 0 else 'negative' if net < 0 else 'info'},
+        {'text': '，' + background + '。' if background else '。'},
+    ]
 
 
 def describe_path(records):
@@ -144,6 +161,7 @@ def describe_path(records):
               'latest': None, 'sample_high': None, 'sample_low': None, 'points': [],
               'path_summary': '该股尚无有效五分钟留样'}
     if not valid:
+        result['path_parts'] = [{'text': result['path_summary']}]
         return result
     latest = valid[-1]
     result['latest'] = {**latest['reading'], 'slot': latest['slot'], 'price': latest['price']}
@@ -173,9 +191,17 @@ def describe_path(records):
                  if result[key] and result[key]['slot'] == slot]
         label = ' · '.join([*roles, row['reading']['label']])
         result['points'].append({'slot': slot, 'price': row['price'], 'label': label,
-                                 'detail': row['reading']['detail']})
-    result['path_summary'] = _path_summary(valid, result['sample_low'], result['sample_high'])
+                                 'sample_roles': roles, 'verdict_label': row['reading']['label'],
+                                 'tone': row['reading']['tone'], 'detail': row['reading']['detail']})
+    result['path_parts'] = _path_parts(valid, result['sample_low'], result['sample_high'])
+    result['path_summary'] = ''.join(part['text'] for part in result['path_parts'])
     return result
+
+
+def _close_part(text, relative=None):
+    tone = ('unknown' if relative is None else 'positive' if relative > 0 else
+            'negative' if relative < 0 else 'info')
+    return {'text': text, 'tone': tone}
 
 
 def describe_close(close, reading, samples=(), previous_close=None):
@@ -184,10 +210,12 @@ def describe_close(close, reading, samples=(), previous_close=None):
             detail = f'末次留样 {reading["last_sample_slot"]} 为 {reading["last_sample_price"]:.2f} 元，正式收盘待发布'
         else:
             detail = '尚无正式收盘和有效盘中留样'
-        return dict(label='正式收盘待核', detail=detail, close_position_pct=None, from_high_pct=None)
+        return dict(label='正式收盘待核', label_parts=[_close_part('正式收盘待核')],
+                    detail=detail, close_position_pct=None, from_high_pct=None)
     price = close['price']
     change = close.get('change_pct')
     label = ('收涨' if change > 0 else '收跌' if change < 0 else '平收') if finite(change) else '已收盘'
+    parts = [_close_part(label, change if finite(change) else None)]
     details = [f'收 {price:.2f} 元']
     if finite(change):
         details.append(f'较昨收 {_signed(change)}')
@@ -198,22 +226,22 @@ def describe_close(close, reading, samples=(), previous_close=None):
         if finite(previous_close) and previous_close > 0:
             start = '高开' if opening > previous_close else '低开' if opening < previous_close else '平开'
             end = '高收' if price > opening else '低收' if price < opening else '收平于开盘'
-            label = start + end
+            parts = [_close_part(start, opening - previous_close), _close_part(end, price - opening)]
         from_high = _pct(price, high)
         position = (price - low) / (high - low) * 100 if high > low else None
         if position is None:
-            label = '全天同价收盘'
+            parts = [_close_part('全天同价收盘', 0)]
         else:
             where = '收在日高' if price == high else '收在日低' if price == low else (
                 '收在日内区间上半部' if position > 50 else '收在日内区间下半部' if position < 50 else '收在区间中点')
-            label += ' · ' + where
+            parts.append(_close_part(' · ' + where, position - 50))
         details.extend([f'开 {reading["open"]:.2f} 元，较开盘 {_signed(reading["open_to_close_pct"])}',
                         f'日内 {low:.2f}–{high:.2f} 元'])
         if from_high < 0:
             details.append(f'距日高 {_signed(from_high)}')
     board = {'sealed': '收盘封住涨停', 'broken': '当日触及涨停、收盘未封住', 'limit_down': '收盘跌停'}.get(close.get('board_type'))
     if board:
-        label = board + ' · ' + label
+        parts.insert(0, _close_part(board + ' · ', 1 if close['board_type'] == 'sealed' else -1))
     interactions = _line_evidence(reading)
     if interactions:
         details.extend(text for _, text in interactions)
@@ -228,4 +256,5 @@ def describe_close(close, reading, samples=(), previous_close=None):
             details.append(f'收盘落在留样区间 {floor["price"]:.2f}–{ceiling["price"]:.2f} 元内')
         if reading['support'] is None and reading['resistance'] is None:
             details.append('当日未留存可核验的手动支撑或压力线')
-    return dict(label=label, detail='，'.join(details) + '。', close_position_pct=position, from_high_pct=from_high)
+    return dict(label=''.join(part['text'] for part in parts), label_parts=parts,
+                detail='，'.join(details) + '。', close_position_pct=position, from_high_pct=from_high)

@@ -604,6 +604,11 @@
   padding: 2px 0 5px;
 }
 
+.manual-core-slot-verdict {
+  grid-column: 1 / -1;
+  font-size: 12px;
+}
+
 .manual-core-group-summary {
   display: grid;
   gap: 3px;

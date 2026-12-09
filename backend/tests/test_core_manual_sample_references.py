@@ -35,7 +35,8 @@ def row(slot, price):
 
 def read(current, history=(), proof=PROOF):
     refs = sample.references(current, PRIOR, PLAN, proof, ZONES, history[-1] if history else None)
-    result = {'label': '相邻档', 'detail': '先前留样', 'previous_slot': history[-1]['slot'] if history else None,
+    result = {'label': '相邻档', 'tone': 'unknown', 'detail': '先前留样',
+              'previous_slot': history[-1]['slot'] if history else None,
               'step_pct': (current['price'] / history[-1]['price'] - 1) * 100 if history else None}
     sample.describe(current, history, result, refs, manual_interaction=False)
     current['reading'] = result
@@ -47,10 +48,13 @@ def test_stable_original_zone_needed_on_both_sides_of_breakout_and_support_loss(
     read(first)
     above = row('09:40', 11.1)
     result = read(above, [first], {**PROOF, 'batch':'monitor-later'})
-    assert '突破自动水平压力区' == result['label']
+    assert (result['label'], result['tone']) == ('突破自动水平压力区', 'positive')
     assert '09:35 10.60 → 09:40 11.10' in result['detail'] and '10.80–11.00' in result['detail']
     assert result['level_references'][1]['batch_id'] == 'monitor-later'
-    assert '跌破自动水平支撑区' == read(row('09:45', 8.8), [above])['label']
+    fallen = read(row('09:45', 8.8), [above])
+    assert (fallen['label'], fallen['tone']) == ('跌破自动水平支撑区', 'negative')
+    tested = read(row('09:45', 10.9), [above])
+    assert (tested['label'], tested['tone']) == ('回到自动水平压力区', 'info')
     # No continuous same-source predecessor after a gap or a lunch break.
     assert not any(r['interaction'] for r in read(row('13:00', 11.2))['level_references'])
     # Bounds with the same numbers but a different frozen rule are fresh references.
@@ -65,7 +69,7 @@ def test_bounded_oscillation_requires_two_turns_inside_same_known_zone_pair():
         current = row(slot,price)
         result = read(current,rows)
         rows.append(current)
-    assert result['label'] == '支撑与压力之间震荡' and '两度折返' in result['detail']
+    assert result['label'] == '支撑与压力之间震荡' and result['tone'] == 'info' and '两度折返' in result['detail']
     assert read(row('09:55',10.6),rows)['label'] == '相邻档'
     assert read(row('09:55',10.1),rows, {**PROOF, 'revision':2})['label'] == '相邻档'
 

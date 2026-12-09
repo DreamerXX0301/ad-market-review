@@ -126,10 +126,14 @@ export type ManualObservedLevels = {
   oscillation_start_slot?: string | null;
   range_held?: boolean;
 };
+export type ReadingTone = "positive" | "negative" | "info" | "unknown";
 type ManualPathPoint = {
   slot: string;
   price: number;
   label: string;
+  tone?: ReadingTone;
+  sample_roles?: string[];
+  verdict_label?: string;
   detail?: string | null;
 };
 type ManualSessionReading = {
@@ -137,6 +141,7 @@ type ManualSessionReading = {
   points: ManualPathPoint[];
   coverage: { expected: number; observed: number; segments: number };
   path_summary: string;
+  path_parts?: { text: string; tone?: ReadingTone }[];
 };
 export type ManualQuote = ManualMember & {
   sampled_at?: string | null;
@@ -151,6 +156,7 @@ export type ManualQuote = ManualMember & {
   observation?:
     | (ManualObservedLevels & {
         direction: "rising" | "falling" | "flat" | "unknown";
+        tone?: ReadingTone;
         previous_slot?: string | null;
         label?: string;
         detail?: string;
@@ -175,6 +181,7 @@ export type ManualItem = ManualQuote & {
     | (ManualObservedLevels & {
         state: "pending" | "official";
         label?: string;
+        label_parts?: { text: string; tone: ReadingTone }[];
         detail?: string;
         open?: number | null;
         auction_to_close?: {
@@ -184,6 +191,7 @@ export type ManualItem = ManualQuote & {
           auction_pct: number;
           close_pct: number;
           change_pp: number;
+          verdict?: string;
           auction_snapshot_id: string;
           close_generation: string;
           detail: string;

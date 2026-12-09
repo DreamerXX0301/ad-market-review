@@ -2,6 +2,11 @@ import { ChevronRight } from "lucide-react";
 import { num, percent } from "../../lib/format";
 import { knownNumber, manualTime } from "./coreManualApi";
 import type { ManualItem, ManualQuote } from "./coreManualApi";
+import {
+  ReadingMark,
+  SignedReadingText,
+  signedTone,
+} from "./ManualReadingMarks";
 import "./ManualSessionReading.css";
 
 type GroupQuote = Pick<ManualQuote, "name" | "change_pct">;
@@ -44,7 +49,12 @@ export function GroupReading({
       .slice(0, 2)
       .map((row) => row.name)
       .join("、");
-    return `${names}${matched.length > 2 ? `等 ${matched.length} 只` : ""} ${percent(pct)}`;
+    return (
+      <ReadingMark tone={signedTone(pct)}>
+        {names}
+        {matched.length > 2 && `等 ${matched.length} 只`} {percent(pct)}
+      </ReadingMark>
+    );
   };
   return (
     <section className="core-reading-summary" aria-label={title}>
@@ -56,19 +66,28 @@ export function GroupReading({
       </div>
       <p className="core-reading-breadth">
         {observed.length > 1 && (
-          <strong>
+          <ReadingMark
+            tone={up && !down ? "positive" : down && !up ? "negative" : "info"}
+          >
             {observed.length < expected ? "可比股票" : ""}
             {groupBalance(up, down, flat)}
-          </strong>
+          </ReadingMark>
         )}
-        <span className="core-reading-up">{up} 涨</span>
+        <span className={up ? "core-reading-up" : undefined}>{up} 涨</span>
         <span>{flat} 平</span>
-        <span className="core-reading-down">{down} 跌</span>
+        <span className={down ? "core-reading-down" : undefined}>
+          {down} 跌
+        </span>
       </p>
       <p>
-        {high === low
-          ? describe(high)
-          : `${observed.length < expected ? "已报价中" : "组内"}最强为${describe(high)}，最弱为${describe(low)}。`}
+        {high === low ? (
+          describe(high)
+        ) : (
+          <>
+            {observed.length < expected ? "已报价中" : "组内"}最强为
+            {describe(high)}，最弱为{describe(low)}。
+          </>
+        )}
       </p>
     </section>
   );
@@ -92,10 +111,30 @@ export function IntradayPaths({ members }: { members: ManualItem[] }) {
                   {manualTime(latest.slot)} 档 · {num(latest.price)} 元
                 </small>
               </header>
-              <p>{reading.path_summary}</p>
+              <p>
+                {reading.path_parts?.length ? (
+                  reading.path_parts.map((part, index) =>
+                    part.tone ? (
+                      <ReadingMark key={index} tone={part.tone}>
+                        {part.text}
+                      </ReadingMark>
+                    ) : (
+                      part.text
+                    ),
+                  )
+                ) : (
+                  <SignedReadingText text={reading.path_summary} />
+                )}
+              </p>
               <p className="core-reading-latest">
-                <strong>末档 · {latest.label}</strong>
-                {latest.detail && <span>{latest.detail}</span>}
+                <ReadingMark tone={latest.tone ?? "unknown"}>
+                  末档 · {latest.label}
+                </ReadingMark>
+                {latest.detail && (
+                  <span>
+                    <SignedReadingText text={latest.detail} />
+                  </span>
+                )}
               </p>
               <details>
                 <summary>
@@ -107,10 +146,18 @@ export function IntradayPaths({ members }: { members: ManualItem[] }) {
                   {reading.points.map((point) => (
                     <li key={point.slot + point.label}>
                       <time>{manualTime(point.slot)}</time>
-                      <span>
-                        {point.label} · {num(point.price)} 元
-                      </span>
-                      {point.detail && <small>{point.detail}</small>}
+                      {point.sample_roles?.length ? (
+                        <small>{point.sample_roles.join(" · ")}</small>
+                      ) : null}
+                      <ReadingMark tone={point.tone ?? "unknown"}>
+                        {point.verdict_label ?? point.label}
+                      </ReadingMark>
+                      <span>{num(point.price)} 元</span>
+                      {point.detail && (
+                        <small>
+                          <SignedReadingText text={point.detail} />
+                        </small>
+                      )}
                     </li>
                   ))}
                 </ol>

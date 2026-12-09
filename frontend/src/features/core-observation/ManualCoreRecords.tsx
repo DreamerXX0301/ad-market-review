@@ -28,6 +28,14 @@ import type {
 } from "./coreManualApi";
 import type { PoolEditor } from "./ManualCoreDialogs";
 import { GroupReading, IntradayPaths } from "./ManualSessionReading";
+import {
+  CloseLabel,
+  ReadingLegend,
+  ReadingMark,
+  SignedReadingText,
+  closeLevelTone,
+  signedTone,
+} from "./ManualReadingMarks";
 
 export function ManualState({
   title,
@@ -171,7 +179,15 @@ export function ManualMembers({
                 <div className="manual-core-stock-metric">
                   {conclusion && (
                     <strong className="core-reading-member-label">
-                      {official ? conclusion : `末档 · ${conclusion}`}
+                      {official && quote?.close_observation ? (
+                        <CloseLabel observation={quote.close_observation} />
+                      ) : (
+                        <ReadingMark
+                          tone={quote?.session_reading?.latest?.tone}
+                        >
+                          末档 · {conclusion}
+                        </ReadingMark>
+                      )}
                     </strong>
                   )}
                   <span className="manual-core-quote-line">
@@ -511,8 +527,17 @@ export function ManualIntraday({
                             来源指纹 {item.source_sha256.slice(0, 12)}…
                           </small>
                         )}
+                        {item.observation?.label && (
+                          <strong className="manual-core-slot-verdict">
+                            <ReadingMark tone={item.observation.tone}>
+                              {item.observation.label}
+                            </ReadingMark>
+                          </strong>
+                        )}
                         {reading && (
-                          <p className="manual-core-stock-reading">{reading}</p>
+                          <p className="manual-core-stock-reading">
+                            <SignedReadingText text={reading} />
+                          </p>
                         )}
                       </li>
                     );
@@ -527,6 +552,7 @@ export function ManualIntraday({
   }
   return (
     <div className="manual-core-reading">
+      <ReadingLegend />
       {latestObserved && (
         <GroupReading
           title={`${manualTime(latestObserved.slot)} 档组内强弱`}
@@ -722,6 +748,7 @@ export function ManualClose({
           </select>
         </label>
       </div>
+      <ReadingLegend />
       {facts.reason && <p className="manual-core-warn">{facts.reason}</p>}
       <GroupReading
         title="组内收盘表现"
@@ -805,6 +832,7 @@ export function ManualClose({
           const pb = member.pullback;
           const intradayBoard = member.intraday_board;
           const prior = member.prior_movement;
+          const pair = member.close_observation?.auction_to_close;
           const reading = closingReading(member);
           const hasFacts =
             knownNumber(member.close?.price) ||
@@ -873,22 +901,43 @@ export function ManualClose({
               </div>
               {member.close_observation?.label && (
                 <h4 className="core-reading-official-label">
-                  {member.close_observation.label}
+                  <CloseLabel observation={member.close_observation} />
                 </h4>
               )}
               {(member.close_observation?.detail || reading) && (
                 <p className="manual-core-stock-reading">
-                  {member.close_observation?.detail || reading}
+                  <SignedReadingText
+                    text={member.close_observation?.detail || reading}
+                  />
                 </p>
               )}
-              {member.close_observation?.auction_to_close && (
+              {pair && (
                 <p className="manual-core-stock-reading">
-                  {member.close_observation.auction_to_close.detail}
+                  {pair.verdict ? (
+                    <>
+                      竞价 {num(pair.auction_price)} 元（
+                      <QuoteChange value={pair.auction_pct} />
+                      ）→ 收盘 {num(pair.close_price)} 元（
+                      <QuoteChange value={pair.close_pct} />
+                      ）。
+                      <ReadingMark tone={signedTone(pair.change_pp)}>
+                        {pair.verdict}。
+                      </ReadingMark>
+                    </>
+                  ) : (
+                    pair.detail
+                  )}
                 </p>
               )}
               {member.close_observation?.level_reference_note && (
                 <p className="core-reading-level-note">
-                  {member.close_observation.level_reference_note}。
+                  <ReadingMark
+                    tone={closeLevelTone(
+                      member.close_observation.level_references?.[0]?.state,
+                    )}
+                  >
+                    {member.close_observation.level_reference_note}
+                  </ReadingMark>
                 </p>
               )}
               {member.close_observation?.state === "official" &&
@@ -919,7 +968,11 @@ export function ManualClose({
                         className="core-reading-level-proof"
                         key={ref.label + ref.lower + ref.upper}
                       >
-                        <strong>{ref.detail}</strong>
+                        <strong>
+                          <ReadingMark tone={closeLevelTone(ref.state)}>
+                            {ref.detail}
+                          </ReadingMark>
+                        </strong>
                         <small>
                           {ref.basis_date} ·{" "}
                           {ref.basis === "automatic"

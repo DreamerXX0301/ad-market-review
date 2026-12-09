@@ -666,3 +666,66 @@ test("观察名单正式收盘优先，最新五分钟归入盘中走势图", as
   );
   assert.doesNotMatch(intraday, /低收 · 收在日低/);
 });
+
+test("同股的末档结论、日涨幅和盘后开收方向按各自基准标色", async () => {
+  const { ManualIntraday, ManualClose } = await load("./ManualCoreRecords.tsx");
+  const stock = {
+    instrument_id: "000001.SZ",
+    name: "样本",
+    group_ids: [],
+    price: 10.1,
+    change_pct: 1,
+    session_reading: {
+      path_summary: "末档回落",
+      latest: {
+        slot: "14:55",
+        price: 10.1,
+        label: "跌破前段采样低点",
+        tone: "negative",
+        detail: "较昨收 +1.00%",
+      },
+      coverage: { observed: 2, expected: 48, segments: 1 },
+      points: [],
+    },
+    close: { price: 10.1, change_pct: 1 },
+    close_observation: {
+      state: "official",
+      label: "高开低收",
+      label_parts: [
+        { text: "高开", tone: "positive" },
+        { text: "低收", tone: "negative" },
+      ],
+      level_reference_note: "收盘仍在压力下方",
+      level_references: [
+        {
+          state: "closed_below",
+          detail: "收盘仍在压力下方",
+          label: "压力",
+          lower: 10.2,
+          upper: 10.3,
+        },
+      ],
+    },
+  };
+  const props = {
+    session: {
+      date: "2026-12-09",
+      items: [stock],
+      slots: [],
+      summary: { state: "closed", groups: [] },
+    },
+    members: [stock],
+    group: { kind: "all" },
+  };
+  const intra = renderToStaticMarkup(createElement(ManualIntraday, props));
+  const close = renderToStaticMarkup(createElement(ManualClose, props));
+  for (const page of [intra, close])
+    assert.match(page, /aria-label="走势颜色图例"/);
+  assert.match(intra, /data-tone="negative">末档 · 跌破前段采样低点/);
+  assert.match(intra, /较昨收 <span[^>]*data-tone="positive">\+1\.00%/);
+  assert.match(
+    close,
+    /data-tone="positive">高开<\/span><span[^>]*data-tone="negative">低收/,
+  );
+  assert.match(close, /data-tone="negative">收盘仍在压力下方/);
+});

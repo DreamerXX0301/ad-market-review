@@ -4,6 +4,7 @@ from hashlib import sha256
 
 from app.core import digest, dumps
 from app.services import core_observation_manual_levels as review
+from app.services.core_observation_manual_reading import reference_tone
 from app.services.chart_read_cache import ChartReadCache
 from app.services.noon_collection import finite
 
@@ -205,8 +206,10 @@ def describe(row, preceding, result, refs, *, manual_interaction):
     if not manual_interaction:
         if events:
             result['label'] = chosen['interaction']
+            result['tone'] = reference_tone(chosen['state'])
         elif bounded:
             result['label'] = '支撑与压力之间震荡'
+            result['tone'] = 'info'
     detail = bounded or chosen['detail']
     if not events and not bounded:
         other = [ref for ref in refs if ref['kind'] != chosen['kind']]

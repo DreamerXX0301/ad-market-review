@@ -132,6 +132,7 @@ def test_frozen_groups_order_ties_missing_and_official_close(manual_env, monkeyp
     assert first_quote['observation']['direction'] == 'unknown'
     next_reading = original['slots'][1]['items'][0]['observation']
     assert next_reading['direction'] == 'rising'
+    assert next_reading['tone'] == 'positive' and next_reading['label'] == '突破冻结压力'
     assert next_reading['resistance']['state'] == 'breakout'
     assert next_reading['resistance']['evidence_slot'] == '09:30'
     assert all(slot['slot'] not in ('11:30', '12:00', '15:00') for slot in original['slots'])
@@ -181,6 +182,7 @@ def test_manual_reading_uses_only_prior_contiguous_quotes_and_keeps_each_origina
     result = call(env, 'GET', '/manual-session', params={'date': env.day})
     observations = [slot['items'][0]['observation'] for slot in result['slots'][:4]]
     above, inside = observations[2:]
+    assert [item['tone'] for item in observations] == ['unknown', 'positive', 'positive', 'info']
     assert above['label'] == '越过前段采样高点'
     assert above['reference'] == {'low': 16, 'high': 17, 'basis': 'prior_samples',
         'state': 'above', 'from_slot': '09:30', 'to_slot': '09:35'}
@@ -191,6 +193,10 @@ def test_manual_reading_uses_only_prior_contiguous_quotes_and_keeps_each_origina
     assert initial['coverage'] == {'expected': 4, 'observed': 4, 'segments': 1}
     assert initial['sample_high'] == {'slot': '09:40', 'price': 18}
     assert initial['latest']['slot'] == '09:45'
+    assert initial['latest']['tone'] == inside['tone']
+    high_point = next(p for p in initial['points'] if p['slot'] == '09:40')
+    assert (high_point['sample_roles'], high_point['verdict_label'], high_point['tone']) == (
+        ['采样最高'], above['label'], above['tone'])
     for hhmm, price in [('10:00', 19), ('11:25', 17), ('13:00', 20)]:
         sample(env, hhmm + ':05', monkeypatch, {A_STOCK: price})
     result = call(env, 'GET', '/manual-session', params={'date': env.day})
@@ -198,28 +204,54 @@ def test_manual_reading_uses_only_prior_contiguous_quotes_and_keeps_each_origina
     assert summary['coverage']['segments'] == 4
     assert summary['coverage']['expected'] > summary['coverage']['observed'] == 7
     assert summary['latest']['step_pct'] is None and summary['latest']['reference'] is None
+    assert summary['latest']['tone'] == 'unknown'
     assert len(summary['points']) <= 6 and summary['points'] == sorted(summary['points'], key=lambda row: row['slot'])
     assert result['slots'][2]['items'][0]['observation'] == above
     assert len(env.source.calls) == 7
+
+
+@pytest.mark.parametrize('price,history,expected', [
+    (None, (), 'unknown'), (12, (), 'unknown'), (12, (12,), 'info'),
+    (10.5, (11,), 'negative'), (9.5, (9,), 'positive'),
+    (10.5, (12, 11), 'negative'), (11.5, (12, 11), 'info'),
+])
+def test_slot_conclusion_tone_is_independent_of_daily_change(price, history, expected):
+    prior = [dict(price=p, slot='09:' + str(30 + 5 * i)) for i, p in enumerate(history)]
+    observation = session.reading.describe_sample({'price': price, 'previous_close': 10,
+        'change_pct': (price / 10 - 1) * 100 if price is not None else None}, {}, prior)
+    assert observation['tone'] == expected
 
 
 def test_path_summary_distinguishes_an_observed_recovery_from_a_gap_and_a_single_quote():
     def fact(slot, price, previous):
         return {'slot': slot, 'price': price, 'source_id': 'fuyao', 'previous_close': 10,
                 'reading': {'previous_slot': previous, 'step_pct': 0 if previous else None,
-                            'label': '留样', 'detail': '留样'}}
+                            'label': '留样', 'tone': 'unknown', 'detail': '留样'}}
     first = fact('09:30', 10, None)
-    assert '仅 09:30 一档' in session.reading.describe_path([first])['path_summary']
-    flat = session.reading.describe_path([first, fact('09:35', 10, '09:30')])['path_summary']
-    assert '均为 10.00' in flat and '高点' not in flat and '低点' not in flat
+    def checked_path(records):
+        path = session.reading.describe_path(records)
+        assert ''.join(part['text'] for part in path['path_parts']) == path['path_summary']
+        return path
+    assert '仅 09:30 一档' in checked_path([first])['path_summary']
+    flat = checked_path([first, fact('09:35', 10, '09:30')])
+    assert '均为 10.00' in flat['path_summary'] and flat['path_parts'][0]['tone'] == 'info'
+    different_basis = dict(fact('09:35', 12, '09:30'), previous_close=11)
+    for unassessed in ([], [first], [first, different_basis]):
+        assert all('tone' not in part for part in checked_path(unassessed)['path_parts'])
     rows = [first, fact('09:35', 9, '09:30'), fact('09:40', 12, '09:35'), fact('09:45', 10, '09:40')]
-    path = session.reading.describe_path(rows)
-    assert '随后回升至 09:40 的 12.00' in path['path_summary']
+    path = checked_path(rows)
+    assert {'tone': 'positive', 'text': '随后回升至 09:40 的 12.00 元'} in path['path_parts']
+    assert {'tone': 'info', 'text': '与首档持平'} in path['path_parts']
     assert '从高点退回采样区间中部' in path['path_summary'] and '与首档持平' in path['path_summary']
     later = fact('13:00', 12, None)
-    path = session.reading.describe_path([*rows[:2], later])
+    down = checked_path(rows[:2])
+    assert {'text': '随后回落至 09:35 的 9.00 元', 'tone': 'negative'} in down['path_parts']
+    assert {'text': '比首档低 10.00%', 'tone': 'negative'} in down['path_parts']
+    path = checked_path([*rows[:2], later])
     assert path['coverage']['segments'] == 2 and '13:00 又见采样高点' in path['path_summary']
     assert '随后回升' not in path['path_summary']
+    assert {'text': '13:00 又见采样高点 12.00 元'} in path['path_parts']
+    assert {'text': '比首档高 20.00%', 'tone': 'positive'} in path['path_parts']
 
 
 def test_close_combines_official_board_raw_bar_and_comparable_samples():
@@ -230,6 +262,8 @@ def test_close_combines_official_board_raw_bar_and_comparable_samples():
     raw = {'open': 10.5, 'high': 11, 'low': 9.5, 'prev_close': 10}
     value = session._close_observation(day, rows, close, raw)
     assert '当日触及涨停、收盘未封住' in value['label'] and '高开低收' in value['label']
+    assert ''.join(part['text'] for part in value['label_parts']) == value['label']
+    assert [part['tone'] for part in value['label_parts']] == ['negative', 'positive', 'negative', 'negative']
     assert value['close_position_pct'] == pytest.approx(20)
     assert value['from_high_pct'] == pytest.approx((9.8 / 11 - 1) * 100)
     assert '收盘低于采样最低 9.90 元（14:55）' in value['detail']
@@ -447,6 +481,7 @@ def test_auction_to_close_uses_validated_raw_prices_and_common_previous_close(op
         bundle = {'date': DAY, 'generation': 'market-close', 'quotes': {A_STOCK: daily}}
         return auction_reading.close_comparison(DAY, A_STOCK, actual, 'auction-test', bundle)
     link = compare()
+    assert wording in link['verdict']
     assert wording in link['detail'] and link['change_pp'] == pytest.approx((close-opening) * 100 / 8.93)
     for mismatch in ({'date': PREVIOUS}, {'instrument_id': B_STOCK}, {'source': 'other'}, {'price_basis': 'forward'},
                      {'currency': 'USD'}, {'open': opening+.01}, {'prev_close': 9.01}, {'prev_close': None},

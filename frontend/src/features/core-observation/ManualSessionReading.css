@@ -25,15 +25,17 @@
 }
 .core-reading-breadth {
   display: flex;
-  gap: 14px;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 14px;
   font-weight: 650;
   font-variant-numeric: tabular-nums;
 }
 .core-reading-up {
-  color: var(--red);
+  color: var(--manual-positive);
 }
 .core-reading-down {
-  color: var(--green);
+  color: var(--manual-negative);
 }
 .core-reading-paths > ul {
   display: grid;
@@ -82,11 +84,16 @@
   font-size: 12px;
 }
 .core-reading-latest {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 8px;
   color: var(--subtle);
   font-size: 12px;
 }
-.core-reading-latest strong {
-  margin-inline-end: 8px;
+.core-reading-latest > .manual-reading-mark,
+.core-reading-summary p > .manual-reading-mark {
+  font-weight: 650;
 }
 .core-reading-official-label {
   margin: 4px 2px 0;
