@@ -74,7 +74,9 @@ def _verified_anchors(receipt):
         return {}
     root = published_dir().resolve()
     doc = _json(safe_object(root, generation + '/manifest.json'), MAX_MANIFEST)
-    summary = doc['summary']
+    summary = doc.get('summary')
+    if not isinstance(summary, dict):
+        return {}
     published = datetime.fromisoformat(doc['published_at'])
     if (published.tzinfo is None or published.timestamp() * 1000 > receipt['first']
             or (summary.get('snapshot_id'), summary.get('data_end'), summary.get('source'), summary.get('price_basis'))

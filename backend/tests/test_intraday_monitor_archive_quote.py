@@ -14,7 +14,7 @@ from test_workspace import ws
 
 
 @pytest.fixture
-def terminal(monitored, monkeypatch):
+def terminal(monitored):
     env = monitored
     enable(env)
     _, batch = run_slot(env, '15:00:05', 16)
@@ -22,14 +22,12 @@ def terminal(monitored, monkeypatch):
     with core.connect() as c:
         proof = archive.final_receipt(c, env.day, int(env.clock[0].timestamp() * 1000), [SYMBOL])
     assert proof and SYMBOL in proof['anchors']
-    # The worker fixture uses an in-memory synthetic market called "raw".
-    # The original-generation verifier has separate tests below.
-    monkeypatch.setattr(archive, '_verified_anchors', lambda r: r['anchors'])
     return env, batch, proof
 
 
 def test_archived_terminal_is_read_once_without_touching_later_state_or_read_versions(terminal, monkeypatch):
     env, batch, proof = terminal
+    monkeypatch.setattr(archive, '_verified_anchors', lambda receipt: receipt['anchors'])
     stamp = batch['started_at_ms']
     with core.connect() as c:
         for index in range(3):
@@ -72,8 +70,9 @@ def test_archived_terminal_is_read_once_without_touching_later_state_or_read_ver
     {'valid': False}, {'price_basis': 'forward'}, {'source_sha256': 'bad'},
     {'received_at_ms': 1}, {'source_time_ms': 1}, {'previous_close': 1}, {'change_pct': 80},
 ])
-def test_sha_bound_file_still_requires_valid_individual_identity_time_and_basis(terminal, change):
+def test_sha_bound_file_still_requires_valid_individual_identity_time_and_basis(terminal, change, monkeypatch):
     _env, _batch, proof = terminal
+    monkeypatch.setattr(archive, '_verified_anchors', lambda receipt: receipt['anchors'])
     file = proof['file']
     path = archive.storage.checked_path(file)
     table = pq.read_table(path)
@@ -81,6 +80,23 @@ def test_sha_bound_file_still_requires_valid_individual_identity_time_and_basis(
     pq.write_table(pa.Table.from_pylist(rows, schema=table.schema), path)
     revised = dict(file, bytes=path.stat().st_size, sha256=sha256(path.read_bytes()).hexdigest())
     assert SYMBOL not in archive.quotes(dict(proof, file=revised))
+
+
+@pytest.mark.parametrize('summary', [None, []])
+def test_malformed_market_summary_keeps_original_event(terminal, monkeypatch, summary):
+    env, batch, proof = terminal
+    proof['head'] = {**proof['head'], 'market_snapshot_id': 'market-test'}
+    monkeypatch.setattr(archive, 'final_receipt', lambda *_: proof)
+    monkeypatch.setattr(archive, 'safe_object', lambda *_: None)
+    monkeypatch.setattr(archive, '_json', lambda *_: {'summary': summary, 'published_at': env.day + 'T09:00:00+08:00'})
+    with core.connect() as c:
+        insert_event(c, 'original-event', SYMBOL, env.day, batch['started_at_ms'] - 10000, kind='pressure_breakout')
+        c.execute('UPDATE intraday_monitor_state SET trade_date=?', (env.clock[0].date().isoformat(),))
+    response = env.client.get(BASE + '/events', params={'date': env.day, 'scope': 'day'})
+    assert response.status_code == 200
+    result = response.json()
+    assert [(r['event_id'], r['latest_price'], r['unread']) for r in result['items']] == [('original-event', 10.5, True)]
+    assert result['stock_facts'][SYMBOL]['today_price'] is None
 
 
 def test_replay_requires_matching_frozen_previous_close_and_action_coverage(monkeypatch):
