@@ -1,5 +1,6 @@
 import importlib.util
 import json
+import os
 from pathlib import Path
 
 import pytest
@@ -61,7 +62,6 @@ def test_missing_corrupt_and_escape_objects_fail_even_after_cache_hit(tmp_path):
 
 
 def test_cached_bulk_payloads_are_independent_and_same_size_tampering_is_rechecked(tmp_path):
-    import os
     original=sample()
     original['annual_pools']['2026-10-22']['items']=[
         {'instrument_id':f'{index:06d}.SZ','nested':{'labels':['leaf',{'price':12.5}]}}
@@ -141,3 +141,31 @@ def test_backup_validates_compact_reference_closure_and_detects_corruption(tmp_p
     record.write_text('{}')
     with pytest.raises(ValueError, match='checksum'):
         backup.supplement_files(tmp_path)
+
+
+@pytest.mark.parametrize('replace_directory', [False, True])
+def test_warm_object_checks_links_at_both_components(tmp_path, replace_directory):
+    compact = compact_document(tmp_path, sample())
+    pointer = compact['annual_pools']['2026-10-22']
+    original = tmp_path / pointer['record_ref']
+    if replace_directory:
+        original = original.parent
+    moved = tmp_path / 'relocated'
+    original.rename(moved)
+    original.symlink_to(moved, target_is_directory=replace_directory)
+
+    with pytest.raises(ValueError, match='符号链接'):
+        expand_document(tmp_path, compact)
+
+
+@pytest.mark.skipif(os.name != 'nt', reason='requires a Windows directory junction')
+def test_artifact_directory_junction_cannot_redirect_outside_root(tmp_path):
+    import subprocess
+
+    root = tmp_path / 'published'
+    compact = compact_document(root, sample())
+    moved = tmp_path / 'elsewhere'
+    (root / 'artifacts').rename(moved)
+    subprocess.run(['cmd', '/c', 'mklink', '/J', str(root / 'artifacts'), str(moved)], check=True)
+    with pytest.raises(ValueError, match='符号链接'):
+        expand_document(root, compact)

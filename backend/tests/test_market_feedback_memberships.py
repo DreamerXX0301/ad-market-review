@@ -41,6 +41,15 @@ def test_exact_observed_memberships_keep_topics_industries_and_source_dates_sepa
     assert row['topics_state'] == 'dated_partial'
 
 
+@pytest.mark.parametrize('key', [(DAYS[0], 'current-fixture'), (DAYS[1], 'another-generation')])
+def test_historical_feedback_checks_date_and_generation_before_reuse(monkeypatch, key):
+    market, reference, indexed = setup_feedback(monkeypatch, [])
+    stale = ({'topics': [{'topic_id': 'stale', 'instrument_ids': [SYMBOL]}]}, {'selected_date_available': True})
+    row = market_service.prior_ladder_feedback(market, reference, DAYS[1], indexed,
+                                              dated_memberships={key: stale})[0]
+    assert row['topics'] == [] and row['topics_state'] == 'unknown'
+
+
 def test_later_snapshot_does_not_interpolate_old_member_sample_into_missing_date(monkeypatch):
     market, reference, indexed = setup_feedback(monkeypatch, [{'topic_id': 'old', 'kind': 'concept', 'observed_date': DAYS[0], 'instrument_ids': [SYMBOL]}])
     row = market_service.prior_ladder_feedback(market, reference, DAYS[1], indexed)[0]
@@ -53,7 +62,8 @@ def test_current_feedback_uses_shared_manual_memberships_and_expected_business_d
         assert actual is market and set(symbols) == {SYMBOL} and expected_day == DAYS[-1]
         return {'memberships': {SYMBOL: [{'topic_id': 'manual', 'name': '人工题材', 'kind': 'concept'}, {'topic_id': 'sector', 'name': '当前行业', 'kind': 'industry'}]}, 'scope': '当前人工归属，不代表历史上涨原因'}
     monkeypatch.setattr(stock_memberships, 'current_memberships', current)
-    row = market_service.prior_ladder_feedback(market, reference, DAYS[-1], indexed)[0]
+    row = market_service.prior_ladder_feedback(market, reference, DAYS[-1], indexed,
+        dated_memberships={(DAYS[-1], 'current-fixture'): ({}, {})})[0]
     assert [tag['topic_id'] for tag in row['topics']] == ['manual']
     assert [tag['topic_id'] for tag in row['industries']] == ['sector']
     assert row['topics_state'] == 'current_partial' and row['topics_observed_date'] == DAYS[-1]

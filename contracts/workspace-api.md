@@ -292,7 +292,7 @@ worker在业务事务内重新核对冻结范围、自选保护和任务租约�
 
 省略或 `view=full` 保持原完整响应。兼容 `view=summary` 仍返回全部匹配轮次，保留全部排序字段、价格与未知原因、完整政策、当前题材及热点作用域。`entry_basis` 保留完整 `entry_checks` 与原有标量，只省略 `source_lineage/entry_topics/entry_high/entry_low`；行级省略 `topics/topics_snapshot/entry_high_basis/entry_low_basis`；`latest_event/alerts` 保留事件头而省略 `evidence`。前复权 `tracking_reference_evidence` 仍完整。摘要返回 `view=summary` 与 `counts.alerts`，后者与同策略范围的 `GET /tracking-events?event_type=alert` 总数相同，跨活动和结束轮次，不受列表状态或触发过滤影响。
 
-个股跟踪页面分开请求 `view=browse` 的轮次或提醒。轮次覆盖全部匹配结果，`status=history` 仅在此视图可用，按已结束轮次筛选。`entry_basis` 仅返回原价与信号口径，保留全部列表排序、分组、筛选、价格和政策编辑所需事实，`tracking_reference_evidence` 在列表保留状态与原因。提醒视图保持独立事件原排序、原分页上限及触发条件证据，包含同样的真实轮次与提醒计数，无需读取轮次列表。二者以 `view=browse, projection_version=tracking-browse-v1` 标注，顶层 `current_topics_observed_date` 等于当前业务日，`current_topic_catalog` 是题材ID到名称的字典，`current_topic_ids_by_instrument` 是证券到完整有序题材ID数组的映射。真实无已确认归属用空数组，缺映射、缺引用或口径不符保持未知。策略政策、当前题材、热点作用域和事件每次重新读取。
+个股跟踪页面分开请求 `view=browse` 的轮次或提醒。轮次覆盖全部匹配结果，`status=history` 仅在此视图可用，按已结束轮次筛选。`entry_basis` 仅返回原价与信号口径，保留全部列表排序、分组、筛选、价格和政策编辑所需事实，`tracking_reference_evidence` 在列表保留状态与原因。提醒视图保持独立事件原排序、原分页上限及触发条件证据，包含同样的真实轮次与提醒计数，无需读取轮次列表。二者以 `view=browse, projection_version=tracking-browse-v1` 标注，顶层 `current_topics_observed_date` 等于当前业务日，`current_topic_catalog` 是题材ID到名称的字典，`current_topic_ids_by_instrument` 是证券到完整有序题材ID数组的映射。真实无已确认归属用空数组，缺映射、缺引用或口径不符保持未知。策略政策、当前题材、热点作用域和事件每次重新读取。轮次列表在一次请求内对全部匹配轮次统一选取最新事件、最新复核、各轮估值日复核和当前业务日提醒。事件并列时沿用记录时间与入库顺序，每轮详情仍能读取完整历史。
 
 图表的上一只和下一只按当前筛选排序冻结，按标的去重，保留点击的具体轮次。只对当前选择的轮次读取 `entry-evidence`，逐条匹配证券、入池日、观察日、原价口径和入池价，回执里 `entry_checks` 为原冻结结构。未来或早于入池的观察日、缺数据或不能核验的入池价口径返回 `state=unknown` 和 `reason`，不以当前策略补历史。此读取独立于图表价格，完整单轮详情保持原样。
 

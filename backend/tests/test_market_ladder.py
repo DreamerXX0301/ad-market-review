@@ -219,11 +219,42 @@ def test_missing_historical_membership_does_not_borrow_current_topics(market):
 
 def test_market_endpoint_returns_all_ladder_rows_even_with_legacy_limit_and_page_size(market, monkeypatch):
     monkeypatch.setattr(market_service, 'panel', lambda day, **_: (market, market.status(), day, market.ref, market.rows()))
-    monkeypatch.setattr(market_service, 'prior_ladder_feedback', lambda *args: [])
+    monkeypatch.setattr(market_service, 'prior_ladder_feedback', lambda *args, **kwargs: [])
     monkeypatch.setattr(market_service, 'data_coverage', lambda *args: {'notice': 'fixture'})
     result = market_service.market_page('ladder', TODAY, limit=1, page_size=1, page=3)
     assert result['total'] == 3 and len(result['items']) == 3
     assert result['pagination_mode'] == 'all' and result['pages'] == 1
+
+
+@pytest.mark.parametrize('available', [True, False])
+def test_historical_ladder_and_feedback_resolve_membership_once(market, monkeypatch, available):
+    from app.services import pane_read_cache, stock_board_presentation
+
+    day, previous = DAYS[-2], DAYS[-3]
+    market.ref['ladder'] = {'item': [{'date': previous, 'boards': {'3': [{'thscode': B, 'board_num': 3}]}}]}
+    market.local['topics'][0]['observed_date'] = day
+    calls = []
+    def archive(kind, target, status, reference):
+        calls.append((kind, target, status['snapshot_id']))
+        return (market.local if available else {}), {'selected_date_available': available, 'notice': 'dated archive'}
+    rows = [dict(next(row for row in history if row['date'] == day)) for history in market.history.values()]
+    monkeypatch.setattr(market_service, 'panel', lambda *_a, **_k: (market, market.status(), day, market.ref, rows))
+    monkeypatch.setattr(market_service, 'resolve_reference', archive)
+    monkeypatch.setattr(ladder, 'resolve_reference', lambda *_: pytest.fail('archive already resolved by this request'))
+    monkeypatch.setattr(market_service, 'snapshot_evidence', lambda *_: ('verified-fixture',))
+    monkeypatch.setattr(pane_read_cache, 'read_block', lambda name, date, evidence, build, **_: build())
+    # The page shows previous heights of three and above. Pin that independent
+    # fact while checking the actual membership projection in both sections.
+    def heights(_market, _status, _day, _ref, groups):
+        return {'feedback': [{**row, 'board_presentation': {'previous_height': {'state': 'confirmed', 'value': 3}}}
+                             for row in groups['feedback']]}
+    monkeypatch.setattr(stock_board_presentation, 'decorate_board_collections', heights)
+    result = market_service.market_page('ladder', day)
+    assert calls == [('sectors', day, market.status()['snapshot_id'])]
+    assert result['theme_coverage']['selected_date_available'] is available
+    row = result['high_position_feedback'][0]
+    assert row['topics_state'] == ('dated_partial' if available else 'unknown')
+    assert [tag['topic_id'] for tag in row['topics']] == (['concept-one'] if available else [])
 
 
 def test_prior_day_rate_and_seal_fields_are_not_misdated_on_failed_rows(market):

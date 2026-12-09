@@ -281,6 +281,25 @@ def test_topic_wrong_date_source_or_ambiguous_identity_never_produces_precise_ra
     assert result['broken_rate_pct'] is None and result['state'] != 'complete'
 
 
+def test_sector_membership_matches_the_intersection_of_supplied_identifiers():
+    first = {'topic_id': 'first', 'topic_code': '885001.TI', 'source': 'fuyao',
+             'observed_date': DAY, 'members_complete': True, 'instrument_ids': [A, X]}
+    topics = [first, {**first, 'topic_code': '885002.TI', 'instrument_ids': [A]},
+              {**first, 'topic_id': 'second', 'instrument_ids': [X]}]
+    rows = [{'topic_id': 'first'}, {'topic_code': '885001.TI'},
+            {'topic_id': 'second', 'topic_code': '885002.TI'},
+            {'topic_id': 'first', 'topic_code': '885001.TI'},
+            {'topic_id': 'second'}, {'topic_code': '885002.TI'}]
+    result = decorate_sectors([{**row, 'quote_source': 'fuyao'} for row in rows], {'topics': topics},
+                              {'selected_date_available': True, 'source_snapshot_day': DAY}, build(Market()))
+    boards = [row['broken_board'] for row in result]
+    assert [(board['state'], board['observed_broken_count']) for board in boards] == [
+        ('unknown', None), ('unknown', None), ('unknown', None),
+        ('complete', 1), ('complete', 1), ('complete', 0)]
+    assert [[item['instrument_id'] for item in board['details']] for board in boards] == [
+        [], [], [], [A, X], [X], [A]]
+
+
 def test_selected_day_snapshot_generation_change_suppresses_mixed_analysis():
     market = Market(); status = market.status()
     market.status = lambda: {**status, 'snapshot_id': 'new-generation'}
@@ -635,7 +654,7 @@ def test_emotion_route_keeps_both_required_cohorts_and_current_non_cohort_facts(
     monkeypatch.setattr(market_service, 'panel', lambda *_args, **_kwargs:
                         (market, market.status(), DAY, market.ref, market.rows()))
     monkeypatch.setattr(market, 'breadth_history', lambda *_args: [], raising=False)
-    monkeypatch.setattr(market_service, '_breadth', lambda *_args: {'up': 0, 'down': 0, 'flat': 0, 'unknown': 4})
+    monkeypatch.setattr(market, 'instruments', lambda **_: [], raising=False)
     monkeypatch.setattr(market_service, 'data_coverage', lambda *_args: {})
     monkeypatch.setattr(market_sentiment, 'describe_sentiment', lambda *_args: {})
     monkeypatch.setattr(market_outlook, 'build_market_outlook', lambda *_args, **_kwargs: {})
@@ -670,7 +689,7 @@ def test_emotion_http_only_caches_requested_details_and_keeps_member_archives_li
                         (market, market.status(), DAY, market.ref, market.rows()))
     monkeypatch.setattr(market_service, 'snapshot_evidence', lambda *_args: 'verified-fixture')
     monkeypatch.setattr(market, 'breadth_history', lambda *_args: [], raising=False)
-    monkeypatch.setattr(market_service, '_breadth', lambda *_args: {'up': 0, 'down': 0, 'flat': 0, 'unknown': 4})
+    monkeypatch.setattr(market, 'instruments', lambda **_: [], raising=False)
     monkeypatch.setattr(market_service, 'data_coverage', lambda *_args: {})
     monkeypatch.setattr(market_sentiment, 'describe_sentiment', lambda *_args: {})
     monkeypatch.setattr(market_outlook, 'build_market_outlook', lambda *_args, **_kwargs: {})

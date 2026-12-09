@@ -108,6 +108,28 @@ def seed(local):
         override(connection,identifier,'600002.SH','reset_to_provider',FUTURE,1000)
 
 
+def test_read_state_normalizes_each_provider_once_and_keeps_override_sets_separate(local, monkeypatch):
+    from app.services.topic_members import _read_state
+
+    connection, catalog = local
+    for name, origin in [('manual', 'manual'), ('industry', 'provider')]:
+        add_topic(connection, catalog, name, origin=origin)
+        override(connection, name, '600001.SH', 'exclude')
+        override(connection, name, '600003.SH', 'include')
+
+    calls = []
+    normalize = topics._provider_members
+    def observe(topic, catalog):
+        calls.append(topic['topic_id'])
+        return normalize(topic, catalog)
+    monkeypatch.setattr(topics, '_provider_members', observe)
+    state = _read_state(connection, DAY, catalog)
+    assert sorted(calls) == ['industry', 'manual']
+    assert state['manual']['provider'] == set() and state['manual']['members'] == {'600003.SH'}
+    assert state['industry']['provider'] == {'600001.SH', '600002.SH'}
+    assert state['industry']['members'] == {'600002.SH', '600003.SH'}
+
+
 @pytest.mark.parametrize('day',[OLD,DAY,FUTURE,None])
 def test_complete_mapping_preserves_all_actions_effective_dates_and_rowids(local,day):
     seed(local);connection,catalog=local

@@ -43,8 +43,11 @@ def _provider_members(topic,catalog=None):
 def _topic(c,topic_id):
     return one(c,'''SELECT t.*,r.name,r.description,r.aliases_json,r.archived,r.revision,r.effective_business_date FROM topic t JOIN topic_revision r ON r.topic_id=t.topic_id WHERE t.topic_id=? ORDER BY r.revision DESC LIMIT 1''',(topic_id,),'题材不存在')
 
-def _members(c,topic,day=None,catalog=None,overrides=None):
-    day=day or current(c);provider=_provider_members(topic,catalog);members=set(provider);origins={x:'provider' for x in members}
+def _members(c,topic,day=None,catalog=None,overrides=None,*,provider=None):
+    day=day or current(c)
+    if provider is None:
+        provider = _provider_members(topic, catalog)
+    members=set(provider);origins={x:'provider' for x in members}
     if overrides is None:overrides=rows(c,'''SELECT *,rowid AS _order FROM topic_override WHERE topic_id=? AND effective_business_date<=? ORDER BY effective_business_date,recorded_at_ms,rowid''',(topic['topic_id'],day))
     else:overrides=sorted((r for r in overrides if r['topic_id']==topic['topic_id'] and r['effective_business_date']<=day),key=lambda r:(r['effective_business_date'],r['recorded_at_ms'],r.get('_order',0)))
     latest={r['instrument_id']:r for r in overrides}

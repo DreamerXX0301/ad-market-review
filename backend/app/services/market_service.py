@@ -61,7 +61,7 @@ def dated_events(reference,day):
     return existing
 
 
-def prior_ladder_feedback(market,reference,day,indexed,*,evidence=None):
+def prior_ladder_feedback(market,reference,day,indexed,*,evidence=None,dated_memberships=None):
     calendar=market.calendar();position=calendar.index(day)
     if not position:return []
     previous=calendar[position-1]
@@ -85,7 +85,8 @@ def prior_ladder_feedback(market,reference,day,indexed,*,evidence=None):
             **({'connection_factory': read_factory} if read_factory is not None else {}))
         memberships=classifications['memberships'];scope=classifications['scope'];state='current_partial'
     else:
-        local,coverage=resolve_reference('sectors',day,status,reference)
+        membership = (dated_memberships or {}).get((day, status.get('snapshot_id')))
+        local,coverage = membership if membership is not None else resolve_reference('sectors',day,status,reference)
         memberships={symbol:[] for symbol in found}
         for topic in local.get('topics',[]):
             for symbol in set(topic.get('instrument_ids',[])) & found.keys():
@@ -339,9 +340,18 @@ def market_page(kind, day=None, limit=100, *, query="", page=1, page_size=None, 
     elif kind == "ladder":
         from app.infrastructure.config import topic_adjustments_enabled
         from app.services.market_ladder import read_ladder
-        base.update(read_ladder(market, status, day, reference, rows, events, evidence=evidence))
+        # Ladder rows and their feedback use the same historical member archive.
+        # The feedback reader checks its observed date and generation before reuse.
+        dated_memberships = {}
+        membership = None
+        if evidence is not None and day != status.get('data_end'):
+            membership = resolve_reference('sectors', day, status, reference)
+            dated_memberships[(day, status['snapshot_id'])] = membership
+        base.update(read_ladder(market, status, day, reference, rows, events,
+                                evidence=evidence, membership=membership))
         base['topic_adjustments_enabled'] = topic_adjustments_enabled()
-        base["high_position_feedback"]=[r for r in prior_ladder_feedback(market,reference,day,indexed)
+        base["high_position_feedback"]=[r for r in prior_ladder_feedback(market,reference,day,indexed,
+                                                                         dated_memberships=dated_memberships)
                                         if (r.get('board_presentation',{}).get('previous_height',{}).get('value') or 0)>=3]
         base['supplement_status']=supplement_status(reference,day,'seal_details')
     elif kind == "abnormal":

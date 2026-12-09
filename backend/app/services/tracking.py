@@ -244,36 +244,44 @@ def _browse_inputs(connection, selected, day, *, with_events=False):
             result[rid]['policy']=policies[key]
         required_ids={row['round_id'] for row in batch}
         if any('policy' not in result[rid] for rid in required_ids):fail('记录不存在',404)
-        ids=[row['round_id'] for row in batch]
+    if not result:
+        return result
+    valuations = {r['round_id']: r['end_business_date'] if r['status'] != 'tracking' else day
+                  for r in selected}
+    # Bind all round IDs through one JSON parameter. Ranking each policy-sized
+    # chunk separately made SQLite build a full automatic event index per chunk.
+    if with_events:
+        events = connection.execute('''SELECT * FROM tracking_event
+            WHERE round_id IN (SELECT key FROM json_each(?))
+            ORDER BY business_date,recorded_at_ms,rowid''', (js(valuations),))
+    else:
+        events = connection.execute('''WITH wanted(round_id,valuation_date) AS MATERIALIZED
+              (SELECT key,value FROM json_each(?)),
+          ranked AS (SELECT e.rowid AS event_rowid,e.event_type,e.business_date,w.valuation_date,
+            row_number() OVER(PARTITION BY e.round_id ORDER BY e.business_date DESC,e.recorded_at_ms DESC,e.rowid DESC) AS latest_order,
+            row_number() OVER(PARTITION BY e.round_id,e.event_type ORDER BY e.business_date DESC,e.recorded_at_ms DESC,e.rowid DESC) AS type_order,
+            row_number() OVER(PARTITION BY e.round_id,e.event_type,e.business_date ORDER BY e.recorded_at_ms DESC,e.rowid DESC) AS date_order
+            FROM tracking_event e JOIN wanted w ON w.round_id=e.round_id)
+          SELECT e.* FROM ranked k JOIN tracking_event e ON e.rowid=k.event_rowid
+          WHERE k.latest_order=1 OR (k.event_type='review' AND (k.type_order=1 OR (k.business_date=k.valuation_date AND k.date_order=1)))
+            OR (k.event_type='alert' AND k.business_date=?)
+          ORDER BY e.business_date,e.recorded_at_ms,e.rowid''', (js(valuations), day))
+    for raw in events:
+        event = dict(raw)
+        item = result[event['round_id']]
+        item['latest'] = event
         if with_events:
-            events=rows(connection,'SELECT * FROM tracking_event WHERE round_id IN ('+','.join('?' for _ in ids)+') ORDER BY business_date,recorded_at_ms,rowid',ids)
-        else:
-            wanted=','.join('(?,?)' for _ in batch)
-            args=[value for row in batch for value in (row['round_id'],row['end_business_date'] if row['status']!='tracking' else day)]
-            sql=f'''WITH wanted(round_id,valuation_date) AS (VALUES {wanted}),
-              ranked AS (SELECT e.rowid AS event_rowid,e.event_type,e.business_date,w.valuation_date,
-                row_number() OVER(PARTITION BY e.round_id ORDER BY e.business_date DESC,e.recorded_at_ms DESC,e.rowid DESC) AS latest_order,
-                row_number() OVER(PARTITION BY e.round_id,e.event_type ORDER BY e.business_date DESC,e.recorded_at_ms DESC,e.rowid DESC) AS type_order,
-                row_number() OVER(PARTITION BY e.round_id,e.event_type,e.business_date ORDER BY e.recorded_at_ms DESC,e.rowid DESC) AS date_order
-                FROM tracking_event e JOIN wanted w ON w.round_id=e.round_id)
-              SELECT e.* FROM ranked k JOIN tracking_event e ON e.rowid=k.event_rowid
-              WHERE k.latest_order=1 OR (k.event_type='review' AND (k.type_order=1 OR (k.business_date=k.valuation_date AND k.date_order=1)))
-                OR (k.event_type='alert' AND k.business_date=?)
-              ORDER BY e.business_date,e.recorded_at_ms,e.rowid'''
-            events=rows(connection,sql,args+[day])
-        valuations={row['round_id']:row['end_business_date'] if row['status']!='tracking' else day for row in batch}
-        for event in events:
-            item=result[event['round_id']];item['latest']=event
-            if with_events:item['events'].append(event)
-            if event['event_type']=='review':
-                item['latest_review']=event
-                if event['business_date']==valuations[event['round_id']]:item['saved_review']=event
-            if event['event_type']=='alert' and event['business_date']==day:item['alerts'].append(event)
-        for rid in ids:
-            # The original alert query's stable tie order is ascending rowid;
-            # only recorded_at is descending. Preserve that exact order.
-            result[rid]['alerts'].sort(key=lambda event:event['recorded_at_ms'],reverse=True)
-            result[rid]['payloads']=payloads
+            item['events'].append(event)
+        if event['event_type'] == 'review':
+            item['latest_review'] = event
+            if event['business_date'] == valuations[event['round_id']]:
+                item['saved_review'] = event
+        if event['event_type'] == 'alert' and event['business_date'] == day:
+            item['alerts'].append(event)
+    for item in result.values():
+        # Tied alerts keep ascending rowid while recorded_at is descending.
+        item['alerts'].sort(key=lambda event: event['recorded_at_ms'], reverse=True)
+        item['payloads'] = payloads
     return result
 
 

@@ -65,7 +65,7 @@ def _read_state(connection, day, catalog):
         key = definition['topic_id']; meta = catalog.get(definition.get('provider_topic_key'), {})
         provider = topics._provider_members(definition, catalog)
         preloaded = grouped.get(key, [])
-        members, _ = topics._members(connection, definition, day, catalog, overrides=preloaded)
+        members, _ = topics._members(connection, definition, day, catalog, overrides=preloaded, provider=provider)
         specific = {override['instrument_id']: override for override in preloaded}
         complete = definition['origin'] == 'manual' or meta.get('members_complete') is True
         public = {**{name: value for name, value in definition.items() if name != 'aliases_json'}, 'aliases': obj(definition.get('aliases_json'), []), 'archived': bool(definition['archived']), 'kind': 'manual' if definition['origin'] == 'manual' else meta.get('kind', 'concept'), 'members_complete': complete, 'historical_membership': False, 'source_observed_date': meta.get('observed_date'), 'observed_member_count': len(members), 'member_count': len(members) if complete else None}

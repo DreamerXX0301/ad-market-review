@@ -679,6 +679,15 @@ def decorate_sectors(items, local, membership, analysis):
     archive_valid = (membership.get('selected_date_available') is True and _day(archive_day) is not None
                      and archive_day <= day)
     topics = local.get('topics', []) if archive_valid else []
+    # Keep all candidates for an identifier. A repeated declaration, even an
+    # identical one, cannot on its own establish a unique membership archive.
+    by_id = {}
+    by_code = {}
+    for topic in topics:
+        for field, index in (('topic_id', by_id), ('topic_code', by_code)):
+            value = topic.get(field)
+            if isinstance(value, str) and value:
+                index.setdefault(value, []).append(topic)
     result = []
     for row in items:
         topic_id = row.get('membership_topic_id') or row.get('topic_id')
@@ -689,9 +698,15 @@ def decorate_sectors(items, local, membership, analysis):
         source_conflict = (row.get('source') is not None and row.get('quote_source') not in (None, 'archived_members')
                            and row['source'] != row['quote_source'])
         row_level = row.get('classification_level', row.get('level'))
-        matches = [topic for topic in topics if topic.get('kind', 'concept') == row.get('kind', 'concept')
+        candidates = topics
+        if isinstance(topic_id, str) and topic_id:
+            candidates = by_id.get(topic_id, ())
+        elif isinstance(code, str) and code:
+            candidates = by_code.get(code, ())
+        elif not topic_id and not code:
+            candidates = ()
+        matches = [topic for topic in candidates if topic.get('kind', 'concept') == row.get('kind', 'concept')
                    and not source_conflict
-                   and bool(topic_id or code)
                    and (not topic_id or topic.get('topic_id') == topic_id)
                    and (not code or topic.get('topic_code') == code)
                    and topic.get('source') == 'fuyao' and row_source in (None, 'fuyao')

@@ -128,7 +128,8 @@ def test_stock_queries_scale_by_chunk_and_do_not_load_historic_json(connection):
     statements = []; connection.set_trace_callback(statements.append)
     prepared = stock._browse_inputs(connection, selected, DAY)
     connection.set_trace_callback(None)
-    assert len(statements) == 6  # policy + compact event projection per 128 rounds
+    assert len(statements) == 4  # Three policy chunks, one event ranking for all rounds.
+    assert sum('FROM tracking_event' in query for query in statements) == 1
     assert len(prepared) == 260
     assert all(value['events'] is None for value in prepared.values())
     assert all(value['saved_review']['evidence_json'] == '{"current":true}' for value in prepared.values())

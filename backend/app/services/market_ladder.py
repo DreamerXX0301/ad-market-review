@@ -212,7 +212,7 @@ def _coverage(day, previous, before, states, reason):
             'complete': counts['unknown'] == 0, 'reason': reason}
 
 
-def read_ladder(market, status, day, reference, rows, current_events, *, evidence=None):
+def read_ladder(market, status, day, reference, rows, current_events, *, evidence=None, membership=None):
     from app.services.market_node_topics import read_overrides
 
     options = {'read_connection': market.business_read_connection} if hasattr(market, 'business_read_connection') else {}
@@ -222,7 +222,8 @@ def read_ladder(market, status, day, reference, rows, current_events, *, evidenc
     from app.infrastructure.storage import digest
     from app.services.pane_read_cache import read_block
 
-    membership = resolve_reference('sectors', day, status, reference)
+    if membership is None:
+        membership = resolve_reference('sectors', day, status, reference)
     return read_block('closing-ladder', day, (evidence, digest(membership), MAINLINE_VERSION, LADDER_VERSION, digest(overrides)),
                       lambda: build_ladder(market, status, day, reference, rows, current_events,
                                            membership=membership, overrides=overrides), market=market)

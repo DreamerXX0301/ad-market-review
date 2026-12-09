@@ -5,8 +5,10 @@ from collections import OrderedDict
 from copy import deepcopy
 import hashlib
 import json
+import os
 from pathlib import Path
 import re
+import stat
 import threading
 
 from app.infrastructure.storage import atomic_json, digest, dumps
@@ -32,15 +34,22 @@ def _object_identity(root, pointer):
         raise ValueError('补充数据引用越出已发布对象目录')
     if not isinstance(expected, str) or not re.fullmatch(r'[0-9a-f]{64}', expected):
         raise ValueError('补充数据对象缺少SHA')
-    root = Path(root).resolve()
-    path = root / relative
-    if path.is_symlink() or path.parent.is_symlink() or not path.resolve().is_relative_to(root):
-        raise ValueError('补充数据对象不接受符号链接')
+    # The validated relative name has exactly two components. Check each
+    # without following links. The same lstat supplies type and cache identity.
+    path = Path(root) / relative
     try:
-        info = path.stat()
+        if path.parent.is_symlink():
+            raise ValueError('补充数据对象不接受符号链接')
+        info = path.lstat()
     except OSError as error:
         raise ValueError('补充数据索引引用的对象缺失') from error
-    if not path.is_file() or info.st_size > 32 * 1024 * 1024:
+    # Windows directory junctions can redirect a regular file without either
+    # component reporting itself as a symbolic link.
+    if os.name == 'nt' and not path.resolve().is_relative_to(Path(root).resolve()):
+        raise ValueError('补充数据对象不接受符号链接')
+    if stat.S_ISLNK(info.st_mode):
+        raise ValueError('补充数据对象不接受符号链接')
+    if not stat.S_ISREG(info.st_mode) or info.st_size > 32 * 1024 * 1024:
         raise ValueError('补充数据对象类型或体积不受支持')
     key = (str(path), expected, info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
     return path, key
@@ -53,11 +62,10 @@ def _object_value(path, key):
         cached = _cache.get(key)
         if cached is not None:
             _cache.move_to_end(key)
-            # Keep immutable verified JSON bytes, not a large shared Python
-            # tree that needs a recursive deepcopy on every chart/summary.
-            # Decoding produces a caller-owned value and keeps the same file
-            # identity/integrity checks before every cache hit.
-            return json.loads(cached[0])
+    if cached is not None:
+        # Each caller decodes its own tree from verified immutable bytes.
+        # Other requests can look up their objects during this decode.
+        return json.loads(cached[0])
     content = path.read_bytes()
     if hashlib.sha256(content).hexdigest() != expected:
         raise ValueError('补充数据索引引用的对象SHA不一致')
