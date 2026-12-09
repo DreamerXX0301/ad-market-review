@@ -47,8 +47,10 @@ def test_invalid_sort_is_rejected(ranking,field,order):
 def test_no_comparable_quotes_does_not_claim_broad_decline(monkeypatch):
     class Market:
         def breadth_history(self,day):return []
+        def instruments(self, **_):
+            return [{'instrument_id': '600001.SH', 'kind': 'stock', 'list_date': '2020-01-01'}]
+        def calendar(self):return ['2025-10-20']
     monkeypatch.setattr(service,'panel',lambda day, **_:(Market(),{'snapshot_id':'fixture'},day,{},[]))
-    monkeypatch.setattr(service,'_breadth',lambda *args:{'up':0,'down':0,'flat':0,'unknown':5500})
     result=service.market_page('emotion','2025-10-20')
     assert result['summary']['temperature'] is None
     assert result['summary']['cycle']=='待核验'

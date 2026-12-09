@@ -164,7 +164,13 @@ def test_only_new_manual_selection_uses_corrected_version_old_result_is_frozen(w
     assert new['run_id'] != old['run_id']
     assert new['strategy_version'] == old['strategy_version'] + 1
     assert next(row for row in new['items'] if row['instrument_id'] == '600001.SH')['decision'] == 'unknown'
-    assert strategies.get_run(old['run_id']) == old
+    reloaded = strategies.get_run(old['run_id'])
+    # Eligibility follows the current strategy version; the past decision and
+    # all other persisted evidence still belong to the original run.
+    assert old['tracking_admission']['can_add'] is True
+    assert reloaded['tracking_admission']['can_add'] is False
+    assert reloaded['tracking_admission']['current_strategy_version'] == new['strategy_version']
+    assert {**reloaded, 'tracking_admission': old['tracking_admission']} == old
     with core.connect() as connection:
         versions = connection.execute('SELECT evaluator_version FROM strategy_version WHERE strategy_id=? ORDER BY version', (strategy['strategy_id'],)).fetchall()
     assert [row['evaluator_version'] for row in versions] == [strategies.ENGINE_VERSION, 'workspace-v16-volume-comparison-v1']
