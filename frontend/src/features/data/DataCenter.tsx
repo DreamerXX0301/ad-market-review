@@ -111,11 +111,13 @@ function taskChainState(task?: Row | null) {
 }
 function TaskProgress({
   task,
+  noonHref,
   onAction,
   initialization,
   sectorInitialization,
 }: {
   task: Row;
+  noonHref: string;
   onAction?: (id: string, action: string) => void;
   initialization?: Row;
   sectorInitialization?: Row;
@@ -347,7 +349,7 @@ function TaskProgress({
                 </button>
               )}
             {noonControls.noon && (
-              <a className="btn small" href="#noon">
+              <a className="btn small" href={noonHref}>
                 查看午评状态
               </a>
             )}
@@ -400,8 +402,10 @@ function linkedTaskId() {
 
 export default function DataCenter({
   initialTaskId,
+  noonHref,
 }: {
   initialTaskId?: string;
+  noonHref: string;
 }) {
   const result = useApi<Row>("/data/status?view=workbench"),
     history = useApi<Row>("/tasks?limit=200&summary=true");
@@ -1123,6 +1127,7 @@ export default function DataCenter({
             }
           >
             <TaskProgress
+              noonHref={noonHref}
               task={task.data}
               onAction={taskAction}
               initialization={data?.initialization}

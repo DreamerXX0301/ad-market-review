@@ -338,7 +338,12 @@ function CurrentMetrics({ data }: { data: Row }) {
 }
 
 /** Small overview entry; the complete research remains on market emotion. */
-export function BrokenBoardSummary({ data, date, snapshotId }: Props) {
+export function BrokenBoardSummary({
+  data,
+  date,
+  snapshotId,
+  emotionHref = "#emotion",
+}: Props & { emotionHref?: string }) {
   const context = brokenBoardContext(data, date, snapshotId);
   if (!context) return null;
   const current = brokenBoardPeriod(context.current);
@@ -383,7 +388,7 @@ export function BrokenBoardSummary({ data, date, snapshotId }: Props) {
       {observations.length > 0 && (
         <p className="broken-board-observation">{observations[0]}</p>
       )}
-      <a className="broken-board-detail-link" href="#emotion">
+      <a className="broken-board-detail-link" href={emotionHref}>
         查看市场情绪中的炸板结构与昨日样本反馈 →
       </a>
     </Panel>

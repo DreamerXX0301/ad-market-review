@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { BookOpen, FileText, Play, RefreshCw } from "lucide-react";
+import { ArrowLeft, BookOpen, FileText, Play, RefreshCw } from "lucide-react";
 import { api, list, post, useApi } from "../../lib/api";
 import type { Row } from "../../lib/api";
 import { dateTime, textValue, label } from "../../lib/format";
@@ -72,17 +72,25 @@ function ResearchSection({ section }: { section: Row }) {
     </Panel>
   );
 }
+export type ResearchOrigin = {
+  instrumentId: string;
+  name: string;
+  label: string;
+  observationDate?: string;
+  chartDate?: string;
+};
+
 export default function Research({
-  initialInstrumentId,
+  origin,
+  onReturn,
   onStock,
 }: {
-  initialInstrumentId?: string;
+  origin: ResearchOrigin | null;
+  onReturn: () => void;
   onStock: (id: string, asOf?: string) => void;
 }) {
   const [selected, setSelected] = useState<Row | null>(
-      initialInstrumentId
-        ? { instrument_id: initialInstrumentId, name: initialInstrumentId }
-        : null,
+      origin ? { instrument_id: origin.instrumentId, name: origin.name } : null,
     ),
     [report, setReport] = useState<Row | null>(null),
     [busy, setBusy] = useState(false),
@@ -112,13 +120,6 @@ export default function Research({
     setBusy(false);
     setError("");
   }
-  useEffect(() => {
-    if (initialInstrumentId)
-      selectInstrument({
-        instrument_id: initialInstrumentId,
-        name: initialInstrumentId,
-      });
-  }, [initialInstrumentId]);
   useEffect(() => {
     return () => {
       generation.current += 1;
@@ -302,7 +303,20 @@ export default function Research({
   return (
     <div className="page-stack">
       <div className="section-intro">
-        <p>指定标的后才运行研究。行情查看与公告、财务材料查询分别处理。</p>
+        {origin ? (
+          <>
+            <p>
+              来自{origin.label}
+              {origin.observationDate && ` · 观察日 ${origin.observationDate}`}
+              {origin.chartDate && ` · 图表截止 ${origin.chartDate}`}
+            </p>
+            <button className="btn small" onClick={onReturn}>
+              <ArrowLeft size={14} /> 返回{origin.name}详情
+            </button>
+          </>
+        ) : (
+          <p>指定标的后才运行研究。行情查看与公告、财务材料查询分别处理。</p>
+        )}
         <Badge>当前业务状态 · 独立于盘面日期</Badge>
       </div>
       <Panel title="个股研究" subtitle="检索并选择标的，点击运行后生成留存报告">

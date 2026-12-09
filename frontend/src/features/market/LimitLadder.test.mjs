@@ -24,12 +24,10 @@ export const Warnings=()=>null;`);
 const viewReact =
   encode(`import * as React from ${JSON.stringify(import.meta.resolve("react"))};
 export * from ${JSON.stringify(import.meta.resolve("react"))};
-let viewOverride=null;
 const stateOverrides=new Map();
 export const changes=[];
-export function setViewOverride(value){viewOverride=value;changes.length=0;}
 export function setStateOverride(initial,value){stateOverrides.set(initial,value);}
-export function useState(initial){const [value]=React.useState(initial==="height"&&viewOverride?viewOverride:stateOverrides.get(initial)??initial);return [value,(next)=>changes.push(next)];}`);
+export function useState(initial){const [value]=React.useState(stateOverrides.get(initial)??initial);return [value,(next)=>changes.push(next)];}`);
 const mainlineProbe = encode(`import {jsx} from ${JSON.stringify(runtime)};
 export const received=[];
 export default function Mainlines(props){received.push(props);return jsx('section',{className:'synthetic-mainline-probe',children:'合成重点视图入口'});}`);
@@ -99,6 +97,8 @@ const { default: LimitLadder } = await import(
 const { stockButtons, cutoffPickers } = await import(observedRuntime);
 const selected = [];
 const props = {
+  view: "height",
+  setView(value) { changes.push(value); },
   date: "2026-10-21",
   loading: false,
   error: "",
@@ -408,7 +408,11 @@ const otherGenerationMarkup = renderToStaticMarkup(
   }),
 );
 assert.doesNotMatch(otherGenerationMarkup, /data-board-tag="type:/);
-const { setViewOverride, setStateOverride, changes } = await import(viewReact);
+const { setStateOverride, changes } = await import(viewReact);
+function setViewOverride(view) {
+  props.view = view || "height";
+  changes.length = 0;
+}
 const { received } = await import(mainlineProbe);
 setViewOverride("mainlines");
 const focusMarkup = renderToStaticMarkup(

@@ -86,8 +86,10 @@ function MembershipChips({
 
 export default function Watchlist({
   onStock,
+  sectorsHref,
 }: {
   onStock: (id: string, navigation?: StockNavigation) => void;
+  sectorsHref: string;
 }) {
   const [query, setQuery] = useState("");
   const [source, setSource] = useState("all");
@@ -379,7 +381,7 @@ export default function Watchlist({
                   <span>从策略跟踪挑选</span>
                   <ArrowUpRight size={15} />
                 </a>
-                <a href="#sectors">
+                <a href={sectorsHref}>
                   <Layers3 size={17} />
                   <span>浏览行业与题材</span>
                   <ArrowUpRight size={15} />

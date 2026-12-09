@@ -89,6 +89,7 @@ export const routeTitles = Object.fromEntries(
 );
 export default function AppShell({
   route,
+  marketHref,
   onNavigate,
   date,
   onDate,
@@ -107,6 +108,7 @@ export default function AppShell({
   children,
 }: {
   route: string;
+  marketHref: string;
   onNavigate: (route: string) => void;
   date: string;
   onDate: (date: string) => void;
@@ -250,9 +252,17 @@ export default function AppShell({
       >
         <a
           className="brand brand--dreamer"
-          href="#market"
+          href={marketHref}
           aria-label="冒险的梦想家 · 返回盘面总览"
-          onClick={() => {
+          onClick={(event) => {
+            if (
+              event.metaKey ||
+              event.ctrlKey ||
+              event.altKey ||
+              event.shiftKey
+            )
+              return;
+            event.preventDefault();
             onNavigate("market");
             setMobileOpen(false);
           }}

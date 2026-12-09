@@ -440,6 +440,23 @@ assert.deepEqual(
   [`/instruments/${id}?as_of=${asOf}`],
   "header uses existing daily detail request only",
 );
+stateIndex = 0;
+periodSelection = null;
+requests.length = 0;
+const returned = renderToStaticMarkup(
+  jsx(Drawer, {
+    id,
+    asOf,
+    navigation,
+    noonSnapshotId: "noon-on-original-date",
+    initialView: { period: "W", date: "2026-10-22" },
+    onStep() {},
+    onClose() {},
+  }),
+);
+assert.match(returned, /data-test-chart-period="W" data-chart-cutoff="2026-10-22"/);
+assert.match(returned, /上一只股票.*2 \/ 3.*下一只股票/);
+assert.deepEqual(requests.filter(Boolean), [`/instruments/${id}?as_of=2026-10-22`]);
 console.log(
   "stock header: fixed real daily detail, dated older quote, unknown guards, D/W/M and raw/forward chart independence passed",
 );

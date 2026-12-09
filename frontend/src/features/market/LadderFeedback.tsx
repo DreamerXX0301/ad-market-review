@@ -173,6 +173,7 @@ export function LadderFeedbackOverview({
   date,
   snapshotId,
   compact = false,
+  emotionHref = "#emotion",
 }: {
   rows: Row[];
   firstBoardRows?: Row[];
@@ -180,6 +181,7 @@ export function LadderFeedbackOverview({
   date: string;
   snapshotId: unknown;
   compact?: boolean;
+  emotionHref?: string;
 }) {
   const summary = summarizeLadderFeedback(
     [...rows, ...firstBoardRows],
@@ -317,7 +319,7 @@ export function LadderFeedbackOverview({
         </p>
       )}
       {compact && (
-        <a className="ladder-feedback-detail-link" href="#emotion">
+        <a className="ladder-feedback-detail-link" href={emotionHref}>
           查看市场情绪中的连板明细 →
         </a>
       )}

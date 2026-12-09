@@ -3736,6 +3736,8 @@ export function CandleChart({
     </div>
   );
 }
+export type StockDrawerView = { date?: string; period: ChartPeriod };
+
 export function StockDrawer({
   id,
   asOf: openedAsOf,
@@ -3748,6 +3750,7 @@ export function StockDrawer({
   navigation,
   onStep,
   initialChartTool,
+  initialView,
   embedded = false,
 }: {
   id: string;
@@ -3756,11 +3759,12 @@ export function StockDrawer({
   noonSnapshotId?: string;
   intradaySnapshotId?: string;
   onClose: () => void;
-  onResearch?: (id: string) => void;
+  onResearch?: (id: string, name: string, view: StockDrawerView) => void;
   eventBaseline?: ChartEventBaseline;
   navigation?: StockNavigation;
   onStep?: (direction: -1 | 1) => void;
   initialChartTool?: StockChartTool;
+  initialView?: StockDrawerView;
   embedded?: boolean | "chart-first";
 }) {
   const chartFirst = embedded === "chart-first";
@@ -3776,16 +3780,20 @@ export function StockDrawer({
   const [periodSelection, setPeriodSelection] = useState<{
     id: string;
     value: ChartPeriod;
-  } | null>(null);
+  } | null>(initialView ? { id, value: initialView.period } : null);
   const [dateSelection, setDateSelection] = useState<{
     id: string;
     openedAsOf?: string;
     value: string;
-  } | null>(null);
+  } | null>(
+    initialView?.date ? { id, openedAsOf, value: initialView.date } : null,
+  );
   const marketDates = useContext(ChartMarketDatesContext);
   const availableChartDates = stockChartDates(marketDates, navigation, id);
   useEffect(() => {
-    setDateSelection(null);
+    setDateSelection((current) =>
+      current?.id === id && current.openedAsOf === openedAsOf ? current : null,
+    );
   }, [id, openedAsOf]);
   const chartDate =
     dateSelection?.id === id && dateSelection.openedAsOf === openedAsOf
@@ -4006,7 +4014,15 @@ export function StockDrawer({
             />
           )}
           {onResearch && (
-            <button className="btn" onClick={() => onResearch(id)}>
+            <button
+              className="btn"
+              onClick={() =>
+                onResearch(id, meta.name || position?.current.name || id, {
+                  date: asOf || latestMarketDate || detailData?.data_date,
+                  period: drawerPeriod,
+                })
+              }
+            >
               个股研究
             </button>
           )}

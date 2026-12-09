@@ -59,6 +59,7 @@ import EmotionDashboard, {
 import EmotionPageNavigation from "./EmotionPageNavigation";
 import MarketOutlook from "./MarketOutlook";
 import { outlookStocks } from "./marketOutlookPresentation";
+import type { LadderView } from "../../components/marketViewDate";
 import LimitLadder from "./LimitLadder";
 import TopicMembersDialog from "./TopicMembersDialog";
 import { latestMemberTopicCode } from "./topicMemberScope";
@@ -269,11 +270,13 @@ export function MarketOverview({
   bootstrap,
   onStock,
   indicesOnly = false,
+  emotionHref,
 }: {
   date: string;
   bootstrap: Row | null;
   onStock: (id: string, navigation?: StockNavigation) => void;
   indicesOnly?: boolean;
+  emotionHref: string;
 }) {
   const pageActive = usePageActive();
   const [selected, setSelected] = useState("000001.SH");
@@ -457,6 +460,7 @@ export function MarketOverview({
       {!indicesOnly && data && (
         <div {...intradayReadingProps("prior")}>
           <LadderFeedbackOverview
+            emotionHref={emotionHref}
             compact
             rows={data.feedback || []}
             firstBoardRows={data.first_board_feedback || []}
@@ -469,6 +473,7 @@ export function MarketOverview({
       {!indicesOnly && data?.broken_board_analysis && (
         <div {...intradayReadingProps("broken")}>
           <BrokenBoardSummary
+            emotionHref={emotionHref}
             data={data.broken_board_analysis}
             date={date}
             snapshotId={data.snapshot_id}
@@ -764,12 +769,16 @@ const pageDetails: Record<
 };
 export function MarketPage({
   route,
+  ladderView,
+  onLadderView,
   date,
   latestDate,
   prefetchDates,
   onStock,
 }: {
   route: string;
+  ladderView: LadderView;
+  onLadderView: (view: LadderView) => void;
   date: string;
   latestDate?: string;
   prefetchDates?: string[];
@@ -1026,6 +1035,8 @@ export function MarketPage({
   if (route === "ladder")
     return (
       <LimitLadder
+        view={ladderView}
+        setView={onLadderView}
         date={date}
         latestDate={latestDate}
         data={data}

@@ -37,12 +37,32 @@ export function completedReviewDate(
     : choice;
 }
 
-/** Keep an existing explicit review link consistent with a date change/reset. */
-export function updateReviewDateLink(hash: string, date?: string): string {
-  const [route, query = ""] = hash.replace(/^#/, "").split("?", 2);
-  const search = new URLSearchParams(query);
-  if (!usesCurrentDate(route) || !search.has("date")) return hash;
+export type LadderView = "height" | "theme" | "mainlines" | "nodes";
+
+export function linkedLadderView(hash: string): LadderView {
+  const [route, query] = hash.split("?", 2);
+  const view = route === "#ladder" && new URLSearchParams(query).get("view");
+  return view === "theme" || view === "mainlines" || view === "nodes"
+    ? view
+    : "height";
+}
+
+/** Only registered market routes share an explicitly selected date. */
+export function linkedMarketDate(hash: string, routes: ReadonlySet<string>) {
+  const [route, query] = hash.replace(/^#/, "").split("?", 2);
+  if (!routes.has(route === "flow" ? "sectors" : route || "market"))
+    return null;
+  const date = new URLSearchParams(query).get("date");
+  return date && isCalendarDate(date) ? date : null;
+}
+
+export function marketPageLink(
+  route: string,
+  date?: string,
+  view?: LadderView,
+) {
+  const search = new URLSearchParams();
   if (date) search.set("date", date);
-  else search.delete("date");
+  if (route === "ladder" && view && view !== "height") search.set("view", view);
   return `#${route}${search.size ? `?${search}` : ""}`;
 }

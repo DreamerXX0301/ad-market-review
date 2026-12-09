@@ -29,14 +29,16 @@ import {
   completedReviewDate,
   isIntradayReview,
   marketViewDate,
-  updateReviewDateLink,
+  linkedLadderView,
+  linkedMarketDate,
+  marketPageLink,
 } from "./components/marketViewDate";
-import type { MarketDateChoice } from "./components/marketViewDate";
+import type { LadderView, MarketDateChoice } from "./components/marketViewDate";
 import { Empty, ErrorBox, ToastContext, Loading, Panel } from "./components/UI";
 const StockDrawer = lazyView(() =>
   import("./components/Charts").then((m) => ({ default: m.StockDrawer })),
 );
-import type { ChartEventBaseline } from "./components/Charts";
+import type { ChartEventBaseline, StockDrawerView } from "./components/Charts";
 import {
   stockSelectionForOpen,
   stepStockSelection,
@@ -45,6 +47,7 @@ import {
 import type {
   StockChartTool,
   StockNavigation,
+  StockSelection,
 } from "./components/stockNavigation";
 const MarketOverview = lazyView(() =>
   import("./features/market/Market").then((m) => ({
@@ -61,11 +64,9 @@ const IntradayObservation = lazyView(
 const NoonReview = lazyView(() => import("./features/market/NoonReview"));
 const NewsEvents = lazyView(() => import("./features/market/NewsEvents"));
 const AuctionReview = lazyView(() => import("./features/market/AuctionReview"));
-import { auctionInitialDate } from "./features/market/auctionPresentation";
 import {
   noonCalendarDates,
   noonChartDate,
-  noonInitialDate,
   noonSectorSelection,
 } from "./features/market/noonPresentation";
 import {
@@ -86,6 +87,7 @@ const Backtests = lazyView(() => import("./features/backtests/Backtests"));
 const DataCenter = lazyView(() => import("./features/data/DataCenter"));
 const Sources = lazyView(() => import("./features/sources/Sources"));
 const Research = lazyView(() => import("./features/research/Research"));
+import type { ResearchOrigin } from "./features/research/Research";
 const AIHub = lazyView(() => import("./features/ai/AIHub"));
 import { upgradeChatLocation } from "./features/ai/aiNavigation";
 import ReadonlyPreviewBanner from "./components/ReadonlyPreviewBanner";
@@ -109,6 +111,21 @@ type SectorSelection = NonNullable<ReturnType<typeof globalSectorSelection>> & {
     noon_chart_as_of?: string;
     noon_members_snapshot_id?: string;
   };
+};
+type StockDetailSelection = StockSelection & {
+  noonSnapshotId?: string;
+  intradaySnapshotId?: string;
+  eventBaseline?: ChartEventBaseline;
+  initialView?: StockDrawerView;
+};
+
+type ResearchEntry = ResearchOrigin & {
+  visit: number;
+  route: string;
+  hash: string;
+  dateChoice: MarketDateChoice;
+  stock: StockDetailSelection;
+  sector: SectorSelection | null;
 };
 // Opening a stock drawer keeps the active market list's inputs unchanged.
 const MemoMarketPage = memo(MarketPage);
@@ -163,22 +180,14 @@ export default function App() {
   const [route, setRoute] = useState(currentRoute),
     [visited, setVisited] = useState<string[]>([currentRoute()]),
     [dateChoice, setDateChoice] = useState<MarketDateChoice>(() => {
-      const day =
-        auctionInitialDate(location.hash) ||
-        noonInitialDate(
-          location.hash.replace(/^#(?:intraday|news-events)(?=\?|$)/, "#noon"),
-        );
+      const day = linkedMarketDate(location.hash, marketRoutes);
       return day ? { date: day, mode: "manual" } : null;
     }),
-    [stock, setStock] = useState<{
-      id: string;
-      asOf?: string;
-      noonSnapshotId?: string;
-      intradaySnapshotId?: string;
-      eventBaseline?: ChartEventBaseline;
-      navigation?: StockNavigation;
-      initialChartTool?: StockChartTool;
-    } | null>(null),
+    [ladderView, setLadderView] = useState(() =>
+      linkedLadderView(location.hash),
+    ),
+    [stock, setStock] = useState<StockDetailSelection | null>(null),
+    [researchEntry, setResearchEntry] = useState<ResearchEntry | null>(null),
     [context, setContext] = useState<Record<string, Row>>({}),
     [sector, setSector] = useState<SectorSelection | null>(null),
     [theme, setTheme] = useState(readInitialTheme),
@@ -261,19 +270,35 @@ export default function App() {
     noonSectorDay,
     noonSectorDay,
   );
+  const pinnedDay = dateChoice?.mode === "manual" ? dateChoice.date : undefined;
   const setDate = useCallback((day: string) => {
     if (!isCalendarDate(day)) return;
     setDateChoice({ date: day, mode: "manual" });
-    const hash = updateReviewDateLink(location.hash, day);
-    if (hash !== location.hash)
-      window.history.replaceState(window.history.state, "", hash);
+    if (linkedMarketDate(location.hash, marketRoutes) === day) return;
+    const hash = marketPageLink(
+      currentRoute(),
+      day,
+      linkedLadderView(location.hash),
+    );
+    if (hash !== location.hash) location.hash = hash;
   }, []);
   const resetDate = useCallback(() => {
     setDateChoice(null);
-    const hash = updateReviewDateLink(location.hash);
-    if (hash !== location.hash)
-      window.history.replaceState(window.history.state, "", hash);
+    const hash = marketPageLink(
+      currentRoute(),
+      undefined,
+      linkedLadderView(location.hash),
+    );
+    if (hash !== location.hash) location.hash = hash;
   }, []);
+  const selectLadderView = useCallback(
+    (view: LadderView) => {
+      setLadderView(view);
+      const hash = marketPageLink("ladder", pinnedDay, view);
+      if (hash !== location.hash) location.hash = hash;
+    },
+    [pinnedDay],
+  );
   useEffect(() => {
     if (marketRoutes.has(route)) setTaskActivityReviewDate(date);
   }, [route, date]);
@@ -294,11 +319,15 @@ export default function App() {
       window.dispatchEvent(new Event("workbench-before-route"));
       if (ctx) setContext((v) => ({ ...v, [next]: ctx }));
       location.hash =
-        next === "core-observation" ? coreWorkspaceHash(coreDate) : next;
+        next === "core-observation"
+          ? coreWorkspaceHash(coreDate)
+          : marketRoutes.has(next)
+            ? marketPageLink(next, pinnedDay, ladderView)
+            : next;
       setRoute(next);
       setVisited((v) => (v.includes(next) ? v : [...v, next]));
     },
-    [coreDate],
+    [coreDate, pinnedDay, ladderView],
   );
   useEffect(() => {
     const update = () => setVisible(!document.hidden);
@@ -315,18 +344,23 @@ export default function App() {
         );
         setCoreDate(coreDay && isCalendarDate(coreDay) ? coreDay : "");
       }
-      const day =
-        auctionInitialDate(location.hash) ||
-        noonInitialDate(
-          location.hash.replace(/^#(?:intraday|news-events)(?=\?|$)/, "#noon"),
-        );
-      if (day) setDate(day);
+      if (marketRoutes.has(next)) {
+        const day = linkedMarketDate(location.hash, marketRoutes);
+        setDateChoice((choice) => {
+          if (day)
+            return choice?.mode === "manual" && choice.date === day
+              ? choice
+              : { date: day, mode: "manual" };
+          return choice?.mode === "result" ? choice : null;
+        });
+        if (next === "ladder") setLadderView(linkedLadderView(location.hash));
+      }
       setRoute(next);
       setVisited((v) => (v.includes(next) ? v : [...v, next]));
     };
     window.addEventListener("hashchange", f);
     return () => window.removeEventListener("hashchange", f);
-  }, [setDate]);
+  }, []);
   useEffect(() => {
     document.documentElement.dataset.theme = theme;
     persistTheme(theme);
@@ -678,6 +712,7 @@ export default function App() {
           <MarketOverview
             date={date}
             bootstrap={bootstrap.data}
+            emotionHref={marketPageLink("emotion", pinnedDay)}
             onStock={openStock}
             indicesOnly={key === "indices"}
           />
@@ -690,6 +725,8 @@ export default function App() {
         return (
           <MemoMarketPage
             route={key}
+            ladderView={ladderView}
+            onLadderView={selectLadderView}
             date={date}
             latestDate={bootstrap.data?.data_date}
             prefetchDates={bootstrap.data?.market_dates}
@@ -779,7 +816,12 @@ export default function App() {
       case "zodiac":
         return <Zodiac onStock={openStock} />;
       case "watchlist":
-        return <Watchlist onStock={openStock} />;
+        return (
+          <Watchlist
+            onStock={openStock}
+            sectorsHref={marketPageLink("sectors", pinnedDay)}
+          />
+        );
       case "backtest":
         return (
           <Backtests
@@ -790,7 +832,12 @@ export default function App() {
           />
         );
       case "data":
-        return <DataCenter initialTaskId={context.data?.task_id} />;
+        return (
+          <DataCenter
+            initialTaskId={context.data?.task_id}
+            noonHref={marketPageLink("noon", pinnedDay)}
+          />
+        );
       case "sources":
         return (
           <Sources
@@ -802,7 +849,17 @@ export default function App() {
       case "research":
         return (
           <Research
-            initialInstrumentId={context.research?.instrument_id}
+            key={researchEntry?.visit ?? 0}
+            origin={researchEntry}
+            onReturn={() => {
+              if (!researchEntry) return;
+              if (marketRoutes.has(researchEntry.route))
+                setDateChoice(researchEntry.dateChoice);
+              location.hash = researchEntry.hash;
+              setRoute(researchEntry.route);
+              setSector(researchEntry.sector);
+              setStock(researchEntry.stock);
+            }}
             onStock={(id, asOf) =>
               setStock(stockSelectionForOpen(id, undefined, asOf))
             }
@@ -818,6 +875,7 @@ export default function App() {
         <ToastContext.Provider value={notify}>
           <AppShell
             route={route}
+            marketHref={marketPageLink("market", pinnedDay)}
             onNavigate={navigate}
             date={date}
             onDate={setDate}
@@ -981,15 +1039,33 @@ export default function App() {
               eventBaseline={stock.eventBaseline}
               navigation={stock.navigation}
               initialChartTool={stock.initialChartTool}
+              initialView={stock.initialView}
               onStep={(direction) =>
                 setStock((current) =>
                   current ? stepStockSelection(current, direction) : null,
                 )
               }
               onClose={() => setStock(null)}
-              onResearch={(id) => {
+              onResearch={(id, name, view) => {
+                const originHash = location.hash || "#market";
+                setResearchEntry((last) => ({
+                  visit: (last?.visit ?? 0) + 1,
+                  instrumentId: id,
+                  name,
+                  label: stock.navigation?.label || routeTitles[route],
+                  observationDate:
+                    stock.navigation?.observationDate ||
+                    (marketRoutes.has(route) ? date : stock.navigation?.asOf),
+                  chartDate: view.date,
+                  route,
+                  hash: originHash,
+                  dateChoice,
+                  stock: { ...stock, initialView: view },
+                  sector,
+                }));
+                setSector(null);
                 setStock(null);
-                navigate("research", { instrument_id: id });
+                navigate("research");
               }}
             />
           )}

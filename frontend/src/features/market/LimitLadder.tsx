@@ -9,6 +9,7 @@ import {
   X,
 } from "lucide-react";
 import { usePageActive } from "../../lib/api";
+import type { LadderView } from "../../components/marketViewDate";
 import type { Row } from "../../lib/api";
 import type { StockNavigation } from "../../components/stockNavigation";
 import IntradayPageNavigation from "./IntradayPageNavigation";
@@ -372,6 +373,8 @@ function ClassificationSection({
 }
 
 export default function LimitLadder({
+  view,
+  setView,
   date,
   latestDate,
   data,
@@ -382,6 +385,8 @@ export default function LimitLadder({
 }: {
   date: string;
   latestDate?: string;
+  view: LadderView;
+  setView: (view: LadderView) => void;
   data: Row | null;
   loading: boolean;
   error: string;
@@ -392,9 +397,6 @@ export default function LimitLadder({
   const [query, setQuery] = useState("");
   const [selectedTopic, setSelectedTopic] = useState<LadderTopic | null>(null);
   const [memberTopic, setMemberTopic] = useState<Row | null>(null);
-  const [view, setView] = useState<"height" | "theme" | "mainlines" | "nodes">(
-    "height",
-  );
   const [rawTopicsOpen, setRawTopicsOpen] = useState(false);
   const [sort, setSort] = useState<MarketSort>({
     key: "first_limit_time",

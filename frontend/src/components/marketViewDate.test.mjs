@@ -356,6 +356,69 @@ render();
 assert.equal(location.hash, "#intraday");
 assert.equal(shell().date, "2026-10-30");
 assert.ok(elements(tree).some((node) => node.type === "page" && node.props.date === "2026-10-30"), "intraday loads before the daily close is published");
+// On browser traversal, the destination URL owns the date and the ladder view.
+const goToHash = (hash) => {
+  location.hash = hash;
+  window.dispatchEvent(new Event("hashchange"));
+  render();
+};
+const ladderPage = () =>
+  elements(tree).find((item) => item.props.route === "ladder" && item.props.onLadderView).props;
+for (const route of routes) {
+  reset(`#${route}?date=2026-10-28`);
+  assert.equal(shell().date, "2026-10-28", `refresh pins the date on ${route}`);
+  assert.equal(shell().marketHref, "#market?date=2026-10-28");
+}
+reset("#market");
+shell().onDate("2026-10-28");
+render();
+assert.equal(location.hash, "#market?date=2026-10-28");
+navigate("ladder");
+assert.equal(location.hash, "#ladder?date=2026-10-28");
+ladderPage().onLadderView("mainlines");
+render();
+const historicalMainlines = location.hash;
+assert.equal(historicalMainlines, "#ladder?date=2026-10-28&view=mainlines");
+reset(historicalMainlines);
+assert.equal(ladderPage().ladderView, "mainlines");
+assert.equal(shell().date, "2026-10-28");
+navigate("strategy");
+assert.doesNotMatch(location.hash, /date=|view=/);
+navigate("ladder");
+assert.equal(location.hash, historicalMainlines);
+shell().onDate("2026-10-27");
+render();
+assert.equal(location.hash, "#ladder?date=2026-10-27&view=mainlines");
+goToHash(historicalMainlines);
+assert.equal(shell().date, "2026-10-28");
+goToHash("#ladder");
+assert.equal(ladderPage().ladderView, "height");
+assert.equal(shell().dateFixed, false);
+goToHash(historicalMainlines);
+assert.equal(ladderPage().ladderView, "mainlines");
+shell().onResetDate();
+render();
+assert.equal(location.hash, "#ladder?view=mainlines");
+reset(location.hash);
+assert.equal(shell().dateFixed, false);
+assert.equal(ladderPage().ladderView, "mainlines");
+reset("#ladder?date=2026-02-30&view=unrecognized");
+assert.equal(shell().dateFixed, false);
+assert.equal(ladderPage().ladderView, "height");
+reset("#tracking?date=2026-10-28");
+assert.equal(navigate("market").dateFixed, false);
+const evidenceHash =
+  "#intraday?date=2026-10-28&mainline_date=2026-10-28&slot=close&snapshot_id=test&topic=group&round_id=1&event=evidence";
+goToHash(evidenceHash);
+shell().onDate("2026-10-28");
+render();
+assert.equal(location.hash, evidenceHash, "reselecting the same day preserves its original evidence");
+shell().onDate("2026-10-27");
+render();
+assert.equal(location.hash, "#intraday?date=2026-10-27", "another day cannot inherit an evidence snapshot");
+goToHash(evidenceHash);
+assert.equal(shell().date, "2026-10-28");
+assert.equal(location.hash, evidenceHash);
 reset("#news-events?date=2026-10-28");
 assert.equal(shell().date, "2026-10-28", "news uses the explicit shared date");
 assert.equal(navigate("market").date, "2026-10-28", "news history survives switching market pages");
@@ -636,3 +699,43 @@ assert.equal(corePage().fixedDate, false);
 console.log(
   "App date navigation: automatic today/latest, pinned history, deep links, publication, task completion, midnight and visible notices passed",
 );
+
+// A new explicit stock entry resets the retained research form, even when the
+// same symbol was launched last time. Sidebar navigation keeps the form key.
+reset("#sectors");
+shell().onDate("2026-10-28");
+render();
+const sourceHash = location.hash;
+const memberList = {
+  source: "members",
+  scopeKey: "selected-day-members",
+  label: "选择日成员",
+  asOf: "2026-10-28",
+  items: [{ id: "000001.SZ" }, { id: "603366.SH" }],
+};
+const sectorPage = elements(tree).find((node) => node.props.route === "sectors" && node.type === "page");
+sectorPage.props.onStock("603366.SH", memberList);
+render();
+const chartView = { date: "2026-10-27", period: "W" };
+stockDrawer().onResearch("603366.SH", "样本股", chartView);
+render();
+const researchPage = () =>
+  elements(tree).find((node) => node.type === "page" && node.props.origin);
+const firstVisit = researchPage().key;
+assert.equal(researchPage().props.origin.instrumentId, "603366.SH");
+assert.equal(researchPage().props.origin.observationDate, "2026-10-28");
+assert.equal(researchPage().props.origin.chartDate, chartView.date);
+navigate("tracking");
+navigate("research");
+assert.equal(researchPage().key, firstVisit);
+researchPage().props.onReturn();
+render();
+assert.equal(location.hash, sourceHash);
+assert.equal(shell().route, "sectors");
+assert.equal(shell().date, memberList.asOf);
+assert.equal(stockDrawer().navigation, memberList);
+assert.deepEqual(stockDrawer().initialView, chartView);
+stockDrawer().onResearch("603366.SH", "样本股", chartView);
+render();
+assert.notEqual(researchPage().key, firstVisit);
+assert.equal(researchPage().props.origin.instrumentId, "603366.SH");
