@@ -13,8 +13,7 @@
 .node-replay-labels,
 .node-replay-dates,
 .node-replay-dates > div,
-.node-replay-controls,
-.node-replay-controls label {
+.node-replay-controls {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
@@ -35,7 +34,7 @@
   margin: 0 auto 0 3px;
 }
 .node-replay-dates dt,
-.node-replay-controls label,
+.node-replay-cutoff-label,
 .node-replay-note {
   color: var(--workbench-type-muted, var(--muted));
   font-size: var(--workbench-type-label, 11px);
@@ -48,16 +47,12 @@
   font-weight: 600;
 }
 .node-replay-controls {
+  gap: 6px;
   padding-top: 8px;
   border-top: 1px solid var(--border-soft);
 }
-.node-replay-controls,
-.node-replay-controls label {
-  gap: 6px;
-}
-.node-replay-controls input {
-  min-height: 28px;
-  padding: 3px 6px;
+.node-replay-controls > .date-picker {
+  width: auto;
 }
 .node-replay-note {
   margin: 0;

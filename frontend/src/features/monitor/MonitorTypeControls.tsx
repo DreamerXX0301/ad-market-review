@@ -114,8 +114,15 @@ export function MonitorTypeFilter({
   const counted = validCounts
     ? types.map((item) => ({ ...item, count: counts[item.key] ?? 0 }))
     : types;
-  const options =
-    domain === "event"
+  const allOption = {
+    key: "all",
+    label: domain === "event" ? "全天留档" : "全部",
+    tone: "neutral",
+    count: counted.reduce((total, item) => total + item.count, 0),
+  };
+  const options = [
+    allOption,
+    ...(domain === "event"
       ? MONITOR_SIGNAL_FILTERS.map((item) => ({
           ...item,
           count:
@@ -132,18 +139,10 @@ export function MonitorTypeFilter({
             item.count > 0 ||
             value === item.key,
         )
-      : [
-          {
-            key: "all",
-            label: "全部",
-            tone: "neutral",
-            count: counted.reduce((total, item) => total + item.count, 0),
-          },
-          ...counted.filter(
-            (item) =>
-              domain !== "stock" || item.count > 0 || item.key === value,
-          ),
-        ];
+      : counted.filter(
+          (item) => domain !== "stock" || item.count > 0 || item.key === value,
+        )),
+  ];
   return (
     <div className="monitor-type-filter" role="group" aria-label={label}>
       <div className="monitor-type-filter-heading">

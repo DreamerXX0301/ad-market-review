@@ -43,6 +43,7 @@ export default function DatePicker({
   onShortcut,
   shortcutActive = false,
   selectCurrent = false,
+  clearable = false,
 }: {
   value: string;
   onChange: (date: string) => void;
@@ -59,6 +60,7 @@ export default function DatePicker({
   onShortcut?: () => void;
   shortcutActive?: boolean;
   selectCurrent?: boolean;
+  clearable?: boolean;
 }) {
   // Calendar convenience only; it never declares market data available today.
   const today = new Date();
@@ -490,9 +492,23 @@ export default function DatePicker({
                   ? "灰色日期不可选"
                   : "方向键移动 · PageUp/Down切换月份"}
                 <small>
-                  {model.min} 至 {model.max}
+                  {model.min === "0001-01-01"
+                    ? `截至 ${model.max}`
+                    : `${model.min} 至 ${model.max}`}
                 </small>
               </span>
+              {clearable && value && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (!open || !triggerActive()) return close();
+                    onChange("");
+                    close(true);
+                  }}
+                >
+                  清除日期
+                </button>
+              )}
               {shortcut && (
                 <button
                   type="button"

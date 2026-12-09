@@ -88,6 +88,7 @@ const modules = {
   react: hooks,
   "../../lib/api": api,
   "../../components/UI": ui,
+  "../../components/DatePicker": encode("export default function DatePicker(){return null;}"),
   "../../lib/format": format,
   "../../components/stockNavigation": navigation,
   "../../components/CopyStockCode": encode(`import{jsx}from ${JSON.stringify(runtime)};export default function Copy({code}){return jsx('button',{'aria-label':'复制六位代码 '+code,children:code});}`),
@@ -112,6 +113,7 @@ for (const name of ["monitorTypes", "MonitorTypeControls", "MonitorCloseFacts", 
   modules[`./${name}`] = encode(linkImports(code));
 }
 const { MonitorSetupFilter, MonitorTypeFilter } = await import(modules["./MonitorTypeControls"]);
+const { default: DatePicker } = await import(modules["../../components/DatePicker"]);
 const { MonitorSignalPrice } = await import(modules["./MonitorTodayChange"]);
 source = linkImports(source);
 const {
@@ -727,6 +729,21 @@ try {
     state.tables.at(-1).rows.map((row) => row.event_id),
     [eventB.event_id],
   );
+  button(result.tree, "重置筛选").props.onClick();
+  result = render();
+  const metricPicker = label => find(result.tree, node => node.type === DatePicker && node.props.ariaLabel === label);
+  find(result.tree, node => node.props["aria-label"] === "筛选指标").props.onChange({ target: { value: "last_limit_up_date" } });
+  result = render();
+  metricPicker("最近涨停起始日期").props.onChange(chartDay);
+  result = render();
+  assert.equal(metricPicker("最近涨停截至日期").props.min, chartDay);
+  metricPicker("最近涨停截至日期").props.onChange(day);
+  result = render();
+  assert.equal(metricPicker("最近涨停起始日期").props.max, day);
+  assert.equal(metricPicker("最近涨停起始日期").props.clearable, true);
+  metricPicker("最近涨停起始日期").props.onChange("");
+  result = render();
+  assert.equal(metricPicker("最近涨停截至日期").props.value, day, "clearing one date boundary preserves the other");
   button(result.tree, "重置筛选").props.onClick();
   result = render();
   const factsCell = state.tables
@@ -1436,7 +1453,7 @@ try {
   button(result.tree,"重置筛选").props.onClick();
   result=render();
   assert.equal(originControl(result.tree).props.value, "all");
-  assert.equal(find(result.tree,node=>node.type===MonitorTypeFilter&&node.props.domain==="event").props.value,"active_strength");
+  assert.equal(find(result.tree,node=>node.type===MonitorTypeFilter&&node.props.domain==="event").props.value,"all");
   find(result.tree,node=>node.type===MonitorTypeFilter&&node.props.domain==="event").props.onChange("unknown");
   state.data[eventPath + "&type=unknown"] = { ...state.data[eventPath],
     type:"unknown",filtered_total:0,filtered_unread_count:0,items:[] };
@@ -1512,8 +1529,13 @@ try {
     filtered_total: 3, filtered_unread_count: 3, items: [touch, risk, faded] };
   result = render();
   const listingBoard = () => find(result.tree, node => node.props["aria-label"] === "筛选股票板型");
-  assert.equal(listingBoard().props.value, "main", "normal entry starts with the main-board filter");
-  assert.deepEqual(state.groupProps.rows.map(row => row.event_id), [rebound.event_id], "default board restricts displayed reminders, not the saved pool");
+  assert.equal(listingBoard().props.value, "all", "normal reminders entry includes every board");
+  const eventTypes = () => find(result.tree, node => node.type === MonitorTypeFilter && node.props.domain === "event");
+  assert.equal(eventTypes().props.value, "all");
+  assert.deepEqual(state.groupProps.rows.map(row => row.event_id), [rebound, breakout, touch, risk, faded].map(row => row.event_id));
+  assert.equal(find(eventTypes().type(eventTypes().props), node => node.props["aria-label"] === "全天留档（5）").props["aria-pressed"], true);
+  eventTypes().props.onChange("active_strength");
+  result = render();
   assert.deepEqual(
     walk(listingBoard(), node => node.type === "option").map(node => node.props.value),
     ["all", "main", "chinext", "star", "beijing", "unknown"],
@@ -1603,18 +1625,21 @@ try {
   };
   state.data[overviewPath] = overnight;
   state.data[revisionPath] = { date: nextDay, revision: overnight.revision };
-  const currentEvents = `/intraday-monitor/events?date=${nextDay}&scope=day&type=active_strength`;
+  const currentEvents = `/intraday-monitor/events?date=${nextDay}&scope=day`;
   state.data[currentEvents] = {
-    ...state.data[strengthPath], date: nextDay, items: [], total: 0, filtered_total: 0,
+    ...state.data[eventPath], date: nextDay, items: [], total: 0, filtered_total: 0,
   };
   result = render();
-  const reminderDate = () => find(result.tree, node => node.type === "input" && node.props.type === "date");
+  const reminderDate = () => find(result.tree, node => node.type === DatePicker && node.props.ariaLabel === "提醒日期");
+  assert.equal(reminderDate().props.max, nextDay);
+  assert.equal(reminderDate().props.allowedDates, undefined, "an archive day can be selected without a known market snapshot");
+  assert.equal(reminderDate().props.selectCurrent, true);
   assert.equal(reminderDate().props.value, day);
   assert.match(result.html, /最近留档 · 只读/);
   assert.equal(state.groupProps.onMarkRead, undefined);
   assert.ok(state.groupProps.rows.some(row => row.event_id === faded.event_id), "the archive initially includes saved pressure alerts that were no longer active");
 
-  reminderDate().props.onChange({ target: { value: nextDay } });
+  reminderDate().props.onChange(nextDay);
   result = render();
   assert.equal(reminderDate().props.value, nextDay);
   assert.ok(state.readPaths.includes(currentEvents));
@@ -1623,7 +1648,7 @@ try {
   result = render();
   assert.equal(reminderDate().props.value, day);
 
-  reminderDate().props.onChange({ target: { value: historicalDate } });
+  reminderDate().props.onChange(historicalDate);
   state.data[overviewPath] = { ...overnight, default_event_date: nextDay, revision: "market-open" };
   state.data[revisionPath] = { date: nextDay, revision: "market-open" };
   result = render();
@@ -1633,12 +1658,39 @@ try {
   assert.equal(reminderDate().props.value, nextDay);
   assert.doesNotMatch(result.html, /最近留档 · 只读/);
 
-  reminderDate().props.onChange({ target: { value: historicalDate } });
+  reminderDate().props.onChange(historicalDate);
   result = render();
-  reminderDate().props.onChange({ target: { value: nextDay } });
+  reminderDate().props.onChange(nextDay);
   result = render();
   assert.match(globalThis.window.location.search, new RegExp(`monitor_date=${nextDay}`));
   assert.ok(button(result.tree, "跟随默认日期"), "an explicit selection of the current date is also pinned");
+
+  // A saved trigger remains visible on the service date even when the closing
+  // sample cannot confirm that it still holds.
+  reset();
+  windowListeners.clear();
+  globalThis.window.location = { search: "", pathname: "/", hash: "#monitor" };
+  state.data[overviewPath] = { ...overview, last_batch: {
+    trade_date: day, slot_key: "15:00", status: "partial", valid_count: 1,
+  }};
+  state.data[eventPath] = {
+    ...state.data[eventPath], date: day, type: null, items: [pending],
+    total: 1, filtered_total: 1, type_counts: { breakout_pullback: 1 },
+    signal_counts: { active_strength: 0, breakout_only: 0, support_only: 0, faded_or_weak: 0 },
+  };
+  state.data[strengthPath] = { ...state.data[eventPath], type: "active_strength", items: [], filtered_total: 0 };
+  result = render();
+  assert.equal(eventTypes().props.value, "all");
+  assert.deepEqual(state.groupProps.rows.map(row => row.event_id), [pending.event_id]);
+  assert.match(eventTypes().props.scopeLabel, /截至 15:00 收盘采样/);
+  const closingChip = label => find(eventTypes().type(eventTypes().props), node => node.props["aria-label"] === label);
+  closingChip("当前确认（0）").props.onClick();
+  result = render();
+  assert.deepEqual(state.groupProps.rows, []);
+  assert.match(state.groupProps.emptyDescription, /当天共留档 1 条/);
+  closingChip("全天留档（1）").props.onClick();
+  result = render();
+  assert.deepEqual(state.groupProps.rows.map(row => row.event_id), [pending.event_id]);
 
   console.log(
     "intraday monitor: saved-read polling, date isolation, published chart navigation, multi-source evidence, explicit read mutation and revision-confirmed settings passed",

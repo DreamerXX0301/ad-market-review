@@ -10,8 +10,8 @@ const runtime = import.meta.resolve("react/jsx-runtime");
 const observedRuntime =
   encode(`import {jsx as originalJsx,jsxs as originalJsxs} from ${JSON.stringify(runtime)};
 export {Fragment} from ${JSON.stringify(runtime)};
-export const stockButtons=[],conceptButtons=[];
-function observe(type,props){if(type==='button'&&props.className==='ladder-stock-identity')stockButtons.push(props);if(type==='button'&&props.children?.[0]?.props?.children?.startsWith?.('合成数量测试'))conceptButtons.push(props);}
+export const stockButtons=[],conceptButtons=[],cutoffPickers=[];
+function observe(type,props){if(props.ariaLabel==='反馈截止日')cutoffPickers.push(props);if(type==='button'&&props.className==='ladder-stock-identity')stockButtons.push(props);if(type==='button'&&props.children?.[0]?.props?.children?.startsWith?.('合成数量测试'))conceptButtons.push(props);}
 export function jsx(type,props,key){observe(type,props);return originalJsx(type,props,key);}
 export function jsxs(type,props,key){observe(type,props);return originalJsxs(type,props,key);}`);
 const ui = encode(`import {jsx} from ${JSON.stringify(runtime)};
@@ -96,7 +96,7 @@ async function moduleUrl(path) {
 const { default: LimitLadder } = await import(
   await moduleUrl(new URL("./LimitLadder.tsx", import.meta.url))
 );
-const { stockButtons } = await import(observedRuntime);
+const { stockButtons, cutoffPickers } = await import(observedRuntime);
 const selected = [];
 const props = {
   date: "2026-10-21",
@@ -602,18 +602,48 @@ const replayFixture = {
 };
 setReplay(replayFixture);
 setViewOverride("nodes");
+const { ChartMarketDatesContext } = await import(
+  await moduleUrl(
+    new URL("../../components/MarketDatePicker.tsx", import.meta.url),
+  )
+);
+const retainedSessions = ["2026-10-20", props.date, "2026-10-23", "2026-10-26"];
 const replayMarkup = renderToStaticMarkup(
-  createElement(LimitLadder, {
-    ...props,
-    loading: true,
-    data: null,
-  }),
+  createElement(
+    ChartMarketDatesContext.Provider,
+    { value: retainedSessions },
+    createElement(LimitLadder, {
+      ...props,
+      loading: true,
+      data: null,
+    }),
+  ),
 ).replaceAll(/<!--[^]*?-->/g, "");
 assert.equal(
   replayPaths.at(-1),
   "/market/ladder/nodes?date=2026-10-21&as_of=2026-10-21",
 );
 assert.match(replayMarkup, /aria-pressed="true" class="active">节点回放/);
+const cutoff = cutoffPickers.at(-1);
+assert.equal(cutoff.value, props.date);
+assert.equal(cutoff.min, props.date);
+assert.equal(cutoff.max, "2026-10-23");
+assert.deepEqual(cutoff.allowedDates, retainedSessions);
+assert.equal(cutoff.clearable, true);
+assert.match(
+  replayMarkup,
+  /aria-label="反馈截止日：2026-10-21" aria-haspopup="dialog"/,
+);
+const readsBeforeSelecting = replayPaths.length;
+cutoff.onChange("2026-10-23");
+assert.equal(changes.at(-1), "2026-10-23");
+assert.equal(
+  replayPaths.length,
+  readsBeforeSelecting,
+  "selecting a cutoff edits the draft until Apply",
+);
+cutoff.onChange("");
+assert.equal(changes.at(-1), "", "the optional draft can still be cleared");
 assert.match(replayMarkup, /普通主板（10%）/);
 assert.deepEqual(
   [

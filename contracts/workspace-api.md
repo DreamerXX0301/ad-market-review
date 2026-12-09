@@ -438,13 +438,13 @@ PUT保留完整`noon/after_close={enabled,time}`与可选`expected_revision`；�
 
 `GET /watchlist/bell-summary`（`version=bell-opportunity-summary-v1`）在单个 SQLite 只读事务读取上海当天 `date`。盘中确认须有 v4 的 `pressure_breakout/breakout_pullback` 及其冻结回执。普通支撑、核心观察竞价与仅有五分钟价格条件的观察留在原页面。保留 `monitor_enabled/core_sampling_enabled/core_health/core_stream_id`；`monitor_batch` 返回最近批次时隙、状态、有效数和原因，可区别未采样、采样缺口和零确认。
 
-`stock_total/unread_stock_count/unread_stock_ids` 按 `date + instrument_id` 聚合当前仍有效的确认，未读为 `last_seen_at_ms>read_at_ms`。已回落或保持待核验的 v4 确认可查看原记录及读状态。完整 `observed_stock_ids` 包括当日曾确认的股票，用于会话去重。最多返回 20 个 `stock_items`，按未读、仍确认、`latest_at_ms` 降序和证券 ID 升序排列，`record_stock_total` 表示包括历史状态的股票数。每股含 `confirmed`、信号、证据来源与逐条已读凭据。浏览器同一标签页会话保存当日已见证券 ID，首读、恢复可见、换日或换提醒流时建立基线；同日已见 ID 随重载和换提醒流保留。后续首次确认且仍未读的股票在 60 秒内合并为一条可关闭的页内消息，声音默认关闭。
+`stock_total/unread_stock_count/unread_stock_ids` 按 `date + instrument_id` 聚合当前仍有效的确认，未读为 `last_seen_at_ms>read_at_ms`。已回落或保持待核验的 v4 确认可查看原记录及读状态。完整 `observed_stock_ids` 包括当日曾确认的股票，用于会话去重。最多返回 20 个 `stock_items`，按留档未读、仍确认、`latest_at_ms` 降序和证券 ID 升序排列。`record_stock_total` 为当天曾确认的股票数，`record_unread_stock_count` 为其中至少有一条未读回执的股票数，含仍确认、已回落和待核验。铃铛角标取全量留档未读数。每股含 `confirmed`、信号、证据来源与逐条已读凭据。浏览器同一标签页会话保存当日已见证券 ID，首读、恢复可见、换日或换提醒流时建立基线；同日已见 ID 随重载和换提醒流保留。后续首次确认且仍未读的股票在 60 秒内合并为一条可关闭的页内消息，声音默认关闭。
 
-「回看历史记录」进入盘中监控的指定日只读留档。历史日期和记录不参与铃铛当前计数，历史页面无已读写入操作。
+「查看当日全部提醒」按铃铛所示日期进入盘中监控，点击股票时同时定位该股。往期交易日使用只读留档。
 
 当盘中监控默认展示旧交易日且该日有留存提醒时，`monitor_archive` 提供 `{date,event_count,stock_count,stocks}`，按证券去重，预览最近最多五只股票的代码、名称、提醒数和类型名称。铃铛显示独立的留档角标，支持打开全日或指定股原记录。当前 `date` 和未读字段仍对应服务日，留档不用于已读提交、页内提示或声音。
 
-`POST /watchlist/bell-read` 接收 `monitor_events` 事件 ID 到已查看的 `last_seen_at_ms` 映射；确认后的回落记录也可按原令牌显式已读。继续接受旧客户端已取得的 `core_event_ids`。另支持 `{"scope":"all_today","date":"YYYY-MM-DD"}`，确认写事务开始时该日全部当前确认，包括二十只预览以外的记录。服务日期变化返回 409。请求均使用有写入门禁的短事务，返回 `updated/stale/missing/already_read`，单位为事件。
+`POST /watchlist/bell-read` 接收 `monitor_events` 事件 ID 到已查看的 `last_seen_at_ms` 映射；确认后的回落记录也可按原令牌显式已读。继续接受旧客户端已取得的 `core_event_ids`。铃铛「全部标已读」提交 `{"scope":"all_day_records","date":"YYYY-MM-DD"}`，确认写事务开始时当日全部有 v4 冻结确认回执的未读记录，含预览外、已回落及待核验记录。旧客户端的 `all_today` 范围继续对应当天仍有效的确认。服务日期变化返回 409。请求均使用有写入门禁的短事务，返回 `updated/stale/missing/already_read`，单位为事件。
 
 `GET /watchlist/line-alerts/summary` 为「盘后日报」。保留 `business_date/total/limit=5/items`，旧 `items` 包含最新五条事件的 ID、证券名称代码、规则、状态、标题、交易日和创建时间。新增 `stock_total` 以及最近 20 只的 `stock_items`，合并业务日内已保存的手动画线与自动量价提醒。每股含 `instrument_id/code/name/event_count/latest_at_ms/sources/rules`，规则按来源、规则和标题去重。另查同日个股跟踪事件，`tracking_digest` 按下述类别分别返回去重 `_stocks` 和 `_rounds` 数量：
 

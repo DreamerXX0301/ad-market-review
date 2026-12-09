@@ -155,7 +155,7 @@ def _confirmation_stocks(c, day, observed):
         if unread:
             stock['ack_tokens']['monitor_events'][row['event_id']] = row['last_seen_at_ms']
         stock['signals'].append(row)
-    ordered = sorted(stocks.values(), key=lambda row: (not row['unread'], not row['confirmed'],
+    ordered = sorted(stocks.values(), key=lambda row: (not row['ack_tokens']['monitor_events'], not row['confirmed'],
                                                       -row['latest_at_ms'], row['instrument_id']))
     visible = ordered[:STOCK_LIMIT]
     views = {item['event_id']: item for item in monitor._event_views(c, [
@@ -191,6 +191,7 @@ def bell_summary():
     return {'version': BELL_VERSION, 'date': day, 'unread_stock_count': len(unread_ids),
             'unread_stock_ids': unread_ids, 'observed_stock_ids': [row['instrument_id'] for row in groups],
             'stock_total': sum(row['confirmed'] for row in groups), 'record_stock_total': len(groups),
+            'record_unread_stock_count': sum(bool(row['ack_tokens']['monitor_events']) for row in groups),
             'stock_items': groups[:STOCK_LIMIT], 'monitor_batch': dict(batch) if batch else None,
             'monitor_archive': archive,
             'monitor_enabled': enabled, 'core_sampling_enabled': health['enabled'], 'core_health': health,
@@ -259,7 +260,8 @@ def _read_selected(c, predicate, args, core_ready, versions, core_ids):
 def bell_read(payload):
     all_today = 'scope' in payload
     if all_today:
-        if set(payload) != {'scope', 'date'} or payload['scope'] != 'all_today' or not monitor._day(payload['date']):
+        if (set(payload) != {'scope', 'date'} or payload['scope'] not in ('all_today', 'all_day_records')
+                or not monitor._day(payload['date'])):
             raise HTTPException(422, '全部已读需明确指定当日日期')
     else:
         versions, core_ids = _read_tokens(payload)
@@ -274,8 +276,13 @@ def bell_read(payload):
         predicate, args = monitor._event_where(day, 'strength')
         if not all_today:
             return _read_selected(c, predicate, args, core_ready, versions, core_ids)
-        statuses = monitor._signal_statuses(c, day, observed)
-        predicate, args = monitor._event_where(day, 'active_strength', statuses)
+        if payload['scope'] == 'all_day_records':
+            confirmed_ids = set()
+            monitor._signal_statuses(c, day, observed, confirmed_ids=confirmed_ids)
+            predicate, args = 'event_id IN (SELECT value FROM json_each(?))', [dumps(sorted(confirmed_ids))]
+        else:
+            statuses = monitor._signal_statuses(c, day, observed)
+            predicate, args = monitor._event_where(day, 'active_strength', statuses)
         updated = c.execute(f'''UPDATE intraday_monitor_event SET read_at_ms=last_seen_at_ms
             WHERE {predicate} AND read_at_ms<last_seen_at_ms''', args).rowcount
         return dict(updated=updated, stale=0, missing=0, already_read=0)

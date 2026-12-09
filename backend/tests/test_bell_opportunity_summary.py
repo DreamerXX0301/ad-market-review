@@ -135,6 +135,33 @@ def test_shared_stock_dedup_keeps_confirmed_sources_and_excludes_price_only_and_
     assert read(client, core_event_ids=[core_id])['updated'] == 1
 
 
+def test_unread_day_records_include_faded_and_pending_stocks_beyond_the_preview(bell):
+    _, client = bell
+    with core.connect() as c:
+        for index in range(21):
+            monitor_event(c, f'faded-{index}', symbol=f'{600100 + index}.SH', status='faded')
+        monitor_event(c, 'pending', status='pending')
+        monitor_event(c, 'same-stock', kind='breakout_pullback', status='pending')
+        monitor_event(c, 'previously-read', symbol=OTHER, read=STAMP)
+        monitor_event(c, 'unrelated-risk', kind='pressure_fallback')
+        monitor_event(c, 'old-receipt', day=OLDER)
+        monitor_event(c, 'legacy', version=intraday_monitor.LEGACY_RULES_VERSION)
+    summary = client.get(SUMMARY).json()
+    assert summary['stock_total'] == 1 and summary['unread_stock_ids'] == []
+    assert summary['record_stock_total'] == 23 and summary['record_unread_stock_count'] == 22
+    assert len(summary['stock_items']) == 20
+    assert all(row['ack_tokens']['monitor_events'] for row in summary['stock_items'])
+    assert client.post(READ, json={'scope': 'all_day_records', 'date': OLDER}).status_code == 409
+    assert read(client, scope='all_today', date=TODAY)['updated'] == 0
+    assert read(client, scope='all_day_records', date=TODAY)['updated'] == 23
+    assert read(client, scope='all_day_records', date=TODAY)['updated'] == 0
+    result = client.get(SUMMARY).json()
+    assert result['record_stock_total'] == 23 and result['record_unread_stock_count'] == 0
+    with core.connect() as c:
+        assert {row[0] for row in c.execute('SELECT event_id FROM intraday_monitor_event WHERE read_at_ms=0')} == {
+            'unrelated-risk', 'old-receipt', 'legacy'}
+
+
 def test_preopen_archive_preview_is_separate_from_live_unread_and_acknowledgements(bell, monkeypatch):
     _, client = bell
     at = [datetime.fromtimestamp(STAMP / 1000, CHINA).replace(hour=0)]

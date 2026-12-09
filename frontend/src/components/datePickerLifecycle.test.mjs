@@ -399,6 +399,14 @@ assert.equal(
   "a hidden page's stale portal cannot reset the shared date",
 );
 mutate("hidden", false);
+props = { ...props, clearable: true, shortcut: undefined };
+render();
+open();
+const clearDate = nodes(tree, node => node.type === "button" && node.props.children === "清除日期")[0];
+clearDate.props.onClick();
+render();
+assert.equal(changes.at(-1), "", "clearing an optional date removes its bound");
+assert.equal(isOpen(), false);
 for (const hook of hooks) hook.cleanup?.();
 assert.equal(observers.size, 0);
 assert.equal(

@@ -102,6 +102,17 @@
   padding-block: 10px;
   gap: 10px;
 }
+.intraday-monitor-date > span {
+  color: var(--muted);
+  font-size: var(--workbench-type-label, 12px);
+}
+.intraday-monitor-date > .date-picker {
+  width: auto;
+}
+.intraday-monitor-date .date-picker-trigger,
+.intraday-monitor-filter-controls .date-picker-trigger {
+  height: 36px;
+}
 .intraday-monitor-topic-selection {
   display: inline-flex;
   flex-wrap: wrap;

@@ -28,7 +28,7 @@ type Tokens = {
   monitor_events: Record<string, number>;
   core_event_ids: string[];
 };
-type ReadRequest = Tokens | { scope: "all_today"; date: string };
+type ReadRequest = Tokens | { scope: "all_day_records"; date: string };
 type Stock = { instrument_id: string; name: string; code: string };
 type Opportunity = Stock & {
   unread: boolean;
@@ -59,6 +59,7 @@ type BellSummary = {
   observed_stock_ids?: string[];
   stock_total: number;
   record_stock_total?: number;
+  record_unread_stock_count?: number;
   monitor_batch?: {
     slot_key: string;
     status: string;
@@ -94,6 +95,11 @@ type DailySummary = {
 const sources = {
   core_observation: "核心观察",
   intraday_monitor: "盘中监控",
+};
+const signalStatuses = {
+  active: "仍确认",
+  faded: "已回落",
+  pending: "待核验",
 };
 const dailySources = {
   manual_line: "手动画线",
@@ -198,7 +204,9 @@ export default function LineAlertNotice({
     };
   }, [open]);
 
-  const unread = summary?.unread_stock_count ?? 0;
+  const unread =
+    summary?.record_unread_stock_count ?? summary?.unread_stock_count ?? 0;
+  const records = summary?.record_stock_total ?? summary?.stock_total ?? 0;
   const archive = summary?.monitor_archive;
   const enabled = summary?.monitor_enabled || summary?.core_sampling_enabled;
   const dailyCount = dailySummary?.total ?? 0;
@@ -216,16 +224,23 @@ export default function LineAlertNotice({
       ? stockBadge(archive.stock_count)
       : dailyBadge
         ? stockBadge(dailyStockTotal)
-        : null;
-  const defaultTab = unread || enabled || archive ? "intraday" : "daily";
+        : records
+          ? stockBadge(records)
+          : null;
+  const defaultTab =
+    unread || enabled || archive || (records && !dailyBadge)
+      ? "intraday"
+      : "daily";
   const tab = tabChoice ?? defaultTab;
   const label = unread
-    ? `行情提醒 · 未读盘中确认 ${unread} 只`
+    ? `行情提醒 · 盘中确认留档未读 ${unread} 只`
     : archive
       ? `行情提醒 · ${archive.date} 留档 ${archive.stock_count} 只`
       : dailyBadge
         ? `行情提醒 · 盘后日报 ${dailyStockTotal} 只`
-        : "行情提醒";
+        : records
+          ? `行情提醒 · 盘中确认留档 ${records} 只`
+          : "行情提醒";
 
   async function markRead(request: ReadRequest) {
     if (inFlight.current) return;
@@ -255,11 +270,11 @@ export default function LineAlertNotice({
     }
   }
   function openStock(stock: Opportunity, day: string) {
-    setOpen(false);
     const core = stock.signals.find(
       (signal) => signal.source === "core_observation",
     );
     if (core) {
+      setOpen(false);
       openCoreAlert(
         {
           event_id: core.event_id,
@@ -270,32 +285,9 @@ export default function LineAlertNotice({
       );
       return;
     }
-    const params = new URLSearchParams(window.location.search);
-    const type = stock.confirmed === false ? "all" : "breakout_only";
-    params.delete("monitor_date");
-    params.set("monitor_type", type);
-    params.set("monitor_stock", stock.instrument_id);
-    window.history.replaceState(
-      null,
-      "",
-      `${window.location.pathname}?${params}#monitor`,
-    );
-    onNavigate("monitor");
-    window.dispatchEvent(
-      new CustomEvent(MONITOR_EVENTS_OPEN, {
-        detail: { type, instrumentId: stock.instrument_id },
-      }),
-    );
+    openRecords(day, stock.instrument_id);
   }
-  function openHistory(day: string, instrumentId?: string) {
-    const businessDay = dailySummary?.business_date;
-    const date =
-      archive?.date ||
-      (businessDay && businessDay < day
-        ? businessDay
-        : new Date(Date.parse(day + "T00:00:00Z") - 86_400_000)
-            .toISOString()
-            .slice(0, 10));
+  function openRecords(date: string, instrumentId?: string) {
     const url = new URL(window.location.href);
     url.searchParams.delete("monitor_type");
     url.searchParams.delete("monitor_stock");
@@ -327,7 +319,7 @@ export default function LineAlertNotice({
     <div className="line-alert-notice" ref={root}>
       <button
         type="button"
-        className={`icon-btn line-alert-notice-trigger${unread ? " has-unread" : archive || dailyBadge ? " has-daily" : ""}`}
+        className={`icon-btn line-alert-notice-trigger${unread ? " has-unread" : archive || dailyBadge || records ? " has-daily" : ""}`}
         onClick={() => {
           setOpen(!open);
           if (!open) {
@@ -347,7 +339,7 @@ export default function LineAlertNotice({
         </span>
         {badge && (
           <span className="line-alert-notice-label" aria-hidden="true">
-            {unread ? "未读" : archive ? "留档" : "盘后"}
+            {unread ? "未读" : dailyBadge ? "盘后" : "留档"}
           </span>
         )}
         {badge && (
@@ -407,15 +399,15 @@ export default function LineAlertNotice({
                   <small className="line-alert-notice-status">
                     {archive
                       ? `${archive.date} 留档 · ${archive.stock_count} 只 · ${archive.event_count} 条`
-                      : `${summary.date} · 当前确认 ${summary.stock_total} 只 · 未读 ${unread} 只`}
+                      : `${summary.date} · 盘中曾确认 ${records} 只 · 留档未读 ${unread} 只`}
                     <br />
                     盘中监控{summary.monitor_enabled ? "已开启" : "未开启"} ·
                     核心采样
                     {summary.core_sampling_enabled ? "已开启" : "未开启"}
                   </small>
-                  {batch && (
+                  {batch && !archive && (
                     <small className="line-alert-notice-status">
-                      {batch.slot_key} 档 ·{" "}
+                      {batch.slot_key} 档 · 当前确认 {summary.stock_total} 只 ·{" "}
                       {batch.status === "running" || batch.status === "queued"
                         ? "采样待完成"
                         : batch.valid_count
@@ -430,16 +422,19 @@ export default function LineAlertNotice({
                     <button
                       type="button"
                       className="btn small"
-                      onClick={() => openHistory(summary.date)}
+                      onClick={() => openRecords(archive?.date ?? summary.date)}
                     >
-                      {archive ? "查看全部留档" : "回看历史记录"}
+                      查看当日全部提醒
                     </button>
                     <button
                       type="button"
                       className="btn small"
-                      disabled={!unread || reading}
+                      disabled={!!archive || !unread || reading}
                       onClick={() =>
-                        markRead({ scope: "all_today", date: summary.date })
+                        markRead({
+                          scope: "all_day_records",
+                          date: summary.date,
+                        })
                       }
                     >
                       全部标已读
@@ -478,7 +473,7 @@ export default function LineAlertNotice({
                               type="button"
                               className="line-alert-stock-link"
                               onClick={() =>
-                                openHistory(summary.date, stock.instrument_id)
+                                openRecords(archive.date, stock.instrument_id)
                               }
                             >
                               <strong>
@@ -499,7 +494,7 @@ export default function LineAlertNotice({
                   ) : summary.stock_items.length ? (
                     <ul
                       className="line-alert-notice-stock-list"
-                      aria-label="盘中确认记录"
+                      aria-label="当日盘中确认留档"
                       tabIndex={0}
                     >
                       {summary.stock_items.map((stock) => (
@@ -548,6 +543,13 @@ export default function LineAlertNotice({
                                 )}
                                 <span>{signal.label}</span>{" "}
                                 <small>{time.format(signal.at_ms)}</small>
+                                {signal.signal_status && (
+                                  <small
+                                    className={`line-alert-signal-status is-${signal.signal_status}`}
+                                  >
+                                    {signalStatuses[signal.signal_status]}
+                                  </small>
+                                )}
                                 {signal.signal_status_reason && (
                                   <small>
                                     {" "}
@@ -581,8 +583,7 @@ export default function LineAlertNotice({
                             : "当日无盘中监控确认记录。"}
                     </p>
                   )}
-                  {(summary.record_stock_total ?? summary.stock_total) >
-                    summary.stock_items.length && (
+                  {!archive && records > summary.stock_items.length && (
                     <small>
                       展示 {summary.stock_items.length} 只，未读优先。
                     </small>

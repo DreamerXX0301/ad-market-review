@@ -546,6 +546,16 @@ def _event_today_quote(saved, day, observed_now_ms, *, require_change=True):
             'today_quote_reason': None}
 
 
+def _completed_close_batch(connection, day, observed_ms):
+    return connection.execute('''SELECT config_revision,completed_at_ms,
+        json_extract(manifest_json,'$.market_snapshot_id') market_snapshot_id,
+        json_extract(manifest_json,'$.primary_snapshot_id') primary_snapshot_id
+        FROM intraday_monitor_batch WHERE trade_date=? AND slot_key=?
+        AND status IN ('succeeded','partial') AND completed_at_ms<=?
+        AND json_extract(manifest_json,'$.publication_state') = ?''',
+        (day, SLOTS[-1], observed_ms, 'published')).fetchone()
+
+
 def _signal_statuses(connection, day, at, *, states=None, confirmed_ids=None):
     """Project live confirmation without changing the original receipts or read version."""
     today = day == at.date().isoformat()
@@ -565,8 +575,18 @@ def _signal_statuses(connection, day, at, *, states=None, confirmed_ids=None):
         JOIN intraday_monitor_evidence proof USING(event_id)
         WHERE json_extract(proof.evidence_json,'$.evidence.rules_version')=?''', (*args, RULES_VERSION)):
         proofs.setdefault(row['event_id'], []).append(row)
-    config = _config(connection) if today and proofs else None
-    head = _head(connection) if today and proofs else None
+    # Once the final capture window has ended, today's published daily bars and
+    # monitoring settings may already describe the next session's inputs.
+    final_at = datetime.fromisoformat(f'{day}T{SLOTS[-1]}').replace(tzinfo=CHINA)
+    final_end = final_at + timedelta(seconds=CAPTURE_SECONDS)
+    final_start_ms = int(final_at.timestamp() * 1000)
+    final_end_ms = int(final_end.timestamp() * 1000)
+    final_batch = _completed_close_batch(connection, day, observed_now_ms) if at >= final_at and proofs else None
+    past_close = final_batch is not None or at >= final_end
+    basis = final_batch
+    revision = final_batch['config_revision'] if final_batch else None
+    if today and proofs and not past_close:
+        basis, revision = _head(connection), _config(connection)['revision']
     latest_batch = connection.execute("""SELECT max(slot_key) FROM intraday_monitor_batch
         WHERE trade_date=? AND status IN ('succeeded','partial','no_change','failed','missed')""",
         (day,)).fetchone()[0] if today and proofs else None
@@ -618,13 +638,23 @@ def _signal_statuses(connection, day, at, *, states=None, confirmed_ids=None):
             if saved:
                 row, state, quote = saved
                 results = []
+                level_reason = None
                 for proof in confirmed:
                     level = state.get('levels', {}).get(proof['rule_key'], {})
                     if proof['context'] == state.get('context') and proof['level_signature'] == level.get('signature'):
                         results.append(level.get('confirmations', {}).get(event['type']))
-                same_settings = not today or (head and config['revision'] == row['config_revision']
-                                               and head['market_snapshot_id'] == state.get('market_snapshot_id')
-                                               and head['primary_snapshot_id'] == state.get('primary_snapshot_id'))
+                        level_reason = level_reason or level.get('confirmation_reason')
+                if past_close and (today or final_batch or row['slot_key'] == SLOTS[-1]):
+                    stamp = quote['today_observed_at_ms']
+                    if not (final_batch and row['slot_key'] == state.get('slot_key') == SLOTS[-1]
+                            and stamp is not None and final_start_ms <= stamp < final_end_ms
+                            and stamp <= final_batch['completed_at_ms']):
+                        statuses[identifier] = ('pending', quote['today_quote_reason'] or '收盘末档缺少已完成的同股有效采样')
+                        continue
+                same_settings = ((not today and basis is None)
+                                 or (basis and revision == row['config_revision'] and all(
+                                     basis[key] and basis[key] == state.get(key)
+                                     for key in ('market_snapshot_id', 'primary_snapshot_id'))))
                 fresh_slot = row['slot_key'] >= required_slot
                 if same_settings and fresh_slot and results and quote['today_price'] is not None and state.get('continuity') != 'interrupted':
                     if 'active' in results:
@@ -633,6 +663,8 @@ def _signal_statuses(connection, day, at, *, states=None, confirmed_ids=None):
                         statuses[identifier] = ('faded', '已回落原确认区上沿，保留首次确认')
                         continue
                 reason = quote['today_quote_reason'] or state.get('confirmation_reason')
+                if same_settings and fresh_slot and results:
+                    reason = reason or level_reason
             else:
                 reason = None
             statuses[identifier] = ('pending', reason or '最新连续样本或原冻结代际待核验')

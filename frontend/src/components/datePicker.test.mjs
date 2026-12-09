@@ -138,15 +138,40 @@ assert.match(
 assert.match(component, /event.stopImmediatePropagation\(\)/);
 assert.match(component, /tabIndex=\{cell.date === focused \? 0 : -1\}/);
 assert.match(component, /moveDatePickerFocus\(/);
-assert.equal(component.includes('type="date"'), false);
-for (const file of [
-  "../features/backtests/Backtests.tsx",
-  "../features/sector/SectorMembersDialog.tsx",
-]) {
-  const page = await fs.readFile(new URL(file, import.meta.url), "utf8");
-  assert.equal(page.includes('type="date"'), false);
-  assert.match(page, /<DatePicker/);
+// Cover JSX expression branches as well as literal type="date" fields.
+const src = new URL("../", import.meta.url);
+const nativeDates = [];
+for (const file of await fs.readdir(src, { recursive: true })) {
+  if (!file.endsWith(".tsx")) continue;
+  const page = ts.createSourceFile(
+    file,
+    await fs.readFile(new URL(file, src), "utf8"),
+    ts.ScriptTarget.Latest,
+    true,
+    ts.ScriptKind.TSX,
+  );
+  function inspect(node) {
+    if (
+      (ts.isJsxOpeningElement(node) || ts.isJsxSelfClosingElement(node)) &&
+      node.tagName.getText(page) === "input"
+    ) {
+      const type = node.attributes.properties.find(
+        (attr) => ts.isJsxAttribute(attr) && attr.name.getText(page) === "type",
+      );
+      if (
+        type?.initializer &&
+        /["']date["']/.test(type.initializer.getText(page))
+      ) {
+        nativeDates.push(
+          file + ":" + (page.getLineAndCharacterOfPosition(type.pos).line + 1),
+        );
+      }
+    }
+    ts.forEachChild(node, inspect);
+  }
+  inspect(page);
 }
+assert.deepEqual(nativeDates, [], "date fields use the shared calendar");
 console.log(
   "Shared date picker: real dates, range/discrete scope, decade/year jumps, leap dates, keyboard movement and nested modal Escape passed",
 );

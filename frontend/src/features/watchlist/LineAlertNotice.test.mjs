@@ -278,7 +278,7 @@ test("two tabs merge both sources on one card and display both date scopes", (t)
   });
   let tree = s.render();
   assert.match(renderToStaticMarkup(tree), /has-unread.*is-unread[^>]*>1只/);
-  button(tree, "行情提醒 · 未读盘中确认 1 只").onClick();
+  button(tree, "行情提醒 · 盘中确认留档未读 1 只").onClick();
   tree = s.render();
   assert.equal(button(tree, "盘中确认")["aria-pressed"], true);
   assert.equal(button(tree, "盘后日报")["aria-pressed"], false);
@@ -298,7 +298,7 @@ test("two tabs merge both sources on one card and display both date scopes", (t)
   );
   button(tree, "策略跟踪池今日变化").onClick();
   assert.deepEqual(s.navigation, ["tracking"]);
-  button(s.render(), "行情提醒 · 未读盘中确认 1 只").onClick();
+  button(s.render(), "行情提醒 · 盘中确认留档未读 1 只").onClick();
   tree = s.render();
   button(tree, "盘后日报").onClick();
   button(s.render(), "查看今日提醒").onClick();
@@ -310,6 +310,7 @@ test("badge units stay in stocks and the daily badge appears only with both swit
     ...live,
     unread_stock_count: 0,
     unread_stock_ids: [],
+    stock_total: 0,
     stock_items: [],
   });
   let html = renderToStaticMarkup(s.render());
@@ -354,7 +355,7 @@ test("the trigger reserves inline space for the badge and the popover aligns the
     /\.line-alert-stock-heading > \.btn\s*\{[^}]+margin-left: auto;/,
   );
   const s = fixture(t);
-  button(s.render(), "行情提醒 · 未读盘中确认 1 只").onClick();
+  button(s.render(), "行情提醒 · 盘中确认留档未读 1 只").onClick();
   const html = renderToStaticMarkup(s.render());
   assert.match(
     html,
@@ -364,7 +365,7 @@ test("the trigger reserves inline space for the badge and the popover aligns the
 
 test("individual and all-day acknowledgement send precise payloads and refresh both sources", async (t) => {
   const s = fixture(t);
-  button(s.render(), "行情提醒 · 未读盘中确认 1 只").onClick();
+  button(s.render(), "行情提醒 · 盘中确认留档未读 1 只").onClick();
   s.response = { updated: 1, stale: 1, missing: 0 };
   await button(s.render(), "合成甲标已读").onClick();
   assert.match(renderToStaticMarkup(s.render()), /有 1 条机会已更新，仍待查看/);
@@ -375,7 +376,7 @@ test("individual and all-day acknowledgement send precise payloads and refresh b
     {
       path: "/watchlist/bell-read",
       method: "POST",
-      body: { scope: "all_today", date: day },
+      body: { scope: "all_day_records", date: day },
     },
   ]);
   assert.deepEqual(
@@ -390,9 +391,9 @@ test("individual and all-day acknowledgement send precise payloads and refresh b
   assert.equal(s.reloads.filter((path) => path === BELL).length, 3);
 });
 
-test("stock navigation prefers core and opens the breakout filter for monitor-only stocks", (t) => {
+test("stock navigation prefers core and shows all dated records for monitor-only stocks", (t) => {
   const s = fixture(t);
-  button(s.render(), "行情提醒 · 未读盘中确认 1 只").onClick();
+  button(s.render(), "行情提醒 · 盘中确认留档未读 1 只").onClick();
   button(s.render(), "合成甲").onClick();
   assert.deepEqual(s.coreTarget, {
     event_id: "core-1",
@@ -405,31 +406,72 @@ test("stock navigation prefers core and opens the breakout filter for monitor-on
     signals: merged.signals.slice(0, 1),
   };
   s.data[BELL] = { ...live, stock_items: [monitorStock] };
-  button(s.render(), "行情提醒 · 未读盘中确认 1 只").onClick();
+  button(s.render(), "行情提醒 · 盘中确认留档未读 1 只").onClick();
   button(s.render(), "合成甲").onClick();
   assert.deepEqual(s.navigation, ["core-observation", "monitor"]);
   assert.equal(window.location.hash, "#monitor");
   assert.deepEqual(s.notifications.at(-1), [
     "workbench-open-monitor-events",
     {
-      type: "breakout_only",
+      type: "all",
+      date: day,
       instrumentId: instrument,
     },
   ]);
 });
 
-test("bell history opens the completed business day without acknowledging alerts", (t) => {
+test("the intraday shortcut opens the displayed session even with an older published business day", (t) => {
   const s = fixture(t);
-  button(s.render(), "行情提醒 · 未读盘中确认 1 只").onClick();
-  button(s.render(), "回看历史记录").onClick();
+  button(s.render(), "行情提醒 · 盘中确认留档未读 1 只").onClick();
+  button(s.render(), "查看当日全部提醒").onClick();
   assert.deepEqual(s.navigation, ["monitor"]);
   assert.equal(window.location.hash, "#monitor");
-  assert.equal(window.location.searchParams.get("monitor_date"), businessDay);
+  assert.equal(window.location.searchParams.get("monitor_date"), day);
   assert.deepEqual(s.notifications.at(-1), [
     "workbench-open-monitor-events",
-    { type: "all", date: businessDay },
+    { type: "all", date: day },
   ]);
   assert.deepEqual(s.calls, []);
+});
+
+test("retained unread receipts keep their badge and bulk action after the last active confirmation fades", async (t) => {
+  const s = fixture(t, {
+    ...live,
+    stock_total: 0,
+    unread_stock_count: 0,
+    unread_stock_ids: [],
+    record_unread_stock_count: 23,
+    record_stock_total: 24,
+    monitor_batch: {
+      slot_key: "15:00",
+      status: "succeeded",
+      valid_count: 1812,
+    },
+    stock_items: [
+      {
+        ...merged,
+        confirmed: false,
+        signals: [
+          {
+            ...merged.signals[0],
+            signal_status: "pending",
+            signal_status_reason: "采样待核验",
+          },
+        ],
+      },
+    ],
+  });
+  button(s.render(), "行情提醒 · 盘中确认留档未读 23 只").onClick();
+  const tree = s.render();
+  const html = renderToStaticMarkup(tree);
+  assert.match(html, /盘中曾确认 24 只 · 留档未读 23 只/);
+  assert.match(html, /15:00 档 · 当前确认 0 只/);
+  assert.match(html, /待核验/);
+  assert.equal(button(tree, "全部标已读").disabled, false);
+  await button(tree, "全部标已读").onClick();
+  assert.deepEqual(s.calls[0].body, { scope: "all_day_records", date: day });
+  s.advance(60_000);
+  assert.deepEqual(s.toasts, []);
 });
 
 test("bell previews the prior session with its actual date and opens a stock's archived reminders", (t) => {
@@ -554,7 +596,7 @@ test("a seen stock stays quiet after reload, recovery and source changes; the ne
   update([other], { date: tomorrow });
   s.advance(60_000);
   assert.equal(s.toasts.length, 2);
-  button(s.render(), "行情提醒 · 未读盘中确认 1 只").onClick();
+  button(s.render(), "行情提醒 · 盘中确认留档未读 1 只").onClick();
   button(s.render(), "页内提示").onClick();
   reset();
   update([other], { date: tomorrow });

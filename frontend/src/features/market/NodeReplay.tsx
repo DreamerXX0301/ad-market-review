@@ -1,5 +1,7 @@
-import { useId, useState } from "react";
+import { useContext, useId, useState } from "react";
 import { ChevronDown, RefreshCw } from "lucide-react";
+import DatePicker from "../../components/DatePicker";
+import { ChartMarketDatesContext } from "../../components/MarketDatePicker";
 import { Badge, Empty, ErrorBox, Loading, Warning } from "../../components/UI";
 import { useApi } from "../../lib/api";
 import { num, percent, tone } from "../../lib/format";
@@ -512,6 +514,7 @@ export default function NodeReplay({
 }) {
   const [asOf, setAsOf] = useState(date);
   const [draft, setDraft] = useState(date);
+  const marketDates = useContext(ChartMarketDatesContext);
   const { data, error, loading, reload } = useApi<Replay>(
     date
       ? `/market/ladder/nodes?${new URLSearchParams({ date, as_of: asOf })}`
@@ -521,7 +524,7 @@ export default function NodeReplay({
   const group = replay?.groups.find((item) => item.regime === "main_10");
   const latest = replay?.latest_date ?? latestDate ?? date;
   const validDraft =
-    /^\d{4}-\d{2}-\d{2}$/.test(draft) && date <= draft && draft <= latest;
+    date <= draft && draft <= latest && marketDates.includes(draft);
   function selectCutoff(value: string) {
     setDraft(value);
     setAsOf(value);
@@ -562,28 +565,24 @@ export default function NodeReplay({
             刷新
           </button>
         </header>
-        <form
-          className="node-replay-controls"
-          onSubmit={(event) => {
-            event.preventDefault();
-            if (validDraft) selectCutoff(draft);
-          }}
-        >
-          <label>
-            反馈截止日{" "}
-            <input
-              type="date"
-              value={draft}
-              min={date}
-              max={latest}
-              disabled={!date || latest <= date}
-              onChange={(event) => setDraft(event.target.value)}
-            />
-          </label>
+        <div className="node-replay-controls">
+          <span className="node-replay-cutoff-label">反馈截止日</span>
+          <DatePicker
+            clearable
+            ariaLabel="反馈截止日"
+            title="选择反馈截止日"
+            value={draft}
+            min={date}
+            max={latest}
+            allowedDates={marketDates}
+            disabled={!date || latest <= date}
+            onChange={setDraft}
+          />
           <button
-            type="submit"
+            type="button"
             className="btn small"
             disabled={!validDraft || draft === asOf}
+            onClick={() => selectCutoff(draft)}
           >
             应用
           </button>
@@ -606,7 +605,7 @@ export default function NodeReplay({
               查看后续
             </button>
           )}
-        </form>
+        </div>
       </section>
       {error && <ErrorBox message={error} retry={reload} />}
       {loading && !replay && <Loading />}

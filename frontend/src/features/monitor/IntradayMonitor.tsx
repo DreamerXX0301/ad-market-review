@@ -22,6 +22,7 @@ import {
   Table,
   Warning,
 } from "../../components/UI";
+import DatePicker from "../../components/DatePicker";
 import { num, percent, tone } from "../../lib/format";
 import { createStockNavigation } from "../../components/stockNavigation";
 import type { StockNavigation } from "../../components/stockNavigation";
@@ -732,11 +733,9 @@ export default function IntradayMonitor({
   const eventsDay =
     view === "events" ? selectedEventDate || defaultEventsDay : day;
   const historicalEvents = view === "events" && !!eventsDay && eventsDay < day;
-  const [pickedEventType, setEventType] = useState(() =>
-    initialEventDate() ? "all" : initialEventType(),
+  const [eventType, setEventType] = useState(() =>
+    initialEventDate() ? "all" : (initialEventType() ?? "all"),
   );
-  const defaultEventType = historicalEvents ? "all" : "active_strength";
-  const eventType = pickedEventType ?? defaultEventType;
   const [eventOrigin, setEventOrigin] = useState("all");
   const requestedEventType =
     view === "events" && eventType !== "all" ? eventType : null;
@@ -768,10 +767,16 @@ export default function IntradayMonitor({
   const [readFilter, setReadFilter] = useState("all");
   const [eventDisplay, setEventDisplay] = useState("stocks");
   const [rowJump, setRowJump] = useState<{ instrumentId: string }>();
-  const [filters, setFilters] = useState<MonitorListFilters>(() => ({
-    ...emptyFilters,
-    board: "main",
-  }));
+  const [filterChoices, setFilters] = useState<
+    Omit<MonitorListFilters, "board"> & { board?: string }
+  >(() => ({ ...emptyFilters, board: undefined }));
+  const filters = useMemo<MonitorListFilters>(
+    () => ({
+      ...filterChoices,
+      board: filterChoices.board ?? (view === "events" ? "all" : "main"),
+    }),
+    [filterChoices, view],
+  );
   const [draft, setDraft] = useState<Row | null>(null);
   const [dirty, setDirty] = useState(false);
   const [busy, setBusy] = useState("");
@@ -795,9 +800,7 @@ export default function IntradayMonitor({
           : null;
       setView("events");
       setEventDate(validDay(date) ? date : "");
-      setEventType(
-        validDay(date) ? "all" : type ? monitorEventFilter(type) : undefined,
-      );
+      setEventType(validDay(date) || !type ? "all" : monitorEventFilter(type));
       setDetail(null);
       setEventOrigin("all");
       setSetupStage("all");
@@ -1276,6 +1279,11 @@ export default function IntradayMonitor({
     }
   }
   const batch = data?.last_batch;
+  const hasClosingSample =
+    batch?.trade_date === eventsDay &&
+    batch?.slot_key === "15:00" &&
+    ["succeeded", "completed", "partial"].includes(batch.status) &&
+    batch.valid_count > 0;
   const metadataColumns = [
     {
       key: "board",
@@ -1353,7 +1361,7 @@ export default function IntradayMonitor({
         name: filters.topicName || filters.topicId,
       });
     setFilters({
-      ...filters,
+      ...filterChoices,
       topicId: group.topic_id,
       topicName: group.name,
       topicScope: scope.filter((topic) => topic.topic_id !== group.topic_id),
@@ -1368,7 +1376,7 @@ export default function IntradayMonitor({
     setPhase("all");
     setReadFilter("all");
     setBoardObservation("all");
-    if (eventType !== "all") setEventType(undefined);
+    setEventType("all");
     setEventOrigin("all");
     setStockState("default");
     setStockSetup("all");
@@ -1377,7 +1385,7 @@ export default function IntradayMonitor({
   }
   function selectEventDate(date: string) {
     setEventDate(date);
-    setEventType(undefined);
+    setEventType("all");
     setDetail(null);
     setRowJump(undefined);
     const url = new URL(window.location.href);
@@ -1390,6 +1398,21 @@ export default function IntradayMonitor({
       清空筛选
     </button>
   );
+  const dayHasEvents = eventsReady && events.data?.total > 0;
+  const emptyEventTitle = dayHasEvents
+    ? "没有匹配的盘中提醒"
+    : historicalEvents
+      ? "该日没有已保存的盘中提醒"
+      : settings?.enabled
+        ? "今天还没有已保存的盘中提醒"
+        : "盘中监控尚未开启";
+  const emptyEventDescription = dayHasEvents
+    ? `当天共留档 ${num(events.data?.total, 0)} 条。清空筛选可查看全天留档。`
+    : historicalEvents
+      ? "可选择其他日期查看留档。"
+      : settings?.enabled
+        ? "可查看最近采样时间和有效报价数量。"
+        : "在采集设置中选择范围并开启后，将在盘中采样。";
   const stockRefreshing = overview.loading && stocksReady;
   const showingLastStockRead = stocksReady && !!stockReadError;
   return (
@@ -1538,19 +1561,18 @@ export default function IntradayMonitor({
               </a>
             </div>
             {view === "events" && day && (
-              <div className="intraday-monitor-toolbar">
-                <label>
-                  <span>提醒日期</span>{" "}
-                  <input
-                    type="date"
-                    value={eventsDay}
-                    max={day}
-                    onChange={(event) => {
-                      const date = event.target.value;
-                      if (validDay(date) && date <= day) selectEventDate(date);
-                    }}
-                  />
-                </label>
+              <div className="intraday-monitor-toolbar intraday-monitor-date">
+                <span>提醒日期</span>
+                <DatePicker
+                  ariaLabel="提醒日期"
+                  title="选择提醒日期"
+                  help="选择日期可固定查看当天的提醒留档。"
+                  value={eventsDay}
+                  min="0001-01-01"
+                  max={day}
+                  selectCurrent
+                  onChange={selectEventDate}
+                />
                 {historicalEvents && (
                   <span>
                     {selectedEventDate ? "历史留档" : "最近留档"} · 只读
@@ -1600,7 +1622,7 @@ export default function IntradayMonitor({
                   }
                   onQueryChange={(value) =>
                     setFilters({
-                      ...filters,
+                      ...filterChoices,
                       topicQuery: value,
                       topicId: "",
                       topicName: "",
@@ -1609,7 +1631,7 @@ export default function IntradayMonitor({
                   }
                   onChoose={(topic) =>
                     setFilters({
-                      ...filters,
+                      ...filterChoices,
                       topicQuery: topic.name,
                       topicId: topic.topic_id,
                       topicName: topic.name,
@@ -1629,7 +1651,7 @@ export default function IntradayMonitor({
                       className="btn small"
                       onClick={() =>
                         setFilters({
-                          ...filters,
+                          ...filterChoices,
                           topicId: "",
                           topicName: "",
                           topicScope: [],
@@ -1713,7 +1735,11 @@ export default function IntradayMonitor({
                   eventsReady ? events.data?.signal_counts : undefined
                 }
                 label="提醒类型"
-                scopeLabel="类型数量按所选监控来源的全天提醒统计。"
+                scopeLabel={
+                  hasClosingSample
+                    ? "当前确认截至 15:00 收盘采样。全天留档包含已回落和保持待核验的提醒。"
+                    : "按所选来源统计条数。全天留档包含已回落和保持待核验的提醒。"
+                }
               />
             )}
             {view === "boards" && (
@@ -1757,7 +1783,10 @@ export default function IntradayMonitor({
                       aria-label="筛选股票板型"
                       value={filters.board}
                       onChange={(event) =>
-                        setFilters({ ...filters, board: event.target.value })
+                        setFilters({
+                          ...filterChoices,
+                          board: event.target.value,
+                        })
                       }
                     >
                       <option value="all">全部板型</option>
@@ -1776,7 +1805,7 @@ export default function IntradayMonitor({
                       value={filters.metric}
                       onChange={(event) =>
                         setFilters({
-                          ...filters,
+                          ...filterChoices,
                           metric: event.target.value,
                           min: "",
                           max: "",
@@ -1790,53 +1819,59 @@ export default function IntradayMonitor({
                       ))}
                     </select>
                   </label>
-                  <label>
-                    {filters.metric === "last_limit_up_date"
-                      ? "起始日期"
-                      : "最小值"}
-                    <input
-                      aria-label="指标最小值"
-                      type={
-                        filters.metric === "last_limit_up_date"
-                          ? "date"
-                          : "number"
-                      }
-                      step={filters.metric.includes("pct") ? "any" : "1"}
-                      placeholder="不限"
-                      value={filters.min}
-                      disabled={filters.unknown === "only"}
-                      onChange={(event) =>
-                        setFilters({ ...filters, min: event.target.value })
-                      }
-                    />
-                  </label>
-                  <label>
-                    {filters.metric === "last_limit_up_date"
-                      ? "截至日期"
-                      : "最大值"}
-                    <input
-                      aria-label="指标最大值"
-                      type={
-                        filters.metric === "last_limit_up_date"
-                          ? "date"
-                          : "number"
-                      }
-                      step={filters.metric.includes("pct") ? "any" : "1"}
-                      placeholder="不限"
-                      value={filters.max}
-                      disabled={filters.unknown === "only"}
-                      onChange={(event) =>
-                        setFilters({ ...filters, max: event.target.value })
-                      }
-                    />
-                  </label>
+                  {(["min", "max"] as const).map((bound) => {
+                    const lower = bound === "min";
+                    const dateRange = filters.metric === "last_limit_up_date";
+                    const label = dateRange
+                      ? lower
+                        ? "起始日期"
+                        : "截至日期"
+                      : lower
+                        ? "最小值"
+                        : "最大值";
+                    const setBound = (value: string) =>
+                      setFilters({ ...filterChoices, [bound]: value });
+                    return (
+                      <label key={bound}>
+                        {label}
+                        {dateRange ? (
+                          <DatePicker
+                            ariaLabel={`最近涨停${label}`}
+                            title={`最近涨停${label}`}
+                            value={filters[bound]}
+                            placeholder="不限"
+                            min={
+                              lower ? "0001-01-01" : filters.min || "0001-01-01"
+                            }
+                            max={lower ? filters.max || day : day}
+                            onChange={setBound}
+                            disabled={filters.unknown === "only"}
+                            clearable
+                          />
+                        ) : (
+                          <input
+                            aria-label={`指标${label}`}
+                            type="number"
+                            step={filters.metric.includes("pct") ? "any" : "1"}
+                            placeholder="不限"
+                            value={filters[bound]}
+                            disabled={filters.unknown === "only"}
+                            onChange={(event) => setBound(event.target.value)}
+                          />
+                        )}
+                      </label>
+                    );
+                  })}
                   <label>
                     缺值处理
                     <select
                       aria-label="筛选未知指标"
                       value={filters.unknown}
                       onChange={(event) =>
-                        setFilters({ ...filters, unknown: event.target.value })
+                        setFilters({
+                          ...filterChoices,
+                          unknown: event.target.value,
+                        })
                       }
                     >
                       <option value="range">按区间（未设则不限）</option>
@@ -1926,7 +1961,7 @@ export default function IntradayMonitor({
                     eventType === "active_strength" &&
                     !allEvents.length &&
                     (batch?.valid_count > 0
-                      ? " 已有有效采样，当前来源暂无达到门槛的确认。"
+                      ? " 最新采样暂无仍满足条件的确认。"
                       : " 当日有效盘中采样待核验。")}
                 </p>
                 {eventsReady && (
@@ -1957,9 +1992,11 @@ export default function IntradayMonitor({
                             ? undefined
                             : (rows) => void markRead(rows)
                         }
-                        emptyTitle="当前筛选没有匹配的提醒股票"
-                        emptyDescription="可清空筛选查看当天其他提醒。"
-                        emptyAction={resetFilterAction}
+                        emptyTitle={emptyEventTitle}
+                        emptyDescription={emptyEventDescription}
+                        emptyAction={
+                          dayHasEvents ? resetFilterAction : undefined
+                        }
                       />
                     ) : (
                       <Table
@@ -2061,34 +2098,10 @@ export default function IntradayMonitor({
                               ]
                             : []),
                         ]}
-                        emptyTitle={
-                          allEvents.length ||
-                          eventType !== "all" ||
-                          eventOrigin !== "all"
-                            ? "没有匹配的盘中提醒"
-                            : historicalEvents
-                              ? "该日没有已保存的盘中提醒"
-                              : settings?.enabled
-                                ? "今天还没有已保存的盘中提醒"
-                                : "盘中监控尚未开启"
-                        }
-                        emptyDescription={
-                          allEvents.length ||
-                          eventType !== "all" ||
-                          eventOrigin !== "all"
-                            ? `当前来源和类型当天共 ${allEvents.length} 条提醒，可清空筛选查看其他记录。`
-                            : historicalEvents
-                              ? "可选择其他日期查看留档。"
-                              : settings?.enabled
-                                ? "请结合最近采样时间与覆盖数量判断；没有提醒不代表盘中从未触碰价位。"
-                                : "在采集设置中选择范围并保存开启，才会在有效盘中时段采样。"
-                        }
+                        emptyTitle={emptyEventTitle}
+                        emptyDescription={emptyEventDescription}
                         emptyAction={
-                          allEvents.length ||
-                          eventType !== "all" ||
-                          eventOrigin !== "all"
-                            ? resetFilterAction
-                            : undefined
+                          dayHasEvents ? resetFilterAction : undefined
                         }
                       />
                     )}

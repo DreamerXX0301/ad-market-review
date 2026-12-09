@@ -166,9 +166,6 @@ input[type="checkbox"] {
   box-shadow: none;
   flex-shrink: 0;
 }
-input[type="date"] {
-  font-variant-numeric: tabular-nums;
-}
 select {
   cursor: pointer;
 }
@@ -2719,9 +2716,6 @@ label:not(.checkbox-label) {
   .backtest-form > .btn {
     width: 100%;
     margin-top: 2px;
-  }
-  .backtest-form input[type="date"] {
-    width: 100%;
   }
   .result-toolbar {
     padding: 0 12px 8px;

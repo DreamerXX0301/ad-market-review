@@ -227,6 +227,17 @@
   border-radius: 50%;
   background: #c9383c;
 }
+.line-alert-signal-status {
+  padding: 0 5px;
+  border-radius: 4px;
+  background: var(--surface2);
+}
+.line-alert-signal-status.is-active {
+  color: var(--red);
+}
+.line-alert-signal-status.is-pending {
+  color: var(--amber);
+}
 @media (max-width: 640px) {
   .line-alert-notice-popover {
     position: fixed;
