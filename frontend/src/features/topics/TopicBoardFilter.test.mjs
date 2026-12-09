@@ -11,6 +11,7 @@ let state = [],
   dirty = false,
   timers = [];
 const requests = [];
+let opened;
 const data = {
   items: Array.from({ length: 32 }, (_, index) => ({
     instrument_id: `603${String(index).padStart(3, "0")}.SH`,
@@ -18,6 +19,7 @@ const data = {
   })),
   total: 32,
   business_date: "2026-10-27",
+  quote_date: "2026-10-27",
   members_complete: true,
 };
 const uiNames = [
@@ -153,7 +155,9 @@ const props = {
   onRemoveTopic() {},
   onClearTopics() {},
   onMembership() {},
-  onStock() {},
+  onStock(id, navigation) {
+    opened = { id, navigation };
+  },
   onChanged() {},
 };
 function render() {
@@ -249,6 +253,13 @@ const unrestricted = nodes(Filter(find(Filter).props)).find(
   (node) => node.type === "button" && node.props.children === "不限",
 );
 assert.equal(unrestricted.props["aria-pressed"], true);
+const ordered = [...data.items].reverse();
+find(components.Table).props.onStockNavigate(ordered[24].instrument_id, ordered);
+assert.equal(opened.id, ordered[24].instrument_id);
+assert.equal(opened.navigation.items.length, 32);
+assert.equal(opened.navigation.items[25].id, ordered[25].instrument_id);
+assert.equal(opened.navigation.asOf, data.quote_date);
+assert.match(opened.navigation.label, /交集/);
 delete globalThis.__topicBoardHooks;
 delete globalThis.window;
 console.log(
