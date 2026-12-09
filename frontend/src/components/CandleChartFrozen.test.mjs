@@ -893,3 +893,17 @@ assert.deepEqual(
   option.series.find((row) => row.name === "K线").data,
   compactCandles,
 );
+
+const phoneChart = renderToStaticMarkup(
+  jsx(Chart, {
+    instrumentId: "000001.SZ",
+    frozenChartsByPeriod: { D: chartData },
+    mobileChartPanels: true,
+  }),
+);
+assert.doesNotMatch(wideChart, /图表辅助面板/);
+assert.match(phoneChart, /data-mobile-chart-panel="chart"/);
+for (const panel of ["tools", "quote"]) {
+  assert.ok(phoneChart.includes('aria-expanded="false" aria-controls="core-chart-000001.SZ-' + panel + '"'));
+  assert.ok(phoneChart.includes('id="core-chart-000001.SZ-' + panel + '"'));
+}

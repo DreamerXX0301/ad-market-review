@@ -211,10 +211,14 @@ export function singlePagePaneLayout(
   height: number,
   chosen: readonly string[],
   fitToWindow = false,
+  minimumPriceHeight = 0,
 ) {
   const gap = 22;
   const plotInsets = fitToWindow ? 70 : 75;
-  const minimumMainHeight = fitToWindow ? 135 : 300;
+  const minimumMainHeight = Math.max(
+    fitToWindow ? 135 : 300,
+    minimumPriceHeight,
+  );
   const hasOscillator = chosen.some((key) => key === "kdj" || key === "macd");
   const oscillatorMinimum = Math.min(72, Math.max(53, (height - 480) / 8 + 53));
   const minimums = chosen.map((key) => {

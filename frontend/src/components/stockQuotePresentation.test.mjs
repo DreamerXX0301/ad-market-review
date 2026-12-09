@@ -198,9 +198,10 @@ const scopeValues = {
   stockChartDates,
   useStockEventBaseline: () => ({}),
   StockHeaderQuote,
-  CandleChart: ({ controlledPeriod, asOf, initialPriceBasis }) =>
+  CandleChart: ({ controlledPeriod, asOf, initialPriceBasis, mobileChartPanels }) =>
     jsx("div", {
       "data-test-chart-period": controlledPeriod,
+      "data-core-mobile-panels": mobileChartPanels || undefined,
       "data-chart-cutoff": asOf,
       "data-price-basis": initialPriceBasis,
     }),
@@ -402,6 +403,8 @@ const chartFirst = renderToStaticMarkup(
 );
 marketDates = [];
 assert.match(chartFirst, /data-chart-first=""/);
+assert.match(chartFirst, /data-core-mobile-panels="true"/);
+assert.doesNotMatch(navigable, /data-core-mobile-panels/);
 assert.match(chartFirst, /2026-10-22,2026-10-23/);
 assert.doesNotMatch(chartFirst, /2026-10-26|定位图表|查看顶部资料/);
 assert.match(chartFirst, /上一只股票.*2 \/ 3.*下一只股票.*资料与自选/);

@@ -212,6 +212,10 @@ assert.ok(fitted.paneHeights[0] >= 47 && fitted.paneHeights[1] >= 78);
 assert.ok(fitted.paneHeights.slice(2).every((height) => height >= 83));
 const tiny = layoutFor(360, panes, true);
 assert.ok(tiny.mainHeight >= 135);
+const phone = layoutFor(360, panes, true, 220);
+assert.ok(phone.mainHeight >= 220);
+assert.ok(phone.paneHeights.every((height, i) => height >= tiny.paneHeights[i]));
+assert.ok(phone.paneTops.at(-1) + phone.paneHeights.at(-1) < phone.actualHeight);
 assert.ok(tiny.paneTops[3] + tiny.paneHeights[3] <= tiny.actualHeight - 46 + 1e-8);
 assert.equal(all.paneTops.length, 4);
 assert.ok(

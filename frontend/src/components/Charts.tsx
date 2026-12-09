@@ -216,6 +216,7 @@ export function CandleChart({
   showDataNotes = true,
   frozenChartsByPeriod,
   entryFocus = false,
+  mobileChartPanels = false,
   controlledPeriod,
   onPeriodChange,
   onBoardPresentation,
@@ -241,6 +242,7 @@ export function CandleChart({
   showDataNotes?: boolean;
   frozenChartsByPeriod?: Partial<Record<ChartPeriod, Row>>;
   entryFocus?: boolean;
+  mobileChartPanels?: boolean;
   controlledPeriod?: ChartPeriod;
   onPeriodChange?: (period: ChartPeriod) => void;
   noonPreview?: NoonChartPreview;
@@ -252,6 +254,10 @@ export function CandleChart({
   dateControls?: ReactNode;
 }) {
   const { preferences, persistent, update, reset } = useChartPreferences();
+  const [mobilePanel, setMobilePanel] = useState<"tools" | "quote" | null>(
+    initialChartTool ? "tools" : null,
+  );
+  const panelId = `core-chart-${instrumentId}`;
   const plotRoot = useRef<HTMLDivElement>(null);
   const [{ width: plotWidth, wideViewport }, setPlotSize] = useState({
     width: 0,
@@ -994,7 +1000,12 @@ export function CandleChart({
   const palette = chartPalette();
   const maColors = palette.movingAverages;
   const { actualHeight, mainHeight, paneHeights, paneTops } = entryFocus
-    ? singlePagePaneLayout(entryHeight, chosen, fitPanesToWindow)
+    ? singlePagePaneLayout(
+        entryHeight,
+        chosen,
+        fitPanesToWindow,
+        mobileChartPanels && plotWidth > 0 && plotWidth < 480 ? 220 : undefined,
+      )
     : chartPaneLayout(
         height,
         chosen.length,
@@ -1936,6 +1947,9 @@ export function CandleChart({
         entryFocus ? entryWindow.sessions : undefined
       }
       data-wide-plot={widePlot || undefined}
+      data-mobile-chart-panel={
+        mobileChartPanels ? mobilePanel || "chart" : undefined
+      }
       className={"candle-chart" + (entryFocus ? " entry-single-chart" : "")}
     >
       {showStockSummary &&
@@ -1950,7 +1964,45 @@ export function CandleChart({
             onBoardData={onBoardPresentation}
           />
         )}
+      {mobileChartPanels && (
+        <div
+          className="core-chart-panel-switch"
+          role="group"
+          aria-label="图表辅助面板"
+        >
+          <button
+            className="btn small"
+            type="button"
+            aria-expanded={mobilePanel === "tools"}
+            aria-controls={panelId + "-tools"}
+            onClick={() =>
+              setMobilePanel(mobilePanel === "tools" ? null : "tools")
+            }
+          >
+            <Settings2 size={14} aria-hidden="true" /> 图表工具与量价
+          </button>
+          <button
+            className="btn small"
+            type="button"
+            aria-expanded={mobilePanel === "quote"}
+            aria-controls={panelId + "-quote"}
+            onClick={() =>
+              setMobilePanel(mobilePanel === "quote" ? null : "quote")
+            }
+          >
+            <Ruler size={14} aria-hidden="true" /> 行情与测量
+          </button>
+          <button
+            className="link"
+            type="button"
+            onClick={() => focusEntrySection(entryNotes.current)}
+          >
+            指标说明
+          </button>
+        </div>
+      )}
       <section
+        id={mobileChartPanels ? panelId + "-tools" : undefined}
         ref={entryControls}
         tabIndex={entryFocus ? -1 : undefined}
         className={entryFocus ? "entry-chart-controls" : undefined}
@@ -2560,6 +2612,7 @@ export function CandleChart({
           </div>
         )}
         <div
+          id={mobileChartPanels ? panelId + "-quote" : undefined}
           className="candle-hover-summary"
           role="region"
           aria-label="当前K线行情与数据说明"
@@ -3045,7 +3098,10 @@ export function CandleChart({
               top={24}
               height={mainHeight}
               width={lineRailWidth}
-              onMore={() => setLineControlsOpen(true)}
+              onMore={() => {
+                if (mobileChartPanels) setMobilePanel("tools");
+                setLineControlsOpen(true);
+              }}
             />
             {chosen.map((key, i) => (
               <div
@@ -3516,9 +3572,16 @@ export function CandleChart({
               aria-label={`${index + 1} · ${label}`}
               aria-current={index === activeSection ? "location" : undefined}
               title={label}
-              onClick={() =>
-                focusEntrySection(target.current, "smooth", index === 0)
-              }
+              onClick={() => {
+                if (mobileChartPanels && index === 0) {
+                  setMobilePanel("tools");
+                  requestAnimationFrame(() =>
+                    focusEntrySection(target.current, "smooth", true),
+                  );
+                } else {
+                  focusEntrySection(target.current, "smooth", index === 0);
+                }
+              }}
             >
               {index + 1}
             </button>
@@ -4292,6 +4355,7 @@ export function StockDrawer({
               asOf={asOf}
               height={660}
               entryFocus
+              mobileChartPanels={chartFirst}
               controlledPeriod={drawerPeriod}
               onPeriodChange={setDrawerPeriod}
               showStockSummary={!embedded}

@@ -777,6 +777,10 @@
   margin-bottom: 8px;
 }
 
+.core-chart-panel-switch {
+  display: none;
+}
+
 @media (max-width: 1250px) {
   .manual-core-chart [data-chart-first] > .entry-page-bar {
     grid-template-columns: minmax(0, 1fr) auto;
@@ -785,6 +789,52 @@
 }
 
 @media (max-width: 700px) {
+  .manual-core-chart .core-chart-panel-switch {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    padding: 5px 2px;
+  }
+
+  .manual-core-chart .core-chart-panel-switch [aria-expanded="true"] {
+    color: var(--blue);
+    border-color: var(--blue);
+  }
+
+  .manual-core-chart [data-chart-first] .drawer-body > .entry-single-chart {
+    padding-right: 3px;
+  }
+
+  .manual-core-chart [data-mobile-chart-panel] .entry-chart-navigation {
+    position: static;
+    transform: none;
+    display: flex;
+    justify-content: flex-end;
+    flex-wrap: wrap;
+    padding: 6px 0;
+  }
+
+  .manual-core-chart [data-mobile-chart-panel] .entry-chart-navigation button {
+    width: auto;
+    padding: 0 5px;
+  }
+
+  .manual-core-chart
+    [data-mobile-chart-panel]
+    .entry-chart-navigation
+    button::after {
+    content: " " attr(title);
+  }
+
+  .manual-core-chart
+    [data-mobile-chart-panel]:not([data-mobile-chart-panel="tools"])
+    > .entry-chart-controls,
+  .manual-core-chart
+    [data-mobile-chart-panel]:not([data-mobile-chart-panel="quote"])
+    .candle-hover-summary {
+    display: none;
+  }
+
   .manual-core-chart [data-chart-first] > .entry-page-bar {
     grid-template-columns: minmax(0, 1fr);
     grid-template-areas: "identity" "metrics" "actions";
