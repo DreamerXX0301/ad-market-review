@@ -208,6 +208,9 @@ def _compare(shape, plan, actual, captured_source):
                        'source_id': plan['plan_id'], 'source_type': '09:25前冻结预案'}
     elif close is not None:
         label, reason = direction or ('昨收强弱分界', '终态高于昨收偏强，低于昨收偏弱，平开待观察承接。')
+        ratio = shape.get('volume_ratio_previous')
+        if shape.get('board_state') == 'sealed' and finite(ratio) and ratio >= VOLUME_EXPANSION_RATIO:
+            reason += ' 前日放量封板，开盘后观察封板价附近能否承接前日成交筹码。'
         expectation = {'kind': 'directional', 'label': label, 'reference_pct': 0,
                        'reference_price': float(close), 'reference_operator': '<' if weak else '>' if direction else None,
                        'reason': reason,
@@ -231,6 +234,9 @@ def _compare(shape, plan, actual, captured_source):
     if basis_close is None or price_tick(actual.get('pre_close_price')) != basis_close:
         comparison['reason'] = '竞价来源前收与严格前日未复权基准不一致或缺失'
         return expectation, comparison
+    if auction_price > basis_close and change < 0 or auction_price < basis_close and change > 0:
+        comparison['reason'] = '来源竞价涨跌幅与竞价分价相对前收的方向冲突'
+        return expectation, comparison
     if has_range and (plan.get('action_coverage_verified') is not True or not captured_source
                       or (plan.get('source') or {}).get('market_snapshot_id') != captured_source):
         comparison['reason'] = '竞价与原冻结预案的行情代际或公司行动口径未通过核验'
@@ -242,25 +248,36 @@ def _compare(shape, plan, actual, captured_source):
             comparison['reason'] = '来源涨幅和按成交分价计算的涨幅跨越参考区间边界，对照待核验'
             return expectation, comparison
         label = {'below': '低于参考', 'above': '高于参考', 'within': '符合区间'}[tag]
+        reason = f'终态涨跌幅 {change:+.2f}%，对照同股同类冻结区间 {low:+.2f}% 至 {high:+.2f}%。'
+    elif not direction:
+        relation = '高于' if auction_price > basis_close else '低于' if auction_price < basis_close else '等于'
+        return expectation, {'state': 'unknown', 'label': '仅可对照昨收',
+                             'reason': f'终态 {auction_price:.2f} 元{relation}前收 {basis_close:.2f} 元，前一交易日没有可核验的方向预期或历史区间。'}
     elif weak:
         if strength is not None and auction_price < strength:
-            tag, label = 'below', '低于下方参照 · 超出弱开幅度'
+            tag, label = 'below', '低于下方参照'
+            reason = f'竞价跌破依据日低点 {strength:.2f} 元，弱开幅度超过下方参照。'
         elif auction_price < basis_close:
             tag, label = 'within', '符合弱开条件'
+            reason = f'竞价低于前收 {basis_close:.2f} 元，达到弱开门槛。'
         elif auction_price > basis_close:
-            tag, label = 'above', '高于弱开参考 · 修复待核'
+            tag, label = 'above', '强于弱开预期'
+            reason = f'原先观察弱开，竞价反而高于前收 {basis_close:.2f} 元，开盘后再观察修复能否保持。'
         else:
             tag, label = 'flat', '平开 · 未触发弱开'
-    elif direction and strength is not None and auction_price > strength:
+            reason = f'竞价与前收 {basis_close:.2f} 元持平，未触发弱开条件。'
+    elif strength is not None and auction_price > strength:
         tag, label = 'above', '高于上方参照'
+        reason = f'竞价越过依据日高点 {strength:.2f} 元，超过高开门槛。'
     elif auction_price > basis_close:
-        tag, label = ('within' if strength is not None else 'above', '符合高开条件') if direction else ('above', '高于昨收')
+        tag, label = 'within', '符合高开条件'
+        reason = f'竞价高于前收 {basis_close:.2f} 元，达到高开门槛。'
     elif auction_price < basis_close:
-        tag, label = 'below', '低于高开条件' if direction else '低于昨收'
+        tag, label = 'below', '低于高开条件'
+        reason = f'竞价低于前收 {basis_close:.2f} 元，原有高开预期落空。'
     else:
-        tag, label = 'flat', '平开 · 未达高开条件' if direction else '平开 · 承接待核'
-    reason = ('按同口径终态和冻结历史区间比较；开盘后承接另行核对' if has_range else
-              '终态来源前收与前日未复权收盘一致，按分价核对价格门槛；开盘后承接另行核对')
+        tag, label = 'flat', '平开 · 未达高开条件'
+        reason = f'竞价与前收 {basis_close:.2f} 元持平，未达到高开门槛。'
     return expectation, {'state': tag, 'label': label, 'reason': reason}
 
 

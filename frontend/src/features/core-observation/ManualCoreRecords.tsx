@@ -27,6 +27,7 @@ import type {
   ManualSession,
 } from "./coreManualApi";
 import type { PoolEditor } from "./ManualCoreDialogs";
+import { GroupReading, IntradayPaths } from "./ManualSessionReading";
 
 export function ManualState({
   title,
@@ -127,19 +128,31 @@ export function ManualMembers({
     );
   return (
     <div className="manual-core-members">
+      <GroupReading
+        title="观察名单收盘表现"
+        expected={members.length}
+        quotes={members.map((member) => ({
+          name: member.name,
+          change_pct: quotes.get(member.instrument_id)?.close?.change_pct,
+        }))}
+      />
       <div
         className="manual-core-member-grid manual-core-list-labels"
         aria-hidden="true"
       >
         <span>股票</span>
         <span className="manual-core-member-groups">所属分组</span>
-        <span>最新留档</span>
+        <span>走势与最近报价</span>
         <span>首见档</span>
         <span>操作</span>
       </div>
       <ul aria-label="分组股票">
         {members.map((member) => {
           const quote = quotes.get(member.instrument_id);
+          const official = quote?.close_observation?.state === "official";
+          const conclusion = official
+            ? quote.close_observation?.label
+            : quote?.session_reading?.latest?.label;
           const observation = manualTime(quote?.sampled_at);
           const quoteBoard = sealedIntradayBoard(quote?.quote_board);
           const board = sealedIntradayBoard(quote?.intraday_board);
@@ -156,17 +169,30 @@ export function ManualMembers({
                   {memberLabels(member, names) || "未分组"}
                 </span>
                 <div className="manual-core-stock-metric">
+                  {conclusion && (
+                    <strong className="core-reading-member-label">
+                      {official ? conclusion : `末档 · ${conclusion}`}
+                    </strong>
+                  )}
                   <span className="manual-core-quote-line">
-                    <QuoteChange value={quote?.change_pct} />
-                    {quoteBoard && (
+                    <QuoteChange
+                      value={
+                        official ? quote.close?.change_pct : quote?.change_pct
+                      }
+                    />
+                    {quoteBoard && !official && (
                       <SealedBoardBadge count={quoteBoard.board_count} />
                     )}
                   </span>
-                  {observation && (
-                    <small>
-                      {observation}
-                      {quote?.clock_quality === "batch_time_only" && " 批次"}
-                    </small>
+                  {official ? (
+                    <small>正式收盘 · {num(quote.close?.price)} 元</small>
+                  ) : (
+                    observation && (
+                      <small>
+                        {observation}
+                        {quote?.clock_quality === "batch_time_only" && " 批次"}
+                      </small>
+                    )
                   )}
                   {board && board.source_id !== quoteBoard?.source_id && (
                     <span
@@ -244,6 +270,7 @@ export function ManualMembers({
 function observedLevelReading(
   observation: ManualObservedLevels,
   point: "本档" | "收盘",
+  reportMissing = true,
 ) {
   const { support, resistance } = observation;
   const bounds =
@@ -275,7 +302,7 @@ function observedLevelReading(
   const levels = (["support", "resistance"] as const).map((kind) => {
     const level = observation[kind];
     const name = kind === "support" ? "支撑" : "压力";
-    if (!level) return `缺少冻结${name}线`;
+    if (!level) return reportMissing ? `缺少冻结${name}线` : null;
     const descriptions = {
       ...labels,
       above: `${point}在${name}上方`,
@@ -300,6 +327,7 @@ function observedLevelReading(
 function intradayReading(quote: ManualQuote) {
   const observation = quote.observation;
   if (!observation || !knownNumber(quote.price)) return "";
+  if (observation.detail) return observation.detail;
   const previous = manualTime(observation.previous_slot);
   const directions = { rising: "走强", falling: "走弱", flat: "持平" };
   const parts = [
@@ -337,7 +365,34 @@ function closingReading(item: ManualItem) {
           ? "收在日低"
           : `收盘较日高回落 ${num((1 - close / high) * 100)}%`
       : null;
-  return `${[movement, range, ...observedLevelReading(observation, "收盘")].filter(Boolean).join("。")}。`;
+  const manualLevels = observedLevelReading(
+    observation,
+    "收盘",
+    !observation.level_references?.length,
+  );
+  return `${[movement, range, ...manualLevels].filter(Boolean).join("。")}。`;
+}
+
+function ArchiveSlot({
+  initialOpen,
+  summary,
+  children,
+}: {
+  initialOpen: boolean;
+  summary: React.ReactNode;
+  children: () => React.ReactNode;
+}) {
+  const [open, setOpen] = useState(initialOpen);
+  return (
+    <details
+      className="manual-core-archive"
+      open={open}
+      onToggle={(event) => setOpen(event.currentTarget.open)}
+    >
+      <summary>{summary}</summary>
+      {open && children()}
+    </details>
+  );
 }
 
 export function ManualIntraday({
@@ -374,6 +429,9 @@ export function ManualIntraday({
   const latestFirst = latestObserved
     ? [latestObserved, ...due.filter((entry) => entry !== latestObserved)]
     : due;
+  const sampleGroup =
+    latestObserved?.items.filter((row) => memberInGroup(row, group)) || [];
+  const groupMembers = session.items.filter((row) => memberInGroup(row, group));
   function renderSlots(entries: typeof slots) {
     return entries.map((archive) => {
       const stockRows = (archive.items || []).filter((item) =>
@@ -387,84 +445,96 @@ export function ManualIntraday({
           ? archive.coverage
           : { observed: available, expected: stockRows.length };
       return (
-        <details
-          key={archive.slot}
-          className="manual-core-archive"
-          open={archive === latestObserved || undefined}
-        >
-          <summary>
-            <time>{manualTime(archive.slot) || archive.slot}</time>
-            <span className="manual-core-archive-status">
-              {archive.status === "closed"
-                ? "休市"
-                : manualStatus(archive.status)}
-            </span>
-            {stockRows.length || group.kind === "all" ? (
-              <span>
-                <ManualCoverageLine coverage={slotCoverage} />
+        <ArchiveSlot
+          key={`${session.date}/${group.kind}/${group.kind === "group" ? group.id : ""}/${archive.slot}/${archive === latestObserved}`}
+          initialOpen={archive === latestObserved}
+          summary={
+            <>
+              <time>{manualTime(archive.slot) || archive.slot}</time>
+              <span className="manual-core-archive-status">
+                {archive.status === "closed"
+                  ? "休市"
+                  : manualStatus(archive.status)}
               </span>
-            ) : (
-              <span className="manual-core-warn">本组无档</span>
-            )}
-            <ChevronDown aria-hidden="true" size={15} />
-          </summary>
-          <div className="manual-core-archive-body">
-            {archive.observed_at && (
-              <p>
-                记录时点 {manualEvidenceTime(archive.observed_at) || "待核验"}
-              </p>
-            )}
-            {archive.reason && (
-              <p className="manual-core-warn">{archive.reason}</p>
-            )}
-            {!stockRows.length ? (
-              <p>这个分组在该时段暂无股票报价档案。</p>
-            ) : (
-              <ul className="manual-core-archive-stocks">
-                {stockRows.map((item) => {
-                  const board = sealedIntradayBoard(item.intraday_board);
-                  const reading = intradayReading(item);
-                  return (
-                    <li key={item.instrument_id}>
-                      <div className="manual-core-stock">
-                        <strong>{item.name}</strong>
-                        <small>{item.instrument_id}</small>
-                        {item.reason && <small>{item.reason}</small>}
-                      </div>
-                      <span className="manual-core-quote-line">
-                        <QuoteChange value={item.change_pct} />
-                        {board && (
-                          <SealedBoardBadge count={board.board_count} />
-                        )}
-                      </span>
-                      <small>
-                        {manualEvidenceTime(item.sampled_at) || "时点待核"}
-                        {item.clock_quality === "batch_time_only" && " 批次"}
-                        {knownNumber(item.price) && ` · ${num(item.price)} 元`}
-                      </small>
-                      {item.source_sha256 && (
-                        <small
-                          className="manual-core-source"
-                          title={item.source_sha256}
-                        >
-                          来源指纹 {item.source_sha256.slice(0, 12)}…
+              {stockRows.length || group.kind === "all" ? (
+                <span>
+                  <ManualCoverageLine coverage={slotCoverage} />
+                </span>
+              ) : (
+                <span className="manual-core-warn">本组无档</span>
+              )}
+              <ChevronDown aria-hidden="true" size={15} />
+            </>
+          }
+        >
+          {() => (
+            <div className="manual-core-archive-body">
+              {archive.observed_at && (
+                <p>
+                  记录时点 {manualEvidenceTime(archive.observed_at) || "待核验"}
+                </p>
+              )}
+              {archive.reason && (
+                <p className="manual-core-warn">{archive.reason}</p>
+              )}
+              {!stockRows.length ? (
+                <p>这个分组在该时段暂无股票报价档案。</p>
+              ) : (
+                <ul className="manual-core-archive-stocks">
+                  {stockRows.map((item) => {
+                    const board = sealedIntradayBoard(item.intraday_board);
+                    const reading = intradayReading(item);
+                    return (
+                      <li key={item.instrument_id}>
+                        <div className="manual-core-stock">
+                          <strong>{item.name}</strong>
+                          <small>{item.instrument_id}</small>
+                          {item.reason && <small>{item.reason}</small>}
+                        </div>
+                        <span className="manual-core-quote-line">
+                          <QuoteChange value={item.change_pct} />
+                          {board && (
+                            <SealedBoardBadge count={board.board_count} />
+                          )}
+                        </span>
+                        <small>
+                          {manualEvidenceTime(item.sampled_at) || "时点待核"}
+                          {item.clock_quality === "batch_time_only" && " 批次"}
+                          {knownNumber(item.price) &&
+                            ` · ${num(item.price)} 元`}
                         </small>
-                      )}
-                      {reading && (
-                        <p className="manual-core-stock-reading">{reading}</p>
-                      )}
-                    </li>
-                  );
-                })}
-              </ul>
-            )}
-          </div>
-        </details>
+                        {item.source_sha256 && (
+                          <small
+                            className="manual-core-source"
+                            title={item.source_sha256}
+                          >
+                            来源指纹 {item.source_sha256.slice(0, 12)}…
+                          </small>
+                        )}
+                        {reading && (
+                          <p className="manual-core-stock-reading">{reading}</p>
+                        )}
+                      </li>
+                    );
+                  })}
+                </ul>
+              )}
+            </div>
+          )}
+        </ArchiveSlot>
       );
     });
   }
   return (
     <div className="manual-core-reading">
+      {latestObserved && (
+        <GroupReading
+          title={`${manualTime(latestObserved.slot)} 档组内强弱`}
+          quotes={sampleGroup}
+          expected={sampleGroup.length}
+        />
+      )}
+      <IntradayPaths members={groupMembers} />
       <div className="manual-core-first-block">
         <h3>上涨首见档</h3>
         <p>
@@ -486,14 +556,18 @@ export function ManualIntraday({
           <p className="manual-core-warn">暂无可核验的上涨首见档。</p>
         )}
       </div>
-      <div className="manual-core-archive-caption">
-        <h3>5分钟原档</h3>
-        <span>{due.length} 档有采集状态</span>
-      </div>
       {!due.length && (
         <ManualState title="暂无5分钟档案" reason={session.reason} />
       )}
-      <div className="manual-core-archives">{renderSlots(latestFirst)}</div>
+      {!!due.length && (
+        <details className="core-reading-raw">
+          <summary>
+            <ChevronRight size={14} />
+            5分钟原档 · {due.length} 档有采集状态
+          </summary>
+          <div className="manual-core-archives">{renderSlots(latestFirst)}</div>
+        </details>
+      )}
       {!!other.length && (
         <details className="manual-core-other-slots">
           <summary>查看待采、未授权或休市档（{other.length}）</summary>
@@ -649,6 +723,14 @@ export function ManualClose({
         </label>
       </div>
       {facts.reason && <p className="manual-core-warn">{facts.reason}</p>}
+      <GroupReading
+        title="组内收盘表现"
+        quotes={members.map((member) => ({
+          name: member.name,
+          change_pct: member.close?.change_pct,
+        }))}
+        expected={members.length}
+      />
       {!!ordered.length && (
         <ul className="manual-core-group-summary">
           {ordered.map((entry) => (
@@ -789,16 +871,60 @@ export function ManualClose({
                   <p className="manual-core-warn">收盘、回落及首见档待核</p>
                 )}
               </div>
-              {reading && (
-                <p className="manual-core-stock-reading">{reading}</p>
+              {member.close_observation?.label && (
+                <h4 className="core-reading-official-label">
+                  {member.close_observation.label}
+                </h4>
               )}
+              {(member.close_observation?.detail || reading) && (
+                <p className="manual-core-stock-reading">
+                  {member.close_observation?.detail || reading}
+                </p>
+              )}
+              {member.close_observation?.level_reference_note && (
+                <p className="core-reading-level-note">
+                  {member.close_observation.level_reference_note}。
+                </p>
+              )}
+              {member.close_observation?.state === "official" &&
+                prior?.basis_date &&
+                knownNumber(prior.returns_3d_pct) &&
+                knownNumber(member.close?.change_pct) && (
+                  <p className="manual-core-stock-reading">
+                    截至 {prior.basis_date} 的 3 交易日累计{" "}
+                    {percent(prior.returns_3d_pct)}，当日
+                    {member.close.change_pct === 0
+                      ? "收平"
+                      : `收${member.close.change_pct > 0 ? "涨" : "跌"} ${num(Math.abs(member.close.change_pct))}%`}
+                    。
+                  </p>
+                )}
               <details className="manual-core-close-proof">
                 <summary>
                   <ChevronRight size={13} />
-                  支撑与判定依据
+                  价位与判定依据
                 </summary>
+                {member.close_observation?.detail && reading && (
+                  <p>{reading}</p>
+                )}
                 {member.close_observation?.state === "official" ? (
                   <>
+                    {member.close_observation.level_references?.map((ref) => (
+                      <div
+                        className="core-reading-level-proof"
+                        key={ref.label + ref.lower + ref.upper}
+                      >
+                        <strong>{ref.detail}</strong>
+                        <small>
+                          {ref.basis_date} ·{" "}
+                          {ref.basis === "automatic"
+                            ? "盘前行情计算，盘中留档核验"
+                            : "上一交易日原始日线"}
+                          {" · "}行情来源 {ref.source_id}
+                          {ref.batch_id && ` · 核验批次 ${ref.batch_id}`}
+                        </small>
+                      </div>
+                    ))}
                     {(["support", "resistance"] as const).map((kind) => {
                       const level = member.close_observation?.[kind];
                       return level ? (
@@ -865,20 +991,29 @@ export function ManualClose({
 function ManualAuctionCards({
   rows,
   targetDate,
+  outcomes,
   preview = false,
 }: {
   rows: ManualItem[];
   targetDate: string | null;
+  outcomes: Record<string, string>;
   preview?: boolean;
 }) {
   return (
-    <ul className="manual-core-close-stocks" aria-label="核心竞价股票">
+    <ul
+      className="manual-core-close-stocks"
+      aria-label={preview ? "逐股竞价预期" : "逐股竞价核对"}
+    >
       {rows.map((item) => {
         const actual = item.auction;
         const previous = actual?.previous_session;
         const expected = actual?.expectation;
         const result = actual?.comparison;
-        const actualTime = manualEvidenceTime(actual?.observed_at);
+        const observed = !preview && actual?.state === "observed";
+        const verdict = observed ? result?.state || "unknown" : "unknown";
+        const actualTime = observed && manualEvidenceTime(actual?.observed_at);
+        const comparisonReason =
+          result?.reason || actual?.reason || "缺少可比的终态或前日资料。";
         return (
           <li key={item.instrument_id} className="manual-core-auction-card">
             <header>
@@ -886,19 +1021,26 @@ function ManualAuctionCards({
                 <strong>{item.name}</strong>
                 <small>{item.instrument_id}</small>
               </div>
-              <span
-                className="manual-core-auction-result"
-                data-state={result?.state || "unknown"}
-                title={result?.reason}
-              >
-                {preview ? "等待终态" : result?.label || "待核验"}
-              </span>
+              {!preview && (
+                <span
+                  className="manual-core-auction-result"
+                  data-state={verdict}
+                >
+                  {outcomes[verdict] || outcomes.unknown}
+                </span>
+              )}
             </header>
-            <dl className="manual-core-auction-comparison">
+            <dl
+              className="manual-core-auction-comparison"
+              data-preview={preview}
+            >
               <div>
-                <dt>前日形态{previous?.date && ` · ${previous.date}`}</dt>
+                <dt>
+                  {preview ? "依据日形态" : "前日形态"}
+                  {previous?.date && ` · ${previous.date}`}
+                </dt>
                 <dd className="manual-core-auction-value">
-                  <strong>{previous?.label || "待核验"}</strong>
+                  <strong>{previous?.label || "前日形态待核"}</strong>
                   {knownNumber(previous?.change_pct) && (
                     <QuoteChange value={previous.change_pct} />
                   )}
@@ -909,43 +1051,53 @@ function ManualAuctionCards({
                 {previous?.reason && <dd>{previous.reason}</dd>}
               </div>
               <div>
-                <dt>09:25 终态预期</dt>
+                <dt>
+                  竞价预期
+                  {expected?.kind === "directional"
+                    ? " · 价格门槛"
+                    : expected?.kind === "range"
+                      ? " · 历史区间"
+                      : ""}
+                </dt>
                 <dd className="manual-core-auction-value">
-                  <strong>{expected?.label || "待核验"}</strong>
-                  {expected?.kind === "range" &&
-                    knownNumber(expected.lower_pct) &&
-                    knownNumber(expected.upper_pct) && (
-                      <span>
-                        {percent(expected.lower_pct)} 至{" "}
-                        {percent(expected.upper_pct)}
-                      </span>
-                    )}
-                  {expected?.kind === "directional" &&
-                    knownNumber(expected.reference_price) && (
-                      <span>
-                        {expected.reference_operator === ">"
-                          ? "高于"
-                          : expected.reference_operator === "<"
-                            ? "低于"
-                            : "对照昨收"}{" "}
-                        {num(expected.reference_price)} 元
-                      </span>
-                    )}
+                  <strong>{expected?.label || "盘前参考待核"}</strong>
                 </dd>
-                {knownNumber(expected?.strength_reference_price) && (
-                  <dd>
-                    {expected.strength_reference_operator === ">"
-                      ? "高于"
-                      : expected.strength_reference_operator === "<"
-                        ? "低于"
-                        : "参照"}{" "}
-                    {num(expected.strength_reference_price)} 元
-                    {expected.strength_reference_label &&
-                      `（${expected.strength_reference_label}）`}
-                  </dd>
-                )}
+                {expected?.kind === "range" &&
+                  knownNumber(expected.lower_pct) &&
+                  knownNumber(expected.upper_pct) && (
+                    <dd>
+                      终态涨跌幅 {percent(expected.lower_pct)} 至{" "}
+                      {percent(expected.upper_pct)}
+                    </dd>
+                  )}
+                {expected?.kind === "directional" &&
+                  knownNumber(expected.reference_price) && (
+                    <dd>
+                      竞价
+                      {expected.reference_operator === ">"
+                        ? "高于"
+                        : expected.reference_operator === "<"
+                          ? "低于"
+                          : "对照"}{" "}
+                      {num(expected.reference_price)} 元
+                      {knownNumber(expected.strength_reference_price) && (
+                        <>
+                          ，
+                          {expected.strength_reference_operator === "<"
+                            ? "跌破"
+                            : "越过"}{" "}
+                          {num(expected.strength_reference_price)} 元
+                          {expected.strength_reference_label &&
+                            `（${expected.strength_reference_label}）`}
+                          {expected.strength_reference_operator === "<"
+                            ? "观察弱势加深"
+                            : "观察进一步走强"}
+                        </>
+                      )}
+                    </dd>
+                  )}
                 {expected?.reason && <dd>{expected.reason}</dd>}
-                {expected?.source_type && (
+                {expected?.kind === "range" && expected.source_type && (
                   <dd title={expected.source_id || undefined}>
                     {expected.source_type}
                     {knownNumber(expected.sample_count) &&
@@ -953,23 +1105,31 @@ function ManualAuctionCards({
                   </dd>
                 )}
               </div>
-              <div>
-                <dt>
-                  竞价终态{targetDate && ` · ${targetDate}`}
-                  {actualTime && ` · ${actualTime}`}
-                </dt>
-                <dd className="manual-core-auction-value">
-                  {preview ? (
-                    <span className="muted">待终态核验</span>
-                  ) : (
-                    <QuoteChange value={actual?.auction_pct} />
+              {!preview && (
+                <div>
+                  <dt>竞价终态{targetDate && ` · ${targetDate}`}</dt>
+                  {!observed && actual?.scope_state === "included" && (
+                    <dd>
+                      <strong>已入当日名单 · 终态报价待核</strong>
+                    </dd>
                   )}
-                  {knownNumber(actual?.auction_price) && (
-                    <span>{num(actual.auction_price)} 元</span>
+                  {!observed && actual?.scope_state === "outside" && (
+                    <dd>
+                      <strong>未入当日冻结名单</strong>
+                    </dd>
                   )}
-                </dd>
-                <dd>{result?.reason || actual?.reason || "终态资料待核验"}</dd>
-              </div>
+                  {observed && (
+                    <dd className="manual-core-auction-value">
+                      <strong>{num(actual?.auction_price)} 元</strong>
+                      <span>
+                        竞价涨跌幅 <QuoteChange value={actual?.auction_pct} />
+                      </span>
+                    </dd>
+                  )}
+                  <dd>{comparisonReason}</dd>
+                  {actualTime && <dd>来源批次 {actualTime}</dd>}
+                </div>
+              )}
             </dl>
           </li>
         );
@@ -1003,52 +1163,135 @@ export function ManualAuction({
         memberInGroup(item, group) &&
         !covered.has(item.instrument_id),
     ) || [];
-  const coverage =
-    group.kind === "all"
-      ? view.coverage
-      : {
-          observed: rows.filter((item) => item.auction?.state === "observed")
-            .length,
-          expected: rows.length,
-        };
+  const observed = rows.filter((item) => item.auction?.state === "observed");
+  const outside = rows.filter(
+    (item) => item.auction?.scope_state === "outside",
+  ).length;
+  const pendingQuote = rows.filter(
+    (item) =>
+      item.auction?.scope_state === "included" &&
+      item.auction.state !== "observed",
+  ).length;
+  const outcomes: Record<string, string> = {
+    above: "超预期",
+    within: "符合预期",
+    below: "低于预期",
+    flat: "平开",
+    unknown: "资料不足",
+  };
+  const counts = new Map<string, number>();
+  for (const row of rows) {
+    const state =
+      row.auction?.state === "observed"
+        ? (row.auction.comparison?.state ?? "unknown")
+        : "unknown";
+    counts.set(state, (counts.get(state) ?? 0) + 1);
+  }
+  const ranked = [...rows].sort(
+    (a, b) =>
+      Number(b.auction?.state === "observed") -
+      Number(a.auction?.state === "observed"),
+  );
+  const uniformGap =
+    rows.length > 0 &&
+    !observed.length &&
+    rows[0].auction?.reason &&
+    rows.every((row) => row.auction?.reason === rows[0].auction?.reason)
+      ? rows[0].auction?.reason
+      : null;
   return (
     <div className="manual-core-reading">
-      {next && (!sameTarget || nextRows.length > 0 || !rows.length) && (
-        <section className="manual-core-auction-section">
-          <div className="manual-core-archive-caption">
-            <h3>{sameTarget ? "当日竞价预期" : "下一交易日竞价预期"}</h3>
-            <span>
-              收盘依据 {next.basis_date} ·{" "}
-              {next.target_date || "目标交易日待核"}
-            </span>
-          </div>
-          {next.scope && <p className="muted">{next.scope}</p>}
-          {next.reason && <p className="manual-core-warn">{next.reason}</p>}
-          {nextRows.length ? (
-            <ManualAuctionCards
-              rows={nextRows}
-              targetDate={next.target_date}
-              preview
-            />
-          ) : (
-            <ManualState title="本组暂无可核验的竞价预期" />
-          )}
-        </section>
-      )}
-      <section className="manual-core-auction-section">
+      <section className="manual-core-auction-section" aria-label="所选日竞价">
         <div className="manual-core-archive-caption">
           <h3>{view.preview ? "当日竞价预期" : "当日竞价终态对照"}</h3>
           <span>
-            {session.date} · {manualStatus(view.state)}
-            {coverage?.expected != null && (
-              <>
-                {" "}
-                · <ManualCoverageLine coverage={coverage} />
-              </>
-            )}
+            {session.date} ·{" "}
+            {view.preview
+              ? "等待终态"
+              : rows.length
+                ? `本组终态报价 ${observed.length}/${rows.length}`
+                : manualStatus(view.state)}
           </span>
         </div>
-        {view.reason && <p className="manual-core-warn">{view.reason}</p>}
+        {!view.preview && (outside > 0 || pendingQuote > 0) && (
+          <p className="manual-core-warn">
+            {[
+              outside > 0 && `本组 ${outside} 只未入当日冻结名单`,
+              pendingQuote > 0 &&
+                `${pendingQuote} 只已入名单，缺少可核验的终态报价`,
+            ]
+              .filter(Boolean)
+              .join("；")}
+            。
+            <a className="text-link" href={`#auction?date=${session.date}`}>
+              查看当日早盘竞价
+            </a>
+          </p>
+        )}
+        {!view.preview && rows.length > 0 && (
+          <div className="manual-core-auction-totals" aria-label="本组竞价结果">
+            {Object.entries(outcomes)
+              .filter(([key]) => counts.has(key))
+              .map(([key, label]) => (
+                <span
+                  key={key}
+                  className="manual-core-auction-result"
+                  data-state={key}
+                >
+                  {label} {counts.get(key)} 只
+                </span>
+              ))}
+          </div>
+        )}
+        {(uniformGap ||
+          (!rows.length || view.preview ? view.reason : null)) && (
+          <p className="manual-core-warn">{uniformGap || view.reason}</p>
+        )}
+        {next && (!sameTarget || nextRows.length > 0 || !rows.length) && (
+          <details
+            key={`${next.basis_date}-${group.kind}-${group.kind === "group" ? group.id : ""}`}
+            className="manual-core-auction-next"
+            open={!rows.length}
+          >
+            <summary>
+              <strong>
+                {sameTarget ? "当日竞价预期" : "下一交易日竞价预期"}
+              </strong>
+              <span>
+                {next.target_date || "目标交易日待核"} · {nextRows.length} 只
+              </span>
+            </summary>
+            <div className="manual-core-auction-preview">
+              <p>
+                收盘依据 {next.basis_date}
+                {next.scope && ` · ${next.scope}`}
+              </p>
+              {next.state !== "ready" && next.reason && (
+                <p className="manual-core-warn">{next.reason}</p>
+              )}
+              {nextRows.length ? (
+                <ManualAuctionCards
+                  rows={nextRows}
+                  targetDate={next.target_date}
+                  outcomes={outcomes}
+                  preview
+                />
+              ) : (
+                <ManualState title="本组暂无可核验的竞价预期" />
+              )}
+            </div>
+          </details>
+        )}
+        {ranked.length ? (
+          <ManualAuctionCards
+            rows={ranked}
+            targetDate={session.date}
+            outcomes={outcomes}
+            preview={view.preview}
+          />
+        ) : (
+          <ManualState title="本组暂无当日竞价终态" />
+        )}
         {view.source_snapshot_id && (
           <details className="manual-core-close-proof">
             <summary>
@@ -1060,15 +1303,6 @@ export function ManualAuction({
               {view.as_of && ` · 批次 ${manualTime(view.as_of) || view.as_of}`}
             </p>
           </details>
-        )}
-        {rows.length ? (
-          <ManualAuctionCards
-            rows={rows}
-            targetDate={session.date}
-            preview={view.preview}
-          />
-        ) : (
-          <ManualState title="本组暂无当日竞价终态" />
         )}
       </section>
     </div>

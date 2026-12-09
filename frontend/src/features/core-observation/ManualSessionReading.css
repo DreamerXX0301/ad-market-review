@@ -1,0 +1,108 @@
+.core-reading-summary {
+  padding: 12px 14px;
+  border-inline-start: 3px solid var(--blue);
+  border-radius: 5px;
+  background: var(--surface2);
+}
+.core-reading-heading,
+.core-reading-paths > ul > li > header {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+}
+.core-reading-heading h3,
+.core-reading-paths h3 {
+  margin: 0;
+  font-size: 14px;
+}
+.core-reading-heading small,
+.core-reading-paths small {
+  color: var(--subtle);
+}
+.core-reading-summary p {
+  margin: 5px 0 0;
+}
+.core-reading-breadth {
+  display: flex;
+  gap: 14px;
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+}
+.core-reading-up {
+  color: var(--red);
+}
+.core-reading-down {
+  color: var(--green);
+}
+.core-reading-paths > ul {
+  display: grid;
+  margin-top: 6px;
+  border-top: 1px solid var(--border-soft);
+}
+.core-reading-paths > ul > li {
+  display: grid;
+  gap: 3px;
+  padding: 9px 3px;
+  border-bottom: 1px solid var(--border-soft);
+}
+.core-reading-member-label {
+  color: var(--text);
+  font-weight: 650;
+}
+.core-reading-paths summary,
+.core-reading-raw > summary {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 0;
+  color: var(--blue);
+  font-size: 12px;
+  cursor: pointer;
+}
+.core-reading-paths details[open] summary svg,
+.core-reading-raw[open] > summary svg {
+  transform: rotate(90deg);
+}
+.core-reading-paths ol {
+  display: grid;
+  gap: 4px;
+}
+.core-reading-paths ol li {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 3px 8px;
+  align-items: baseline;
+}
+.core-reading-paths time {
+  color: var(--subtle);
+  font-variant-numeric: tabular-nums;
+}
+.core-reading-member-label {
+  font-size: 12px;
+}
+.core-reading-latest {
+  color: var(--subtle);
+  font-size: 12px;
+}
+.core-reading-latest strong {
+  margin-inline-end: 8px;
+}
+.core-reading-official-label {
+  margin: 4px 2px 0;
+  font-size: 13px;
+}
+.core-reading-level-note {
+  color: var(--text);
+  padding-inline-start: 8px;
+  border-inline-start: 2px solid var(--blue);
+}
+.core-reading-level-proof {
+  display: grid;
+  gap: 2px;
+  margin-block: 5px;
+}
+.core-reading-level-proof small {
+  color: var(--subtle);
+  overflow-wrap: anywhere;
+}

@@ -274,14 +274,79 @@ export function ManualPoolDialog({
 
 type SettingKey = "sampling_enabled" | "auction_enabled";
 
+function AuctionScope({
+  scope,
+  pool,
+}: {
+  scope: NonNullable<ManualSettings["auction_scope"]>;
+  pool?: ManualPool | null;
+}) {
+  const last = scope.last_frozen;
+  const outside =
+    pool?.items.filter((item) =>
+      last?.outside_ids.includes(item.instrument_id),
+    ) || [];
+  return (
+    <div className="manual-core-current-coverage">
+      <strong>
+        {
+          {
+            shared: "与全局早盘竞价共享名单",
+            independent: "独立核心竞价名单",
+            legacy: "全局竞价配置待核",
+          }[scope.mode]
+        }
+      </strong>
+      <p>
+        {scope.mode === "shared"
+          ? `全局竞价先从前日复盘、自选、前日涨停与炸板中选取，最多 ${scope.capacity} 只。手动池中已入围的股票共用报价，其余只在有空位时追加。`
+          : scope.mode === "legacy"
+            ? "当前保留旧版每日竞价设置，新一轮采集范围待核。"
+            : `开启核心竞价后，按 09:25 前的手动池冻结，最多 ${scope.capacity} 只。`}
+      </p>
+      {scope.mode === "shared" && (
+        <p>
+          全局早盘竞价关闭时，已授权的核心竞价改用独立手动池。全局开关作用于整个工作台。
+        </p>
+      )}
+      {last ? (
+        <p>
+          最近一次冻结 {last.date} ·{" "}
+          {last.shared
+            ? `全局占用 ${last.global_count}/${last.capacity}，追加核心股前剩 ${last.spare_before_core} 个名额`
+            : "独立核心名单"}{" "}
+          · 当时手动池入围 {last.included_ids.length}/
+          {last.included_ids.length + last.outside_ids.length} 只。
+        </p>
+      ) : (
+        <p>尚无可核验的手动池竞价冻结名单。</p>
+      )}
+      {outside.length > 0 && (
+        <details open={outside.length <= 4}>
+          <summary>当前池中，上次未入围的股票（{outside.length}）</summary>
+          <p>{outside.map((item) => item.name).join("、")}</p>
+        </details>
+      )}
+      <p>
+        下一次入围名单以当日任务冻结为准。{" "}
+        <a className="text-link" href="#data?section=automatic">
+          查看全局自动采集计划
+        </a>
+      </p>
+    </div>
+  );
+}
+
 function ManualSettingSwitch({
   setting,
   settings,
   write,
+  pool,
 }: {
   setting: SettingKey;
   settings: ManualSettings;
   write: ReturnType<typeof useManualWrite<ManualSettings>>;
+  pool?: ManualPool | null;
 }) {
   const [enabled, setEnabled] = useState(settings[setting]);
   const title =
@@ -305,6 +370,9 @@ function ManualSettingSwitch({
           ? settings.sampling_reason
           : settings.auction_reason}
       </p>
+      {setting === "auction_enabled" && settings.auction_scope && (
+        <AuctionScope scope={settings.auction_scope} pool={pool} />
+      )}
       <div className="manual-core-setting-controls">
         <label>
           <input
@@ -408,6 +476,7 @@ export function ManualSettingsDialog({
               setting="auction_enabled"
               settings={settings}
               write={write}
+              pool={pool}
             />
           </>
         ) : (

@@ -637,6 +637,16 @@ def run(once=False):
                     logger.warning('核心竞价独立计划核验稍后重试 %s',type(error).__name__)
                 job=tasks.claim_next(owner)
             if not job:
+                # The stock sample accepts a single quote for 20 seconds. A new
+                # snapshot or monitor job has a longer admission window and may
+                # spend that entire short slot fetching its own source data.
+                try:
+                    from app.services.core_observation_sampling import register_due_sample
+                    if register_due_sample(now_china(), manual_mode=True):
+                        job=tasks.claim_next(owner)
+                except Exception as error:
+                    logger.warning('手动核心采样时隙核验稍后重试 %s',type(error).__name__)
+            if not job:
                 try:
                     from app.services.intraday_service import tick_automatic
                     tick_automatic()

@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { readFile } from "node:fs/promises";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { build } from "vite";
@@ -24,6 +25,18 @@ async function load(file) {
 
 const { groupFirstPositive, groupSelectionKey, latestManualSlot, manualTime } =
   await load("./coreManualApi.ts");
+
+test("核心日K使用可收缩的单列网格，图内较宽的工具条继续独立滚动", async () => {
+  const readCss = (path) => readFile(new URL(path, import.meta.url), "utf8");
+  const page = await readCss("./ManualCoreObservation.css");
+  const chart = await readCss("../../components/Charts.css");
+  assert.match(chart, /\.chart-auto-trend-key\s*\{[^}]*overflow-x:\s*auto/);
+  assert.match(
+    page,
+    /\.manual-core-chart\s*\{[^}]*grid-template-columns:\s*minmax\(0, 1fr\)/,
+  );
+  assert.match(page, /\.manual-core-chart\s*>\s*\*\s*\{[^}]*min-width:\s*0/);
+});
 
 test("首见档按原档股票归属核验，忽略缺档与尚未完成的采样", () => {
   const archive = (slot, status, group_ids, change_pct) => ({
@@ -114,11 +127,17 @@ test("核心竞价并排展示前日形态、盘前参考与同日真实终态",
       }),
     );
   const html = render(item);
-  assert.match(html, /前日形态 · 2026-12-02.*分歧回封涨停.*09:25 终态预期/);
+  assert.match(
+    html,
+    /前日形态 · 2026-12-02.*分歧回封涨停.*竞价预期 · 历史区间/,
+  );
   assert.match(html, /\+1\.00% 至 \+4\.00%/);
   assert.match(html, /09:25前冻结预案 · 5 例/);
-  assert.match(html, /竞价终态 · 2026-12-03 · 09:26:05.*\+3\.00%.*10\.30 元/);
-  assert.match(html, /data-state="within"[^>]*>符合区间/);
+  assert.match(
+    html,
+    /竞价终态 · 2026-12-03.*10\.30 元.*竞价涨跌幅.*\+3\.00%.*来源批次 09:26:05/,
+  );
+  assert.match(html, /data-state="within"[^>]*>符合预期/);
   const preview = render(
     {
       ...item,
@@ -134,7 +153,7 @@ test("核心竞价并排展示前日形态、盘前参考与同日真实终态",
   assert.doesNotMatch(preview, /符合区间|0\.00%|10\.30 元/);
 });
 
-test("盘后直接显示下一交易日的预期，并把未采到的终态独立标明", async () => {
+test("无当日终态时默认展开下一日预期，保留每组依据", async () => {
   const { ManualAuction } = await load("./ManualCoreRecords.tsx");
   const stock = {
     instrument_id: "600410.SH",
@@ -177,13 +196,140 @@ test("盘后直接显示下一交易日的预期，并把未采到的终态独�
       },
     }),
   );
+  assert.match(html, /下一交易日竞价预期.*目标交易日待核.*收盘依据 2026-12-08/);
+  assert.match(html, /合成观察股.*高于 29\.77 元.*30\.11 元（依据日高点）/);
   assert.match(
     html,
-    /下一交易日竞价预期.*收盘依据 2026-12-08 · 目标交易日待核/,
+    /当日竞价终态对照.*<details[^>]* open=""[^>]*>.*下一交易日竞价预期.*本组暂无当日竞价终态/,
   );
-  assert.match(html, /合成观察股.*高于 29\.77 元.*30\.11 元（依据日高点）/);
-  assert.match(html, /待终态核验.*当日竞价终态对照.*本组暂无当日竞价终态/);
   assert.doesNotMatch(html, /其他组/);
+});
+
+test("当日部分覆盖先列本组结论，缺报成员独立说明，次日预期默认折叠", async () => {
+  const { ManualAuction } = await load("./ManualCoreRecords.tsx");
+  const gap = {
+    state: "unknown",
+    scope_state: "outside",
+    reason: "原冻结范围未覆盖此股",
+    comparison: { state: "unknown", reason: "原冻结范围未覆盖此股" },
+  };
+  const member = (id, group, auction) => ({
+    instrument_id: id,
+    name: id,
+    group_ids: [group],
+    auction,
+  });
+  const rows = [
+    member("待核个股", "缺报组", gap),
+    member("有终态个股", "报价组", {
+      state: "observed",
+      auction_pct: 6.383,
+      auction_price: 9.5,
+      previous_session: { label: "上涨收盘", close: 8.93 },
+      expectation: {
+        kind: "directional",
+        label: "上涨后的承接",
+        reference_operator: ">",
+        reference_price: 8.93,
+        strength_reference_price: 8.97,
+        strength_reference_operator: ">",
+        strength_reference_label: "依据日高点",
+      },
+      comparison: {
+        state: "above",
+        reason: "竞价越过依据日高点 8.97 元，超过高开门槛。",
+      },
+    }),
+  ];
+  const session = {
+    date: "2026-12-09",
+    auction: {
+      state: "partial",
+      items: rows,
+      next_reference: {
+        basis_date: "2026-12-09",
+        target_date: null,
+        state: "ready",
+        items: rows.map((r) => ({ ...r, auction: gap })),
+      },
+    },
+  };
+  const renderGroup = (group) =>
+    renderToStaticMarkup(createElement(ManualAuction, { session, group }));
+  const full = renderGroup({ kind: "all" });
+  assert.match(
+    full,
+    /当日竞价终态对照.*本组终态报价 1\/2.*超预期 1 只.*资料不足 1 只/,
+  );
+  assert.match(full, /<details class="manual-core-auction-next"><summary>/);
+  assert.match(full, /本组 1 只未入当日冻结名单/);
+  assert.match(
+    full,
+    /<ul[^>]*aria-label="逐股竞价核对".*?有终态个股.*?超预期.*?竞价高于 8\.93 元.*?8\.97 元.*?9\.50 元.*?\+6\.38%.*?待核个股.*?资料不足/,
+  );
+  const subgroup = renderGroup({ kind: "group", id: "缺报组" });
+  assert.match(
+    subgroup,
+    /本组终态报价 0\/1.*资料不足 1 只.*原冻结范围未覆盖此股/,
+  );
+  assert.doesNotMatch(subgroup, /超预期|低于预期|有终态个股|0\.00%/);
+  rows[0].auction = {
+    state: "unknown",
+    scope_state: "included",
+    reason: "来源未返回有效终态",
+  };
+  const missingQuote = renderGroup({ kind: "group", id: "缺报组" });
+  assert.match(missingQuote, /1 只已入名单，缺少可核验的终态报价/);
+  assert.doesNotMatch(missingQuote, /本组 1 只未入当日冻结名单/);
+});
+
+test("采集设置把现行模式与上次实收范围分开，显示当前手动池中的落选股", async () => {
+  const { ManualSettingsDialog } = await load("./ManualCoreDialogs.tsx");
+  const render = (mode) =>
+    renderToStaticMarkup(
+      createElement(ManualSettingsDialog, {
+        date: "2026-12-09",
+        today: "2026-12-10",
+        pool: {
+          items: [
+            { instrument_id: "a", name: "仍在池内" },
+            { instrument_id: "c", name: "后加入的股票" },
+          ],
+          capacity: 100,
+        },
+        settingsRead: {
+          data: {
+            auction_enabled: true,
+            sampling_enabled: false,
+            interval_minutes: 5,
+            auction_scope: {
+              mode,
+              capacity: 100,
+              last_frozen: {
+                date: "2026-12-09",
+                shared: true,
+                capacity: 100,
+                global_count: 100,
+                spare_before_core: 0,
+                included_ids: ["b"],
+                outside_ids: ["a", "已移除股票"],
+              },
+            },
+          },
+        },
+        onClose() {},
+      }),
+    );
+  assert.match(
+    render("shared"),
+    /与全局早盘竞价共享名单.*最近一次冻结 2026-12-09.*全局占用 100\/100，追加核心股前剩 0.*手动池入围 1\/3.*上次未入围的股票（1）.*仍在池内/,
+  );
+  const independent = render("independent");
+  assert.match(
+    independent,
+    /独立核心竞价名单.*全局占用 100\/100.*href="#data\?section=automatic"/,
+  );
+  assert.doesNotMatch(independent, /后加入的股票|已移除股票/);
 });
 
 test("五分钟报价不使用独立盘口回填，正式收盘单独核验板数", async () => {
@@ -197,6 +343,7 @@ test("五分钟报价不使用独立盘口回填，正式收盘单独核验板�
     name: "测试股票",
     group_ids: [],
     sampled_at: "2026-12-03T09:35:01+08:00",
+    price: 11,
     change_pct: 10,
   };
   const board = {
@@ -336,6 +483,10 @@ test("五分钟原档和正式收盘的逐股描述展示各自的价位证据",
   };
   const group = { kind: "all" };
   const intraday = render(ManualIntraday, { session, group });
+  assert.equal(
+    (intraday.match(/class="manual-core-archive-body"/g) || []).length,
+    1,
+  );
   assert.match(
     intraday,
     /<details class="manual-core-archive" open=""><summary><time>09:35/,
@@ -380,4 +531,118 @@ test("五分钟原档和正式收盘的逐股描述展示各自的价位证据",
     /支撑价位比较待核.*盘中曾在压力上方，收盘回到压力下方（10\.40 元，正式日高 10\.70 元）/,
   );
   assert.match(close, /冻结压力 10\.40 元 · 画线 line-resistance/);
+  const detail =
+    "自动水平压力区 10.40–10.80 元，日高 10.70 元进入区间，收盘 10.20 元退回下沿以下";
+  const references = {
+    ...member,
+    close_observation: {
+      ...member.close_observation,
+      support: null,
+      resistance: null,
+      level_reference_note: detail,
+      level_references: [
+        {
+          basis: "automatic",
+          label: "自动水平压力区",
+          detail,
+          lower: 10.4,
+          upper: 10.8,
+          basis_date: "2026-12-02",
+          source_id: "market-original",
+          batch_id: "batch-original",
+        },
+        {
+          basis: "previous_session",
+          label: "昨低参照",
+          detail: "昨低参照 9.52 元，全天在上方",
+          lower: 9.52,
+          upper: 9.52,
+          basis_date: "2026-12-02",
+          source_id: "market-original",
+        },
+      ],
+    },
+  };
+  const compared = render(ManualClose, {
+    session: { ...session, items: [references] },
+    group,
+    members: [references],
+  });
+  assert.match(
+    compared,
+    /退回下沿以下.*价位与判定依据.*盘中留档核验.*batch-original.*昨低参照.*上一交易日原始日线/,
+  );
+  assert.doesNotMatch(compared, /缺少冻结/);
+});
+
+test("组内强弱只比较同档有效涨幅，样本并列和缺价单列", async () => {
+  const { GroupReading } = await load("./ManualSessionReading.tsx");
+  const show = (returns) =>
+    renderToStaticMarkup(
+      createElement(GroupReading, {
+        title: "14:55 档组内强弱",
+        expected: returns.length,
+        quotes: returns.map((change_pct, i) => ({
+          name: ["甲", "乙", "丙", "丁"][i],
+          change_pct,
+        })),
+      }),
+    );
+  const group = show([-2, 1, 1, null]);
+  assert.match(group, /可比 3\/4 只/);
+  assert.match(group, /涨跌分化，上涨多于下跌/);
+  assert.match(group, /乙、丙 \+1\.00%.*甲 -2\.00%/);
+  assert.doesNotMatch(group, /丁/);
+  assert.match(show([0, 0]), /全部平盘/);
+  assert.match(show([1, 2, null]), /可比股票全部上涨/);
+  assert.equal(show([null]), "");
+});
+
+test("观察名单正式收盘优先，最新五分钟归入盘中走势图", async () => {
+  const { ManualMembers, ManualIntraday } = await load(
+    "./ManualCoreRecords.tsx",
+  );
+  const row = {
+    instrument_id: "000001.SZ",
+    name: "甲",
+    group_ids: ["g"],
+    price: 10.2,
+    change_pct: 2,
+    sampled_at: "2026-11-16T14:54:58+08:00",
+    close: { price: 9.5, change_pct: -5 },
+    close_observation: { state: "official", label: "低收 · 收在日低" },
+    session_reading: {
+      latest: {
+        slot: "14:55",
+        price: 10.2,
+        label: "越过前段采样高点",
+        detail: "较前一档回升",
+      },
+      path_summary: "午后留样回升",
+      coverage: { observed: 3, expected: 4, segments: 1 },
+      points: [
+        { slot: "14:55", price: 10.2, label: "末档", detail: "回到开盘价上方" },
+      ],
+    },
+  };
+  const list = renderToStaticMarkup(
+    createElement(ManualMembers, { members: [row], market: [row], groups: [] }),
+  );
+  assert.match(list, /低收 · 收在日低/);
+  assert.match(list, /正式收盘 · 9\.50 元/);
+  assert.doesNotMatch(list, /\+2\.00%/);
+  const intraday = renderToStaticMarkup(
+    createElement(ManualIntraday, {
+      session: {
+        items: [row],
+        slots: [{ slot: "14:55", status: "partial", items: [row] }],
+      },
+      group: { kind: "group", id: "g" },
+    }),
+  );
+  assert.match(
+    intraday,
+    /个股盘中走势.*午后留样回升.*走势依据.*已采 3\/4 档.*5分钟原档/,
+  );
+  assert.doesNotMatch(intraday, /低收 · 收在日低/);
 });

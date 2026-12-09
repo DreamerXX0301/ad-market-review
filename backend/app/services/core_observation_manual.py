@@ -210,11 +210,17 @@ def edit_group(revision, *, operation, group_id=None, name=None):
 
 def _settings_view(connection, settings, at):
     from app.services.core_observation_sampling import _calendar
-    from app.services.auction_automation import _config as global_auction_config
+    from app.services.auction_automation import _config as global_auction_config, _legacy_configuration
+    from app.services.auction_service import MAX_SYMBOLS
+    from app.services.core_observation_manual_auction import latest_range
 
     day = at.date().isoformat()
     receipt = _calendar(connection, day, include_closed=True)
     count = len(pool(connection)['items'])
+    global_config = global_auction_config(connection)
+    mode = 'independent'
+    if global_config['mode'] == 'daily':
+        mode = 'legacy' if _legacy_configuration(global_config) else 'shared'
     def readiness(feature):
         if not settings[feature + '_enabled']:
             return 'disabled', '此项采集尚未授权'
@@ -232,8 +238,11 @@ def _settings_view(connection, settings, at):
             head = monitor._head(connection)
             if at.strftime('%H:%M') < '15:00' and (not position or head['business_date'] != receipt['days'][position - 1]):
                 return 'waiting_basis', '严格前一市场交易日的正式行情尚未就绪'
-        if feature == 'auction' and global_auction_config(connection)['mode'] == 'daily':
-            return 'shared_scope', '全局竞价原范围优先，手动股只使用已覆盖和剩余名额'
+        if feature == 'auction':
+            if mode == 'legacy':
+                return 'waiting_config', '全局竞价保留了旧配置，请在自动采集计划中核对每日竞价设置'
+            if mode == 'shared':
+                return 'shared_scope', '全局竞价原范围优先，手动股只使用已覆盖和剩余名额'
         return 'ready', f'已授权在原有效窗口核验 {count} 只手动股'
 
     sampling_state, sampling_reason = readiness('sampling')
@@ -243,7 +252,9 @@ def _settings_view(connection, settings, at):
         'interval_minutes': INTERVAL_MINUTES, 'capacity': CAPACITY, 'pool_count': count,
         'selection_state': selection_state, 'selection_reason': selection_reason,
         'sampling_state': sampling_state, 'sampling_reason': sampling_reason,
-        'auction_state': auction_state, 'auction_reason': auction_reason}
+        'auction_state': auction_state, 'auction_reason': auction_reason,
+        'auction_scope': {'mode': mode, 'capacity': MAX_SYMBOLS,
+                          'last_frozen': latest_range(connection, day)}}
 
 
 def read_settings():

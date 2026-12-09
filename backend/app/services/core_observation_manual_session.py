@@ -7,6 +7,9 @@ from app.core import connect, digest, get_market
 from app.services import core_observation_manual as manual, core_observation_sampling as sampling
 from app.services import core_observation_manual_auction as auction_scope
 from app.services import core_observation_manual_auction_reading as auction_reading
+from app.services import core_observation_manual_reading as reading, core_observation_manual_levels as levels_review
+from app.services import core_observation_manual_sample_levels as sample_levels
+from app.services.core_observation_manual_history import read_prior_movement
 from app.services.intraday_monitor_close import close_for_stock, monitor_close_generations, read_monitor_close
 from app.services.noon_collection import finite
 
@@ -33,6 +36,10 @@ def _sample(row):
     stamp = (row['quote_time_ms'] or row['source_time_ms']) if valid else None
     return {'state': 'observed' if valid else 'unknown', 'reason': None if valid else quote.get('reason') or state['reason'],
             'sampled_at': _iso(stamp), 'clock_quality': state['clock_quality'], 'source_id': state.get('source_id') if valid else None,
+            'continuity': state.get('continuity'), 'open': quote.get('open') if valid else None,
+            'price_basis': quote.get('price_basis') if valid and quote.get('source_id') == state.get('source_id')
+                and quote.get('trade_date') == state.get('trade_date')
+                and quote.get('instrument_id') == row['instrument_id'] else None,
             'source_sha256': quote.get('source_sha256'),
             **{key: quote.get(key) if valid else None for key in ('change_pct', 'previous_close')},
             'price': quote.get('latest_price') if valid else None}
@@ -66,8 +73,7 @@ def _auction(day, now, market_day, receipt, intended, scope, *, verified_preview
 def _saved_auction(day, now, saved, snapshot, other):
     proof = json.loads(saved['scope_json'])
     params = json.loads(saved['parameters_json'])
-    universe = (params.get('frozen_inputs') or {}).get('universe') or {}
-    planned = {item['instrument_id'] for item in universe.get('items', ())}
+    frozen_range = auction_scope.frozen_range(saved, proof, params)
     available, stamp = {}, None
     if snapshot:
         from app.services.core_observation_auction import _validated_auction
@@ -75,7 +81,6 @@ def _saved_auction(day, now, saved, snapshot, other):
             value = _validated_auction(snapshot)
             available = {item['instrument_id']: item for item in value['quotes']['items']}
             stamp = value['quotes']['source_timestamp'].get('time') or value['collected_end_at']
-            planned = set(available)
         except (KeyError, TypeError, ValueError):
             pass
     state, reason = 'pending', '等待原冻结竞价任务完成'
@@ -95,9 +100,11 @@ def _saved_auction(day, now, saved, snapshot, other):
         symbol = member['instrument_id']
         item = available.get(symbol, {})
         valid = item.get('state') == 'observed' and finite(item.get('auction_pct')) and finite(item.get('auction_price'))
-        gap = '全局竞价原冻结范围优先，未覆盖此股' if planned and symbol not in planned else item.get('reason') or reason
+        scope = ('included' if symbol in frozen_range['included_ids'] else 'outside') if frozen_range else 'unknown'
+        gap = ('全局竞价原冻结范围优先，未覆盖此股' if scope == 'outside'
+               else item.get('reason') or (reason if not available else '本股缺少可核验的终态报价'))
         items.append({**member, 'auction': {
-            'state': 'observed' if valid else 'unknown', 'reason': None if valid else gap,
+            'scope_state': scope, 'state': 'observed' if valid else 'unknown', 'reason': None if valid else gap,
             'observed_at': stamp if valid else None, 'clock_quality': 'batch_time_only' if valid else None,
             **{key: item.get(key) if valid else None for key in ('auction_price', 'auction_pct', 'pre_close_price')}}})
     valid_count = sum(item['auction']['state'] == 'observed' for item in items)
@@ -125,7 +132,7 @@ def _positive(records):
     return first['slot'], 'observed_after_nonpositive' if complete else 'first_seen'
 
 
-def _stock_facts(records, close):
+def _stock_facts(records, close, raw=None):
     first_slot, first_state = _positive(records)
     quotes = [row for row in records if finite(row['price'])]
     recent = quotes[-1] if quotes else {}
@@ -134,15 +141,25 @@ def _stock_facts(records, close):
     end_slot = '15:00' if official else recent.get('slot')
     peak = max(quotes, key=lambda row: row['price'], default=None)
     pullback = None
-    if peak and end_price is not None and len({row['previous_close'] for row in quotes}) == 1:
+    raw = raw or {}
+    anchor = recent.get('previous_close')
+    same_basis = bool(recent.get('source_id') and _positive_price(anchor)
+        and all(row.get('previous_close') == anchor and row.get('source_id') == recent['source_id'] for row in quotes))
+    close_comparable = bool(official and raw.get('prev_close') == anchor and _positive_price(anchor)
+        and raw.get('source', 'fuyao') == recent.get('source_id'))
+    if peak and end_price is not None and same_basis and (not official or close_comparable):
         pullback = {'peak_price': peak['price'], 'peak_slot': peak['slot'], 'end_price': end_price, 'end_slot': end_slot,
             'change_pct': min(0.0, (end_price / peak['price'] - 1) * 100),
             'basis': 'official_close' if official else 'last_sample'}
-    levels = next((row['levels'] for row in records if 'levels' in row), {})
-    support = _level_result(levels.get('support'), end_price, end_slot, relation='below')
-    resistance = _level_result(levels.get('resistance'), end_price, end_slot, relation='above')
+    level_row = next((row for row in reversed(records) if 'levels' in row), {})
+    level_price = end_price if (not official or close_comparable) and level_row is recent else None
+    line = _frozen_line(level_row, 'resistance')
+    support = _level_result(_frozen_line(level_row, 'support'), level_price, end_slot, relation='below')
+    resistance = _level_result(line, level_price, end_slot, relation='above')
     if (resistance['state'] == 'above' and official
-            and any(row['price'] <= levels['resistance']['price'] for row in quotes)):
+            and any(row['price'] <= line['price'] and row.get('source_id') == recent['source_id']
+                and row.get('previous_close') == anchor and _same_line(line, _frozen_line(row, 'resistance'))
+                for row in quotes)):
         resistance['state'] = 'crossed_at_close'
     return {'sampled_at': recent.get('sampled_at'), 'clock_quality': recent.get('clock_quality'), 'price': recent.get('price'),
             'change_pct': recent.get('change_pct'), 'first_positive_slot': first_slot, 'first_positive_state': first_state,
@@ -212,6 +229,7 @@ def _within_levels(price, support, resistance):
 
 def _adjacent_prices(row, previous):
     return (previous and 'levels' in previous and _positive_price(row.get('price')) and _positive_price(previous.get('price'))
+        and row.get('continuity') in (None, 'continuous_batch_samples') and row.get('source_id')
         and row.get('source_id') == previous.get('source_id') and _positive_price(row.get('previous_close'))
         and row['previous_close'] == previous.get('previous_close') and row['slot'] != '13:00'
         and sampling.MANUAL_POSITIONS[row['slot']] == sampling.MANUAL_POSITIONS[previous['slot']] + 1)
@@ -243,8 +261,9 @@ def _sample_observation(row, previous, earliest=None):
 def _close_observation(day, records, close, raw):
     recent = next((row for row in reversed(records) if _positive_price(row.get('price'))), None)
     if not close or not _positive_price(close.get('price')):
-        return {'state': 'pending', 'last_sample_slot': recent['slot'] if recent else None,
-                'last_sample_price': recent['price'] if recent else None}
+        pending = {'state': 'pending', 'last_sample_slot': recent['slot'] if recent else None,
+                   'last_sample_price': recent['price'] if recent else None}
+        return {**pending, **reading.describe_close(close, pending)}
     price = close['price']
     opening, high, low = (raw.get(key) for key in ('open', 'high', 'low'))
     ohl = (all(map(_positive_price, (opening, high, low)))
@@ -277,10 +296,13 @@ def _close_observation(day, records, close, raw):
     range_held = bool(ohl and comparable_bounds and lines['support']['price'] < lines['resistance']['price']
         and lines['support']['price'] <= low <= high <= lines['resistance']['price']
         and all(line['updated_at_ms'] <= market_open_ms for line in lines.values()))
-    return {'state': 'official', 'open': opening, 'high': high, 'low': low,
+    official = {'state': 'official', 'open': opening, 'high': high, 'low': low,
             'open_to_close_pct': (price / opening - 1) * 100 if ohl else None, **levels,
             'within_levels': comparable_bounds and _within_levels(price, levels['support'], levels['resistance']),
             'range_held': range_held}
+    samples = [row for row in records if _positive_price(row.get('price')) and _positive_price(prior_close)
+               and row.get('previous_close') == prior_close and row.get('source_id') == source_id]
+    return {**official, **reading.describe_close(close, official, samples, prior_close)}
 
 
 def _group_summary(group, members, facts, *, stage=None):
@@ -288,7 +310,11 @@ def _group_summary(group, members, facts, *, stage=None):
     earliest = min(known.values(), default=None)
     close_count = sum(bool(row['close'] and finite(row['close']['change_pct'])) for row in facts.values())
     official = close_count > 0
-    gains = {symbol: (row['close'] or {}).get('change_pct') if official else row['change_pct'] for symbol, row in facts.items()}
+    comparison_slot = '15:00' if official else max(
+        (row['slot'] for rows in members.values() for row in rows if finite(row['change_pct'])), default=None)
+    gains = ({symbol: (row['close'] or {}).get('change_pct') for symbol, row in facts.items()} if official else
+        {symbol: row['change_pct'] for symbol, rows in members.items() for row in rows
+         if row['slot'] == comparison_slot})
     gains = {symbol: value for symbol, value in gains.items() if finite(value)}
     pullback_basis = ('official_close' if any((row['pullback'] or {}).get('basis') == 'official_close'
         for row in facts.values()) else 'last_sample')
@@ -304,6 +330,7 @@ def _group_summary(group, members, facts, *, stage=None):
             'follower_ids': sorted((symbol for symbol, slot in known.items() if slot != earliest), key=known.get),
             'unknown_ids': [symbol for symbol, row in facts.items() if row['first_positive_state'] == 'unknown'],
             'change_min': low, 'change_max': high, 'change_basis': 'official_close' if official else 'last_sample',
+            'comparison_slot': comparison_slot, 'comparable_stocks': len(gains),
             'max_gainer_ids': [symbol for symbol, change in gains.items() if change == high],
             'max_pullback_pct': decline, 'max_pullback_basis': pullback_basis if pullbacks else None,
             'max_pullback_ids': [symbol for symbol, change in pullbacks.items() if change == decline and change < 0],
@@ -343,12 +370,14 @@ def _load(day, now):
             auction[0] or auction_preview) else None
         next_auction = auction_reading.next_inputs(connection, day, now, calendar, basis)
         close_generations = monitor_close_generations(connection, day, basis) if batches and now >= _at(day, '15:00') else ()
-    return calendar, batches, quotes, intent, auction_intent, auction, close_generations, auction_basis, next_auction
+        monitor_proof = levels_review.inputs(connection, day, batches, manual.timestamp(now)) if close_generations else None
+        sample_proofs = sample_levels.inputs(connection, day, batches, manual.timestamp(now))
+    return calendar, batches, quotes, intent, auction_intent, auction, close_generations, auction_basis, next_auction, monitor_proof, sample_proofs
 
 
 def read(date=None):
     day, now = manual.day_value(date), manual.now_china()
-    calendar, batches, quotes, intent, auction_intent, bound_auction, generations, auction_basis, next_auction = _load(day, now)
+    calendar, batches, quotes, intent, auction_intent, bound_auction, generations, auction_basis, next_auction, monitor_proof, sample_proofs = _load(day, now)
     days = calendar['days'] if calendar else []
     if not days and day < now.date().isoformat() and (batches or intent or auction_intent[0]['auction_enabled']):
         days = get_market().calendar()  # Published reference, no provider access.
@@ -373,6 +402,8 @@ def read(date=None):
     suspended = suspensions_for_date(day) if batches or auction_by_id else {}
     group_defs, identities = {}, {}
     by_stock, by_group, slots = defaultdict(list), defaultdict(lambda: defaultdict(list)), []
+    prior = read_prior_movement(batches)
+    replayed_by_batch = sample_levels.replay(sample_proofs)
     as_of = None
     for slot in sampling.MANUAL_SLOTS:
         observed = _at(day, slot)
@@ -391,13 +422,28 @@ def read(date=None):
                 identities[symbol] = member
                 item = {**member, **row}
                 rows.append(item)
-                fact = {'slot': slot, **row}
+                fact = {'slot': slot, 'instrument_id': symbol, **row}
                 if status not in ('queued', 'running'):
                     if status in ('succeeded', 'partial'):
                         fact['levels'] = params.get('support', {}).get(symbol, {})
                         prior_rows = by_stock[symbol]
-                        item['observation'] = _sample_observation(fact, prior_rows[-1] if prior_rows else None,
+                        preceding = []
+                        current = fact
+                        for previous in reversed(prior_rows[-5:]):
+                            if not _adjacent_prices(current, previous):
+                                break
+                            preceding.append(previous)
+                            current = previous
+                        preceding.reverse()
+                        observation = _sample_observation(fact, prior_rows[-1] if prior_rows else None,
                             prior_rows[-2] if len(prior_rows) >= 2 else None)
+                        fact['reading'] = item['observation'] = {
+                            **observation, **reading.describe_sample(fact, observation, preceding)}
+                        proof = sample_proofs.get(slot)
+                        refs = sample_levels.references(fact, (prior.get(symbol) or {}).get('prior_range'), params,
+                            proof, replayed_by_batch.get(proof['batch'], {}) if proof else {}, preceding[-1] if preceding else None)
+                        sample_levels.describe(fact, preceding, fact['reading'], refs,
+                                               manual_interaction=bool(reading._line_evidence(observation)))
                     by_stock[symbol].append(fact)
                     for key in member['group_ids'] or [None]:
                         by_group[key][symbol].append(fact)
@@ -434,6 +480,7 @@ def read(date=None):
         if board := sample_boards.get((item['instrument_id'], item['sampled_at'])):
             item['intraday_board'] = board
     close_by_id = {symbol: close_for_stock(official, symbol) for symbol in identities}
+    raw_by_id = official['quotes'] if official else {}
     from app.services.core_observation_manual_suggestions import stage_for_groups
     stages = stage_for_groups(day, now, group_defs.values())
     summaries = []
@@ -445,20 +492,31 @@ def read(date=None):
         # A group gets exact-date close facts only for its last frozen
         # affiliation; historical observations within it keep their old name.
         facts = {symbol: _stock_facts(rows, close_by_id.get(symbol)
-            if key in (identities[symbol]['group_ids'] or [None]) else None) for symbol, rows in members.items()}
+            if key in (identities[symbol]['group_ids'] or [None]) else None, raw_by_id.get(symbol))
+            for symbol, rows in members.items()}
         summaries.append(_group_summary(group, members, facts, stage=stages.get(key)))
-    from app.services.core_observation_manual_history import read_prior_movement
-    prior = read_prior_movement(batches)
-    items = [{**member, **_stock_facts(by_stock[symbol], close_by_id.get(symbol)), 'prior_movement': prior.get(symbol),
+    items = [{**member, **_stock_facts(by_stock[symbol], close_by_id.get(symbol), raw_by_id.get(symbol)),
+        'prior_movement': prior.get(symbol),
+        'session_reading': reading.describe_path(by_stock[symbol]),
         'close_observation': _close_observation(day, by_stock[symbol], close_by_id.get(symbol),
             official['quotes'].get(symbol, {}) if official else {}),
         'auction': (auction_by_id.get(symbol) or {}).get('auction'), 'intraday_board': board_by_id.get(symbol),
         'suspension': suspended.get(symbol) if not any(finite(r['change_pct']) for r in by_stock[symbol]) else None}
         for symbol, member in identities.items()]
+    auto_levels = levels_review.replay_levels(monitor_proof) if official else {}
     for item in items:
+        symbol = item['instrument_id']
+        previous = (item.get('prior_movement') or {}).get('prior_range')
+        refs = levels_review.close_references(item['close'], raw_by_id.get(symbol), previous,
+                                             auto_levels.get(symbol, ()), monitor_proof)
+        note = refs[0]['detail'] if refs else None
+        if not note and item['close_observation']['state'] == 'official':
+            note = '前日可比原价或冻结价位依据不全，自动支撑与压力暂待核验。'
+        item['close_observation'].update(level_references=refs, level_reference_note=note)
         if board := sample_boards.get((item['instrument_id'], item['sampled_at'])):
             item['quote_board'] = board
-    items.extend({**row, **_stock_facts([], None), 'intraday_board': board_by_id.get(symbol),
+    items.extend({**row, **_stock_facts([], None), 'session_reading': reading.describe_path([]),
+        'close_observation': _close_observation(day, [], None, {}), 'intraday_board': board_by_id.get(symbol),
         'suspension': suspended.get(symbol) if row['auction']['state'] != 'observed' else None}
         for symbol, row in auction_by_id.items() if symbol not in identities)
     if now.date().isoformat() < day:

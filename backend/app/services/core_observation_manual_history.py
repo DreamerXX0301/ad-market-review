@@ -7,6 +7,7 @@ from app.core import published_dir
 from app.services.intraday_close import _action_days, _prices
 from app.services.noon_prior_events import _reference, _json, MAX_MANIFEST
 from app.analytics.market_storage import safe_object
+from app.services.noon_collection import CHINA, finite
 
 _GENERATION = re.compile(r'market-[A-Za-z0-9_-]{1,160}\Z')
 
@@ -27,7 +28,7 @@ def read_prior_movement(batches):
         unknown = {'state': 'unknown', 'reason': '缺少冻结代际内连续3至5个可比交易日的已发布收盘',
                    'basis_date': basis, 'returns_3d_pct': None, 'returns_5d_pct': None, 'closes': []}
         result.update((symbol, unknown) for symbol, _ in members)
-        if not _GENERATION.fullmatch(generation) or len(days) < 4 or days[-1] != basis or list(days) != sorted(set(days)):
+        if not _GENERATION.fullmatch(generation) or not days or days[-1] != basis or list(days) != sorted(set(days)):
             continue
         root = published_dir().resolve()
         try:
@@ -37,6 +38,7 @@ def read_prior_movement(batches):
             if stamp.tzinfo is None or summary.get('snapshot_id') != generation or summary.get('data_end') != basis:
                 continue
             publish_ms = int(stamp.timestamp() * 1000)
+            frozen_times = dict(members)
             symbols = [symbol for symbol, frozen_at in members if publish_ms <= frozen_at]
             if not symbols:
                 continue
@@ -47,11 +49,20 @@ def read_prior_movement(batches):
         if actions is None:
             continue
         for symbol in symbols:
-            # A gap or corporate action stops the strictly comparable suffix.
-            closes = []
             blocked = actions.get(symbol, set())
             if None in blocked:
                 continue
+            quote = prices.get((basis, symbol))
+            opening = datetime.fromtimestamp(frozen_times[symbol] / 1000, CHINA).replace(
+                hour=9, minute=30, second=0, microsecond=0)
+            if (quote and stamp < opening and opening.date().isoformat() not in blocked and quote.get('source') == 'fuyao'
+                    and quote.get('price_basis') == 'none' and all(finite(quote.get(k)) and quote[k] > 0 for k in ('open', 'high', 'low', 'close'))
+                    and quote['low'] <= min(quote['open'], quote['close']) <= max(quote['open'], quote['close']) <= quote['high']):
+                result[symbol] = {**result[symbol], 'prior_range': {
+                    'basis_date': basis, 'low': quote['low'], 'high': quote['high'], 'close': quote['close'],
+                    'source_id': generation, 'published_at': stamp.isoformat(), 'price_basis': 'none'}}
+            # A gap or corporate action stops the strictly comparable suffix.
+            closes = []
             for day in reversed(days):
                 quote = prices.get((day, symbol))
                 if quote is None:
@@ -61,7 +72,7 @@ def read_prior_movement(batches):
                     break
             if len(closes) < 4:
                 continue
-            result[symbol] = {'state': 'observed', 'reason': None, 'basis_date': basis,
+            result[symbol] = {**result[symbol], 'state': 'observed', 'reason': None, 'basis_date': basis,
                 'returns_3d_pct': (closes[0]['price'] / closes[3]['price'] - 1) * 100,
                 'returns_5d_pct': (closes[0]['price'] / closes[5]['price'] - 1) * 100 if len(closes) >= 6 else None,
                 'closes': list(reversed(closes)), 'price_basis': 'none', 'published_at': stamp.isoformat(),

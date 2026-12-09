@@ -121,6 +121,7 @@ def test_frozen_groups_order_ties_missing_and_official_close(manual_env, monkeyp
     main = original['summary']['groups'][0]
     assert main['leader_ids'] == [A_STOCK, C_STOCK] and main['follower_ids'] == [B_STOCK]
     assert main['coverage']['missing'] == 7
+    assert main['comparison_slot'] == '09:35' and main['comparable_stocks'] == 2
     items = {item['instrument_id']: item for item in original['items']}
     assert items[A_STOCK]['first_positive_state'] == 'first_seen'
     assert items[B_STOCK]['first_positive_state'] == 'observed_after_nonpositive'
@@ -148,6 +149,8 @@ def test_frozen_groups_order_ties_missing_and_official_close(manual_env, monkeyp
     closed = call(env, 'GET', '/manual-session', params={'date': env.day})
     assert closed['summary']['state'] == 'closed'
     assert closed['summary']['groups'][0]['max_gainer_ids'] == [B_STOCK]
+    assert closed['summary']['groups'][0]['comparison_slot'] == '15:00'
+    assert closed['summary']['groups'][0]['comparable_stocks'] == 2
     assert closed['summary']['groups'][0]['max_pullback_ids'] == [A_STOCK]
     assert closed['summary']['groups'][0]['max_pullback_pct'] == pytest.approx((15 / 18 - 1) * 100)
     assert closed['items'][0]['support']['state'] == 'below'
@@ -160,11 +163,81 @@ def test_frozen_groups_order_ties_missing_and_official_close(manual_env, monkeyp
     assert closed['items'][1]['close']['board_type'] == 'broken'
     assert closed['items'][2]['close']['change_pct'] is None
     official['quotes'][A_STOCK]['prev_close'] += 1
-    incomparable = call(env, 'GET', '/manual-session', params={'date': env.day})['items'][0]['close_observation']
+    changed_basis = call(env, 'GET', '/manual-session', params={'date': env.day})['items'][0]
+    incomparable = changed_basis['close_observation']
     assert incomparable['state'] == 'official' and incomparable['high'] == 18.5
     assert incomparable['support']['state'] == incomparable['resistance']['state'] == 'unknown'
+    assert changed_basis['pullback'] is None and changed_basis['support']['state'] == 'unknown'
     with core.connect() as connection:
         assert connection.execute('SELECT count(*) FROM core_observation_candidate').fetchone()[0] == 0
+
+
+def test_manual_reading_uses_only_prior_contiguous_quotes_and_keeps_each_original_slot(manual_env, monkeypatch):
+    env = manual_env
+    add_stock(env, A_STOCK, [], 0)
+    settings(env, 0, sampling_enabled=True)
+    for hhmm, price in [('09:30', 16), ('09:35', 17), ('09:40', 18), ('09:45', 16.5)]:
+        sample(env, hhmm + ':05', monkeypatch, {A_STOCK: price})
+    result = call(env, 'GET', '/manual-session', params={'date': env.day})
+    observations = [slot['items'][0]['observation'] for slot in result['slots'][:4]]
+    above, inside = observations[2:]
+    assert above['label'] == '越过前段采样高点'
+    assert above['reference'] == {'low': 16, 'high': 17, 'basis': 'prior_samples',
+        'state': 'above', 'from_slot': '09:30', 'to_slot': '09:35'}
+    assert above['strength'] == '高于开盘和昨收' and above['step_pct'] == pytest.approx((18 / 17 - 1) * 100)
+    assert inside['label'] == '区间内折返' and inside['reference']['high'] == 18
+    assert '09:40' in inside['detail'] and inside['resistance'] is None
+    initial = result['items'][0]['session_reading']
+    assert initial['coverage'] == {'expected': 4, 'observed': 4, 'segments': 1}
+    assert initial['sample_high'] == {'slot': '09:40', 'price': 18}
+    assert initial['latest']['slot'] == '09:45'
+    for hhmm, price in [('10:00', 19), ('11:25', 17), ('13:00', 20)]:
+        sample(env, hhmm + ':05', monkeypatch, {A_STOCK: price})
+    result = call(env, 'GET', '/manual-session', params={'date': env.day})
+    summary = result['items'][0]['session_reading']
+    assert summary['coverage']['segments'] == 4
+    assert summary['coverage']['expected'] > summary['coverage']['observed'] == 7
+    assert summary['latest']['step_pct'] is None and summary['latest']['reference'] is None
+    assert len(summary['points']) <= 6 and summary['points'] == sorted(summary['points'], key=lambda row: row['slot'])
+    assert result['slots'][2]['items'][0]['observation'] == above
+    assert len(env.source.calls) == 7
+
+
+def test_path_summary_distinguishes_an_observed_recovery_from_a_gap_and_a_single_quote():
+    def fact(slot, price, previous):
+        return {'slot': slot, 'price': price, 'source_id': 'fuyao', 'previous_close': 10,
+                'reading': {'previous_slot': previous, 'step_pct': 0 if previous else None,
+                            'label': '留样', 'detail': '留样'}}
+    first = fact('09:30', 10, None)
+    assert '仅 09:30 一档' in session.reading.describe_path([first])['path_summary']
+    flat = session.reading.describe_path([first, fact('09:35', 10, '09:30')])['path_summary']
+    assert '均为 10.00' in flat and '高点' not in flat and '低点' not in flat
+    rows = [first, fact('09:35', 9, '09:30'), fact('09:40', 12, '09:35'), fact('09:45', 10, '09:40')]
+    path = session.reading.describe_path(rows)
+    assert '随后回升至 09:40 的 12.00' in path['path_summary']
+    assert '从高点退回采样区间中部' in path['path_summary'] and '与首档持平' in path['path_summary']
+    later = fact('13:00', 12, None)
+    path = session.reading.describe_path([*rows[:2], later])
+    assert path['coverage']['segments'] == 2 and '13:00 又见采样高点' in path['path_summary']
+    assert '随后回升' not in path['path_summary']
+
+
+def test_close_combines_official_board_raw_bar_and_comparable_samples():
+    day = '2026-12-09'
+    rows = [{'slot': slot, 'price': price, 'source_id': 'fuyao', 'previous_close': 10}
+            for slot, price in [('09:35', 10.6), ('14:55', 9.9)]]
+    close = {'price': 9.8, 'change_pct': -2, 'board_type': 'broken'}
+    raw = {'open': 10.5, 'high': 11, 'low': 9.5, 'prev_close': 10}
+    value = session._close_observation(day, rows, close, raw)
+    assert '当日触及涨停、收盘未封住' in value['label'] and '高开低收' in value['label']
+    assert value['close_position_pct'] == pytest.approx(20)
+    assert value['from_high_pct'] == pytest.approx((9.8 / 11 - 1) * 100)
+    assert '收盘低于采样最低 9.90 元（14:55）' in value['detail']
+    assert value['support'] is None and value['resistance'] is None
+    other_basis = session._close_observation(day, rows, close, {**raw, 'prev_close': 9.95})
+    assert '采样最低' not in other_basis['detail']
+    invalid = session._close_observation(day, rows, close, {**raw, 'high': 9.4})
+    assert invalid['close_position_pct'] is invalid['from_high_pct'] is None
 
 
 def test_reading_uses_each_frozen_line_without_borrowing_earlier_prices():
@@ -314,9 +387,23 @@ def test_auction_independent_or_shared_has_single_daily_request_and_exact_frozen
     view = call(env, 'GET', '/manual-session', params={'date': DAY})['auction']
     assert view['state'] == 'available' and view['groups'] == [group]
     assert view['coverage'] == {'expected': 2, 'observed': 2, 'missing': 0}
+    assert all(item['auction']['scope_state'] == 'included' for item in view['items'])
+    frozen = call(env, 'GET', '/manual-settings')['auction_scope']['last_frozen']
+    assert frozen['shared'] == shared and frozen['included_ids'] == [A_STOCK, B_STOCK]
+    assert frozen['outside_ids'] == []
     assert view['items'][0]['auction']['auction_pct'] == 10
     assert view['items'][0]['auction']['comparison']['label'] == '符合高开条件'
     assert view['items'][0]['auction']['previous_session']['date'] == PREVIOUS
+    validate = core_auction._validated_auction
+    with monkeypatch.context() as patch:
+        def source_without_first(row):
+            value = validate(row)
+            value['quotes']['items'] = [q for q in value['quotes']['items'] if q['instrument_id'] != A_STOCK]
+            return value
+        patch.setattr(core_auction, '_validated_auction', source_without_first)
+        missing = call(env, 'GET', '/manual-session', params={'date': DAY})['auction']['items'][0]['auction']
+        assert missing['scope_state'] == 'included' and missing['state'] == 'unknown'
+        assert '终态报价' in missing['reason'] and missing['auction_price'] is None
     closing['published_at'] = DAY + 'T09:25:00+08:00'
     late = call(env, 'GET', '/manual-session', params={'date': DAY})['auction']['items'][0]['auction']
     assert late['auction_pct'] == 10 and late['comparison']['state'] == 'unknown'
@@ -350,8 +437,9 @@ def test_manual_auction_compares_existing_frozen_range_with_price_basis(change, 
 
 
 @pytest.mark.parametrize(('price', 'change', 'state'), (
-    (10, 0.01, 'flat'), (10, -0.01, 'flat'), (10.01, 0.05, 'above'),
-    (9.99, -0.05, 'below'), (0, 0.01, 'unknown'), (10.001, 0.01, 'unknown'),
+    (10, 0.01, 'flat'), (10, -0.01, 'flat'), (10.01, 0.05, 'within'),
+    (9.99, -0.05, 'below'), (10.20, -2, 'unknown'), (9.80, 2, 'unknown'),
+    (0, 0.01, 'unknown'), (10.001, 0.01, 'unknown'),
 ))
 def test_manual_auction_uses_cents_for_direction(price, change, state):
     shape = {'state': 'one_price', 'close': 10, 'source_id': 'market-test'}
@@ -412,6 +500,18 @@ def test_manual_auction_directional_tiers_use_distinct_verified_raw_extremes(sta
     assert reference['reference_operator'] == ('<' if state == 'broken' else '>')
     assert reference['strength_reference_price'] == (9.5 if state == 'broken' else 10.5)
     assert comparison['state'] == outcome
+
+
+def test_manual_auction_no_direction_is_price_context_and_volume_shape_retains_its_condition():
+    shape = {'state': 'none', 'close': 10, 'source_id': 'market-test'}
+    quote = {'state': 'observed', 'auction_pct': 2, 'auction_price': 10.2, 'pre_close_price': 10}
+    reference, comparison = auction_reading._compare(shape, None, quote, None)
+    assert reference['reference_operator'] is None and comparison['state'] == 'unknown'
+    assert '仅可对照昨收' == comparison['label'] and '10.20 元高于前收 10.00 元' in comparison['reason']
+    reference, comparison = auction_reading._compare(
+        {**shape, 'state': 'sealed', 'board_state': 'sealed', 'volume_ratio_previous': 1.6},
+        None, quote, None)
+    assert '放量封板' in reference['reason'] and comparison['state'] == 'within'
 
 
 def test_manual_auction_uses_verified_volume_and_exact_opening_path_for_board_labels():
@@ -522,6 +622,13 @@ def test_shared_auction_reports_full_global_scope_without_second_source_request(
     assert view['state'] == 'partial'
     assert view['coverage'] == {'expected': 1, 'observed': 0, 'missing': 1}
     assert '原冻结范围优先' in view['items'][0]['auction']['reason']
+    assert view['items'][0]['auction']['scope_state'] == 'outside'
+    # The following day's setup still exposes the last actual scope, dated and independent of current mode.
+    env.clock[0] += timedelta(days=1)
+    scope = call(env, 'GET', '/manual-settings')['auction_scope']
+    assert scope == {'mode': 'shared', 'capacity': 100, 'last_frozen': {
+        'date': DAY, 'shared': True, 'capacity': 100, 'global_count': 100, 'spare_before_core': 0,
+        'included_ids': [], 'outside_ids': [C_STOCK]}}
     assert view['items'][0]['auction']['auction_price'] is None
     quote_requests = [params for path, params in env.source.calls if path.endswith('/auction/snapshot')]
     assert len(quote_requests) == 1 and C_STOCK not in quote_requests[0]['thscodes']

@@ -589,6 +589,11 @@ def tick_automatic(*, at=None, monotonic=None, manual_mode=False):
     calendar_job = _tick_calendar_automatic(observed, manual_mode=True) if manual_mode else _tick_calendar_automatic(observed)
     if calendar_job:
         return calendar_job
+    return register_due_sample(observed, manual_mode=manual_mode)
+
+
+def register_due_sample(observed, *, manual_mode):
+    """Freeze only the current quote slot, using the already verified day calendar."""
     slot = slot_at(observed, creation=True, manual_mode=manual_mode)
     if not slot:
         return None

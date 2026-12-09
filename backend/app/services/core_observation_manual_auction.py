@@ -2,7 +2,7 @@
 from datetime import datetime
 import json
 
-from app.core import dumps
+from app.core import digest, dumps
 from app.services import core_observation_manual as manual
 
 
@@ -66,6 +66,42 @@ def read_session(connection, day):
         purged = connection.execute("SELECT 1 FROM market_auction_purge WHERE source_job_id=? AND status='purged'", (row['job_id'],)).fetchone()
         return dict(row), dict(snapshot) if snapshot else None, bool(purged)
     return None, None, bool(connection.execute('SELECT 1 FROM market_auction_capture WHERE trade_date=?', (day,)).fetchone())
+
+
+def frozen_range(saved, proof, params):
+    """Read the actual scope chosen by the original job, independent of quote coverage."""
+    from app.services.auction_service import MAX_SYMBOLS
+
+    shared = proof.get('shared')
+    binding = ((params.get('automation') or {}).get('core_observation') if shared
+               else params.get('core_auction_authorization'))
+    if (proof.get('version') != manual.AUCTION_VERSION or proof.get('date') != saved['trade_date']
+            or type(shared) is not bool or binding != proof or digest(params) != saved['parameters_hash']):
+        return None
+    frozen = params.get('frozen_inputs') or {}
+    universe = frozen.get('universe') or {}
+    core = universe.get('core_observation') or {}
+    members = proof['instrument_ids']
+    selected = [item['instrument_id'] for item in universe.get('items', ())]
+    included = [symbol for symbol in members if symbol in selected]
+    outside = [symbol for symbol in members if symbol not in selected]
+    appended = frozen.get('manual_augmentation', [])
+    if (len(selected) != universe.get('requested') or len(selected) > MAX_SYMBOLS
+            or len(set(selected)) != len(selected) or len(set(appended)) != len(appended)
+            or not set(appended) <= set(included) or core.get('included') != included or core.get('omitted') != outside):
+        return None
+    global_count = len(selected) - len(appended) if shared else None
+    return {'date': saved['trade_date'], 'shared': shared, 'capacity': MAX_SYMBOLS,
+            'global_count': global_count, 'spare_before_core': MAX_SYMBOLS - global_count if shared else None,
+            'included_ids': included, 'outside_ids': outside}
+
+
+def latest_range(connection, day):
+    saved = connection.execute('''SELECT s.trade_date,s.scope_json,j.parameters_json,j.parameters_hash
+        FROM core_manual_auction_scope s JOIN job j USING(job_id) WHERE s.trade_date<=?
+            AND json_type(j.parameters_json, '$.frozen_inputs.universe.items')='array'
+        ORDER BY s.trade_date DESC LIMIT 1''', (day,)).fetchone()
+    return frozen_range(saved, json.loads(saved['scope_json']), json.loads(saved['parameters_json'])) if saved else None
 
 
 def pause_scope(connection, job_id):

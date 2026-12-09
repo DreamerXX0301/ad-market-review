@@ -34,6 +34,19 @@ export type ManualSettings = {
   selection_reason?: string | null;
   sampling_reason?: string | null;
   auction_reason?: string | null;
+  auction_scope?: {
+    mode: "shared" | "independent" | "legacy";
+    capacity: number;
+    last_frozen: {
+      date: string;
+      shared: boolean;
+      capacity: number;
+      global_count: number | null;
+      spare_before_core: number | null;
+      included_ids: string[];
+      outside_ids: string[];
+    } | null;
+  };
 };
 export type ManualCoverage = {
   observed: number;
@@ -45,6 +58,7 @@ export type ManualCoverage = {
   close_observed?: number;
 };
 export type ManualAuctionQuote = {
+  scope_state?: "included" | "outside" | "unknown";
   auction_pct?: number | null;
   auction_price?: number | null;
   pre_close_price?: number | null;
@@ -112,6 +126,18 @@ export type ManualObservedLevels = {
   oscillation_start_slot?: string | null;
   range_held?: boolean;
 };
+type ManualPathPoint = {
+  slot: string;
+  price: number;
+  label: string;
+  detail?: string | null;
+};
+type ManualSessionReading = {
+  latest?: ManualPathPoint | null;
+  points: ManualPathPoint[];
+  coverage: { expected: number; observed: number; segments: number };
+  path_summary: string;
+};
 export type ManualQuote = ManualMember & {
   sampled_at?: string | null;
   change_pct?: number | null;
@@ -126,10 +152,13 @@ export type ManualQuote = ManualMember & {
     | (ManualObservedLevels & {
         direction: "rising" | "falling" | "flat" | "unknown";
         previous_slot?: string | null;
+        label?: string;
+        detail?: string;
       })
     | null;
 };
 export type ManualItem = ManualQuote & {
+  session_reading?: ManualSessionReading;
   first_positive_slot?: string | null;
   first_positive_state?: string | null;
   quote_board?: ManualIntradayBoard | null;
@@ -145,7 +174,22 @@ export type ManualItem = ManualQuote & {
   close_observation?:
     | (ManualObservedLevels & {
         state: "pending" | "official";
+        label?: string;
+        detail?: string;
         open?: number | null;
+        level_reference_note?: string | null;
+        level_references?: {
+          kind: "support" | "resistance" | "risk";
+          basis: "automatic" | "previous_session";
+          lower: number;
+          upper: number;
+          label: string;
+          state: string;
+          detail: string;
+          basis_date: string;
+          source_id: string;
+          batch_id?: string;
+        }[];
         high?: number | null;
         low?: number | null;
         open_to_close_pct?: number | null;

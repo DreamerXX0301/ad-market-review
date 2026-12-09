@@ -686,6 +686,14 @@
   width: 100%;
 }
 
+.manual-core-chart {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.manual-core-chart > * {
+  min-width: 0;
+}
+
 .manual-core-chart-context,
 .manual-core-chart-dates {
   display: flex;
@@ -1441,5 +1449,40 @@
 @media (max-width: 760px) {
   .manual-core-auction-comparison {
     grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+.manual-core-auction-totals {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.manual-core-auction-next {
+  min-width: 0;
+  border: 1px solid var(--border-soft);
+  border-radius: 7px;
+  background: var(--surface);
+}
+.manual-core-auction-next > summary {
+  cursor: pointer;
+  padding: 10px 12px;
+  color: var(--text);
+}
+.manual-core-auction-next > summary span {
+  margin-inline-start: 10px;
+  color: var(--muted);
+  font-size: var(--workbench-type-caption, 11px);
+}
+.manual-core-auction-preview {
+  border-top: 1px solid var(--border-soft);
+  padding: 0 12px 8px;
+}
+.manual-core-auction-preview > p {
+  color: var(--muted);
+  font-size: var(--workbench-type-caption, 11px);
+}
+@media (min-width: 761px) {
+  .manual-core-auction-comparison[data-preview="true"] {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 }
