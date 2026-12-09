@@ -112,6 +112,12 @@ def test_original_run_time_scope_disabled_and_running_are_preserved_in_live_and_
                            (slot,slot,DAY,slot,'partial',1,None,stamp(finished),dumps(manifest)))
     batches = {s:(dict(status='partial',completed_at_ms=stamp(s)+10000),dict(PLAN,scheduled_at_ms=stamp(s),
                    members=[{'instrument_id':SYMBOL}])) for s in ['09:35','09:45','09:50','09:55','10:05','10:15']}
+    parse = sample.review.receipt_input
+    parsed = []
+    def counted(*args):
+        parsed.append(args[2])
+        return parse(*args)
+    monkeypatch.setattr(sample.review, 'receipt_input', counted)
     live = sample.inputs(connection, DAY, batches, stamp('09:53'))
     later = sample.inputs(connection, DAY, batches, stamp('15:00'))
     assert list(live) == ['09:50'] and live['09:50'] == later['09:50']
@@ -124,6 +130,25 @@ def test_original_run_time_scope_disabled_and_running_are_preserved_in_live_and_
     invalid['rules'] = {SYMBOL:{'revision':2}}
     sample.replay({**later,'10:15':invalid})
     assert calls == ['09:40','09:40','10:10']
+    parsed.clear()
+    query = []
+    connection.set_trace_callback(lambda sql: query.append(sql))
+    assert sample.inputs(connection,DAY,batches,stamp('15:00')) == later
+    assert parsed == [] and len(query) == 3
+    connection.set_trace_callback(None)
+    # Same ID and claimed signature with altered original bytes must miss.
+    raw = connection.execute("SELECT parameters_json FROM job WHERE job_id='10:10'").fetchone()[0]
+    connection.execute("UPDATE job SET parameters_json=replace(parameters_json,'true','false') WHERE job_id='10:10'")
+    assert '10:15' not in sample.inputs(connection,DAY,batches,stamp('15:00'))
+    assert parsed == ['10:10']
+    connection.execute("UPDATE job SET parameters_json=? WHERE job_id='10:10'",(raw,))
+    connection.execute("""UPDATE intraday_monitor_baseline SET baseline_json='{"previous_close":9.9}'""")
+    refreshed = sample.inputs(connection,DAY,batches,stamp('15:00'))
+    assert refreshed['10:15']['saved'][SYMBOL]['previous_close'] == 9.9
+    moved = deepcopy(batches)
+    for _,plan in moved.values():
+        plan['members'] = [{'instrument_id':'other'}]
+    assert sample.inputs(connection,DAY,moved,stamp('15:00')) == {}
     connection.execute("UPDATE intraday_monitor_batch SET status='running',completed_at_ms=NULL WHERE batch_id='10:10'")
     assert '10:15' not in sample.inputs(connection,DAY,batches,stamp('15:00'))
     connection.close()

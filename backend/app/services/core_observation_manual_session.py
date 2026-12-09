@@ -79,6 +79,8 @@ def _saved_auction(day, now, saved, snapshot, other):
         from app.services.core_observation_auction import _validated_auction
         try:
             value = _validated_auction(snapshot)
+            if value['date'] != day or value['quotes']['units']['auction_price'] != 'CNY':
+                raise ValueError('竞价原件日期或价格单位与本日不一致')
             available = {item['instrument_id']: item for item in value['quotes']['items']}
             stamp = value['quotes']['source_timestamp'].get('time') or value['collected_end_at']
         except (KeyError, TypeError, ValueError):
@@ -369,7 +371,7 @@ def _load(day, now):
         auction_basis = auction_reading.read_inputs(connection, day, now, calendar, basis, auction[0]) if (
             auction[0] or auction_preview) else None
         next_auction = auction_reading.next_inputs(connection, day, now, calendar, basis)
-        close_generations = monitor_close_generations(connection, day, basis) if batches and now >= _at(day, '15:00') else ()
+        close_generations = monitor_close_generations(connection, day, basis) if (batches or auction[1]) and now >= _at(day, '15:00') else ()
         monitor_proof = levels_review.inputs(connection, day, batches, manual.timestamp(now)) if close_generations else None
         sample_proofs = sample_levels.inputs(connection, day, batches, manual.timestamp(now))
     return calendar, batches, quotes, intent, auction_intent, auction, close_generations, auction_basis, next_auction, monitor_proof, sample_proofs
@@ -479,6 +481,19 @@ def read(date=None):
     for item in sampled_rows:
         if board := sample_boards.get((item['instrument_id'], item['sampled_at'])):
             item['intraday_board'] = board
+    paired = {}
+    for symbol, member in auction_by_id.items():
+        comparison = auction_reading.close_comparison(day, symbol, member['auction'], auction['source_snapshot_id'], official)
+        if not comparison:
+            continue
+        paired[symbol] = comparison
+        if symbol not in identities:
+            # An auction-only member can have a verified closing price and zero five-minute observations.
+            identities[symbol] = member
+            group_defs.update((group['id'], group) for group in auction['groups']
+                              if group['id'] in member['group_ids'] and group['id'] not in group_defs)
+            for key in member['group_ids'] or [None]:
+                by_group[key].setdefault(symbol, [])
     close_by_id = {symbol: close_for_stock(official, symbol) for symbol in identities}
     raw_by_id = official['quotes'] if official else {}
     from app.services.core_observation_manual_suggestions import stage_for_groups
@@ -513,6 +528,8 @@ def read(date=None):
         if not note and item['close_observation']['state'] == 'official':
             note = '前日可比原价或冻结价位依据不全，自动支撑与压力暂待核验。'
         item['close_observation'].update(level_references=refs, level_reference_note=note)
+        if symbol in paired:
+            item['close_observation']['auction_to_close'] = paired[symbol]
         if board := sample_boards.get((item['instrument_id'], item['sampled_at'])):
             item['quote_board'] = board
     items.extend({**row, **_stock_facts([], None), 'session_reading': reading.describe_path([]),

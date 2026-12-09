@@ -522,6 +522,26 @@ test("五分钟原档和正式收盘的逐股描述展示各自的价位证据",
     /较 09:35 档走弱。近三档区间震荡（自 09:30 档，区间 10\.00–10\.80 元）/,
   );
   const close = render(ManualClose, { session, group, members: [member] });
+  assert.doesNotMatch(close, /竞价溢价/);
+  const pairedMember = {
+    ...member,
+    close_observation: {
+      ...member.close_observation,
+      auction_to_close: {
+        detail:
+          "竞价 10.30 元（+3.00%）→ 收盘 10.20 元（+2.00%）。竞价溢价回吐 1.00 个百分点。",
+      },
+    },
+  };
+  const paired = render(ManualClose, {
+    session: { ...session, items: [pairedMember] },
+    group,
+    members: [pairedMember],
+  });
+  assert.match(
+    paired,
+    /竞价 10\.30 元（\+3\.00%）→ 收盘 10\.20 元（\+2\.00%）。竞价溢价回吐 1\.00 个百分点。<\/p>.*价位与判定依据/,
+  );
   assert.match(
     close,
     /开盘 10\.30 元，日高 10\.70 元，日低 10\.10 元，收盘 10\.20 元，较开盘下跌 0\.97%/,

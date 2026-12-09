@@ -417,6 +417,44 @@ def test_auction_independent_or_shared_has_single_daily_request_and_exact_frozen
     with core.connect() as connection:
         assert connection.execute('SELECT count(*) FROM market_auction_capture').fetchone()[0] == 1
 
+    # A retained terminal alone supplies an original group even if minute sampling was disabled.
+    env.clock[0] = NOW.replace(hour=17)
+    current = {'date': DAY, 'generation': 'market-test-close', 'published_at': DAY + 'T16:00:00+08:00',
+               'boards': {}, 'conflicts': set(), 'all_pools_complete': False, 'quotes': {
+                   A_STOCK: {'instrument_id': A_STOCK, 'date': DAY, 'source': 'fuyao', 'price_basis': 'none',
+                             'currency': 'CNY', 'open': 11, 'high': 11, 'low': 10.2, 'prev_close': 10,
+                             'close': 10.2, 'latest_price': 10.2, 'change_pct': 2}}}
+    monkeypatch.setattr(session, 'monitor_close_generations', lambda *_args: ('market-test-close',))
+    monkeypatch.setattr(session, 'read_monitor_close', lambda _day, generations, **_opts: current if generations else None)
+    after = call(env, 'GET', '/manual-session', params={'date': DAY})
+    pair = next(r for r in after['items'] if r['instrument_id'] == A_STOCK)['close_observation']['auction_to_close']
+    assert pair['change_pp'] == -8 and pair['close_pct'] == 2
+    assert pair['auction_snapshot_id'] == view['source_snapshot_id'] and pair['close_generation'] == current['generation']
+    assert '竞价溢价回吐 8.00 个百分点' in pair['detail']
+    assert all(r['coverage']['observed_slots'] == 0 for r in after['summary']['groups'])
+    assert 'auction_to_close' not in next(r for r in after['items'] if r['instrument_id'] == B_STOCK)['close_observation']
+
+
+@pytest.mark.parametrize(('opening', 'close', 'wording'), (
+    (9.50, 9.07, '竞价溢价回吐 4.82 个百分点'), (8.00, 8.50, '低开后跌幅收窄'),
+    (8.00, 9.00, '低开后收涨'), (8, 7.5, '低开后跌幅扩大'), (9.5, 8.93, '高开后收平'),
+    (9.50, 8.50, '高开后收跌'), (8.93, 9.5, '平开后收涨'), (9, 9, '收盘与竞价终态持平')))
+def test_auction_to_close_uses_validated_raw_prices_and_common_previous_close(opening, close, wording):
+    auction = {'state': 'observed', 'scope_state': 'included', 'auction_price': opening, 'pre_close_price': 8.93}
+    raw = {'date': DAY, 'instrument_id': A_STOCK, 'source': 'fuyao', 'price_basis': 'none',
+           'currency': 'CNY', 'open': opening, 'close': close, 'prev_close': 8.93}
+    def compare(daily=raw, actual=auction):
+        bundle = {'date': DAY, 'generation': 'market-close', 'quotes': {A_STOCK: daily}}
+        return auction_reading.close_comparison(DAY, A_STOCK, actual, 'auction-test', bundle)
+    link = compare()
+    assert wording in link['detail'] and link['change_pp'] == pytest.approx((close-opening) * 100 / 8.93)
+    for mismatch in ({'date': PREVIOUS}, {'instrument_id': B_STOCK}, {'source': 'other'}, {'price_basis': 'forward'},
+                     {'currency': 'USD'}, {'open': opening+.01}, {'prev_close': 9.01}, {'prev_close': None},
+                     {'close': close+.001}):
+        assert compare({**raw, **mismatch}) is None
+    assert compare(actual={**auction, 'scope_state': 'outside'}) is None
+    assert compare(actual={**auction, 'state': 'unknown'}) is None
+
 
 @pytest.mark.parametrize(('change', 'price', 'state'), (
     (0.9, 10.09, 'below'), (1, 10.1, 'within'), (3, 10.3, 'within'), (3.1, 10.31, 'above'),

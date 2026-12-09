@@ -305,6 +305,38 @@ def describe(auction, inputs):
     return closing
 
 
+def close_comparison(day, symbol, actual, auction_source, closing):
+    """Compare the two retained endpoints on the same unadjusted previous close."""
+    if (not auction_source or not actual or actual.get('state') != 'observed'
+            or actual.get('scope_state') != 'included' or not closing or closing['date'] != day):
+        return None
+    raw = closing['quotes'].get(symbol, {})
+    if (raw.get('date') != day or raw.get('instrument_id') != symbol or raw.get('source') != 'fuyao'
+            or raw.get('price_basis') != 'none' or raw.get('currency') != 'CNY'):
+        return None
+    previous, auction, close = map(price_tick, (actual.get('pre_close_price'), actual.get('auction_price'), raw.get('close')))
+    if (None in (previous, auction, close) or previous != price_tick(raw.get('prev_close'))
+            or auction != price_tick(raw.get('open'))):
+        return None
+    start, end = (auction - previous) * 100 / previous, (close - previous) * 100 / previous
+    change = end - start
+    points = f'{abs(change):.2f} 个百分点'
+    if close == auction:
+        verdict = '收盘与竞价终态持平'
+    elif start > 0 and end > 0:
+        verdict = f'竞价溢价{"扩大" if change > 0 else "回吐"} {points}'
+    elif start < 0 and end < 0:
+        verdict = f'低开后跌幅{"收窄" if change > 0 else "扩大"} {points}'
+    else:
+        opening = '高开' if start > 0 else '低开' if start < 0 else '平开'
+        finish = '收涨' if end > 0 else '收跌' if end < 0 else '收平'
+        verdict = f'{opening}后{finish}，较竞价{"抬升" if change > 0 else "回落"} {points}'
+    detail = f'竞价 {auction:.2f} 元（{start:+.2f}%）→ 收盘 {close:.2f} 元（{end:+.2f}%）。{verdict}。'
+    return {'previous_close': float(previous), 'auction_price': float(auction), 'close_price': float(close),
+            'auction_pct': float(start), 'close_pct': float(end), 'change_pp': float(change),
+            'auction_snapshot_id': auction_source, 'close_generation': closing['generation'], 'detail': detail}
+
+
 def describe_next(inputs):
     if inputs is None:
         return None

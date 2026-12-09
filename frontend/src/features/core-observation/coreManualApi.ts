@@ -177,6 +177,17 @@ export type ManualItem = ManualQuote & {
         label?: string;
         detail?: string;
         open?: number | null;
+        auction_to_close?: {
+          previous_close: number;
+          auction_price: number;
+          close_price: number;
+          auction_pct: number;
+          close_pct: number;
+          change_pp: number;
+          auction_snapshot_id: string;
+          close_generation: string;
+          detail: string;
+        };
         level_reference_note?: string | null;
         level_references?: {
           kind: "support" | "resistance" | "risk";

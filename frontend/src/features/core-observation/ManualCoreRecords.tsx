@@ -881,6 +881,11 @@ export function ManualClose({
                   {member.close_observation?.detail || reading}
                 </p>
               )}
+              {member.close_observation?.auction_to_close && (
+                <p className="manual-core-stock-reading">
+                  {member.close_observation.auction_to_close.detail}
+                </p>
+              )}
               {member.close_observation?.level_reference_note && (
                 <p className="core-reading-level-note">
                   {member.close_observation.level_reference_note}。

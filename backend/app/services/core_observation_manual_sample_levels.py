@@ -1,9 +1,47 @@
 """Read only price references that already existed when the five-minute quote was sampled."""
 from datetime import datetime
+from hashlib import sha256
 
-from app.core import digest
+from app.core import digest, dumps
 from app.services import core_observation_manual_levels as review
+from app.services.chart_read_cache import ChartReadCache
 from app.services.noon_collection import finite
+
+_plans = ChartReadCache(entries=72, bytes_limit=8 * 1024 * 1024)
+
+
+def _receipts(connection, day, selected, batches):
+    # Each batch still has an individual signature, frozen universe and clock.
+    # The day-level queries recheck live SQLite contents on every request,
+    # including edits that retained the original batch ID or claimed hash.
+    by_head = {}
+    for _, plan in batches.values():
+        members = by_head.setdefault(dumps(plan['head']), set())
+        members.update(m['instrument_id'] for m in plan['members'])
+    pool = tuple(sorted((head, tuple(sorted(members))) for head, members in by_head.items()))
+    symbols = sorted(set().union(*by_head.values()))
+    saved = tuple((row['instrument_id'], row['market_snapshot_id'], sha256(row['baseline_json'].encode()).digest())
+                  for row in connection.execute("""SELECT instrument_id,market_snapshot_id,baseline_json
+        FROM intraday_monitor_baseline WHERE trade_date=? AND instrument_id IN (SELECT value FROM json_each(?))
+        ORDER BY instrument_id""", (day, dumps(symbols))))
+    signed = {}
+    for row in connection.execute("""SELECT b.batch_id,b.slot_key,b.manifest_json,j.parameters_json,j.parameters_hash
+        FROM intraday_monitor_batch b JOIN job j USING(job_id)
+        WHERE b.trade_date=? AND b.batch_id IN (SELECT value FROM json_each(?))""", (day, dumps(sorted(selected)))):
+        key = (day, row['slot_key'], row['batch_id'], sha256(row['parameters_json'].encode()).digest(),
+               row['parameters_hash'], sha256(row['manifest_json'].encode()).digest(), pool, saved)
+        hit = _plans.read(key)
+        if hit is None:
+            proof = review.receipt_input(connection, day, row['slot_key'], row, batches)
+            # An audited absence is also a bounded projection of these exact
+            # contents. Any change in the frozen pool or saved baseline misses.
+            _plans.remember(key, (proof,))
+        else:
+            proof, = hit
+        if proof:
+            run = selected[row['batch_id']]
+            signed[row['batch_id']] = {**proof, 'slot': run['slot_key'], 'available_at_ms': run['completed_at_ms']}
+    return signed
 
 
 def inputs(connection, day, batches, now_ms):
@@ -17,8 +55,7 @@ def inputs(connection, day, batches, now_ms):
     runs = list(connection.execute("""SELECT b.batch_id,b.slot_key,b.status,b.valid_count,b.purged_at_ms,
         b.completed_at_ms,j.created_at_ms FROM intraday_monitor_batch b JOIN job j USING(job_id)
         WHERE b.trade_date=? AND j.created_at_ms<=? ORDER BY j.created_at_ms,b.slot_key""", (day, last_start)))
-    proofs = {}
-    loaded = {}
+    by_slot, selected = {}, {}
     index = 0
     for slot, plan in sorted(completed.items()):
         cutoff = plan['scheduled_at_ms']
@@ -30,17 +67,13 @@ def inputs(connection, day, batches, now_ms):
         if (run['status'] not in ('succeeded', 'partial') or not run['valid_count'] or run['purged_at_ms'] is not None
                 or type(run['completed_at_ms']) is not int or not run['created_at_ms'] <= run['completed_at_ms'] <= cutoff):
             continue
-        identifier = run['batch_id']
-        if identifier not in loaded:
-            row = connection.execute("""SELECT b.batch_id,b.manifest_json,j.parameters_json,j.parameters_hash
-                FROM intraday_monitor_batch b JOIN job j USING(job_id) WHERE b.batch_id=?""", (identifier,)).fetchone()
-            loaded[identifier] = review.receipt_input(connection, day, run['slot_key'], row, batches)
-            if loaded[identifier]:
-                loaded[identifier].update(slot=run['slot_key'], available_at_ms=run['completed_at_ms'])
-        proof = loaded[identifier]
-        if proof and proof['head'] == plan['head']:
-            proofs[slot] = proof
-    return proofs
+        by_slot[slot] = run['batch_id']
+        selected[run['batch_id']] = run
+    if not selected:
+        return {}
+    signed = _receipts(connection, day, selected, batches)
+    return {slot: proof for slot, identifier in by_slot.items()
+            if (proof := signed.get(identifier)) and proof['head'] == completed[slot]['head']}
 
 
 def replay(proofs):
