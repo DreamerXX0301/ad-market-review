@@ -7,6 +7,15 @@ import ts from "typescript";
 const encode = (value) =>
   "data:text/javascript;base64," + Buffer.from(value).toString("base64");
 const runtime = import.meta.resolve("react/jsx-runtime");
+const observedRuntime =
+  encode(`import {jsx as render} from ${JSON.stringify(runtime)};
+export {jsxs,Fragment} from ${JSON.stringify(runtime)};
+export const stockButtons=[];
+export function jsx(type,props,key) {
+  if (type === 'button' && props.className === 'daily-mainline-stock-name') stockButtons.push(props);
+  return render(type,props,key);
+}`);
+const { stockButtons } = await import(observedRuntime);
 const compile = async (path) =>
   ts.transpileModule(
     await fs.readFile(new URL(path, import.meta.url), "utf8"),
@@ -42,11 +51,14 @@ const noApi = encode(
 );
 let compiled = await compile("./DailyMainlines.tsx");
 for (const [name, replacement] of Object.entries({
-  "react/jsx-runtime": runtime,
+  "react/jsx-runtime": observedRuntime,
   react: import.meta.resolve("react"),
   "lucide-react": import.meta.resolve("lucide-react"),
   "../../lib/api": noApi,
   "../../components/UI": ui,
+  "../../components/stockNavigation": encode(
+    await compile("../../components/stockNavigation.ts"),
+  ),
   "./dailyMainlinePresentation": helpers,
   "./BoardTags": boardComponent,
   "./ladderPresentation": ladder,
@@ -227,6 +239,36 @@ const initial = {
 const render = (props = {}) =>
   renderToStaticMarkup(createElement(DailyMainlines, { ...initial, ...props }));
 const before = structuredClone({ rows, systemFocus });
+function checkStockList(query, name, label, expected, occurrence = 0) {
+  stockButtons.length = 0;
+  let selected;
+  render({
+    query,
+    onStock: (id, navigation) => {
+      selected = { id, navigation };
+    },
+  });
+  stockButtons
+    .filter((button) => button.children === name)
+    [occurrence].onClick();
+  assert.equal(
+    selected.id,
+    rows.find((row) => row.name === name).instrument_id,
+  );
+  assert.equal(selected.navigation.source, "market");
+  assert.equal(selected.navigation.asOf, date);
+  assert.equal(selected.navigation.label, `当日主线 · ${label}`);
+  assert.deepEqual(
+    selected.navigation.items.map(({ id }) => id),
+    expected.map((i) => rows[i].instrument_id),
+  );
+}
+// The same stock in the high group and in a direction follows two different lists.
+checkStockList("", "合成大业", "高标观察", [0, 1]);
+checkStockList("", "合成大业", "机器人相关", [1, 2, 4, 3], 1);
+checkStockList("合成机器人甲", "合成机器人甲", "机器人相关", [3]);
+checkStockList("", "合成业绩甲", "业绩线索", [7, 8]);
+checkStockList("合成线索戊", "合成线索戊", "未形成共同方向", [14]);
 let html = render();
 assert.match(html, /当日主线/);
 assert.match(html, /依据当日已发布来源及手工调整/);

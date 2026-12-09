@@ -10,6 +10,7 @@ import {
 } from "lucide-react";
 import { usePageActive } from "../../lib/api";
 import type { Row } from "../../lib/api";
+import type { StockNavigation } from "../../components/stockNavigation";
 import IntradayPageNavigation from "./IntradayPageNavigation";
 import { intradayReadingProps } from "./intradayReadingNavigation";
 import { integer, percent, tone } from "../../lib/format";
@@ -385,7 +386,7 @@ export default function LimitLadder({
   loading: boolean;
   error: string;
   onReload: () => void;
-  onStock: (id: string) => void;
+  onStock: (id: string, navigation?: StockNavigation) => void;
 }) {
   const pageActive = usePageActive();
   const [query, setQuery] = useState("");

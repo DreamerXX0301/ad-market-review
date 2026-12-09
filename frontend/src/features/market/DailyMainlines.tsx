@@ -1,6 +1,10 @@
 import { useState } from "react";
 import { ArrowRight, Pencil, RefreshCw } from "lucide-react";
 import { Empty, ErrorBox, Loading } from "../../components/UI";
+import {
+  createStockNavigation,
+  type StockNavigation,
+} from "../../components/stockNavigation";
 import type { Row } from "../../lib/api";
 import { buildDailyMainlineDisplay } from "./dailyMainlinePresentation";
 import type {
@@ -134,7 +138,7 @@ export default function DailyMainlines({
   loading?: boolean;
   error?: string;
   onReload?: () => void;
-  onStock: (id: string) => void;
+  onStock: (id: string, navigation: StockNavigation) => void;
   onBrowseView?: (view: "height" | "theme") => void;
 }) {
   const plan = buildDailyMainlineDisplay(date, rows, systemFocus, snapshotId);
@@ -237,8 +241,39 @@ export default function DailyMainlines({
   const individuals = search
     ? individualCues.filter((item) => matches(item, matcher, typo))
     : individualCues;
+  function openFromGroup(id: string, key: string, name: string, stocks: Row[]) {
+    onStock(
+      id,
+      createStockNavigation(stocks, {
+        source: "market",
+        asOf: date,
+        scopeKey: JSON.stringify(["mainlines", date, snapshotId, key, search]),
+        label: `当日主线 · ${name}`,
+      }),
+    );
+  }
+  const openHigh = (id: string) =>
+    openFromGroup(id, "high", "高标观察", plan.globalHigh.stocks);
+  const openMembers =
+    (key: string, name: string, members: MainlineSourceItem[]) =>
+    (id: string) =>
+      openFromGroup(
+        id,
+        key,
+        name,
+        members.map((member) => member.stock),
+      );
+  const openSelected =
+    selected &&
+    openMembers(`direction:${selected.key}`, selected.name, selectedItems);
+  const openIndividual = openMembers(
+    "individual",
+    "未形成共同方向",
+    individuals,
+  );
   const item = (
     value: MainlineSourceItem,
+    openStock: (id: string) => void,
     badges = false,
     tagLabel?: "命中标签" | "来源标签",
   ) => (
@@ -247,7 +282,7 @@ export default function DailyMainlines({
       item={value}
       date={date}
       snapshotId={snapshotId}
-      onStock={onStock}
+      onStock={openStock}
       onEdit={date && adjustmentsEnabled ? openAdjustment : undefined}
       badges={badges}
       tagLabel={tagLabel}
@@ -321,7 +356,7 @@ export default function DailyMainlines({
                     <li key={stock.instrument_id}>
                       <button
                         className="daily-mainline-stock-name"
-                        onClick={() => onStock(stock.instrument_id)}
+                        onClick={() => openHigh(stock.instrument_id)}
                       >
                         {stock.name || stock.instrument_id}
                       </button>
@@ -350,7 +385,7 @@ export default function DailyMainlines({
                         <button
                           key={stock.instrument_id}
                           className="daily-mainline-stock-name"
-                          onClick={() => onStock(stock.instrument_id)}
+                          onClick={() => openHigh(stock.instrument_id)}
                         >
                           {stock.name || stock.instrument_id}
                         </button>
@@ -454,7 +489,7 @@ export default function DailyMainlines({
                         : "方向按样本数排序。搜索只筛选名单。"}
                     </p>
                   </div>
-                  {selected && (
+                  {selected && openSelected && (
                     <section
                       className="daily-mainline-focus"
                       key={`${date}:${selected.key}`}
@@ -481,7 +516,7 @@ export default function DailyMainlines({
                           {selectedItems
                             .slice(0, 2)
                             .map((value) =>
-                              item(value, true, selectedTagLabel),
+                              item(value, openSelected, true, selectedTagLabel),
                             )}
                         </ul>
                         {selectedItems.length > 2 && (
@@ -493,7 +528,12 @@ export default function DailyMainlines({
                               {selectedItems
                                 .slice(2)
                                 .map((value) =>
-                                  item(value, false, selectedTagLabel),
+                                  item(
+                                    value,
+                                    openSelected,
+                                    false,
+                                    selectedTagLabel,
+                                  ),
                                 )}
                             </ul>
                           </details>
@@ -527,7 +567,16 @@ export default function DailyMainlines({
                           </span>
                         </summary>
                         <ul className="daily-mainline-source-list">
-                          {group.visible.map((value) => item(value))}
+                          {group.visible.map((value) =>
+                            item(
+                              value,
+                              openMembers(
+                                `event:${group.key}`,
+                                group.name,
+                                group.visible,
+                              ),
+                            ),
+                          )}
                         </ul>
                       </details>
                     ))}
@@ -549,7 +598,9 @@ export default function DailyMainlines({
                   <ul className="daily-mainline-source-list">
                     {individuals
                       .slice(0, 5)
-                      .map((value) => item(value, false, "来源标签"))}
+                      .map((value) =>
+                        item(value, openIndividual, false, "来源标签"),
+                      )}
                   </ul>
                   {individuals.length > 5 && (
                     <details className="daily-mainline-more-cues" open>
@@ -557,7 +608,9 @@ export default function DailyMainlines({
                       <ul className="daily-mainline-source-list">
                         {individuals
                           .slice(5)
-                          .map((value) => item(value, false, "来源标签"))}
+                          .map((value) =>
+                            item(value, openIndividual, false, "来源标签"),
+                          )}
                       </ul>
                     </details>
                   )}
