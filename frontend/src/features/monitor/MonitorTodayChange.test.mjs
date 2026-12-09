@@ -60,6 +60,7 @@ assert.match(render(afterClose), /<strong class="down">-4\.00%<\/strong>/);
 assert.match(render(afterClose), /10:10:04 盘中 \+6\.79%/);
 assert.equal(column.sortValue(afterClose), -4);
 const signal = (row) => renderToStaticMarkup(jsx(MonitorSignalPrice, { row, historical: true }));
+assert.match(signal({ ...afterClose, today_quote_source: "archived_final_sample", signal_status: "pending" }), /15:00 末档采样.*12\.50.*正式收盘.*12\.25.*后续待核验/);
 assert.match(signal(afterClose), /触发报价.*99\.99.*\+88\.88%.*留存采样.*12\.50.*\+6\.79%.*10:10:04.*正式收盘.*12\.25.*-4\.00%/);
 assert.doesNotMatch(signal({ ...afterClose, close: undefined }), /正式收盘/);
 const missingCloseChange = { ...afterClose, close: { ...publishedClose, change_pct: null } };

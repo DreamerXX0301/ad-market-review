@@ -633,7 +633,7 @@ def _signal_statuses(connection, day, at, *, states=None, confirmed_ids=None):
                 confirmed_ids.add(identifier)
             saved = current.get(event['instrument_id'])
             if saved is None and not today:
-                statuses[identifier] = ('pending', '曾确认，后续同日采样未留存，保持状态待核验')
+                statuses[identifier] = ('pending', '当日曾确认，后续同日规则状态待核验')
                 continue
             if saved:
                 row, state, quote = saved
@@ -724,6 +724,7 @@ def _event_today_quotes(connection, day, items, observed_now_ms, states):
 
 def read_events(day=None, limit=200, event_type=None, origin=None, *, scope='recent'):
     from .intraday_monitor_close import close_for_stock, monitor_close_generations, read_monitor_close
+    from . import intraday_monitor_archive_quote as archive_quote
 
     at = now_china()
     day = day or at.date().isoformat()
@@ -749,6 +750,15 @@ def read_events(day=None, limit=200, event_type=None, origin=None, *, scope='rec
         rows = _event_today_quotes(connection, day, quote_rows, observed_now_ms, states)
         head = _head(connection)
         generations = monitor_close_generations(connection, day, head)
+        historical = bool(rows) and day < at.date().isoformat()
+        receipt = archive_quote.final_receipt(connection, day, observed_now_ms, [r['instrument_id'] for r in rows]) if historical else None
+    if historical:
+        archived = archive_quote.quotes(receipt) if receipt else {}
+        for row in rows:
+            if quote := archived.get(row['instrument_id']):
+                row.update(quote)
+            elif row['today_price'] is None and row['today_observed_at_ms'] is None:
+                row['today_quote_reason'] = '所选日期没有可核验的 15:00 末档留存报价'
     closing = read_monitor_close(day, generations, now=at)
     decorated = _decorate([{**row, 'close': close_for_stock(closing, row['instrument_id'])} for row in rows], head)
     result.update(close_date=day if closing else None, chart_as_of=head['business_date'] if head else None)

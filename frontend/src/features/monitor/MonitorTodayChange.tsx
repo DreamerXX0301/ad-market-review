@@ -109,7 +109,7 @@ export function MonitorSignalPrice({
         className="monitor-event-price"
         title={row.today_quote_reason || "当日最新留存采样，时刻为接收时间"}
       >
-        <small>留存采样</small>
+        <small>{row.today_quote_source === "archived_final_sample" ? "15:00 末档采样" : "留存采样"}</small>
         <strong>{num(row.today_price, 2)}</strong>
         <b className={tone(row.today_change_pct)}>
           {percent(row.today_change_pct)}
