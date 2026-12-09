@@ -1515,7 +1515,11 @@ export default function IntradayMonitor({
             </>
           )}
           <Panel
-            className="intraday-monitor-panel"
+            className={
+              view === "events"
+                ? "intraday-monitor-panel monitor-events-panel"
+                : "intraday-monitor-panel"
+            }
             title="关注股票的盘中反馈"
             subtitle="手动画线与默认价位分别记录依据和观察时间"
             actions={
@@ -1560,39 +1564,39 @@ export default function IntradayMonitor({
                 独立核心观察
               </a>
             </div>
-            {view === "events" && day && (
-              <div className="intraday-monitor-toolbar intraday-monitor-date">
-                <span>提醒日期</span>
-                <DatePicker
-                  ariaLabel="提醒日期"
-                  title="选择提醒日期"
-                  help="选择日期可固定查看当天的提醒留档。"
-                  value={eventsDay}
-                  min="0001-01-01"
-                  max={day}
-                  selectCurrent
-                  onChange={selectEventDate}
-                />
-                {historicalEvents && (
-                  <span>
-                    {selectedEventDate ? "历史留档" : "最近留档"} · 只读
-                  </span>
-                )}
-                {selectedEventDate && (
-                  <button
-                    type="button"
-                    className="btn small"
-                    onClick={() => selectEventDate("")}
-                  >
-                    跟随默认日期
-                  </button>
-                )}
-              </div>
-            )}
             {view !== "settings" && (
               <div
                 className={`intraday-monitor-toolbar${view === "stocks" ? " intraday-monitor-stock-search" : ""}`}
               >
+                {view === "events" && day && (
+                  <div className="intraday-monitor-date">
+                    <span>提醒日期</span>
+                    <DatePicker
+                      ariaLabel="提醒日期"
+                      title="选择提醒日期"
+                      help="选择日期可固定查看当天的提醒留档。"
+                      value={eventsDay}
+                      min="0001-01-01"
+                      max={day}
+                      selectCurrent
+                      onChange={selectEventDate}
+                    />
+                    {historicalEvents && (
+                      <span>
+                        {selectedEventDate ? "历史留档" : "最近留档"} · 只读
+                      </span>
+                    )}
+                    {selectedEventDate && (
+                      <button
+                        type="button"
+                        className="btn small"
+                        onClick={() => selectEventDate("")}
+                      >
+                        跟随默认日期
+                      </button>
+                    )}
+                  </div>
+                )}
                 <label className="intraday-monitor-search">
                   <Search size={15} />
                   <input
@@ -1720,27 +1724,36 @@ export default function IntradayMonitor({
               </div>
             )}
             {view === "events" && (
-              <MonitorTypeFilter
-                domain="event"
-                value={eventType}
-                onChange={setEventType}
-                values={matchingEvents.map((row) => row.type)}
-                counts={
-                  eventsReady
-                    ? (events.data?.origin_type_counts ??
-                      events.data?.type_counts)
-                    : undefined
-                }
-                signalCounts={
-                  eventsReady ? events.data?.signal_counts : undefined
-                }
-                label="提醒类型"
-                scopeLabel={
-                  hasClosingSample
-                    ? "当前确认截至 15:00 收盘采样。全天留档包含已回落和保持待核验的提醒。"
-                    : "按所选来源统计条数。全天留档包含已回落和保持待核验的提醒。"
-                }
-              />
+              <div className="monitor-event-facets">
+                <MonitorTypeFilter
+                  domain="event"
+                  value={eventType}
+                  onChange={setEventType}
+                  values={matchingEvents.map((row) => row.type)}
+                  counts={
+                    eventsReady
+                      ? (events.data?.origin_type_counts ??
+                        events.data?.type_counts)
+                      : undefined
+                  }
+                  signalCounts={
+                    eventsReady ? events.data?.signal_counts : undefined
+                  }
+                  label="提醒类型"
+                  scopeLabel="条"
+                />
+                <div className="monitor-event-setup">
+                  <div className="monitor-type-filter-heading">
+                    <strong>战术形态</strong>
+                    <small>只</small>
+                  </div>
+                  <MonitorSetupFilter
+                    value={setupStage}
+                    onChange={setSetupStage}
+                    rows={scopedEvents}
+                  />
+                </div>
+              </div>
             )}
             {view === "boards" && (
               <MonitorTypeFilter
@@ -1754,150 +1767,161 @@ export default function IntradayMonitor({
                 scopeLabel="按其他筛选后的已核验板况计数；封板与回封沿用红色，跌停为绿色。"
               />
             )}
-            {view === "events" && (
-              <MonitorSetupFilter
-                value={setupStage}
-                onChange={setSetupStage}
-                rows={scopedEvents}
-              />
-            )}
             {view !== "settings" && (
-              <details className="intraday-monitor-filter-area">
-                <summary>
-                  {view === "stocks" ? "当前筛选范围" : "板型与指标筛选"}
-                  <span>
-                    {filters.board === "all"
-                      ? "全部板型"
-                      : (boardLabels[filters.board] ?? "板型待核验")}
-                    {(filters.min ||
-                      filters.max ||
-                      filters.unknown === "only") &&
-                      ` · ${metricLabels[filters.metric]}已筛选`}
-                    {filterIssue && " · 检查筛选范围"}
-                  </span>
-                </summary>
-                <div className="intraday-monitor-filter-controls">
-                  <label>
-                    板型
-                    <select
-                      aria-label="筛选股票板型"
-                      value={filters.board}
-                      onChange={(event) =>
-                        setFilters({
-                          ...filterChoices,
-                          board: event.target.value,
-                        })
-                      }
+              <div
+                className={
+                  view === "events" ? "monitor-event-extra-filters" : undefined
+                }
+              >
+                <details className="intraday-monitor-filter-area">
+                  <summary>
+                    {view === "stocks" ? "当前筛选范围" : "板型与指标筛选"}
+                    <span>
+                      {filters.board === "all"
+                        ? "全部板型"
+                        : (boardLabels[filters.board] ?? "板型待核验")}
+                      {(filters.min ||
+                        filters.max ||
+                        filters.unknown === "only") &&
+                        ` · ${metricLabels[filters.metric]}已筛选`}
+                      {filterIssue && " · 检查筛选范围"}
+                    </span>
+                  </summary>
+                  <div className="intraday-monitor-filter-controls">
+                    <label>
+                      板型
+                      <select
+                        aria-label="筛选股票板型"
+                        value={filters.board}
+                        onChange={(event) =>
+                          setFilters({
+                            ...filterChoices,
+                            board: event.target.value,
+                          })
+                        }
+                      >
+                        <option value="all">全部板型</option>
+                        {Object.entries(boardLabels).map(([key, title]) => (
+                          <option key={key} value={key}>
+                            {title}
+                          </option>
+                        ))}
+                        <option value="unknown">板型待核验</option>
+                      </select>
+                    </label>
+                    <label>
+                      指标
+                      <select
+                        aria-label="筛选指标"
+                        value={filters.metric}
+                        onChange={(event) =>
+                          setFilters({
+                            ...filterChoices,
+                            metric: event.target.value,
+                            min: "",
+                            max: "",
+                          })
+                        }
+                      >
+                        {Object.entries(metricLabels).map(([key, title]) => (
+                          <option key={key} value={key}>
+                            {title}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                    {(["min", "max"] as const).map((bound) => {
+                      const lower = bound === "min";
+                      const dateRange = filters.metric === "last_limit_up_date";
+                      const label = dateRange
+                        ? lower
+                          ? "起始日期"
+                          : "截至日期"
+                        : lower
+                          ? "最小值"
+                          : "最大值";
+                      const setBound = (value: string) =>
+                        setFilters({ ...filterChoices, [bound]: value });
+                      return (
+                        <label key={bound}>
+                          {label}
+                          {dateRange ? (
+                            <DatePicker
+                              ariaLabel={`最近涨停${label}`}
+                              title={`最近涨停${label}`}
+                              value={filters[bound]}
+                              placeholder="不限"
+                              min={
+                                lower
+                                  ? "0001-01-01"
+                                  : filters.min || "0001-01-01"
+                              }
+                              max={lower ? filters.max || day : day}
+                              onChange={setBound}
+                              disabled={filters.unknown === "only"}
+                              clearable
+                            />
+                          ) : (
+                            <input
+                              aria-label={`指标${label}`}
+                              type="number"
+                              step={
+                                filters.metric.includes("pct") ? "any" : "1"
+                              }
+                              placeholder="不限"
+                              value={filters[bound]}
+                              disabled={filters.unknown === "only"}
+                              onChange={(event) => setBound(event.target.value)}
+                            />
+                          )}
+                        </label>
+                      );
+                    })}
+                    <label>
+                      缺值处理
+                      <select
+                        aria-label="筛选未知指标"
+                        value={filters.unknown}
+                        onChange={(event) =>
+                          setFilters({
+                            ...filterChoices,
+                            unknown: event.target.value,
+                          })
+                        }
+                      >
+                        <option value="range">按区间（未设则不限）</option>
+                        <option value="include">区间内及未知</option>
+                        <option value="only">只看未知</option>
+                      </select>
+                    </label>
+                    <button
+                      type="button"
+                      className="btn small"
+                      onClick={resetFilters}
                     >
-                      <option value="all">全部板型</option>
-                      {Object.entries(boardLabels).map(([key, title]) => (
-                        <option key={key} value={key}>
-                          {title}
-                        </option>
-                      ))}
-                      <option value="unknown">板型待核验</option>
-                    </select>
-                  </label>
-                  <label>
-                    指标
-                    <select
-                      aria-label="筛选指标"
-                      value={filters.metric}
-                      onChange={(event) =>
-                        setFilters({
-                          ...filterChoices,
-                          metric: event.target.value,
-                          min: "",
-                          max: "",
-                        })
-                      }
-                    >
-                      {Object.entries(metricLabels).map(([key, title]) => (
-                        <option key={key} value={key}>
-                          {title}
-                        </option>
-                      ))}
-                    </select>
-                  </label>
-                  {(["min", "max"] as const).map((bound) => {
-                    const lower = bound === "min";
-                    const dateRange = filters.metric === "last_limit_up_date";
-                    const label = dateRange
-                      ? lower
-                        ? "起始日期"
-                        : "截至日期"
-                      : lower
-                        ? "最小值"
-                        : "最大值";
-                    const setBound = (value: string) =>
-                      setFilters({ ...filterChoices, [bound]: value });
-                    return (
-                      <label key={bound}>
-                        {label}
-                        {dateRange ? (
-                          <DatePicker
-                            ariaLabel={`最近涨停${label}`}
-                            title={`最近涨停${label}`}
-                            value={filters[bound]}
-                            placeholder="不限"
-                            min={
-                              lower ? "0001-01-01" : filters.min || "0001-01-01"
-                            }
-                            max={lower ? filters.max || day : day}
-                            onChange={setBound}
-                            disabled={filters.unknown === "only"}
-                            clearable
-                          />
-                        ) : (
-                          <input
-                            aria-label={`指标${label}`}
-                            type="number"
-                            step={filters.metric.includes("pct") ? "any" : "1"}
-                            placeholder="不限"
-                            value={filters[bound]}
-                            disabled={filters.unknown === "only"}
-                            onChange={(event) => setBound(event.target.value)}
-                          />
-                        )}
-                      </label>
-                    );
-                  })}
-                  <label>
-                    缺值处理
-                    <select
-                      aria-label="筛选未知指标"
-                      value={filters.unknown}
-                      onChange={(event) =>
-                        setFilters({
-                          ...filterChoices,
-                          unknown: event.target.value,
-                        })
-                      }
-                    >
-                      <option value="range">按区间（未设则不限）</option>
-                      <option value="include">区间内及未知</option>
-                      <option value="only">只看未知</option>
-                    </select>
-                  </label>
-                  <button
-                    type="button"
-                    className="btn small"
-                    onClick={resetFilters}
-                  >
-                    重置筛选
-                  </button>
-                </div>
-                {filterIssue && (
-                  <p className="intraday-monitor-filter-error" role="alert">
-                    {filterIssue}
+                      重置筛选
+                    </button>
+                  </div>
+                  {filterIssue && (
+                    <p className="intraday-monitor-filter-error" role="alert">
+                      {filterIssue}
+                    </p>
+                  )}
+                  <p>
+                    行业 / 概念与历史指标取当前已发布行情日{" "}
+                    {chartAsOf || "待核验"}
+                    。涨幅筛选优先使用当日正式收盘，发布前使用最新盘中采样。“—”保持未知。
                   </p>
+                </details>
+                {view === "events" && eventsReady && (
+                  <MonitorEventTopicSummary
+                    rows={visibleEvents}
+                    topicDate={chartAsOf}
+                    selectedTopicId={filters.topicId || undefined}
+                    onLocate={(instrumentId) => setRowJump({ instrumentId })}
+                  />
                 )}
-                <p>
-                  行业 / 概念与历史指标取当前已发布行情日{" "}
-                  {chartAsOf || "待核验"}
-                  。涨幅筛选优先使用当日正式收盘，发布前使用最新盘中采样。“—”保持未知。
-                </p>
-              </details>
+              </div>
             )}
             {view === "events" && (
               <>
@@ -1916,62 +1940,90 @@ export default function IntradayMonitor({
                     retry={events.reload}
                   />
                 )}
-                <div
-                  className="intraday-monitor-event-display"
-                  role="group"
-                  aria-label="提醒展示方式"
-                >
-                  <button
-                    type="button"
-                    className={`btn small ${eventDisplay === "stocks" ? "selected" : ""}`}
-                    aria-pressed={eventDisplay === "stocks"}
-                    onClick={() => {
-                      setEventDisplay("stocks");
-                      setRowJump(undefined);
-                    }}
+                <div className="monitor-event-results-toolbar">
+                  {eventsReady && (
+                    <div className="monitor-event-result-count" role="status">
+                      <strong>
+                        {num(
+                          new Set(visibleEvents.map((row) => row.instrument_id))
+                            .size,
+                          0,
+                        )}{" "}
+                        只股票
+                      </strong>
+                      <span>{num(visibleEvents.length, 0)} 条记录</span>
+                      {visibleEvents.length !== events.data?.total && (
+                        <span>
+                          {historicalEvents ? eventsDay : "今日"}留档{" "}
+                          {num(events.data?.total, 0)} 条
+                        </span>
+                      )}
+                      {hasClosingSample && <span>确认截至 15:00 收盘采样</span>}
+                    </div>
+                  )}
+                  <div
+                    className="monitor-event-view-toggle"
+                    role="group"
+                    aria-label="提醒展示方式"
                   >
-                    按股票汇总
-                  </button>
-                  <button
-                    type="button"
-                    className={`btn small ${eventDisplay === "events" ? "selected" : ""}`}
-                    aria-pressed={eventDisplay === "events"}
-                    onClick={() => {
-                      setEventDisplay("events");
-                      setRowJump(undefined);
-                    }}
-                  >
-                    逐条记录
-                  </button>
-                  <p>
-                    {historicalEvents
-                      ? "保留原触发、依据和已读状态。"
-                      : "点击“标为已读”才更新已读；新变化会保留未读。"}{" "}
-                    颜色：走强红、走弱绿、警示黄。
-                  </p>
+                    <button
+                      type="button"
+                      className={`btn small ${eventDisplay === "stocks" ? "selected" : ""}`}
+                      aria-pressed={eventDisplay === "stocks"}
+                      onClick={() => {
+                        setEventDisplay("stocks");
+                        setRowJump(undefined);
+                      }}
+                    >
+                      按股票汇总
+                    </button>
+                    <button
+                      type="button"
+                      className={`btn small ${eventDisplay === "events" ? "selected" : ""}`}
+                      aria-pressed={eventDisplay === "events"}
+                      onClick={() => {
+                        setEventDisplay("events");
+                        setRowJump(undefined);
+                      }}
+                    >
+                      逐条记录
+                    </button>
+                  </div>
+                  <details className="monitor-event-guide">
+                    <summary>读表说明</summary>
+                    <div>
+                      <p className="monitor-event-legend">
+                        <span>走强</span>
+                        <span>走弱</span>
+                        <span>警示</span>
+                      </p>
+                      <p>
+                        提醒类型按所选来源计条数，战术形态按股票去重。全天留档包含已回落和保持待核验的提醒。
+                      </p>
+                      <p>
+                        点击「提醒与行情」按涨幅排序，优先采用正式收盘。
+                        {chartAsOf
+                          ? `点击股票名可查看截至 ${chartAsOf} 的已发布日K。`
+                          : "正式日K日期尚未就绪。"}
+                      </p>
+                      <p>
+                        {historicalEvents
+                          ? "历史留档保留原触发、依据和已读状态。"
+                          : "点击“标为已读”才更新已读。新变化会保留未读。"}
+                      </p>
+                    </div>
+                  </details>
                 </div>
-                <p className="intraday-monitor-caption">
-                  {eventsReady &&
-                    `当前匹配 ${num(visibleEvents.length, 0)} 条 · 当前来源和类型共 ${num(allEvents.length, 0)} 条 · ${historicalEvents ? eventsDay : "今日"}留档 ${num(events.data?.total, 0)} 条。点击「提醒与行情」可按涨幅排序。`}
-                  {chartAsOf
-                    ? `点击股票名查看截至 ${chartAsOf} 的已发布日K，盘中报价另列。`
-                    : "正式日K日期尚未就绪。"}
-                  {eventsReady &&
-                    !historicalEvents &&
-                    eventType === "active_strength" &&
-                    !allEvents.length &&
-                    (batch?.valid_count > 0
-                      ? " 最新采样暂无仍满足条件的确认。"
-                      : " 当日有效盘中采样待核验。")}
-                </p>
-                {eventsReady && (
-                  <MonitorEventTopicSummary
-                    rows={visibleEvents}
-                    topicDate={chartAsOf}
-                    selectedTopicId={filters.topicId || undefined}
-                    onLocate={(instrumentId) => setRowJump({ instrumentId })}
-                  />
-                )}
+                {eventsReady &&
+                  !historicalEvents &&
+                  eventType === "active_strength" &&
+                  !allEvents.length && (
+                    <p className="intraday-monitor-caption">
+                      {batch?.valid_count > 0
+                        ? "最新采样暂无仍满足条件的确认。"
+                        : "当日有效盘中采样待核验。"}
+                    </p>
+                  )}
                 {events.loading && !eventsReady ? (
                   <Loading />
                 ) : eventsReady ? (

@@ -618,7 +618,18 @@ try {
   button(result.tree,"逐条记录").props.onClick();
   result = render();
   assert.match(result.html, /尚未采样/);
-  assert.match(result.html, /当前来源和类型共 2 条 · 今日留档 2 条/);
+  const searchToolbar = find(result.tree, node => node.props.className === "intraday-monitor-toolbar");
+  assert.ok(find(searchToolbar, node => node.type === DatePicker && node.props.ariaLabel === "提醒日期"));
+  assert.ok(find(searchToolbar, node => node.props["aria-label"] === "搜索监控股票或提醒"));
+  const facets = find(result.tree, node => node.props.className === "monitor-event-facets");
+  assert.equal(find(facets, node => node.type === MonitorTypeFilter).props.scopeLabel, "条");
+  assert.ok(find(facets, node => node.type === MonitorSetupFilter));
+  assert.match(text(facets), /战术形态只/);
+  const resultBar = find(result.tree, node => node.props.className === "monitor-event-results-toolbar");
+  assert.match(text(resultBar), /2 只股票2 条记录/);
+  assert.ok(button(resultBar, "逐条记录").props["aria-pressed"]);
+  assert.ok(find(resultBar, node => node.type === "summary" && text(node) === "读表说明"));
+  assert.doesNotMatch(text(resultBar), /今日留档 2 条/);
   assert.match(
     result.html,
     /<details class="intraday-monitor-filter-area"><summary>板型与指标筛选/,
@@ -1682,7 +1693,8 @@ try {
   result = render();
   assert.equal(eventTypes().props.value, "all");
   assert.deepEqual(state.groupProps.rows.map(row => row.event_id), [pending.event_id]);
-  assert.match(eventTypes().props.scopeLabel, /截至 15:00 收盘采样/);
+  const closingCount = find(result.tree, node => node.props.className === "monitor-event-result-count");
+  assert.match(text(closingCount), /确认截至 15:00 收盘采样/);
   const closingChip = label => find(eventTypes().type(eventTypes().props), node => node.props["aria-label"] === label);
   closingChip("当前确认（0）").props.onClick();
   result = render();
