@@ -12,6 +12,10 @@ import {
 } from "lucide-react";
 import { list, useApi } from "../../lib/api";
 import type { Row } from "../../lib/api";
+import {
+  createStockNavigation,
+  type StockNavigation,
+} from "../../components/stockNavigation";
 import { amount, num, percent, tone } from "../../lib/format";
 import {
   Badge,
@@ -83,7 +87,7 @@ export default function TopicBrowser({
     instrumentId: string,
     action: string,
   ) => Promise<void>;
-  onStock: (id: string) => void;
+  onStock: (id: string, navigation?: StockNavigation) => void;
   onChanged: () => void;
 }) {
   const [match, setMatch] = useState("any"),
@@ -328,6 +332,23 @@ export default function TopicBrowser({
             selection={new Set(selectedStocks.keys())}
             onSelect={toggleStock}
             onStock={onStock}
+            onStockNavigate={
+              data?.quote_date
+                ? (id, orderedRows) =>
+                    onStock(
+                      id,
+                      createStockNavigation(orderedRows, {
+                        source: "members",
+                        scopeKey: `topic-members:${params}:${data.quote_date}`,
+                        label:
+                          selectedTopics.length === 1
+                            ? `${selectedTopics[0].name} · 题材库成员`
+                            : `题材库 · ${selectedTopics.length} 个分类${match === "all" ? "交集" : "并集"}`,
+                        asOf: data.quote_date,
+                      }),
+                    )
+                : undefined
+            }
             columns={[
               {
                 key: "name",

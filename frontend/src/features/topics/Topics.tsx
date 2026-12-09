@@ -2,6 +2,7 @@ import { useState } from "react";
 import { Plus, RefreshCw } from "lucide-react";
 import { api, list, patch, post, useApi } from "../../lib/api";
 import type { Row } from "../../lib/api";
+import type { StockNavigation } from "../../components/stockNavigation";
 import { dateTime } from "../../lib/format";
 import {
   Badge,
@@ -22,7 +23,7 @@ export default function Topics({
   onStock,
   onNavigate,
 }: {
-  onStock: (id: string) => void;
+  onStock: (id: string, navigation?: StockNavigation) => void;
   onNavigate?: (route: string, context?: Row) => void;
 }) {
   const [query, setQuery] = useState(""),
