@@ -191,8 +191,20 @@ assert.deepEqual(evidence, [], "expansion does not open evidence dialogs");
 
 rowAction(tableProps(tree), manualId, "展开 2 条").onClick();
 const afterManual = tableProps(render());
+const detail = afterManual.renderExpandedRow(group(afterManual, manualId));
+const firstCard = find(detail, (node) => node.type === "article");
+assert.deepEqual(
+  React.Children.toArray(find(firstCard, (node) => node.type === "dl").props.children)
+    .map((field) => label(find(field, (node) => node.type === "dt"))),
+  ["首次触发", "最近记录", "价位区间"],
+);
+assert.equal(
+  find(firstCard, (node) => node.props.row === later).props.historical,
+  false,
+  "the expanded quote uses the individual event and selected session",
+);
 button(
-  afterManual.renderExpandedRow(group(afterManual, manualId)),
+  detail,
   "查看 1 项依据",
 ).onClick();
 rowAction(afterManual, manualId, "本组标已读").onClick();

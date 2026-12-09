@@ -62,7 +62,13 @@ assert.equal(column.sortValue(afterClose), -4);
 const signal = (row) => renderToStaticMarkup(jsx(MonitorSignalPrice, { row, historical: true }));
 assert.match(signal({ ...afterClose, today_quote_source: "archived_final_sample", signal_status: "pending" }), /15:00 末档采样.*12\.50.*正式收盘.*12\.25.*后续待核验/);
 assert.match(signal(afterClose), /触发报价.*99\.99.*\+88\.88%.*留存采样.*12\.50.*\+6\.79%.*10:10:04.*正式收盘.*12\.25.*-4\.00%/);
-assert.doesNotMatch(signal({ ...afterClose, close: undefined }), /正式收盘/);
+const missingClose = signal({ ...afterClose, close: undefined });
+assert.equal((missingClose.match(/class="monitor-event-price"/g) || []).length, 3);
+assert.match(missingClose, /正式收盘<\/small><strong>—<\/strong><b class="muted">—<\/b>.*待核验/);
+const wideQuote = signal({ ...afterClose, latest_price: 239.85, change_pct: 12.13,
+  today_price: 196.7, today_change_pct: -8.04 });
+assert.match(wideQuote, /触发报价<\/small><strong>239\.85<\/strong><b class="up">\+12\.13%<\/b>/);
+assert.match(wideQuote, /留存采样<\/small><strong>196\.70<\/strong><b class="down">-8\.04%<\/b>/);
 const missingCloseChange = { ...afterClose, close: { ...publishedClose, change_pct: null } };
 assert.match(render(missingCloseChange), /<strong class="muted">—<\/strong>/);
 assert.match(signal(missingCloseChange), /正式收盘.*12\.25.*<b class="muted">—<\/b>/);

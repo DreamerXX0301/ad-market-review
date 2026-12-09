@@ -1,12 +1,15 @@
 .intraday-monitor-event-groups {
   container-type: inline-size;
 }
+html:has(.intraday-monitor-event-groups) {
+  overflow-y: scroll;
+}
 .intraday-monitor-group-toolbar {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: 8px 14px;
-  padding: 12px 18px;
+  padding: 12px var(--monitor-event-inset, 12px);
 }
 .intraday-monitor-group-note {
   flex: 1 1 260px;
@@ -18,6 +21,64 @@
 .monitor-group-types > div {
   display: grid;
   gap: 7px;
+}
+/* Explicit columns keep the stock table still when a wide spanning detail
+   opens, and give every quote block the same width across filters/pages. */
+.intraday-monitor-events-table .intraday-monitor-event-groups table {
+  table-layout: fixed;
+  width: 100%;
+  min-width: 1140px;
+}
+.intraday-monitor-event-groups thead th:nth-child(1) {
+  width: 8%;
+}
+.intraday-monitor-event-groups thead th:nth-child(2) {
+  width: 22%;
+}
+.intraday-monitor-event-groups thead th:nth-child(3) {
+  width: 5%;
+}
+.intraday-monitor-event-groups thead th:nth-child(4) {
+  width: 13.5%;
+}
+.intraday-monitor-event-groups thead th:nth-child(5) {
+  width: 7.5%;
+}
+.intraday-monitor-event-groups thead th:nth-child(6) {
+  width: 16.5%;
+}
+.intraday-monitor-event-groups thead th:nth-child(7) {
+  width: 11%;
+}
+.intraday-monitor-event-groups thead th:nth-child(8) {
+  width: 7.5%;
+}
+.intraday-monitor-event-groups thead th:nth-child(9) {
+  width: 9%;
+}
+
+.intraday-monitor-event-groups .monitor-event-group-row td:first-child,
+.intraday-monitor-event-groups .monitor-event-group-row .stock-link {
+  min-width: 0;
+}
+.intraday-monitor-events-table .stock-identity-cell .stock-link strong {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.intraday-monitor-event-groups .intraday-monitor-topics {
+  width: auto;
+}
+.intraday-monitor-event-groups .intraday-monitor-metrics {
+  min-width: 0;
+  white-space: normal;
+}
+.intraday-monitor-event-groups
+  :is(.intraday-monitor-origins, .intraday-monitor-meta-line) {
+  flex-wrap: wrap;
+  row-gap: 2px;
+}
+.intraday-monitor-event-groups .intraday-monitor-separator {
+  padding: 0 3px;
 }
 .monitor-event-group-row {
   cursor: pointer;
@@ -35,9 +96,10 @@
 }
 .monitor-group-actions {
   display: flex;
-  gap: 8px;
   flex-wrap: wrap;
-  min-width: 155px;
+  align-items: flex-start;
+  flex-direction: column;
+  gap: 4px;
 }
 .monitor-group-signal-tags {
   display: flex;
@@ -49,9 +111,9 @@
   position: sticky;
   left: 0;
   width: min(100%, 100cqi);
-  padding: 14px 18px;
+  padding: 8px var(--monitor-event-inset, 12px) 10px;
   display: grid;
-  gap: 12px;
+  gap: 6px;
   white-space: normal;
   max-width: 100%;
 }
@@ -68,33 +130,102 @@
   font-size: 12px;
 }
 .monitor-event-history > article {
-  padding: 12px 14px;
+  display: grid;
+  grid-template-columns:
+    minmax(0, 1fr) minmax(12em, 0.95fr) minmax(19em, 1.15fr)
+    max-content;
+  grid-template-areas: "identity facts prices actions";
+  gap: 8px 18px;
+  align-items: center;
+  min-width: 0;
+  padding: 11px 14px;
   background: var(--surface);
   border: 1px solid var(--border-soft);
   border-radius: 8px;
+}
+.monitor-event-history header {
+  grid-area: identity;
   display: grid;
-  gap: 7px;
+  gap: 5px;
   min-width: 0;
 }
-.monitor-event-history header,
-.monitor-event-history-actions,
-.monitor-event-history-facts {
+.monitor-event-history-kind,
+.monitor-event-history-context {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 8px 16px;
+  gap: 4px 7px;
 }
 .monitor-event-history-phase,
-.monitor-event-history-facts {
+.monitor-event-history-facts dt {
   color: var(--muted);
-  font-size: 12px;
+  font-size: var(--workbench-type-caption, 11px);
+}
+.monitor-event-history-facts {
+  grid-area: facts;
+  margin: 0;
+  display: grid;
+  gap: 3px;
+  font-variant-numeric: tabular-nums;
+}
+.monitor-event-history-facts > div {
+  display: grid;
+  grid-template-columns: 4.4em minmax(0, 1fr);
+  gap: 6px;
+  align-items: baseline;
+}
+.monitor-event-history-facts dd {
+  color: var(--text);
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.monitor-event-history .monitor-signal-price {
+  grid-area: prices;
 }
 .monitor-event-history-actions {
-  gap: 6px;
+  grid-area: actions;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 5px;
 }
 .monitor-event-history-actions > button {
   white-space: nowrap;
 }
+
+@container (max-width: 930px) {
+  .monitor-event-history > article {
+    grid-template-columns: minmax(0, 1fr) minmax(18em, 1fr);
+    grid-template-areas: "identity prices" "facts actions";
+  }
+  .monitor-event-history-actions {
+    flex-direction: row;
+    flex-wrap: wrap;
+    align-items: center;
+  }
+}
+@container (max-width: 550px) {
+  .monitor-event-history > article {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-areas: "identity" "facts" "prices" "actions";
+    padding: 10px;
+    row-gap: 8px;
+  }
+  .monitor-event-history-facts {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 5px 16px;
+  }
+  .monitor-event-history-facts > div {
+    grid-template-columns: auto;
+    gap: 0;
+  }
+  .monitor-event-history .monitor-signal-price {
+    border-top: 1px solid var(--border-soft);
+    padding-top: 6px;
+  }
+}
+
 .intraday-monitor-event-display {
   display: flex;
   flex-wrap: wrap;

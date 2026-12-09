@@ -3,7 +3,6 @@ import type { ComponentProps } from "react";
 import { ChevronDown, ChevronUp } from "lucide-react";
 import { Badge, Table } from "../../components/UI";
 import type { Row } from "../../lib/api";
-import { num } from "../../lib/format";
 import { MonitorTypeBadge } from "./MonitorTypeControls";
 import { monitorVolumePace } from "./monitorTypes";
 import { groupMonitorEvents } from "./monitorEventGrouping";
@@ -35,6 +34,15 @@ const when = (value: unknown) =>
       })
     : "—";
 
+const zoneNumber = new Intl.NumberFormat("zh-CN", {
+  minimumFractionDigits: 2,
+  maximumFractionDigits: 4,
+});
+const zonePrice = (value: unknown) =>
+  typeof value === "number" && Number.isFinite(value)
+    ? zoneNumber.format(value)
+    : "—";
+
 export default function MonitorEventGroups({
   rows,
   metadataColumns,
@@ -56,8 +64,7 @@ export default function MonitorEventGroups({
     <div className="intraday-monitor-event-groups">
       <div className="intraday-monitor-group-toolbar">
         <p className="intraday-monitor-group-note">
-          当前筛选 {groups.length} 只股票 · {rows.length}{" "}
-          条记录。点行内空白展开记录。涨幅排序优先使用正式收盘。
+          点行内空白可展开提醒记录。
         </p>
         {(groups.length > 0 || expanded.size > 0) && (
           <div
@@ -218,50 +225,63 @@ export default function MonitorEventGroups({
               {row.events.map((event: Row) => (
                 <article key={event.event_id} data-event-id={event.event_id}>
                   <header>
-                    <MonitorTypeBadge domain="event" value={event.type} />
-                    <Badge tone={event.unread ? "warn" : "neutral"}>
-                      {event.unread ? "未读" : "已读"}
-                    </Badge>
-                    {event.setup_label && <Badge>{event.setup_label}</Badge>}
-                    <span className="monitor-event-history-phase">
-                      {monitorVolumePace(event.volume_pace) ||
-                        (event.phase === "holding"
-                          ? "再次采样仍满足"
-                          : "首次观察")}
-                    </span>
-                    <div className="monitor-event-history-actions">
+                    <div className="monitor-event-history-kind">
+                      <MonitorTypeBadge domain="event" value={event.type} />
+                      <Badge tone={event.unread ? "warn" : "neutral"}>
+                        {event.unread ? "未读" : "已读"}
+                      </Badge>
+                    </div>
+                    <div className="monitor-event-history-context">
+                      {event.setup_label && <Badge>{event.setup_label}</Badge>}
+                      <span className="monitor-event-history-phase">
+                        {monitorVolumePace(event.volume_pace) ||
+                          (event.phase === "holding"
+                            ? "再次采样仍满足"
+                            : "首次观察")}
+                      </span>
+                    </div>
+                  </header>
+                  <dl className="monitor-event-history-facts">
+                    <div>
+                      <dt>首次触发</dt>
+                      <dd>{when(event.first_seen_at_ms)}</dd>
+                    </div>
+                    <div>
+                      <dt>最近记录</dt>
+                      <dd>{when(event.last_seen_at_ms)}</dd>
+                    </div>
+                    <div>
+                      <dt>价位区间</dt>
+                      <dd>
+                        {zonePrice(event.lower_price)} ～{" "}
+                        {zonePrice(event.upper_price)}
+                      </dd>
+                    </div>
+                  </dl>
+                  <MonitorSignalPrice row={event} historical={!onMarkRead} />
+                  <div className="monitor-event-history-actions">
+                    <button
+                      type="button"
+                      className="btn small"
+                      onClick={() => onEvidence(event)}
+                    >
+                      查看{" "}
+                      {Array.isArray(event.sources)
+                        ? event.sources.length
+                        : "—"}{" "}
+                      项依据
+                    </button>
+                    {onMarkRead && (
                       <button
                         type="button"
                         className="btn small"
-                        onClick={() => onEvidence(event)}
+                        disabled={busy || !event.unread}
+                        onClick={() => onMarkRead([event])}
                       >
-                        查看{" "}
-                        {Array.isArray(event.sources)
-                          ? event.sources.length
-                          : "—"}{" "}
-                        项依据
+                        {event.unread ? "标为已读" : "已读"}
                       </button>
-                      {onMarkRead && (
-                        <button
-                          type="button"
-                          className="btn small"
-                          disabled={busy || !event.unread}
-                          onClick={() => onMarkRead([event])}
-                        >
-                          {event.unread ? "标为已读" : "已读"}
-                        </button>
-                      )}
-                    </div>
-                  </header>
-                  <div className="monitor-event-history-facts">
-                    <span>首次触发 {when(event.first_seen_at_ms)}</span>
-                    <span>最近记录 {when(event.last_seen_at_ms)}</span>
-                    <span>
-                      价位区间 {num(event.lower_price, 4)} ～{" "}
-                      {num(event.upper_price, 4)}
-                    </span>
+                    )}
                   </div>
-                  <MonitorSignalPrice row={event} historical={!onMarkRead} />
                 </article>
               ))}
             </div>

@@ -1,4 +1,5 @@
 import type { Row } from "../../lib/api";
+import type { ReactNode } from "react";
 import { num, percent, tone } from "../../lib/format";
 import { MonitorCloseBoard } from "./MonitorCloseFacts";
 import "./MonitorTodayChange.css";
@@ -63,6 +64,35 @@ export function MonitorTodayChange({
   );
 }
 
+function QuoteRow({
+  label,
+  price,
+  change,
+  note,
+  title,
+}: {
+  label: string;
+  price: unknown;
+  change: unknown;
+  note?: ReactNode;
+  title: string;
+}) {
+  const value =
+    typeof change === "number" && Number.isFinite(change) ? change : null;
+  return (
+    <div className="monitor-event-price" title={title}>
+      <small>{label}</small>
+      <strong>
+        {typeof price === "number" && Number.isFinite(price) && price > 0
+          ? num(price, 2)
+          : "—"}
+      </strong>
+      <b className={tone(value)}>{percent(value)}</b>
+      {note && <span className="monitor-quote-note">{note}</span>}
+    </div>
+  );
+}
+
 export function MonitorSignalPrice({
   row,
   historical = false,
@@ -74,6 +104,7 @@ export function MonitorSignalPrice({
   const priceKnown =
     typeof row.today_price === "number" && Number.isFinite(row.today_price);
   const time = sampleTime(row.today_observed_at_ms);
+  const finalSample = row.today_quote_source === "archived_final_sample";
   const stateLabel =
     status === "quiet"
       ? "观察留档"
@@ -88,7 +119,7 @@ export function MonitorSignalPrice({
               ? "原日留档"
               : priceKnown
                 ? "当前确认"
-                : "当下报价待核验"
+                : "报价待核验"
             : null;
   const stateTone =
     status === "faded"
@@ -99,36 +130,40 @@ export function MonitorSignalPrice({
           ? "up"
           : "info";
   return (
-    <div className="monitor-signal-price">
-      <span className="monitor-event-price">
-        <small>触发报价</small>
-        <strong>{num(row.latest_price, 2)}</strong>
-        <b className={tone(row.change_pct)}>{percent(row.change_pct)}</b>
-      </span>
-      <span
-        className="monitor-event-price"
-        title={row.today_quote_reason || "当日最新留存采样，时刻为接收时间"}
-      >
-        <small>{row.today_quote_source === "archived_final_sample" ? "15:00 末档采样" : "留存采样"}</small>
-        <strong>{num(row.today_price, 2)}</strong>
-        <b className={tone(row.today_change_pct)}>
-          {percent(row.today_change_pct)}
-        </b>
-        {time && <small>{time}</small>}
-      </span>
-      {row.close && (
-        <span
-          className="monitor-event-price"
-          title={`${row.close.date} 正式行情`}
-        >
-          <small>正式收盘</small>
-          <strong>{num(row.close.price, 2)}</strong>
-          <b className={tone(row.close.change_pct)}>
-            {percent(row.close.change_pct)}
-          </b>
-          <MonitorCloseBoard close={row.close} />
-        </span>
-      )}
+    <div
+      className="monitor-signal-price"
+      role="group"
+      aria-label="提醒报价与行情，价格单位元"
+    >
+      <QuoteRow
+        label="触发报价"
+        price={row.latest_price}
+        change={row.change_pct}
+        title="该条提醒留存的触发价格（元）和涨幅"
+      />
+      <QuoteRow
+        label={finalSample ? "末档采样" : "留存采样"}
+        price={row.today_price}
+        change={row.today_change_pct}
+        note={time || (finalSample ? "15:00 档" : null)}
+        title={
+          row.today_quote_reason ||
+          (finalSample
+            ? "15:00 末档采样，时刻为接收时间"
+            : "当日最新留存采样，时刻为接收时间")
+        }
+      />
+      <QuoteRow
+        label="正式收盘"
+        price={row.close?.price}
+        change={row.close?.change_pct}
+        note={row.close ? <MonitorCloseBoard close={row.close} /> : "待核验"}
+        title={
+          row.close
+            ? `${row.close.date} 正式行情`
+            : "所选日期暂无已核验的正式收盘行情"
+        }
+      />
       {stateLabel && (
         <span
           className={`monitor-type-badge monitor-type-tone-${stateTone}`}
