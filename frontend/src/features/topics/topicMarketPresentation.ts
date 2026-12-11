@@ -11,6 +11,7 @@ export const topicMarketColumns = [
 
 export type TopicMarketColumn = (typeof topicMarketColumns)[number];
 export type TopicMarketField = TopicMarketColumn["key"];
+export type TopicMarketStage = "empty" | "day" | "full";
 export type TopicRangeDraft = Partial<
   Record<TopicMarketField, { min: string; max: string }>
 >;
@@ -32,6 +33,17 @@ export function topicMarketValue(
 export function visibleTopicMarketColumns(rangeStart: string) {
   return topicMarketColumns.filter(
     ({ key }) => rangeStart || !key.startsWith("range_"),
+  );
+}
+
+export function topicMarketFieldReady(
+  field: TopicMarketField,
+  stage: TopicMarketStage,
+) {
+  return (
+    stage === "full" ||
+    (stage === "day" &&
+      (field === "daily_return_pct" || field === "daily_limit_up_count"))
   );
 }
 
@@ -94,10 +106,15 @@ export function topicMarketRequest(
   date: string,
   snapshot: string,
   rangeStart: string,
+  options: { view?: "day"; revision?: string } = {},
 ) {
   if (!date || !snapshot) return null;
   const params = new URLSearchParams({ as_of: date, snapshot_id: snapshot });
-  if (rangeStart) params.set("range_start", rangeStart);
+  if (options.view === "day") params.set("view", "day");
+  else {
+    if (rangeStart) params.set("range_start", rangeStart);
+    if (options.revision) params.set("revision", options.revision);
+  }
   return "/topics/market-metrics?" + params;
 }
 
@@ -106,13 +123,30 @@ export function topicMarketRows(
   date: string,
   snapshot: string,
   rangeStart: string,
+  revision?: string,
 ) {
   return packet &&
     packet.date === date &&
     packet.snapshot_id === snapshot &&
     (packet.range_start ?? "") === rangeStart &&
+    (!revision || packet.revision === revision) &&
     Array.isArray(packet.items)
     ? (packet.items as Row[])
+    : null;
+}
+
+export function topicMarketDay(
+  packet: Row | null,
+  date: string,
+  snapshot: string,
+) {
+  const rows = topicMarketRows(packet, date, snapshot, "");
+  const revision: unknown = packet?.revision;
+  return rows &&
+    typeof revision === "string" &&
+    revision.length === 64 &&
+    /^[a-f0-9]+$/.test(revision)
+    ? { rows, revision }
     : null;
 }
 

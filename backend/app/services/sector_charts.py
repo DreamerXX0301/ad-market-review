@@ -8,9 +8,11 @@ from __future__ import annotations
 
 from datetime import datetime
 from contextvars import ContextVar
+from dataclasses import dataclass
 from hashlib import sha256
 import json
 from pathlib import Path
+from stat import S_ISREG
 
 from app.analytics.chart_indicators import FORMING_PERIOD_VERSION, forming_period_indicators
 from app.analytics.indicators import aggregate_weekly, enrich_bars, INDICATOR_VERSION
@@ -63,6 +65,12 @@ class _VerifiedRead(tuple):
         value.endpoint_identity_verified = endpoint_identity_verified
         value.view_evidence = (value.pointer_path, value.pointer_sha256, value.files, ())
         return value
+
+
+@dataclass(frozen=True)
+class _CachedCloses:
+    points: dict
+    view_evidence: tuple
 
 
 class _Collected(dict):
@@ -155,8 +163,8 @@ def _validate_plan(market, plan):
     return current
 
 
-def normalize_sector_chart(payload, plan, calendar, source_request=None):
-    """Validate every provider row before computing causal chart indicators."""
+def _validated_chart_rows(payload, plan, dates_by_stamp, source_request):
+    """Validate the entire original response for chart and close-only readers."""
     if not isinstance(payload, dict) or type(payload.get('code')) is not int or payload['code'] != 0:
         raise ValueError('板块K线来源业务响应未通过')
     data = payload.get('data')
@@ -172,36 +180,47 @@ def normalize_sector_chart(payload, plan, calendar, source_request=None):
     if not isinstance(source, list): raise ValueError('板块K线来源日线列表结构无效')
     if not source: raise ValueError('板块K线来源返回空列表，未当作完整结果；请核对来源近五年滚动边界')
     if len(source) > MAX_DAILY_BARS: raise ValueError('板块K线超过五年有界行数，未当作完整结果')
-    expected = [day for day in sorted(set(calendar)) if plan['start'] <= day <= plan['as_of']]
-    expected_set = set(expected); bars = {}
+    days = set()
+    code, start, end = plan['topic_code'], plan['start'], plan['as_of']
     for row in source:
         if not isinstance(row, dict): raise ValueError('板块K线行结构无效')
         stamp = row.get('date_ms')
         # Reuse the finite nonnegative-number rules without treating booleans as prices.
         _number(stamp)
         if int(stamp) != stamp: raise ValueError('板块K线时间戳不是完整毫秒')
-        try: day = datetime.fromtimestamp(stamp/1000, CHINA).date().isoformat()
-        except (ValueError, OverflowError, OSError): raise ValueError('板块K线日期无效') from None
-        if (day not in expected_set or stamp != _midnight(day)
-                or not actual_start <= day <= plan['as_of']):
+        day = dates_by_stamp.get(stamp)
+        if day is None or not start <= day <= end or day < actual_start:
             raise ValueError('板块K线有未来、日历外或请求窗口外报价')
-        if row.get('thscode') not in (None, plan['topic_code']):
+        if row.get('thscode') not in (None, code):
             raise ValueError('板块K线行代码与请求不符')
-        if row.get('date') not in (None, day, day.replace('-', '')):
+        declared = row.get('date')
+        if declared is not None and declared != day and declared != day.replace('-', ''):
             raise ValueError('板块K线显式日期与时间戳冲突')
-        if day in bars: raise ValueError('板块K线存在重复日线，拒绝按最后一条覆盖')
-        opening, high, low, close = (_number(row.get(key), positive=True) for key in
-                                      ('open_price', 'high_price', 'low_price', 'close_price'))
+        if day in days: raise ValueError('板块K线存在重复日线，拒绝按最后一条覆盖')
+        days.add(day)
+        opening = _number(row.get('open_price'), positive=True)
+        high = _number(row.get('high_price'), positive=True)
+        low = _number(row.get('low_price'), positive=True)
+        close = _number(row.get('close_price'), positive=True)
         if high < max(opening, low, close) or low > min(opening, high, close):
             raise ValueError('板块K线OHLC关系无效')
-        bars[day] = {'date': day, 'open': opening, 'high': high, 'low': low, 'close': close,
-                     'volume': _number(row.get('volume'), optional=True),
-                     'amount': _number(row.get('turnover'), optional=True),
-                     'source': 'fuyao', 'price_basis': 'none',
-                     # This flag describes an index's non-adjusted point series,
-                     # not proof about any individual constituent's actions.
-                     'corporate_action': False, 'corporate_action_coverage_known': True}
-    if plan['as_of'] not in bars: raise ValueError('板块历史尚无所选交易日日K，不能用之前一条顶替')
+        yield (day, opening, high, low, close, _number(row.get('volume'), optional=True),
+               _number(row.get('turnover'), optional=True))
+    if end not in days: raise ValueError('板块历史尚无所选交易日日K，不能用之前一条顶替')
+
+
+def normalize_sector_chart(payload, plan, calendar, source_request=None):
+    """Validate every provider row before computing causal chart indicators."""
+    expected = [day for day in sorted(set(calendar)) if plan['start'] <= day <= plan['as_of']]
+    dates_by_stamp = {_midnight(day): day for day in expected}
+    bars = {
+        day: {'date': day, 'open': opening, 'high': high, 'low': low, 'close': close,
+              'volume': volume, 'amount': amount, 'source': 'fuyao', 'price_basis': 'none',
+              # These flags describe the index's original points, not constituents.
+              'corporate_action': False, 'corporate_action_coverage_known': True}
+        for day, opening, high, low, close, volume, amount
+        in _validated_chart_rows(payload, plan, dates_by_stamp, source_request)
+    }
     ordered = [bars[day] for day in sorted(bars)]
     missing = [day for day in expected if day not in bars]
     amount_unknown = sum(row['amount'] is None for row in ordered)
@@ -232,21 +251,27 @@ def _cache_key(plan):
     return plan['as_of']+'-'+plan['topic_code']
 
 
-def _verified_bytes(relative, expected_sha):
-    root = _root().resolve()
+def _verified_bytes(relative, expected_sha, *, root=None):
+    root = _root().resolve() if root is None else root
     if not isinstance(relative, str): raise ValueError('板块K线缓存缺少文件依据')
     value = Path(relative)
     if value.is_absolute() or '..' in value.parts: raise ValueError('板块K线缓存路径越界')
     path = (root/value).resolve()
-    if not path.is_relative_to(root) or not path.is_file() or path.stat().st_size > MAX_ARTIFACT_BYTES:
+    if not path.is_relative_to(root):
+        raise ValueError('板块K线缓存路径越界')
+    try:
+        info = path.stat()
+    except FileNotFoundError:
+        raise ValueError('板块K线缓存缺失或超出范围') from None
+    if not S_ISREG(info.st_mode) or info.st_size > MAX_ARTIFACT_BYTES:
         raise ValueError('板块K线缓存缺失或超出范围')
     raw = path.read_bytes()
     if sha256(raw).hexdigest() != expected_sha: raise ValueError('板块K线缓存SHA校验失败')
     return raw
 
 
-def _verified_json(relative, expected_sha):
-    raw = _verified_bytes(relative, expected_sha)
+def _verified_json(relative, expected_sha, *, root=None):
+    raw = _verified_bytes(relative, expected_sha, root=root)
     captured = _read_files.get()
     if captured is not None:
         captured.add((relative, expected_sha))
@@ -389,7 +414,7 @@ def _replay_record(accepted, plan, calendar, projection_plan=None, *, verify_ide
 
 
 def _read_cached(plan, calendar, capability='sector-chart', cache_key=None, projection_plan=None,
-                 *, verify_identity=False):
+                 *, verify_identity=False, close_projection=None):
     """No cache constructor: GET must not mkdir, write or perform HTTP."""
     root = _root().resolve()
     pointer = root/'accepted/fuyao'/capability/((cache_key or _cache_key(plan))+'.json')
@@ -403,15 +428,38 @@ def _read_cached(plan, calendar, capability='sector-chart', cache_key=None, proj
         raise ValueError('板块K线缓存请求签名与所选窗口不符')
     files = set(); token = _read_files.set(files)
     try:
-        accepted = _verified_json(saved.get('artifact'), saved.get('sha256'))
+        accepted = _verified_json(saved.get('artifact'), saved.get('sha256'), root=root)
         if (not isinstance(accepted, dict) or accepted.get('date') != plan['as_of'] or accepted.get('topic_code') != plan['topic_code']
                 or accepted.get('request_signature') != plan['request_signature']):
             raise ValueError('板块K线缓存日期、代码或请求依据不符')
-        record, verified = _replay_record(accepted, plan, calendar, projection_plan,
-                                          verify_identity=verify_identity)
-        return _VerifiedRead(record, saved, files, pointer, pointer_bytes, calendar, verified)
+        points = None
+        if close_projection is not None and accepted.get('storage') != 'thin-increment-v1':
+            dates_by_stamp, close_dates = close_projection
+            origin = _origin_plan(accepted, plan['topic_code'])
+            if (not _same_index_identity(accepted, plan)
+                    or any(origin[key] != plan[key] for key in ('start', 'as_of', 'request_signature'))):
+                raise ValueError('板块日K的来源身份或窗口不符')
+            payload = _verified_json(accepted.get('raw_artifact'), accepted.get('raw_sha256'), root=root)
+            if isinstance(payload, dict) and payload.get('contract') != INCREMENT_CONTRACT:
+                points = {row[0]: row[4] for row in
+                          _validated_chart_rows(payload, plan, dates_by_stamp, accepted.get('source_request'))
+                          if row[0] in close_dates}
+        if points is None:
+            record, verified = _replay_record(accepted, plan, calendar, projection_plan,
+                                              verify_identity=verify_identity)
+            if close_projection is None:
+                return _VerifiedRead(record, saved, files, pointer, pointer_bytes, calendar, verified)
+            close_dates = close_projection[1]
+            points = {row['date']: row['close'] for row in record['bars'] if row['date'] in close_dates}
+        proof = (str(pointer.relative_to(root)), sha256(pointer_bytes).hexdigest(), tuple(sorted(files)), ())
+        return _CachedCloses(points, proof)
     finally:
         _read_files.reset(token)
+
+
+def read_cached_closes(plan, calendar, dates_by_stamp, close_dates):
+    """Exact receipt only. Thin chains keep the full original replay verifier."""
+    return _read_cached(plan, calendar, verify_identity=True, close_projection=(dates_by_stamp, close_dates))
 
 
 def _read_chart_cache(market, plan, calendar, *, cache_projection=False, verify_identity=False):

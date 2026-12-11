@@ -29,6 +29,7 @@ import TopicMembersDialog from "../market/TopicMembersDialog";
 import SectorChartDialog from "../market/SectorChartDialog";
 import {
   topicIntervalDays,
+  topicMarketDay,
   topicMarketRequest,
   topicMarketRows,
   topicSourceCode,
@@ -50,6 +51,7 @@ export default function Topics({
     [refreshVersion, setRefreshVersion] = useState(0);
   const [view, setView] = useState<"directory" | "members">("directory");
   const [dateChoice, setDateChoice] = useState({ date: "", rangeStart: "" });
+  const [discardedDay, setDiscardedDay] = useState<Row | null>(null);
   const [boardView, setBoardView] = useState<{
     kind: "chart" | "members";
     name: string;
@@ -85,25 +87,47 @@ export default function Topics({
   );
   const rangeStart = rangeDays && rangeDays <= 30 ? dateChoice.rangeStart : "";
   const snapshotId: string = bootstrap.data?.market_snapshot_id || "";
-  const marketPath = topicMarketRequest(
-    observationDate,
-    snapshotId,
-    rangeStart,
-  );
-  const market = useApi<Row>(marketPath);
-  const marketRows = useMemo(
+  const dayPath = topicMarketRequest(observationDate, snapshotId, "", {
+    view: "day",
+  });
+  const day = useApi<Row>(dayPath);
+  const replacingDay =
+    discardedDay !== null && discardedDay === day.data && !day.error;
+  const dayRead = useMemo(
     () =>
-      new Map(
-        (
-          topicMarketRows(
-            market.data,
-            observationDate,
-            snapshotId,
-            rangeStart,
-          ) || []
-        ).map((row) => [row.topic_id, row]),
-      ),
-    [market.data, observationDate, snapshotId, rangeStart],
+      !replacingDay && !day.error
+        ? topicMarketDay(day.data, observationDate, snapshotId)
+        : null,
+    [day.data, day.error, observationDate, snapshotId, replacingDay],
+  );
+  const fallback = !replacingDay && (!!day.error || (!!day.data && !dayRead));
+  const marketPath =
+    dayRead || fallback
+      ? topicMarketRequest(observationDate, snapshotId, rangeStart, {
+          revision: dayRead?.revision,
+        })
+      : null;
+  const market = useApi<Row>(marketPath);
+  const fullRows =
+    market.errorStatus !== 409
+      ? topicMarketRows(
+          market.data,
+          observationDate,
+          snapshotId,
+          rangeStart,
+          dayRead?.revision,
+        )
+      : null;
+  const marketError =
+    market.error ||
+    (market.data && !fullRows
+      ? "题材指标返回的日期或版本已变化，请刷新后重试。"
+      : "");
+  const visibleDay = market.errorStatus !== 409 ? dayRead : null;
+  const rows = fullRows || visibleDay?.rows;
+  const marketRows = useMemo(
+    () => new Map((rows || []).map((row) => [row.topic_id, row])),
+    [rows],
   );
   const singleId = selectedIds.length === 1 ? selectedIds[0] : "";
   const detail = useApi<Row>(
@@ -164,7 +188,9 @@ export default function Topics({
     });
   }
   function reloadMarket() {
+    setDiscardedDay(day.data);
     bootstrap.reload();
+    day.reload();
     market.reload();
   }
   async function init() {
@@ -355,8 +381,13 @@ export default function Topics({
             rangeStart={rangeStart}
             latestDate={latestDate}
             marketRows={marketRows}
-            marketLoading={market.loading}
-            marketError={market.error}
+            marketStage={fullRows ? "full" : visibleDay ? "day" : "empty"}
+            marketLoading={
+              marketPath
+                ? market.loading
+                : !!dayPath && (day.loading || replacingDay)
+            }
+            marketError={marketError}
             onDates={(date, start) => {
               setBoardView(null);
               setDateChoice({ date, rangeStart: start });

@@ -1,4 +1,6 @@
 """A dated source-index and close-limit projection for the editable topic directory."""
+from hashlib import sha256
+
 from app.core import connect, get_market, published_dir
 from app.services.sector_history import MAX_CODES, _catalog, _day
 from app.services.supplement_access import supplement_reader
@@ -6,11 +8,12 @@ from app.services.workspace_common import fail, rows
 
 
 MAX_RANGE_SESSIONS = 30
-DAILY_FIELDS = (
-    'daily_return_pct', 'return_7d_pct', 'return_30d_pct',
+DAY_FIELDS = (
+    'daily_return_pct',
     'daily_limit_up_count', 'daily_limit_up_observed_count', 'daily_limit_up_reason',
     'membership_observed_date', 'membership_snapshot_day',
 )
+PERIOD_FIELDS = ('return_7d_pct', 'return_30d_pct')
 RANGE_FIELDS = (
     'range_return_pct', 'range_limit_up_count', 'range_limit_up_observed_count',
     'range_limit_up_reason', 'range_complete_days', 'range_first_missing_date',
@@ -80,7 +83,7 @@ def _supplement_head():
 
 
 @supplement_reader
-def read_topic_market_metrics(as_of=None, range_start=None, snapshot_id=None):
+def read_topic_market_metrics(as_of=None, range_start=None, snapshot_id=None, *, view='full', revision=None):
     from app.services.topic_market_limits import limit_metrics
     from app.services.topic_market_prices import index_metrics
 
@@ -92,17 +95,26 @@ def read_topic_market_metrics(as_of=None, range_start=None, snapshot_id=None):
     changed = '已发布行情或盘面补充版本变化，请刷新题材目录'
     if snapshot_id is not None and snapshot_id != generation:
         fail(changed, 409)
+    day_only = view == 'day'
+    if day_only and range_start is not None:
+        fail('当日预览只接受观察日，请通过完整行情查看日期区间')
     calendar = market.calendar()
     day, days = _session_range(calendar, status, as_of, range_start)
     supplement_head = _supplement_head()
+    read_revision = sha256(supplement_head or b'').hexdigest()
+    if revision is not None and revision != read_revision:
+        fail(changed, 409)
     catalog, *_ = _catalog(market.reference())
     directory, identities = _bind_directory(_directory(), catalog)
-    prices = index_metrics(market, status, calendar, day, range_start, identities) if identities else {}
+    prices = index_metrics(market, status, calendar, day, range_start, identities,
+                           day_only=day_only) if identities else {}
     limits = limit_metrics(market, status, days, identities) if identities else {}
     if get_market().status().get('snapshot_id') != generation or _supplement_head() != supplement_head:
         fail(changed, 409)
 
-    fields = DAILY_FIELDS + RANGE_FIELDS if range_start is not None else DAILY_FIELDS
+    fields = DAY_FIELDS + (('daily_return_pending',) if day_only else PERIOD_FIELDS)
+    if range_start is not None:
+        fields += RANGE_FIELDS
     for row in directory:
         code = row['topic_code']
         price = prices.get(code, {})
@@ -112,6 +124,9 @@ def read_topic_market_metrics(as_of=None, range_start=None, snapshot_id=None):
         row['price_reasons'] = price.get('price_reasons', {})
         if range_start is not None:
             row['range_expected_days'] = len(days)
-    return {'date': day, 'snapshot_id': generation, 'range_start': range_start,
-            'range_expected_days': len(days) if range_start is not None else None,
-            'items': directory, 'total': len(directory)}
+    result = {'date': day, 'snapshot_id': generation, 'range_start': range_start,
+              'range_expected_days': len(days) if range_start is not None else None,
+              'items': directory, 'total': len(directory)}
+    if day_only or revision is not None:
+        result['revision'] = read_revision
+    return result

@@ -25,6 +25,8 @@
 
 `GET /topics/market-metrics?as_of=&range_start=&snapshot_id=` 只读本地已发布资料。省略 `as_of` 取最新发布交易日，`range_start` 与 `as_of` 构成含首尾的 1–30 个已发布市场交易日。传入 `snapshot_id` 时须匹配当前发布代际。行情代际或补充索引读取中发生变化时返回 409，客户端刷新后重新核验。日期独立于盘面和联合查股的业务日。
 
+`view=day` 仅读观察日指数日表和封板证据，省略 `range_start`。观察日指数端点须回读已验收日 K 时，`daily_return_pending=true`。响应额外返回绑定补充索引指针的 `revision`；完整请求可原样传入该值，代际和版本一致才接受并回显。前端先展示当日结果，待完整响应到达后原子替换，只接受与请求日期、行情代际和补充版本匹配的响应。省略 `view` 和 `revision` 保持原完整读取行为。
+
 响应含 `date/snapshot_id/range_start/range_expected_days/items/total`。目录行以本地 `topic_id` 与 `/topics` 关联，显式来源、来源代码分别为 `source/topic_code`，人工分类、跨源或身份待核验给出 `identity_reason`。只以明确供应商标识和代码接入同一来源指数。当前成员数、名称、归档和人工调整继续读取业务题材目录。
 
 - `daily_return_pct/return_7d_pct/return_30d_pct` 使用同源同代码原始指数准确日收盘，基准分别为 `T−1/T−7/T−30`；`range_return_pct` 使用起日前一交易日及截止日的收盘。收益为 `(截止日收盘 / 基准日收盘 − 1) × 100`。端点缺失、冲突或身份不足返回 `null`，原因见 `price_reasons`。端点收益与区间内是否拥有完整 K 线分开核验。

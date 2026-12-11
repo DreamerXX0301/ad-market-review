@@ -29,9 +29,10 @@ def test_market_metrics_route_resolves_by_source_and_keeps_local_ids(monkeypatch
     ])
     price_requests, event_requests = [], []
 
-    def index_metrics(_market, _status, calendar, day, start, identities):
-        price_requests.append((calendar, day, start, identities))
-        return {'886001.TI': {'daily_return_pct': 1.25, 'range_return_pct': 1.25}}
+    def index_metrics(_market, _status, calendar, day, start, identities, *, day_only=False):
+        price_requests.append((calendar, day, start, identities, day_only))
+        return {'886001.TI': {'daily_return_pct': 1.25, 'range_return_pct': 1.25,
+                             'daily_return_pending': False}}
 
     def limit_metrics(_market, _status, days, identities):
         event_requests.append((days, identities))
@@ -61,9 +62,22 @@ def test_market_metrics_route_resolves_by_source_and_keeps_local_ids(monkeypatch
     plain = client.get(route).json()
     assert plain['date'] == tuesday and plain['range_expected_days'] is None
     assert 'range_return_pct' not in plain['items'][0]
+    assert 'revision' not in plain
     assert client.get(route, params={'snapshot_id': 'older'}).status_code == 409
     assert client.get(route, params={'range_start': '2026-12-06'}).status_code == 422
     assert client.get(route, params={'as_of': monday, 'range_start': tuesday}).status_code == 422
+
+    preview = client.get(route, params={'as_of': tuesday, 'view': 'day', 'snapshot_id': generation}).json()
+    assert preview['date'] == tuesday and preview['snapshot_id'] == generation
+    concept = next(item for item in preview['items'] if item['topic_id'] == 'local-concept')
+    assert concept['daily_limit_up_count'] == 0 and concept['daily_return_pct'] == 1.25
+    assert concept['daily_return_pending'] is False and 'return_7d_pct' not in concept
+    assert price_requests[-1][2] is None and price_requests[-1][-1] is True
+    assert event_requests[-1][0] == [tuesday]
+    assert client.get(route, params={'view': 'day', 'range_start': monday}).status_code == 422
+    matching = client.get(route, params={'as_of': tuesday, 'range_start': monday, 'revision': preview['revision']}).json()
+    assert matching['revision'] == preview['revision'] and matching['range_expected_days'] == 2
+    assert client.get(route, params={'revision': '0'*64}).status_code == 409
 
     def updated_limit_metrics(*args):
         directory = tmp_path / 'published' / 'market-supplement'
@@ -73,6 +87,8 @@ def test_market_metrics_route_resolves_by_source_and_keeps_local_ids(monkeypatch
 
     monkeypatch.setitem(sys.modules, 'app.services.topic_market_limits', SimpleNamespace(limit_metrics=updated_limit_metrics))
     assert client.get(route).status_code == 409
+    mismatched = client.get(route, params={'revision': preview['revision']})
+    assert mismatched.status_code == 409
 
 
 def test_market_range_bounds_count_trading_sessions_inclusively():

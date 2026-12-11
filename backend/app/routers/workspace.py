@@ -46,9 +46,11 @@ def topics_initialize(payload:dict=Body(default={})):
 @router.get('/topics/market-metrics')
 def topic_market_metrics(as_of: str | None = Query(None, min_length=10, max_length=10),
                          range_start: str | None = Query(None, min_length=10, max_length=10),
-                         snapshot_id: str | None = Query(None, min_length=1, max_length=200)):
+                         snapshot_id: str | None = Query(None, min_length=1, max_length=200),
+                         view: str = Query('full', pattern='^(day|full)$'),
+                         revision: str | None = Query(None, pattern='^[a-f0-9]{64}$')):
     from app.services.topic_market_metrics import read_topic_market_metrics
-    return JSONResponse(read_topic_market_metrics(as_of, range_start, snapshot_id))
+    return JSONResponse(read_topic_market_metrics(as_of, range_start, snapshot_id, view=view, revision=revision))
 @router.get('/topics/{topic_id}')
 def topic_get(topic_id:str):return topics.get_topic(topic_id)
 @router.patch('/topics/{topic_id}')

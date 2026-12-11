@@ -62,7 +62,7 @@ def _published_points(snapshot_id, needed, previous, identities):
     return by_code, conflicts
 
 
-def _chart_prefix(plan_for_date, code, calendar, prior_days, recent_days, missing):
+def _chart_prefix(plan_for_date, code, calendar, dates_by_stamp, prior_days, recent_days, missing):
     """Use the shortest accepted chain that can prove the missing older points."""
     root = charts._root().resolve()
     last_missing = max(missing)
@@ -76,11 +76,9 @@ def _chart_prefix(plan_for_date, code, calendar, prior_days, recent_days, missin
             continue
         try:
             prefix_plan = plan_for_date(code, anchor)
-            cached = charts._read_cached(prefix_plan, calendar, verify_identity=True)
-            if cached is not None:
-                points = _recent_points(cached, recent_days, anchor)
-                if missing <= points.keys():
-                    return points, (*cached.view_evidence[:3], tuple(absent))
+            cached = charts.read_cached_closes(prefix_plan, calendar, dates_by_stamp, recent_days)
+            if cached is not None and missing <= cached.points.keys():
+                return cached.points, (*cached.view_evidence[:3], tuple(absent))
         except (OSError, ValueError, TypeError, AttributeError, KeyError):
             pass
         # If the first usable span still has a gap, prefer the regular latest
@@ -94,7 +92,8 @@ def _recent_points(cached, recent_days, anchor):
             if row['date'] in recent_days and row['date'] <= anchor}
 
 
-def _chart_points(market, plan, plan_for_date, calendar, prior_days, recent_days, key, missing):
+def _chart_points(market, plan, plan_for_date, calendar, dates_by_stamp, prior_days,
+                  recent_days, key, missing):
     remembered = _points_cache.read(key)
     if remembered is not None and (remembered['full'] or missing <= remembered['points'].keys()):
         try:
@@ -104,7 +103,8 @@ def _chart_points(market, plan, plan_for_date, calendar, prior_days, recent_days
             pass
 
     if plan['as_of'] not in missing:
-        prefix = _chart_prefix(plan_for_date, plan['topic_code'], calendar, prior_days, recent_days, missing)
+        prefix = _chart_prefix(plan_for_date, plan['topic_code'], calendar, dates_by_stamp,
+                               prior_days, recent_days, missing)
         if prefix is not None:
             points, evidence = prefix
             _points_cache.remember(key, {'points': points, 'evidence': evidence, 'full': False})
@@ -115,6 +115,11 @@ def _chart_points(market, plan, plan_for_date, calendar, prior_days, recent_days
         points, evidence = warmed
         _points_cache.remember(key, {'points': points, 'evidence': evidence, 'full': True})
         return points
+
+    exact = charts.read_cached_closes(plan, calendar, dates_by_stamp, recent_days)
+    if exact is not None:
+        _points_cache.remember(key, {'points': exact.points, 'evidence': exact.view_evidence, 'full': True})
+        return exact.points
 
     cached = charts._read_chart_cache(market, plan, calendar, cache_projection=True, verify_identity=True)
     if cached is None and missing - {plan['as_of']}:
@@ -133,13 +138,16 @@ def _chart_points(market, plan, plan_for_date, calendar, prior_days, recent_days
     return points
 
 
-def index_metrics(market, status, calendar, day, range_start, identities):
+def index_metrics(market, status, calendar, day, range_start, identities, *, day_only=False):
     """Load each needed day once, then replay at most one usable K-line per code."""
     if not identities:
         return {}
     position = calendar.index(day)
+    offsets = [('daily_return_pct', 1)]
+    if not day_only:
+        offsets.extend((('return_7d_pct', 7), ('return_30d_pct', 30)))
     baseline = {field: calendar[position-offset] if position >= offset else None
-                for field, offset in (('daily_return_pct', 1), ('return_7d_pct', 7), ('return_30d_pct', 30))}
+                for field, offset in offsets}
     if range_start is not None:
         start = calendar.index(range_start)
         baseline['range_return_pct'] = calendar[start-1] if start else None
@@ -149,6 +157,7 @@ def index_metrics(market, status, calendar, day, range_start, identities):
     recent_start = max(0, position - RECENT_CLOSE_SESSIONS + 1)
     prior_days = calendar[recent_start:position]
     recent_days = set(prior_days) | {day}
+    dates_by_stamp = {} if day_only else {charts._midnight(date): date for date in calendar}
     by_code, conflicts = _published_points(status['snapshot_id'], needed, previous, identities)
     context = (str(charts._root().resolve()), status['snapshot_id'], day, digest(calendar))
     plan_for_date = partial(charts._plan_from_inputs, status, set(calendar), identities)
@@ -158,11 +167,11 @@ def index_metrics(market, status, calendar, day, range_start, identities):
         known = by_code[code]
         conflicting_dates = conflicts[code]
         missing = needed - known.keys() - conflicting_dates
-        if missing and day not in conflicting_dates:
+        if missing and day not in conflicting_dates and not day_only:
             try:
                 plan = plan_for_date(code, day)
                 key = (*context, code, identity['topic_id'], identity['kind'], charts.NORMALIZATION_VERSION)
-                chart_points = _chart_points(market, plan, plan_for_date, calendar, prior_days,
+                chart_points = _chart_points(market, plan, plan_for_date, calendar, dates_by_stamp, prior_days,
                                              recent_days, key, missing)
                 for date in chart_points.keys() & needed:
                     _record_point(known, conflicting_dates, date, chart_points[date])
@@ -187,4 +196,8 @@ def index_metrics(market, status, calendar, day, range_start, identities):
                     reasons[field] = '板块指数端点计算未得到有效涨跌幅'
             values[field] = value
         result[code] = {**values, 'price_reasons': reasons}
+        if day_only:
+            prior = baseline['daily_return_pct']
+            result[code]['daily_return_pending'] = bool(prior and {day, prior} & missing
+                                                       and not {day, prior} & conflicting_dates)
     return result

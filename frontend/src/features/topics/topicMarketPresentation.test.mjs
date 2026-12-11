@@ -18,6 +18,8 @@ async function load(path) {
 const {
   parseTopicMarketRanges,
   topicIntervalDays,
+  topicMarketDay,
+  topicMarketFieldReady,
   topicMarketValue,
   topicMarketRequest,
   topicMarketRows,
@@ -148,6 +150,77 @@ assert.equal(topicMarketRows(packet, date, snapshot, start), rows);
 assert.equal(topicMarketRows(packet, date, snapshot, ""), null);
 assert.equal(topicMarketRows(packet, start, snapshot, start), null);
 assert.equal(topicMarketRows(packet, date, snapshot + "2", start), null);
+const revision = "ac".repeat(32);
+const dayPacket = { ...packet, range_start: null, revision };
+assert.deepEqual(topicMarketDay(dayPacket, date, snapshot), { rows, revision });
+assert.equal(topicMarketDay(dayPacket, start, snapshot), null);
+assert.equal(topicMarketDay(dayPacket, date, snapshot + "2"), null);
+assert.equal(
+  topicMarketDay({ ...dayPacket, revision: revision + "\n" }, date, snapshot),
+  null,
+);
+assert.equal(
+  topicMarketDay({ ...dayPacket, range_start: start }, date, snapshot),
+  null,
+);
+assert.equal(
+  topicMarketRequest(date, snapshot, "", { view: "day" }),
+  topicMarketRequest(date, snapshot, start, { view: "day" }),
+);
+assert.equal(
+  topicMarketRequest(date, snapshot, start, { view: "day" }),
+  "/topics/market-metrics?as_of=2026-12-11&snapshot_id=market-generation&view=day",
+);
+assert.equal(
+  new URLSearchParams(
+    topicMarketRequest(date, snapshot, start, { revision }).split("?")[1],
+  ).get("revision"),
+  revision,
+);
+assert.equal(
+  topicMarketRows({ ...packet, revision }, date, snapshot, start, revision),
+  rows,
+);
+assert.equal(
+  topicMarketRows(
+    { ...packet, revision: "ef".repeat(32) },
+    date,
+    snapshot,
+    start,
+    revision,
+  ),
+  null,
+);
+assert.equal(topicMarketRows(packet, date, snapshot, start, revision), null);
+const configured = {
+  daily_return_pct: { min: "-2", max: "" },
+  range_limit_up_count: { min: "1", max: "" },
+};
+const staged = (stage) =>
+  parseTopicMarketRanges(
+    configured,
+    all.filter(({ key }) => topicMarketFieldReady(key, stage)),
+  ).ranges;
+assert.deepEqual(staged("empty"), {});
+assert.deepEqual(Object.keys(staged("day")), ["daily_return_pct"]);
+assert.equal(
+  topicPassesMarketRanges({ daily_return_pct: 1 }, staged("day")),
+  true,
+);
+assert.equal(
+  topicPassesMarketRanges(
+    { daily_return_pct: 1, range_limit_up_count: 0 },
+    staged("full"),
+  ),
+  false,
+);
+assert.equal(
+  topicPassesMarketRanges(
+    { daily_return_pct: 1, range_limit_up_count: 1 },
+    staged("full"),
+  ),
+  true,
+);
 assert.equal(
   topicSourceCode({ source: "fuyao", topic_code: "884277.TI" }),
   "884277.TI",

@@ -59,6 +59,24 @@ def test_increment_only_requests_dates_after_last_cache_and_keeps_raw_proof(loca
     assert (local[2]/base['artifact']).is_file()
 
 
+def test_close_reader_falls_back_to_thin_chain_verification(local):
+    initial(local)
+    result = increment(local)
+    target = plan(local, NEXT)
+    calendar = local[0].calendar()
+    dates_by_stamp = {charts._midnight(day): day for day in calendar}
+    close_dates = {DAY, NEXT}
+    full = charts._read_cached(target, calendar, verify_identity=True)
+    points = charts.read_cached_closes(target, calendar, dates_by_stamp, close_dates)
+    assert points.points == {row['date']: row['close'] for row in full[0]['bars'] if row['date'] in close_dates}
+    assert points.view_evidence == full.view_evidence
+    receipt = json.loads((local[2]/result['record']['raw_artifact']).read_bytes())
+    tail = json.loads((local[2]/receipt['tail']['artifact']).read_bytes())
+    (local[2]/tail['raw_artifact']).write_text('{}')
+    with pytest.raises(ValueError, match='SHA'):
+        charts.read_cached_closes(target, calendar, dates_by_stamp, close_dates)
+
+
 def test_noop_increment_and_new_board_full_are_distinguished(local):
     first = increment(local, DAY)
     assert first['request_kind'] == 'full' and len(local[1].calls) == 1

@@ -16,11 +16,13 @@ import { integer, percent, tone } from "../../lib/format";
 import {
   parseTopicMarketRanges,
   topicIntervalDays,
+  topicMarketFieldReady,
   topicMarketValue,
   topicPassesMarketRanges,
   topicSourceCode,
   visibleTopicMarketColumns,
   type TopicMarketColumn,
+  type TopicMarketStage,
   type TopicRangeDraft,
 } from "./topicMarketPresentation";
 
@@ -78,11 +80,11 @@ function metricText(column: TopicMarketColumn, row: Row | undefined) {
 function MetricCell({
   column,
   row,
-  loading,
+  pending,
 }: {
   column: TopicMarketColumn;
   row?: Row;
-  loading: boolean;
+  pending: boolean;
 }) {
   const value = topicMarketValue(row?.[column.key], column.unit);
   return (
@@ -92,7 +94,7 @@ function MetricCell({
       }
       title={metricReason(column, row) || undefined}
     >
-      {!row && loading ? "读取中…" : metricText(column, row)}
+      {pending ? "读取中…" : metricText(column, row)}
     </span>
   );
 }
@@ -107,6 +109,7 @@ export default function TopicDirectory({
   rangeStart,
   latestDate,
   marketRows,
+  marketStage,
   marketLoading,
   marketError,
   onDates,
@@ -125,6 +128,7 @@ export default function TopicDirectory({
   rangeStart: string;
   latestDate: string;
   marketRows: Map<string, Row>;
+  marketStage: TopicMarketStage;
   marketLoading: boolean;
   marketError: string;
   onDates: (date: string, rangeStart: string) => void;
@@ -149,8 +153,14 @@ export default function TopicDirectory({
   const end = dateDraft?.end ?? date;
   const days = topicIntervalDays(marketDates, rangeStart, date);
   const fields = visibleTopicMarketColumns(rangeStart);
-  const { ranges } = parseTopicMarketRanges(applied, fields);
-  const rangeFilters = Object.keys(ranges).length;
+  const readyFields = fields.filter(({ key }) =>
+    topicMarketFieldReady(key, marketStage),
+  );
+  const { ranges } = parseTopicMarketRanges(applied, readyFields);
+  const rangeFilters = Object.keys(
+    parseTopicMarketRanges(applied, fields).ranges,
+  ).length;
+  const pausedFilters = rangeFilters - Object.keys(ranges).length;
   const matches = makeFuzzyMatcher(query);
   const visible = topics.filter(
     (topic) =>
@@ -174,6 +184,16 @@ export default function TopicDirectory({
       setApplied(clearRange);
       setFilterError("");
     }
+  }
+
+  function metricPending(field: TopicMarketColumn, metric?: Row) {
+    return (
+      marketLoading &&
+      (!topicMarketFieldReady(field.key, marketStage) ||
+        !metric ||
+        (field.key === "daily_return_pct" &&
+          metric.daily_return_pending === true))
+    );
   }
 
   const columns: Column[] = [
@@ -233,6 +253,7 @@ export default function TopicDirectory({
       key: field.key,
       title: field.label,
       align: "right",
+      sortable: topicMarketFieldReady(field.key, marketStage),
       sortValue: (topic) =>
         topicMarketValue(
           marketRows.get(topic.topic_id)?.[field.key],
@@ -241,8 +262,12 @@ export default function TopicDirectory({
       render: (_value, topic) => (
         <MetricCell
           column={field}
-          row={marketRows.get(topic.topic_id)}
-          loading={marketLoading}
+          row={
+            topicMarketFieldReady(field.key, marketStage)
+              ? marketRows.get(topic.topic_id)
+              : undefined
+          }
+          pending={metricPending(field, marketRows.get(topic.topic_id))}
         />
       ),
     })),
@@ -330,7 +355,12 @@ export default function TopicDirectory({
           <Badge>{`${rangeStart} 至 ${date} · ${days} 个交易日`}</Badge>
         )}
         <span className="muted" role="status">
-          {marketLoading ? "正在读取已留存行情和涨停证据…" : ""}
+          {marketLoading &&
+            (marketStage === "day"
+              ? "当日指标已显示，正在读取近 7 日、近 30 日及所选区间。"
+              : "正在读取已留存行情和涨停证据…")}
+          {pausedFilters > 0 &&
+            ` 已暂缓 ${pausedFilters} 项筛选，指标就绪后自动应用。`}
         </span>
       </div>
       <details className="topic-range-controls">
@@ -393,14 +423,23 @@ export default function TopicDirectory({
           className="topic-range-form"
           onSubmit={(event) => {
             event.preventDefault();
-            const parsed = parseTopicMarketRanges(draft, fields);
+            const parsed = parseTopicMarketRanges(draft, readyFields);
             setFilterError(parsed.error || "");
-            if (!parsed.error) setApplied(draft);
+            if (!parsed.error) {
+              setApplied((previous) => {
+                const next = { ...previous };
+                for (const { key } of readyFields) next[key] = draft[key];
+                return next;
+              });
+            }
           }}
         >
           <div className="topic-range-grid">
             {fields.map(({ key, label, unit }) => (
-              <fieldset key={key}>
+              <fieldset
+                key={key}
+                disabled={!topicMarketFieldReady(key, marketStage)}
+              >
                 <legend>
                   {label}（{unit}）
                 </legend>
@@ -435,7 +474,11 @@ export default function TopicDirectory({
             </p>
           )}
           <div className="button-group">
-            <button type="submit" className="btn small primary">
+            <button
+              type="submit"
+              className="btn small primary"
+              disabled={!readyFields.length}
+            >
               应用数值筛选
             </button>
             <button
@@ -495,7 +538,7 @@ export default function TopicDirectory({
                 {evidence.membership_snapshot_day || "待核验"}
               </p>
             )}
-            {!!rangeStart && (
+            {!!rangeStart && marketStage === "full" && (
               <p>
                 {rangeStart} 至 {date} · 涨停证据覆盖{" "}
                 {evidence.range_complete_days ?? 0} /{" "}
@@ -509,10 +552,13 @@ export default function TopicDirectory({
                 <div key={field.key}>
                   <dt>{field.label}</dt>
                   <dd>
-                    {metricText(field, evidence)}
-                    {metricReason(field, evidence) && (
-                      <small>{metricReason(field, evidence)}</small>
-                    )}
+                    {metricPending(field, evidence)
+                      ? "读取中…"
+                      : metricText(field, evidence)}
+                    {topicMarketFieldReady(field.key, marketStage) &&
+                      metricReason(field, evidence) && (
+                        <small>{metricReason(field, evidence)}</small>
+                      )}
                   </dd>
                 </div>
               ))}
