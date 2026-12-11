@@ -9,6 +9,7 @@
 | 接口 | 作用 |
 | --- | --- |
 | `GET/POST /topics` | 检索或创建分类；GET 支持 q/kind/include_archived |
+| `GET /topics/market-metrics` | 题材宽表的指定日指数收益和来源成员封板统计 |
 | `GET/PATCH /topics/{topic_id}` | 详情、修订名称/别名/描述/归档 |
 | `POST /topics/{topic_id}/members` | `{instrument_id,action,reason?}`，action 为 include/exclude/reset_to_provider |
 | `GET /topics/{topic_id}/history` | 来源与人工覆盖审计 |
@@ -19,6 +20,16 @@
 来源成员和人工覆盖分开；撤销人工修改恢复来源集合，不抹历史。来源成员未完整时 `member_count=null`，`observed_member_count` 是样本下界；完整空集才为零。归档分类可读，不可新增关联。
 
 题材目录 `q` 支持名称和别名的文字匹配、全拼和首字母，说明继续按文字筛选，来源代码只匹配原值或片段。先限定分类类型和归档范围；没有常规命中时可返回附 `search_match` 的近似候选。结果仍按名称排列。
+
+### 题材目录行情指标
+
+`GET /topics/market-metrics?as_of=&range_start=&snapshot_id=` 只读本地已发布资料。省略 `as_of` 取最新发布交易日，`range_start` 与 `as_of` 构成含首尾的 1–30 个已发布市场交易日。传入 `snapshot_id` 时须匹配当前发布代际。行情代际或补充索引读取中发生变化时返回 409，客户端刷新后重新核验。日期独立于盘面和联合查股的业务日。
+
+响应含 `date/snapshot_id/range_start/range_expected_days/items/total`。目录行以本地 `topic_id` 与 `/topics` 关联，显式来源、来源代码分别为 `source/topic_code`，人工分类、跨源或身份待核验给出 `identity_reason`。只以明确供应商标识和代码接入同一来源指数。当前成员数、名称、归档和人工调整继续读取业务题材目录。
+
+- `daily_return_pct/return_7d_pct/return_30d_pct` 使用同源同代码原始指数准确日收盘，基准分别为 `T−1/T−7/T−30`；`range_return_pct` 使用起日前一交易日及截止日的收盘。收益为 `(截止日收盘 / 基准日收盘 − 1) × 100`。端点缺失、冲突或身份不足返回 `null`，原因见 `price_reasons`。端点收益与区间内是否拥有完整 K 线分开核验。
+- `daily_limit_up_count/range_limit_up_count` 使用以各交易日归档的同源历史成员和可核验的当日收盘封板事件交集，按完整证券代码去重；同一只股票区间内反复涨停只计一家。归档名单可以沿用较早已采集的来源成员。成员范围与收盘封板池证据完整时返回精确值。部分已确认事件只写入 `daily_limit_up_observed_count/range_limit_up_observed_count`，相应精确值保持 `null`。覆盖说明含 `daily_limit_up_reason/range_limit_up_reason`、观察日名单采集日与档案日 `membership_observed_date/membership_snapshot_day`、区间 `range_complete_days/range_expected_days` 及首个缺口日期 `range_first_missing_date`。精确值才参与数值范围筛选和排序。
+- 区间行字段仅在请求 `range_start` 时返回。名称、股票交并集与本地人工归属仍沿用 `/topics` 和 `/topic-members`。查看观察日来源成分使用既有历史成员入口，独立披露来源成员的实际采集日和个股报价日。
 
 联合查询使用重复 `topic_ids`（1–20 个），`match=any|all`、query、sort_by、sort_order；可选重复 `boards=main|chinext|star|beijing`（主板、创业板、科创板、北交所，最多4项，不接受重复或其他值）。省略 boards 时不限；指定多个板块取其并集，再与分类交并集、搜索结果取交集。按当前已核验股票名录复用股票范围的板块分类，不从没有名录身份的成员代码猜测；未知身份在不限时保留，指定板块时不匹配，勾选四个板块不等于包含未知的“不限”。返回 `selected_topics/members_complete/business_date/quote_date/snapshot_id/warnings/boards`（boards 按上述固定顺序回显）；行含身份、`board/board_label/board_scope/board_reason`、topics/industries/matched_topics、精确当日报价及统一个股统计。board 未知为 unknown，原因非空；当前名录板块不是历史上市身份。无当日报价保留行且行情为 null，不以旧值替代。
 

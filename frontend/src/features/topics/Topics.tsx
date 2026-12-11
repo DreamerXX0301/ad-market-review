@@ -1,11 +1,19 @@
-import { useState } from "react";
-import { Plus, RefreshCw } from "lucide-react";
-import { api, list, patch, post, useApi } from "../../lib/api";
+import { useMemo, useRef, useState } from "react";
+import { ChartCandlestick, Plus, RefreshCw, Users, X } from "lucide-react";
+import {
+  ApiPageActivity,
+  api,
+  list,
+  patch,
+  post,
+  useApi,
+  usePageActive,
+} from "../../lib/api";
 import type { Row } from "../../lib/api";
 import type { StockNavigation } from "../../components/stockNavigation";
+import { useTabList } from "../../components/useTabList";
 import { dateTime } from "../../lib/format";
 import {
-  Badge,
   ErrorBox,
   Modal,
   Spinner,
@@ -17,6 +25,14 @@ import TopicDirectory from "./TopicDirectory";
 import TopicBrowser from "./TopicBrowser";
 import TopicEditor from "./TopicEditor";
 import TopicMaintenance from "./TopicMaintenance";
+import TopicMembersDialog from "../market/TopicMembersDialog";
+import SectorChartDialog from "../market/SectorChartDialog";
+import {
+  topicIntervalDays,
+  topicMarketRequest,
+  topicMarketRows,
+  topicSourceCode,
+} from "./topicMarketPresentation";
 import "./Topics.css";
 
 export default function Topics({
@@ -26,22 +42,75 @@ export default function Topics({
   onStock: (id: string, navigation?: StockNavigation) => void;
   onNavigate?: (route: string, context?: Row) => void;
 }) {
-  const [query, setQuery] = useState(""),
-    [kind, setKind] = useState("all"),
-    [includeArchived, setIncludeArchived] = useState(false),
-    [selectedIds, setSelectedIds] = useState<string[]>([]),
+  const [selectedIds, setSelectedIds] = useState<string[]>([]),
     [editor, setEditor] = useState<Row | null | undefined>(),
     [busy, setBusy] = useState(""),
     [error, setError] = useState(""),
     [history, setHistory] = useState<Row[] | null>(null),
     [refreshVersion, setRefreshVersion] = useState(0);
+  const [view, setView] = useState<"directory" | "members">("directory");
+  const [dateChoice, setDateChoice] = useState({ date: "", rangeStart: "" });
+  const [boardView, setBoardView] = useState<{
+    kind: "chart" | "members";
+    name: string;
+    topicCode: string;
+    type: string;
+    date: string;
+  } | null>(null);
+  const tabs = useTabList(view, setView);
+  const workspaceActive = usePageActive();
+  const memberHeading = useRef<HTMLHeadingElement>(null);
+  const returnFocus = useRef<HTMLElement | null>(null);
+  const directoryScroll = useRef(0);
   // Keep the complete stable-ID directory: visual filtering must never erase a
   // selection that was made under another search or classification type.
   const result = useApi<Row>("/topics?include_archived=true");
   const bootstrap = useApi<Row>("/bootstrap?scope=navigation");
   const catalog = list(result.data);
+  const marketDates = useMemo(
+    () =>
+      Array.isArray(bootstrap.data?.market_dates)
+        ? (bootstrap.data.market_dates as string[])
+        : [],
+    [bootstrap.data?.market_dates],
+  );
+  const latestDate = marketDates.at(-1) || "";
+  const observationDate = marketDates.includes(dateChoice.date)
+    ? dateChoice.date
+    : latestDate;
+  const rangeDays = topicIntervalDays(
+    marketDates,
+    dateChoice.rangeStart,
+    observationDate,
+  );
+  const rangeStart = rangeDays && rangeDays <= 30 ? dateChoice.rangeStart : "";
+  const snapshotId: string = bootstrap.data?.market_snapshot_id || "";
+  const marketPath = topicMarketRequest(
+    observationDate,
+    snapshotId,
+    rangeStart,
+  );
+  const market = useApi<Row>(marketPath);
+  const marketRows = useMemo(
+    () =>
+      new Map(
+        (
+          topicMarketRows(
+            market.data,
+            observationDate,
+            snapshotId,
+            rangeStart,
+          ) || []
+        ).map((row) => [row.topic_id, row]),
+      ),
+    [market.data, observationDate, snapshotId, rangeStart],
+  );
   const singleId = selectedIds.length === 1 ? selectedIds[0] : "";
-  const detail = useApi<Row>(singleId ? `/topics/${singleId}` : null);
+  const detail = useApi<Row>(
+    view === "members" && singleId ? `/topics/${singleId}` : null,
+  );
+  const singleTopic = catalog.find((topic) => topic.topic_id === singleId);
+  const singleCode = topicSourceCode(marketRows.get(singleId));
   const toast = useToast();
   function reload() {
     result.reload();
@@ -55,6 +124,48 @@ export default function Topics({
     else if (selectedIds.length >= 20)
       toast("联合查询最多选择20个分类，请先移除部分已选项", "error");
     else setSelectedIds([...selectedIds, id]);
+  }
+  function openMembers(id?: string) {
+    returnFocus.current =
+      document.activeElement instanceof HTMLElement
+        ? document.activeElement
+        : null;
+    directoryScroll.current = window.scrollY;
+    if (id) setSelectedIds([id]);
+    setView("members");
+    requestAnimationFrame(() => memberHeading.current?.focus());
+  }
+  function returnToDirectory() {
+    setView("directory");
+    requestAnimationFrame(() => {
+      window.scrollTo({ top: directoryScroll.current, behavior: "instant" });
+      const previous = returnFocus.current;
+      if (previous?.isConnected && previous.getClientRects().length) {
+        previous.focus({ preventScroll: true });
+      } else {
+        document
+          .getElementById(tabs.tabProps("directory").id)
+          ?.focus({ preventScroll: true });
+      }
+    });
+  }
+  function openBoardTopic(
+    kind: "chart" | "members",
+    topic: Row,
+    topicCode: string,
+  ) {
+    if (!observationDate || !topicCode) return;
+    setBoardView({
+      kind,
+      name: topic.name,
+      topicCode,
+      type: topic.kind,
+      date: observationDate,
+    });
+  }
+  function reloadMarket() {
+    bootstrap.reload();
+    market.reload();
   }
   async function init() {
     setBusy("init");
@@ -139,9 +250,7 @@ export default function Topics({
     <div className="page-stack topics-workspace">
       <div className="section-intro">
         <p>
-          题材库 · 独立业务行情日{" "}
-          <strong>{bootstrap.data?.data_date || "待初始化"}</strong>{" "}
-          <Badge>不随盘面日期切换</Badge>
+          当前业务日 <strong>{bootstrap.data?.data_date || "待初始化"}</strong>
         </p>
         <div className="button-group">
           <button
@@ -169,57 +278,193 @@ export default function Topics({
         </div>
       </div>
       {error && <ErrorBox message={error} />}
-      <div className="workspace-split">
-        <TopicDirectory
-          topics={catalog}
-          selectedIds={selectedIds}
-          query={query}
-          kind={kind}
-          includeArchived={includeArchived}
-          loading={result.loading}
-          error={result.error}
-          onQuery={setQuery}
-          onKind={setKind}
-          onArchived={setIncludeArchived}
-          onSelect={(id) => setSelectedIds([id])}
-          onToggle={toggle}
-          onReload={result.reload}
-        />
-        <div className="page-stack">
-          <TopicBrowser
-            topicIds={selectedIds}
-            catalog={catalog}
-            singleTopic={detail.data}
-            refreshVersion={refreshVersion}
-            businessDate={bootstrap.data?.data_date}
-            busy={busy}
-            onRemoveTopic={(id) =>
-              setSelectedIds(selectedIds.filter((value) => value !== id))
-            }
-            onClearTopics={() => setSelectedIds([])}
-            onMembership={membership}
-            onStock={onStock}
-            onChanged={reload}
+      <div
+        className="segmented topic-workspace-tabs"
+        {...tabs.listProps}
+        aria-label="题材库视图"
+      >
+        <button
+          {...tabs.tabProps("directory")}
+          className={view === "directory" ? "active" : ""}
+        >
+          题材目录
+        </button>
+        <button
+          {...tabs.tabProps("members")}
+          className={view === "members" ? "active" : ""}
+        >
+          查股与维护
+        </button>
+      </div>
+      <div {...tabs.panelProps("directory")}>
+        <div className="topic-directory-layout">
+          <aside
+            className="topic-directory-selection panel"
+            aria-label="已选分类"
+          >
+            <div className="topic-selection-heading">
+              <strong>已选 {selectedIds.length} / 20</strong>
+              {!!selectedIds.length && (
+                <button
+                  type="button"
+                  className="btn small"
+                  onClick={() => setSelectedIds([])}
+                >
+                  清空
+                </button>
+              )}
+            </div>
+            {selectedIds.length ? (
+              <div className="topic-selection-items">
+                {selectedIds.map((id) => {
+                  const name =
+                    catalog.find((topic) => topic.topic_id === id)?.name || id;
+                  return (
+                    <button
+                      type="button"
+                      key={id}
+                      className="topic-selection-chip"
+                      aria-label={`移除${name}`}
+                      onClick={() => toggle(id)}
+                    >
+                      <span>{name}</span>
+                      <X size={12} />
+                    </button>
+                  );
+                })}
+              </div>
+            ) : (
+              <small className="muted">勾选分类后可联合查股</small>
+            )}
+            <button
+              type="button"
+              className="btn small primary"
+              disabled={!selectedIds.length}
+              onClick={() => openMembers()}
+            >
+              <Users size={14} /> 联合查股
+            </button>
+          </aside>
+          <TopicDirectory
+            topics={catalog}
+            selectedIds={selectedIds}
+            loading={result.loading}
+            error={result.error}
+            marketDates={marketDates}
+            date={observationDate}
+            rangeStart={rangeStart}
+            latestDate={latestDate}
+            marketRows={marketRows}
+            marketLoading={market.loading}
+            marketError={market.error}
+            onDates={(date, start) => {
+              setBoardView(null);
+              setDateChoice({ date, rangeStart: start });
+            }}
+            onSelect={openMembers}
+            onToggle={toggle}
+            onChart={(topic, code) => openBoardTopic("chart", topic, code)}
+            onReload={result.reload}
+            onReloadMarket={reloadMarket}
           />
-          {singleId && detail.error && (
-            <ErrorBox message={detail.error} retry={detail.reload} />
-          )}
-          {singleId && detail.data && (
-            <TopicMaintenance
-              topic={detail.data}
-              busy={busy}
-              onEdit={() => setEditor(detail.data)}
-              onArchive={archive}
-              onHistory={loadHistory}
-              onMembership={membership}
-              onStock={onStock}
-            />
-          )}
-          <Warning>
-            维护从当前业务日生效，当前成员不冒充过去已知的归属。多选只联合浏览；单选可编辑该分类或维护成员。导入本地目录不会远端取数；完整同步需在数据中心手动发起并查看实际覆盖。
-          </Warning>
         </div>
       </div>
+      <div {...tabs.panelProps("members")}>
+        <ApiPageActivity.Provider value={workspaceActive && view === "members"}>
+          <div className="page-stack">
+            <div className="section-intro topic-members-navigation">
+              <h2 ref={memberHeading} tabIndex={-1}>
+                当前题材库成员
+              </h2>
+              <div className="button-group">
+                <button
+                  type="button"
+                  className="btn small"
+                  onClick={returnToDirectory}
+                >
+                  返回目录
+                </button>
+                {singleTopic && singleCode && (
+                  <>
+                    <button
+                      type="button"
+                      className="btn small"
+                      onClick={() =>
+                        openBoardTopic("members", singleTopic, singleCode)
+                      }
+                    >
+                      观察日来源成分 · {observationDate}
+                    </button>
+                    <button
+                      type="button"
+                      className="btn small"
+                      onClick={() =>
+                        openBoardTopic("chart", singleTopic, singleCode)
+                      }
+                    >
+                      <ChartCandlestick size={14} /> 板块 K 线
+                    </button>
+                  </>
+                )}
+              </div>
+            </div>
+            <TopicBrowser
+              topicIds={selectedIds}
+              catalog={catalog}
+              singleTopic={detail.data}
+              refreshVersion={refreshVersion}
+              businessDate={bootstrap.data?.data_date}
+              busy={busy}
+              onRemoveTopic={(id) =>
+                setSelectedIds(selectedIds.filter((value) => value !== id))
+              }
+              onClearTopics={() => setSelectedIds([])}
+              onMembership={membership}
+              onStock={onStock}
+              onChanged={reload}
+            />
+            {singleId && detail.error && (
+              <ErrorBox message={detail.error} retry={detail.reload} />
+            )}
+            {singleId && detail.data && (
+              <TopicMaintenance
+                topic={detail.data}
+                busy={busy}
+                onEdit={() => setEditor(detail.data)}
+                onArchive={archive}
+                onHistory={loadHistory}
+                onMembership={membership}
+                onStock={onStock}
+              />
+            )}
+            <Warning>
+              联合查股使用当前成员和业务日报价。人工维护从当前业务日生效，观察日来源成分按对应档案单独读取。
+            </Warning>
+          </div>
+        </ApiPageActivity.Provider>
+      </div>
+      {boardView?.kind === "chart" && boardView.date === observationDate && (
+        <SectorChartDialog
+          key={boardView.date + boardView.topicCode}
+          topic={{ ...boardView, proxy: false, notice: "同花顺板块指数" }}
+          date={boardView.date}
+          onClose={() => setBoardView(null)}
+        />
+      )}
+      {boardView?.kind === "members" && boardView.date === observationDate && (
+        <TopicMembersDialog
+          key={boardView.date + boardView.topicCode}
+          topic={{
+            name: boardView.name,
+            topic_code: boardView.topicCode,
+            topic_id: "fuyao-" + boardView.topicCode,
+            kind: boardView.type,
+          }}
+          date={boardView.date}
+          onStock={onStock}
+          onClose={() => setBoardView(null)}
+        />
+      )}
       {editor !== undefined && (
         <TopicEditor
           topic={editor || undefined}

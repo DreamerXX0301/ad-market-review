@@ -56,9 +56,12 @@ def _fetched_order(value):
         return 0
 
 
-def _catalog_rows(connection, limit, *, snapshot_day=None):
-    day_filter = ' AND s.data_end=?' if snapshot_day is not None else ''
-    params = (snapshot_day, limit) if snapshot_day is not None else (limit,)
+def _catalog_rows(connection, limit, *, snapshot_day=None, snapshot_days=None):
+    days = (snapshot_day,) if snapshot_day is not None else snapshot_days
+    if days == ():
+        return []
+    day_filter = ' AND s.data_end IN (' + ','.join('?' for _ in days) + ')' if days is not None else ''
+    params = (*days, limit) if days is not None else (limit,)
     return connection.execute(f"""SELECT s.snapshot_id,s.module,s.data_end,
         s.lineage_json,s.published_at_ms,a.object_key,a.sha256,a.byte_count
         FROM dataset_snapshot s JOIN snapshot_artifact a ON a.snapshot_id=s.snapshot_id
@@ -69,7 +72,7 @@ def _catalog_rows(connection, limit, *, snapshot_day=None):
         params).fetchall()
 
 
-def _catalog(*, snapshot_day=None):
+def _catalog(*, snapshot_day=None, snapshot_days=None):
     path = sqlite_path()
     if not path.is_file():
         return [], False
@@ -79,7 +82,7 @@ def _catalog(*, snapshot_day=None):
         connection.execute('PRAGMA foreign_keys=ON')
         connection.execute('PRAGMA recursive_triggers=ON')
         connection.execute('PRAGMA busy_timeout=10000')
-        rows = _catalog_rows(connection, CATALOG_ROW_LIMIT + 1, snapshot_day=snapshot_day)
+        rows = _catalog_rows(connection, CATALOG_ROW_LIMIT + 1, snapshot_day=snapshot_day, snapshot_days=snapshot_days)
     except sqlite3.OperationalError:
         return [], False
     finally:
@@ -122,7 +125,7 @@ def _read_reference(path, signature):
     return value
 
 
-def _read_reference_fields(path, signature, fields):
+def _read_reference_fields(path, signature, fields, *, projections=None):
     raw = path.read_bytes()
     if hashlib.sha256(raw).hexdigest() != signature[1]:
         raise ValueError('参考资料文件校验失败')
@@ -133,9 +136,17 @@ def _read_reference_fields(path, signature, fields):
         original = document.get('fields')
         if not isinstance(original, dict):
             raise ValueError('参考资料轻清单结构无效')
-        document = {'storage_version': document['storage_version'], 'indices': {},
-                    'fields': {key: original[key] for key in fields if key in original}}
+        selected = {key: original[key] for key in fields if key in original}
+        # Several days can archive the same immutable members object. The
+        # request still verifies each day's signed descriptor before reusing it.
+        key = (document['storage_version'], json.dumps(selected, sort_keys=True)) if projections is not None else None
+        if key is not None and key in projections:
+            return projections[key]
+        document = {'storage_version': document['storage_version'], 'indices': {}, 'fields': selected}
         document = load_reference(path, document=document)
+        if key is not None:
+            projections[key] = {name: document[name] for name in fields if name in document}
+            return projections[key]
     return {key: document[key] for key in fields if key in document}
 
 
@@ -154,23 +165,32 @@ def _topics_for_day(reference, snapshot_day, day):
 
 def retained_topics_for_market_day(day):
     """Read only topic constituents from an archive whose market date is day."""
-    rows, _ = _catalog(snapshot_day=day)
+    return retained_topics_for_market_days((day,)).get(day, [])
+
+
+def retained_topics_for_market_days(days):
+    """Resolve selected market-day archives without expanding the archive index."""
+    days = tuple(dict.fromkeys(days))
+    rows, _ = _catalog(snapshot_days=days)
     root = published_dir().resolve()
-    seen = set()
+    seen = set(); result = {}; projections = {}
     for row in rows:
+        day = row['data_end']
+        if day in result:
+            continue
         artifact = _artifact(row, root)
-        if artifact is None or artifact[2] in seen:
+        if artifact is None or (day, artifact[2]) in seen:
             continue
         _, path, signature = artifact
-        seen.add(signature)
+        seen.add((day, signature))
         try:
-            source = _read_reference_fields(path, signature, ('topics',))
+            source = _read_reference_fields(path, signature, ('topics',), projections=projections)
             topics = _topics_for_day(source, day, day)
             if topics:
-                return topics
+                result[day] = topics
         except (OSError, ValueError, TypeError):
             continue
-    return []
+    return result
 
 
 def _source_dates(reference, snapshot_day):

@@ -75,15 +75,15 @@ const scopePaths: Record<string, RegExp> = {
   news: /^\/market\/news-events(?:[/?-]|$)/,
   calendar: /^\/market\/(?:noon|auction)\/dates(?:\?|$)/,
   supplement:
-    /^\/(?:bootstrap|data\/status|market\/(?:overview|emotion|broken-boards|ladder|sectors|gainers|intraday|noon))(?:[/?-]|$)/,
+    /^\/(?:bootstrap|data\/status|topics\/market-metrics|market\/(?:overview|emotion|broken-boards|ladder|sectors|gainers|intraday|noon))(?:[/?-]|$)/,
   suspensions: /^\/market\/(?:gainers|overview|auction|noon|intraday)(?:\?|$)/,
   historical_reference:
-    /^\/market\/(?:overview|emotion|ladder(?:\/nodes)?|sectors|abnormal|gainers|intraday|noon)(?:\?|$)/,
+    /^\/(?:topics\/market-metrics|market\/(?:overview|emotion|ladder(?:\/nodes)?|sectors|topic-members|abnormal|gainers|intraday|noon))(?:\?|$)/,
   node_topics: /^\/market\/ladder(?:\/(?:nodes|topic-adjustments))?(?:\?|$)/,
   archive_controls: /^\/market\/(?:auction|noon|intraday)(?:\?|$)/,
   dragon_tiger: /^\/market\/dragon-tiger(?:[/?-]|$)/,
   sector_charts:
-    /^\/(?:market\/(?:sector-chart|sectors)|data\/status)(?:[/?]|$)/,
+    /^\/(?:market\/(?:sector-chart|sectors)|topics\/market-metrics|data\/status)(?:[/?]|$)/,
   news_calendar: /^\/market\/news-events\/calendar(?:\?|$)/,
   strategy:
     /^\/(?:strateg(?:ies|y-runs|y-batches)|sector-strateg(?:ies|y-runs))(?:[/?]|$)/,
@@ -104,6 +104,8 @@ const scopePaths: Record<string, RegExp> = {
 
 function matchesReadChange(path: string, { scope, date }: ReadChange) {
   if (!scopePaths[scope]?.test(path)) return false;
+  // Topic metrics also depend on earlier endpoints and the interval archives.
+  if (path.startsWith("/topics/market-metrics?")) return true;
   const query = new URLSearchParams(path.split("?")[1]);
   const readDate = query.get("date") || query.get("as_of");
   return !date || !readDate || readDate === date;

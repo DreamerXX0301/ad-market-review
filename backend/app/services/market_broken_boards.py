@@ -69,7 +69,7 @@ def _identity(row):
     return symbol
 
 
-def _container(reference, day, published_source=None):
+def _container(reference, day, published_source=None, *, compare=('limitup', 'breakpool', 'limitdown')):
     history = _mapping(reference.get('pool_history')).get(day)
     current = None
     if reference.get('pool_trade_date') == day:
@@ -78,7 +78,7 @@ def _container(reference, day, published_source=None):
         current.update(source=source, scope=reference.get('pool_scope'),
                        source_evidence='reference.source' if reference.get('source') else 'published-market-source' if source else None,
                        coverage=reference.get('pool_coverage', {}), quarantine=reference.get('pool_quarantine', {}))
-    preferred_current = current and any(key in current for key in ('limitup', 'breakpool'))
+    preferred_current = current and any(key in current for key in compare if key != 'limitdown')
     chosen = (history if preferred_current and current.get('source') is None and isinstance(history, dict)
               and history.get('source') else current if preferred_current else history)
     if not isinstance(chosen, dict):
@@ -99,7 +99,7 @@ def _container(reference, day, published_source=None):
             events = sorted({encoded(row) for row in rows}) if isinstance(rows, list) else encoded(rows)
             verified = _record({**container, 'source': source}, day, pool)
             return events, source, scope, verified['complete'], verified['usable']
-        for key in ('limitup', 'breakpool', 'limitdown'):
+        for key in compare:
             if key in current and key in history:
                 conflict |= declaration(current, key) != declaration(history, key)
     return chosen, conflict

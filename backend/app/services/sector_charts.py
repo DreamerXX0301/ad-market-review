@@ -51,7 +51,7 @@ def _revalidate_view(evidence):
 
 class _VerifiedRead(tuple):
     """Private two-item read result, with the actual verified source closure."""
-    def __new__(cls, record, pointer, files, pointer_path, pointer_bytes, calendar):
+    def __new__(cls, record, pointer, files, pointer_path, pointer_bytes, calendar, endpoint_identity_verified):
         value = super().__new__(cls, (record, pointer))
         value.files = tuple(sorted(files))
         value.root = str(_root().resolve())
@@ -60,6 +60,7 @@ class _VerifiedRead(tuple):
         value.pointer_value_sha256 = digest(pointer)
         value.record_sha256 = digest(record)
         value.calendar_sha256 = digest(calendar)
+        value.endpoint_identity_verified = endpoint_identity_verified
         value.view_evidence = (value.pointer_path, value.pointer_sha256, value.files, ())
         return value
 
@@ -308,15 +309,25 @@ def _payload_from_bars(code, rows):
                   'volume': row['volume'], 'turnover': row['amount']} for row in rows]}}
 
 
-def _replay_record(accepted, plan, calendar, projection_plan=None):
+def _same_index_identity(record, plan):
+    identity = record.get('instrument')
+    expected = plan['instrument']
+    return isinstance(identity, dict) and all(identity.get(field) == expected[field]
+        for field in ('topic_code', 'topic_id', 'sector_kind'))
+
+
+def _replay_record(accepted, plan, calendar, projection_plan=None, *, verify_identity=False):
     """Iterate small receipts to one full base; never stack full histories.
 
     Thin nodes reference immutable previous/tail normalized objects. Each tail
     is independently checked against its actual provider raw JSON and receipt.
     """
     current = accepted; current_plan = plan; tails = []; seen = set()
+    endpoint_plan = projection_plan or plan
+    endpoint_identity_verified = True
     for _ in range(MAX_LINEAGE_SEGMENTS):
         origin = _origin_plan(current, plan['topic_code'])
+        endpoint_identity_verified &= _same_index_identity(current, endpoint_plan)
         if any(origin[key] != current_plan[key] for key in ('start', 'as_of', 'request_signature')):
             raise ValueError('板块K线原始链与预期窗口不符')
         key = (current.get('raw_artifact'), current.get('raw_sha256'))
@@ -339,6 +350,7 @@ def _replay_record(accepted, plan, calendar, projection_plan=None):
         previous_plan = _origin_plan(previous, plan['topic_code'])
         tail = _verified_json(tail_ref.get('artifact'), tail_ref.get('sha256'))
         tail_plan = _origin_plan(tail, plan['topic_code'])
+        endpoint_identity_verified &= _same_index_identity(tail, endpoint_plan)
         following = next((day for day in calendar if day > previous_plan['as_of']), None)
         if (previous_plan['as_of'] >= current_plan['as_of'] or tail_plan['start'] != following
                 or tail_plan['as_of'] != current_plan['as_of']
@@ -350,6 +362,8 @@ def _replay_record(accepted, plan, calendar, projection_plan=None):
         current = previous; current_plan = previous_plan
     else:
         raise ValueError('板块K线原始链超过1600段保护上限，保持未知')
+    if verify_identity and not endpoint_identity_verified:
+        raise ValueError('板块日K的来源代码或分类身份不符')
     if not tails and projection_plan is None:
         record = base
     else:
@@ -371,10 +385,11 @@ def _replay_record(accepted, plan, calendar, projection_plan=None):
             record['source_request'] = base['source_request']
     record.update(fetched_at=accepted.get('fetched_at'), raw_artifact=accepted.get('raw_artifact'),
                   raw_sha256=accepted.get('raw_sha256'))
-    return record
+    return record, endpoint_identity_verified
 
 
-def _read_cached(plan, calendar, capability='sector-chart', cache_key=None, projection_plan=None):
+def _read_cached(plan, calendar, capability='sector-chart', cache_key=None, projection_plan=None,
+                 *, verify_identity=False):
     """No cache constructor: GET must not mkdir, write or perform HTTP."""
     root = _root().resolve()
     pointer = root/'accepted/fuyao'/capability/((cache_key or _cache_key(plan))+'.json')
@@ -392,19 +407,22 @@ def _read_cached(plan, calendar, capability='sector-chart', cache_key=None, proj
         if (not isinstance(accepted, dict) or accepted.get('date') != plan['as_of'] or accepted.get('topic_code') != plan['topic_code']
                 or accepted.get('request_signature') != plan['request_signature']):
             raise ValueError('板块K线缓存日期、代码或请求依据不符')
-        record = _replay_record(accepted, plan, calendar, projection_plan)
-        return _VerifiedRead(record, saved, files, pointer, pointer_bytes, calendar)
+        record, verified = _replay_record(accepted, plan, calendar, projection_plan,
+                                          verify_identity=verify_identity)
+        return _VerifiedRead(record, saved, files, pointer, pointer_bytes, calendar, verified)
     finally:
         _read_files.reset(token)
 
 
-def _read_chart_cache(market, plan, calendar, *, cache_projection=False):
+def _read_chart_cache(market, plan, calendar, *, cache_projection=False, verify_identity=False):
     """Project verified raw history, never already-computed future indicators."""
-    exact = _read_cached(plan, calendar)
+    exact = _read_cached(plan, calendar, verify_identity=verify_identity)
     if exact is not None:
         return exact
     root = _root().resolve()
     pointer_folder = Path('accepted/fuyao/sector-chart')
+    if not (root / pointer_folder).is_dir():
+        return None
     absent = [str(pointer_folder / (_cache_key(plan) + '.json'))]
     end = market.status()['data_end']
     later = sorted({day for day in calendar if plan['as_of'] < day <= end}, reverse=True)
@@ -432,7 +450,7 @@ def _read_chart_cache(market, plan, calendar, *, cache_projection=False):
                       'start': _day(accepted.get('start'))}
             if origin['start'] > plan['as_of']: continue
             origin['request_signature'] = _signature(plan['topic_code'], origin['start'], candidate)
-            verified = _read_cached(origin, calendar, projection_plan=plan)
+            verified = _read_cached(origin, calendar, projection_plan=plan, verify_identity=verify_identity)
             if verified is None: continue
             record, original_pointer = verified
             rows = [row for row in record['bars'] if plan['start'] <= row['date'] <= plan['as_of']]
@@ -502,9 +520,10 @@ def collect_sector_chart(market, plan, adapter, guard=None, progress=None):
             'message': '指定板块历史日K已校验并保存'})
 
 
-def _previous_cache(plan, calendar):
+def _previous_cache(plan, calendar, *, minimum_day=None, verify_identity=False):
     root = _root().resolve(); inspected = 0; invalid = False
-    for day in sorted({day for day in calendar if day < plan['as_of']}, reverse=True)[:MAX_PROJECTION_DAYS]:
+    days = (day for day in calendar if day < plan['as_of'] and (minimum_day is None or day >= minimum_day))
+    for day in sorted(set(days), reverse=True)[:MAX_PROJECTION_DAYS]:
         pointer = root/'accepted/fuyao/sector-chart'/(day+'-'+plan['topic_code']+'.json')
         if not pointer.is_file(): continue
         inspected += 1
@@ -516,7 +535,9 @@ def _previous_cache(plan, calendar):
             accepted = _verified_json(saved.get('artifact'), saved.get('sha256'))
             origin = _origin_plan(accepted, plan['topic_code'])
             if origin['as_of'] != day: raise ValueError('板块旧缓存日期不符')
-            result = _read_cached(origin, calendar)
+            if verify_identity:
+                origin['instrument'] = plan['instrument']
+            result = _read_cached(origin, calendar, verify_identity=verify_identity)
             if result is not None: return result
         except (OSError, ValueError, TypeError, AttributeError):
             invalid = True

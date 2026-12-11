@@ -11,7 +11,7 @@ API 根路径 `/api/v1`，snake_case；成功直接返回业务对象，列表�
 | 盘面总览、指数、情绪、行业与概念、梯队、涨幅榜、异动 | `/overview`、`/market/{kind}`、chart | 共享盘面观察日 |
 | 盘前竞价 | `/market/auction`、`/market/auction/dates`、`/market/auction/automation` | 共享盘面观察日；竞价使用本次冻结时点，正式历史图严格早于该日；自动竞价配置不随观察日改变 |
 | 午评快照与收盘回看 | `/market/noon`、`/market/noon/dates`、`/market/noon/{snapshot_id}/sector-members`、`/market/noon/close-review` | 共享盘面观察日；午间报价绑定原快照，收盘回看另核验同日已发布行情 |
-| 题材库 | `/topics`、`/topic-members` | 当前分类与业务日报价，成员采集日另示 |
+| 题材库 | `/topics`、`/topics/market-metrics`、`/topic-members`、`/market/topic-members` | 目录行情有独立观察日和 1–30 市场交易日区间；查股用当前业务日；历史来源成分独立显示 |
 | 个股策略/跟踪 | `/strategies`、`/strategy-runs`、`/tracking-*` | 当前业务日或冻结运行/轮次 |
 | 板块策略/跟踪 | `/sector-strategies`、`/sector-strategy-runs`、`/sector-tracking-*` | 独立板块业务与冻结证据 |
 | 个股研究 | `/research/jobs` | 指定标的手动运行，材料时间与行情截止分别显示 |

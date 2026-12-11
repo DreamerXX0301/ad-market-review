@@ -29,6 +29,7 @@ MAX_SUMMARY_FILE_REFS = 16384
 _SUMMARIES = OrderedDict()
 _SUMMARY_LOCK = RLock()
 SUMMARY_CONTRACT = 'sector-strategy-metrics-verified-pair-v4'
+RECENT_CLOSE_SESSIONS = 31
 MAX_PERSISTED_SUMMARY_BYTES = 256*1024
 MAX_PERSISTED_CACHE_BYTES = 512*1024*1024
 _PERSIST_LOCK = RLock()
@@ -69,7 +70,7 @@ def _summary_paths(scope, create=False):
     return root, content, receipt
 
 
-def _load_summary(scope, plan):
+def _load_summary(scope, plan, *, require_recent_closes=False):
     """Derived files are an acceleration only; source SHAs remain mandatory."""
     try:
         _, content, receipt = _summary_paths(scope)
@@ -89,10 +90,12 @@ def _load_summary(scope, plan):
                 or set(value.get('metrics_by_period', {})) != set(PERIODS)): return None
         if any(not isinstance(row, dict) or row.get('observed_date') and row['observed_date'] > plan['as_of']
                for row in value['metrics_by_period'].values()): return None
+        if require_recent_closes and not isinstance(entry.get('recent_closes'), dict): return None
         if not _receipt_matches(entry, plan): return None
         # Access time applies to local, disposable derivatives only.
-        try: os.utime(receipt, None)
-        except OSError: pass
+        if not require_recent_closes:
+            try: os.utime(receipt, None)
+            except OSError: pass
         return entry
     except (ValueError, OSError, TypeError, AttributeError, KeyError):
         return None
@@ -405,7 +408,8 @@ def _indicators(record, calendar, day, include_higher_lows=False, boll_configs_b
 
 
 def _entry_from_record(record, pointer, plan, calendar, include_higher_lows=False,
-                       boll_configs_by_period=None, proofs=None, trend_fields=None):
+                       boll_configs_by_period=None, proofs=None, trend_fields=None,
+                       *, endpoint_identity_verified=False):
     """One canonical indicator projection; private entry may also keep two rows."""
     day = plan['as_of']; code = plan['topic_code']
     proofs = {**(_proofs(pointer, code, day) if proofs is None else proofs),
@@ -430,6 +434,11 @@ def _entry_from_record(record, pointer, plan, calendar, include_higher_lows=Fals
              'pointer_sha256': sha256(receipt.read_bytes()).hexdigest()}
     position = calendar.index(day) if day in calendar else 0
     previous = calendar[position-1] if position else None
+    if endpoint_identity_verified and cache_as_of == day:
+        recent_days = set(calendar[max(0, position-RECENT_CLOSE_SESSIONS+1):position+1])
+        entry['recent_closes'] = {row['date']: row['close'] for row in record['bars'][-RECENT_CLOSE_SESSIONS:]
+                                  if row['date'] in recent_days}
+        entry['recent_closes_sha256'] = charts.digest(entry['recent_closes'])
     pair = [dict(row) for row in record['bars'] if row['date'] in (previous, day)]
     if cache_as_of == day and previous and len(pair) == 2 and {row['date'] for row in pair} == {previous, day}:
         # Derivative only: public metrics, coverage and source refs stay exact.
@@ -450,7 +459,8 @@ def prewarm_collected_sector(market, plan, result, guard=None):
     if market.status().get('snapshot_id') != plan['snapshot_id']:
         raise ValueError('板块预热期间行情代际变化')
     record, pointer, proofs = prepared
-    entry = _entry_from_record(record, pointer, plan, calendar, proofs=proofs)
+    entry = _entry_from_record(record, pointer, plan, calendar, proofs=proofs,
+                               endpoint_identity_verified=result.verified.endpoint_identity_verified)
     scope = _summary_scope(plan, calendar); key = (str(work_dir().resolve()), digest(scope))
     if guard: guard()
     _remember_summary(key, entry)
@@ -480,6 +490,30 @@ def verified_recent_pair(market, topic_code, day, previous):
                 'pointer': {key: entry['value']['cache_refs'][key] for key in ('artifact', 'sha256')}}
     except (ValueError, OSError, TypeError, AttributeError, KeyError):
         return None  # Recompute from original raw chain; never hide source damage.
+
+
+def verified_recent_closes(plan, calendar, recent_days):
+    """Reuse worker-projected points without rerunning indicators or touching disk."""
+    try:
+        scope = _summary_scope(plan, calendar)
+        key = (str(work_dir().resolve()), digest(scope))
+        with _SUMMARY_LOCK:
+            entry = _SUMMARIES.get(key)
+        if (entry is None or not isinstance(entry.get('recent_closes'), dict)
+                or not _receipt_matches(entry, plan)):
+            entry = _load_summary(scope, plan, require_recent_closes=True)
+        if entry is None or entry.get('cache_as_of') != plan['as_of']:
+            return None
+        points = entry['recent_closes']
+        if (not points or not points.keys() <= recent_days
+                or charts.digest(points) != entry.get('recent_closes_sha256')
+                or any(finite(close) is None or close <= 0 for close in points.values())):
+            return None
+        files = tuple((ref['artifact'], ref['sha256']) for ref in entry['value']['cache_refs']['files'])
+        pointer = 'accepted/fuyao/sector-chart/' + charts._cache_key(plan) + '.json'
+        return points.copy(), (pointer, entry['pointer_sha256'], files, ())
+    except (ValueError, OSError, TypeError, AttributeError, KeyError):
+        return None
 
 
 def metrics_for_sector(market, topic_code, day, periods=('D',), *, include_higher_lows=False, boll_configs_by_period=None, trend_fields=None):
@@ -513,7 +547,9 @@ def metrics_for_sector(market, topic_code, day, periods=('D',), *, include_highe
         cached = charts._read_chart_cache(market, plan, calendar)
         if cached is None: raise ValueError('板块所选日日K尚未留存，请先在数据中心补齐')
         record, pointer = cached
-        entry = _entry_from_record(record, pointer, plan, calendar, include_higher_lows, boll_configs_by_period, trend_fields=trend_fields)
+        entry = _entry_from_record(record, pointer, plan, calendar, include_higher_lows,
+                                   boll_configs_by_period, trend_fields=trend_fields,
+                                   endpoint_identity_verified=getattr(cached, 'endpoint_identity_verified', False))
         _remember_summary(key, entry)
         _save_summary(scope, entry)
         return {**deepcopy(entry['value']), **identity}

@@ -208,7 +208,9 @@ export default function TopicBrowser({
         <div className="topic-selected-toolbar">
           <div className="topic-selected-chips" aria-label="联合查询已选分类">
             {!selectedTopics.length ? (
-              <span className="muted">从左侧选择题材或行业，最多20项。</span>
+              <span className="muted">
+                在题材目录勾选题材或行业，最多 20 项。
+              </span>
             ) : (
               selectedTopics.map((topic) => (
                 <button
