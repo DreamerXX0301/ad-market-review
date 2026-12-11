@@ -514,11 +514,9 @@ function OpeningConfirmation({ evidence }: { evidence: Row }) {
   }
   return (
     <span>
-      {first.slot_key} 首档 {num(first.quote?.latest_price, 2)} 元
-      {" · "}
+      {first.slot_key} 首档 {num(first.quote?.latest_price, 2)} 元{" · "}
       {evidence.previous_slot_key} 复核{" "}
-      {num(evidence.previous_sample?.latest_price, 2)} 元
-      {" · "}
+      {num(evidence.previous_sample?.latest_price, 2)} 元{" · "}
       09:50 确认 {num(evidence.current_sample?.latest_price, 2)} 元
     </span>
   );
