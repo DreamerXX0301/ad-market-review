@@ -1,3 +1,4 @@
+import { monitorRouteParams, monitorHash } from "./monitorRoute";
 import { makeFuzzyMatcher } from "../../lib/fuzzySearch";
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
@@ -688,7 +689,7 @@ function initialMonitorView() {
   const value =
     typeof window === "undefined"
       ? null
-      : new URLSearchParams(window.location?.search || "").get("monitor_view");
+      : monitorRouteParams(window.location.hash).get("view");
   return monitorViews.find(([key]) => key === value)?.[0] ?? "events";
 }
 
@@ -696,7 +697,7 @@ function initialEventType() {
   const type =
     typeof window === "undefined"
       ? null
-      : new URLSearchParams(window.location?.search || "").get("monitor_type");
+      : monitorRouteParams(window.location.hash).get("type");
   return type ? monitorEventFilter(type) : undefined;
 }
 
@@ -704,19 +705,23 @@ function initialEventDate() {
   const date =
     typeof window === "undefined"
       ? null
-      : new URLSearchParams(window.location?.search || "").get("monitor_date");
+      : monitorRouteParams(window.location.hash).get("date");
   return validDay(date) ? date : "";
 }
 
 export default function IntradayMonitor({
+  ordinaryVisit = 0,
   onStock,
   onSector,
 }: {
+  ordinaryVisit?: number;
   onStock: (id: string, navigation?: StockNavigation) => void;
   onSector: (group: HeatGroup, asOf: string) => void;
 }) {
   const active = usePageActive();
   const [view, setView] = useState(initialMonitorView);
+  const appliedHash = useRef<string | null>(null);
+  const lastVisit = useRef(ordinaryVisit);
   const needsStocks = ["stocks", "boards", "heat"].includes(view);
   const overview = useApi<Row>(
     `${PATH}?view=${needsStocks ? "full" : "summary"}`,
@@ -809,32 +814,39 @@ export default function IntradayMonitor({
       setPhase("all");
       setReadFilter("all");
       setRowJump(instrumentId ? { instrumentId } : undefined);
-      const params = new URLSearchParams(window.location.search);
-      if (params.has("monitor_type")) {
-        params.delete("monitor_type");
-        params.delete("monitor_stock");
-        const search = params.toString();
-        window.history.replaceState(
-          null,
-          "",
-          `${window.location.pathname}${search ? `?${search}` : ""}${window.location.hash}`,
-        );
-      }
     };
     const onOpen = (event: Event) => {
       const detail = (event as CustomEvent).detail;
       openEvents(detail?.type, detail?.instrumentId, detail?.date);
     };
     window.addEventListener(MONITOR_EVENTS_OPEN, onOpen);
-    const params = new URLSearchParams(window.location.search);
-    if (params.has("monitor_type") || params.has("monitor_date"))
-      openEvents(
-        params.get("monitor_type"),
-        params.get("monitor_stock"),
-        params.get("monitor_date"),
-      );
-    return () => window.removeEventListener(MONITOR_EVENTS_OPEN, onOpen);
-  }, [active]);
+    const restore = () => {
+      const hash = window.location.hash;
+      if (hash.split("?")[0] !== "#monitor") return;
+      if (appliedHash.current === hash && lastVisit.current === ordinaryVisit)
+        return;
+      const params = monitorRouteParams(hash);
+      if (["date", "stock", "type"].some((key) => params.has(key))) {
+        openEvents(params.get("type"), params.get("stock"), params.get("date"));
+      } else if (
+        lastVisit.current !== ordinaryVisit ||
+        appliedHash.current !== null
+      ) {
+        // Entering from the menu is a fresh list, even if React retained this page.
+        openEvents(null, null, null);
+        setView(initialMonitorView());
+        setFilters({ ...emptyFilters, board: undefined });
+      }
+      appliedHash.current = hash;
+      lastVisit.current = ordinaryVisit;
+    };
+    restore();
+    window.addEventListener("hashchange", restore);
+    return () => {
+      window.removeEventListener(MONITOR_EVENTS_OPEN, onOpen);
+      window.removeEventListener("hashchange", restore);
+    };
+  }, [active, ordinaryVisit]);
   useEffect(() => {
     const refresh = () => {
       overview.reload();
@@ -1370,9 +1382,23 @@ export default function IntradayMonitor({
     setStockSetup("all");
     setView("stocks");
   };
+  function replaceMonitorParams(params: URLSearchParams) {
+    const hash = monitorHash(params);
+    window.history.replaceState(window.history.state, "", hash);
+    appliedHash.current = hash;
+  }
+  function editStockQuery(value: string) {
+    setQuery(value);
+    setRowJump(undefined);
+    const params = monitorRouteParams(window.location.hash);
+    if (params.has("stock")) {
+      params.delete("stock");
+      replaceMonitorParams(params);
+    }
+  }
   function resetFilters() {
     setFilters({ ...emptyFilters });
-    setQuery("");
+    editStockQuery("");
     setPhase("all");
     setReadFilter("all");
     setBoardObservation("all");
@@ -1388,10 +1414,10 @@ export default function IntradayMonitor({
     setEventType("all");
     setDetail(null);
     setRowJump(undefined);
-    const url = new URL(window.location.href);
-    if (date) url.searchParams.set("monitor_date", date);
-    else url.searchParams.delete("monitor_date");
-    window.history.replaceState(window.history.state, "", url);
+    const params = monitorRouteParams(window.location.hash);
+    if (date) params.set("date", date);
+    else params.delete("date");
+    replaceMonitorParams(params);
   }
   const resetFilterAction = (
     <button type="button" className="btn small" onClick={resetFilters}>
@@ -1554,7 +1580,7 @@ export default function IntradayMonitor({
                       key !== "heat" &&
                       !(view === "heat" && key === "stocks")
                     )
-                      setQuery("");
+                      editStockQuery("");
                   }}
                 >
                   {title}
@@ -1611,7 +1637,7 @@ export default function IntradayMonitor({
                         : "名称 / 代码 / 拼音 / 首字母"
                     }
                     value={query}
-                    onChange={(event) => setQuery(event.target.value)}
+                    onChange={(event) => editStockQuery(event.target.value)}
                   />
                 </label>
                 <MonitorTopicSearch

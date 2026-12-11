@@ -9,6 +9,7 @@ import { ApiPageActivity, useApi } from "./lib/api";
 import type { Row } from "./lib/api";
 import { lazyView } from "./components/LazyView";
 import AppShell, { marketRoutes, routeTitles } from "./components/AppShell";
+import { migrateMonitorUrl } from "./features/monitor/monitorRoute";
 const IntradayMonitor = lazyView(
   () => import("./features/monitor/IntradayMonitor"),
 );
@@ -130,6 +131,11 @@ type ResearchEntry = ResearchOrigin & {
 // Opening a stock drawer keeps the active market list's inputs unchanged.
 const MemoMarketPage = memo(MarketPage);
 const currentRoute = () => {
+  if (location.search?.includes("monitor_")) {
+    const url = new URL(location.href);
+    if (migrateMonitorUrl(url))
+      window.history.replaceState(window.history.state, "", url);
+  }
   const upgraded = upgradeChatLocation(location.hash);
   if (upgraded !== location.hash)
     window.history.replaceState(window.history.state, "", upgraded);
@@ -177,6 +183,7 @@ export default function App() {
     const value = new URLSearchParams(location.hash.split("?")[1]).get("date");
     return value && isCalendarDate(value) ? value : "";
   });
+  const [monitorVisit, setMonitorVisit] = useState(0);
   const [route, setRoute] = useState(currentRoute),
     [visited, setVisited] = useState<string[]>([currentRoute()]),
     [dateChoice, setDateChoice] = useState<MarketDateChoice>(() => {
@@ -315,6 +322,7 @@ export default function App() {
   const navigate = useCallback(
     (next: string, ctx?: Row) => {
       if (next === "flow") next = "sectors";
+      if (next === "monitor") setMonitorVisit((visit) => visit + 1);
       if (next === "ai" && currentRoute() === "ai" && !ctx) return;
       window.dispatchEvent(new Event("workbench-before-route"));
       if (ctx) setContext((v) => ({ ...v, [next]: ctx }));
@@ -765,6 +773,7 @@ export default function App() {
       case "monitor":
         return (
           <IntradayMonitor
+            ordinaryVisit={monitorVisit}
             onStock={openStock}
             onSector={({ topic_id, topic_code, name, kind }, asOf) => {
               const next = globalSectorSelection(

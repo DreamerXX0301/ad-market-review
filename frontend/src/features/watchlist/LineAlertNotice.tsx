@@ -1,3 +1,4 @@
+import { monitorHash } from "../monitor/monitorRoute";
 import { useEffect, useRef, useState } from "react";
 import { BellRing, X } from "lucide-react";
 import { api, useApi, usePageActive } from "../../lib/api";
@@ -288,15 +289,10 @@ export default function LineAlertNotice({
     openRecords(day, stock.instrument_id);
   }
   function openRecords(date: string, instrumentId?: string) {
-    const url = new URL(window.location.href);
-    url.searchParams.delete("monitor_type");
-    url.searchParams.delete("monitor_stock");
-    if (instrumentId) url.searchParams.set("monitor_stock", instrumentId);
-    url.searchParams.set("monitor_date", date);
-    url.hash = "monitor";
-    window.history.replaceState(null, "", url);
+    const params = new URLSearchParams({ date });
+    if (instrumentId) params.set("stock", instrumentId);
+    window.location.hash = monitorHash(params);
     setOpen(false);
-    onNavigate("monitor");
     window.dispatchEvent(
       new CustomEvent(MONITOR_EVENTS_OPEN, {
         detail: {

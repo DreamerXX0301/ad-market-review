@@ -107,7 +107,7 @@ function linkImports(text) {
   );
 }
 const compiler = { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ES2022, jsx: ts.JsxEmit.ReactJSX };
-for (const name of ["monitorTypes", "MonitorTypeControls", "MonitorCloseFacts", "MonitorTodayChange", "useMonitorRefresh"]) {
+for (const name of ["monitorRoute", "monitorTypes", "MonitorTypeControls", "MonitorCloseFacts", "MonitorTodayChange", "useMonitorRefresh"]) {
   const ext = ["MonitorTypeControls", "MonitorCloseFacts", "MonitorTodayChange"].includes(name) ? "tsx" : "ts";
   const code = ts.transpileModule(await fs.readFile(new URL(`./${name}.${ext}`,import.meta.url),"utf8"),{fileName:`${name}.${ext}`,compilerOptions:compiler}).outputText.replace(/^import ["'][^"']+\.css["'];?$/gm, "");
   modules[`./${name}`] = encode(linkImports(code));
@@ -521,7 +521,7 @@ const oldPerformance = globalThis.performance;
 let testClock=0;
 Object.defineProperty(globalThis,"performance",{configurable:true,value:{now:()=>testClock}});
 globalThis.window = {
-  location: { search: "?monitor_type=all", pathname: "/", hash: "#monitor" },
+  location: { search: "", pathname: "/", hash: "#monitor?type=all" },
   history: { replaceState(_state, _title, value) {
     const url = new URL(value, "http://127.0.0.1");
     Object.assign(globalThis.window.location, { search: url.search, pathname: url.pathname, hash: url.hash });
@@ -599,10 +599,10 @@ function render() {
   state.tables.length = 0;
   state.modal = null;
   begin();
-  let tree = Monitor({ onStock: (id, nav) => opened.push({ id, nav }) });
+  let tree = Monitor({ ordinaryVisit: state.ordinaryVisit || 0, onStock: (id, nav) => opened.push({ id, nav }) });
   flush();
   begin();
-  tree = Monitor({ onStock: (id, nav) => opened.push({ id, nav }) });
+  tree = Monitor({ ordinaryVisit: state.ordinaryVisit || 0, onStock: (id, nav) => opened.push({ id, nav }) });
   flush();
   const html = renderToStaticMarkup(tree);
   return { tree, html };
@@ -1156,16 +1156,16 @@ try {
   const writesBeforeNavigation = state.calls.length;
   state.readPaths.length = 0;
   state.data["/intraday-monitor"] = overview;
-  for (const [search, expected] of [
-    ["?monitor_view=core", "今日提醒"],
-    ["?monitor_view=heat", "行业概念"],
-    ["?monitor_view=stocks", "监控股票"],
-    ["?monitor_view=boards", "板况观察"],
-    ["?monitor_view=settings", "采集设置"],
-    ["?monitor_view=not-a-view", "今日提醒"],
+  for (const [hash, expected] of [
+    ["#monitor?view=core", "今日提醒"],
+    ["#monitor?view=heat", "行业概念"],
+    ["#monitor?view=stocks", "监控股票"],
+    ["#monitor?view=boards", "板况观察"],
+    ["#monitor?view=settings", "采集设置"],
+    ["#monitor?view=not-a-view", "今日提醒"],
   ]) {
     reset();
-    globalThis.window.location = { search };
+    globalThis.window.location = { hash };
     result = render();
     const navigation = find(result.tree, node => node.props["aria-label"] === "盘中监控视图");
     const tabs = walk(navigation, node => node.type === "button");
@@ -1177,7 +1177,7 @@ try {
   assert.equal(state.calls.length, writesBeforeNavigation);
 
   reset();
-  globalThis.window.location = { search: "?monitor_view=stocks", pathname: "/", hash: "#monitor" };
+  globalThis.window.location = { search: "", pathname: "/", hash: "#monitor?view=stocks" };
   const overviewPath = "/intraday-monitor";
   delete state.data[overviewPath];
   state.loadingPath = overviewPath + "?view=full";
@@ -1360,7 +1360,7 @@ try {
 
   // The first ranking includes older rows, and bulk read covers every page.
   reset();
-  globalThis.window.location = { search: "?monitor_view=events&monitor_type=all", pathname: "/", hash: "#monitor" };
+  globalThis.window.location = { search: "", pathname: "/", hash: "#monitor?view=events&type=all" };
   state.data["/intraday-monitor"] = overview;
   const olderRisk = {
     ...eventB,
@@ -1484,7 +1484,7 @@ try {
 
   // Sampling compatibility stays editable even though the old tab is gone.
   reset();
-  globalThis.window.location = { search: "?monitor_view=settings" };
+  globalThis.window.location = { hash: "#monitor?view=settings" };
   const freshSettings = { ...settings, revision: 20, enabled: false, legacy_core_plan: false, scopes: { ...settings.scopes, gainers_30d: false } };
   state.data["/intraday-monitor"] = { ...overview, settings: freshSettings };
   const initialWrites = state.calls.length;
@@ -1521,7 +1521,7 @@ try {
   assert.equal(find(result.tree, node => node.type === "input" && node.props["aria-label"] === "临近突破").props.checked, false);
   reset();
   windowListeners.clear();
-  globalThis.window.location = { search: "?monitor_view=events", pathname: "/", hash: "#monitor" };
+  globalThis.window.location = { search: "", pathname: "/", hash: "#monitor?view=events" };
   const rebound = { ...event, type: "support_reclaim", event_id: "strength-rebound", signal_status: "active" };
   const breakout = { ...eventB, type: "breakout_pullback", event_id: "strength-breakout", signal_status: "active", setup_stage: "breakout_pullback" };
   const touch = { ...event, type: "touch_support", event_id: "observation-touch" };
@@ -1614,19 +1614,18 @@ try {
   assert.equal(typeof state.groupProps.onMarkRead, "function");
   state.active = false;
   render();
-  globalThis.window.location.search = "?monitor_view=events&monitor_type=all";
+  globalThis.window.location.hash = "#monitor?type=all";
   state.active = true;
   result = render();
   assert.equal(find(result.tree, node => node.type === MonitorTypeFilter && node.props.domain === "event").props.value, "all");
-  assert.equal(globalThis.window.location.search, "?monitor_view=events", "explicit focus is consumed when retained page becomes active");
+  assert.equal(globalThis.window.location.hash, "#monitor?type=all", "explicit type link remains available to browser history");
 
   reset();
   windowListeners.clear();
   globalThis.window.location = {
-    href: "http://127.0.0.1/?monitor_view=events#monitor",
-    search: "?monitor_view=events",
+    search: "",
     pathname: "/",
-    hash: "#monitor",
+    hash: "#monitor?view=events",
   };
   const overnight = {
     ...overview,
@@ -1654,7 +1653,7 @@ try {
   result = render();
   assert.equal(reminderDate().props.value, nextDay);
   assert.ok(state.readPaths.includes(currentEvents));
-  assert.match(globalThis.window.location.search, new RegExp(`monitor_date=${nextDay}`));
+  assert.match(globalThis.window.location.hash, new RegExp(`date=${nextDay}`));
   button(result.tree, "跟随默认日期").props.onClick();
   result = render();
   assert.equal(reminderDate().props.value, day);
@@ -1673,7 +1672,7 @@ try {
   result = render();
   reminderDate().props.onChange(nextDay);
   result = render();
-  assert.match(globalThis.window.location.search, new RegExp(`monitor_date=${nextDay}`));
+  assert.match(globalThis.window.location.hash, new RegExp(`date=${nextDay}`));
   assert.ok(button(result.tree, "跟随默认日期"), "an explicit selection of the current date is also pinned");
 
   // A saved trigger remains visible on the service date even when the closing
@@ -1703,6 +1702,57 @@ try {
   closingChip("全天留档（1）").props.onClick();
   result = render();
   assert.deepEqual(state.groupProps.rows.map(row => row.event_id), [pending.event_id]);
+
+  // Exercise retained React state on an explicit stock, sidebar entry, history, and focus.
+  const { migrateMonitorUrl } = await import(modules["./monitorRoute"]);
+  const legacy = new URL("http://127.0.0.1/?other=keep&monitor_date=2026-12-10&monitor_stock=002568.SZ#data");
+  assert.equal(migrateMonitorUrl(legacy), true);
+  assert.equal(legacy.search + legacy.hash, "?other=keep#data");
+  legacy.hash = "monitor";
+  assert.equal(migrateMonitorUrl(legacy), false);
+  const oldStockLink = new URL("http://127.0.0.1/?monitor_date=2026-12-10&monitor_stock=002568.SZ#monitor");
+  migrateMonitorUrl(oldStockLink);
+  assert.equal(oldStockLink.search + oldStockLink.hash, "#monitor?date=2026-12-10&stock=002568.SZ");
+  const oldHeatLink = new URL("http://127.0.0.1/?monitor_view=heat&monitor_period=30d#monitor");
+  migrateMonitorUrl(oldHeatLink);
+  assert.equal(oldHeatLink.hash, "#monitor?view=heat&period=30d");
+  const queryBox = () => find(result.tree, node => node.props["aria-label"] === "搜索监控股票或提醒").props;
+  const targeted = `#monitor?date=${day}&stock=000681.SZ`;
+  globalThis.window.location.hash = targeted;
+  globalThis.window.dispatchEvent({ type: "hashchange" });
+  result = render();
+  assert.equal(queryBox().value, "000681");
+  state.active = false;
+  render();
+  globalThis.window.location.hash = "#monitor";
+  state.ordinaryVisit = 1;
+  state.active = true;
+  result = render();
+  assert.equal(queryBox().value, "");
+  assert.equal(state.groupProps.rowJump, undefined);
+  globalThis.window.location.hash = targeted;
+  globalThis.window.dispatchEvent({ type: "hashchange" });
+  result = render();
+  assert.equal(queryBox().value, "000681");
+  queryBox().onChange({ target: { value: "手动搜索" } });
+  result = render();
+  assert.equal(globalThis.window.location.hash, `#monitor?date=${day}`);
+  state.active = false;
+  render();
+  state.active = true;
+  result = render();
+  assert.equal(queryBox().value, "手动搜索", "refocusing the tab preserves edits");
+  reset();
+  windowListeners.clear();
+  result = render();
+  assert.equal(queryBox().value, "", "refresh keeps the date and drops cleared stock focus");
+  globalThis.window.location.hash = "#monitor";
+  state.ordinaryVisit++;
+  result = render();
+  queryBox().onChange({ target: { value: "000681" } });
+  state.ordinaryVisit++;
+  result = render();
+  assert.equal(queryBox().value, "", "plain sidebar entry opens the full list even on the current monitor page");
 
   console.log(
     "intraday monitor: saved-read polling, date isolation, published chart navigation, multi-source evidence, explicit read mutation and revision-confirmed settings passed",

@@ -69,6 +69,7 @@ const { default: Notice } = await import(
       "export const useToast=()=>globalThis.__bell.toast;",
     ),
     "../../lib/workbenchEvents": await load("../../lib/workbenchEvents.ts"),
+    "../monitor/monitorRoute": await load("../monitor/monitorRoute.ts"),
     "../monitor/monitorTypes": await load("../monitor/monitorTypes.ts"),
     "../core-observation/coreAlertPresentation": await load(
       "../core-observation/coreAlertPresentation.ts",
@@ -408,8 +409,8 @@ test("stock navigation prefers core and shows all dated records for monitor-only
   s.data[BELL] = { ...live, stock_items: [monitorStock] };
   button(s.render(), "行情提醒 · 盘中确认留档未读 1 只").onClick();
   button(s.render(), "合成甲").onClick();
-  assert.deepEqual(s.navigation, ["core-observation", "monitor"]);
-  assert.equal(window.location.hash, "#monitor");
+  assert.deepEqual(s.navigation, ["core-observation"]);
+  assert.equal(window.location.hash, `#monitor?date=${day}&stock=${instrument}`);
   assert.deepEqual(s.notifications.at(-1), [
     "workbench-open-monitor-events",
     {
@@ -424,9 +425,7 @@ test("the intraday shortcut opens the displayed session even with an older publi
   const s = fixture(t);
   button(s.render(), "行情提醒 · 盘中确认留档未读 1 只").onClick();
   button(s.render(), "查看当日全部提醒").onClick();
-  assert.deepEqual(s.navigation, ["monitor"]);
-  assert.equal(window.location.hash, "#monitor");
-  assert.equal(window.location.searchParams.get("monitor_date"), day);
+  assert.equal(window.location.hash, `#monitor?date=${day}`);
   assert.deepEqual(s.notifications.at(-1), [
     "workbench-open-monitor-events",
     { type: "all", date: day },
@@ -500,8 +499,8 @@ test("bell previews the prior session with its actual date and opens a stock's a
   const tree = s.render();
   assert.equal(button(tree, "全部标已读").disabled, true);
   button(tree, "合成留档股").onClick();
-  assert.equal(window.location.searchParams.get("monitor_date"), businessDay);
-  assert.equal(window.location.searchParams.get("monitor_stock"), instrument);
+  assert.equal(window.location.hash, `#monitor?date=${businessDay}&stock=${instrument}`);
+  assert.equal(window.location.search, "");
   assert.deepEqual(s.notifications.at(-1), [
     "workbench-open-monitor-events",
     { date: businessDay, type: "all", instrumentId: instrument },

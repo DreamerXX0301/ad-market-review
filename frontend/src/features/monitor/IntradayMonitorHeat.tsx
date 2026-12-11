@@ -1,3 +1,4 @@
+import { monitorRouteParams } from "./monitorRoute";
 import { useMemo, useState } from "react";
 import type { Row } from "../../lib/api";
 import { Badge, Table, Warning } from "../../components/UI";
@@ -90,9 +91,10 @@ export default function IntradayMonitorHeat({
   onSector: (group: HeatGroup, asOf: string) => void;
 }) {
   const [requestedPeriod, setPeriod] = useState<HeatPeriod | null>(() => {
-    const requested = new URLSearchParams(
-      typeof window === "undefined" ? "" : window.location?.search || "",
-    ).get("monitor_period");
+    const requested =
+      typeof window === "undefined"
+        ? null
+        : monitorRouteParams(window.location?.hash || "").get("period");
     return requested === "intraday" ||
       requested === "close" ||
       requested === "30d" ||

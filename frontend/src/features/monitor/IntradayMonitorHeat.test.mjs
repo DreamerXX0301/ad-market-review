@@ -55,6 +55,7 @@ const modules = {
   "../../components/UI": ui,
   "../../lib/format": format,
   "./monitorHeat": heat,
+  "./monitorRoute": encode(compile(await fs.readFile(new URL("./monitorRoute.ts", import.meta.url), "utf8"), "monitorRoute.ts")),
   "./MonitorCloseFacts": encode(
     "export const monitorCloseColumn={key:'close',title:'正式收盘',render:(_,row)=>row.close?.change_pct??'—'};",
   ),
@@ -477,7 +478,7 @@ try {
   ]) {
     reset();
     globalThis.window = {
-      location: { search: `?monitor_period=${requested}` },
+      location: { hash: `#monitor?view=heat&period=${requested}` },
     };
     props = { ...props, stocks, chartAsOf: topicDate };
     result = render();
