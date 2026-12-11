@@ -430,6 +430,16 @@ def test_full_frame_replay_uses_original_sources_and_keeps_previous_rule_frames(
         tracking = mainline.read(day, slot, snapshot_id, tracking=True)
         assert tracking['point'] == overview['point']
         assert len(tracking['items']) == (0 if expected == 'found' else 2)
+        comparison = tracking['comparison']
+        if slot == slots[0]:
+            assert comparison == {'state': 'unavailable', 'point': None, 'rows': []}
+        else:
+            assert comparison['point'] == frames[slots[slots.index(slot) - 1]]['point']
+            assert [row['topic']['key'] for row in comparison['rows']] == [
+                row['topic']['key'] for row in tracking['items']]
+            assert all(row['change']['independent_count'] == {'previous': 2, 'current': 2}
+                       and row['is_priority'] and row['was_priority'] == (slot == slots[-1])
+                       for row in comparison['rows'])
         for direction in tracking['items']:
             assert [item['type'] for item in direction['tracking']['early_events']] == ['found', 'confirmed']
             assert direction['observation']['at'] == overview['point']
@@ -586,7 +596,30 @@ def test_tracking_cross_day_uses_bound_formal_day_and_never_jumps_a_gap(isolated
     view = mainline.read(*args, tracking=True)
     expected = {'at': actual_prior, 'independent_count': 2}
     assert [row['tracking']['continuation'] for row in view['items']] == [expected]
+    assert view['comparison'] == {'state': 'opening', 'point': None, 'rows': []}
     assert mainline.read_direction(*args, key, state['round_id'], 1, 1)['continuation'] == expected
+
+
+def test_slot_comparison_requires_same_round_membership_and_known_common_sample():
+    from app.services.intraday_mainline_tracking import _observed_comparison
+
+    before, now = (frame(DAYS[1], slot)['point'] for slot in ('0935', '0945'))
+    old = {'topic': {'membership_sha256': 'original'}, 'round': {'round_id': 'same'},
+           'observation': {'at': before, 'coverage': [99, 100],
+                           'independent': [A, B], 'median_excess': 1.25}}
+    current = {**old, 'observation': {'at': now, 'coverage': [99, 100],
+                                    'independent': [A, B, C], 'median_excess': 1.07}}
+    assert _observed_comparison(old, current, before, now) == {
+        'independent_count': {'previous': 2, 'current': 3},
+        'median_excess': {'previous': 1.25, 'current': 1.07},
+    }
+    for variant in (
+            {**current, 'round': {'round_id': 'next'}},
+            {**current, 'topic': {'membership_sha256': 'different'}},
+            {**current, 'observation': {**current['observation'], 'coverage': [96, 100]}},
+            {**current, 'observation': {**current['observation'], 'at': before}},
+    ):
+        assert _observed_comparison(old, variant, before, now) is None
 
 
 def test_tracking_groups_only_frozen_and_substantially_overlapping_sources(isolated_mainline):

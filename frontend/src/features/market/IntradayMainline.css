@@ -120,9 +120,9 @@
   white-space: nowrap;
 }
 
-.mainline-priority {
-  padding-block: 0.75rem 0.25rem;
-  min-width: 0;
+.mainline-archive-actions {
+  border-block-start: 1px solid var(--border-soft);
+  padding-block: 0.5rem;
 }
 
 .mainline-section-title h3,
@@ -305,9 +305,73 @@
 
 .mainline-directions[data-tracking="true"] .mainline-line {
   grid-template-columns:
-    minmax(0, 1fr) minmax(0, 2.5fr) minmax(0, 1.45fr)
-    minmax(0, 1fr);
+    minmax(7rem, 1fr) minmax(9.5rem, 1.55fr)
+    minmax(8.5rem, 1.25fr) minmax(8rem, 1.2fr);
   padding-block: 0.625rem;
+}
+
+.mainline-directions[data-tracking="true"] {
+  border: 1px solid var(--border);
+  border-radius: 6px;
+}
+
+.mainline-directions[data-tracking="true"] .mainline-column-headings {
+  border-radius: 6px 6px 0 0;
+  background: var(--surface);
+  padding-block: 0.35rem;
+}
+
+.mainline-directions[data-tracking="true"] .mainline-representatives {
+  display: grid;
+  gap: 0.3rem;
+}
+
+.mainline-followup {
+  padding-block-start: 0.3rem;
+}
+
+.mainline-followup > details {
+  margin: 0;
+  padding: 0.35rem 0.5rem;
+  border-block-end: 1px solid var(--border-soft);
+}
+
+.mainline-previous {
+  padding: 0.6rem 0.5rem;
+  border-block-end: 1px solid var(--border-soft);
+}
+
+.mainline-previous h4 {
+  margin: 0 0 0.35rem;
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 0.25rem 0.6rem;
+  font-size: 0.8125rem;
+}
+
+.mainline-previous ul {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 13rem), 1fr));
+  gap: 0.45rem 0.85rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.mainline-previous li {
+  display: grid;
+  justify-items: start;
+  gap: 0.1rem;
+  min-width: 0;
+  font-size: 0.8125rem;
+  overflow-wrap: anywhere;
+}
+
+.mainline-previous small {
+  color: var(--muted);
+  font-size: 0.75rem;
+  font-weight: 400;
 }
 
 .mainline-origin-links {
@@ -631,6 +695,18 @@
 @media (max-width: 860px) {
   .mainline-directions[data-tracking="true"] .mainline-line {
     grid-template-columns: minmax(0, 1.15fr) minmax(0, 2fr);
+  }
+
+  .mainline-directions[data-tracking="true"] .mainline-column-headings {
+    display: none;
+  }
+
+  .mainline-directions[data-tracking="true"]
+    .mainline-line
+    > [data-label]::before {
+    content: attr(data-label);
+    color: var(--muted);
+    font-size: 0.75rem;
   }
 }
 

@@ -40,17 +40,25 @@ def _repeats(signal, earlier):
     return bool(len(independent) >= 3 or set(independent).intersection(earlier['independent']))
 
 
-def _history(conn, frame, body, point, current):
+def _history(conn, frame, body, point, current, cached):
     """Read event-bearing rows up to this frame only. Reuse selected-frame decoding."""
     history = defaultdict(list)
     frames = conn.execute('''SELECT * FROM intraday_mainline_frame
         WHERE version=? AND trade_date=? AND ordinal<? ORDER BY ordinal''',
                           (archive.VERSION, point['date'], frame['ordinal']))
     for original in (*frames, frame):
-        saved, origin = (body, point) if original is frame else archive._frame_point(original)
+        if original is frame:
+            saved, origin, items = body, point, current
+        else:
+            ordinal = original['ordinal']
+            if ordinal not in cached:
+                saved, origin = archive._frame_point(original)
+                if not _covered(saved) or not _known(origin, point):
+                    continue
+                cached[ordinal] = saved, origin, _rows(conn, original, events_only=True)
+            saved, origin, items = cached[ordinal]
         if not _covered(saved) or not _known(origin, point):
             continue
-        items = current if original is frame else _rows(conn, original, events_only=True)
         for key, item in items.items():
             selected = current.get(key)
             if not selected or item['round']['round_id'] != selected['round']['round_id']:
@@ -162,11 +170,7 @@ def _rank(candidate):
             -len(signal['independent']), item['topic']['key'])
 
 
-def _tracking_rows(conn, current, history, prior, close_signals, point):
-    @lru_cache(maxsize=len(sources.SLOTS) * archive.KEEP_DAYS)
-    def frame_lookup(day, slot, snapshot_id):
-        return _bound_frame(conn, day, slot, snapshot_id)
-
+def _tracking_rows(conn, current, history, prior, close_signals, point, frame_lookup):
     candidates = []
     for key, item in current.items():
         round_ = item['round']
@@ -312,14 +316,95 @@ def _risks(current, history, point):
     return rows
 
 
+def _adjacent_frame(conn, body):
+    point = body['point']
+    slot = body.get('prior_slot')
+    if slot is None:
+        return None
+    row = conn.execute('''SELECT * FROM intraday_mainline_frame
+        WHERE version=? AND trade_date=? AND slot=?''',
+                       (archive.VERSION, point['date'], slot)).fetchone()
+    if row is None:
+        return None
+    saved, earlier = archive._frame_point(row)
+    before = body.get('source', {}).get('collection_started_at') or point['observed_at']
+    if (row['ordinal'] >= sources.SLOTS.index(point['slot']) or not _covered(saved)
+            or not _known(earlier, {'available_at': before})):
+        return None
+    return row, saved
+
+
+def _observed_comparison(old, current, earlier, point):
+    if not current or not archive._basis_compatible(old, current['topic']):
+        return None
+    if old['round']['round_id'] != current['round']['round_id']:
+        return None
+    previous, now = old['observation'], current['observation']
+    if not previous or not now or previous['at'] != earlier or now['at'] != point:
+        return None
+    old_count, old_members = previous['coverage']
+    now_count, members = now['coverage']
+    # The frozen membership is the same. Inclusion-exclusion gives a lower
+    # bound on the common price sample without reopening the original quotes.
+    shared_minimum = old_count + now_count - members
+    if (old_members != members or not 0 < min(old_count, now_count) <= max(old_count, now_count) <= members
+            or 100 * shared_minimum < 98 * max(old_count, now_count)):
+        return None
+    return {'independent_count': {'previous': len(previous['independent']), 'current': len(now['independent'])},
+            'median_excess': {'previous': previous['median_excess'], 'current': now['median_excess']}}
+
+
+def _slot_comparison(conn, body, current, selected, previous_frame, cached, frame_lookup):
+    point = body['point']
+    if previous_frame is None:
+        return {'state': 'opening' if point['slot'] == '0935' else 'unavailable',
+                'point': None, 'rows': []}
+    frame, saved, previous = previous_frame
+    earlier = saved['point']
+    prior_history = _history(conn, frame, saved, earlier, previous, cached)
+    prior_close, prior_signals = _previous_close(conn, saved, earlier)
+    prior_shortlist = _tracking_rows(conn, previous, prior_history, prior_close, prior_signals, earlier, frame_lookup)
+    old_priorities = {entry['item']['topic']['key']: entry['item'] for entry in prior_shortlist}
+    identities = {entry['item']['topic']['key']: entry['item'] for entry in selected}
+    rows = [
+        {**_identity(identities.get(key) or old_priorities[key]), 'was_priority': key in old_priorities,
+         'is_priority': key in identities,
+         'change': _observed_comparison(previous.get(key), current.get(key), earlier, point)}
+        for key in identities | old_priorities
+    ]
+    return {'state': 'available', 'point': earlier, 'rows': rows}
+
+
 def summarize(conn, frame, body):
     if not _covered(body):
         return {'items': [], 'risks': [], 'risk_count': 0, 'related_sources': []}
+
+    @lru_cache(maxsize=len(sources.SLOTS) * archive.KEEP_DAYS)
+    def frame_lookup(day, slot, snapshot_id):
+        return _bound_frame(conn, day, slot, snapshot_id)
+
     point = body['point']
     current = _rows(conn, frame)
-    history = _history(conn, frame, body, point, current)
+    cached = {}
+    previous = None
+    try:
+        adjacent = _adjacent_frame(conn, body)
+        if adjacent:
+            old_frame, old_body = adjacent
+            old_rows = _rows(conn, old_frame)
+            cached[old_frame['ordinal']] = old_body, old_body['point'], old_rows
+            previous = old_frame, old_body, old_rows
+    except (OSError, KeyError, TypeError, ValueError):
+        # The comparison needs all previous direction rows. A damaged
+        # comparison-only row need not suppress the current observation.
+        pass
+    history = _history(conn, frame, body, point, current, cached)
     prior, signals = _previous_close(conn, body, point)
-    selected = _tracking_rows(conn, current, history, prior, signals, point)
+    selected = _tracking_rows(conn, current, history, prior, signals, point, frame_lookup)
+    try:
+        comparison = _slot_comparison(conn, body, current, selected, previous, cached, frame_lookup)
+    except (OSError, KeyError, TypeError, ValueError):
+        comparison = {'state': 'unavailable', 'point': None, 'rows': []}
     rows, shown = [], set()
     for entry in selected:
         item = entry['item']
@@ -338,4 +423,4 @@ def summarize(conn, frame, body):
     related.sort(key=lambda pair: pair['primary']['topic']['key'] not in selected_keys)
     risks = _risks(current, history, point)
     return {'items': rows, 'risks': risks[:RISK_LIMIT], 'risk_count': len(risks),
-            'related_sources': related[:RELATED_LIMIT]}
+            'related_sources': related[:RELATED_LIMIT], 'comparison': comparison}
