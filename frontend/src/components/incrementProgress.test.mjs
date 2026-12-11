@@ -3,7 +3,7 @@ import fs from "node:fs/promises";
 import ts from "typescript";
 const source = await fs.readFile(new URL("./incrementProgress.ts", import.meta.url), "utf8");
 const compiled = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.ES2022, target: ts.ScriptTarget.ES2022 } }).outputText;
-const { incrementProgressView: view, incrementReceiptForSession: receipt } = await import("data:text/javascript;base64," + Buffer.from(compiled).toString("base64"));
+const { incrementProgressView: view, incrementReceiptForSession: receipt, incrementSourceRetryView: retryView } = await import("data:text/javascript;base64," + Buffer.from(compiled).toString("base64"));
 const prior = { request_key: "previous", root_task_id: "old-job", can_acknowledge: true, status: "succeeded" };
 assert.equal(receipt(prior, { requestKey: "new" }), null);
 assert.equal(receipt(prior, { requestKey: "previous", taskId: "new-job" }), null);
@@ -39,3 +39,57 @@ console.log("Increment dialog: full-chain acknowledgement, measured stage progre
 const scopedReceipt = {...prior, session_epoch: "epoch-old"};
 assert.equal(receipt(scopedReceipt, {requestKey: "previous", taskId: "old-job", epoch: "epoch-new"}), null, "a retry epoch cannot reuse a previous complete receipt");
 assert.equal(receipt(scopedReceipt, {requestKey: "previous", taskId: "old-job", epoch: "epoch-old"}), scopedReceipt);
+
+const waitingTask = {
+  status: "queued",
+  stage: "increment_source_retry_wait",
+  source_retry: {
+    source_id: "fuyao",
+    code: 5003,
+    batch_key: "index-000001.SH.json",
+    attempt: 2,
+    max_attempts: 3,
+    target_date: "2026-12-12",
+    due_ms: Date.parse("2026-12-11T17:05:09Z"),
+  },
+};
+const withEta = { estimate: { remaining_max_ms: 1_000 } };
+const waitingView = view({ ...withEta, tasks: [waitingTask] });
+assert.equal(waitingView.estimate, null);
+assert.equal(waitingView.done, false);
+assert.equal(waitingView.title, "等待行情源恢复");
+assert.match(waitingView.sourceRetry.evidence, /扶摇.*指数日线（000001\.SH）.*错误码 5003（数据源不可用）/);
+assert.match(waitingView.sourceRetry.next, /第 2\/3 次重试.*最早可重试时间.*2026\/12\/12 01:05:09（北京时间）。后台领取任务后从断点继续/);
+for (const [batch_key, step] of [
+  ["master.json", "证券目录"],
+  ["daily-k-10d.parquet", "个股近十日行情"],
+  ["daily-k.parquet", "个股历史日线"],
+  ["adjustment-factors.parquet", "复权因子"],
+  ["future-input", "行情批次 future-input"],
+]) {
+  assert.ok(retryView({ ...waitingTask, source_retry: { ...waitingTask.source_retry, batch_key, code: "5002" } }).evidence.includes(`${step} · 错误码 5002（请求超时）`));
+}
+const exhausted = (reason) => ({
+  status: "failed",
+  stage: "increment_source_retry_exhausted",
+  source_retry: { ...waitingTask.source_retry, attempt: 3, reason },
+});
+const exhaustedView = view({ tasks: [exhausted("attempt_limit")], can_acknowledge: true, status: "failed" });
+assert.equal(exhaustedView.done, true);
+assert.match(exhaustedView.sourceRetry.next, /已用完自动重试次数（3\/3）.*数据中心.*手动创建重试任务/);
+assert.match(retryView(exhausted("day_expired")).next, /已超出目标交易日 2026-12-12 的重试窗口/);
+assert.doesNotMatch(retryView(exhausted("day_expired")).next, /从断点继续|01:05:09/);
+const missing = retryView({ ...exhausted("missing_receipt"), source_retry: { reason: "missing_receipt" } });
+assert.equal(missing.evidence, "");
+assert.match(missing.next, /缺少可核验的重试回执/);
+assert.match(retryView({ ...waitingTask, source_retry: {} }).next, /等待后台核验重试时间/);
+for (const status of ["running", "paused", "cancelled", "succeeded"]) {
+  assert.equal(retryView({ ...waitingTask, status }), null);
+}
+assert.equal(view({ ...withEta, tasks: [{ ...waitingTask, historical_attempt: true }, { status: "running" }] }).estimate.remaining_max_ms, 1000);
+assert.equal(view({ tasks: [{ ...exhausted("attempt_limit"), historical_attempt: true }, { status: "succeeded" }], can_acknowledge: true, status: "succeeded" }).title, "盘后增量已完成");
+assert.match(ui, /!view\.done && !view\.sourceRetry\?\.waiting && \(/);
+assert.match(ui, /view\.sourceRetry\?\.next/);
+const dataCenter = await fs.readFile(new URL("../features/data/DataCenter.tsx", import.meta.url), "utf8");
+assert.match(dataCenter, /incrementSourceRetryView\(task\)/);
+assert.match(dataCenter, /sourceRetry\.next/);

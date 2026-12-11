@@ -8,6 +8,7 @@ import time
 from fastapi import HTTPException
 
 from app.core import connect, data_dir, now_ms, dumps, new_id
+from app.services.increment_source_recovery import WAIT as SOURCE_RETRY_WAIT
 from app.services.task_service import _activity_view
 
 SUCCESS = {'succeeded', 'partial', 'no_change'}
@@ -328,7 +329,9 @@ def session(*, task_id=None, request_key=None):
         ack_row = connection.execute("SELECT details_json FROM job_event WHERE job_id=? AND stage='increment_session_acknowledged' ORDER BY seq DESC LIMIT 1", (root['job_id'],)).fetchone()
         acknowledged = ack_row is not None
         scope = current or (json.loads(ack_row[0]) if ack_row else {})
-        samples = [] if done or status in ('stopping', 'unknown') or current and current.get('attempt_task_id') else _history(connection, root)
+        source_wait = any(item['status'] == 'queued' and item['stage'] == SOURCE_RETRY_WAIT
+                          for item in items if not item.get('historical_attempt'))
+        samples = [] if done or source_wait or status in ('stopping', 'unknown') or current and current.get('attempt_task_id') else _history(connection, root)
         started = scope.get('created_at_ms', root['created_at_ms'])
     observed = now_ms()
     finished = max((item.get('finished_at_ms') or item.get('stopped_at_ms') or started for item in items if not item.get('historical_attempt')), default=observed)
@@ -336,6 +339,8 @@ def session(*, task_id=None, request_key=None):
     estimate = {'sample_count': len(samples), 'remaining_min_ms': None, 'remaining_max_ms': None,
                 'expected_finish_at_ms': None, 'basis': '最近最多12次同数据链的已完成增量，包含排队和全部后续任务',
                 'reason': '历史完整增量样本不足3次，暂无法估计剩余时间'}
+    if source_wait:
+        estimate['reason'] = '正在等待行情源恢复，整次增量的剩余时间待重新估计'
     if len(samples) >= 3:
         lower, upper = samples[len(samples)//4], samples[min(len(samples)-1, len(samples)*3//4)]
         if elapsed < upper:
@@ -354,6 +359,7 @@ def session(*, task_id=None, request_key=None):
             'message': '本次任务链记录尚未核验完整，请核查服务端任务存档' if status == 'unknown' else
                        '正在等待工作进程安全停止，已发布数据保留' if draining else
                        '本次数据链已结束，请确认结果后继续操作' if done else
+                       '等待行情源恢复，到期后由工作进程继续本次任务' if source_wait else
                        workspace['message'] if workspace['state'] == 'running' else
                        '等待已授权后续任务排队' if waiting and not any(item['status']=='running' for item in items) else
                        '本次增量数据链正在运行'}
@@ -419,8 +425,13 @@ def control(*, task_id, action, epoch=None):
                 mark_stop(connection, item['job_id'], True)
         # The root can have finished SQL while dispatch still runs local checks
         # or queues its child. Its real finally receipt is the release proof.
-        if root['status'] in SUCCESS and connection.execute("SELECT 1 FROM job_event WHERE job_id=? AND stage='chain_authorized'", (task_id,)).fetchone() and not connection.execute("SELECT 1 FROM job_event WHERE job_id=? AND stage='increment_worker_released'", (task_id,)).fetchone():
-            mark_stop(connection, task_id, True)
+        if root['status'] in SUCCESS and connection.execute(
+                "SELECT 1 FROM job_event WHERE job_id=? AND stage='chain_authorized' LIMIT 1", (task_id,)).fetchone():
+            dispatch = connection.execute("""SELECT stage FROM job_event WHERE job_id=?
+                AND stage IN ('starting','recovery','increment_worker_released') ORDER BY seq DESC LIMIT 1""",
+                (task_id,)).fetchone()
+            if dispatch is None or dispatch['stage'] != 'increment_worker_released':
+                mark_stop(connection, task_id, True)
         append_event(connection, task_id, 'increment_chain_stop_requested', '用户请求安全暂停本次数据链' if action == 'pause' else '用户请求安全取消本次数据链',
                      details={'action': action, 'scope_task_id': saved.get('attempt_task_id') or task_id})
         identifiers = [item['job_id'] for item in items if item['status'] in ('queued', 'running')]

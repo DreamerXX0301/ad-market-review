@@ -15,7 +15,7 @@ import pandas as pd
 
 from app.core import connect,data_dir,raw_dir,get_market,setting,now_ms,new_id,dumps,digest,hash_file,atomic_json
 from app.analytics.market import MarketData,INDEX_NAMES,MEMBERS,date_ms,fsync_directory,fsync_file,pool_coverage
-from app.services import source_service
+from app.services import source_service, increment_source_recovery
 from app.services.bootstrap import register_market
 from app.services.task_service import TaskPaused,TaskCancelled,finish
 from app.services.three_year_calendar import validate_history_calendar,index_dates,index_window_begin as index_history_begin
@@ -59,6 +59,7 @@ def safe_payload(value):
 class Collector:
     def __init__(self,job_id,adapter,progress=None):
         self.job_id=job_id;self.adapter=adapter;self.progress=progress
+        self.retry_target = None
         self.root=raw_dir()/'sync'/job_id
         if not self.root.exists():
             self.root.mkdir(parents=True,exist_ok=True)
@@ -173,7 +174,11 @@ class Collector:
         self.tick('同步'+name,pct);signature=digest({'path':path,'params':params or {}})
         cached=self._existing(name,signature)
         if cached:return json.loads(cached.read_text())
-        payload=safe_payload(self.adapter.request(path,params or {}))
+        # Eligibility starts only after the current trading date and full
+        # request plan are frozen. Auxiliary feeds have independent policies.
+        market_batch = path in ('/api/meta/tickers/list', '/api/a-share-index/prices/historical')
+        with increment_source_recovery.classify_request(name, self.retry_target if market_batch else None):
+            payload=safe_payload(self.adapter.request(path,params or {}))
         rows=len(payload.get('data',{}).get('item',[])) if isinstance(payload.get('data'),dict) else 0
         with TemporaryDirectory(dir=self.root, prefix='.batch-') as staging:
             target = Path(staging) / name
@@ -192,7 +197,8 @@ class Collector:
             if step!=last:self.tick('下载'+kind,step);last=step
         with TemporaryDirectory(dir=self.root, prefix='.batch-') as staging:
             target = Path(staging) / name
-            self.adapter.download(kind,target,on_bytes)
+            with increment_source_recovery.classify_request(name, self.retry_target):
+                self.adapter.download(kind,target,on_bytes)
             con=duckdb.connect(':memory:')
             try:rows=con.execute('SELECT count(*) FROM read_parquet(?)',[str(target)]).fetchone()[0]
             finally:con.close()
@@ -474,6 +480,8 @@ def execute_sync(job_id,progress=None):
         plan['storage_layout']='market-partitions-v1'
         collector.state['plan']=plan;atomic_json(collector.state_path,collector.state)
     target,begin=plan['target'],plan['begin']
+    if increment_source_recovery.enabled(kind, params):
+        collector.retry_target = target
     if old.get('ready') and old['data_end']>target:raise ValueError('恢复任务目标早于当前发布水位，请手动新建增量')
     prior=MarketData(data_dir(),plan['previous_generation']) if plan['previous_generation'] else None
     # A checkpoint predating window metadata is a frozen one-year plan. Never

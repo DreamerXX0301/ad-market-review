@@ -1,4 +1,5 @@
 """One manual increment locks the UI until its authorized chain has stopped."""
+from datetime import datetime
 import json
 
 import pytest
@@ -109,6 +110,44 @@ def test_eta_requires_three_same_chain_complete_samples_and_includes_children(is
     assert estimate['expected_finish_at_ms'] is not None
     other = tasks.create_task('increment', {'data_chain_version': 'other-chain'}, request_key='other-root')
     assert sync_progress.session(task_id=other['job_id'])['estimate']['remaining_max_ms'] is None
+
+
+def test_source_retry_receipt_survives_later_logs_and_only_describes_current_state(isolated, monkeypatch):
+    from app.services import increment_source_recovery as recovery
+    stamp = int(datetime.fromisoformat('2026-12-11T18:00:00+08:00').timestamp() * 1000)
+    monkeypatch.setattr(tasks, 'now_ms', lambda: stamp)
+    root = tasks.create_task('increment', {'source_id': 'fuyao', recovery.MARKER: recovery.VERSION,
+                             'sync_completion_date': '2026-12-11'}, target_date='2026-12-11')
+    job = root['job_id']
+    wait = 'increment_source_retry_wait'
+    exhausted = 'increment_source_retry_exhausted'
+    receipt = dict(source_id='fuyao', code=5003, batch_key='master.json', attempt=1,
+                   max_attempts=3, due_ms=stamp+120000, target_date='2026-12-11')
+    with connect() as connection:
+        connection.execute("UPDATE job SET phase=? WHERE job_id=?", (wait, job))
+    event(root, wait, **receipt, internal_detail='private')
+    event(root, 'unrelated_diagnostic')
+    view = sync_progress.session(task_id=job)
+    assert view['tasks'][0]['source_retry'] == receipt
+    assert view['status'] == 'running' and not view['can_acknowledge']
+    assert view['estimate']['remaining_max_ms'] is None and '行情源' in view['estimate']['reason']
+    assert tasks.task_view(job, view='workbench')['source_retry'] == receipt
+    with connect() as connection:
+        tasks.append_event(connection, job, wait, '损坏的等待回执', details=['invalid'])
+    damaged_view = sync_progress.session(task_id=job)
+    assert 'source_retry' not in damaged_view['tasks'][0] and not damaged_view['can_acknowledge']
+    assert damaged_view['estimate']['remaining_max_ms'] is None
+    with connect() as connection:
+        connection.execute("UPDATE job SET status='running',phase='collecting' WHERE job_id=?", (job,))
+    assert 'source_retry' not in sync_progress.session(task_id=job)['tasks'][0]
+    tasks.finish(job, 'failed')
+    receipt.update(attempt=3, reason='attempt_limit')
+    with connect() as connection:
+        connection.execute("UPDATE job SET phase=? WHERE job_id=?", (exhausted, job))
+    event(root, exhausted, **receipt)
+    view = sync_progress.session(task_id=job)
+    assert view['status'] == 'failed' and view['can_acknowledge']
+    assert view['tasks'][0]['source_retry'] == tasks.task_view(job)['source_retry'] == receipt
 
 
 def test_paused_elapsed_uses_recorded_stop_time_instead_of_zero_or_live_clock(isolated,monkeypatch):

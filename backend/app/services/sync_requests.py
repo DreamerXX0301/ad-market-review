@@ -34,6 +34,8 @@ def create_sync_request(payload: dict):
     from app.adapters.dragon_tiger import VERSION as dragon_tiger_version
     parameters.update(dragon_tiger_policy=dragon_tiger_version,dragon_tiger_backfill=mode=='initialise')
     if mode=='increment':
+        from app.services import increment_source_recovery
+        parameters[increment_source_recovery.MARKER] = increment_source_recovery.VERSION
         from app.services.sync_workspace_followup import MARKER, VERSION as workspace_followup_version
         parameters[MARKER]=workspace_followup_version
         from app.services.workspace_automation import (

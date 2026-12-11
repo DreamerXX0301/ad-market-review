@@ -376,7 +376,7 @@ export default function IncrementProgressDialog({
                   : "正在读取服务端增量会话"}
               </span>
             </div>
-            {!view.done && (
+            {!view.done && !view.sourceRetry?.waiting && (
               <div className="increment-progress-estimate">
                 {error || discoveryError ? (
                   "进度连接暂时中断，任务可能仍在后台执行；连接恢复后更新预计时间"
@@ -410,9 +410,10 @@ export default function IncrementProgressDialog({
             <div className="increment-progress-current" aria-live="polite">
               <div className="increment-progress-stage-heading">
                 <strong>
-                  {(view.active
-                    ? `${view.active.title}${view.active.strategy_name ? " · " + view.active.strategy_name : ""}`
-                    : "") ||
+                  {view.sourceRetry?.evidence ||
+                    (view.active
+                      ? `${view.active.title}${view.active.strategy_name ? " · " + view.active.strategy_name : ""}`
+                      : "") ||
                     data?.message ||
                     "正在确认本次增量请求"}
                 </strong>
@@ -420,7 +421,9 @@ export default function IncrementProgressDialog({
                   <b>{view.progress}%</b>
                 )}
               </div>
-              <span>{view.active?.message || ""}</span>
+              <span>
+                {view.sourceRetry?.next || view.active?.message || ""}
+              </span>
             </div>
             {!view.done && (
               <progress
@@ -473,7 +476,7 @@ export default function IncrementProgressDialog({
                 {data.issues.join("；")}
               </div>
             )}
-            {view.done && (
+            {view.done && !view.sourceRetry && (
               <p className="increment-progress-result">
                 {data?.attempt_task_id
                   ? "本次仅反映重试步骤及其已授权分支的结果；原增量的历史失败与其它未完成阶段仍保留。"

@@ -10,6 +10,7 @@ from typing import Any
 from fastapi import HTTPException
 
 from app.core import connect, digest, dumps, new_id, now_ms, raw_dir
+from . import increment_source_recovery
 
 TERMINAL = {"succeeded", "no_change", "partial", "failed", "cancelled"}
 CORE_OPERATIONS = ('core_observation_sample', 'core_observation_calendar')
@@ -47,9 +48,9 @@ def _guard_initialization(connection, kind):
             raise HTTPException(409, state['reason'])
 
 
-def append_event(connection, job_id: str, stage: str, message: str, level="info", details=None):
+def append_event(connection, job_id: str, stage: str, message: str, level="info", details=None, *, occurred_at_ms=None):
     seq = connection.execute("SELECT coalesce(max(seq),0)+1 FROM job_event WHERE job_id=?", (job_id,)).fetchone()[0]
-    connection.execute("INSERT INTO job_event(job_id,seq,occurred_at_ms,level,stage,message,details_json) VALUES(?,?,?,?,?,?,?)", (job_id, seq, now_ms(), level, stage, message, dumps(details or {})))
+    connection.execute("INSERT INTO job_event(job_id,seq,occurred_at_ms,level,stage,message,details_json) VALUES(?,?,?,?,?,?,?)", (job_id, seq, now_ms() if occurred_at_ms is None else occurred_at_ms, level, stage, message, dumps(details or {})))
 
 
 def create_task(kind: str, parameters: dict, target_date: str | None = None, request_key: str | None = None, retry_of: str | None = None, *, chain_parent_id: str | None = None) -> dict:
@@ -236,6 +237,25 @@ def _sector_progress_evidence(connection, identifier):
     return {**counts, 'coverage': coverage}
 
 
+def _source_retry_projection(connection, row):
+    """Expose only the receipt which explains this job's current state."""
+    if row['kind'] != 'increment' or (row['status'], row['phase']) not in {
+        ('queued', increment_source_recovery.WAIT), ('failed', increment_source_recovery.EXHAUSTED),
+    }:
+        return {}
+    event = connection.execute("""SELECT occurred_at_ms,details_json FROM job_event
+        WHERE job_id=? AND stage=? ORDER BY seq DESC LIMIT 1""",
+        (row['job_id'], row['phase'])).fetchone()
+    if not event:
+        return {}
+    details = (increment_source_recovery.verified_wait_details(connection, row, event)
+               if row['phase'] == increment_source_recovery.WAIT else json.loads(event['details_json']))
+    if not isinstance(details, dict):
+        return {}
+    keys = ('source_id', 'code', 'batch_key', 'attempt', 'max_attempts', 'due_ms', 'target_date', 'reason')
+    return {'source_retry': {key: details[key] for key in keys if type(details.get(key)) in (str, int)}}
+
+
 def task_view(identifier: str, after_seq: int = 0, *, view='full', log_limit=100) -> dict:
     with connect() as connection:
         connection.execute('BEGIN')
@@ -258,6 +278,7 @@ def task_view(identifier: str, after_seq: int = 0, *, view='full', log_limit=100
         else:
             events = connection.execute("SELECT * FROM job_event WHERE job_id=? AND seq>? ORDER BY seq",
                                         (identifier, after_seq)).fetchall()
+        projection.update(_source_retry_projection(connection, row))
         latest = connection.execute('SELECT message FROM job_event WHERE job_id=? ORDER BY seq DESC LIMIT 1',
                                     (identifier,)).fetchone()
         batch = connection.execute("""SELECT details_json FROM job_event WHERE job_id=?
@@ -312,6 +333,8 @@ def _activity_view(connection, row, *, expand_batch=True, parameters=None):
         'SELECT stage,message,details_json FROM job_event WHERE job_id=? ORDER BY seq DESC LIMIT 1',
         (item['job_id'],)).fetchone()
     details = json.loads(event['details_json']) if event else {}
+    if not isinstance(details, dict):
+        details = {}
     target = 'sector' if parameters.get('target_type') == 'sector' else 'stock'
     strategy_id = parameters.get('strategy_id')
     strategy_name = None
@@ -349,6 +372,7 @@ def _activity_view(connection, row, *, expand_batch=True, parameters=None):
         'target_date': item['target_date'], 'created_at_ms': item['created_at_ms'],
         'finished_at_ms': item['finished_at_ms'],
     }
+    receipt.update(_source_retry_projection(connection, row))
     if preparing_price_baseline and item['status'] == 'queued':
         receipt['message'] = '配置已保存，将用已发布行情准备下一交易日参考位。'
     if operation == 'automatic_price_alert_check' and item['status'] == 'queued':
@@ -597,12 +621,14 @@ def claim_next(owner: str, *, source_check_operation: str | None = None):
     # Cheap admission hint only. The existing write transaction still checks
     # the current lease, queue policy and exact operation before changing state.
     with connect() as connection:
-        candidate = connection.execute("""WITH running AS (
+        at_ms = now_ms()
+        candidate = connection.execute(f"""WITH running AS (
             SELECT lease_expires_at_ms,kind,parameters_json FROM job WHERE status='running' LIMIT 1
         ) SELECT CASE WHEN EXISTS(SELECT 1 FROM running)
             THEN EXISTS(SELECT 1 FROM running WHERE lease_expires_at_ms < ? OR
                 (lease_expires_at_ms IS NULL AND kind='source_check' AND json_extract(parameters_json,'$.operation') IN ('core_observation_sample','core_observation_calendar')))
-            ELSE EXISTS(SELECT 1 FROM job WHERE status='queued') END""", (now_ms(),)).fetchone()[0]
+            ELSE EXISTS(SELECT 1 FROM job j WHERE status='queued' AND {increment_source_recovery.READY_SQL}) END""",
+            (at_ms, at_ms, at_ms)).fetchone()[0]
     if not candidate:
         return None
     with connect() as connection:
@@ -617,11 +643,14 @@ def claim_next(owner: str, *, source_check_operation: str | None = None):
                 recoverable_selection = running['kind']=='selection' and json.loads(running['parameters_json']).get('operation')=='strategy_batch_item'
                 if core_sample:
                     _close_core_sample(connection, running, '核心验证或日历准备租约中断，不重领或联网重试')
+                elif increment_source_recovery.expire_on_claim(connection, running, now_ms()):
+                    pass
                 elif running['kind'] in ('selection','tracking_review') and not recoverable_selection:
                     connection.execute("UPDATE job SET status='failed',phase='interrupted',finished_at_ms=?,error_summary='API计算进程中断，请手动重跑',lease_owner=NULL,lease_expires_at_ms=NULL WHERE job_id=?",(now_ms(),running['job_id']))
                     append_event(connection,running['job_id'],'interrupted','API计算租约已过期，请在原模块手动重跑','error')
                 else:
-                    if recoverable_selection or (running['kind']=='source_check' and json.loads(running['parameters_json']).get('operation') in ('strategy_batch','strategy_batch_tracking','line_alert_check','automatic_price_alert_check','listing_status_check','quote_gap_source_check','noon_snapshot','auction_snapshot','intraday_snapshot','intraday_monitor')):
+                    if (increment_source_recovery.enabled(running['kind'], json.loads(running['parameters_json']))
+                            or recoverable_selection or (running['kind']=='source_check' and json.loads(running['parameters_json']).get('operation') in ('strategy_batch','strategy_batch_tracking','line_alert_check','automatic_price_alert_check','listing_status_check','quote_gap_source_check','noon_snapshot','auction_snapshot','intraday_snapshot','intraday_monitor'))):
                         owner = owner+':'+new_id('attempt')
                     if recoverable_selection:
                         connection.execute("UPDATE job SET accepted_batches=0,phase='recovery' WHERE job_id=?", (running['job_id'],))
@@ -634,7 +663,9 @@ def claim_next(owner: str, *, source_check_operation: str | None = None):
         # initialization replace an already published main dataset, and do not
         # block unrelated queued work behind that obsolete request.
         while queued:
-            if queued['kind'] == 'initialise' and initialization_state(connection)['main_published']:
+            if queued['phase'] == increment_source_recovery.WAIT and increment_source_recovery.expire_on_claim(connection, queued, now_ms()):
+                pass
+            elif queued['kind'] == 'initialise' and initialization_state(connection)['main_published']:
                 reason = initialization_state(connection)['reason']
                 connection.execute("UPDATE job SET status='failed',phase='initialization_blocked',finished_at_ms=?,error_summary=?,lease_owner=NULL,lease_expires_at_ms=NULL WHERE job_id=?", (now_ms(), reason, queued['job_id']))
                 append_event(connection, queued['job_id'], 'initialization_blocked', reason, 'warning')
@@ -650,7 +681,8 @@ def claim_next(owner: str, *, source_check_operation: str | None = None):
             queued = _next_queued(connection, source_check_operation)
         if not queued:
             return None
-        if json.loads(queued['parameters_json']).get('operation') in ('strategy_batch','strategy_batch_item','strategy_batch_tracking','line_alert_check','automatic_price_alert_check','listing_status_check','quote_gap_source_check','noon_snapshot','auction_snapshot','intraday_snapshot','intraday_monitor','core_observation_sample','core_observation_calendar'):
+        parameters = json.loads(queued['parameters_json'])
+        if increment_source_recovery.enabled(queued['kind'], parameters) or parameters.get('operation') in ('strategy_batch','strategy_batch_item','strategy_batch_tracking','line_alert_check','automatic_price_alert_check','listing_status_check','quote_gap_source_check','noon_snapshot','auction_snapshot','intraday_snapshot','intraday_monitor','core_observation_sample','core_observation_calendar'):
             owner = owner+':'+new_id('attempt')
         connection.execute("UPDATE job SET status='running',phase='starting',lease_owner=?,lease_expires_at_ms=? WHERE job_id=?", (owner, now_ms() + 60_000, queued["job_id"]))
         append_event(connection, queued["job_id"], "starting", "工作进程已领取任务")
@@ -660,7 +692,9 @@ def claim_next(owner: str, *, source_check_operation: str | None = None):
 def _next_queued(connection, source_check_operation=None):
     # Batch parents summarize only after their persisted children are terminal.
     # Explicit rowid ordering keeps siblings ordered even within one millisecond.
-    return connection.execute("""SELECT j.* FROM job j WHERE j.status='queued'
+    at_ms = now_ms()
+    return connection.execute(f"""SELECT j.* FROM job j WHERE j.status='queued'
+        AND {increment_source_recovery.READY_SQL}
         AND (? IS NULL OR (j.kind='source_check' AND json_extract(j.parameters_json,'$.operation')=?))
         AND NOT (j.kind='source_check' AND json_extract(j.parameters_json,'$.operation')='strategy_batch'
             AND EXISTS (SELECT 1 FROM json_each(j.parameters_json,'$.items') i
@@ -679,7 +713,7 @@ def _next_queued(connection, source_check_operation=None):
         AND (coalesce(json_extract(j.parameters_json,'$.operation'),'')!='strategy_batch_tracking'
             OR EXISTS (SELECT 1 FROM job selected WHERE selected.job_id=json_extract(j.parameters_json,'$.selection_job_id')
                 AND selected.status IN ('succeeded','no_change','partial','failed','cancelled')))
-        ORDER BY j.created_at_ms,j.rowid LIMIT 1""", (source_check_operation, source_check_operation)).fetchone()
+        ORDER BY j.created_at_ms,j.rowid LIMIT 1""", (at_ms, at_ms, source_check_operation, source_check_operation)).fetchone()
 
 
 def progress(identifier: str, stage: str, percent: int, message=None, details=None, *, lease_owner=None):

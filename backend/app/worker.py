@@ -48,13 +48,21 @@ def _chain_authorized(connection,job):
 
 def _authorize_chain(job):
     parameters=_parameters(job)
-    if job['kind'] not in ('initialise','increment') and not (job['kind'] in ('topic_init','topic_refresh') and parameters.get('initialization_chain') is True) and not (job['kind']=='source_check' and (_chart_chain(parameters) or _increment_chart_chain(parameters))):return
+    if job['kind'] not in ('initialise','increment') and not (job['kind'] in ('topic_init','topic_refresh') and parameters.get('initialization_chain') is True) and not (job['kind']=='source_check' and (_chart_chain(parameters) or _increment_chart_chain(parameters))):return True
     with connect() as connection:
         connection.execute('BEGIN IMMEDIATE')
-        state=connection.execute('SELECT status FROM job WHERE job_id=?',(job['job_id'],)).fetchone()
-        if not state or state[0] in tasks.TERMINAL or state[0]=='paused':return
+        state=connection.execute('SELECT * FROM job WHERE job_id=?',(job['job_id'],)).fetchone()
+        if not state or state['status'] in tasks.TERMINAL or state['status']=='paused':return False
+        from app.services import increment_source_recovery
+        if increment_source_recovery.enabled(job['kind'], parameters):
+            # Time can advance after the scheduler claimed this lease (e.g. a
+            # sleeping machine wakes the next morning, before the first GET).
+            if (state['status'] != 'running' or state['lease_owner'] != job.get('lease_owner')
+                    or increment_source_recovery.expire_on_claim(connection, state, tasks.now_ms())):
+                return False
         if not connection.execute("SELECT 1 FROM job_event WHERE job_id=? AND stage='chain_authorized'",(job['job_id'],)).fetchone():
             tasks.append_event(connection,job['job_id'],'chain_authorized','记录本次显式授权任务的后续数据链；中断后只补漏，不扩大原冻结范围')
+        return True
 
 
 def _chain_target(job,completed_result=None):
@@ -411,13 +419,23 @@ def dispatch(job):
             _workspace_after_data(job)
         return
     if state[0]=='paused':raise tasks.TaskPaused()
-    _authorize_chain(job)
+    if not _authorize_chain(job):
+        return
     identifier=job['job_id']
     callback=lambda stage,percent,message=None,details=None:tasks.progress(identifier,stage,percent,message,details)
     kind=job['kind']
     if kind in ('initialise','increment'):
+        from app.services import increment_source_recovery
         from app.services.sync_service import execute_sync
-        result=execute_sync(identifier,callback)
+        market_callback=callback
+        if increment_source_recovery.enabled(kind, _parameters(job)):
+            market_callback=lambda stage,percent,message=None,details=None:tasks.progress(
+                identifier,stage,percent,message,details,lease_owner=job['lease_owner'])
+        try:
+            result=execute_sync(identifier,market_callback)
+        except increment_source_recovery.TemporaryBatchFailure as failure:
+            increment_source_recovery.defer(job, failure)
+            return
         status='no_change' if result.get('no_change') or result.get('status')=='no_change' else 'partial' if result.get('quality')=='partial' else 'succeeded'
         _noon_close_after_increment(job,result,allow_running=True,progress=callback)
         tasks.finish(identifier,status,result.get('message','行情数据已校验并发布'))

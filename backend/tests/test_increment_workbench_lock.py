@@ -170,8 +170,17 @@ def test_queued_stop_needs_no_worker_but_running_stop_waits_for_actual_release(i
     assert view['status'] == status and view['can_acknowledge']
 
 
-def test_stop_between_root_completion_and_followup_waits_for_dispatch_and_blocks_late_children(isolated):
-    job = root(); tasks.claim_next('fixture-worker'); event(job, 'chain_authorized'); tasks.finish(job['job_id'])
+@pytest.mark.parametrize('next_claim', [None, 'starting', 'recovery'])
+def test_stop_between_root_completion_and_followup_waits_for_dispatch_and_blocks_late_children(isolated, next_claim):
+    job = root()
+    tasks.claim_next('fixture-worker')
+    if next_claim:
+        # The same job can release a worker while waiting, then be claimed again.
+        event(job, 'increment_source_retry_wait')
+        progress.worker_released(job['job_id'])
+        event(job, next_claim)
+    event(job, 'chain_authorized')
+    tasks.finish(job['job_id'])
     progress.control(task_id=job['job_id'], action='pause')
     assert not progress.session(task_id=job['job_id'])['can_acknowledge']
     late = tasks.create_task('source_check', {'operation': 'sector_charts', 'increment_chain': True,

@@ -18,6 +18,14 @@
 
 活动查询每2秒一次，不重叠；隐藏页面降低频率。估计样本在API进程有界缓存30秒，不扫描行情文件。实际取数预算、来源限速、唯一worker与人工启动约束保持原有契约。
 
+### 主行情源暂时不可用
+
+新建的手动或已授权定时盘后增量冻结 `source_recovery_version=increment-source-recovery-v1`。目标交易日和请求计划已核验后，证券目录、股票日线包、指数历史或复权因子的扶摇请求在原有短重试后仍返回业务码 `5002/5003`，唯一 worker 将同一任务持久排回队列。整个主任务最多三次延迟重试，依次等待 2、5、15 分钟。到期重新领取原任务，复核已有批次的请求签名与文件 SHA，再继续缺少的批次。历史冻结任务沿用其原策略。
+
+等待时任务为 `queued`，阶段为 `increment_source_retry_wait`。会话仍为 `running`，`can_acknowledge=false`，整链 ETA 暂停估算。`tasks[].source_retry` 与任务详情返回 `source_id/code/batch_key/attempt/max_attempts/target_date` 和等待回执中的 `due_ms`（Unix 毫秒，最早可领取时间）。服务端领取成功后不再投影此前的等待回执。
+
+次数用尽、重试超出北京时间冻结日期或等待记录无法核验时，任务终态为 `failed`，阶段为 `increment_source_retry_exhausted`，回执以 `reason` 标明 `attempt_limit/day_expired/missing_receipt`；来源信息缺失时不推断字段。仍通过已有结果确认和人工重试入口处理。权限、限流、文件校验失败、日历未核验或其他子任务的错误走各自原有处理流程。
+
 ## 服务端锁定与确认
 
 响应另含 `locked/session_epoch/acknowledged/draining_task_ids`。会话标识、确认和安全停止存于业务SQLite的 `platform_setting/job_event`，不新增schema、不保存凭据。

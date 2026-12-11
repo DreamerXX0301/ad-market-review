@@ -1,4 +1,5 @@
 import WorkspaceTaskSummary from "../../components/WorkspaceTaskSummary";
+import { incrementSourceRetryView } from "../../components/incrementProgress";
 import { useEffect, useRef, useState } from "react";
 import {
   CheckCircle2,
@@ -133,6 +134,7 @@ function TaskProgress({
   progress = Math.min(100, Math.max(0, progress));
   const logs = task.logs || task.events || [];
   const sectors = sectorChartsTaskProgress(task);
+  const sourceRetry = incrementSourceRetryView(task);
   const noonControls = dataNoonTaskControls(task);
   return (
     <div className="task-progress">
@@ -171,14 +173,22 @@ function TaskProgress({
       <div className="progress-caption">
         <span>
           当前阶段：
-          {activeStatuses.includes(task.status)
-            ? task.message || statusText[task.stage] || "正在等待任务回报"
-            : "此任务步骤已结束，结果以实际回执为准"}
+          {sourceRetry
+            ? sourceRetry.title
+            : activeStatuses.includes(task.status)
+              ? task.message || statusText[task.stage] || "正在等待任务回报"
+              : "此任务步骤已结束，结果以实际回执为准"}
         </span>
         {task.stage_progress != null && (
           <span>{num(Number(task.stage_progress), 0)}%</span>
         )}
       </div>
+      {sourceRetry && (
+        <Warning>
+          {sourceRetry.evidence && <strong>{sourceRetry.evidence}</strong>}
+          <div>{sourceRetry.next}</div>
+        </Warning>
+      )}
       <WorkspaceTaskSummary workspace={task.workspace} />
       {task.coverage_summary && (
         <p className="muted">{task.coverage_summary}</p>
@@ -1277,7 +1287,14 @@ export default function DataCenter({
                 {
                   key: "message",
                   title: "结果与缺口",
-                  render: (v, r) => r.coverage_summary || v,
+                  render: (v, r) => {
+                    const retry = incrementSourceRetryView(r);
+                    return retry
+                      ? [retry.title, retry.evidence]
+                          .filter(Boolean)
+                          .join(" · ")
+                      : r.coverage_summary || v;
+                  },
                 },
               ]}
               emptyTitle="尚无同步历史"
