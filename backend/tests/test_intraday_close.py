@@ -171,6 +171,23 @@ def test_missing_action_evidence_preserves_closing_prices_but_does_not_guess_cha
     assert context['pools']['limit_up']['count'] == 2
 
 
+def test_pool_only_projection_keeps_verified_empty_pools_and_calendar_is_independent(source):
+    root, directory, reference, publish = source
+    for key in ('limitup', 'breakpool', 'limitdown'):
+        reference[key] = []
+        reference['pool_coverage'][key]['declared_total'] = 0
+    publish()
+    context = closing.closing_data(DAY, GENERATION, pool_only=True)
+    assert context['reference'] == {'calendar': [PRIOR, DAY]}
+    assert context['quotes'] == {}
+    assert all(pool['state'] == 'observed' and pool['count'] == 0 for pool in context['pools'].values())
+    part = json.loads((directory / 'daily.manifest.json').read_text())['partitions'][0]
+    (root / part['object_key']).unlink()
+    assert closing.closing_calendar(DAY, GENERATION)[0] == [PRIOR, DAY]
+    with pytest.raises(OSError):
+        closing.closing_data(DAY, GENERATION, pool_only=True)
+
+
 def test_closing_reuses_filtered_parquet_without_bypassing_source_checks(source, monkeypatch):
     root, directory, _, _ = source
     original = pq.read_table

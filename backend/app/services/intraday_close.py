@@ -65,6 +65,8 @@ def _price_rows(path, wanted, *, symbols=None):
     metadata = pq.ParquetFile(path).metadata
     if metadata.num_rows > 500000 or metadata.num_row_groups > 128:
         raise ValueError('收盘行情对象超过有界读取预算')
+    if symbols is not None and not symbols:
+        return {}
     columns = ['instrument_id', 'date', 'open', 'high', 'low', 'close', 'volume', 'amount', 'source', 'price_basis']
     filters = [('date', 'in', wanted)]
     if symbols is not None:
@@ -115,35 +117,41 @@ def _action_days(root, generation, summary, symbols):
         return None, None  # Missing evidence is not proof of no actions.
 
 
-def closing_data(day, generation, *, allow_missing_pool=False, with_names=False, with_previous_volume=False):
-    """Private shared source context: complete current quotes and three dated pools."""
-    from app.core import published_dir
-    from app.analytics.market_storage import safe_object, load_reference
-    from app.services.noon_prior_events import _reference, _file, _json, _day, MAX_MANIFEST, MAX_REFERENCE
-    from app.services.noon_context import _event_cohorts
+def _closing_manifest(root, generation, day):
+    from app.analytics.market_storage import safe_object
+    from app.services.noon_prior_events import _json, MAX_MANIFEST
 
-    root = published_dir().resolve()
-    original, record, summary, reference_sha = _reference(root, generation, day, allow_missing_pool=allow_missing_pool)
+    path = safe_object(root, generation + '/manifest.json')
+    manifest = _json(path, MAX_MANIFEST)
+    summary = manifest.get('summary') or {}
     if summary.get('data_end') != day or summary.get('snapshot_id') != generation:
         raise ValueError('收盘资料不是原指定日正式代际')
-    manifest_path = safe_object(root, generation + '/manifest.json')
-    manifest = _json(manifest_path, MAX_MANIFEST)
+    if summary.get('source') != 'fuyao' or summary.get('price_basis', 'none') != 'none':
+        raise ValueError('收盘代际来源或原价口径无法核验')
     published = datetime.fromisoformat(manifest['published_at'])
     closing = datetime.combine(datetime.fromisoformat(day).date(), time(15), CHINA)
     if published.tzinfo is None or published < closing:
         raise ValueError('收盘代际发布时间在正式收盘之前')
+    return path, summary, published, closing
+
+
+def _closing_reference(root, generation, summary, day, *, pool_only, with_names):
+    from app.analytics.market_storage import load_reference
+    from app.services.noon_prior_events import _file, _json, _day, MAX_REFERENCE
+
     path, _ = _file(root, generation, summary, 'reference.json', ('reference.json',), MAX_REFERENCE)
     descriptor = _json(path, MAX_REFERENCE)
     if descriptor.get('storage_version') in ('market-reference-parts-v1', 'market-reference-parts-v2'):
         fields = descriptor.get('fields')
-        selected = {key: fields[key] for key in ('calendar', 'master', 'topics') if key in fields} if isinstance(fields, dict) else {}
+        keys = ('calendar',) if pool_only else ('calendar', 'master', 'topics')
+        selected = {key: fields[key] for key in keys if key in fields} if isinstance(fields, dict) else {}
         if (not selected or any(not isinstance(row, dict) or type(row.get('bytes')) is not int or row['bytes'] < 0
                                 for row in selected.values())
                 or sum(row['bytes'] for row in selected.values()) > MAX_REFERENCE):
             raise ValueError('收盘原代际成员及日历超过有界资料预算')
         selected_descriptor = {'storage_version': descriptor['storage_version'], 'fields': selected, 'indices': {}}
         master_columns = descriptor.get('master_columns')
-        if with_names and isinstance(master_columns, dict) and isinstance(master_columns.get('columns'), dict):
+        if not pool_only and with_names and isinstance(master_columns, dict) and isinstance(master_columns.get('columns'), dict):
             keys = master_columns.get('keys')
             name = master_columns['columns'].get('name')
             name_ref = name.get('reference') if isinstance(name, dict) else None
@@ -157,15 +165,47 @@ def closing_data(day, generation, *, allow_missing_pool=False, with_names=False,
     if (not isinstance(calendar, list) or len(calendar) > 15000 or day not in calendar
             or not all(_day(value) for value in calendar) or calendar != sorted(set(calendar))):
         raise ValueError('原代际交易日历未覆盖所选收盘日')
+    return {'calendar': calendar} if pool_only else reference
+
+
+def closing_calendar(day, generation):
+    """Read the named official calendar without consulting the dated pools or Parquet."""
+    from app.core import published_dir
+
+    root = published_dir().resolve()
+    _, summary, published, _ = _closing_manifest(root, generation, day)
+    reference = _closing_reference(root, generation, summary, day, pool_only=True, with_names=False)
+    return reference['calendar'], published
+
+
+def closing_data(day, generation, *, allow_missing_pool=False, with_names=False,
+                 with_previous_volume=False, pool_only=False):
+    """Private shared source context: complete current quotes or a dated pool projection."""
+    from app.core import published_dir
+    from app.services.noon_prior_events import _reference
+    from app.services.noon_context import _event_cohorts
+
+    root = published_dir().resolve()
+    original, record, summary, reference_sha = _reference(root, generation, day, allow_missing_pool=allow_missing_pool)
+    manifest_path, named_summary, published, closing = _closing_manifest(root, generation, day)
+    if named_summary != summary:
+        raise ValueError('收盘代际清单在读取时变更')
+    reference = _closing_reference(root, generation, summary, day, pool_only=pool_only, with_names=with_names)
+    calendar = reference['calendar']
     position = calendar.index(day)
-    previous = calendar[position - 1] if position else None
-    days = [previous, day] if previous and previous < day else [day]
-    prices, price_manifest_sha, price_shas = _prices(root, generation, summary, days)
+    previous = calendar[position - 1] if position and not pool_only else None
+    days = [previous, day] if previous else [day]
+    symbols = None
+    if pool_only:
+        symbols = {row.get('thscode') or row.get('instrument_id') for pool in POOL_NAMES.values()
+                   for row in record.get(pool, ()) if isinstance(row, dict)
+                   and STOCK_CODE.fullmatch(str(row.get('thscode') or row.get('instrument_id')))}
+    prices, price_manifest_sha, price_shas = _prices(root, generation, summary, days, symbols=symbols)
     current = {code: row for (at, code), row in prices.items() if at == day}
     if len(current) > MAX_STOCKS:
         raise ValueError('收盘股票报价超过有界预算')
-    actions, action_sha = _action_days(root, generation, summary, current)
-    master = reference.get('master', {})
+    actions, action_sha = (None, None) if pool_only else _action_days(root, generation, summary, current)
+    master = {} if pool_only else reference.get('master', {})
     quotes = {}
     for code, row in current.items():
         prior = prices.get((previous, code))

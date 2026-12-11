@@ -41,6 +41,15 @@ import { MarketSortHeader } from "./MarketTable";
 import { sortMarketRows } from "./marketPresentation";
 import type { MarketSort } from "./marketPresentation";
 import IntradayAutomation from "./IntradayAutomation";
+import {
+  DirectionHistoryEvidence,
+  directionBrokenCount,
+  directionHistoryColumns,
+  directionHistoryValues,
+  isDirectionHistoryKey,
+  sortDirectionRows,
+  useDirectionHistory,
+} from "./IntradayDirectionHistory";
 import AuctionHeightReference from "./AuctionHeightReference";
 import { isStructuralLadderTopic } from "./ladderBoardPresentation";
 import { useHistoricalPrefetch } from "./useHistoricalPrefetch";
@@ -2852,7 +2861,8 @@ const directionColumns = [
   ["name", "行业 / 题材"],
   ["change_pct", "板块涨跌幅"],
   ["up_ratio", "上涨占比"],
-  ["limit_up_count", "涨停家数"],
+  ["limit_up_count", "本档涨停"],
+  ...directionHistoryColumns,
   ["broken_count", "炸板"],
 ];
 
@@ -2883,6 +2893,12 @@ export function StrengthView({
       rotationStageBoards(snapshot),
     ).map((row) => [row.instrument_id, row]),
   );
+  const historyRead = useDirectionHistory(
+    snapshot,
+    historyScope,
+    fullBoardsById.size > 0 || discoveries.length > 0,
+  );
+  const history = historyRead.history;
   const overview = Array.from(
     new Map<string, Row>(
       [
@@ -2937,7 +2953,7 @@ export function StrengthView({
   const ranked = sortMarketRows(sortMarketRows(filtered, byMove), bySealed).map(
     (row, i) => ({ ...row, rank: i + 1, name: row.name || row.instrument_id }),
   );
-  const boards = sortMarketRows(ranked, sort);
+  const boards = sortDirectionRows(ranked, sort, history);
   const board =
     selectedBoard === undefined
       ? boards[0]
@@ -2949,12 +2965,14 @@ export function StrengthView({
     setSelectedBoard(id);
     setStockMode(id === null ? "candidates" : "members");
   };
-  const changeSort = (key: string) => {
+  const changeSort = (key: string, order?: MarketSort["order"]) => {
     if (selectedBoard === undefined && board)
       setSelectedBoard(board.instrument_id);
     setSort((current) => ({
       key,
-      order: current.key === key && current.order === "desc" ? "asc" : "desc",
+      order:
+        order ??
+        (current.key === key && current.order === "desc" ? "asc" : "desc"),
     }));
   };
   const displayedMode =
@@ -3001,6 +3019,8 @@ export function StrengthView({
     ["industry", "行业"],
     ["concept", "概念"],
   ];
+  const firstHistoryDay = history?.dates[0];
+  const lastHistoryDay = history?.dates.at(-1);
   if (mainlineReturn && selectedBoard === requestedBoard && !board) {
     return (
       <Panel title="本档轮动" actions={mainlineReturn}>
@@ -3017,9 +3037,41 @@ export function StrengthView({
     >
       <Panel
         title="盘中方向"
-        subtitle="默认按涨停家数排序，同家数按板块涨幅排列。点板块查看个股。"
-        className="intraday-ranking intraday-direction-list"
+        subtitle="默认按本档涨停排序，同家数按板块涨幅排列。点板块查看个股。"
+        className="intraday-ranking intraday-direction-list intraday-direction-comparison"
       >
+        <div className="intraday-direction-history-dates">
+          <span>
+            本档 {historyScope.date}
+            {snapshot.collected_end_at &&
+              ` ${clock(snapshot.collected_end_at)}`}
+          </span>
+          <span>昨收 {history?.previous_date || "—"}</span>
+          <span>
+            近7日{" "}
+            {history && history.dates.length < history.expected_days
+              ? `日历待核验（已定位 ${history.dates.length}/${history.expected_days} 日）`
+              : firstHistoryDay && lastHistoryDay
+                ? `${firstHistoryDay} 至 ${lastHistoryDay}`
+                : "—"}
+          </span>
+          {historyRead.error && (
+            <span role="status">
+              {historyRead.conflict
+                ? "档位留档已变化，请刷新盘中观察。"
+                : "历史涨停读取失败。"}
+              {!historyRead.conflict && (
+                <button
+                  type="button"
+                  className="stock-link"
+                  onClick={historyRead.reload}
+                >
+                  重试
+                </button>
+              )}
+            </span>
+          )}
+        </div>
         <div className="intraday-board-toolbar">
           <div className="intraday-filters" role="group" aria-label="榜单口径">
             {modes.map(([value, label]) => (
@@ -3095,16 +3147,51 @@ export function StrengthView({
           </p>
         )}
         {boards.length ? (
-          <div className="intraday-table-scroll intraday-board-scroll">
-            <table>
-              <thead>
-                <tr>
-                  {directionColumns
-                    .filter(([key]) => key !== "broken_count" || showBroken)
-                    .map(([key, label]) => (
+          <>
+            <label className="intraday-direction-history-sort">
+              历史排序
+              <select
+                value={
+                  isDirectionHistoryKey(sort.key)
+                    ? `${sort.key}:${sort.order}`
+                    : ""
+                }
+                onChange={(event) => {
+                  const [key, direction] = event.target.value.split(":");
+                  if (
+                    isDirectionHistoryKey(key) &&
+                    (direction === "asc" || direction === "desc")
+                  ) {
+                    changeSort(key, direction);
+                  } else {
+                    changeSort("limit_up_count", "desc");
+                  }
+                }}
+              >
+                <option value="">按本档表头</option>
+                {directionHistoryColumns.flatMap(([key, caption]) => [
+                  <option key={`${key}:desc`} value={`${key}:desc`}>
+                    {caption} · 从多到少
+                  </option>,
+                  <option key={`${key}:asc`} value={`${key}:asc`}>
+                    {caption} · 从少到多
+                  </option>,
+                ])}
+              </select>
+            </label>
+            <div className="intraday-table-scroll intraday-board-scroll">
+              <table>
+                <thead>
+                  <tr>
+                    {directionColumns.map(([key, label]) => (
                       <th
                         key={key}
                         scope="col"
+                        className={
+                          isDirectionHistoryKey(key)
+                            ? "intraday-direction-history-column"
+                            : undefined
+                        }
                         aria-sort={
                           sort.key === key
                             ? sort.order === "desc"
@@ -3121,78 +3208,114 @@ export function StrengthView({
                         />
                       </th>
                     ))}
-                </tr>
-              </thead>
-              <tbody>
-                {boards.map((row) => (
-                  <tr
-                    key={row.instrument_id}
-                    data-selected={row.instrument_id === board?.instrument_id}
-                    onClick={() => selectDirection(row.instrument_id)}
-                  >
-                    <td>{row.rank}</td>
-                    <th scope="row">
-                      <button
-                        className="stock-link"
-                        aria-pressed={
+                  </tr>
+                </thead>
+                <tbody>
+                  {boards.map((row) => {
+                    const comparison = directionHistoryValues(
+                      history,
+                      row,
+                      historyRead.pending,
+                    );
+                    const broken = directionBrokenCount(row);
+                    return (
+                      <tr
+                        key={row.instrument_id}
+                        data-selected={
                           row.instrument_id === board?.instrument_id
                         }
+                        onClick={() => selectDirection(row.instrument_id)}
                       >
-                        {row.name || row.instrument_id}
-                        <ArrowUpRight size={13} aria-hidden="true" />
-                      </button>
-                      <small>
-                        {row.kind === "industry"
-                          ? "行业"
-                          : row.kind === "concept"
-                            ? "概念"
-                            : "—"}
-                        {discoveredById.has(row.instrument_id) && (
-                          <span
-                            className="intraday-direction-signal"
-                            data-signal={
-                              discoveredById.get(row.instrument_id)?.signal
+                        <td>{row.rank}</td>
+                        <th scope="row">
+                          <button
+                            type="button"
+                            className="stock-link"
+                            aria-pressed={
+                              row.instrument_id === board?.instrument_id
                             }
                           >
-                            {
-                              DISCOVERY_SIGNALS[
-                                discoveredById.get(row.instrument_id)?.signal
-                              ]
-                            }
+                            {row.name || row.instrument_id}
+                            <ArrowUpRight size={13} aria-hidden="true" />
+                          </button>
+                          <small>
+                            {row.kind === "industry"
+                              ? "行业"
+                              : row.kind === "concept"
+                                ? "概念"
+                                : "—"}
+                            {discoveredById.has(row.instrument_id) && (
+                              <span
+                                className="intraday-direction-signal"
+                                data-signal={
+                                  discoveredById.get(row.instrument_id)?.signal
+                                }
+                              >
+                                {
+                                  DISCOVERY_SIGNALS[
+                                    discoveredById.get(row.instrument_id)
+                                      ?.signal
+                                  ]
+                                }
+                              </span>
+                            )}
+                          </small>
+                          <small className="intraday-direction-history-compact">
+                            <span
+                              title={comparison.previousReason || undefined}
+                            >
+                              昨收 {comparison.previous}
+                            </span>
+                            <span title={comparison.sevenReason || undefined}>
+                              近7日 {comparison.seven}
+                            </span>
+                          </small>
+                        </th>
+                        <td className={tone(row.change_pct)}>
+                          {percent(row.change_pct)}
+                        </td>
+                        <td>
+                          {row.up_ratio == null ? "—" : `${num(row.up_ratio)}%`}
+                          {row.advancers != null && (
+                            <small>上涨 {integer(row.advancers)} 只</small>
+                          )}
+                        </td>
+                        <td>
+                          {row.limit_up_count == null
+                            ? "待核验"
+                            : `${["partial", "lower_bound"].includes(row.limit_up_count_state) ? "≥" : ""}${integer(row.limit_up_count)} 只`}
+                          {row.limit_up_ratio != null && (
+                            <small>占成员 {num(row.limit_up_ratio)}%</small>
+                          )}
+                        </td>
+                        <td
+                          className="intraday-direction-history-column"
+                          title={comparison.previousReason || undefined}
+                        >
+                          {comparison.previous}
+                        </td>
+                        <td
+                          className="intraday-direction-history-column"
+                          title={comparison.sevenReason || undefined}
+                        >
+                          {comparison.seven}
+                        </td>
+                        <td>
+                          <span
+                            className="intraday-direction-broken"
+                            data-state={broken.tone}
+                            title={broken.reason || undefined}
+                          >
+                            {broken.text}
                           </span>
-                        )}
-                      </small>
-                    </th>
-                    <td className={tone(row.change_pct)}>
-                      {percent(row.change_pct)}
-                    </td>
-                    <td>
-                      {row.up_ratio == null ? "—" : `${num(row.up_ratio)}%`}
-                      {row.advancers != null && (
-                        <small>上涨 {integer(row.advancers)} 只</small>
-                      )}
-                    </td>
-                    <td>
-                      {row.limit_up_count == null
-                        ? "待核验"
-                        : `${["partial", "lower_bound"].includes(row.limit_up_count_state) ? "≥" : ""}${integer(row.limit_up_count)} 只`}
-                      {row.limit_up_ratio != null && (
-                        <small>占成员 {num(row.limit_up_ratio)}%</small>
-                      )}
-                    </td>
-                    {showBroken && (
-                      <td>
-                        {evidenceCount(
-                          row.broken_count,
-                          row.broken_count_state,
-                        )}
-                      </td>
-                    )}
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          </>
         ) : (
           <Empty
             title={
@@ -3208,6 +3331,10 @@ export function StrengthView({
           <p>
             强度榜要求指数上涨、过半可比成员上涨、成员涨幅中位数为正，且至少 5
             只可比成员、覆盖达到 60%。行业和概念可能共享成员。
+          </p>
+          <p>
+            历史涨停取前七个市场交易日的正式收盘，包含昨收。逐日按冻结名单计数，同股跨日封板累计为家次。≥
+            表示已核验下界。
           </p>
         </details>
       </Panel>
@@ -3340,6 +3467,14 @@ export function StrengthView({
             </button>
           ))}
         </div>
+        {board && (
+          <DirectionHistoryEvidence
+            key={board.instrument_id}
+            board={board}
+            history={history}
+            pending={historyRead.pending}
+          />
+        )}
         <Ranking
           key={`${board?.instrument_id || "market"}:${displayedMode}`}
           rows={rowsFor(displayedMode)}

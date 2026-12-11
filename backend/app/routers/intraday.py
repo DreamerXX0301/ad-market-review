@@ -27,6 +27,14 @@ def slot(date: str, slot: str = Query(min_length=1, max_length=30),
     return JSONResponse(content=intraday_read_views.read_slot(date, slot, snapshot_id))
 
 
+@router.get('/direction-limit-history')
+def direction_limit_history(date: str, slot: str = Query(min_length=1, max_length=30),
+                            snapshot_id: str = Query(min_length=1, max_length=128)):
+    from app.services.intraday_direction_limit_history import read
+
+    return JSONResponse(content=read(date, slot, snapshot_id))
+
+
 @router.get('/mainline')
 def mainline(date: str, slot: str | None = Query(None, max_length=30),
              snapshot_id: str | None = Query(None, max_length=128),

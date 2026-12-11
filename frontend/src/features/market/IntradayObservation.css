@@ -2,7 +2,7 @@
   display: grid;
   gap: 12px;
   min-width: 0;
-  container-type: inline-size;
+  container: intraday-workbench / inline-size;
 }
 .intraday-anchor-direction-list {
   align-self: start;
@@ -503,6 +503,127 @@
 
 .intraday-ranking .market-sort-heading {
   white-space: nowrap;
+}
+
+.intraday-direction-comparison {
+  container: intraday-direction-comparison / inline-size;
+  --direction-broken-positive: var(--amber);
+}
+
+:root[data-theme="light"] .intraday-direction-comparison {
+  --direction-broken-positive: #805714;
+}
+
+.intraday-direction-history-dates {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 10px;
+  padding: 0 14px 7px;
+  color: var(--subtle);
+  font-size: var(--workbench-type-caption, 11px);
+  font-variant-numeric: tabular-nums;
+}
+
+.intraday-direction-history-dates button {
+  margin-inline-start: 5px;
+}
+
+.intraday-direction-comparison .intraday-direction-history-sort,
+.intraday-direction-comparison .intraday-direction-history-compact {
+  display: none;
+}
+
+.intraday-direction-broken[data-state="positive"] {
+  color: var(--direction-broken-positive);
+  font-weight: 650;
+}
+
+.intraday-direction-broken[data-state="zero"] {
+  color: var(--text);
+}
+
+.intraday-direction-broken[data-state="unknown"] {
+  color: var(--subtle);
+}
+
+.intraday-direction-history-evidence summary {
+  color: var(--subtle);
+}
+
+.intraday-direction-history-days {
+  list-style: none;
+  padding: 0;
+  margin: 6px 0 0;
+}
+
+.intraday-direction-history-days li {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 2px 8px;
+  padding: 4px 0;
+  border-bottom: 1px solid var(--border-soft);
+  color: var(--subtle);
+  font-variant-numeric: tabular-nums;
+}
+
+.intraday-direction-history-days strong {
+  color: var(--text);
+}
+
+.intraday-direction-history-reason {
+  flex-basis: 100%;
+}
+
+@container intraday-direction-comparison (width < 600px) {
+  .intraday-direction-comparison .intraday-direction-history-column {
+    display: none;
+  }
+
+  .intraday-direction-comparison .intraday-direction-history-sort {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 4px 8px;
+    margin: 0 14px 6px;
+    color: var(--subtle);
+    font-size: var(--workbench-type-caption, 11px);
+  }
+
+  .intraday-direction-history-sort select {
+    max-width: 100%;
+    padding: 3px 5px;
+    color: var(--text);
+    background: var(--surface2);
+    border: 1px solid var(--border);
+    border-radius: 5px;
+  }
+
+  .intraday-direction-comparison .intraday-direction-history-compact {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0 8px;
+    color: var(--subtle);
+  }
+}
+
+@container intraday-direction-comparison (width < 420px) {
+  .intraday-direction-comparison table th,
+  .intraday-direction-comparison table td {
+    padding-inline: 4px;
+  }
+
+  .intraday-direction-comparison tbody th {
+    min-width: 85px;
+  }
+
+  .intraday-direction-comparison .market-sort-heading {
+    white-space: normal;
+  }
+
+  .intraday-direction-comparison .market-sort-heading svg {
+    flex-shrink: 0;
+  }
 }
 
 .intraday-member-ranking .intraday-table-scroll {
@@ -1545,7 +1666,7 @@
   background: var(--blue);
 }
 
-@container (max-width: 1080px) {
+@container intraday-workbench (max-width: 1080px) {
   .intraday-direction-workspace {
     grid-template-columns: minmax(0, 1fr);
   }

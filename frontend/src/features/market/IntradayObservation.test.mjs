@@ -463,9 +463,9 @@ const board = (instrument_id, name, change_pct, limit_up_count) => ({
   change_pct,
   limit_up_count,
 });
-const highCount = board("A", "涨停最多方向", 2, 9);
-const highChange = board("B", "同家数涨幅领先方向", 5, 3);
-const lowChange = board("C", "同家数涨幅较低方向", 3, 3);
+const highCount = { ...board("A", "涨停最多方向", 2, 9), broken_count: 2, broken_count_state: "observed" };
+const highChange = { ...board("B", "同家数涨幅领先方向", 5, 3), broken_count: 0, broken_count_state: "observed" };
+const lowChange = { ...board("C", "同家数涨幅较低方向", 3, 3), broken_count: 1, broken_count_state: "partial" };
 const missingCount = board("D", "涨停家数待核验方向", 10, null);
 const historyScope = { date: "2026-11-05", slot: "1000" };
 const directions = renderToStaticMarkup(
@@ -492,7 +492,14 @@ assert.deepEqual(
   directionNames.map((match) => match[1]),
   [highCount.name, highChange.name, lowChange.name, missingCount.name],
 );
-assert.match(directions, /aria-sort="descending".*?按涨停家数升序排列/);
+assert.match(directions, /aria-sort="descending".*?按本档涨停升序排列/);
+assert.match(directions, /按昨收涨停降序排列/);
+assert.match(directions, /按近7日家次降序排列/);
+assert.match(directions, /历史排序<select>/);
+assert.match(directions, /class="intraday-direction-broken" data-state="positive">2 只/);
+assert.match(directions, /class="intraday-direction-broken" data-state="zero">0 只/);
+assert.match(directions, /class="intraday-direction-broken" data-state="positive">≥1 只/);
+assert.match(directions, /class="intraday-direction-broken" data-state="unknown">待核验/);
 assert.match(directions, /盘中发现<\/button>/);
 assert.match(directions, /涨幅扩大/);
 assert.equal((directions.match(/aria-label="方向内个股"/g) || []).length, 1);
