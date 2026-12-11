@@ -5,14 +5,16 @@ import pytest
 
 from app.core import digest
 from app.services import core_observation_manual_levels as review
+from app.services.intraday_monitor_rules import VERSION
 from test_intraday_monitor_levels import freeze, history
 
 
-def test_only_matching_corroborated_levels_survive_a_changed_saved_cache_or_risk_anchor():
+@pytest.mark.parametrize('rules_version', review.CONFIRMED_VERSIONS)
+def test_only_matching_corroborated_levels_survive_a_changed_saved_cache_or_risk_anchor(rules_version):
     rows, days = history()
     original = freeze(rows, days)
     saved = deepcopy(original)
-    saved.update(configuration_signature=digest(None), rules_version=review.RULES_VERSION)
+    saved.update(configuration_signature=digest(None), rules_version=rules_version)
     levels = review._checked_levels(saved, original, None)
     assert [kind for kind, label, low, high in levels if label.startswith('自动水平')] == ['support', 'resistance']
     assert any(kind == 'risk' for kind, *_ in levels)
@@ -84,7 +86,7 @@ def test_replay_checks_original_release_time_actions_and_source_again_on_cache_h
     actions = {SYMBOL: set()}
     monkeypatch.setattr(review,'_action_days',lambda *args:(actions, 'action-sha'))
     saved = freeze(rows, days)
-    saved.update(configuration_signature=digest(None), rules_version=review.RULES_VERSION)
+    saved.update(configuration_signature=digest(None), rules_version=VERSION)
     proof = {'saved':{SYMBOL:saved},'rules':{},'day':day,'dates':days + [day], 'batch':'one',
              'head':{'market_snapshot_id':origin.name,'primary_snapshot_id':'daily-old','business_date':days[-1]}}
     valid = review.replay_levels(proof)

@@ -92,7 +92,8 @@ def test_later_authorization_or_missing_replay_only_allows_previously_published_
     assert sample.references(point,None,PLAN,PROOF,ZONES,None) == []
 
 
-def test_original_run_time_scope_disabled_and_running_are_preserved_in_live_and_historical_reads(monkeypatch):
+@pytest.mark.parametrize('rules_version', sample.review.CONFIRMED_VERSIONS)
+def test_original_run_time_scope_disabled_and_running_are_preserved_in_live_and_historical_reads(monkeypatch, rules_version):
     connection = sqlite3.connect(':memory:')
     connection.row_factory = sqlite3.Row
     for pragma in ('foreign_keys=ON','recursive_triggers=ON','busy_timeout=5000'):
@@ -103,13 +104,14 @@ def test_original_run_time_scope_disabled_and_running_are_preserved_in_live_and_
             valid_count INTEGER,purged_at_ms INTEGER,completed_at_ms INTEGER,manifest_json TEXT);
         CREATE TABLE intraday_monitor_baseline(trade_date TEXT,market_snapshot_id TEXT,instrument_id TEXT,baseline_json TEXT);
     ''')
-    connection.execute('INSERT INTO intraday_monitor_baseline VALUES(?,?,?,?)',(DAY,HEAD['market_snapshot_id'],SYMBOL,'{"previous_close":10}'))
+    connection.execute('INSERT INTO intraday_monitor_baseline VALUES(?,?,?,?)',
+                       (DAY, HEAD['market_snapshot_id'], SYMBOL, dumps({'previous_close':10,'rules_version':rules_version})))
     dates = [BASIS, DAY]
     for slot, finished, members, auto in [('09:30','09:34',[],True), ('09:40','09:46',[SYMBOL],True),
                                           ('10:00','10:01',[SYMBOL],False), ('10:10','10:11',[SYMBOL],True)]:
         params = dict(operation='intraday_monitor', batch_id=slot, head=HEAD, date=DAY, slot_key=slot,
                       universe=[{'instrument_id':s} for s in members], config={'automatic_enabled':auto,'revision':1},
-                      rules_version=sample.review.RULES_VERSION)
+                      rules_version=rules_version)
         manifest = dict(HEAD, calendar=dates,publication_state='published')
         connection.execute('INSERT INTO job VALUES(?,?,?,?)',(slot,stamp(slot),dumps(params),digest(params)))
         connection.execute('INSERT INTO intraday_monitor_batch VALUES(?,?,?,?,?,?,?,?,?)',
@@ -146,9 +148,13 @@ def test_original_run_time_scope_disabled_and_running_are_preserved_in_live_and_
     assert '10:15' not in sample.inputs(connection,DAY,batches,stamp('15:00'))
     assert parsed == ['10:10']
     connection.execute("UPDATE job SET parameters_json=? WHERE job_id='10:10'",(raw,))
-    connection.execute("""UPDATE intraday_monitor_baseline SET baseline_json='{"previous_close":9.9}'""")
+    connection.execute("""UPDATE intraday_monitor_baseline SET baseline_json=json_set(baseline_json,'$.previous_close',9.9)""")
     refreshed = sample.inputs(connection,DAY,batches,stamp('15:00'))
     assert refreshed['10:15']['saved'][SYMBOL]['previous_close'] == 9.9
+    other_version = next(v for v in sample.review.CONFIRMED_VERSIONS if v != rules_version)
+    connection.execute("""UPDATE intraday_monitor_baseline SET baseline_json=json_set(baseline_json,'$.rules_version',?)""",
+                       (other_version,))
+    assert sample.inputs(connection, DAY, batches, stamp('15:00'))['10:15']['saved'] == {}
     moved = deepcopy(batches)
     for _,plan in moved.values():
         plan['members'] = [{'instrument_id':'other'}]

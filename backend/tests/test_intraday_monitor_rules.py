@@ -425,7 +425,7 @@ def test_input_quotes_states_and_levels_are_not_mutated():
 
 
 def strict_step(zone, price, slot, state=None, *, average=1000, ma10=9.9,
-                setup='approaching_breakout', context='fuyao-head-revision', **fields):
+                setup='approaching_breakout', context='fuyao-head-revision', rules_version=rules.V4, **fields):
     volume = (rules.SLOT_POSITIONS[slot] + 1) * 100
     quote_values = {
         'trade_date': DAY, 'open': 9.95, 'high': 10.3, 'low': 9.94,
@@ -434,7 +434,7 @@ def strict_step(zone, price, slot, state=None, *, average=1000, ma10=9.9,
     }
     return rules.evaluate_snapshot([zone], quote(price, slot, **{**quote_values, **fields}), state,
                                    trade_date=DAY, slot_key=slot, prev_5d_avg_volume=average,
-                                   setup_stage=setup, ma10=ma10, context=context)
+                                   setup_stage=setup, ma10=ma10, context=context, rules_version=rules_version)
 
 
 def test_v4_pressure_needs_two_same_session_frames_and_keeps_recovery_receipt_immutable():
@@ -447,7 +447,7 @@ def test_v4_pressure_needs_two_same_session_frames_and_keeps_recovery_receipt_im
     event, = confirmed['observations']
     assert event['type'] == 'pressure_breakout'
     proof = event['evidence']
-    assert proof['rules_version'] == rules.VERSION and proof['confirmation'] == 'confirmed'
+    assert proof['rules_version'] == rules.V4 and proof['confirmation'] == 'confirmed'
     assert proof['previous_slot_key'] == '13:10' and proof['qualifying_sample']['slot_key'] == '11:20'
     faded = strict_step(zone, 9.98, '13:30', confirmed['state'])
     first = strict_step(zone, 10.25, '13:40', faded['state'])
@@ -511,3 +511,60 @@ def test_v4_frozen_prior_high_and_retest_are_distinct_from_ordinary_support(miss
         assert not last['observations']
         if missing == 'prior_breakout':
             assert last['state']['levels'][zone['key']]['support_observation']['current']['slot_key'] == '09:50'
+
+
+def opening_frames(path, *, version=rules.VERSION, changes=None, kind='resistance'):
+    zone = level(kind, lower=10, upper=10)
+    first_above = path == 'first_quote_above_pressure'
+    state = None
+    frames = []
+    for slot, price, low in [('09:30', 10.16 if first_above else 9.90, 9.89),
+                             ('09:40', 10.25, 9.79), ('09:50', 10.26, 9.79)]:
+        fields = {'rules_version': version, 'low': low, **(changes or {}).get(slot, {})}
+        frame = strict_step(zone, price, slot, state, **fields)
+        frames.append(frame)
+        state = frame['state']
+    return zone, frames
+
+
+@pytest.mark.parametrize('path', ['first_quote_above_pressure', 'below_to_above_pressure'])
+def test_opening_confirmation_requires_three_samples_and_preserves_the_original_receipt(path):
+    zone, frames = opening_frames(path)
+    assert not frames[0]['observations'] and not frames[1]['observations']
+    confirmation, = frames[2]['observations']
+    assert confirmation['type'] == 'pressure_breakout' and confirmation['slot_key'] == '09:50'
+    proof = confirmation['evidence']
+    assert proof['opening_path'] == path and proof['opening_sample']['slot_key'] == '09:30'
+    assert proof['opening_sample']['quote']['source_sha256'] == 'a' * 64
+    assert proof['previous_slot_key'] == '09:40' and proof['current_sample']['latest_price'] == 10.26
+    assert proof['rules_version'] == rules.VERSION and '先后未知' in proof['reason']
+    after = frames[2]['state']
+    assert after['levels'][zone['key']]['breakout_sample'] is None
+    for slot, price, status in [('10:00', 10.26, 'active'), ('10:10', 10, 'faded'),
+                                ('10:20', 10.25, 'faded'), ('10:30', 10.26, 'active')]:
+        next_frame = strict_step(zone, price, slot, after, rules_version=rules.VERSION, low=9.79)
+        assert not next_frame['observations']
+        after = next_frame['state']
+        assert after['levels'][zone['key']]['confirmations']['pressure_breakout'] == status
+    assert all(not f['observations'] for f in opening_frames(path, version=rules.V4)[1])
+
+
+@pytest.mark.parametrize('changes', [
+    {'09:30': {'valid': False}}, {'09:30': {'source_sha256': None}},
+    {'09:30': {'rules_version': rules.V4}}, {'09:30': {'context': 'another-generation'}},
+    {slot: {'open': 10.01} for slot in ('09:30', '09:40', '09:50')},
+    {slot: {'previous_close': 10.01, 'previous_close_comparison': {'published_previous_close': 10.01}}
+     for slot in ('09:30', '09:40', '09:50')},
+    {'09:40': {'turnover': None}}, {'09:50': {'average': 10000}},
+    {'09:50': {'low': 9.78}}, {'09:50': {'low': 9.85}}, {'09:50': {'high': 11}},
+])
+@pytest.mark.parametrize('path', ['first_quote_above_pressure', 'below_to_above_pressure'])
+def test_opening_confirmation_does_not_bridge_ineligible_samples_or_wait_until_a_later_slot(path, changes):
+    zone, frames = opening_frames(path, changes=changes)
+    assert not frames[-1]['observations']
+    later = strict_step(zone, 10.26, '10:00', frames[-1]['state'], rules_version=rules.VERSION, low=9.78)
+    assert not later['observations']
+
+
+def test_support_cannot_use_the_opening_pressure_path():
+    assert all(not f['observations'] for f in opening_frames('below_to_above_pressure', kind='support')[1])

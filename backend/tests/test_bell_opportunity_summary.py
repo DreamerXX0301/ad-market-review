@@ -50,7 +50,7 @@ def monitor_event(c, identifier, *, symbol=STOCK, kind='pressure_breakout', day=
     c.execute('''INSERT INTO intraday_monitor_evidence VALUES(?,?,'fixture-bell',?,? ,?,'observed',?,?)''',
               (identifier, identifier, identifier, identifier, kind, stamp, core.dumps(evidence)))
     old = c.execute('SELECT state_json FROM intraday_monitor_state WHERE instrument_id=?', (symbol,)).fetchone()
-    state = {'context': 'context', 'market_snapshot_id': 'head', 'primary_snapshot_id': 'raw', 'levels': {}}
+    state = {'version': version, 'context': 'context', 'market_snapshot_id': 'head', 'primary_snapshot_id': 'raw', 'levels': {}}
     if old:
         state.update(json.loads(old['state_json']))
     state['levels'][identifier] = {'signature': identifier, 'confirmations': {kind: status}}

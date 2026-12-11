@@ -51,8 +51,8 @@ def save_final_batch(db, status='partial'):
         (TODAY, status, core.dumps(manifest), stamp('15:00:43')))
 
 
-def record(db, identifier, symbol=STOCK, *, status='active', valid=True, time='15:00:13'):
-    monitor_event(db, identifier, symbol=symbol, status=status, stamp=stamp('09:50:23'))
+def record(db, identifier, symbol=STOCK, *, status='active', valid=True, time='15:00:13', version=None):
+    monitor_event(db, identifier, symbol=symbol, status=status, stamp=stamp('09:50:23'), version=version)
     db.execute("""UPDATE intraday_monitor_state SET slot_key=?,updated_at_ms=?,
         state_json=json_set(state_json,'$.continuity','continuous','$.slot_key',?),
         quote_json=json_set(quote_json,'$.valid',json(?),'$.received_at_ms',?)
@@ -75,12 +75,13 @@ def outcomes(client):
     return rows
 
 
-def test_close_uses_frozen_basis_for_each_valid_stock_after_publication_and_config_change(session):
+@pytest.mark.parametrize('version', monitor.CONFIRMED_VERSIONS)
+def test_close_uses_frozen_basis_for_each_valid_stock_after_publication_and_config_change(session, version):
     client, _, head = session
     with core.connect() as db:
-        record(db, 'held')
-        record(db, 'fell', OTHER, status='faded')
-        record(db, 'missing', '600003.SH', valid=False)
+        record(db, 'held', version=version)
+        record(db, 'fell', OTHER, status='faded', version=version)
+        record(db, 'missing', '600003.SH', valid=False, version=version)
         save_final_batch(db)
     expected = {'held': 'active', 'fell': 'faded', 'missing': 'pending'}
     assert outcomes(client) == expected
@@ -107,7 +108,7 @@ def test_intraday_sample_still_requires_live_settings_and_head(session, changed)
 
 @pytest.mark.parametrize('case', [
     'no_final_batch', 'failed_batch', 'unpublished_manifest', 'different_generation',
-    'different_revision', 'different_level', 'earlier_slot', 'earlier_evaluation', 'quote_after_completion',
+    'different_revision', 'different_level', 'different_rule_version', 'earlier_slot', 'earlier_evaluation', 'quote_after_completion',
 ])
 def test_close_does_not_promote_an_unverified_final_observation(session, case):
     client, _, _ = session
@@ -127,6 +128,9 @@ def test_close_does_not_promote_an_unverified_final_observation(session, case):
         if case == 'different_level':
             db.execute("UPDATE intraday_monitor_state SET state_json=json_set(state_json,"
                        "'$.levels.held.signature','other') WHERE instrument_id=?", (STOCK,))
+        if case == 'different_rule_version':
+            db.execute("UPDATE intraday_monitor_state SET state_json=json_set(state_json,'$.version',?)",
+                       (next(v for v in monitor.CONFIRMED_VERSIONS if v != monitor.RULES_VERSION),))
         if case == 'earlier_evaluation':
             db.execute("UPDATE intraday_monitor_state SET state_json=json_set(state_json,"
                        "'$.slot_key','14:50') WHERE instrument_id=?", (STOCK,))

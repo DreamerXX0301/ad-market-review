@@ -14,7 +14,9 @@ import re
 
 
 LEGACY_VERSION = 'intraday-monitor-rules-v3'
-VERSION = 'intraday-monitor-rules-v4'
+V4 = 'intraday-monitor-rules-v4'
+VERSION = 'intraday-monitor-rules-v5'
+CONFIRMED_VERSIONS = (V4, VERSION)
 CHINA = timezone(timedelta(hours=8))
 SLOTS = tuple(
     f'{minute // 60:02d}:{minute % 60:02d}'
@@ -191,9 +193,9 @@ def evaluate_snapshot(levels, quote, previous_state=None, *, trade_date, slot_ke
     A gap or buffer sample interrupts the two-slot confirmation. Earlier
     qualifying samples still count within the same day and level identity.
     """
-    if rules_version not in (LEGACY_VERSION, VERSION):
+    if rules_version not in (LEGACY_VERSION, *CONFIRMED_VERSIONS):
         raise ValueError('盘中监控规则版本不受支持')
-    strict = rules_version == VERSION
+    strict = rules_version in CONFIRMED_VERSIONS
     prior = deepcopy(previous_state) if isinstance(previous_state, dict) else _empty_state(trade_date, slot_key, rules_version)
     symbol = quote.get('instrument_id') if isinstance(quote, dict) else None
 
@@ -365,6 +367,17 @@ def evaluate_snapshot(levels, quote, previous_state=None, *, trade_date, slot_ke
             'retest_streak': retest_streak, 'emitted': old.get('emitted', []),
         }
         state['levels'][key] = current
+        opening_sample = None
+        if rules_version == VERSION and kind == 'resistance' and continuous:
+            # Carry the verified first quote only across the two opening comparisons.
+            # The cumulative low has no timestamp within a sampling interval.
+            if (slot_key == '09:40' and pressure_above and prior.get('confirmation_reason') is None
+                    and opening <= upper and quote['previous_close_comparison']['published_previous_close'] <= upper
+                    and (before == 'above' or before == 'below' and deep_after_approach)):
+                current['opening_sample'] = {'slot_key': '09:30', 'position': before, 'quote': last}
+            elif (slot_key == '09:50' and pressure_streak >= CONTINUOUS_SAMPLES and volume_pass
+                  and low == last['low_price']):
+                opening_sample = old.get('opening_sample')
         event = None
         if slot_key >= '09:50':
             if retest_streak >= CONTINUOUS_SAMPLES and rebound_pass:
@@ -372,6 +385,8 @@ def evaluate_snapshot(levels, quote, previous_state=None, *, trade_date, slot_ke
             elif (kind == 'resistance' and qualifying and not deep_after_approach and not retest_broken
                   and retest is None and pressure_streak >= CONTINUOUS_SAMPLES and volume_pass):
                 event = 'pressure_breakout'
+            elif opening_sample is not None:
+                event, qualifying = 'pressure_breakout', opening_sample
             elif (kind == 'support' and qualifying and (retest is None or retest_broken)
                   and streak >= CONTINUOUS_SAMPLES
                   and (strict or rebound_pass and above_vwap and wick is not None and wick <= .02)):
@@ -380,7 +395,7 @@ def evaluate_snapshot(levels, quote, previous_state=None, *, trade_date, slot_ke
             if event == 'support_reclaim':
                 current['support_observation'] = {'approach': qualifying, 'previous': last, 'current': sample}
                 event = None
-            if event == 'pressure_breakout' and breakout is None:
+            if event == 'pressure_breakout' and breakout is None and opening_sample is None:
                 breakout = current['breakout_sample'] = sample
             confirmations = {}
             for name, passing in (('pressure_breakout', pressure_streak >= CONTINUOUS_SAMPLES and volume_pass),
@@ -423,6 +438,13 @@ def evaluate_snapshot(levels, quote, previous_state=None, *, trade_date, slot_ke
             if strict:
                 evidence.update(confirmation='confirmed', context=context, level_signature=signature,
                                 confirmation_reason=current['confirmation_reason'])
+            if opening_sample is not None:
+                first_above = opening_sample['position'] == 'above'
+                evidence.update(
+                    opening_path='first_quote_above_pressure' if first_above else 'below_to_above_pressure',
+                    opening_sample=deepcopy(opening_sample),
+                    reason=('首档已越过压力，09:30 报价在压力区上方' if first_above else '早盘下侧转强，09:30 报价在压力区下方')
+                        + '。前收和今开均不高于上沿。09:40 和 09:50 连续两档确认，两档累计日低相同。档内高低价与越线的先后未知。')
             observations.append({
                 'instrument_id': symbol, 'trade_date': trade_date, 'slot_key': slot_key,
                 'type': event, 'phase': 'observed', 'episode': slot_key,

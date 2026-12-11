@@ -21,7 +21,7 @@ from app.services.noon_service import _configured
 from app.services.search_matching import phonetic_keys
 from app.services.intraday_monitor_capture import collect_quotes
 from app.services.intraday_monitor_rules import (
-    CONFIRMATION_TYPES, LEGACY_VERSION as LEGACY_RULES_VERSION, OPPORTUNITY_TYPES, SLOTS, TITLES, TYPES,
+    CONFIRMATION_TYPES, CONFIRMED_VERSIONS, LEGACY_VERSION as LEGACY_RULES_VERSION, OPPORTUNITY_TYPES, SLOTS, TITLES, TYPES,
     VERSION as RULES_VERSION, evaluate_snapshot, merge_observations,
 )
 from app.services.intraday_monitor_levels import (
@@ -568,12 +568,13 @@ def _signal_statuses(connection, day, at, *, states=None, confirmed_ids=None):
         states.update({event['instrument_id']: state_rows.get(event['instrument_id']) for event in events})
     proofs = {}
     for row in connection.execute(f'''SELECT event_id,proof.rule_key,
+            json_extract(proof.evidence_json,'$.evidence.rules_version') rules_version,
             json_extract(proof.evidence_json,'$.evidence.context') context,
             json_extract(proof.evidence_json,'$.evidence.level_signature') level_signature,
             json_extract(proof.evidence_json,'$.evidence.confirmation') confirmation
         FROM (SELECT event_id FROM intraday_monitor_event WHERE {where}) e
         JOIN intraday_monitor_evidence proof USING(event_id)
-        WHERE json_extract(proof.evidence_json,'$.evidence.rules_version')=?''', (*args, RULES_VERSION)):
+        WHERE json_extract(proof.evidence_json,'$.evidence.rules_version') IN (?,?)''', (*args, *CONFIRMED_VERSIONS)):
         proofs.setdefault(row['event_id'], []).append(row)
     # Once the final capture window has ended, today's published daily bars and
     # monitoring settings may already describe the next session's inputs.
@@ -641,7 +642,8 @@ def _signal_statuses(connection, day, at, *, states=None, confirmed_ids=None):
                 level_reason = None
                 for proof in confirmed:
                     level = state.get('levels', {}).get(proof['rule_key'], {})
-                    if proof['context'] == state.get('context') and proof['level_signature'] == level.get('signature'):
+                    if (proof['rules_version'] == state.get('version') and proof['context'] == state.get('context')
+                            and proof['level_signature'] == level.get('signature')):
                         results.append(level.get('confirmations', {}).get(event['type']))
                         level_reason = level_reason or level.get('confirmation_reason')
                 if past_close and (today or final_batch or row['slot_key'] == SLOTS[-1]):
@@ -1178,12 +1180,18 @@ def tick_automatic(*, at=None, monotonic=None):
         key = f'intraday-monitor:{day}:{slot["key"]}'
         if connection.execute('SELECT 1 FROM job WHERE request_key=?', (key,)).fetchone():
             return None
+        # All slots share the day's single baseline and latest-state row per stock.
+        # A running session must finish on its original rules after an upgrade.
+        first_batch = connection.execute('''SELECT coalesce(json_extract(j.parameters_json,'$.rules_version'),?)
+            FROM intraday_monitor_batch b JOIN job j USING(job_id)
+            WHERE b.trade_date=? ORDER BY b.slot_key LIMIT 1''', (LEGACY_RULES_VERSION, day)).fetchone()
+        day_rules_version = first_batch[0] if first_batch else RULES_VERSION
         batch_id, job_id = new_id('monitor'), new_id('job')
         params = {'operation': OPERATION, 'version': VERSION, 'batch_id': batch_id, 'date': day,
                   'slot_key': slot['key'], 'scheduled_at': slot['scheduled_at'].isoformat(),
                   'deadline_at': slot['deadline_at'].isoformat(), 'config': config, 'head': head,
                   'calendar_sha256': calendar['source_sha256'], 'universe': universe, 'lines': lines,
-                  'core_plan_version': CORE_PLAN_VERSION, 'automatic_rules': rules, 'rules_version': RULES_VERSION,
+                  'core_plan_version': CORE_PLAN_VERSION, 'automatic_rules': rules, 'rules_version': day_rules_version,
                   'universe_signature': _signature(universe, lines, rules, core_plan=True)}
         connection.execute('''INSERT INTO job(job_id,request_key,logical_key,kind,target_date,requested_by,
             parameters_json,parameters_hash,status,planned_batches,created_at_ms)
@@ -1228,14 +1236,15 @@ def _persist_observation(connection, observation, batch_id, stock, quote):
     if kind not in OPPORTUNITY_TYPES:
         return None
     sources = observation['sources']
-    current = sources[0].get('evidence', {}).get('rules_version') == RULES_VERSION
+    rules_version = sources[0].get('evidence', {}).get('rules_version')
+    current = rules_version in CONFIRMED_VERSIONS
     if current:
         keys = {row[0] for row in connection.execute("""SELECT proof.rule_key
             FROM intraday_monitor_event e JOIN intraday_monitor_evidence proof USING(event_id)
             WHERE e.instrument_id=? AND e.trade_date=? AND e.type=?
             AND json_extract(proof.evidence_json,'$.evidence.rules_version')=?
             AND json_extract(proof.evidence_json,'$.evidence.context')=?""",
-            (symbol, day, kind, RULES_VERSION, sources[0]['evidence']['context']))}
+            (symbol, day, kind, rules_version, sources[0]['evidence']['context']))}
         sources = [source for source in sources if source['rule_key'] not in keys]
         if not sources:
             return None
@@ -1260,7 +1269,7 @@ def _persist_observation(connection, observation, batch_id, stock, quote):
          stamp, stamp, stamp, quote['latest_price'], quote.get('change_pct')))
     for original in sources:
         episode = f'{day}:{symbol}:{original["episode"]}'
-        source = {**original, 'episode': f'{episode}:{RULES_VERSION}' if current else episode,
+        source = {**original, 'episode': f'{episode}:{rules_version}' if current else episode,
                   'sampling_only': True, 'batch_id': batch_id, 'change_pct': quote.get('change_pct')}
         connection.execute("""INSERT INTO intraday_monitor_evidence(receipt_id,event_id,batch_id,rule_key,
             episode,type,phase,observed_at_ms,evidence_json) VALUES(?,?,?,?,?,?,?,?,?)""",
@@ -1281,7 +1290,7 @@ def execute_capture(job):
     rules_version = parameters.get('rules_version', LEGACY_RULES_VERSION)
     if (parameters.get('operation') != OPERATION or parameters.get('version') != VERSION
             or parameters.get('core_plan_version') not in (None, CORE_PLAN_VERSION)
-            or rules_version not in (LEGACY_RULES_VERSION, RULES_VERSION)):
+            or rules_version not in (LEGACY_RULES_VERSION, *CONFIRMED_VERSIONS)):
         raise ValueError('盘中监控任务操作或冻结版本不受支持')
     batch_id, day = parameters['batch_id'], parameters['date']
     try:
@@ -1396,7 +1405,7 @@ def execute_capture(job):
             symbol = stock['instrument_id']
             quote = comparable_quote(result['quotes_by_id'][symbol], cached[symbol])
             symbol_actions = actions.get(symbol) if isinstance(actions, dict) else None
-            if rules_version == RULES_VERSION and any(event.get('date') == day for event in symbol_actions or ()):
+            if rules_version in CONFIRMED_VERSIONS and any(event.get('date') == day for event in symbol_actions or ()):
                 quote = {**quote, 'valid': False, 'reason': '观察日存在已知公司行动，暂停原价比较'}
             setup = setups[symbol]
             levels = prepared[symbol]
@@ -1411,8 +1420,8 @@ def execute_capture(job):
                                           slot_key=parameters['slot_key'], setup_stage=setup['setup_stage'],
                                           prev_5d_avg_volume=cached[symbol].get('prev_5d_avg_volume'),
                                           ma10=cached[symbol].get('ma10'), rules_version=rules_version,
-                                          context=_confirmation_context(parameters, symbol) if rules_version == RULES_VERSION else None)
-            if rules_version == RULES_VERSION and evaluated['state'].get('continuity') != 'interrupted':
+                                          context=_confirmation_context(parameters, symbol) if rules_version in CONFIRMED_VERSIONS else None)
+            if rules_version in CONFIRMED_VERSIONS and evaluated['state'].get('continuity') != 'interrupted':
                 evaluated['state'].update({key: parameters['head'][key] for key in ('market_snapshot_id', 'primary_snapshot_id')})
             if evaluated['unknowns']:
                 reasons = [item.get('reason', '盘中规则状态待核验') for item in evaluated['unknowns']]

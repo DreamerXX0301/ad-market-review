@@ -454,7 +454,8 @@ def test_scope_change_while_response_returns_cannot_commit_frozen_old_universe(m
     assert not list(core.raw_dir().glob('intraday-monitor/**/*.json.gz'))
 
 
-def test_worker_confirms_once_and_weakness_and_later_recross_leave_read_card_unchanged(monitored, monkeypatch):
+@pytest.mark.parametrize('rules_version', service.CONFIRMED_VERSIONS)
+def test_worker_confirms_once_and_weakness_and_later_recross_leave_read_card_unchanged(monitored, monkeypatch, rules_version):
     env = monitored
     original_instruments = env.market.instruments
 
@@ -469,7 +470,10 @@ def test_worker_confirms_once_and_weakness_and_later_recross_leave_read_card_unc
     add_line(env, zone['upper'])
     enable(env, setup_modes=[])
     preserved = {table: count(table) for table in ('tracking_round', 'line_alert_event', 'automatic_price_alert_event')}
-    _, seeded = run_slot(env, '09:30:05', zone['lower'] - .5)
+    # Upgrading after the first frozen slot must keep the day's evidence comparable.
+    with monkeypatch.context() as first_release:
+        first_release.setattr(service, 'RULES_VERSION', rules_version)
+        _, seeded = run_slot(env, '09:30:05', zone['lower'] - .5)
     assert seeded['event_count'] == 0 and seeded['valid_count'] == 1
     seed_revision = env.client.get(BASE + '/revision').json()
     assert seed_revision['date'] == env.day
@@ -477,7 +481,7 @@ def test_worker_confirms_once_and_weakness_and_later_recross_leave_read_card_unc
     _, pulse = run_slot(env, '09:40:05', zone['upper'] + .5)
     assert pulse['event_count'] == 0
     job, breakout = run_slot(env, '09:50:05', zone['upper'] + .7)
-    assert json.loads(job['parameters_json'])['rules_version'] == service.RULES_VERSION
+    assert json.loads(job['parameters_json'])['rules_version'] == rules_version
     events = env.client.get(BASE + '/events').json()
     assert events['date'] == env.day and events['chart_as_of'] == env.market.entry
     assert events['total'] == events['unread_count'] == 1
@@ -495,7 +499,7 @@ def test_worker_confirms_once_and_weakness_and_later_recross_leave_read_card_unc
     assert event['phase'] == 'observed' and event['confirmed_at_ms'] == event['first_seen_at_ms']
     assert event['volume_pace'] == 'pace_matched'
     evidence = event['sources'][0]['evidence']
-    assert evidence['rules_version'] == service.RULES_VERSION
+    assert evidence['rules_version'] == rules_version
     assert evidence['prev_5d_avg_volume'] and evidence['elapsed_ratio'] == 20 / 240
     assert evidence['ma10'] == initial['ma10']
     assert breakout['event_count'] == 1
@@ -550,6 +554,40 @@ def test_worker_confirms_once_and_weakness_and_later_recross_leave_read_card_unc
             assert sha256(canonical(source['payload'])).hexdigest() == source['sha256']
     summary = env.client.get(BASE + '/summary').json()
     assert summary['date'] == env.day and summary['chart_as_of'] == env.market.entry
+
+
+@pytest.mark.parametrize('path', ['first_quote_above_pressure', 'below_to_above_pressure'])
+def test_opening_breakout_keeps_one_read_card_and_both_line_receipts_on_recovery(monitored, path):
+    env = monitored
+    previous = env.market.bars(SYMBOL, env.market.entry)[-1]['close']
+    pressure = previous + .20
+    for line in ('opening-line-one', 'opening-line-two'):
+        add_line(env, pressure, identifier=line)
+    enable(env, automatic_enabled=False)
+    first_price = pressure + .70 if path == 'first_quote_above_pressure' else previous - .20
+    low = min(first_price, previous) - .20
+    for index, (slot, price) in enumerate([('09:30', first_price), ('09:40', pressure + .80),
+                                          ('09:50', pressure + .90)]):
+        volume = (index + 1) * 1000
+        env.source.samples[slot] = {'low_price': low - (.1 if index else 0), 'volume': volume, 'turnover': volume * price}
+        _, batch = run_slot(env, slot + ':05', price)
+        assert batch['event_count'] == int(slot == '09:50')
+    event, = env.client.get(BASE + '/events?scope=day&type=active_strength').json()['items']
+    proofs = [src['evidence'] for src in event['sources']]
+    assert len(proofs) == 2 and all(proof['opening_path'] == path and proof['reason'] for proof in proofs)
+    read = env.client.post(BASE + '/events/read', json={
+        'event_ids': [event['event_id']], 'expected_last_seen_at_ms': {event['event_id']: event['last_seen_at_ms']}})
+    assert read.status_code == 200 and read.json()['updated'] == 1
+    for index, (slot, price) in enumerate([('10:00', pressure), ('10:10', pressure + .80), ('10:20', pressure + .90)]):
+        volume = (4 + index) * 1000
+        env.source.samples[slot] = {'low_price': low - .1, 'volume': volume, 'turnover': volume * price}
+        _, batch = run_slot(env, slot + ':05', price)
+        assert batch['event_count'] == 0
+        summary = env.client.get(BASE + '/summary?type=active_strength').json()
+        assert summary['stock_total'] == int(slot == '10:20') and summary['unread_count'] == 0
+    final, = env.client.get(BASE + '/events?scope=day').json()['items']
+    assert final['event_id'] == event['event_id'] and final['sources'] == event['sources']
+    assert final['last_seen_at_ms'] == event['last_seen_at_ms'] and not final['unread']
 
 
 def test_berry_genetics_replay_does_not_create_a_pressure_breakout_card(monitored, monkeypatch):

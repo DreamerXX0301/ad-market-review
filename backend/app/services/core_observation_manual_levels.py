@@ -9,7 +9,7 @@ from app.core import digest, dumps, published_dir
 from app.services.chart_read_cache import ChartReadCache
 from app.services.intraday_close import MAX_ACTIONS, _action_days, _prices
 from app.services.intraday_monitor_levels import automatic_baseline
-from app.services.intraday_monitor_rules import VERSION as RULES_VERSION
+from app.services.intraday_monitor_rules import CONFIRMED_VERSIONS
 from app.services.noon_collection import CHINA, finite
 from app.services.noon_prior_events import _file, _json, MAX_MANIFEST
 
@@ -36,7 +36,7 @@ def receipt_input(connection, day, slot, row, batches):
                   or digest(params) == row['parameters_hash'])
     if (not valid_hash or params.get('operation') != 'intraday_monitor'
             or params.get('batch_id') != row['batch_id'] or params.get('date') != day or params.get('slot_key') != slot
-            or manifest.get('publication_state') != 'published' or params.get('rules_version') != RULES_VERSION
+            or manifest.get('publication_state') != 'published' or params.get('rules_version') not in CONFIRMED_VERSIONS
             or not params.get('config', {}).get('automatic_enabled') or not isinstance(dates, list)
             or not 2 <= len(dates) <= 15000 or not all(isinstance(d, str) for d in dates)
             or dates != sorted(set(dates)) or day not in dates or dates.index(day) == 0
@@ -51,15 +51,16 @@ def receipt_input(connection, day, slot, row, batches):
         return None
     cache = {r['instrument_id']: json.loads(r['baseline_json']) for r in connection.execute("""
         SELECT instrument_id,baseline_json FROM intraday_monitor_baseline
-        WHERE trade_date=? AND market_snapshot_id=? AND instrument_id IN (SELECT value FROM json_each(?))""",
-        (day, generation, dumps(sorted(universe))))}
+        WHERE trade_date=? AND market_snapshot_id=? AND instrument_id IN (SELECT value FROM json_each(?))
+        AND json_extract(baseline_json,'$.rules_version')=?""",
+        (day, generation, dumps(sorted(universe)), params['rules_version']))}
     rules = params.get('automatic_rules', {})
     return dict(day=day, head=head, dates=dates, batch=row['batch_id'], rules={s: rules.get(s) for s in cache},
                 revision=params['config'].get('revision'), saved=cache)
 
 
 def _checked_levels(saved, replay, rule):
-    if (saved.get('configuration_signature') != digest(rule) or saved.get('rules_version') != RULES_VERSION
+    if (saved.get('configuration_signature') != digest(rule) or saved.get('rules_version') not in CONFIRMED_VERSIONS
             or any(saved.get(k) != replay[k] for k in ('baseline_date','snapshot_id','instrument_id','previous_close'))):
         return []
     matches = []

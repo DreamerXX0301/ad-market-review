@@ -502,6 +502,28 @@ function sourceName(source: Row) {
       : "价位依据";
 }
 
+function OpeningConfirmation({ evidence }: { evidence: Row }) {
+  const first = evidence.opening_sample;
+  if (
+    first?.slot_key !== "09:30" ||
+    !["first_quote_above_pressure", "below_to_above_pressure"].includes(
+      evidence.opening_path,
+    )
+  ) {
+    return null;
+  }
+  return (
+    <span>
+      {first.slot_key} 首档 {num(first.quote?.latest_price, 2)} 元
+      {" · "}
+      {evidence.previous_slot_key} 复核{" "}
+      {num(evidence.previous_sample?.latest_price, 2)} 元
+      {" · "}
+      09:50 确认 {num(evidence.current_sample?.latest_price, 2)} 元
+    </span>
+  );
+}
+
 function Evidence({ event }: { event: Row }) {
   const sources: Row[] = Array.isArray(event.sources) ? event.sources : [];
   return (
@@ -570,6 +592,9 @@ function Evidence({ event }: { event: Row }) {
                     : source.evidence.upper_wick_ratio * 100,
                 )}
               </span>
+            )}
+            {source.evidence?.opening_path && (
+              <OpeningConfirmation evidence={source.evidence} />
             )}
             {typeof source.evidence?.reason === "string" && (
               <p>{source.evidence.reason}</p>
