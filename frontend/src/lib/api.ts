@@ -43,7 +43,7 @@ let historicalWarmRevision = 0;
 let historicalPrefetchRunning = false;
 
 export function firstGainersReadPath(day: string) {
-  return `/market/gainers?date=${day}&page=1&page_size=25&query=&sort_by=change_30d_pct&sort_order=desc&top_n=100`;
+  return `/market/gainers?date=${day}&page=1&page_size=25&query=&sort_by=change_30d_pct&sort_order=desc&top_n=100&gainers_view=table`;
 }
 
 export const sectorActivitySessions = 10;

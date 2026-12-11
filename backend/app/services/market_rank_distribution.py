@@ -228,6 +228,21 @@ def ranking_distribution(market, status, reference, day, ranked, *, connection_f
     return rows, distribution
 
 
+def table_rank_rows(rows):
+    """Keep per-stock classification labels without repeating member lists."""
+    return [
+        {**row, **{
+            field: [
+                {key: value for key, value in tag.items() if key != 'instrument_ids'}
+                if isinstance(tag, dict) and 'instrument_ids' in tag else tag
+                for tag in row[field]
+            ]
+            for field in ('topics', 'industries') if isinstance(row.get(field), list)
+        }}
+        for row in rows
+    ]
+
+
 def classification_lookup(market, status, reference, day, ranked, *, mode, query, connection_factory=None):
     """Match dated classifications against the same original ranked sample."""
     sample = _rank_sample(ranked)

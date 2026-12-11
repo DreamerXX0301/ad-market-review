@@ -88,6 +88,10 @@ import type { MarketSort } from "./marketPresentation";
 import AIEntry from "../ai/AIEntry";
 import GainerDistribution from "./GainerDistribution";
 import {
+  applyGainersFirstPageScope,
+  sharedGainersFirstPage,
+} from "./gainersFirstPage";
+import {
   RecentLimitCell,
   YearLimitCountCell,
 } from "../topics/MemberHistoryCells";
@@ -818,21 +822,26 @@ export function MarketPage({
   };
   const firstGainersPage =
     isGainers &&
-    gainerPage === 1 &&
-    gainerTopN === 100 &&
-    !gainerUnranked &&
-    !gainerQuery &&
-    !columnSort;
+    sharedGainersFirstPage(
+      gainerPage,
+      gainerTopN,
+      gainerUnranked,
+      gainerQuery,
+      gainerSort,
+    );
   const path =
     date && firstGainersPage
       ? firstGainersReadPath(date)
       : date && route === "sectors"
         ? sectorBoardReadPath(date)
         : date && route !== "abnormal"
-          ? `/market/${route}?date=${date}${!isGainers ? "&limit=1000" : ""}${isGainers ? "&page=" + gainerPage + "&page_size=25&query=" + encodeURIComponent(gainerQuery) + "&sort_by=" + gainerSort.key + "&sort_order=" + gainerSort.order + (gainerUnranked ? "&rank_state=unranked" : gainerTopN == null || gainerQuery ? "" : "&top_n=" + gainerTopN) : ""}`
+          ? `/market/${route}?date=${date}${!isGainers ? "&limit=1000" : ""}${isGainers ? "&page=" + gainerPage + "&page_size=25&query=" + encodeURIComponent(gainerQuery) + "&sort_by=" + gainerSort.key + "&sort_order=" + gainerSort.order + (gainerUnranked ? "&rank_state=unranked" : gainerTopN == null || gainerQuery ? "" : "&top_n=" + gainerTopN) + "&gainers_view=table" : ""}`
           : null;
   const result = useApi<Row>(path);
-  const data = result.data;
+  const data: Row | null =
+    firstGainersPage && gainerTopN !== null
+      ? applyGainersFirstPageScope(result.data, gainerTopN)
+      : result.data;
   const primarySettled =
     (firstGainersPage || ["emotion", "ladder", "sectors"].includes(route)) &&
     !filter &&

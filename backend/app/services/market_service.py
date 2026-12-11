@@ -270,7 +270,7 @@ def _sectors_from_panel(market, status, day, reference, indexed, *, evidence=Non
 
 @supplement_reader
 def market_page(kind, day=None, limit=100, *, query="", page=1, page_size=None, sort_by=None, sort_order="desc", top_n=None, monitor_scope='historical', rank_state='all', market=None, supplement_dates=None, gainers_lookup=None,
-                include_latest_classification_reference=False, summary_only=False, sector_activity_sessions=None, fuzzy_query=False):
+                include_latest_classification_reference=False, summary_only=False, sector_activity_sessions=None, fuzzy_query=False, compact_gainers=False):
     if rank_state not in ('all', 'unranked') or (rank_state != 'all' and kind != 'gainers'):
         raise HTTPException(422, '未排名范围仅支持近30日涨幅榜')
     if rank_state == 'unranked' and top_n is not None:
@@ -497,6 +497,9 @@ def market_page(kind, day=None, limit=100, *, query="", page=1, page_size=None, 
             and callable(getattr(market, 'history_for_instruments', None))):
         from app.services.stock_board_presentation import decorate_board_collections
         base['items'] = decorate_board_collections(market, status, day, reference, {'items': base['items']})['items']
+    if kind == 'gainers' and compact_gainers:
+        from app.services.market_rank_distribution import table_rank_rows
+        base['items'] = table_rank_rows(base['items'])
     return json_clean(base)
 
 

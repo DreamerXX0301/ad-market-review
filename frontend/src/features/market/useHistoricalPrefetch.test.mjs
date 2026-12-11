@@ -40,7 +40,7 @@ const { previousPublishedDays, outsideAuctionWindow, marketPrimaryReadPath, same
             export const subscribeReadChanges=(callback)=>{globalThis.prefetchFixture.change=callback;return()=>{globalThis.prefetchFixture.change=null;};};
             export const usePageActive=()=>globalThis.prefetchFixture.active;
             export const sectorBoardReadPath=(day)=>'/market/sectors?date='+day+'&limit=1000&sector_activity_sessions=10';
-            export const firstGainersReadPath=(day)=>'/market/gainers?date='+day+'&page=1&page_size=25&query=&sort_by=change_30d_pct&sort_order=desc&top_n=100';`,
+            export const firstGainersReadPath=(day)=>'/market/gainers?date='+day+'&page=1&page_size=25&query=&sort_by=change_30d_pct&sort_order=desc&top_n=100&gainers_view=table';`,
           ),
         ),
       ),
@@ -92,7 +92,7 @@ assert.deepEqual(currentPaths, [
   "/market/sectors?date=2026-11-10&limit=1000&sector_activity_sessions=10",
   "/market/ladder?date=2026-11-10&limit=1000",
   "/market/dragon-tiger?date=2026-11-10",
-  "/market/gainers?date=2026-11-10&page=1&page_size=25&query=&sort_by=change_30d_pct&sort_order=desc&top_n=100",
+  "/market/gainers?date=2026-11-10&page=1&page_size=25&query=&sort_by=change_30d_pct&sort_order=desc&top_n=100&gainers_view=table",
   "/market/abnormal?monitor_scope=latest&limit=1000&date=2026-11-10",
 ]);
 const liveRoutes = new Set(["auction", "intraday", "noon", "news-events"]);

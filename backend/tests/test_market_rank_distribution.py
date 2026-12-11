@@ -68,6 +68,28 @@ def test_actual_denominator_dedup_per_stock_and_cross_category_overlap():
     assert ranks == original
 
 
+def test_gainers_table_view_keeps_dated_labels_and_only_omits_member_arrays(monkeypatch, rank_scope):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    tags = [tag('sample', '历史分类', ['000001.SH', '000002.SH'], 'industry', observed=OLD)]
+    monkeypatch.setattr(service, 'panel', lambda day, **_: (
+        object(), {'snapshot_id': 'fixture', 'data_end': OLD}, day, {'topics': tags}, []))
+    app = FastAPI()
+    app.include_router(router)
+    client = TestClient(app)
+    query = {'date': OLD, 'query': '历史分类', 'page': 2, 'page_size': 1,
+             'top_n': 300, 'sort_by': 'change_30d_pct', 'sort_order': 'desc'}
+    full = client.get('/api/v1/market/gainers', params=query).json()
+    compact = client.get('/api/v1/market/gainers', params={**query, 'gainers_view': 'table'}).json()
+    assert full['total'] == compact['total'] == 2
+    assert compact['items'][0]['rank'] == 2
+    for field in ('topics', 'industries'):
+        expected = full['items'][0][field][0]
+        assert expected.pop('instrument_ids') == ['000001.SH', '000002.SH']
+    assert compact == full
+    assert tags[0]['instrument_ids'] == ['000001.SH', '000002.SH']
+
+
 def test_unknown_dates_kinds_and_future_members_are_not_filled_as_known():
     refs = [tag('future', '未来分类', ['000001.SH'], observed='2026-11-03'),
             tag('no-date', '无日期分类', ['000001.SH'], observed=None),
