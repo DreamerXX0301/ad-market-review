@@ -50,7 +50,20 @@ import {
 } from "./mainlineEvidence";
 import ReplayLink from "./DeskReplay";
 import type { SortDirection, SortField } from "./tableOrder";
+import {
+  coverageText,
+  eventBound,
+  observationAt,
+  roundDefaults as defaults,
+  roundPath,
+  sameReceipt,
+  stockCount,
+  validRounds,
+  type RoundSettings as Settings,
+} from "./deskEvidenceData";
+import { isCalendarDate } from "../../components/marketDate";
 import "./DeskMainline.css";
+import "./DeskRound.css";
 
 const filters = [
   ["all", "全部事件"],
@@ -118,7 +131,7 @@ const category = (at: Parameters<typeof samePoint>[0], point: Point) =>
       ? "日内回看"
       : "历史记录";
 const excess = (v?: number | null) =>
-  v != null ? (
+  v != null && Number.isFinite(v) ? (
     <span className={v > 0 ? "up" : v < 0 ? "dn" : "flat"}>
       {v > 0 ? "+" : ""}
       {num(v)}
@@ -129,20 +142,11 @@ const excess = (v?: number | null) =>
 const label = (m: Detail["members"][number], d: Detail) =>
   (responseLabels[m.role] || "角色待核") +
   (d.round.core?.includes(m.instrument_id) ? " · 跟踪股" : "");
-const defaults = {
-  q: "",
-  only: "all",
-  order: "native",
-  direction: "desc" as SortDirection,
-  mp: 0,
-  ap: 0,
-  events: "all",
-  ep: 0,
-};
-type Settings = typeof defaults;
 type Props = {
   link: EventLink;
   bound: boolean;
+  /** When drilling into an adjacent frame, also bind its precise observation and availability. */
+  expectedPoint?: Point;
   overview?: Overview | null;
   name?: string;
   close: () => void;
@@ -154,10 +158,16 @@ export function roundMatches(
   l: EventLink,
   settings: Settings,
   page: number,
+  expected?: Point,
 ) {
   if (
     !d ||
     !onPoint(d.point, l) ||
+    (expected && !sameReceipt(d.point, expected)) ||
+    !d.direction?.topic ||
+    (d.rounds !== undefined && !validRounds(d)) ||
+    !Array.isArray(d.members) ||
+    !Array.isArray(d.events) ||
     d.direction.topic.key !== l.topic ||
     (l.round && d.direction.round_id !== l.round) ||
     d.page !== page + 1 ||
@@ -174,15 +184,88 @@ export function roundMatches(
     within(d.evidence_point, d.point) &&
     d.members.every(
       (m) =>
-        within(m.last_at, d.evidence_point) &&
+        within(m?.last_at, d.evidence_point) &&
         (!m.first_at || within(m.first_at, m.last_at)) &&
         (!m.proofs || m.proofs.every((r) => within(r.at, m.last_at))),
     ) &&
-    d.events.every((e) => within(e.at, d.point))
+    d.events.every((e) => !!e && eventBound(e, d.evidence_point))
   );
 }
 
-function Events({
+type RoundEvent = Detail["events"][number];
+function EventLine({
+  event: e,
+  names,
+}: {
+  event: RoundEvent;
+  names: Detail["event_names"];
+}) {
+  const a = e.evidence;
+  const risk = a?.reason && riskLabels[a.reason];
+  return (
+    <div className="dr-event">
+      <div className="dr-event-title">
+        <span
+          className={
+            "tag" +
+            (["leader_risk", "divergence", "retreat"].includes(e.type)
+              ? " amber"
+              : "")
+          }
+        >
+          {changes[e.type] || "待复核"}
+        </span>
+        {e.instrument_id && (
+          <RoundStock
+            at={e.at}
+            id={e.instrument_id}
+            name={names?.[e.instrument_id] || e.instrument_id}
+          />
+        )}
+      </div>
+      <div className="dr-event-values">
+        {risk && <span>{risk}</span>}
+        {a?.change_pct != null && (
+          <span>
+            当时涨跌幅 <Change value={a.change_pct} />
+          </span>
+        )}
+        {a?.market_excess_pct != null && (
+          <span>相对市场 {excess(a.market_excess_pct)} 个百分点</span>
+        )}
+        {a?.independent && (
+          <span>
+            独立响应 <b>{stockCount(a.independent.length)}</b>
+          </span>
+        )}
+        {(a?.independent || a?.median_excess != null) && (
+          <span>
+            中位超额{" "}
+            {a?.median_excess == null ? (
+              "待核"
+            ) : (
+              <>{excess(a.median_excess)} 个百分点</>
+            )}
+          </span>
+        )}
+        {e.previous && (
+          <span>原跟踪股 {names?.[e.previous] || e.previous}</span>
+        )}
+        {e.reason && <span>{exits[e.reason] || e.reason}</span>}
+        {e.first_weak_close && e.first_weak_close < e.at.date && (
+          <span>前次弱收盘 {e.first_weak_close}</span>
+        )}
+        {a?.price != null && <span>价格 {num(a.price)}</span>}
+        {a?.ma10 != null && <span>MA10 {num(a.ma10)}</span>}
+        {a?.same_slot_ratio != null && (
+          <span>同档量比 {num(a.same_slot_ratio)}</span>
+        )}
+      </div>
+    </div>
+  );
+}
+
+export function Events({
   detail: d,
   settings: s,
   update,
@@ -192,144 +275,99 @@ function Events({
   update: (s: Partial<Settings>) => void;
 }) {
   const groups = new Map<string, Detail["events"]>();
-  d.events.forEach((e) => {
-    const id = e.at.snapshot_id;
+  for (const e of d.events) {
+    const id = [e.at.date, e.at.slot, e.at.snapshot_id].join("/");
     if (!groups.has(id)) groups.set(id, []);
     groups.get(id)!.push(e);
-  });
+  }
   const pages = Math.ceil(d.event_slot_count / d.event_slot_limit);
   return (
     <>
-      <div className="spread ec-list-heading">
-        <Seg
-          label="事件筛选"
-          items={filters}
-          value={s.events}
-          onChange={(events) => update({ events, ep: 0 })}
-        />
+      <div className="dr-event-info">
+        <span className="meta">
+          {integer(d.event_slot_count)} 个事件档位 ·
+          同档合并，按发生时留存的数值展示
+          {pages > 1 && " · 每页最多 " + d.event_slot_limit + " 档"}
+        </span>
         {pages > 1 && (
           <Pager total={pages} page={s.ep} onChange={(ep) => update({ ep })} />
         )}
       </div>
-      <div className="meta">
-        {integer(d.event_slot_count)} 个事件档位，每页最多 {d.event_slot_limit}{" "}
-        档，同档事件合并。下列数值均为事件发生时留存。
-      </div>
       {groups.size ? (
-        <div className="ec-evs">
+        <ol className="ec-evs dr-timeline" aria-label="本轮事件，最近在前">
           {[...groups].map(([id, group]) => {
             const at = group[0].at;
+            const historical = at.date !== d.point.date;
+            const current = samePoint(at, d.point);
             return (
-              <div
+              <li
                 key={id}
                 className={
                   "ec-entry " +
-                  (samePoint(at, d.point)
-                    ? "current"
-                    : at.date === d.point.date
-                      ? "early"
-                      : "prior")
+                  (current ? "current" : historical ? "prior" : "early")
                 }
               >
-                <div className="spread">
+                <div className="dr-time">
                   <b>
-                    {at.date}　{stageLabel(at.slot)}
+                    {historical && at.date + " "}
+                    {stageLabel(at.slot)}
                   </b>
                   <span className="meta">
                     {category(at, d.point)} · {time(at)} 可知
                   </span>
                 </div>
-                {group.map((e, i) => {
-                  const a = e.evidence;
-                  const risk = a?.reason && riskLabels[a.reason];
-                  return (
-                    <div key={i} className="read-key">
-                      <span>
-                        <span
-                          className={
-                            "tag" + (e.type === "leader_risk" ? " amber" : "")
-                          }
-                        >
-                          {changes[e.type] || "待复核"}
-                        </span>
-                        {e.instrument_id &&
-                          "　" +
-                            (d.event_names?.[e.instrument_id] ||
-                              e.instrument_id)}
-                      </span>
-                      <span>
-                        {risk && risk + "　"}
-                        {a?.change_pct != null && (
-                          <Change value={a.change_pct} />
-                        )}
-                        {a?.market_excess_pct != null && (
-                          <> · 超市场 {excess(a.market_excess_pct)} 个百分点</>
-                        )}
-                        {a?.independent && (
-                          <>
-                            独立响应 {integer(a.independent.length)} 只 ·
-                            中位超额 {excess(a.median_excess)} 个百分点
-                          </>
-                        )}
-                        {e.previous &&
-                          "　原跟踪股 " +
-                            (d.event_names?.[e.previous] || e.previous)}
-                        {e.reason && "　" + (exits[e.reason] || e.reason)}
-                        {e.first_weak_close &&
-                          "　前次弱收盘 " + e.first_weak_close}
-                        {a?.price != null && "　价格 " + num(a.price)}
-                        {a?.ma10 != null && "　MA10 " + num(a.ma10)}
-                        {a?.same_slot_ratio != null &&
-                          "　同档量比 " + num(a.same_slot_ratio)}
-                      </span>
-                    </div>
-                  );
-                })}
-              </div>
+                <div className="dr-event-group">
+                  {group.map((e, i) => (
+                    <EventLine key={i} event={e} names={d.event_names} />
+                  ))}
+                </div>
+              </li>
             );
           })}
-        </div>
+        </ol>
       ) : (
-        <Note>没有该类事件，可切换其他筛选条件或查看其他轮次。</Note>
+        <Note>
+          {s.events === "all"
+            ? "本轮截至所选档位未留存事件。"
+            : "没有该类事件，可切换其他筛选条件或查看其他轮次。"}
+        </Note>
       )}
     </>
   );
 }
-function MemberName({ member: m }: { member: Detail["members"][number] }) {
+
+function RoundStock({ at, id, name }: { at: Point; id: string; name: string }) {
   const session = useContext(DeskSessionContext);
-  const day = m.last_at.date;
+  if (at.slot !== "close")
+    return <ReplayLink point={at} id={id} name={name} compact />;
+  const day = at.date;
+  if (!session?.dates.includes(day)) return <span>{name}</span>;
+  return (
+    <button
+      type="button"
+      className="link ink"
+      title={"另看 " + day + " 收盘资料"}
+      onClick={() =>
+        session.onChart(id, day, {
+          scopeKey: "round/" + at.snapshot_id,
+          source: "market",
+          entry: "profile",
+          label: name + " · " + stamp(at),
+          items: [{ id, name }],
+          asOf: day,
+          maxChartDate: day,
+        })
+      }
+    >
+      {name}
+      <ArrowUpRight size={13} aria-hidden />
+    </button>
+  );
+}
+function MemberName({ member: m }: { member: Detail["members"][number] }) {
   return (
     <div className="ml-round-name">
-      {m.last_at.slot !== "close" ? (
-        <ReplayLink
-          point={m.last_at}
-          id={m.instrument_id}
-          name={m.name}
-          compact
-        />
-      ) : session?.dates.includes(day) ? (
-        <button
-          type="button"
-          className="link ink"
-          title={"另看 " + day + " 收盘资料"}
-          onClick={() =>
-            session.onChart(m.instrument_id, day, {
-              scopeKey: "round/" + m.last_at.snapshot_id,
-              source: "market",
-              entry: "profile",
-              label: m.name + " · " + stamp(m.last_at),
-              items: [{ id: m.instrument_id, name: m.name }],
-              asOf: day,
-              maxChartDate: day,
-            })
-          }
-        >
-          {m.name}
-          <ArrowUpRight size={13} />
-        </button>
-      ) : (
-        m.name
-      )}
+      <RoundStock at={m.last_at} id={m.instrument_id} name={m.name} />
       <br />
       <small className="mono muted">{m.instrument_id}</small>
     </div>
@@ -473,7 +511,9 @@ export function People({
                     </details>
                   ) : null}
                 </>,
-                <span title={when(m.first_at)}>{stamp(m.first_at)}</span>,
+                <span title={when(m.first_at)}>
+                  {m.first_at ? stamp(m.first_at) : "待核"}
+                </span>,
                 <span title={when(m.last_at)}>
                   {stamp(m.last_at)}
                   <br />
@@ -508,7 +548,7 @@ export function People({
     </>
   );
 }
-function RoundFacts({
+export function RoundFacts({
   d,
   focus,
   board,
@@ -517,78 +557,95 @@ function RoundFacts({
   focus?: Overview["focus"];
   board?: Props["board"];
 }) {
-  const {
-    point,
-    direction: r,
-    round,
-    previous_stage: prior,
-    board_structure: structure,
-  } = d;
+  const { point, direction: r, round, previous_stage: prior } = d;
   const historical = d.rounds[0]?.id !== r.round_id;
   const topics = (m: Detail["members"][number]) =>
     datedTopics(m.affiliations, d.evidence_point.date);
-  const o = r.observation,
-    sealed = structure?.sealed ?? d.topic_sealed_count;
+  const at = d.evidence_point;
+  const o = observationAt(r, at);
+  const aligned = samePoint(at, point);
+  // The direction-wide board check belongs only to the selected frame's
+  // active round. The independent responders' seal count is a different field.
+  const currentBoard = aligned && !historical;
+  const structure = currentBoard ? d.board_structure : undefined;
+  const sealed = currentBoard
+    ? (structure?.sealed ?? d.topic_sealed_count)
+    : undefined;
   const role = [focus?.primary, focus?.challenger].find(
     (x) => x?.topic.key === r.topic.key && x?.round_id === r.round_id,
   );
+  const known = (p?: Point | null) => (p && within(p, at) ? when(p) : "待核");
   return (
     <>
-      <div className="spread">
-        <b>
-          证据截至 {d.evidence_point.date}　{stageLabel(d.evidence_point.slot)}
-        </b>
-        <span className="meta">
-          {time(d.evidence_point)} 可知 · 成员采集{" "}
-          {r.topic.membership_date || "待核"}
-        </span>
+      {!aligned && (
+        <div className="dr-cutoff">
+          <b>
+            证据截至 {at.date} {stageLabel(at.slot)}
+          </b>
+          <span>
+            {time(at)} 可知 · {historical ? "历史轮次" : "该轮较早留档"}
+            ，下列数据只到此档。
+          </span>
+        </div>
+      )}
+      <div className="dr-metrics">
+        <Metrics
+          rows={[
+            [
+              aligned ? "本档独立响应" : "证据档独立响应",
+              stockCount(o?.independent?.length),
+              <>
+                可比 / 冻结{" "}
+                <span className="dr-coverage">{coverageText(o)}</span>
+              </>,
+            ],
+            ["本轮累计响应", stockCount(d.member_total), "各档股票去重"],
+            ["中位超额", excess(o?.median_excess), "单位为百分点"],
+            [
+              at.slot === "close" ? "方向封板" : "方向暂封",
+              stockCount(sealed),
+              structure?.highest
+                ? "最高 " + height(structure.highest)
+                : sealed === 0
+                  ? "已核无封板"
+                  : "结构待核",
+            ],
+          ]}
+        />
       </div>
-      <Metrics
-        rows={[
-          [
-            "独立响应",
-            o ? integer(o.independent.length) + " 只" : "待核",
-            "可比 " + (o?.coverage?.join(" / ") || "待核"),
-          ],
-          ["中位超额", excess(o?.median_excess), "单位为百分点"],
-          [
-            "方向封板",
-            sealed != null ? integer(sealed) + " 只" : "待核",
-            structure?.highest
-              ? "最高 " + height(structure.highest)
-              : sealed === 0
-                ? "已核无封板"
-                : "结构待核",
-          ],
-        ]}
-      />
       <Fold
         title="核对原档与轮次"
         meta={historical ? "历史证据" : "角色与负反馈"}
       >
         <div className="stack">
-          <dl className="dl">
+          <dl className="dl dr-proof">
             <dt>阶段</dt>
             <dd>
-              {prior && stamp(prior.at) + " " + phase(prior) + " → "}
+              {prior &&
+                within(prior.at, at) &&
+                stamp(prior.at) + " " + phase(prior) + " → "}
               {phase(r)}
             </dd>
             <dt>最早候选</dt>
-            <dd>{when(round.first_candidate)}</dd>
+            <dd>{known(round.first_candidate)}</dd>
             <dt>首次确认</dt>
-            <dd>{when(round.confirmed_at)}</dd>
+            <dd>{known(round.confirmed_at)}</dd>
             {round.diffused_at && (
               <>
                 <dt>扩散</dt>
-                <dd>{when(round.diffused_at)}</dd>
+                <dd>{known(round.diffused_at)}</dd>
               </>
             )}
             {round.accelerated_at && (
               <>
                 <dt>加速</dt>
-                <dd>{when(round.accelerated_at)}</dd>
+                <dd>{known(round.accelerated_at)}</dd>
               </>
             )}
+            <dt>轮次标识</dt>
+            <dd>
+              <code>{r.round_id}</code>
+            </dd>
             <dt>方向代码</dt>
             <dd>{r.topic.code}</dd>
             <dt>资料</dt>
@@ -597,25 +654,30 @@ function RoundFacts({
               {r.topic.historical_membership ? "历史归属" : "冻结归属"}
             </dd>
             <dt>最近有效证据</dt>
-            <dd>{when(round.last_evidence)}</dd>
+            <dd>{known(round.last_evidence)}</dd>
             <dt>退出原因</dt>
             <dd>
               {round.exit_reason
                 ? exits[round.exit_reason] || "退出原因待核"
                 : "—"}{" "}
-              {round.exit_at && when(round.exit_at)}
+              {round.exit_at && known(round.exit_at)}
             </dd>
             {d.source && (
               <>
                 <dt>前收盘可知于</dt>
                 <dd>
-                  {d.source.previous_close_known_at
-                    ?.slice(0, 19)
-                    .replace("T", " ") || "待核"}
+                  {Date.parse(d.source.previous_close_known_at) <=
+                  Date.parse(at.available_at!)
+                    ? d.source.previous_close_known_at
+                        .slice(0, 19)
+                        .replace("T", " ")
+                    : "待核"}
                 </dd>
                 <dt>同档量能基准</dt>
                 <dd>
-                  {d.source.same_slot
+                  {d.source.same_slot &&
+                  isCalendarDate(d.source.same_slot.date) &&
+                  d.source.same_slot.date < at.date
                     ? d.source.same_slot.date +
                       " " +
                       stageLabel(d.source.same_slot.slot)
@@ -623,18 +685,18 @@ function RoundFacts({
                 </dd>
               </>
             )}
-            {d.continuation && (
+            {d.continuation && within(d.continuation.at, at) && (
               <>
                 <dt>同轮延续</dt>
                 <dd>
-                  {when(d.continuation.at)} · {d.continuation.independent_count}{" "}
-                  只
+                  {when(d.continuation.at)} ·{" "}
+                  {stockCount(d.continuation.independent_count)}
                 </dd>
               </>
             )}
           </dl>
           {role?.core_risks
-            ?.filter((x) => within(x.at, point))
+            ?.filter((x) => within(x.at, at))
             .map((x) => (
               <div className="ec-line" key={x.instrument_id + x.at.snapshot_id}>
                 <span>
@@ -646,7 +708,7 @@ function RoundFacts({
           {role?.repair_at && within(role.repair_at, d.evidence_point) && (
             <Note>方向修复 {stamp(role.repair_at)}。个股风险仍单独核对。</Note>
           )}
-          {r.representatives.length > 0 && (
+          {!!r.representatives?.length && (
             <DataRows
               caption="原档代表股"
               related={(m) => <FrozenTags items={topics(m)} />}
@@ -676,10 +738,18 @@ function RoundFacts({
           )}
           {!historical && board && (
             <button
+              type="button"
               className="btn small"
               onClick={(e) => board(r.topic.code, e.currentTarget)}
             >
-              查看该档板块与成员 <ArrowRight size={15} />
+              {aligned
+                ? "查看该档板块与成员"
+                : "另查 " +
+                  point.date +
+                  " " +
+                  stageLabel(point.slot) +
+                  " 板块与成员"}{" "}
+              <ArrowRight size={15} />
             </button>
           )}
         </div>
@@ -690,6 +760,8 @@ function RoundFacts({
 function Body({
   link: origin,
   overview,
+  name,
+  expectedPoint,
   close,
   board,
   backLabel,
@@ -716,80 +788,126 @@ function Body({
     slot: link.slot,
     snapshot_id: link.snapshotId,
   };
+  const matchesList = (v?: Overview | null) =>
+    !!v?.point &&
+    onPoint(v.point, link) &&
+    v.date === link.date &&
+    v.requested_slot === link.slot &&
+    v.requested_snapshot_id === link.snapshotId &&
+    (!expectedPoint || sameReceipt(v.point, expectedPoint));
   const listing = useApi<Overview>(
-    onPoint(overview?.point, link)
+    matchesList(overview)
       ? null
       : "/market/intraday/mainline?" +
           new URLSearchParams({ ...scope, view: "tracking" }),
   );
-  const all = onPoint(overview?.point, link)
+  const all = matchesList(overview)
     ? overview
-    : onPoint(listing.data?.point, link)
+    : !listing.error && matchesList(listing.data)
       ? listing.data
       : null;
   const page = mode === "links" ? s.ap : s.mp;
-  const params = new URLSearchParams({
-    ...scope,
-    topic: link.topic,
-    page: String(page + 1),
-    event_page: String(s.ep + 1),
-    q: s.q,
-    member_filter: s.only,
-    sort_by: s.order,
-    sort_direction: s.direction,
-    event_filter: s.events,
-  });
-  if (link.round) params.set("round_id", link.round);
   const { data, error, loading, reload } = useApi<RoundDetail>(
-    "/market/intraday/mainline/direction?" + params,
+    roundPath(link, s, page),
   );
-  const current = !error && roundMatches(data, link, s, page) ? data : null;
-  const detail = current || cache;
+  const expected = expectedPoint ?? all?.point;
+  const current =
+    !error &&
+    data &&
+    roundMatches(data, link, s, page, expected) &&
+    Array.isArray(data.rounds) &&
+    data.round
+      ? data
+      : null;
+  // Keep the selector mounted during a round switch, but never show the
+  // previous round's counts, roles or events under its new label.
+  const cached =
+    cache &&
+    onPoint(cache.point, link) &&
+    cache.direction.topic.key === link.topic &&
+    (!expected || sameReceipt(expected, cache.point))
+      ? cache
+      : null;
+  const index = current ?? cached;
+  const detail =
+    current ??
+    (loading && !error && cached?.direction.round_id === link.round
+      ? cached
+      : null);
   useEffect(() => {
-    if (current) save(current);
-  }, [current]);
+    if (current) {
+      save(current);
+      setTitle(current.direction.topic.name);
+    }
+  }, [current, setTitle]);
   const awaiting = loading || query !== s.q;
   const roles = all?.focus;
   function change(topic: string, round: string) {
-    setTitle(
-      all?.items.find((item) => item.topic.key === topic)?.topic.name || "",
-    );
+    if (topic !== link.topic) {
+      setTitle(
+        all?.items.find((item) => item.topic.key === topic)?.topic.name ||
+          (topic === origin.topic ? name : "") ||
+          "",
+      );
+      save(undefined);
+    }
     choose({ ...origin, topic, round, kind: "evidence" });
     set(defaults);
     search("");
     select("events");
-    save(undefined);
     restore.current = null;
     if (body.current) body.current.scrollTop = 0;
   }
   const known = all?.items || [];
-  const restore = useRef<{ left: number; panel: string; sort: boolean } | null>(
-    null,
-  );
+  const restore = useRef<{
+    left: number;
+    panel: string;
+    sort: boolean;
+    pager?: "上一页" | "下一页";
+  } | null>(null);
   const reset = (v: Partial<Settings>) => {
     const list = body.current?.querySelector<HTMLElement>(
       ".ml-members,.ml-affiliations",
     );
-    if (list && v.q === undefined)
+    const next = v.ep ?? v.mp ?? v.ap;
+    if ((list || v.ep !== undefined) && v.q === undefined)
       restore.current = {
-        left: list.scrollLeft,
+        left: list?.scrollLeft ?? 0,
         panel: mode,
         sort: v.order !== undefined,
+        pager:
+          next === undefined || v.order !== undefined
+            ? undefined
+            : next > (mode === "events" ? s.ep : page)
+              ? "下一页"
+              : "上一页",
       };
     update(v);
     if (v.q !== undefined) search(v.q);
   };
-  // A bound server sort replaces the table while loading. Keep the user at the
-  // same column and bring the first results into view, including on narrow screens.
+  // The server sort and both pagers replace their controls while loading.
+  // Return keyboard users to the same action near the new first result.
   useLayoutEffect(() => {
     const saved = restore.current;
     if (!saved) return;
-    if (saved.panel !== mode || error) {
+    if (saved.panel !== mode || error || (!current && !awaiting)) {
       restore.current = null;
       return;
     }
     if (!current || awaiting) return;
     restore.current = null;
+    if (saved.pager) {
+      const pages = body.current?.querySelector<HTMLElement>(
+        ".dr-content > :is(.spread,.dr-event-info) > .pages",
+      );
+      const button =
+        pages?.querySelector<HTMLButtonElement>(
+          'button[aria-label="' + saved.pager + '"]:enabled',
+        ) ?? pages?.querySelector<HTMLButtonElement>("button:enabled");
+      if (document.activeElement === document.body)
+        button?.focus({ preventScroll: true });
+      pages?.scrollIntoView({ block: "nearest" });
+    }
     const list = body.current?.querySelector<HTMLElement>(
       ".ml-members,.ml-affiliations",
     );
@@ -886,78 +1004,109 @@ function Body({
   );
   const target = detail?.direction;
   const originalEvent =
-    origin.kind !== "evidence" &&
+    link.kind !== "evidence" &&
     origin.topic === link.topic &&
     origin.round === link.round &&
     s.events === "all" &&
     s.ep === 0;
+  const requested = detail?.point ?? expected;
+  const memberDate = target?.topic.membership_date;
+  const extraDirection = !known.some((x) => x.topic.key === origin.topic);
   return (
-    <div className="modal-body ui-view" data-ui-page="round" ref={body}>
-      <div className="stack">
-        <div className="spread">
-          <strong>
-            {link.date}　{stageLabel(link.slot)}
-          </strong>
-          <span className="meta">
-            {detail && "可知于 " + time(detail.point) + "　·　"}
-            {all?.replay ? "事后回放" : "原档留存"}
-          </span>
-        </div>
-        <div className="wrap">
-          <select
-            aria-label="选择方向"
-            value={link.topic}
-            onChange={(e) => {
-              const topic = e.target.value;
-              change(
-                topic,
-                known.find((r) => r.topic.key === topic)?.round_id || "",
-              );
-            }}
-          >
-            {!known.some((x) => x.topic.key === link.topic) && (
-              <option value={link.topic}>
-                {target?.topic.name || link.topic}
-              </option>
+    <div
+      className="modal-body ui-view"
+      data-ui-page="round"
+      data-round-section={mode}
+      ref={body}
+    >
+      <div className="stack dr-content">
+        <header className="dr-heading">
+          <div className="dr-source">
+            <strong>
+              {link.date} {stageLabel(link.slot)}
+            </strong>
+            {requested && <span>{time(requested)} 可知</span>}
+            {all && <span>{all.replay ? "事后回放" : "原档留存"}</span>}
+            {detail && (
+              <span>
+                成员采集{" "}
+                {memberDate &&
+                isCalendarDate(memberDate) &&
+                memberDate <= detail.evidence_point.date
+                  ? memberDate
+                  : "待核"}
+              </span>
             )}
-            {known.map((x) => (
-              <option key={x.topic.key} value={x.topic.key}>
-                {x.topic.name} ·{" "}
-                {x.topic.key === roles?.primary?.topic.key
-                  ? "主观察"
-                  : x.topic.key === roles?.challenger?.topic.key
-                    ? "挑战者"
-                    : phase(x)}
-              </option>
-            ))}
-          </select>
-          {detail && (
+          </div>
+          <div className="dr-options">
             <select
-              aria-label="选择轮次"
-              value={target?.round_id}
-              onChange={(e) => change(link.topic, e.target.value)}
+              aria-label="选择方向"
+              value={link.topic}
+              onChange={(e) => {
+                const topic = e.target.value;
+                change(
+                  topic,
+                  known.find((r) => r.topic.key === topic)?.round_id ||
+                    origin.round,
+                );
+              }}
             >
-              {detail.rounds.map((r, i) => (
-                <option key={r.id} value={r.id}>
-                  {i ? "历史轮次 · " : "所选轮次 · "}
-                  {r.last_date} · {r.id.slice(0, 6)}
+              {extraDirection && (
+                <option value={origin.topic}>
+                  {(link.topic === origin.topic &&
+                    index?.direction.topic.name) ||
+                    name ||
+                    "原链接方向"}
+                </option>
+              )}
+              {known.map((x) => (
+                <option key={x.topic.key} value={x.topic.key}>
+                  {x.topic.name} ·{" "}
+                  {x.topic.key === roles?.primary?.topic.key
+                    ? "本档主观察"
+                    : x.topic.key === roles?.challenger?.topic.key
+                      ? "本档挑战者"
+                      : "本档" + phase(x)}
                 </option>
               ))}
             </select>
-          )}
-          {target && <span className="tag blue">{phase(target)}</span>}
-          {target && (
-            <a
-              className="link"
-              href={mainlineHref({ ...link, round: target.round_id })}
-              title="复制链接或在新标签页核对原档"
-              target="_blank"
-              rel="noreferrer"
-            >
-              原档链接 <ArrowUpRight size={14} />
-            </a>
-          )}
-        </div>
+            {index && (
+              <select
+                aria-label="选择轮次"
+                value={link.round || index.direction.round_id}
+                onChange={(e) => change(link.topic, e.target.value)}
+              >
+                {index.rounds.map((r, i) => (
+                  <option key={r.id} value={r.id}>
+                    {i
+                      ? "历史轮次 " + i + " · 留档至 " + r.last_date
+                      : "本档轮次 · 共 " + index.rounds.length + " 轮"}
+                  </option>
+                ))}
+              </select>
+            )}
+            {target && <span className="tag blue">{phase(target)}</span>}
+            {target && (
+              <a
+                className="link"
+                href={mainlineHref({ ...link, round: target.round_id })}
+                title="复制链接或在新标签页核对原档"
+                target="_blank"
+                rel="noreferrer"
+              >
+                原档链接 <ArrowUpRight size={14} aria-hidden />
+              </a>
+            )}
+          </div>
+        </header>
+        {!all && !listing.loading && (
+          <div role="status" className="meta">
+            本档方向列表未通过核验。{" "}
+            <button type="button" className="link" onClick={listing.reload}>
+              重读方向列表
+            </button>
+          </div>
+        )}
         {detail && (
           <RoundFacts
             key={detail.direction.round_id}
@@ -975,16 +1124,33 @@ function Body({
               该轮没有匹配原链接的事件，不将其他时间的记录当作所选事件。
             </Note>
           )}
-        <Seg label="原档内容" items={sections} value={mode} onChange={select} />
+        <div className="dr-modes">
+          <Seg
+            label="原档内容"
+            items={sections}
+            value={mode}
+            onChange={select}
+          />
+          {mode === "events" && (
+            <Seg
+              label="事件筛选"
+              items={filters}
+              value={s.events}
+              onChange={(events) => update({ events, ep: 0 })}
+            />
+          )}
+        </div>
         {mode !== "events" && settings}
-        {error || (!current && data && !loading) ? (
-          <Note warm>
-            {error || "轮次、档位或筛选依据不一致。"}{" "}
-            <button className="link" onClick={reload}>
-              <RefreshCw size={14} />
-              重新读取
-            </button>
-          </Note>
+        {error || (!current && !loading) ? (
+          <div role="alert">
+            <Note warm>
+              {error || "轮次、档位或筛选依据不一致。"}{" "}
+              <button type="button" className="link" onClick={reload}>
+                <RefreshCw size={14} />
+                重新读取
+              </button>
+            </Note>
+          </div>
         ) : awaiting || !current ? (
           <p
             className={mode === "events" ? "meta" : "meta ml-round-loading"}
@@ -993,7 +1159,7 @@ function Body({
             正在读取原档…
           </p>
         ) : mode === "events" ? (
-          <Events detail={current} settings={s} update={update} />
+          <Events detail={current} settings={s} update={reset} />
         ) : (
           <People
             d={current}
@@ -1023,7 +1189,10 @@ export default function DeskRound(props: Props) {
           <Note warm>
             原档与当前所选的交易日、档位或快照不一致，未读取成员。
           </Note>
-          <DialogFoot close={props.close} />
+          <DialogFoot
+            close={props.close}
+            label={props.backLabel || "返回上层"}
+          />
         </div>
       )}
     </Modal>

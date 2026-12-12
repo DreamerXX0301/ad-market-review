@@ -33,6 +33,7 @@ import {
   within,
 } from "./mainlineEvidence";
 import DeskBranches from "./DeskBranches";
+import DeskCycleProof from "./DeskCycleProof";
 import DeskEvolution from "./DeskEvolution";
 import { boundThemes } from "../market/ReviewThemes";
 import { stageLabel } from "./navigation";
@@ -42,7 +43,7 @@ import {
   CycleRisks,
   CycleChanges,
 } from "./DeskEvidence";
-import { Change, DataRows, Head, Note, DialogFoot } from "./Prototype";
+import { Change, DataRows, Note, DialogFoot } from "./Prototype";
 
 const panels = {
   archive: "方向档案",
@@ -288,7 +289,6 @@ export function CycleColumn({
   );
 }
 export type CycleTools = {
-  directory: ReactNode;
   open: (key: Panel, theme?: string) => void;
 };
 export default function DeskCycle({
@@ -412,47 +412,6 @@ export default function DeskCycle({
         ))}
       </div>
     ) : null;
-  const directory = (
-    <section className="card">
-      <Head title="方向原档">
-        <button type="button" className="link" onClick={archive}>
-          全部留存
-          <ChevronRight size={14} />
-        </button>
-      </Head>
-      <div className="padx ec-dir">
-        {point && data?.items.length ? (
-          data.items.map((item) => (
-            <div key={item.topic.key + item.round_id}>
-              {topic(
-                item,
-                point,
-                <>
-                  <span>
-                    {item.topic.name}{" "}
-                    <small className="meta">
-                      {phases[item.phase] || "阶段待核"}
-                    </small>
-                  </span>
-                  <span>
-                    独立响应 {integer(item.observation?.independent?.length)}{" "}
-                    只　
-                    <ChevronRight size={14} />
-                  </span>
-                </>,
-                "link ink",
-              )}
-            </div>
-          ))
-        ) : (
-          <p className="sub">{data?.reason || "当前档位未留存方向。"}</p>
-        )}
-      </div>
-      <div className="footnote">
-        本档独立响应和本轮累计名单分开核对，同一股票可以属于多个方向。
-      </div>
-    </section>
-  );
   const nav = (key: Panel) => (
     <button className="link" type="button" onClick={() => open(key)}>
       {panels[key]}
@@ -468,11 +427,10 @@ export default function DeskCycle({
   );
   const quote = data?.slot_stocks?.[code] ?? selected?.quote;
 
-  const coverage = data?.coverage;
   return (
     <>
       {compact ? (
-        compact({ directory, open })
+        compact({ open })
       ) : (
         <>
           <div className="ui-view" data-ui-page="cycle">
@@ -586,7 +544,7 @@ export default function DeskCycle({
               </div>
             </section>
           </div>
-          {children({ directory, open })}
+          {children({ open })}
         </>
       )}
       {panel && (
@@ -641,9 +599,7 @@ export default function DeskCycle({
                 <div className="ui-view" key={panel}>
                   <div className="stack">
                     <div className="spread">
-                      <b>
-                        {point.date}　·　{stageLabel(point.slot)}
-                      </b>
+                      <b>采集至 {point.observed_at?.slice(11, 19) || "待核"}</b>
                       <span className="meta">
                         可知于 {time || "待核"}　·　
                         {data.replay ? "事后回放" : "原档留存"}
@@ -686,82 +642,16 @@ export default function DeskCycle({
                         {panel === "compare" ? (
                           pair
                         ) : (
-                          <>
-                            <Note>
-                              独立响应使用同档报价。挑战者另列与主观察扣重后的样本。盘中暂封仍可能打开，涨幅、板高和响应顺序不能单独证明带动。
-                            </Note>
-                            {frame.slotOptions.length > 1 && (
-                              <label className="field">
-                                切换主线观察档位
-                                <select
-                                  aria-label="切换主线观察档位"
-                                  value={slot}
-                                  onChange={(e) => {
-                                    setPanel(null);
-                                    frame.selectSlot(e.target.value);
-                                  }}
-                                >
-                                  {frame.slotOptions.map((option) => (
-                                    <option key={option.key} value={option.key}>
-                                      {option.label}
-                                    </option>
-                                  ))}
-                                </select>
-                              </label>
-                            )}
-                            {coverage && (
-                              <dl className="dl">
-                                <dt>市场可比</dt>
-                                <dd>
-                                  {integer(coverage.comparable_count)} /{" "}
-                                  {integer(coverage.market_declared)} 只
-                                </dd>
-                                <dt>同档量能</dt>
-                                <dd>{integer(coverage.same_slot_count)} 只</dd>
-                                <dt>可比方向</dt>
-                                <dd>
-                                  {integer(coverage.topics_comparable)} /{" "}
-                                  {integer(coverage.topics_scanned)}
-                                </dd>
-                              </dl>
-                            )}
-                            {[primary, challenger].map((row) =>
-                              row ? (
-                                <article
-                                  className="card pad"
-                                  key={row.round_id}
-                                >
-                                  <h3>{row.topic.name}</h3>
-                                  <p className="sub">
-                                    首次观察 {when(row.started_at)} · 确认{" "}
-                                    {when(row.confirmed_at)} · 轮次{" "}
-                                    {row.round_id}
-                                  </p>
-                                  <p>
-                                    独立响应 {integer(row.independent_count)} 只
-                                    · 扣重后 {integer(row.net_count)} 只 ·
-                                    中位超额 {num(row.median_excess)} 个百分点
-                                  </p>
-                                  {row.core_risks
-                                    ?.filter((r) => within(r.at, point))
-                                    .map((r) => (
-                                      <p
-                                        key={r.instrument_id + r.at.snapshot_id}
-                                      >
-                                        {when(r.at)}　{r.name}　{r.cause}
-                                      </p>
-                                    ))}
-                                </article>
-                              ) : null,
-                            )}
-                            {focus?.excluded?.map((x) => (
-                              <p className="sub" key={x.topic.key}>
-                                {x.topic.name}　独立响应 {x.independent_count}{" "}
-                                只，扣重后 {x.net_count} 只。{x.reason}
-                              </p>
-                            ))}
-                            {focus?.reason && <Note>{focus.reason}</Note>}
-                          </>
+                          <DeskCycleProof
+                            frame={frame}
+                            data={data}
+                            point={point}
+                            inspect={inspect}
+                            changeSlot={(key) => {
+                              setPanel(null);
+                              frame.selectSlot(key);
+                            }}
+                          />
                         )}
                         <div className="wrap">
                           <button

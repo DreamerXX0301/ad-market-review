@@ -1,0 +1,350 @@
+/* Keep the search box in place as the member count and page height change. */
+:root[data-layout="desk"]
+  .modal-backdrop:has(> .modal > [data-ui-page="slot-members"]) {
+  align-items: flex-start;
+  padding-block: max(12px, 2.5dvh);
+}
+:root[data-layout="desk"] .ui-view {
+  .slot-members-info,
+  .slot-members-tools,
+  .slot-members-foot {
+    display: flex;
+    align-items: center;
+    gap: 10px 18px;
+    flex-wrap: wrap;
+  }
+  .slot-members-info {
+    font-variant-numeric: tabular-nums;
+    padding-block-end: 14px;
+    border-bottom: 1px solid var(--thin);
+  }
+  .slot-members-info .sub,
+  .slot-members-tools [role="status"] {
+    margin-inline-start: auto;
+  }
+  .slot-members-foot {
+    justify-content: space-between;
+  }
+  .slot-members-foot .sub {
+    flex: 1 1 320px;
+    line-height: 1.6;
+  }
+  .slot-member-state {
+    display: inline-flex;
+    gap: 4px;
+    align-items: center;
+    justify-content: flex-end;
+    flex-wrap: wrap;
+    max-width: 13em;
+  }
+  .slot-member-name {
+    display: grid;
+    gap: 3px;
+    justify-items: start;
+  }
+  .slot-members-tools .searchline {
+    min-width: 0;
+    max-width: 100%;
+  }
+  .slot-members-tools .seg {
+    flex-wrap: wrap;
+  }
+  @media (max-width: 660px) {
+    .slot-members-info .sub,
+    .slot-members-tools [role="status"] {
+      margin-inline-start: 0;
+    }
+    .slot-members-tools {
+      gap: 8px;
+    }
+    .slot-members .tablebox table :is(th, td) {
+      padding-inline: 6px;
+    }
+    .slot-members .tablebox table :is(th, td):last-child {
+      min-width: 180px;
+    }
+    .slot-members .slot-member-state {
+      max-width: 6.5em;
+    }
+    .slot-members .slot-member-name > button.link {
+      max-width: 6em;
+      white-space: normal;
+      text-align: start;
+    }
+    .slot-members-tools .searchline {
+      flex: 1 1 140px;
+    }
+  }
+}
+
+:root[data-layout="desk"] .ui-view {
+  .slot-overview {
+    display: grid;
+    gap: var(--gap);
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1.08fr);
+    align-items: start;
+    min-width: 0;
+  }
+  .slot-directions,
+  .slot-concepts {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    container-type: inline-size;
+  }
+  .slot-directions .cardhead {
+    border-bottom: 1px solid var(--thin);
+  }
+  .slot-directions-list article {
+    padding: 10px var(--inset) 12px;
+    border-bottom: 1px solid var(--thin);
+  }
+  .slot-directions-list article:last-child {
+    border-bottom: 0;
+  }
+  .slot-direction-top {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 4px 10px;
+    min-width: 0;
+  }
+  .slot-direction-top > a {
+    font-size: var(--ui-font);
+    font-weight: 650;
+  }
+  .slot-direction-members {
+    margin-inline-start: auto;
+  }
+  .slot-direction-members button.link.ink {
+    color: var(--dim);
+    font-size: var(--meta);
+  }
+  .slot-directions-list dl {
+    display: grid;
+    gap: 8px;
+    grid-template-columns: 1fr 1fr 1fr 1fr 1.1fr;
+    margin: 6px 0 0;
+    padding: 0;
+  }
+  .slot-directions-list dt {
+    color: var(--dim);
+    font-size: var(--meta);
+    white-space: nowrap;
+  }
+  .slot-directions-list dd {
+    font-weight: 590;
+    margin: 3px 0 0;
+    font-size: var(--ui-font);
+    color: var(--type);
+    white-space: nowrap;
+  }
+  .slot-directions-list dl > div:last-child {
+    text-align: right;
+  }
+  .slot-directions-list .linked,
+  .slot-concepts tr:has(.linked) td {
+    background: var(--sub);
+  }
+  .slot-direction-top > a:hover,
+  .slot-member-link:hover {
+    color: var(--blue);
+    text-decoration: underline;
+    text-underline-offset: 3px;
+  }
+  .slot-overview .footnote {
+    margin-top: auto;
+    line-height: 1.55;
+  }
+  .slot-concepts td {
+    height: max(var(--row), 53px);
+  }
+  .slot-concepts td:first-child {
+    white-space: normal;
+  }
+  .slot-sector-name {
+    display: flex;
+    align-items: center;
+    text-align: start;
+    gap: 9px;
+    min-width: 7.5em;
+  }
+  .slot-sector-name > span {
+    display: grid;
+    justify-items: start;
+    gap: 1px;
+  }
+  .slot-sector-name small {
+    color: var(--dim);
+    font-size: var(--meta);
+    font-weight: 450;
+  }
+  .slot-sector-name > small {
+    font-family: var(--mono);
+  }
+  .slot-index-price {
+    display: none;
+  }
+  .slot-direction-top a.link.ink,
+  .slot-concepts td .slot-sector-name button.link.ink {
+    color: var(--ink);
+    font-weight: 600;
+  }
+  .slot-concepts td:last-child .slot-member-link {
+    gap: 3px;
+    color: var(--blue);
+    font-weight: 550;
+  }
+  .slot-concepts td .slot-sector-name button.link.ink {
+    min-height: 22px;
+    white-space: normal;
+    text-align: start;
+    line-height: 1.32;
+    padding: 1px 0;
+  }
+  .slot-concepts td button.slot-move {
+    padding-inline: 0;
+    font-size: inherit;
+  }
+  .slot-move:hover .num,
+  .slot-move:focus-visible .num {
+    text-decoration: underline;
+    text-underline-offset: 3px;
+  }
+  .slot-paths {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    column-gap: 18px;
+    row-gap: 8px;
+    padding: 10px var(--inset);
+  }
+  .slot-paths > div {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 3px;
+  }
+  .slot-paths strong {
+    padding-inline-end: 6px;
+    font-size: var(--meta);
+    color: var(--dim);
+    font-weight: 500;
+  }
+  .slot-paths button {
+    border: 1px solid transparent;
+    border-radius: 7px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-height: 32px;
+    gap: 6px;
+    padding: 4px 9px;
+    color: var(--type);
+    background: var(--sub);
+    font-weight: 530;
+    font-size: var(--label);
+    white-space: nowrap;
+  }
+  .slot-paths button:hover {
+    color: var(--ink);
+    background: var(--hover);
+    border-color: var(--line);
+  }
+  @container (max-width: 610px) {
+    .slot-concepts :is(th, td):not(:first-child):not(:last-child) {
+      padding-inline: 6px;
+    }
+    .slot-sector-name {
+      gap: 5px;
+    }
+    .slot-sector-name > small {
+      display: none;
+    }
+  }
+  @container (max-width: 465px) {
+    .slot-directions-list dl {
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: 8px 4px;
+    }
+    .slot-directions-list dl > div:last-child {
+      grid-column: 1/-1;
+      display: flex;
+      gap: 8px;
+      align-items: center;
+      text-align: left;
+    }
+    .slot-directions-list dl > div:last-child dd {
+      margin: 0;
+      font-size: var(--meta);
+      font-weight: 500;
+    }
+    .slot-concepts :is(th, td):first-child {
+      padding-left: 12px;
+    }
+    .slot-concepts :is(th, td):last-child {
+      padding-right: 12px;
+    }
+    .slot-sector-name {
+      min-width: 5.5em;
+    }
+    .slot-concepts :is(th, td):nth-child(2),
+    .slot-sector-name .slot-index-code {
+      display: none;
+    }
+    .slot-sector-name .slot-index-price {
+      display: block;
+      white-space: nowrap;
+    }
+    .slot-concepts td:last-child .slot-member-link svg {
+      display: none;
+    }
+    .slot-concepts :is(th, td):not(:first-child):not(:last-child) {
+      padding-inline: 4px;
+    }
+  }
+  @container (max-width: 346px) {
+    .slot-overview .slot-concepts :is(th, td):is(:first-child, :last-child) {
+      padding-inline: 5px;
+    }
+    .slot-concepts td .num {
+      font-size: var(--label);
+    }
+    .slot-directions-list dt {
+      font-size: 11px;
+    }
+    .slot-directions-list dd {
+      font-size: var(--label);
+    }
+  }
+  @media (max-width: 1150px) {
+    .slot-overview {
+      grid-template-columns: minmax(0, 1fr);
+    }
+    .slot-paths > div {
+      flex: 1 0 100%;
+    }
+    .slot-paths strong {
+      min-width: 6.2em;
+    }
+  }
+  @media (max-width: 610px) {
+    .slot-paths > div {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 5px;
+    }
+    .slot-paths strong {
+      grid-column: 1/-1;
+    }
+    .slot-paths button {
+      min-height: 35px;
+      padding: 4px;
+      font-size: var(--meta);
+      white-space: normal;
+    }
+    .slot-paths button svg {
+      display: none;
+    }
+  }
+}

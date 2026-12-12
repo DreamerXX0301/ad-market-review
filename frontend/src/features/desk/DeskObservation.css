@@ -235,14 +235,6 @@
   gap: 4px;
   cursor: pointer;
 }
-:root[data-layout="desk"] .ui-view .ec-dir a {
-  display: flex;
-  width: 100%;
-  justify-content: space-between;
-}
-:root[data-layout="desk"] .ui-view .ec-dir > div + div {
-  border-top: 1px solid var(--thin);
-}
 :root[data-layout="desk"] .ui-view .ec-more a {
   padding-left: 6px;
 }

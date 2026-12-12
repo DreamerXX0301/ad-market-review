@@ -28,6 +28,7 @@ type Args = {
   items: Details[];
   open: Open;
   charts: ReactNode;
+  overview: ReactNode;
   explain: () => void;
   coverage: () => void;
 };
@@ -323,6 +324,7 @@ export default function DeskQuickReview(args: Args) {
     items,
     open,
     charts,
+    overview,
     noon,
     explain,
     coverage,
@@ -425,10 +427,11 @@ export default function DeskQuickReview(args: Args) {
         </nav>
         <details className="desk-review-fold desk-quick-charts">
           <summary>
-            指数走势、广度和方向档案 <ChevronDown size={15} />
+            指数走势与市场广度 <ChevronDown size={15} />
           </summary>
           {charts}
         </details>
+        {overview}
       </div>
     </div>
   );

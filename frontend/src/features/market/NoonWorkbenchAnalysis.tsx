@@ -75,7 +75,7 @@ function Stock({
           disabled={!chartDate}
           title={
             chartDate
-              ? `正式行情截至 ${chartDate}，同日收盘发布后优先显示完整日 K`
+              ? `查看个股 K 线 · 正式行情截至 ${chartDate}`
               : "此前暂无已发布收盘行情"
           }
           onClick={() => onStock(row.instrument_id)}

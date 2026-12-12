@@ -1,19 +1,38 @@
 import RelatedTags from "./RelatedTags";
 import { BriefText } from "../market/IntradayBriefCard";
 /** Noon layout and evidence paths of 07-replay / 21-time. */
-import { useMemo, useRef, useState, type ReactNode } from "react";
+import { useContext, useMemo, useRef, useState, type ReactNode } from "react";
 import { ArrowRight, Gauge, History, RefreshCw } from "lucide-react";
 import { Modal, Loading, ErrorBox } from "../../components/UI";
+import { isCalendarDate } from "../../components/marketDate";
 import { useApi, type Row } from "../../lib/api";
-import { amount, integer, compactQuantity, num } from "../../lib/format";
+import { amount, integer, num } from "../../lib/format";
 import IntradayMainline from "../market/IntradayMainline";
-import { noonLines, noonRows } from "../market/noonPresentation";
-import AuctionCopyText from "../market/AuctionCopyText";
+import { noonChartDate, noonLines, noonRows } from "../market/noonPresentation";
+import CopyStockCode from "../../components/CopyStockCode";
+import { NoonBoardTag } from "../market/NoonBoardFilter";
 import DeskObservation, { type DetailItem } from "./DeskObservation";
-import { noonComparison, noonTimeline, visibleNoonCodes } from "./noonData";
-import { pulseAt, sampleIndex } from "./pulseData";
-import { stageHref } from "./navigation";
-import { indexNames, finite } from "./deskData";
+import { noonCapture, noonScore, noonTimeline } from "./noonData";
+import { pulseAt, boardCount } from "./pulseData";
+import { indexNames } from "./deskData";
+import { DeskSessionContext } from "./DeskSession";
+import { replaySelection } from "./replayData";
+import { stockTopicSortKey } from "./useStockTopics";
+import {
+  NoonScore,
+  NoonLadder,
+  NoonPrior,
+  type NoonStockCells,
+} from "./DeskNoonEvidence";
+import {
+  CheckStatus,
+  NoonCloseCheck,
+  NoonMarketComparison,
+  useNoonCheck,
+} from "./DeskNoonClose";
+import NoonWatch from "./DeskNoonWatch";
+import NoonArchive, { type NoonMaterialActions } from "./DeskNoonArchive";
+import "./DeskNoon.css";
 import {
   Change,
   DataRows,
@@ -59,15 +78,13 @@ type Props = {
   gaps: string[];
   onStock?: (id: string) => void;
   chartDate?: string;
-  panels: Record<Extra, ReactNode>;
+  panels: Record<"notes" | "close" | "sources", ReactNode> &
+    Record<
+      "previous" | "samples" | "more",
+      (actions?: NoonMaterialActions) => ReactNode
+    >;
   reload: () => void;
   error: string;
-};
-import { stockTopicSortKey } from "./useStockTopics";
-type StockCell = {
-  topic: (r: Row) => string | null;
-  name: (r: Row) => ReactNode;
-  related: (r: Row) => ReactNode;
 };
 const briefTabs = [
   ["summary", "本档摘要"],
@@ -94,7 +111,7 @@ function NoonBrief({
   events: Row;
   gaps: string[];
   asOf: string;
-  stock: StockCell;
+  stock: NoonStockCells;
   onPrevious: () => void;
 }) {
   const [tab, setTab] = useState<(typeof briefTabs)[number][0]>("summary");
@@ -118,10 +135,12 @@ function NoonBrief({
               rows={[
                 ...eventPools.map(([key, label]): [string, string, string] => [
                   label + "池",
-                  integer(events[key]?.count),
-                  events[key]?.state === "partial"
-                    ? "已核验样本 · 部分覆盖"
-                    : "已核验样本",
+                  boardCount(events[key]),
+                  events[key]?.state === "observed"
+                    ? "已核验样本"
+                    : events[key]?.state === "partial"
+                      ? "部分覆盖"
+                      : "来源待核",
                 ]),
                 ["统计接口封板", integer(statsCount), "来源统计"],
               ]}
@@ -153,7 +172,7 @@ function NoonBrief({
             onChange={setPoolKey}
           />
           <p className="sub">
-            已核验 {integer(pool?.count)} 只 · 来源声明{" "}
+            已核验 {boardCount(pool)} 只 · 来源声明{" "}
             {integer(pool?.declared_total)} 只。{pool?.scope}
           </p>
           <DataRows
@@ -264,233 +283,13 @@ function BriefSection({ title, lines }: { title: string; lines: string[] }) {
     </section>
   );
 }
-function Ladder({ rows, stock }: { rows: Row[]; stock: StockCell }) {
-  const [height, setHeight] = useState("all");
-  const [codes, showCodes] = useState(false);
-  const groups = [
-    ...new Set(
-      rows
-        .map((r) => r.continue_day_cnt ?? r.board_count)
-        .filter((n) => finite(n) && n > 0),
-    ),
-  ].sort((a, b) => b - a);
-  const list =
-    height === "all"
-      ? rows
-      : rows.filter(
-          (r) => String(r.continue_day_cnt ?? r.board_count) === height,
-        );
-  const text = visibleNoonCodes(list);
-  return (
-    <>
-      <div className="spread">
-        <h3>今日梯队</h3>
-        <button
-          type="button"
-          disabled={!text}
-          className="btn small"
-          onClick={() => showCodes(!codes)}
-          aria-expanded={codes}
-        >
-          查看与复制代码
-        </button>
-      </div>
-      <div className="wrap">
-        <small className="meta">分组核对</small>
-        {["all", ...groups.map(String)].map((k) => (
-          <button
-            type="button"
-            key={k}
-            aria-pressed={height === k}
-            onClick={() => setHeight(k)}
-            className={"pill" + (height === k ? " on" : "")}
-          >
-            {k === "all" ? "全部" : k === "1" ? "首板" : k + " 板"} ·{" "}
-            {k === "all"
-              ? rows.length
-              : rows.filter(
-                  (r) => String(r.continue_day_cnt ?? r.board_count) === k,
-                ).length}{" "}
-            只
-          </button>
-        ))}
-      </div>
-      {codes && (
-        <div className="stack">
-          <textarea
-            readOnly
-            rows={6}
-            className="noon-ids"
-            aria-label="待复制的六位股票代码"
-            value={text}
-          />
-          {!!text && (
-            <AuctionCopyText
-              text={text}
-              label="复制本组代码"
-              visibleLabel="复制本组代码"
-            />
-          )}
-        </div>
-      )}
-      <DataRows
-        key={height}
-        sortBy={[
-          (r) => r.name,
-          (r) => r.continue_day_cnt ?? r.board_count,
-          (r) => r.latest_price,
-          (r) => r.change_pct,
-          (r) => r.limit_up_time,
-          (r) => r.limit_up_reason,
-        ]}
-        sortRelated={stock.topic}
-        align={{ 5: "left" }}
-        caption="午间梯队"
-        rows={list}
-        rowKey={(r) => r.instrument_id}
-        heads={["股票", "午间板高", "午间价", "涨跌幅", "封板时间", "留存原因"]}
-        related={stock.related}
-        cells={(r) => [
-          stock.name(r),
-          r.continue_day_text || integer(r.continue_day_cnt ?? r.board_count),
-          num(r.latest_price),
-          <Change value={r.change_pct} />,
-          r.limit_up_time,
-          <div className="ui-wrap">{r.limit_up_reason || "—"}</div>,
-        ]}
-      />
-      <Note>按午间留档列示。午间暂封可能打开，收盘状态需另行核对。</Note>
-    </>
-  );
-}
-function NoonProof({
-  kind,
-  payload,
-  workbench: w,
-  stock,
-}: {
-  kind: string;
-  payload: Row;
-  workbench: Row;
-  stock: StockCell;
-}) {
-  const temp = w?.temperature;
-  if (kind === "score")
-    return (
-      <>
-        <h3>
-          午间温度 {num(temp?.score, 1)} / 100　
-          <span className="tag amber">{temp?.label || "待核"}</span>
-        </h3>
-        <DataRows
-          sortBy={[
-            (r) => r.label,
-            (r) => r.value,
-            (r) => r.weight,
-            (r) => r.contribution,
-            (r) => r.evidence || r.reason,
-          ]}
-          align={{ 4: "left" }}
-          caption="午间权重"
-          heads={["分项", "分值", "权重", "贡献", "依据"]}
-          rows={noonRows(temp?.components)}
-          cells={(r) => [
-            r.label,
-            num(r.value, 1),
-            finite(r.weight) ? r.weight + "%" : "—",
-            num(r.contribution),
-            <div className="ui-wrap">
-              <BriefText text={r.evidence || r.reason || "—"} />
-            </div>,
-          ]}
-          rowKey={(r) => r.key}
-        />
-        <Note>
-          {temp?.reason || temp?.scope || "本档未留存可核验的温度分项。"}
-        </Note>
-      </>
-    );
-  if (kind === "prior") {
-    const groups = noonRows(w?.previous_feedback?.groups);
-    return groups.length ? (
-      <>
-        {groups.map((r, i) => (
-          <details key={r.key} className="compact-details" open={i === 0}>
-            <summary>
-              {r.label}　{integer(r.count)} 只　平均{" "}
-              <Change value={r.mean_pct} />
-            </summary>
-            <DataRows
-              sortBy={[
-                (r) => r.name,
-                (r) => r.previous_board_count,
-                (r) => r.previous_close,
-                (r) => r.latest_price,
-                (r) => r.change_pct,
-                (r) => r.theme_text,
-              ]}
-              sortRelated={stock.topic}
-              align={{ 5: "left" }}
-              caption={r.label}
-              rows={noonRows(r.items)}
-              rowKey={(v) => v.instrument_id}
-              heads={[
-                "股票",
-                "昨日板高",
-                "昨收",
-                "午间价",
-                "涨跌幅",
-                "昨日题材",
-              ]}
-              related={stock.related}
-              cells={(v) => [
-                stock.name(v),
-                integer(v.previous_board_count),
-                num(v.previous_close),
-                num(v.latest_price),
-                <Change value={v.change_pct} />,
-                <div className="ui-wrap">{v.theme_text || "—"}</div>,
-              ]}
-            />
-          </details>
-        ))}
-      </>
-    ) : (
-      <Note>
-        {w?.previous_feedback?.reason || "本档没有可供核验的昨日接力名单。"}
-      </Note>
-    );
-  }
-  if (kind === "heightList")
-    return <Ladder rows={noonRows(w?.today_ladder?.items)} stock={stock} />;
-  const afternoon = noonRows(w?.afternoon);
-  return afternoon.length ? (
-    <>
-      {afternoon.map((r, i) => (
-        <details key={i} className="compact-details" open>
-          <summary>{r.label}　核对条件</summary>
-          <div>
-            <BriefText text={r.evidence} />
-          </div>
-          <p className="sub">{r.condition}</p>
-        </details>
-      ))}
-    </>
-  ) : (
-    <Note>
-      {noonLines(payload.analysis?.afternoon).join(" ") ||
-        "没有可用的午后观察条件。"}
-    </Note>
-  );
-}
-
 function HotList({
   payload,
   stock,
   short,
 }: {
   payload: Row;
-  stock: StockCell;
+  stock: NoonStockCells;
   short?: boolean;
 }) {
   const rows = noonRows(payload.hot_stocks);
@@ -525,64 +324,6 @@ function HotList({
   );
 }
 
-function CloseCheck({
-  date,
-  snapshot,
-  open,
-}: {
-  date: string;
-  snapshot: Row;
-  open: () => void;
-}) {
-  const result = useApi<Row>(
-    "/market/noon/close-review?date=" + encodeURIComponent(date),
-  );
-  const review = noonComparison(date, snapshot, result.data);
-  const metrics = review?.summary?.metrics;
-  return (
-    <section className="card" data-desk-section="午间名单核对">
-      <Head title="午间名单核对">
-        <button type="button" className="link" onClick={open}>
-          核对明细
-          <ArrowRight size={15} />
-        </button>
-      </Head>
-      {result.error ? (
-        <ErrorBox message={result.error} retry={result.reload} />
-      ) : result.loading ? (
-        <Loading />
-      ) : metrics ? (
-        <div className="padx">
-          <dl className="dl">
-            {[
-              ["kept", "暂封后收盘仍封"],
-              ["opened", "暂封后收盘打开"],
-              ["down_opened", "午间跌停后打开"],
-              ["new_limit_up", "新增涨停"],
-              ["new_limit_down", "新增跌停"],
-            ].map(([key, label]) => (
-              <div style={{ display: "contents" }} key={key}>
-                <dt>{label}</dt>
-                <dd>
-                  {integer(metrics[key]?.count)} /{" "}
-                  {integer(metrics[key]?.denominator)} 只
-                </dd>
-              </div>
-            ))}
-          </dl>
-          <p className="footnote">
-            {metrics.kept?.scope || "仅列可核验的同股范围。"}
-          </p>
-        </div>
-      ) : (
-        <Note warm>
-          {result.data?.reason || "没有匹配本次午评原件的收盘核对结果。"}
-        </Note>
-      )}
-    </section>
-  );
-}
-
 export default function DeskNoon({
   date,
   today,
@@ -599,8 +340,12 @@ export default function DeskNoon({
   const timeline = useApi<Row>(
     "/market/intraday?date=" + encodeURIComponent(date) + "&view=timeline",
   );
-  const [panel, open] = useState("");
-  const [briefPrevious, showBriefPrevious] = useState(false);
+  const [panel, setPanel] = useState("");
+  const opener = useRef<Element | null>(null);
+  const [nested, showNested] = useState<"previous" | "more" | null>(null);
+  const session = useContext(DeskSessionContext);
+  const pageHead = useRef<HTMLHeadingElement>(null);
+  const sheet = useRef<HTMLDivElement>(null);
   const [mode, choose] = useState("capture");
   const [revision, refresh] = useState(0);
   const heading = useRef<HTMLHeadingElement>(null);
@@ -610,8 +355,14 @@ export default function DeskNoon({
   );
   const sample = samples.get("noon");
   const noon = pulseAt(date, "noon", samples);
-  const close = mode === "review" ? pulseAt(date, "close", samples) : null;
+  const captured = useMemo(() => noonCapture(samples), [samples]);
+  const canCompare = !!noon && !!samples.get("close")?.market_pulse;
+  const reviewing = mode === "review";
+  const close =
+    reviewing && canCompare ? pulseAt(date, "close", samples) : null;
+  const check = useNoonCheck(date, snapshot, !!close, revision);
   const temp = snapshot.workbench?.temperature;
+  const score = noonScore(temp);
   const extra = (
     <>
       <dt>午间温度</dt>
@@ -621,132 +372,134 @@ export default function DeskNoon({
           className="link ink"
           onClick={() => open("score")}
         >
-          {num(temp?.score, 1)} · {temp?.label || "待核"}
+          {num(score, 1)} · {score == null ? "待核" : temp?.label || "待核"}
         </button>
       </dd>
     </>
   );
   const tagData = (r: Row) => {
     const id = r.instrument_id || r.thscode;
+    const frozen = payload.stock_classifications?.[id];
+    if (r.membership_state === "unknown" || frozen?.state === "unknown")
+      return null;
     return r.industries?.length || r.topics?.length
       ? r
-      : (snapshot.membership_context?.stock_classifications?.[id] ??
-          payload.stock_classifications?.[id]);
+      : (frozen ?? snapshot.membership_context?.stock_classifications?.[id]);
   };
-  const stock: StockCell = {
+  // A normal onStock callback can open the published close. In the noon
+  // evidence sheets always pin the original capture and the preceding day.
+  const asOfDay = session
+    ? noonChartDate(session.dates, date)
+    : chartDate && chartDate < date
+      ? chartDate
+      : null;
+  const replay =
+    session && asOfDay && snapshot.snapshot_id
+      ? (id: string) => {
+          const selection = replaySelection(
+            { date, slot: "noon", snapshot_id: snapshot.snapshot_id },
+            id,
+            session.dates,
+          );
+          if (selection) session.onReplay(id, selection);
+        }
+      : asOfDay
+        ? onStock
+        : undefined;
+  const stock: NoonStockCells = {
     topic: (r) => stockTopicSortKey(tagData(r), date),
     name: (r) => {
       const id = r.instrument_id || r.thscode;
+      const valid =
+        typeof id === "string" &&
+        /^\d{6}\.(SH|SZ|BJ)$/.test(id) &&
+        !(id in indexNames);
       return (
-        <button
-          className="s-name"
-          type="button"
-          disabled={
-            !onStock || !/^\d{6}\.(SH|SZ|BJ)$/.test(id || "") || !chartDate
-          }
-          onClick={() => onStock?.(id)}
-        >
-          <b>{r.name || id || "名称待核"}</b>
-          <small>{id}</small>
-        </button>
+        <span className="noon-stock">
+          <button
+            className="s-name"
+            type="button"
+            disabled={!replay || !valid}
+            title={
+              replay && valid
+                ? id + " · 查看本次午评回放"
+                : "缺少可核验的证券身份或此前已发布行情"
+            }
+            onClick={() => replay?.(id)}
+          >
+            <b>{r.name || id || "名称待核"}</b>
+          </button>
+          <small>
+            {valid ? <CopyStockCode instrumentId={id} /> : id || "—"}
+            {valid && <NoonBoardTag row={r} />}
+          </small>
+        </span>
       );
     },
-    related: (r) => {
-      const tags = tagData(r);
-      return <RelatedTags row={tags} date={date} scope="dated" compact />;
-    },
+    related: (r) => (
+      <RelatedTags row={tagData(r)} date={date} scope="dated" compact />
+    ),
   };
   const comparison =
     noon && close
       ? {
           header: (
-            <div className="ui-view">
-              <section className="card" data-desk-section="午间与收盘">
-                <Head title="午间与收盘">
-                  <a className="link" href={stageHref(date, "close")}>
-                    收盘全貌
-                    <ArrowRight size={14} />
-                  </a>
-                </Head>
-                <DataRows
-                  sortBy={[
-                    (p) => (p === noon.market ? 0 : 1),
-                    (p) => p.breadth?.valid,
-                    (p) => p.breadth?.up,
-                    (p) => p.breadth?.flat,
-                    (p) => p.breadth?.down,
-                    (p) =>
-                      finite(p.breadth?.up) && p.breadth?.valid > 0
-                        ? p.breadth.up / p.breadth.valid
-                        : null,
-                    (p) => p.turnover?.amount,
-                    ...Object.keys(indexNames).map(
-                      (id) => (p: Row) => sampleIndex(p, id)?.change_pct,
-                    ),
-                  ]}
-                  caption="午间收盘核对"
-                  heads={[
-                    "档位",
-                    "可比样本",
-                    "上涨",
-                    "平盘",
-                    "下跌",
-                    "上涨占比",
-                    "成交额",
-                    ...Object.values(indexNames),
-                  ]}
-                  rows={[noon.market, close.market]}
-                  rowKey={(p) => (p === noon.market ? "noon" : "close")}
-                  cells={(p) => {
-                    const b = p.breadth || {};
-                    return [
-                      p === noon.market ? "午评" : "收盘",
-                      integer(b.valid),
-                      integer(b.up),
-                      integer(b.flat),
-                      integer(b.down),
-                      finite(b.up) && b.valid > 0
-                        ? num((b.up / b.valid) * 100) + "%"
-                        : "—",
-                      compactQuantity(p.turnover?.amount),
-                      ...Object.keys(indexNames).map((id) => (
-                        <Change value={sampleIndex(p, id)?.change_pct} />
-                      )),
-                    ];
-                  }}
-                />
-                <div className="footnote">
-                  两档可比样本可能不同。无法仅凭上涨家数差值推断多少只股票由跌转涨。下方名单核对按午间固定名单计算。
-                </div>
-              </section>
-            </div>
+            <NoonMarketComparison date={date} noon={noon} close={close} />
           ),
           right: (
-            <CloseCheck
-              date={date}
-              snapshot={snapshot}
+            <NoonCloseCheck
+              check={check}
+              closeId={samples.get("close")?.id}
+              onStock={chartDate === date ? onStock : undefined}
               open={() => open("close")}
             />
           ),
           lower: <HotList payload={payload} stock={stock} short />,
         }
       : undefined;
-  function compare() {
-    open("");
-    choose("review");
-    heading.current
-      ?.closest(".workspace-page")
-      ?.scrollIntoView({ block: "start" });
+  function open(key: string) {
+    if (!panel) opener.current = document.activeElement;
+    setPanel(key);
+  }
+  function closePanel(compare = false) {
+    setPanel("");
+    if (compare) choose("review");
+    // Switching between the two views can unmount the original trigger.
+    // Otherwise let Modal restore focus to the exact row or button.
+    if (!compare && opener.current?.isConnected) return;
+    requestAnimationFrame(() => {
+      pageHead.current?.focus({ preventScroll: true });
+      pageHead.current?.scrollIntoView({ block: "start" });
+    });
   }
   function detail(key: string) {
     if (key === "review") {
-      if (mode === "review") open("close");
-      else compare();
+      if (reviewing && close) open("close");
+      else closePanel(true);
       return;
     }
     open(key);
   }
   const isExtra = Object.hasOwn(panels, panel);
+  function materialDate(key: string) {
+    if (key !== "previous") return date;
+    const prior = payload.previous_review?.date;
+    return isCalendarDate(prior) && prior < date ? prior : "昨日日期待核";
+  }
+  function material(key: Extra) {
+    const render = panels[key];
+    if (typeof render !== "function") return render;
+    if (reviewing) return render();
+    return (
+      <NoonArchive snapshot={snapshot} replay={replay} asOf={asOfDay}>
+        {render}
+      </NoonArchive>
+    );
+  }
+  function switchTab(tab: string) {
+    if (sheet.current) sheet.current.scrollTop = 0;
+    open(tab);
+  }
   function reloadAll() {
     reload();
     timeline.reload();
@@ -756,26 +509,17 @@ export default function DeskNoon({
     <section className="card desk-key-card" data-desk-section="午间板况">
       <Head title="午间板况">
         <button type="button" className="link" onClick={() => open("score")}>
-          午间温度 {num(temp?.score, 1)} · {temp?.label || "待核"}
+          午间温度 {num(score, 1)} ·{" "}
+          {score == null ? "待核" : temp?.label || "待核"}
         </button>
       </Head>
       <div className="desk-key-list">
         {eventPools.map(([key, label]) => {
-          const group = events[key],
-            count = group?.count;
-          const valid =
-            Number.isSafeInteger(count) &&
-            count >= 0 &&
-            group.state !== "unknown" &&
-            !(group.state === "partial" && count === 0);
+          const group = events[key];
           return (
             <div key={key}>
               <span>{label}池</span>
-              <b>
-                {valid
-                  ? (group.state === "partial" ? "≥" : "") + integer(count)
-                  : "—"}
-              </b>
+              <b>{boardCount(group)}</b>
               <div>
                 <small>
                   {noonRows(group?.items)
@@ -802,7 +546,9 @@ export default function DeskNoon({
       <div className="ui-view">
         <div className="spread">
           <div className="row">
-            <h2>午评快照</h2>
+            <h2 tabIndex={-1} ref={pageHead} className="noon-page-title">
+              午评快照
+            </h2>
             <span className={"tag" + (mode === "review" ? " amber" : "")}>
               {mode === "review" ? "事后对照" : "截至 " + asOf}
             </span>
@@ -829,6 +575,9 @@ export default function DeskNoon({
                 (!sample
                   ? "分档回放缺少与午评原件匹配的时点，保留本次午间原始材料。"
                   : "未留存当日收盘快照，暂不能对照。")}
+              <button type="button" className="link" onClick={timeline.reload}>
+                重新读取分档
+              </button>
             </Note>
             <Paths
               label="午间证据"
@@ -848,20 +597,20 @@ export default function DeskNoon({
           followLive={false}
           restDay={false}
           headingRef={heading}
-          onStock={onStock}
+          onStock={replay}
           slotOptions={[]}
           onSlot={() => {}}
           renderDesk={(frame) => (
             <DeskObservation
               date={date}
               slot="noon"
-              samples={samples}
+              samples={comparison ? samples : captured}
               snapshot={sample}
               items={items}
               frame={frame}
               highlights={highlights}
-              onStock={onStock}
-              canClose={chartDate === date}
+              onStock={replay}
+              canClose={reviewing && chartDate === date}
               extra={extra}
               comparison={comparison}
               detail={detail}
@@ -879,16 +628,18 @@ export default function DeskNoon({
             {snapshot.quality === "complete" ? "采集完成" : "部分数据可用"} ·
             来源与缺口
           </button>
-          {(["samples", "more", "notes", "close"] as const).map((k) => (
-            <button
-              key={k}
-              className="link"
-              type="button"
-              onClick={() => open(k)}
-            >
-              {extraPanels[k]}
-            </button>
-          ))}
+          {(["samples", "more", "notes", "close"] as const)
+            .filter((k) => k !== "close" || (reviewing && !!close))
+            .map((k) => (
+              <button
+                key={k}
+                className="link"
+                type="button"
+                onClick={() => open(k)}
+              >
+                {extraPanels[k]}
+              </button>
+            ))}
           <button
             type="button"
             className="link"
@@ -910,91 +661,131 @@ export default function DeskNoon({
                 ? "摘要与热榜"
                 : "午评") +
             " · " +
-            date
+            materialDate(panel)
           }
-          onClose={() => open("")}
+          onClose={() => closePanel()}
           wide
           escapeUnderStock
         >
           {isExtra ? (
             <div className="modal-body noon-workbench">
-              <div className="noon-tab-stack">{panels[panel as Extra]}</div>
+              <div className="noon-tab-stack">
+                {panel === "close" && !check.review ? (
+                  <CheckStatus check={check} />
+                ) : (
+                  material(panel as Extra)
+                )}
+              </div>
             </div>
           ) : (
-            <div className="modal-body ui-view">
+            <div className="modal-body ui-view desk-noon-sheet" ref={sheet}>
               <div className="stack">
                 {panel === "brief" ? (
-                  <>
-                    <NoonBrief
-                      payload={payload}
-                      events={events}
-                      gaps={gaps}
-                      asOf={asOf}
-                      stock={stock}
-                      onPrevious={() => showBriefPrevious(true)}
-                    />
-                    {briefPrevious && (
-                      <Modal
-                        title={
-                          "昨日原复盘 · " +
-                          (payload.previous_review?.date || date)
-                        }
-                        onClose={() => showBriefPrevious(false)}
-                        wide
-                        escapeUnderStock
-                      >
-                        <div className="modal-body noon-workbench">
-                          <div className="noon-tab-stack">
-                            {panels.previous}
-                          </div>
-                          <DialogFoot
-                            close={() => showBriefPrevious(false)}
-                            label="返回摘要与热榜"
-                          />
-                        </div>
-                      </Modal>
-                    )}
-                  </>
+                  <NoonBrief
+                    payload={payload}
+                    events={events}
+                    gaps={gaps}
+                    asOf={asOf}
+                    stock={stock}
+                    onPrevious={() => showNested("previous")}
+                  />
                 ) : (
                   <>
-                    <Seg
-                      label="午评材料"
-                      items={tabs}
-                      value={panel}
-                      onChange={open}
-                    />
-                    <NoonProof
-                      kind={panel}
-                      payload={payload}
-                      workbench={snapshot.workbench}
-                      stock={stock}
-                    />
+                    <div className="noon-material-tabs">
+                      <Seg
+                        label="午评材料"
+                        items={tabs}
+                        value={panel}
+                        onChange={switchTab}
+                      />
+                      <small className="meta">午间采集截至 {asOf}</small>
+                    </div>
+                    {panel === "score" && <NoonScore temp={temp} />}
+                    {panel === "prior" && (
+                      <NoonPrior
+                        feedback={snapshot.workbench?.previous_feedback}
+                        date={date}
+                        previousDate={payload.previous_review?.date}
+                        stock={stock}
+                      />
+                    )}
+                    {panel === "heightList" && (
+                      <NoonLadder
+                        ladder={snapshot.workbench?.today_ladder}
+                        stock={stock}
+                      />
+                    )}
+                    {panel === "next" && (
+                      <NoonWatch
+                        date={date}
+                        workbench={snapshot.workbench}
+                        payload={payload}
+                        samples={samples}
+                        stock={stock}
+                        reviewing={reviewing}
+                        canCompare={canCompare}
+                        check={check}
+                        onReview={(active) =>
+                          choose(active ? "review" : "capture")
+                        }
+                        onReplay={replay}
+                      />
+                    )}
                   </>
                 )}
-                {chartDate && (
+                {panel !== "score" && (
                   <p className="sub">
-                    {chartDate === date
-                      ? "股票详情单独显示该日已发布收盘资料。"
-                      : "股票详情使用午间临时报价，正式行情截至 " +
-                        chartDate +
-                        "。"}
+                    {asOfDay && replay
+                      ? "点股票查看午间回放，正式行情截至 " + asOfDay + "。"
+                      : "缺少此前已发布的行情，暂不能打开午间回放。"}
                   </p>
                 )}
-                <div className="wrap">
-                  <button className="btn solid" type="button" onClick={compare}>
-                    事后对照收盘
-                    <ArrowRight size={15} />
-                  </button>
+                <div className="noon-overline">
+                  {canCompare ? (
+                    <button
+                      className="btn solid"
+                      type="button"
+                      onClick={() => closePanel(true)}
+                    >
+                      {reviewing ? "查看收盘对照" : "事后对照收盘"}{" "}
+                      <ArrowRight size={15} />
+                    </button>
+                  ) : (
+                    <span className="meta">暂无匹配的收盘档位</span>
+                  )}
                   <button
                     type="button"
                     className="btn"
-                    onClick={() => open("more")}
+                    onClick={() => showNested("more")}
                   >
                     方向与成员
+                  </button>
+                  <button
+                    type="button"
+                    className="link"
+                    onClick={() => closePanel()}
+                  >
+                    返回午评
                   </button>
                 </div>
               </div>
             </div>
+          )}
+          {nested && (
+            <Modal
+              title={extraPanels[nested] + " · " + materialDate(nested)}
+              onClose={() => showNested(null)}
+              wide
+              escapeUnderStock
+            >
+              <div className="modal-body noon-workbench">
+                <div className="noon-tab-stack">{material(nested)}</div>
+                <DialogFoot
+                  close={() => showNested(null)}
+                  label={panel === "brief" ? "返回摘要与热榜" : "返回午评材料"}
+                />
+              </div>
+            </Modal>
           )}
         </Modal>
       )}

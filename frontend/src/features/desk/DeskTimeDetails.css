@@ -1,0 +1,318 @@
+:root[data-layout="desk"]
+  .modal
+  > .desk-time-sheet
+  > .stack[data-time-section] {
+  margin: 0;
+  padding-block: 12px;
+}
+.desk-time-sheet .time-lists,
+.desk-time-sheet .time-archive {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 12px;
+}
+.desk-time-sheet .time-groups {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(136px, 1fr));
+  gap: 7px;
+}
+:root[data-layout="desk"] .desk-time-sheet .time-groups button {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px 10px;
+  align-items: baseline;
+  justify-content: space-between;
+  color: var(--type);
+  background: var(--sub);
+  border: 1px solid var(--thin);
+  border-radius: 8px;
+  padding: 10px 12px;
+  font-size: var(--label);
+}
+:root[data-layout="desk"]
+  .desk-time-sheet
+  .time-groups
+  button[aria-pressed="true"] {
+  color: var(--accentInk);
+  background: var(--soft);
+  border-color: var(--softline);
+}
+:root[data-layout="desk"] .desk-time-sheet .time-groups button:hover {
+  border-color: var(--dim2);
+}
+.time-groups b {
+  font-size: var(--ui-font);
+}
+.time-groups small {
+  padding-inline-start: 5px;
+  font-size: var(--meta);
+}
+.time-groups .time-earlier {
+  font-size: var(--label);
+  font-weight: 460;
+  color: var(--dim);
+}
+.desk-time-sheet .time-list-head,
+.time-list-date,
+.time-feedback-stats,
+.time-list-notes,
+.time-archive-head {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 14px;
+  font-size: var(--label);
+  color: var(--dim);
+}
+.desk-time-sheet .time-list-head,
+.time-archive-head {
+  justify-content: space-between;
+}
+.time-list-date b,
+.time-feedback-stats b,
+.time-archive-head b {
+  color: var(--ink);
+}
+.desk-time-sheet .time-list-head .searchline,
+.time-archive-head .searchline {
+  width: min(245px, 100%);
+}
+.desk-time-sheet .time-list-notes {
+  font-size: var(--meta);
+  gap: 3px 10px;
+}
+.desk-time-sheet .time-list-notes:empty {
+  display: none;
+}
+.desk-time-sheet .time-feedback {
+  display: grid;
+  grid-template-columns: auto minmax(260px, 1fr);
+  gap: 6px 32px;
+  align-items: center;
+}
+:root[data-layout="desk"] .desk-time-sheet .time-feedback .scale-legend .num {
+  font-size: 16px;
+}
+:root[data-layout="desk"] .desk-time-sheet .time-feedback .breadth-bar {
+  height: 5px;
+  margin: 4px 0;
+}
+/* The existing ladder's metrics are now the four selectable comparisons. */
+.time-full-ladder .seal-board > .card:has(> .metric-band) {
+  display: none;
+}
+.time-full-ladder[data-partial="true"] .seal-level-toggle > span::before {
+  content: "≥ ";
+}
+:root[data-layout="desk"] .desk-time-sheet .time-stock-table :is(th, td),
+:root[data-layout="desk"] .desk-time-sheet .time-direction-table :is(th, td) {
+  padding-inline: 10px;
+}
+:root[data-layout="desk"]
+  .desk-time-sheet
+  .time-lists
+  .time-stock-table
+  :is(th, td):nth-child(2) {
+  width: auto;
+  min-width: 0;
+  max-width: none;
+  text-align: right;
+  white-space: nowrap;
+}
+:root[data-layout="desk"]
+  .desk-time-sheet
+  .time-stock-table
+  :is(th, td).cell-left {
+  width: 26%;
+  min-width: 155px;
+  text-align: left;
+  white-space: normal;
+}
+:root[data-layout="desk"] .desk-time-sheet .time-direction-table a {
+  color: var(--blue);
+  display: inline-flex;
+  gap: 3px;
+  align-items: center;
+  font-weight: 600;
+}
+.time-direction-table .time-topic {
+  display: grid;
+  justify-items: start;
+  gap: 2px;
+  padding-block: 7px;
+}
+.desk-time-sheet .time-brief {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  padding: 0 15px;
+  line-height: 1.65;
+  font-size: var(--label);
+  color: var(--type);
+}
+:root[data-layout="desk"] .desk-time-sheet .time-brief-overview {
+  padding: 11px 0;
+  color: var(--ink);
+  font-weight: 550;
+  font-size: var(--ui-font);
+  white-space: pre-line;
+}
+.time-brief-line {
+  display: grid;
+  grid-template-columns: minmax(92px, 0.19fr) minmax(0, 1fr) minmax(
+      250px,
+      0.6fr
+    );
+  gap: 5px 14px;
+  align-items: center;
+  border-top: 1px solid var(--thin);
+  padding-block: 8px;
+}
+.time-brief-roles,
+.time-brief-heading,
+.time-brief-examples {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 6px;
+}
+.time-brief-heading {
+  color: var(--ink);
+  font-size: var(--ui-font);
+}
+.time-brief-roles {
+  gap: 3px;
+}
+.time-brief .time-role {
+  background: var(--sub);
+  color: var(--dim);
+  line-height: 1.6;
+  padding: 2px 5px;
+  font-size: var(--meta);
+  border-radius: 5px;
+}
+.time-role[data-kind="leading"] {
+  color: var(--accentInk);
+  background: var(--soft);
+}
+.time-role[data-kind="strengthening"] {
+  color: var(--up);
+  background: var(--upBg);
+}
+.time-role[data-kind="weakening"] {
+  color: var(--dn);
+  background: var(--dnBg);
+}
+.time-brief-stock {
+  max-width: 100%;
+}
+.time-brief-examples small {
+  font-size: var(--meta);
+  color: var(--dim);
+}
+.time-brief-pools {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 390px), 1fr));
+  gap: 10px;
+  border-top: 1px solid var(--thin);
+  padding-block: 12px;
+}
+.time-brief-pool {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: var(--sub);
+}
+.time-brief-pool p {
+  color: var(--dim);
+}
+:root[data-layout="desk"]
+  .desk-time-sheet
+  .time-brief-pool
+  .ibt-direction-link {
+  color: var(--blue);
+  font-size: inherit;
+  gap: 1px;
+  min-height: 0;
+  padding: 0;
+}
+:root[data-layout="desk"] .desk-time-sheet .time-brief > .sub {
+  padding: 6px 0 12px;
+}
+@media (max-width: 980px) {
+  .desk-time-sheet .time-feedback {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .time-brief-line {
+    grid-template-columns: 85px minmax(0, 1fr);
+  }
+  .time-brief-line .time-brief-examples {
+    grid-column: 2;
+  }
+}
+@media (max-width: 760px) {
+  .desk-time-sheet .time-groups {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 5px;
+  }
+  :root[data-layout="desk"] .desk-time-sheet .time-groups button {
+    padding: 7px 9px;
+    gap: 2px 5px;
+  }
+  .time-groups b {
+    font-size: var(--label);
+  }
+  .desk-time-sheet .time-list-head .searchline,
+  .time-archive-head .searchline {
+    width: 100%;
+  }
+  .time-list-date,
+  .time-feedback-stats {
+    gap: 4px 9px;
+  }
+  .desk-time-sheet .time-list-head {
+    gap: 8px;
+  }
+}
+@media (max-width: 600px) {
+  .desk-time-sheet .time-lists,
+  .desk-time-sheet .time-archive {
+    gap: 9px;
+  }
+  .desk-time-sheet .time-brief {
+    padding-inline: 11px;
+  }
+  .time-brief-line {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 4px;
+  }
+  .time-brief-line .time-brief-roles {
+    order: 0;
+    width: 100%;
+  }
+  .time-brief-pool {
+    padding: 9px;
+  }
+  .time-brief-pools {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  :root[data-layout="desk"] .desk-time-sheet .time-stock-table :is(th, td),
+  :root[data-layout="desk"] .desk-time-sheet .time-direction-table :is(th, td) {
+    padding-inline: 7px;
+  }
+  :root[data-layout="desk"]
+    .desk-time-sheet
+    .time-lists
+    .time-stock-table
+    :is(td, .s-name b),
+  :root[data-layout="desk"]
+    .desk-time-sheet
+    .time-archive
+    .time-direction-table
+    td {
+    font-size: var(--label);
+  }
+}

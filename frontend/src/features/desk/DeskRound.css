@@ -1,0 +1,208 @@
+/* Keep event values close to their timestamps. The wide member and
+   affiliation tables retain the original dialog width. */
+:root[data-layout="desk"]
+  .modal.wide[role="dialog"]:has(
+    > .modal-body.ui-view[data-ui-page="round"][data-round-section="events"]
+  ) {
+  width: min(1040px, 94vw);
+}
+:root[data-layout="desk"] .ui-view[data-ui-page="round"] > .stack.dr-content {
+  min-width: 0;
+  gap: 12px;
+}
+.dr-heading {
+  display: grid;
+  gap: 9px;
+  grid-template-columns: minmax(0, 1fr);
+}
+.dr-source,
+.dr-options,
+.dr-modes,
+.dr-cutoff,
+.dr-event-info {
+  display: flex;
+  align-items: center;
+  gap: 5px 12px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+.dr-source,
+.dr-cutoff {
+  color: var(--dim);
+  font-size: var(--label);
+}
+.dr-source strong,
+.dr-cutoff b {
+  color: var(--ink);
+  font-size: var(--ui-font);
+}
+.dr-options {
+  gap: 6px 9px;
+}
+.dr-options .link {
+  margin-left: auto;
+}
+.dr-cutoff {
+  background: var(--soft);
+  color: var(--accentInk);
+  border-radius: 7px;
+  padding: 7px 12px;
+}
+.dr-metrics {
+  min-width: 0;
+  background: var(--sub);
+  border-radius: 10px;
+}
+:root[data-layout="desk"] .ui-view .dr-metrics .metric-band .numtile {
+  padding: 10px 14px;
+  border-color: var(--line);
+  gap: 3px;
+}
+:root[data-layout="desk"] .ui-view .dr-metrics .numtile small {
+  color: var(--dim);
+  font-size: var(--meta);
+  white-space: normal;
+}
+:root[data-layout="desk"] .ui-view .dr-content > .sheetfold > summary {
+  padding: 8px 12px;
+}
+.dr-proof code {
+  user-select: all;
+  font-size: var(--meta);
+  overflow-wrap: anywhere;
+}
+.dr-coverage {
+  white-space: nowrap;
+}
+.dr-modes,
+.dr-event-info {
+  justify-content: space-between;
+}
+:root[data-layout="desk"] .ui-view .dr-modes .seg {
+  flex-wrap: wrap;
+  overflow: visible;
+}
+:root[data-layout="desk"] .ui-view .dr-timeline {
+  list-style: none;
+  margin: 0;
+}
+:root[data-layout="desk"] .ui-view .dr-timeline.ec-evs:before {
+  bottom: 15px;
+}
+:root[data-layout="desk"] .ui-view .dr-timeline .ec-entry {
+  display: grid;
+  grid-template-columns: 168px minmax(0, 1fr);
+  align-items: start;
+  gap: 6px 18px;
+  padding: 2px 0 16px;
+}
+:root[data-layout="desk"] .ui-view .dr-timeline .ec-entry:last-child {
+  padding-bottom: 2px;
+}
+.dr-time,
+.dr-event-group {
+  display: grid;
+  align-items: start;
+  gap: 3px;
+  min-width: 0;
+  grid-template-columns: minmax(0, 1fr);
+}
+.dr-time b {
+  font-weight: 630;
+}
+.dr-event {
+  display: grid;
+  grid-template-columns: minmax(184px, 31%) minmax(0, 1fr);
+  gap: 5px 15px;
+  align-items: baseline;
+  min-width: 0;
+  font-size: var(--label);
+}
+.dr-event + .dr-event {
+  border-top: 1px solid var(--thin);
+  padding-top: 7px;
+  margin-top: 4px;
+}
+.dr-event-title,
+.dr-event-values {
+  min-width: 0;
+  display: flex;
+  align-items: baseline;
+  gap: 4px 10px;
+  flex-wrap: wrap;
+}
+.dr-event-values {
+  color: var(--type);
+  gap: 4px 16px;
+}
+.dr-event-values b {
+  color: var(--ink);
+  font-weight: 600;
+}
+:root[data-layout="desk"] .ui-view .dr-event-title .tag {
+  white-space: normal;
+}
+:root[data-layout="desk"] .ui-view .dr-event-title > .link {
+  color: var(--blue);
+  min-height: 27px;
+}
+@media (max-width: 920px) {
+  .dr-event {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  :root[data-layout="desk"] .ui-view .dr-timeline .ec-entry {
+    grid-template-columns: 160px minmax(0, 1fr);
+    column-gap: 14px;
+  }
+}
+@media (max-width: 700px) {
+  :root[data-layout="desk"] .ui-view .dr-metrics .metric-band {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  :root[data-layout="desk"] .ui-view .dr-metrics .metric-band .numtile {
+    padding: 8px 10px;
+    gap: 2px;
+    white-space: normal;
+  }
+  :root[data-layout="desk"] .ui-view .dr-metrics .numtile:nth-child(odd) {
+    border-left: 0;
+  }
+  :root[data-layout="desk"] .ui-view .dr-metrics .numtile:nth-child(n + 3) {
+    border-top: 1px solid var(--line);
+  }
+  :root[data-layout="desk"] .ui-view .dr-metrics .metric-band .numtile > b {
+    font-size: 17px;
+  }
+  :root[data-layout="desk"] .ui-view .dr-timeline .ec-entry {
+    grid-template-columns: minmax(0, 1fr);
+    row-gap: 7px;
+  }
+  .dr-time {
+    display: flex;
+    align-items: baseline;
+    flex-wrap: wrap;
+    gap: 2px 10px;
+  }
+  .dr-event-values {
+    gap: 3px 10px;
+  }
+  :root[data-layout="desk"] .ui-view .dr-modes .seg button {
+    font-size: 12px;
+    min-height: 32px;
+    padding-inline: 7px;
+  }
+  .dr-modes {
+    row-gap: 8px;
+  }
+  :root[data-layout="desk"] .ui-view .dr-options select {
+    flex: 1 1 145px;
+  }
+}
+@media (max-width: 400px) {
+  :root[data-layout="desk"] .ui-view .dr-options select {
+    flex-basis: 100%;
+  }
+  :root[data-layout="desk"] .ui-view .dr-modes .seg button {
+    padding-inline: 5px;
+  }
+}

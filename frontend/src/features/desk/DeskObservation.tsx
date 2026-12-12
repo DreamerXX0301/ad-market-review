@@ -7,7 +7,7 @@ import { CircleHelp, ChevronRight } from "lucide-react";
 import { Modal } from "../../components/UI";
 import type { Row } from "../../lib/api";
 import { compactQuantity, integer, num } from "../../lib/format";
-import { conceptLeaders } from "./pulseData";
+import DeskSlotOverview, { SlotPaths } from "./DeskSlotOverview";
 import { finite, indexNames, pathFor, signedAmount } from "./deskData";
 import { pulseAt, sampleIndex } from "./pulseData";
 import { stageLabel, stages } from "./navigation";
@@ -24,7 +24,6 @@ import {
   DataRows,
   Head,
   Note,
-  Paths,
   Seg,
   DialogFoot,
 } from "./Prototype";
@@ -440,44 +439,6 @@ function SessionBreadth({
   );
 }
 
-export function SnapshotSectors({ snapshot }: { snapshot?: Row | null }) {
-  const list = conceptLeaders(snapshot, 5);
-  return (
-    <section className="card" data-desk-section="概念指数">
-      <Head title="概念指数 · 当档涨幅">
-        <span className="tag">
-          {list.length &&
-          list.every((row) => /^\d{6}\.TI$/.test(row.instrument_id))
-            ? "同花顺"
-            : "留存样本"}
-        </span>
-      </Head>
-      <DataRows
-        rows={list}
-        sortBy={[
-          (r) => r.name,
-          (r) => r.instrument_id,
-          (r) => r.latest_price,
-          (r) => r.change_pct,
-        ]}
-        caption="当档涨幅前列"
-        heads={["名称", "指数代码", "当档点位", "涨跌幅"]}
-        cells={(r) => [
-          r.name,
-          r.instrument_id,
-          num(r.latest_price),
-          <Change value={r.change_pct} />,
-        ]}
-        rowKey={(r) => r.instrument_id}
-        empty={<Note>没有可核验的本档概念指数报价。</Note>}
-      />
-      <div className="footnote">
-        当档已核验的板块报价，与主线成员响应分别计算。
-      </div>
-    </section>
-  );
-}
-
 export type DetailItem = readonly [string, string, ReactNode?];
 export const timeItems: DetailItem[] = [
   ...dayViews,
@@ -516,7 +477,7 @@ export default function DeskObservation({
   onStock?: (code: string) => void;
   canClose: boolean;
   items?: DetailItem[];
-  detail: (key: string) => void;
+  detail: (key: string, rotationCode?: string) => void;
   extra?: ReactNode;
   comparison?: { header: ReactNode; right: ReactNode; lower: ReactNode };
   warning?: string;
@@ -568,8 +529,8 @@ export default function DeskObservation({
           >
             {(tools) => (
               <>
-                <Paths
-                  label="本档明细"
+                <SlotPaths
+                  slot={slot}
                   items={items}
                   open={(k) => select(k, tools)}
                 />
@@ -622,6 +583,19 @@ export default function DeskObservation({
       />
     </div>
   );
+  const overview = (tools?: CycleTools) => (
+    <DeskSlotOverview
+      date={date}
+      slot={slot}
+      samples={samples}
+      frame={frame}
+      tools={tools}
+      left={comparison?.lower}
+      rotation={
+        slot === "noon" ? undefined : (code) => detail("rotation", code)
+      }
+    />
+  );
   const condensed = (tools: CycleTools) => (
     <>
       <DeskQuickReview
@@ -642,12 +616,9 @@ export default function DeskObservation({
           <div className="stack">
             {quotes}
             {charts}
-            <div className="two">
-              {tools.directory}
-              <SnapshotSectors snapshot={snapshot} />
-            </div>
           </div>
         }
+        overview={overview(tools)}
       />
       {timeDetail(tools)}
     </>
@@ -663,15 +634,12 @@ export default function DeskObservation({
           <div className="ui-view">
             <div className="stack">
               {charts}
-              <Paths
-                label="午间证据"
+              <SlotPaths
+                slot={slot}
                 items={items}
                 open={(k) => (k === "themes" ? setTopics(true) : detail(k))}
               />
-              <div className="two">
-                {comparison.lower}
-                <SnapshotSectors snapshot={snapshot} />
-              </div>
+              {overview()}
             </div>
           </div>
         </>
@@ -692,15 +660,12 @@ export default function DeskObservation({
                 <div className="ui-view">
                   <div className="stack">
                     {charts}
-                    <Paths
-                      label={slot === "noon" ? "午间证据" : "本档明细"}
+                    <SlotPaths
+                      slot={slot}
                       items={items}
                       open={(k) => select(k, tools)}
                     />
-                    <div className="two">
-                      {tools.directory}
-                      <SnapshotSectors snapshot={snapshot} />
-                    </div>
+                    {overview(tools)}
                   </div>
                 </div>
                 {timeDetail(tools)}

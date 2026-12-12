@@ -1,4 +1,5 @@
 import DeskNoon from "../desk/DeskNoon";
+import type { NoonMaterialActions } from "../desk/DeskNoonArchive";
 import { inDesk } from "../desk/navigation";
 import NoonStockChange from "./NoonStockChange";
 import MarketSuspensionBadge from "./MarketSuspensionBadge";
@@ -176,7 +177,7 @@ function QuoteIdentity({
           disabled={!chartDate}
           title={
             chartDate
-              ? `正式行情截至 ${chartDate}，同日收盘发布后优先显示完整日 K`
+              ? `查看个股 K 线 · 正式行情截至 ${chartDate}`
               : "该午评之前没有已发布收盘行情"
           }
           onClick={() => onStock(row.instrument_id)}
@@ -1620,57 +1621,71 @@ export default function NoonReview({
       if (frame) cancelAnimationFrame(frame);
     };
   }, [active, selected, tab, snapshot.snapshot_id, boardFilter]);
-  const noonAnalysis = payload && (
-    <NoonWorkbenchAnalysis
-      key={snapshot.snapshot_id}
-      workbench={snapshot.workbench}
-      snapshotId={snapshot.snapshot_id}
-      stockSuspensions={snapshot.stock_suspensions}
-      boardFilter={boardFilter}
-      onStock={onStock}
-      chartDate={chartDate}
-      onSector={
-        onSector
-          ? (row, view) =>
-              onSector(
-                {
-                  ...row,
-                  noon_members_snapshot_id: snapshot.snapshot_id,
-                },
-                view,
-              )
-          : undefined
-      }
-    />
-  );
-  const noonSamples = payload && (
-    <NoonStockSamples
-      key={`${selected}:${snapshot.snapshot_id}:${snapshot.content_sha256}`}
-      snapshot={snapshot}
-      enabled={active && (tab !== "close" || inDesk())}
-      refreshOverview={result.reload}
-      table={(stocks) => (
-        <QuoteTable
-          rows={stocks}
-          label="午间成交额前列股票"
-          context={quoteContext}
-          boardFilter={boardFilter}
-          defaultSort="amount"
-          onStock={onStock}
-          chartDate={chartDate}
-        />
-      )}
-    />
-  );
-  const noonPrevious = payload && (
-    <PreviousReview
-      previous={previous}
-      context={quoteContext}
-      boardFilter={boardFilter}
-      onStock={onStock}
-      chartDate={chartDate}
-    />
-  );
+  const normalActions = { onStock, chartDate, onSector };
+  const noonAnalysis = ({
+    onStock,
+    chartDate,
+    onSector,
+  }: NoonMaterialActions = normalActions) =>
+    payload && (
+      <NoonWorkbenchAnalysis
+        key={snapshot.snapshot_id}
+        workbench={snapshot.workbench}
+        snapshotId={snapshot.snapshot_id}
+        stockSuspensions={snapshot.stock_suspensions}
+        boardFilter={boardFilter}
+        onStock={onStock}
+        chartDate={chartDate}
+        onSector={
+          onSector
+            ? (row, view) =>
+                onSector(
+                  {
+                    ...row,
+                    noon_members_snapshot_id: snapshot.snapshot_id,
+                  },
+                  view,
+                )
+            : undefined
+        }
+      />
+    );
+  const noonSamples = ({
+    onStock,
+    chartDate,
+  }: NoonMaterialActions = normalActions) =>
+    payload && (
+      <NoonStockSamples
+        key={`${selected}:${snapshot.snapshot_id}:${snapshot.content_sha256}`}
+        snapshot={snapshot}
+        enabled={active && (tab !== "close" || inDesk())}
+        refreshOverview={result.reload}
+        table={(stocks) => (
+          <QuoteTable
+            rows={stocks}
+            label="午间成交额前列股票"
+            context={quoteContext}
+            boardFilter={boardFilter}
+            defaultSort="amount"
+            onStock={onStock}
+            chartDate={chartDate}
+          />
+        )}
+      />
+    );
+  const noonPrevious = ({
+    onStock,
+    chartDate,
+  }: NoonMaterialActions = normalActions) =>
+    payload && (
+      <PreviousReview
+        previous={previous}
+        context={quoteContext}
+        boardFilter={boardFilter}
+        onStock={onStock}
+        chartDate={chartDate}
+      />
+    );
   const noonSources = payload && (
     <details id="noon-data-gaps" className="noon-source-details">
       <summary>来源说明</summary>
@@ -1995,24 +2010,24 @@ export default function NoonReview({
         reload={result.reload}
         error={result.error}
         panels={{
-          previous: (
+          previous: (actions) => (
             <>
               {noonBoards}
-              {noonPrevious}
+              {noonPrevious(actions)}
             </>
           ),
           notes: noonNote,
           close: noonClose,
-          samples: (
+          samples: (actions) => (
             <>
               {noonBoards}
-              {noonSamples}
+              {noonSamples(actions)}
             </>
           ),
-          more: (
+          more: (actions) => (
             <>
               {noonBoards}
-              {noonAnalysis}
+              {noonAnalysis(actions)}
             </>
           ),
           sources: (
@@ -2373,14 +2388,14 @@ export default function NoonReview({
                     </Panel>
                   </div>
                 </div>
-                {noonAnalysis}
+                {noonAnalysis()}
                 <div className="noon-main-grid">
                   <div className="noon-column">
                     <Panel
                       title="成交额前列股票"
                       subtitle="午间已核验股票样本；最新价不写入日线收盘"
                     >
-                      {noonSamples}
+                      {noonSamples()}
                       <p className="noon-footnote">
                         {chartDate
                           ? chartDate === date
@@ -2476,7 +2491,7 @@ export default function NoonReview({
               </div>
               <div {...tabs.panelProps("previous")}>
                 <section id="noon-review-history" tabIndex={-1}>
-                  {noonPrevious}
+                  {noonPrevious()}
                 </section>
               </div>
               {noonSources}

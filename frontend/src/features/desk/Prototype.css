@@ -3390,7 +3390,6 @@
 :root[data-layout="desk"] .ui-view .ec-row,
 :root[data-layout="desk"] .ui-view .ec-line,
 :root[data-layout="desk"] .ui-view .ec-more,
-:root[data-layout="desk"] .ui-view .ec-dir .link,
 :root[data-layout="desk"] .ui-view .ec-strip,
 :root[data-layout="desk"] .ui-view .ec-baseline {
   display: flex;
@@ -3506,24 +3505,6 @@
 :root[data-layout="desk"] .ui-view .ec-item:hover,
 :root[data-layout="desk"] .ui-view .ec-item:focus-visible {
   background: var(--soft);
-}
-:root[data-layout="desk"] .ui-view .ec-dir {
-  display: grid;
-}
-:root[data-layout="desk"] .ui-view .ec-dir .link {
-  min-height: 42px;
-  border-bottom: 1px solid var(--thin);
-}
-:root[data-layout="desk"] .ui-view .ec-dir .link:last-child {
-  border: 0;
-}
-:root[data-layout="desk"] .ui-view .ec-dir .link small {
-  margin-left: 6px;
-  font-weight: 500;
-}
-:root[data-layout="desk"] .ui-view .ec-dir .link > span + span {
-  color: var(--dim);
-  font-weight: 500;
 }
 :root[data-layout="desk"] .ui-view .ec-evs {
   position: relative;

@@ -120,6 +120,7 @@ type Direction = {
   review: boolean;
   reason?: string;
   observation?: {
+    at?: Point;
     coverage: [number, number];
     rising: number;
     breadth_excess: number;
@@ -205,6 +206,7 @@ export type Overview = {
     topics_scanned: number;
     topics_comparable: number;
     comparable_count: number;
+    quote_count?: number;
     market_declared: number;
     same_slot_count: number;
   };

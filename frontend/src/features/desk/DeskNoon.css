@@ -1,0 +1,756 @@
+/* These selectors are local to the noon sheet and its two review inserts. */
+:root[data-layout="desk"]
+  .modal.wide:has(
+    > .modal-body.ui-view:is(.desk-noon-sheet, .desk-noon-detail)
+  ) {
+  width: min(1300px, 96vw);
+  max-height: min(94dvh, calc(100dvh - 24px));
+}
+:root[data-layout="desk"] .ui-view {
+  .noon-page-title {
+    scroll-margin-top: calc(var(--top) + 12px);
+  }
+  .noon-overline,
+  .noon-material-tabs,
+  .noon-list-filters,
+  .noon-watch-title,
+  .noon-level-heading,
+  .noon-copy {
+    display: flex;
+    min-width: 0;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px 14px;
+    color: var(--dim);
+    font-size: var(--label);
+  }
+  .noon-overline h3,
+  .noon-watch-title h3,
+  .noon-level-heading h3 {
+    color: var(--ink);
+  }
+  .noon-overline h3 strong {
+    font-size: 28px;
+    letter-spacing: -0.035em;
+  }
+  .noon-material-tabs,
+  .noon-level-heading {
+    justify-content: space-between;
+  }
+  .noon-gap {
+    color: var(--alert);
+  }
+  .noon-stock {
+    display: inline-flex;
+    flex-direction: column;
+    align-items: flex-start;
+    vertical-align: middle;
+    gap: 1px;
+  }
+  .noon-stock > small {
+    display: flex;
+    gap: 3px;
+    flex-wrap: wrap;
+    align-items: center;
+    color: var(--dim);
+  }
+  .noon-stock .s-name,
+  .noon-stock .copy-stock-code-button {
+    min-height: 22px;
+    color: var(--blue);
+  }
+  .noon-stock .s-name:hover,
+  .noon-watch-row button.link:hover {
+    text-decoration: underline;
+    text-underline-offset: 3px;
+  }
+  .noon-stock .copy-stock-code-button {
+    width: 17px;
+    color: var(--dim);
+  }
+  .noon-stock .s-name:disabled {
+    opacity: 1;
+    color: var(--type);
+  }
+  .noon-overline .link:last-child,
+  .noon-overline .wrap,
+  .noon-overline > .meta:last-child {
+    margin-left: auto;
+  }
+  .noon-list-filters {
+    gap: 7px;
+    margin-left: auto;
+    max-width: 100%;
+  }
+  .noon-list-filters select {
+    font-size: var(--label);
+    padding: 5px 28px 5px 9px;
+    min-height: 34px;
+  }
+  .noon-list-filters .searchline {
+    width: clamp(211px, 24vw, 326px);
+  }
+  .noon-list-filters input {
+    width: 100%;
+  }
+  .noon-list-filters .searchline:focus-within {
+    outline: 2px solid var(--focus);
+    outline-offset: 1px;
+  }
+}
+:root[data-layout="desk"] .modal-body.ui-view.desk-noon-sheet {
+  --gap: 13px;
+  --inset: 14px;
+  padding: 0 clamp(12px, 1.6vw, 22px) 18px;
+  scroll-padding-top: 65px;
+  overscroll-behavior: contain;
+  > .stack {
+    min-width: 0;
+  }
+  > .stack > .seg:first-child {
+    margin-top: 14px;
+  }
+  .noon-material-tabs {
+    position: sticky;
+    top: 0;
+    background: var(--surface);
+    z-index: 6;
+    padding-block: 12px;
+    border-bottom: 1px solid var(--thin);
+  }
+  .noon-material-tabs .seg {
+    flex-wrap: wrap;
+  }
+  .noon-level-heading small,
+  .noon-watch-title span,
+  .noon-watch-row small,
+  .noon-score td small,
+  .noon-level-list td small,
+  .ui-wrap > small {
+    display: block;
+    font-size: var(--meta);
+    color: var(--dim);
+    font-weight: 440;
+    line-height: 1.45;
+  }
+  .noon-level-heading small {
+    display: inline;
+  }
+  .noon-score td {
+    padding-block: 10px;
+  }
+  .noon-score .noon-gap {
+    color: var(--alert);
+  }
+  .noon-score td:first-child {
+    width: 17%;
+  }
+  .noon-score :is(td, th):nth-child(4) {
+    width: 24%;
+  }
+  .noon-evidence {
+    white-space: normal;
+    line-height: 1.65;
+  }
+  .noon-score-amount {
+    display: grid;
+    gap: 12px;
+    grid-template-columns: 45px minmax(62px, 1fr);
+    align-items: center;
+    text-align: right;
+    color: var(--ink);
+  }
+  .noon-score-amount strong {
+    font-size: 16px;
+  }
+  .noon-score-amount i {
+    display: block;
+    height: 8px;
+    background: var(--grid);
+    border-radius: 3px;
+  }
+  .noon-score-amount i i {
+    background: var(--blue);
+  }
+  .noon-levels,
+  .noon-ladder-level,
+  .noon-watch-group {
+    border: 1px solid var(--line);
+    border-radius: 10px;
+    overflow: clip;
+    min-width: 0;
+  }
+  .noon-level {
+    display: grid;
+    width: 100%;
+    grid-template-columns:
+      minmax(105px, 1.2fr)
+      1fr 1.2fr 1fr 1fr 0.8fr 1.3fr 15px;
+    align-items: center;
+    gap: 6px;
+    text-align: right;
+    padding: 8px 13px;
+    color: var(--type);
+    font-size: var(--label);
+  }
+  .noon-level > :first-child {
+    text-align: left;
+  }
+  .noon-levels > div,
+  .noon-level-heading,
+  .noon-watch-title {
+    background: var(--sub);
+    color: var(--dim);
+    font-size: var(--meta);
+  }
+  .noon-levels button {
+    border-top: 1px solid var(--thin);
+  }
+  .noon-levels button:disabled {
+    opacity: 1;
+    color: var(--dim);
+  }
+  .noon-levels button:disabled svg {
+    visibility: hidden;
+  }
+  .noon-levels button:enabled:hover {
+    background: var(--hover);
+  }
+  .noon-levels button[aria-pressed="true"] {
+    background: var(--soft);
+    box-shadow: inset 3px 0 var(--hot);
+  }
+  .noon-levels button:focus-visible {
+    outline-offset: -2px;
+  }
+  .noon-levels small {
+    position: absolute;
+    clip-path: inset(50%);
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+  }
+  .noon-counts {
+    display: inline-grid;
+    grid-template-columns: repeat(3, minmax(2.1em, auto));
+    column-gap: 4px;
+  }
+  .noon-ladder-grid,
+  .noon-ladder-high {
+    display: grid;
+    gap: 10px;
+    grid-template-columns: minmax(0, 1fr);
+    align-items: start;
+    min-width: 0;
+  }
+  .noon-ladder-grid.paired {
+    grid-template-columns: repeat(auto-fit, minmax(min(450px, 100%), 1fr));
+  }
+  .noon-level-heading,
+  .noon-watch-title {
+    padding: 8px 13px;
+  }
+  .noon-level-heading h3,
+  .noon-watch-title h3 {
+    font-size: var(--ui-font);
+  }
+  .noon-level-list {
+    max-height: min(54dvh, 570px);
+    scroll-padding-top: 36px;
+  }
+  .noon-level-list table {
+    table-layout: fixed;
+  }
+  .noon-level-list :is(th, td) {
+    padding: 5px 10px;
+    height: 33px;
+    font-size: var(--label);
+  }
+  .noon-level-list :is(th, td):first-child {
+    width: 135px;
+  }
+  .noon-level-list :is(th, td):last-child {
+    width: 107px;
+  }
+  .noon-level-list .related-tags.tight {
+    max-width: 100%;
+    margin-top: 0;
+  }
+  .noon-level-list .related-toggle {
+    min-height: 24px;
+  }
+  .noon-level-list .noon-stock > small {
+    display: flex;
+  }
+  .noon-level-list .noon-level-tags {
+    white-space: normal;
+  }
+  .noon-level-tags summary,
+  .noon-original summary {
+    color: var(--dim);
+    font-size: var(--meta);
+    cursor: pointer;
+  }
+  .noon-level-tags p,
+  .noon-original p {
+    margin: 5px 0;
+    line-height: 1.6;
+  }
+  .noon-copy {
+    padding: 9px;
+    border-radius: 9px;
+    background: var(--sub);
+  }
+  .noon-copy textarea {
+    width: 180px;
+    line-height: 1.45;
+    font-family: var(--mono);
+  }
+  .auction-copy-text {
+    color: var(--blue);
+    font-size: var(--meta);
+    min-height: 24px;
+  }
+  .noon-watch-row {
+    display: grid;
+    align-items: center;
+    grid-template-columns: minmax(130px, 0.65fr) 1.55fr 1.7fr;
+    gap: 8px 16px;
+    padding: 10px 13px;
+    font-size: var(--label);
+    color: var(--type);
+    border-top: 1px solid var(--thin);
+  }
+  .noon-watch-row.has-result {
+    grid-template-columns: minmax(130px, 0.65fr) 1.55fr 1.4fr 1.15fr;
+  }
+  .noon-watch-row > * {
+    min-width: 0;
+  }
+  .noon-watch-row .noon-stock > small {
+    display: flex;
+  }
+  .noon-watch-row .link {
+    color: var(--blue);
+    white-space: normal;
+    text-align: left;
+    gap: 3px;
+  }
+  .noon-watch-name .link {
+    font-weight: 610;
+  }
+  .noon-watch-facts {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px 13px;
+  }
+  .noon-watch-facts span {
+    white-space: nowrap;
+  }
+  .has-result .noon-watch-facts:last-child {
+    border-left: 2px solid var(--softline);
+    padding-left: 12px;
+  }
+  .noon-original {
+    border-top: 1px solid var(--thin);
+    padding: 8px 13px;
+    font-size: var(--label);
+  }
+}
+
+:root[data-layout="desk"] .ui-view .desk-noon-compare {
+  .desk-noon-compare-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(390px, 100%), 1fr));
+    gap: 0 var(--gap);
+  }
+  table {
+    table-layout: fixed;
+  }
+  th,
+  td {
+    height: 35px;
+    white-space: normal;
+    min-width: 0;
+    font-size: var(--label);
+    padding-block: 4px;
+  }
+  th:first-child {
+    width: 26%;
+  }
+  th[scope="row"] {
+    position: static;
+    background: none;
+    text-align: left;
+    font-size: var(--label);
+  }
+  th:not(:first-child) {
+    text-align: right;
+  }
+  small {
+    font-size: var(--meta);
+    color: var(--dim);
+  }
+  td small {
+    margin-right: 8px;
+  }
+  .noon-market-counts {
+    display: inline-flex;
+    flex-wrap: wrap;
+    gap: 2px;
+    justify-content: end;
+  }
+  .noon-market-counts > span + span:before {
+    content: "/";
+    margin-inline: 3px 5px;
+    color: var(--dim);
+    font-weight: 400;
+  }
+  .footnote {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    gap: 4px 8px;
+    padding-block: 9px;
+  }
+  summary {
+    color: var(--blue);
+    cursor: pointer;
+  }
+  details[open] {
+    width: 100%;
+  }
+}
+:root[data-layout="desk"] .ui-view .noon-check {
+  .noon-outcome-head,
+  .noon-outcomes > div {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto 80px;
+    text-align: right;
+    align-items: center;
+    gap: 4px;
+    padding: 6px var(--inset);
+  }
+  .noon-outcome-head {
+    color: var(--dim);
+    font-size: var(--meta);
+    background: var(--sub);
+  }
+  .noon-outcome-head > b,
+  .noon-outcomes dt {
+    text-align: left;
+  }
+  .noon-outcome-head :last-child {
+    padding-right: 17px;
+  }
+  .noon-outcomes > div {
+    position: relative;
+    min-height: 42px;
+    border-bottom: 1px solid var(--thin);
+    font-size: var(--label);
+  }
+  .noon-outcomes button {
+    color: var(--blue);
+    text-align: left;
+    white-space: normal;
+  }
+  .noon-outcomes button:after {
+    position: absolute;
+    content: "";
+    inset: 0;
+    cursor: pointer;
+  }
+  .noon-outcomes button:disabled:after {
+    cursor: default;
+  }
+  .noon-outcomes > div:has(button:enabled):is(:hover, :focus-within) {
+    background: var(--hover);
+  }
+  .noon-outcomes dd:last-child {
+    display: flex;
+    justify-content: end;
+    color: var(--dim);
+    align-items: center;
+    gap: 4px;
+  }
+  .noon-outcomes dd b {
+    font-size: var(--ui-font);
+  }
+  .noon-outcomes > div:has(:disabled) svg {
+    visibility: hidden;
+  }
+}
+:root[data-layout="desk"] .ui-view.desk-noon-detail {
+  .noon-prices,
+  .noon-table-wrap {
+    max-height: 59dvh;
+    overflow: auto;
+    scroll-padding-top: 48px;
+  }
+  .noon-prices td small {
+    display: block;
+    color: var(--dim);
+    font-size: var(--meta);
+  }
+  .noon-prices .noon-stock > small {
+    display: flex;
+  }
+  .noon-close-table {
+    border-collapse: separate;
+  }
+  .noon-close-table :is(th, td) {
+    padding: 6px 10px;
+  }
+  .noon-close-table th {
+    white-space: nowrap;
+  }
+  .noon-close-table th .noon-close-sort {
+    gap: 2px;
+  }
+  .noon-close-table td button {
+    min-height: 22px;
+  }
+  .noon-close-table .noon-close-text {
+    text-align: left;
+    white-space: normal;
+  }
+  .noon-close-table :is(td, th):first-child {
+    position: sticky;
+    left: 0;
+    z-index: 1;
+    background: var(--surface);
+  }
+  .noon-close-table th:first-child {
+    z-index: 3;
+    background: var(--sub);
+  }
+  .noon-close-table .noon-stock-link {
+    color: var(--blue);
+  }
+}
+@media (max-width: 880px) {
+  :root[data-layout="desk"] .modal-body.ui-view.desk-noon-sheet {
+    .noon-levels > div {
+      display: none;
+    }
+    .noon-level {
+      grid-template-columns: repeat(4, 1fr);
+      grid-template-rows: auto auto;
+      white-space: normal;
+      text-align: left;
+    }
+    .noon-level > :nth-child(3) {
+      grid-area: 2 / 1;
+    }
+    .noon-level > :nth-child(6) {
+      grid-area: 2 / 4;
+    }
+    .noon-level > :nth-child(7) {
+      grid-area: 2 / 2 / 3 / 4;
+    }
+    .noon-level > svg {
+      display: none;
+    }
+    .noon-levels small {
+      display: block;
+      position: static;
+      clip-path: none;
+      width: auto;
+      height: auto;
+      font-size: 11px;
+      color: var(--dim);
+    }
+    .noon-watch-row,
+    .noon-watch-row.has-result {
+      grid-template-columns: minmax(116px, 0.5fr) 1fr;
+    }
+    .noon-watch-facts,
+    .noon-watch-row > .noon-gap {
+      grid-column: 1 / -1;
+    }
+    .noon-list-filters {
+      width: 100%;
+    }
+    .noon-list-filters .searchline {
+      flex: 1 1 150px;
+      min-width: 0;
+    }
+  }
+  :root[data-layout="desk"] .ui-view .desk-noon-compare {
+    :is(td, th) {
+      padding-inline: 8px;
+    }
+    td small {
+      display: block;
+      margin: 0;
+    }
+  }
+}
+@media (max-width: 740px) {
+  :root[data-layout="desk"]
+    .modal-backdrop:has(> .modal > :is(.desk-noon-sheet, .desk-noon-detail)) {
+    padding: 6px;
+  }
+  :root[data-layout="desk"]
+    .modal:has(> :is(.desk-noon-sheet, .desk-noon-detail))
+    > .modal-title {
+    padding: 9px 12px;
+  }
+  :root[data-layout="desk"] .modal-body.ui-view.desk-noon-sheet {
+    --gap: 10px;
+    .noon-material-tabs {
+      gap: 4px;
+      padding-block: 7px;
+    }
+    .noon-material-tabs .seg {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      width: 100%;
+    }
+    .noon-material-tabs .seg button {
+      padding-inline: 2px;
+      min-height: 32px;
+      font-size: 12px;
+    }
+    .noon-material-tabs > small {
+      display: none;
+    }
+    .noon-level {
+      padding-inline: 7px;
+      font-size: var(--meta);
+    }
+    .noon-counts {
+      grid-template-columns: repeat(3, max-content);
+      column-gap: 0.55em;
+    }
+    .noon-score table,
+    .noon-score thead,
+    .noon-score tbody {
+      display: block;
+    }
+    .noon-score tr {
+      display: grid;
+      align-items: center;
+      grid-template-columns: minmax(78px, 1.7fr) 1fr 1fr 1.15fr;
+      border-bottom: 1px solid var(--thin);
+    }
+    .noon-score :is(td, th):nth-child(n) {
+      padding: 5px 4px;
+      border: 0;
+      white-space: normal;
+      width: auto;
+      min-width: 0;
+      font-size: var(--meta);
+      height: auto;
+    }
+    .noon-score td {
+      align-content: center;
+      align-self: stretch;
+    }
+    .noon-score :is(td, th):nth-child(4) {
+      text-align: right;
+    }
+    .noon-score :is(td, th):last-child {
+      grid-column: 1/-1;
+    }
+    .noon-score th:last-child {
+      display: none;
+    }
+    .noon-score td:first-child small {
+      display: none;
+    }
+    .noon-score-amount {
+      display: block;
+    }
+    .noon-score-amount i {
+      height: 5px;
+    }
+    .noon-score .desk-sort-head {
+      white-space: normal;
+      gap: 1px;
+    }
+    .noon-score .noon-evidence {
+      font-size: var(--meta);
+    }
+    .noon-level-list :is(td, th) {
+      padding-inline: 6px;
+      font-size: var(--meta);
+    }
+    .noon-level-list :is(td, th):first-child {
+      width: 90px;
+    }
+    .noon-level-list :is(td, th):last-child {
+      width: 86px;
+    }
+    .noon-level-list .noon-stock .s-name {
+      white-space: normal;
+    }
+    .noon-level-list .noon-stock small {
+      gap: 1px;
+    }
+    .noon-watch-row,
+    .noon-watch-row.has-result {
+      padding-inline: 9px;
+      gap: 6px;
+      grid-template-columns: minmax(90px, 0.6fr) 1fr;
+    }
+    .noon-watch-facts {
+      color: var(--dim);
+      font-size: var(--meta);
+    }
+  }
+  :root[data-layout="desk"] .modal-body.desk-noon-detail > .ui-actions::after {
+    inset-inline: -16px;
+  }
+  :root[data-layout="desk"] .ui-view.desk-noon-detail .noon-prices {
+    table {
+      table-layout: fixed;
+    }
+    :is(td, th) {
+      padding: 5px 3px;
+      min-width: 0;
+      font-size: var(--meta);
+    }
+    th:first-child {
+      width: 27%;
+    }
+    td .num {
+      font-size: var(--meta);
+    }
+    .s-name {
+      white-space: normal;
+    }
+    .desk-sort-head {
+      gap: 1px;
+    }
+  }
+}
+@media (max-width: 540px) {
+  :root[data-layout="desk"] .ui-view .desk-noon-compare {
+    .noon-market-counts {
+      display: inline-grid;
+    }
+    .noon-market-counts > span + span:before {
+      content: none;
+    }
+    th small {
+      display: block;
+    }
+    th:first-child {
+      width: 29%;
+    }
+    :is(td, th) {
+      font-size: var(--meta);
+    }
+  }
+  :root[data-layout="desk"] .ui-view .noon-check {
+    .noon-outcome-head,
+    .noon-outcomes > div {
+      padding-inline: 10px;
+      grid-template-columns: minmax(0, 1fr) auto 71px;
+    }
+    .noon-outcomes > div {
+      font-size: var(--meta);
+    }
+  }
+}
