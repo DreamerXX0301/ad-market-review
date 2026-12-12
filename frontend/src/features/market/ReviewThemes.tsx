@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import {
   ArrowRight,
   GitBranch,
@@ -7,7 +7,7 @@ import {
   TriangleAlert,
 } from "lucide-react";
 import ReviewStock, { type StockProps } from "./ReviewStock";
-import ReviewThemeHistory, { Yesterday } from "./ReviewThemeHistory";
+import ReviewThemeHistory, { PastThemes } from "./ReviewThemeHistory";
 import { useThemeHistory } from "./themeHistoryData";
 import "./ReviewThemes.css";
 
@@ -382,19 +382,34 @@ function ThemeBody({
 
 function ThemePicker({ data, onStock }: Actions & { data: ThemeData }) {
   const [chosen, setChosen] = useState(data.items[0]?.key);
+  const surface = useRef<HTMLDivElement>(null);
+  function selectComparison(key: string) {
+    setChosen(key);
+    // Switching unmounts the comparison trigger. Keep the selected theme visible on narrow screens.
+    requestAnimationFrame(() => {
+      const active = surface.current?.querySelector<HTMLButtonElement>(
+        '.theme-picker button[aria-pressed="true"], .th-yesterday button[aria-pressed="true"]',
+      );
+      active?.focus({ preventScroll: true });
+      active?.scrollIntoView({ block: "nearest", inline: "nearest" });
+      surface.current?.scrollIntoView({ block: "start" });
+    });
+  }
   const result = useThemeHistory(data);
   const extra =
     result.history?.items.filter(
       (t) => t.yesterday && !data.items.some((row) => row.key === t.key),
     ) ?? [];
-  const item = extra.some((t) => t.key === chosen)
+  const followups = result.history?.followups ?? [];
+  const past = [...extra, ...followups];
+  const item = past.some((t) => t.key === chosen)
     ? undefined
     : (data.items.find((row) => row.key === chosen) ?? data.items[0]);
   const selected =
-    item?.key ?? extra.find((t) => t.key === chosen)?.key ?? extra[0]?.key;
+    item?.key ?? past.find((t) => t.key === chosen)?.key ?? past[0]?.key;
   return (
-    <div className="review-themes">
-      {data.items.length > 0 && data.items.length + extra.length > 1 && (
+    <div className="review-themes" ref={surface}>
+      {data.items.length > 0 && data.items.length + past.length > 1 && (
         <div role="group" aria-label="切换题材" className="theme-picker">
           {data.items.map((row) => (
             <button
@@ -415,10 +430,17 @@ function ThemePicker({ data, onStock }: Actions & { data: ThemeData }) {
           {data.reason || "本档暂未发现成组的题材响应。"}
         </p>
       )}
-      <Yesterday items={extra} selected={selected} change={setChosen} />
+      <PastThemes items={extra} selected={selected} change={setChosen} />
+      <PastThemes
+        items={followups}
+        selected={selected}
+        change={setChosen}
+        followup
+      />
       <ReviewThemeHistory
         result={result}
         selected={selected}
+        change={selectComparison}
         onStock={onStock}
       />
       {item && (

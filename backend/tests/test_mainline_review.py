@@ -200,4 +200,6 @@ def test_agent_and_overview_distinguish_height_from_leadership():
     for text in (prompt, ai_full_market_review.PROMPT):
         assert '去重后新增分支' in text and '不能为凑梯队扩大名单' in text
         assert '分档首次可见不等于首封' in text and '固定昨日后排' in text and '再起' in text
+        assert all(term in text for term in ('并列分化', '同支换高', '跨支换高', '追平不算突破', '卡位', '穿越',
+                                              '固定分歧日名单', '断板后同支再封从首板重计', '双向扣重', '两个相邻收盘', '回流', '不判新周期'))
     assert '不含本方向完整连板高度和封板家数' in ai_full_market_review.PROMPT

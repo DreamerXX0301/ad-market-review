@@ -1,6 +1,5 @@
 """Bounded, as-of branch comparisons. Each day's assessment uses only its own prefix."""
 from collections import Counter
-from dataclasses import dataclass
 import json
 
 from fastapi import HTTPException
@@ -8,79 +7,10 @@ from fastapi import HTTPException
 from app.services import intraday_mainline as archive, intraday_mainline_sources as sources
 from app.services import intraday_service as intraday, review_stocks, review_theme_history_sources
 from app.services import review_theme_map as mapping, review_themes as themes
-from app.services import review_theme_roles
+from app.services import review_theme_roles, review_theme_transition
+from app.services.review_theme_session import Session, issue as _issue
 
 VERSION = 'theme-history-v1'
-
-
-@dataclass
-class Session:
-    snapshot: themes.Snapshot
-    key: str
-
-    def __post_init__(self):
-        group = self.snapshot.groups.get(self.key)
-        self.missing = group.missing if group else self.snapshot.missing
-        self.partial = bool(self.missing or (not group and self.key in (mapping.CONSUMER, mapping.ROBOT)))
-        self.branch = {k: name for name, ids in group.branches.items() for k in ids} if group else {}
-        self.counts = Counter(self.branch.values())
-        self.ambiguous = any(k in themes.UNSPECIFIED for k in self.counts)
-        self.order = sorted(self.counts, key=lambda name: (-self.counts[name], name))
-        self.ids = set(self.branch)
-        self.stocks = self.snapshot.stocks
-        self.ordered = sorted(self.ids, key=lambda k: (-self.height(k), k))
-        self.peak = self.height(self.ordered[0]) if self.ids else 0
-        self.tops = [k for k in self.ordered if self.height(k) == self.peak]
-        self.close = self.snapshot.point['slot'] == 'close'
-
-    def height(self, code):
-        return self.stocks[code]['height']
-
-    def stock(self, code):
-        return dict(name=self.stocks[code]['name'] or code, instrument_id=code,
-                    height=self.height(code), branch=self.branch[code])
-
-    def lead(self):
-        if not self.order or self.partial:
-            return None
-        top = self.order[0]
-        if top in themes.UNSPECIFIED or (len(self.order) > 1 and self.counts[top] == self.counts[self.order[1]]):
-            return None
-        return top
-
-    def summary(self):
-        tallies = Counter(self.height(k) for k in self.ids)
-        return dict(sealed=len(self.ids), highest=self.peak, first=tallies[1], second=tallies[2],
-                    high=len(self.ids)-tallies[1]-tallies[2], partial=self.partial,
-                    leaders=[self.stock(k) for k in self.tops[:3]], top_count=len(self.tops))
-
-    def name_check(self):
-        """Sensitivity to archived names only. This does not classify official risk status."""
-        lead = self.lead()
-        if not lead:
-            return None
-        flagged = [k for k in self.ids if (self.stocks[k]['name'] or '').upper().startswith(('ST', '*ST'))]
-        other = self.counts.copy()
-        other.subtract(self.branch[k] for k in flagged)
-        if flagged and other[lead] <= max((n for k, n in other.items() if k != lead), default=0):
-            return f"{self.snapshot.point['date'][5:]} 去掉简称带 ST 前缀的 {len(flagged)} 只后，{lead}不再独自领先。"
-        return None
-
-
-def _issue(prev, today):
-    if today.partial or prev.partial:
-        scope = '机器人名单内' if today.key == mapping.ROBOT else '全档'
-        gaps = [f'{label} {s.missing} 只' for label, s in (('前收', prev), ('本档', today)) if s.missing]
-        problem = f"{scope}封板股缺原因（{'、'.join(gaps)}）" if gaps else '题材名单缺失'
-        return '归因不全', problem + '，暂不判断退出或接力。'
-    if prev.ambiguous or today.ambiguous:
-        return '分支待核', '部分封板股的行业不能唯一确定，暂不判断分支接力。'
-    both = (prev.ids | today.ids) & today.stocks.keys() & prev.stocks.keys()
-    if any(prev.branch.get(k) != today.branch.get(k) for k in both):
-        return '归因变化', '有股票两日均封板，但题材或所属分支发生变化，暂不判断接力。'
-    if any(today.height(k) != prev.height(k) + 1 for k in both):
-        return '板高待核', '连续封板股的板数不连贯，暂不计算晋级。'
-    return None
 
 
 def _switch(prev, today):
@@ -261,6 +191,43 @@ def _anchors(prev, now, selected):
                                        r['instrument_id']))
 
 
+def _history(chain, selected, yesterday):
+    key = chain[-1].key
+    group = next(s.snapshot.groups[key] for s in reversed(chain) if key in s.snapshot.groups)
+    days = [_day(chain[i-2] if i > 1 else None, chain[i-1] if i else None, s)
+            for i, s in enumerate(chain)]
+    anchors = _anchors(chain[-2] if len(chain) > 1 else None, chain[-1], selected)
+    return dict(key=key, name=group.name, yesterday=yesterday, days=days,
+                anchor_count=len(anchors), anchors=anchors[:3])
+
+
+def _followups(snapshots, selected, items):
+    """Keep failed nodes in reach for two closes, without giving them a place on today's list."""
+    if len(snapshots) < 3:
+        return []
+    visible = {row['key'] for row in items}
+    candidates = {}
+    last = []
+    for i in range(max(0, len(snapshots)-4), len(snapshots)-1):
+        past = themes.project(snapshots[i], snapshots[i-1] if i else None)
+        if i > 0 and i >= len(snapshots)-3:
+            for key in [*(t['key'] for t in past), *last]:
+                if key not in visible:
+                    candidates.setdefault(key, set()).add(snapshots[i].point['date'])
+        last = [t['key'] for t in past if t['sealed']]
+    rows = []
+    for key, dates in candidates.items():
+        chain = [Session(s, key) for s in snapshots]
+        if not (result := review_theme_transition.transition(chain)):
+            continue
+        events = [e for e in result['events'] if e['date'] in dates and e['kind'] != 'unknown']
+        if events:
+            row = _history(chain, selected, False)
+            row['transition'] = {**result, 'events': events}
+            rows.append(row)
+    return sorted(rows, key=lambda r: r['transition']['events'][0]['date'], reverse=True)
+
+
 def project(snapshots, selected, keys, *, conn=None, now=None):
     yesterday = []
     if len(snapshots) > 1:
@@ -268,16 +235,13 @@ def project(snapshots, selected, keys, *, conn=None, now=None):
         yesterday = [r['key'] for r in past if r['sealed']]
     items, chains = [], []
     for key in dict.fromkeys([*keys, *yesterday]):
-        group = next((s.groups[key] for s in reversed(snapshots) if key in s.groups), None)
-        if not group:
+        if not any(key in s.groups for s in snapshots):
             continue
         chain = [Session(s, key) for s in snapshots]
         chains.append(chain)
-        days = [_day(chain[i-2] if i > 1 else None, chain[i-1] if i else None, s)
-                for i, s in enumerate(chain)]
-        anchors = _anchors(chain[-2] if len(chain) > 1 else None, chain[-1], selected)
-        items.append(dict(key=key, name=group.name, yesterday=key in yesterday, days=days,
-                          anchor_count=len(anchors), anchors=anchors[:3]))
+        items.append(_history(chain, selected, key in yesterday))
+        if transition := review_theme_transition.transition(chain):
+            items[-1]['transition'] = transition
     if conn is not None and items:
         try:
             tapes, quotes = review_theme_roles.evidence(conn, chains, selected, now or intraday.now_china())
@@ -307,14 +271,25 @@ def read(day, slot, snapshot_id, keys, *, connection=None, now=None):
         if snapshots:
             result = dict(**base, points=[s.point for s in snapshots], items=items, reason=gap,
                           state='partial' if gap else 'available' if items else 'empty')
-            if len(json.dumps(result, ensure_ascii=False, allow_nan=False).encode()) > 256 * 1024:
+            if extra := _followups(snapshots, selected, items):
+                result['followups'] = extra
+            if (items or extra) and (pair := review_theme_transition.comparison(snapshots)):
+                result['comparison'] = pair
+            if extra and not _fits(result):
+                result.pop('followups')
+            for optional in ('transition', 'linkage'):
+                if _fits(result):
+                    return result
+                result.pop('comparison', None)
                 for item in items:
-                    item.pop('linkage', None)
-            else:
-                return result
-            if len(json.dumps(result, ensure_ascii=False, allow_nan=False).encode()) <= 256 * 1024:
+                    item.pop(optional, None)
+            if _fits(result):
                 return result
             gap = '所选题材历史超出展示容量。'
     except themes.PROOF:
         gap = '跨日来源未通过核验，暂时无法比较。'
     return dict(**base, state='unknown', points=[], items=[], reason=gap)
+
+
+def _fits(result):
+    return len(json.dumps(result, ensure_ascii=False, allow_nan=False).encode()) <= 256 * 1024

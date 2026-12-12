@@ -472,6 +472,50 @@ const automatic = frame(data);
       /个股联动.*2 只比高标更早出现.*协同晋级.*昨首板晋二.*看证据/,
     );
     assert.doesNotMatch(linked, /龙头候选|已确认龙头|候补龙头/);
+    const before = {
+      ...last,
+      sealed: 4,
+      second: 2,
+      branches: [{ ...branch, sealed: 4 }],
+    };
+    const transition = {
+      point: t,
+      key: pathItem.key,
+      events: [
+        { date: t.date, kind: "hold", held: 1, prior: null, checks: [] },
+      ],
+    };
+    const checkTransition = (change) => {
+      globalThis.__reviewHistory = {
+        ...history,
+        items: [
+          {
+            ...pathItem,
+            days: [before, today],
+            linkage,
+            transition: { ...transition, ...change },
+          },
+        ],
+      };
+      return tab({
+        ...themes,
+        items: [{ ...sample, highest: 4, sealed: 3, branches: today.branches }],
+      });
+    };
+    assert.match(
+      checkTransition({}),
+      /分歧跟踪.*高标晋级，封板减少.*待下一收盘.*个股联动/,
+    );
+    for (const change of [
+      { key: "another" },
+      { point: prev },
+      { events: [null] },
+      { events: [{ ...transition.events[0], held: 4 }] },
+    ]) {
+      const safe = checkTransition(change);
+      assert.doesNotMatch(safe, /分歧跟踪/);
+      assert.match(safe, /跨日演变.*个股联动/);
+    }
     const change = (prev, now = today, data = linkage) =>
       modules.heightChange({ days: [prev, now] }, data);
     assert.equal(change(last).title, "原高标晋级");
@@ -594,6 +638,66 @@ const automatic = frame(data);
   });
   globalThis.__reviewHistory = next({ ...historyDay, recheck });
   assert.match(tab(themes), /11-06 换位复核.*昨日换位支.*未守住领先条件/);
+  const offList = {
+    ...pathItem,
+    key: "previously-shown",
+    name: "往日案例",
+    yesterday: false,
+    days: [
+      {
+        ...historyDay,
+        highest: 3,
+        sealed: 3,
+        first: 1,
+        high: 1,
+        leaders: [{ ...stock, height: 3, branch: "甲" }],
+        branches: [{ ...branch, sealed: 3 }],
+      },
+      historyDay,
+      historyDay,
+    ],
+    transition: {
+      key: "previously-shown",
+      point: t,
+      events: [
+        {
+          date: prev.date,
+          kind: "gap",
+          held: 0,
+          prior: null,
+          checks: [
+            {
+              date: t.date,
+              state: "verified",
+              high: 0,
+              peers: 0,
+              same: null,
+              examples: [],
+            },
+          ],
+        },
+      ],
+    },
+  };
+  const reviewOffList = (followups) => {
+    globalThis.__reviewHistory = { ...next(historyDay), followups };
+    return tab(themes);
+  };
+  const historical = reviewOffList([offList, offList]);
+  assert.match(historical, /落榜复核.*往日案例.*11-06 分歧/);
+  assert.equal(historical.split("往日案例").length, 2);
+  for (const invalid of [
+    null,
+    [{}],
+    [{ ...offList, transition: undefined }],
+    [{ ...offList, days: [] }],
+    [{ ...offList, transition: { ...offList.transition, point: prev } }],
+    Array(19).fill(offList),
+  ]) {
+    const view = reviewOffList(invalid);
+    assert.doesNotMatch(view, /落榜复核/);
+    assert.match(view, /跨日演变/);
+  }
   globalThis.__reviewHistory = next({
     ...historyDay,
     promoted: null,

@@ -7,6 +7,7 @@ import {
 } from "lucide-react";
 import ReviewStock, { type StockProps } from "./ReviewStock";
 import ReviewThemeRoles from "./ReviewThemeRoles";
+import { ThemeComparison, ThemeTransition } from "./ReviewThemeTransition";
 import type {
   HistoryDay,
   HistoryItem,
@@ -91,19 +92,26 @@ function ShareCheck({ day }: { day: HistoryDay }) {
   );
 }
 
-export function Yesterday({
+export function PastThemes({
   items,
   selected,
   change,
+  followup = false,
 }: {
   items: HistoryItem[];
   selected?: string;
   change: (k: string) => void;
+  followup?: boolean;
 }) {
   if (!items.length) return null;
+  const label = followup ? "落榜复核" : "昨收入选 · 本档未列";
   return (
-    <div className="th-yesterday" role="group" aria-label="昨收入选，本档未列">
-      <span>昨收入选 · 本档未列</span>
+    <div
+      className="th-yesterday"
+      role="group"
+      aria-label={followup ? label : "昨收入选，本档未列"}
+    >
+      <span>{label}</span>
       {items.map((t) => {
         const last = t.days[t.days.length - 1];
         const prior = t.days[t.days.length - 2];
@@ -116,9 +124,11 @@ export function Yesterday({
           >
             {t.name}
             <span>
-              {last.promoted == null
-                ? "对比待核"
-                : prior.sealed + " → " + last.sealed}
+              {followup
+                ? t.transition?.events[0].date.slice(5) + " 分歧"
+                : last.promoted == null
+                  ? "对比待核"
+                  : prior.sealed + " → " + last.sealed}
             </span>
           </button>
         );
@@ -241,12 +251,15 @@ function Evidence({
 
 function Track({
   item,
-  points,
+  history,
+  change,
   onStock,
-}: { item: HistoryItem; points: History["points"] } & Pick<
-  StockProps,
-  "onStock"
->) {
+}: {
+  item: HistoryItem;
+  history: History;
+  change?: (key: string) => void;
+} & Pick<StockProps, "onStock">) {
+  const { points } = history;
   const days = item.days;
   const last = days.length - 1;
   const [i, select] = useState(last);
@@ -257,191 +270,209 @@ function Track({
   const peak = Math.max(1, ...days.map((d) => d.sealed));
   const live = at.slot !== "close";
   return (
-    <section className="th-track" aria-label={item.name + "跨日演变"}>
-      <div className="th-title">
-        <strong>
-          <CalendarRange size={16} aria-hidden />
-          {item.name} · 跨日演变
-        </strong>
-        <span>
-          {points.length} 个交易日 ·{" "}
-          {points[last].slot === "close" ? "按收盘" : "末档为盘中暂封"}
-        </span>
-        <button
-          type="button"
-          aria-expanded={open}
-          onClick={() => expand(!open)}
-        >
-          {open ? "收起证据" : "分支证据"} <ChevronDown size={15} aria-hidden />
-        </button>
-      </div>
-      <div className="th-content">
-        <div className="th-chart">
-          <div className="th-axis" aria-hidden>
-            <span>日期</span>
-            <span>封板数</span>
-            <span className="th-bar" />
-            <span>最高板</span>
-            <span>封板最多</span>
-          </div>
-          <div
-            className="th-days"
-            style={{
-              gridTemplateColumns: "repeat(" + days.length + ",minmax(0,1fr))",
-            }}
-            role="group"
-            aria-label="选择回看日期"
+    <>
+      <section className="th-track" aria-label={item.name + "跨日演变"}>
+        <div className="th-title">
+          <strong>
+            <CalendarRange size={16} aria-hidden />
+            {item.name} · 跨日演变
+          </strong>
+          <span>
+            {points.length} 个交易日 ·{" "}
+            {points[last].slot === "close" ? "按收盘" : "末档为盘中暂封"}
+          </span>
+          <button
+            type="button"
+            aria-expanded={open}
+            onClick={() => expand(!open)}
           >
-            {days.map((d, j) => {
-              const p = points[j];
-              const height = d.highest ? d.highest + "板" : "";
-              const leader = leadingBranch(d);
-              return (
-                <button
-                  key={p.date}
-                  type="button"
-                  onClick={() => select(j)}
-                  aria-pressed={j === i}
-                  aria-label={[
-                    stamp(p),
-                    "封板 " + total(d),
-                    height && "全题材最高 " + height,
-                    "封板最多 " + leader,
-                  ]
-                    .filter(Boolean)
-                    .join("，")}
-                >
-                  <span>{p.date.slice(5)}</span>
-                  <strong>{total(d)}</strong>
-                  <span className="th-bar" aria-hidden>
-                    <i style={{ height: (d.sealed / peak) * 100 + "%" }} />
-                  </span>
-                  <span className="th-height">
-                    {height && d.partial ? "≥" : ""}
-                    {height || "—"}
-                  </span>
-                  <span title={leader} className="th-leading">
-                    {leader}
-                  </span>
-                </button>
-              );
-            })}
-          </div>
+            {open ? "收起证据" : "分支证据"}{" "}
+            <ChevronDown size={15} aria-hidden />
+          </button>
         </div>
-        <div className="th-facts" data-tone={day.tone} aria-live="polite">
-          <div className="th-verdict">
-            <span className="review-panel-badge">{day.status}</span>
-            <span>{stamp(at)}</span>
-            {day.promoted != null && (
-              <span>
-                同支{live ? "暂晋级" : "晋级"} <b>{day.promoted}</b> 只
-              </span>
-            )}
-            {day.promotion_min != null && (
-              <span>
-                同支{live ? "暂晋级" : "晋级"}至少 <b>{day.promotion_min}</b> 只
-              </span>
-            )}
-          </div>
-          <p>{day.detail}</p>
-          {!live && <ShareCheck day={day} />}
-          {day.recheck && (
-            <p className="th-high">
-              {day.recheck.date.slice(5)} 换位复核 · <b>{day.recheck.branch}</b>{" "}
-              {outcomes[day.recheck.state]}
-            </p>
-          )}
-          {day.sensitivity && (
-            <p className="th-alert">
-              <CircleAlert size={14} aria-hidden />
-              {day.sensitivity}
-            </p>
-          )}
-          {day.partial && <small>只列归因已核的样本，未核部分没有计入。</small>}
-          {day.leaders.length > 0 && (
-            <p className="th-high">
-              {day.partial ? "样本" : ""}
-              {live ? "暂封" : ""}最高 <b>{day.highest} 板</b> ·{" "}
-              {day.leaders
-                .map((s) => s.name + "（" + s.branch + "）")
-                .join("、")}
-              {day.top_count > day.leaders.length
-                ? " 等 " + day.top_count + " 只"
-                : ""}
-            </p>
-          )}
-          {i === last && !!item.anchors.length && (
-            <div className="th-anchors">
-              <span>
-                昨日最高 {item.anchors[0].height} 板
-                {item.anchor_count > 3
-                  ? " · " + item.anchor_count + " 只中列 3 只"
-                  : ""}
-              </span>
-              {item.anchors.map((s) => (
-                <ReviewStock
-                  key={s.instrument_id}
-                  code={s.instrument_id}
-                  name={s.name}
-                  onStock={onStock}
-                  intraday={live}
-                  quotes={{ [s.instrument_id]: s.quote }}
-                >
-                  {s.note !== "跌停" && <small>{s.note}</small>}
-                </ReviewStock>
-              ))}
+        <div className="th-content">
+          <div className="th-chart">
+            <div className="th-axis" aria-hidden>
+              <span>日期</span>
+              <span>封板数</span>
+              <span className="th-bar" />
+              <span>最高板</span>
+              <span>封板最多</span>
             </div>
-          )}
-          {rest && (
-            <p className="th-high">
-              扣除昨日最高板 {rest.excluded} 只后 ·{" "}
-              {rest.sealed ? (
-                <>
-                  {live ? "暂封" : "封板"} <b>{rest.sealed} 只</b> ·{" "}
-                  {live ? "暂晋级" : "晋级"} <b>{rest.promoted} 只</b> · 最高{" "}
-                  <b>{rest.highest} 板</b>
-                </>
-              ) : (
-                "未见其他封板"
-              )}
-            </p>
-          )}
-          {i !== last && (
-            <button
-              className="th-back"
-              type="button"
-              onClick={() => select(last)}
+            <div
+              className="th-days"
+              style={{
+                gridTemplateColumns:
+                  "repeat(" + days.length + ",minmax(0,1fr))",
+              }}
+              role="group"
+              aria-label="选择回看日期"
             >
-              回到 {stamp(points[last])}
-            </button>
-          )}
+              {days.map((d, j) => {
+                const p = points[j];
+                const height = d.highest ? d.highest + "板" : "";
+                const leader = leadingBranch(d);
+                return (
+                  <button
+                    key={p.date}
+                    type="button"
+                    onClick={() => select(j)}
+                    aria-pressed={j === i}
+                    aria-label={[
+                      stamp(p),
+                      "封板 " + total(d),
+                      height && "全题材最高 " + height,
+                      "封板最多 " + leader,
+                    ]
+                      .filter(Boolean)
+                      .join("，")}
+                  >
+                    <span>{p.date.slice(5)}</span>
+                    <strong>{total(d)}</strong>
+                    <span className="th-bar" aria-hidden>
+                      <i style={{ height: (d.sealed / peak) * 100 + "%" }} />
+                    </span>
+                    <span className="th-height">
+                      {height && d.partial ? "≥" : ""}
+                      {height || "—"}
+                    </span>
+                    <span title={leader} className="th-leading">
+                      {leader}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+          <div className="th-facts" data-tone={day.tone} aria-live="polite">
+            <div className="th-verdict">
+              <span className="review-panel-badge">{day.status}</span>
+              <span>{stamp(at)}</span>
+              {day.promoted != null && (
+                <span>
+                  同支{live ? "暂晋级" : "晋级"} <b>{day.promoted}</b> 只
+                </span>
+              )}
+              {day.promotion_min != null && (
+                <span>
+                  同支{live ? "暂晋级" : "晋级"}至少 <b>{day.promotion_min}</b>{" "}
+                  只
+                </span>
+              )}
+            </div>
+            <p>{day.detail}</p>
+            {!live && <ShareCheck day={day} />}
+            {day.recheck && (
+              <p className="th-high">
+                {day.recheck.date.slice(5)} 换位复核 ·{" "}
+                <b>{day.recheck.branch}</b> {outcomes[day.recheck.state]}
+              </p>
+            )}
+            {day.sensitivity && (
+              <p className="th-alert">
+                <CircleAlert size={14} aria-hidden />
+                {day.sensitivity}
+              </p>
+            )}
+            {day.partial && (
+              <small>只列归因已核的样本，未核部分没有计入。</small>
+            )}
+            {day.leaders.length > 0 && (
+              <p className="th-high">
+                {day.partial ? "样本" : ""}
+                {live ? "暂封" : ""}最高 <b>{day.highest} 板</b> ·{" "}
+                {day.leaders
+                  .map((s) => s.name + "（" + s.branch + "）")
+                  .join("、")}
+                {day.top_count > day.leaders.length
+                  ? " 等 " + day.top_count + " 只"
+                  : ""}
+              </p>
+            )}
+            {i === last && !!item.anchors.length && (
+              <div className="th-anchors">
+                <span>
+                  昨日最高 {item.anchors[0].height} 板
+                  {item.anchor_count > 3
+                    ? " · " + item.anchor_count + " 只中列 3 只"
+                    : ""}
+                </span>
+                {item.anchors.map((s) => (
+                  <ReviewStock
+                    key={s.instrument_id}
+                    code={s.instrument_id}
+                    name={s.name}
+                    onStock={onStock}
+                    intraday={live}
+                    quotes={{ [s.instrument_id]: s.quote }}
+                  >
+                    {s.note !== "跌停" && <small>{s.note}</small>}
+                  </ReviewStock>
+                ))}
+              </div>
+            )}
+            {rest && (
+              <p className="th-high">
+                扣除昨日最高板 {rest.excluded} 只后 ·{" "}
+                {rest.sealed ? (
+                  <>
+                    {live ? "暂封" : "封板"} <b>{rest.sealed} 只</b> ·{" "}
+                    {live ? "暂晋级" : "晋级"} <b>{rest.promoted} 只</b> · 最高{" "}
+                    <b>{rest.highest} 板</b>
+                  </>
+                ) : (
+                  "未见其他封板"
+                )}
+              </p>
+            )}
+            {i !== last && (
+              <button
+                className="th-back"
+                type="button"
+                onClick={() => select(last)}
+              >
+                回到 {stamp(points[last])}
+              </button>
+            )}
+          </div>
         </div>
-      </div>
+        {i === last && (
+          <ThemeTransition item={item} history={history} onStock={onStock} />
+        )}
+        {i === last && (
+          <ReviewThemeRoles item={item} points={points} onStock={onStock} />
+        )}
+        {open && <Evidence day={day} live={live} previous={days[i - 1]} />}
+      </section>
       {i === last && (
-        <ReviewThemeRoles item={item} points={points} onStock={onStock} />
+        <ThemeComparison item={item} history={history} change={change} />
       )}
-      {open && <Evidence day={day} live={live} previous={days[i - 1]} />}
-    </section>
+    </>
   );
 }
 
 export default function ReviewThemeHistory({
   result,
   selected,
+  change,
   onStock,
 }: {
   result: ReturnType<typeof useThemeHistory>;
   selected?: string;
+  change?: (key: string) => void;
 } & Pick<StockProps, "onStock">) {
   const { history, loading, reason, reload } = result;
-  const item = history?.items.find((t) => t.key === selected);
+  const item =
+    history?.items.find((t) => t.key === selected) ??
+    history?.followups?.find((t) => t.key === selected);
   return (
     <>
       {history && item && (
         <Track
           key={item.key + "|" + history.points[0].date}
           item={item}
-          points={history.points}
+          history={history}
+          change={change}
           onStock={onStock}
         />
       )}

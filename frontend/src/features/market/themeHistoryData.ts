@@ -2,6 +2,11 @@ import { useApi } from "../../lib/api";
 import type { CloseStocks } from "./ReviewStock";
 import type { ThemeData } from "./ReviewThemes";
 import type { Linkage } from "./themeRoleData";
+import {
+  boundTransition,
+  type Comparison,
+  type Transition,
+} from "./themeTransitionData";
 
 type Point = ThemeData["point"];
 export type Member = {
@@ -59,6 +64,7 @@ export type HistoryItem = {
   anchors: (Member & { note: string; quote: CloseStocks[string] })[];
   anchor_count: number;
   linkage?: Linkage;
+  transition?: Transition;
 };
 export type History = {
   version: string;
@@ -69,6 +75,8 @@ export type History = {
   reason: string | null;
   points: Point[];
   items: HistoryItem[];
+  comparison?: Comparison;
+  followups?: HistoryItem[];
 };
 
 const count = (n: number) => Number.isSafeInteger(n) && n >= 0;
@@ -139,6 +147,59 @@ function validDay(d: HistoryDay) {
   );
 }
 
+function validItem(t: HistoryItem, points: Point[]) {
+  if (
+    !t ||
+    !label(t.key) ||
+    !label(t.name) ||
+    typeof t.yesterday !== "boolean" ||
+    !count(t.anchor_count) ||
+    !members(t.anchors) ||
+    !t.anchors.every(
+      (s) =>
+        label(s.note) &&
+        !!s.quote &&
+        ["normal", "limit_up", "limit_down", "unknown"].includes(
+          s.quote.state,
+        ) &&
+        (s.quote.board_count == null || count(s.quote.board_count)) &&
+        (s.quote.change_pct == null || Number.isFinite(s.quote.change_pct)) &&
+        (s.quote.reason == null || label(s.quote.reason)),
+    ) ||
+    !Array.isArray(t.days) ||
+    t.days.length !== points.length ||
+    !t.days.every(
+      (day, i) =>
+        validDay(day) &&
+        (!day.recheck ||
+          (i >= 2 &&
+            points[i - 1].date === day.recheck.date &&
+            (points[i].slot === "close"
+              ? day.recheck.state !== "pending"
+              : day.recheck.state === "pending"))),
+    )
+  )
+    return false;
+  return true;
+}
+
+function boundFollowups(h: History, data: ThemeData) {
+  const rows = h.followups;
+  if (!Array.isArray(rows) || rows.length > 18) return [];
+  const seen = new Set([...h.items, ...data.items].map((x) => x.key));
+  return rows.filter((t) => {
+    if (!validItem(t, h.points) || seen.has(t.key) || t.yesterday) return false;
+    const transition = boundTransition(t, h.points);
+    if (
+      !transition ||
+      transition.events.some((e) => e.kind === "unknown" || e.date >= h.date)
+    )
+      return false;
+    seen.add(t.key);
+    return true;
+  });
+}
+
 function boundHistory(h: History, data: ThemeData) {
   const { point } = data;
   const points = h.points;
@@ -181,39 +242,7 @@ function boundHistory(h: History, data: ThemeData) {
     h.items.length <= 12 &&
     new Set(h.items.map((t) => t?.key)).size === h.items.length &&
     h.items.every((t) => {
-      if (
-        !t ||
-        !label(t.key) ||
-        !label(t.name) ||
-        typeof t.yesterday !== "boolean" ||
-        !count(t.anchor_count) ||
-        !members(t.anchors) ||
-        !t.anchors.every(
-          (s) =>
-            label(s.note) &&
-            !!s.quote &&
-            ["normal", "limit_up", "limit_down", "unknown"].includes(
-              s.quote.state,
-            ) &&
-            (s.quote.board_count == null || count(s.quote.board_count)) &&
-            (s.quote.change_pct == null ||
-              Number.isFinite(s.quote.change_pct)) &&
-            (s.quote.reason == null || label(s.quote.reason)),
-        ) ||
-        !Array.isArray(t.days) ||
-        t.days.length !== points.length ||
-        !t.days.every(
-          (day, i) =>
-            validDay(day) &&
-            (!day.recheck ||
-              (i >= 2 &&
-                points[i - 1].date === day.recheck.date &&
-                (points[i].slot === "close"
-                  ? day.recheck.state !== "pending"
-                  : day.recheck.state === "pending"))),
-        )
-      )
-        return false;
+      if (!validItem(t, points)) return false;
       const item = data.items.find((x) => x.key === t.key);
       const end = t.days[t.days.length - 1];
       return item
@@ -242,7 +271,10 @@ export function useThemeHistory(data: ThemeData) {
     response.date === date &&
     response.slot === slot &&
     response.snapshot_id === snapshot_id;
-  const history = matched && boundHistory(response, data) ? response : null;
+  const history =
+    matched && boundHistory(response, data)
+      ? { ...response, followups: boundFollowups(response, data) }
+      : null;
   const reason =
     matched &&
     label(response.reason) &&

@@ -82,7 +82,8 @@ def run_round(client, monkeypatch, opt_in=True, answer=ANSWER, provider='openai'
         system = next(row['content'] for row in payload if row.get('role') == 'system')
         assert ai_full_market_review.PROMPT in system
         for term in ('先复核昨日', '最强反证', '可留空', '低位补涨', '滞后补跌', '否定条件', '待核',
-                     '分档首次可见不等于首封', '固定昨日后排', '首板前三个交易日已封过的再起单列', '同支与跨支'):
+                     '分档首次可见不等于首封', '固定昨日后排', '首板前三个交易日已封过的再起单列', '同支与跨支',
+                     '固定分歧日名单', '追平不算突破', '双向扣重', '两个相邻收盘', '不判新周期'):
             assert term in system
         assert (forecast.PROMPT in system) == opt_in
         output = next(json.loads(row['output']) for row in payload if row.get('type') == 'function_call_output')
