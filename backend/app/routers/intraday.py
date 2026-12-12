@@ -137,11 +137,12 @@ def history(date: str, slot: str, symbols: str = Query(min_length=9, max_length=
 @router.get('/members')
 def members(date: str, slot: str, snapshot_id: str, topic_code: str, board: str = 'all',
             page: int = Query(1, ge=1, le=10000), limit: int = Query(30, ge=1, le=32),
-            sort: str = 'change_pct', direction: str = 'desc'):
+            sort: str = 'change_pct', direction: str = 'desc',
+            query: str = Query('', max_length=80), pool: Literal['all', 'sealed', 'broken'] = 'all'):
     from app.services.intraday_members import read_members
 
     return read_members(date, slot, snapshot_id, topic_code, board=board, page=page, limit=limit,
-                        sort=sort, direction=direction)
+                        sort=sort, direction=direction, query=query, pool=pool)
 
 
 @router.get('/quotes/{snapshot_id}/{symbol}')

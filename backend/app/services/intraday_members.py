@@ -11,12 +11,14 @@ from app.services import noon_membership_context as membership
 from app.services.intraday_stock_detail import history_for_symbols, closing_for_symbols
 from app.services.market_suspensions import suspensions_for_date
 from app.services.noon_analysis import number
+from app.services.search_matching import identity_match, normalized
 from app.services.strategy_limits import quote_index
 from app.services.stock_limit_reference import attach_intraday_references
 from app.services.supplement_access import supplement_reader
 
 ANCHOR_TABLES = {'auction': 'market_auction_snapshot', 'noon': 'market_noon_snapshot'}
 MEMBER_BOARDS = {'all', 'unknown', *membership.BOARDS}
+MEMBER_POOLS = {'sealed': 'limit_up', 'broken': 'limit_break'}
 HISTORY_SORTS = {'change_30d_pct', 'return_ytd_pct', 'last_limit_up_date', 'limit_up_1y'}
 MEMBER_SORTS = {'rank', 'name', 'change_pct', 'amount', 'closing_change_pct', *HISTORY_SORTS}
 AUCTION_BASIS = '与题材名单匹配的本次竞价冻结候选'
@@ -31,10 +33,34 @@ def _result(base, *, state='unknown', reason=None, **fields):
             'unavailable_reason': reason, **fields}
 
 
-def _page(base, rows, *, complete, observed, basis, limited=False):
+def _pool_scope(base, pools):
+    """Keep a confirmed match count separate from completeness of the event source."""
+    event = MEMBER_POOLS.get(base.get('pool'))
+    if not event:
+        return base, None
+    codes, complete = pools[event]
+    state = 'observed' if complete else 'partial' if codes else 'unknown'
+    return {**base, 'pool_state': state}, codes
+
+
+def _matches(row, needle):
+    if not needle:
+        return True
+    symbol = row['instrument_id']
+    match = identity_match(needle, row['name'], symbol, symbol.partition('.')[0])
+    return match is not None and not match[1]['is_suggestion']
+
+
+def _page(base, rows, *, complete, observed, basis, limited=False, pool_codes=None):
+    # The denominator always describes the frozen list. Event hits describe
+    # confirmed names only, even when the source pool is incomplete.
     count = len(rows)
     valid = sum(row['quote_available'] for row in rows)
-    filtered = [row for row in rows if base['board'] == 'all' or base['board'] == row['board']]
+    needle = normalized(base.get('query', ''))
+    filtered = [row for row in rows
+                if (base['board'] == 'all' or base['board'] == row['board'])
+                and (pool_codes is None or (row['quote_available'] and row['instrument_id'] in pool_codes))
+                and _matches(row, needle)]
     filtered.sort(key=lambda row: (row['change_pct'] is None, -(row['change_pct'] or 0), row['instrument_id']))
     filtered = [{**row, 'rank': rank} for rank, row in enumerate(filtered, 1)]
     field = base['sort']
@@ -194,7 +220,14 @@ def _noon(base, row):
         state = {'limit_up': 'sealed', 'limit_break': 'broken'}.get(next(iter(events))) if len(events) == 1 else None
         items.append(_stock(item['instrument_id'], item, valid=item['quote_available'], state=state,
                             height=heights.get(item['instrument_id']) if state == 'sealed' else None))
-    page = _page(base, items, complete=sector['members_complete'],
+    codes = None
+    if base.get('pool') in MEMBER_POOLS:
+        from app.services.intraday_board_changes import _pools
+
+        base, verified = _pool_scope(base, _pools({**payload, 'slot': 'noon'}))
+        codes = {item['instrument_id'] for item in items if item['limit_up_state'] == base['pool']
+                 and item['instrument_id'] in verified}
+    page = _page(base, items, complete=sector['members_complete'], pool_codes=codes,
                  observed=sector['membership_as_of'], basis=sector['membership_basis'])
     symbols = [item['instrument_id'] for item in page['items']]
     if 'stock_classifications' in payload:
@@ -413,11 +446,14 @@ def _live(base, row):
                           else number(samples.get(symbol, {}).get('change_pct')) is not None),
                    state='sealed' if symbol in sealed else 'broken' if symbol in broken else None,
                    height=sealed.get(symbol)) for symbol in symbols]
-    result = _page(base, rows, complete=complete, observed=observed, basis=LIVE_BASIS)
     from app.services.intraday_board_changes import _pools, _conflicts
 
     current_pools = _pools(snapshot)
     conflicts = _conflicts(snapshot)
+    # Use the conflict-checked pool before slicing, never the truncated board sample.
+    base, codes = _pool_scope(base, current_pools)
+    result = _page(base, rows, complete=complete, observed=observed, basis=LIVE_BASIS,
+                   pool_codes=codes)
     for item in result['items']:
         if not item.get('quote_available'):
             continue
@@ -454,13 +490,16 @@ def _live(base, row):
 
 @supplement_reader
 def read_members(day, slot, snapshot_id, topic_code, *, board='all', page=1, limit=30,
-                 sort='change_pct', direction='desc'):
+                 sort='change_pct', direction='desc', query='', pool='all'):
     day = intraday.day_value(day)
     live_slots = {item['key'] for item in (*intraday.SLOTS, *intraday.LEGACY_SLOTS)}
     if (slot not in live_slots | {'auction', 'noon', 'close'} or board not in MEMBER_BOARDS
             or not membership.SECTOR.fullmatch(topic_code)
             or not 1 <= page <= 10000 or not 1 <= limit <= 32
-            or sort not in MEMBER_SORTS or direction not in ('asc', 'desc')):
+            or sort not in MEMBER_SORTS or direction not in ('asc', 'desc')
+            or not isinstance(query, str) or len(query) > 80
+            or pool not in ('all', *MEMBER_POOLS)
+            or (pool != 'all' and slot in ('auction', 'close'))):
         raise HTTPException(422, '盘中板块、时点、排序或分页参数无效')
     if slot == 'close':
         valid_id = membership.GENERATION.fullmatch(snapshot_id)
@@ -471,6 +510,8 @@ def read_members(day, slot, snapshot_id, topic_code, *, board='all', page=1, lim
         raise HTTPException(422, '盘中快照身份无效')
     base = {'date': day, 'slot': slot, 'snapshot_id': snapshot_id, 'topic_code': topic_code,
             'board': board, 'page': page, 'limit': limit, 'sort': sort, 'direction': direction}
+    if query or pool != 'all':
+        base.update(query=query, pool=pool)
     if slot == 'close':
         return _close(base)
     row = _snapshot(base)
