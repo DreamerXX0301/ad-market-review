@@ -317,12 +317,11 @@ const sector = {
   version: 1,
   latest_run: { run_id: "sector-saved" },
 };
+const sectorResult =
+  "/sector-strategy-runs/sector-saved?decision=matched&view=browse";
 render({ strategy: sector, target: "sector" });
 await respond("/sector-strategies/a", sector);
-await respond(
-  "/sector-strategy-runs/sector-saved?decision=matched",
-  run("sector-saved"),
-);
+await respond(sectorResult, run("sector-saved"));
 assert.equal(render().run.run_id, "sector-saved");
 render({ input: "2026-10-21" });
 assert.equal(
@@ -331,10 +330,7 @@ assert.equal(
   "new input scope must be revalidated",
 );
 await respond("/sector-strategies/a", sector);
-await respond(
-  "/sector-strategy-runs/sector-saved?decision=matched",
-  run("sector-saved"),
-);
+await respond(sectorResult, run("sector-saved"));
 render({ strategy: undefined });
 render({ strategy: sector });
 pending("/sector-strategies/a").reject(
@@ -351,13 +347,9 @@ render().retry();
 render();
 await respond("/sector-strategies/a", sector);
 assert.ok(
-  requested.find(
-    (item) =>
-      item.path === "/sector-strategy-runs/sector-saved?decision=matched" &&
-      !item.answered,
-  ),
+  requested.find((item) => item.path === sectorResult && !item.answered),
 );
-pending("/sector-strategy-runs/sector-saved?decision=matched").reject(
+pending(sectorResult).reject(
   Object.assign(Error("increment locked"), {
     status: 409,
     incrementLocked: true,
@@ -382,10 +374,7 @@ assert.equal(
   "a repeated unlock cannot refetch an already consumed failure",
 );
 await respond("/sector-strategies/a", sector);
-await respond(
-  "/sector-strategy-runs/sector-saved?decision=matched",
-  run("sector-saved"),
-);
+await respond(sectorResult, run("sector-saved"));
 assert.equal(render().error, "");
 assert.equal(
   requested.every((request) => !request.options.method),
@@ -395,7 +384,11 @@ assert.equal(
 assert.equal(
   requested
     .filter((item) => /strategy-runs\//.test(item.path))
-    .every((item) => /\?decision=(matched|unknown|unmatched)$/.test(item.path)),
+    .every((item) =>
+      item.path.startsWith("/sector-")
+        ? /\?decision=(matched|unknown|unmatched)&view=browse$/.test(item.path)
+        : /\?decision=(matched|unknown|unmatched)$/.test(item.path),
+    ),
   true,
 );
 effects.forEach((effect) => effect?.cleanup?.());

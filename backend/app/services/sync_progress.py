@@ -291,7 +291,7 @@ def _history(connection, root):
     rows = connection.execute("""SELECT * FROM job WHERE kind='increment' AND job_id<>? AND created_at_ms<=?
         AND status IN ('succeeded','partial','no_change')
         AND json_extract(parameters_json,'$.data_chain_version') IS ?
-        ORDER BY created_at_ms DESC LIMIT 12""", (root['job_id'], root['created_at_ms'], version)).fetchall()
+        ORDER BY created_at_ms DESC,rowid DESC LIMIT 12""", (root['job_id'], root['created_at_ms'], version)).fetchall()
     durations = []
     for row in rows:
         items, waiting, problems = _chain(connection, row)

@@ -99,14 +99,15 @@ def safe_object(root, key):
 def _verify(path, expected, size, info=None):
     stat = info if info is not None else path.stat()
     if not stat_mode.S_ISREG(stat.st_mode) or stat.st_size != size: raise ValueError('行情分片大小与固定清单不符')
-    signature = (str(path), expected, stat.st_size, stat.st_ino, stat.st_mtime_ns, stat.st_ctime_ns)
+    signature = (str(path), expected, stat.st_size, stat.st_dev, stat.st_ino, stat.st_mtime_ns, stat.st_ctime_ns)
     with _lock:
         if signature in _verified:
-            _verified.move_to_end(signature); return
+            _verified.move_to_end(signature); return signature
     if file_sha(path) != expected: raise ValueError('行情分片SHA与固定清单不符')
     with _lock:
         _verified[signature] = True
         while len(_verified) > 512: _verified.popitem(last=False)
+    return signature
 
 
 def verify_immutable_file(path,expected,size):
@@ -324,7 +325,36 @@ def write_reference(metadata,root,stage,snapshot):
     return list(artifacts.values()),{'new_object_bytes':created,'reused_object_bytes':reused,'object_count':len(artifacts),'manifest_bytes':output.stat().st_size}
 
 
-def load_reference(path,*,document=None):
+class ReferencePartCache:
+    """Read-only parsed objects for one archive scan. Never shared across requests."""
+    MAX_PARTS = 512
+    MAX_SOURCE_BYTES = 16 * 1024 * 1024
+
+    def __init__(self):
+        self._parts = OrderedDict()
+        self._bytes = 0
+
+    def read(self, target, digest, size):
+        # safe_object has already walked every component. Validate the actual
+        # file on every lookup, even if another generation used the same SHA.
+        signature = _verify(target, digest, size, target.lstat())
+        if signature in self._parts:
+            self._parts.move_to_end(signature)
+            return self._parts[signature][1]
+        raw = target.read_bytes()
+        if len(raw) != size or sha256(raw).hexdigest() != digest:
+            raise ValueError('参考资料分片在读取时发生变化')
+        value = json.loads(raw)
+        if size <= self.MAX_SOURCE_BYTES:
+            while self._parts and (self._bytes + size > self.MAX_SOURCE_BYTES or len(self._parts) >= self.MAX_PARTS):
+                _, (removed, _) = self._parts.popitem(last=False)
+                self._bytes -= removed
+            self._parts[signature] = (size, value)
+            self._bytes += size
+        return value
+
+
+def load_reference(path,*,document=None,parts: ReferencePartCache | None = None):
     path=Path(path)
     if document is None:document=json.loads(path.read_text())
     if document.get('storage_version') not in ('market-reference-parts-v1',REFERENCE_VERSION):return document
@@ -335,7 +365,9 @@ def load_reference(path,*,document=None):
         digest=item.get('sha256');size=item.get('bytes');key=item.get('object_key')
         if not isinstance(digest,str) or not re.fullmatch(r'[a-f0-9]{64}',digest) or not isinstance(size,int) or isinstance(size,bool) or size<0:raise ValueError('参考资料对象SHA或大小无效')
         if key!=f'{OBJECT_ROOT}/reference/{digest[:2]}/{digest}.json':raise ValueError('参考资料对象路径与SHA不符')
-        target=safe_object(root,key);_verify(target,digest,size)
+        target=safe_object(root,key)
+        if parts is not None:return parts.read(target,digest,size)
+        _verify(target,digest,size)
         return json.loads(target.read_text())
     result={key:get(item) for key,item in fields.items()};result['indices']={}
     if 'master_columns' in document:
@@ -360,10 +392,10 @@ def load_reference(path,*,document=None):
             if not isinstance(values,dict) or not set(values)<=set(rows):raise ValueError('证券目录列主键越界')
             for symbol,value in values.items():rows[symbol][field]=value
         result['master']=rows
-    for symbol,parts in indices.items():
-        if not isinstance(parts,list):raise ValueError('指数参考分片无效')
+    for symbol,months in indices.items():
+        if not isinstance(months,list):raise ValueError('指数参考分片无效')
         rows=[];prior=None
-        for part in parts:
+        for part in months:
             month=part.get('month') if isinstance(part,dict) else None
             if not isinstance(month,str) or not re.fullmatch(r'\d{4}-\d{2}',month) or (prior is not None and month<=prior):raise ValueError('指数参考月份无效或重复')
             prior=month;values=get(part)

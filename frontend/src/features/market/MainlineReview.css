@@ -1,0 +1,281 @@
+.cycle-review {
+  min-width: 0;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--surface);
+  color: var(--text);
+  font-size: 13px;
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+}
+.cycle-review .cycle-review-trigger,
+.cycle-review-source,
+.cycle-review-source button,
+.cycle-review-nav {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.cycle-review .cycle-review-trigger {
+  width: 100%;
+  height: auto;
+  padding: 11px 14px;
+  border: 0;
+  border-radius: inherit;
+  text-align: left;
+  color: inherit;
+  background: transparent;
+  white-space: normal;
+}
+.cycle-review-trigger strong {
+  flex-shrink: 0;
+  font-size: 14px;
+}
+.cycle-review-trigger span,
+.cycle-review-source {
+  color: var(--muted);
+  font-size: 12px;
+}
+.cycle-review-trigger svg {
+  margin-left: auto;
+  flex-shrink: 0;
+}
+.cycle-review-trigger[aria-expanded="true"] svg {
+  transform: rotate(180deg);
+}
+.cycle-review-body {
+  container-type: inline-size;
+  color: var(--text);
+  font-size: 0.875rem;
+  line-height: 1.55;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.cycle-review .cycle-review-body {
+  padding-inline: 14px;
+}
+.cycle-review-toolbar,
+.cycle-review-replay,
+.cycle-review-nav button,
+button.cycle-review-archive {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+}
+.cycle-review-toolbar {
+  justify-content: space-between;
+  margin: 0.35rem 0 1rem;
+  border-bottom: 1px solid var(--border);
+  flex-wrap: wrap;
+}
+.cycle-review-nav {
+  gap: clamp(0.6rem, 2.3cqi, 2rem);
+  flex-wrap: wrap;
+}
+.cycle-review-nav button,
+.cycle-review-source button,
+button.cycle-review-archive {
+  height: auto;
+  background: transparent;
+  color: var(--subtle);
+  font-size: 0.875rem;
+  border: 0;
+  padding: 0;
+  font-weight: 550;
+  border-radius: 0;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.cycle-review-nav button {
+  padding-block: 0.75rem;
+  margin-bottom: -1px;
+  border-bottom: 2px solid transparent;
+}
+.cycle-review-nav button[aria-pressed="true"] {
+  color: var(--blue);
+  border-color: currentColor;
+  font-weight: 700;
+}
+button.cycle-review-archive {
+  flex-shrink: 0;
+  margin-block: 0.25rem;
+  border-radius: 7px;
+  border: 1px solid var(--border);
+  font-size: 0.8125rem;
+  padding: 0.36rem 0.75rem;
+}
+.cycle-review-nav button:hover,
+.cycle-review-source button:hover,
+.cycle-review .cycle-review-trigger:hover strong,
+button.cycle-review-archive:hover {
+  color: var(--blue);
+}
+button.cycle-review-archive:hover {
+  border-color: currentColor;
+}
+.cycle-review-source {
+  flex-wrap: wrap;
+  gap: 0.25rem 1rem;
+  border-top: 1px solid var(--border-soft);
+  padding-top: 0.5rem;
+  margin-top: 0.7rem;
+}
+.cycle-review .cycle-review-source {
+  padding-bottom: 0.5rem;
+}
+.cycle-review-source button {
+  color: var(--muted);
+  font-size: 0.75rem;
+  margin-left: auto;
+  padding-block: 0.3rem;
+}
+@container (max-width: 58rem) {
+  .cycle-review-toolbar {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 0.8rem;
+  }
+  .cycle-review-nav {
+    flex-wrap: nowrap;
+    gap: 1.1rem;
+    overflow-x: auto;
+    scrollbar-width: thin;
+  }
+  .cycle-review-nav button {
+    margin: 0;
+    font-size: 0.8125rem;
+  }
+  .cycle-review-nav button:focus-visible {
+    outline-offset: -3px;
+  }
+}
+@container (max-width: 34rem) {
+  .cycle-review-toolbar {
+    display: flex;
+    justify-content: flex-end;
+    gap: 0.25rem;
+  }
+  .cycle-review-nav {
+    flex-basis: 100%;
+    order: 1;
+  }
+  .cycle-review-nav button {
+    padding-block: 0.55rem;
+  }
+}
+
+.review-panel-card {
+  min-width: 0;
+  padding: 1rem 1.125rem;
+  border: 1px solid
+    color-mix(
+      in srgb,
+      var(--review-accent, var(--blue)) 32%,
+      var(--border-soft)
+    );
+  border-radius: 12px;
+  background:
+    linear-gradient(
+      145deg,
+      color-mix(in srgb, var(--review-accent, var(--blue)) 8%, transparent),
+      transparent 72%
+    ),
+    var(--surface);
+  font-variant-numeric: tabular-nums;
+}
+.review-panel-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  width: fit-content;
+  max-width: 100%;
+  padding: 0.09rem 0.42rem;
+  border-radius: 5px;
+  color: var(--review-accent, var(--blue));
+  background: color-mix(in srgb, currentColor 12%, var(--surface));
+  font-size: 0.75rem;
+  line-height: 1.55;
+  font-weight: 650;
+}
+.review-panel-caption {
+  margin: 0 0 0.75rem;
+  color: var(--subtle);
+  font-size: 0.8125rem;
+  line-height: 1.55;
+  font-variant-numeric: tabular-nums;
+}
+.review-panel-empty {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  padding: 1rem;
+  color: var(--subtle);
+  background: color-mix(in srgb, var(--surface2) 60%, transparent);
+  border: 1px dashed var(--border);
+  border-radius: 10px;
+  font-size: 0.875rem;
+}
+.review-panel-empty > svg {
+  color: var(--muted);
+  flex: none;
+}
+@container (max-width: 34rem) {
+  .review-panel-card {
+    padding: 0.8rem;
+  }
+}
+
+button.review-theme-link {
+  display: flex;
+  align-items: center;
+  gap: 0.38rem 0.75rem;
+  flex-wrap: wrap;
+  margin: 0 0 0.85rem;
+  padding: 0.65rem 0.85rem;
+  height: auto;
+  width: 100%;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  background: color-mix(in srgb, var(--blue) 5%, var(--surface));
+  text-align: left;
+  color: var(--text);
+  font-size: 0.86rem;
+  white-space: normal;
+}
+button.review-theme-link:hover {
+  border-color: var(--blue);
+}
+.review-theme-link > span {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  color: var(--blue);
+  font-weight: 600;
+}
+.review-theme-link b {
+  color: var(--blue);
+  font-size: 0.8rem;
+}
+.review-theme-link b[data-tone="mixed"] {
+  color: var(--amber);
+}
+.review-theme-link b[data-tone="down"] {
+  color: var(--green);
+}
+.review-theme-link b[data-tone="up"] {
+  color: var(--red);
+}
+.review-theme-link > .review-theme-note {
+  color: var(--subtle);
+  font-weight: 500;
+}
+.review-theme-link > .review-theme-more {
+  margin-left: auto;
+  font-size: 0.8rem;
+}
+@container (max-width:46rem) {
+  .review-theme-link > .review-theme-note {
+    order: 2;
+    flex-basis: 100%;
+  }
+}

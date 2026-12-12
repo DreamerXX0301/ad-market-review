@@ -138,11 +138,7 @@ function SourceEditor({
     }
   }
   return (
-    <Modal
-      title={`配置 ${source.name}`}
-      onClose={close}
-      closeDisabled={busy}
-    >
+    <Modal title={`配置 ${source.name}`} onClose={close} closeDisabled={busy}>
       <div className="modal-body settings-dialog-body source-editor">
         <div className="settings-dialog-intro">
           <Badge tone="info">{setup.label}</Badge>
@@ -222,11 +218,7 @@ function SourceEditor({
         {error && <ErrorBox message={error} />}
       </div>
       <div className="modal-footer settings-dialog-footer">
-        <button
-          className="btn"
-          disabled={busy}
-          onClick={close}
-        >
+        <button className="btn" disabled={busy} onClick={close}>
           取消
         </button>
         <button
@@ -736,18 +728,12 @@ export default function Sources({
         {...tabs.listProps}
         aria-label="连接配置类型"
       >
-        <button
-          {...tabs.tabProps("market")}
-        >
-          行情数据源
-        </button>
-        <button
-          {...tabs.tabProps("ai")}
-        >
-          AI 模型
-        </button>
+        <button {...tabs.tabProps("market")}>行情数据源</button>
+        <button {...tabs.tabProps("ai")}>AI 模型</button>
       </div>
-      <div {...tabs.panelProps("market")}>{tab === "market" && <MarketSources />}</div>
+      <div {...tabs.panelProps("market")}>
+        {tab === "market" && <MarketSources />}
+      </div>
       <div {...tabs.panelProps("ai")}>
         {tab === "ai" && (
           <Suspense fallback={<Loading />}>

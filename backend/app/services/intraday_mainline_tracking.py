@@ -208,10 +208,16 @@ def _tracking_rows(conn, current, history, prior, close_signals, point, frame_lo
     return ordered[:LIMIT]
 
 
-def _related_sources(conn, body, current, point):
+def membership_catalog(conn, body):
+    """One SHA-checked roster for the tracker and all UI projections of this frame."""
     row = conn.execute('''SELECT * FROM intraday_mainline_membership WHERE content_sha256=?''',
                        (body.get('membership_catalog'),)).fetchone()
-    catalog = archive._unpack(row, archive.MAX_MEMBERSHIP) or {}
+    return archive._unpack(row, archive.MAX_MEMBERSHIP) or {}
+
+
+def _related_sources(conn, body, current, point, *, catalog=None):
+    if catalog is None:
+        catalog = membership_catalog(conn, body)
     signals, inverted = {}, defaultdict(list)
     for key, item in current.items():
         observation = item['observation']
@@ -375,7 +381,7 @@ def _slot_comparison(conn, body, current, selected, previous_frame, cached, fram
     return {'state': 'available', 'point': earlier, 'rows': rows}
 
 
-def summarize(conn, frame, body):
+def summarize(conn, frame, body, *, catalog=None):
     if not _covered(body):
         return {'items': [], 'risks': [], 'risk_count': 0, 'related_sources': []}
 
@@ -418,7 +424,7 @@ def summarize(conn, frame, body):
             'changes': [{'type': event['type'], 'at': event['at']} for event in entry['changes']],
             'continuation': entry['continuation'], 'early_events': entry['early_events'],
         }})
-    related = _related_sources(conn, body, current, point)
+    related = _related_sources(conn, body, current, point, catalog=catalog)
     selected_keys = {row['topic']['key'] for row in rows}
     related.sort(key=lambda pair: pair['primary']['topic']['key'] not in selected_keys)
     risks = _risks(current, history, point)

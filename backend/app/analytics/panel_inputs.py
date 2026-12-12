@@ -185,22 +185,17 @@ class PanelInputs:
             k[reset] = 50; d[reset] = 50
             for total in sums.values(): total[reset] = 0
             count[present] += 1
-            fields = {}
             for n in WINDOWS:
-                sums[n][present] += current[present]
-                remove = present & (count > n)
-                if position >= n: sums[n][remove] -= close[position - n, remove]
-                fields[f'ma{n}'] = np.where(present & (count >= n), sums[n] / n, np.nan)
-            comparable = present & np.isfinite(previous_close) & ~reset
-            change = np.full(size, np.nan); ratio = change.copy()
-            change[comparable] = (current[comparable] / previous_close[comparable] - 1) * 100
-            has_volume = comparable & (previous_volume > 0)
-            ratio[has_volume] = volume[position, has_volume] / previous_volume[has_volume]
-            returns = np.full(size, np.nan)
-            if position >= 30:
-                eligible = present & (count >= 31)
-                returns[eligible] = (current[eligible] / close[position - 30, eligible] - 1) * 100
-            old_dif = e12 - e26; old_dea = dea.copy()
+                # Masked ufuncs preserve addition/subtraction order without
+                # gathering a copy of every quoted stock for each window.
+                np.add(sums[n], current, out=sums[n], where=present)
+                if position >= n:
+                    np.subtract(sums[n], close[position - n], out=sums[n], where=present & (count > n))
+            # Checkpoints store the rolling state, never derived daily output.
+            # Retain a pre-update copy only for the requested day's crosses.
+            if position == end:
+                old_dif = e12 - e26; old_dea = dea.copy()
+                old_k = k.copy(); old_d = d.copy()
             initial = present & np.isnan(e12)
             following = present & ~initial
             e12[initial] = current[initial]; e26[initial] = current[initial]; dea[initial] = 0
@@ -208,30 +203,44 @@ class PanelInputs:
             e26[following] = current[following] * 2 / 27 + e26[following] * 25 / 27
             dif = e12 - e26
             dea[following] = .2 * dif[following] + .8 * dea[following]
-            old_k = k.copy(); old_d = d.copy()
-            dead_volume = (np.isfinite(volume[position]) & (volume[position] > 0)
-                           & np.isfinite(previous_volume) & (previous_volume > 0))
             current_coverage = self.action_coverage if isinstance(self.action_coverage, bool) else self.action_coverage[position]
-            high_change = np.full(size, np.nan)
-            high_reasons = np.full(size, INTRADAY_HIGH_REASONS['previous'], dtype=object)
-            high_ready = present & (previous == position-1) & (previous >= 0)
-            high_reasons[high_ready] = INTRADAY_HIGH_REASONS['coverage']
-            high_ready &= current_coverage & previous_action_coverage
-            high_reasons[high_ready] = INTRADAY_HIGH_REASONS['action']
-            high_ready &= ~action
-            high_reasons[high_ready] = INTRADAY_HIGH_REASONS['price']
-            high_ready &= np.isfinite(high[position]) & (high[position] > 0) & (current > 0) & (previous_close > 0) & (high[position] >= current)
-            high_reasons[high_ready] = INTRADAY_HIGH_REASONS['volume']
-            high_ready &= dead_volume
-            with np.errstate(over='ignore',invalid='ignore'):
-                high_change[high_ready] = np.round((high[position, high_ready]/previous_close[high_ready]-1)*100, INTRADAY_HIGH_DECIMALS)
-            high_reasons[high_ready] = None
-            high_reasons[high_ready & ~np.isfinite(high_change)] = INTRADAY_HIGH_REASONS['price']
-            fields['intraday_high_change_pct'] = high_change
+            if position == end:
+                # Read the preceding quote before advancing previous_* below.
+                fields = {f'ma{n}': np.where(present & (count >= n), sums[n] / n, np.nan)
+                          for n in WINDOWS}
+                comparable = present & np.isfinite(previous_close) & ~reset
+                change = np.full(size, np.nan); ratio = change.copy()
+                change[comparable] = (current[comparable] / previous_close[comparable] - 1) * 100
+                has_volume = comparable & (previous_volume > 0)
+                ratio[has_volume] = volume[position, has_volume] / previous_volume[has_volume]
+                returns = np.full(size, np.nan)
+                if position >= 30:
+                    eligible = present & (count >= 31)
+                    returns[eligible] = (current[eligible] / close[position - 30, eligible] - 1) * 100
+                dead_volume = (np.isfinite(volume[position]) & (volume[position] > 0)
+                               & np.isfinite(previous_volume) & (previous_volume > 0))
+                high_change = np.full(size, np.nan)
+                high_reasons = np.full(size, INTRADAY_HIGH_REASONS['previous'], dtype=object)
+                high_ready = present & (previous == position-1) & (previous >= 0)
+                high_reasons[high_ready] = INTRADAY_HIGH_REASONS['coverage']
+                high_ready &= current_coverage & previous_action_coverage
+                high_reasons[high_ready] = INTRADAY_HIGH_REASONS['action']
+                high_ready &= ~action
+                high_reasons[high_ready] = INTRADAY_HIGH_REASONS['price']
+                high_ready &= np.isfinite(high[position]) & (high[position] > 0) & (current > 0) & (previous_close > 0) & (high[position] >= current)
+                high_reasons[high_ready] = INTRADAY_HIGH_REASONS['volume']
+                high_ready &= dead_volume
+                with np.errstate(over='ignore',invalid='ignore'):
+                    high_change[high_ready] = np.round((high[position, high_ready]/previous_close[high_ready]-1)*100, INTRADAY_HIGH_DECIMALS)
+                high_reasons[high_ready] = None
+                high_reasons[high_ready & ~np.isfinite(high_change)] = INTRADAY_HIGH_REASONS['price']
+                fields['intraday_high_change_pct'] = high_change
             eligible = present & (count >= 9)
             if position >= 8 and eligible.any():
-                lows = np.min(low[position - 8:position + 1, eligible], axis=0)
-                highs = np.max(high[position - 8:position + 1, eligible], axis=0)
+                # Reduce contiguous daily rows before selecting eligible
+                # securities, avoiding two 9 x symbol-count temporary copies.
+                lows = np.min(low[position - 8:position + 1], axis=0)[eligible]
+                highs = np.max(high[position - 8:position + 1], axis=0)[eligible]
                 width = highs - lows
                 rsv = np.full(len(width), 50.0)
                 np.divide(current[eligible] - lows, width, out=rsv, where=width > 0)

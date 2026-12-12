@@ -131,11 +131,14 @@ def sector_automation_set(strategy_id:str,payload:dict=Body(...)):
     from app.services.workspace_automation import configure_sector
     return configure_sector(strategy_id,payload)
 @router.post('/sector-strategies/{strategy_id}/runs')
-def sector_strategy_run(strategy_id:str,payload:dict=Body(default={}),response_decision:str|None=None):return sector_strategies.run_strategy(strategy_id,payload,response_decision=response_decision)
+def sector_strategy_run(strategy_id:str,payload:dict=Body(default={}),response_decision:str|None=None,
+                        view:str=Query('full',pattern='^(full|browse)$')):
+    return JSONResponse(sector_strategies.run_strategy(strategy_id,payload,response_decision=response_decision,view=view))
 @router.get('/sector-strategy-runs')
 def sector_strategy_runs(strategy_id:str|None=None,limit:int=Query(50,ge=1,le=200)):return sector_strategies.list_runs(strategy_id,limit)
 @router.get('/sector-strategy-runs/{run_id}')
-def sector_strategy_run_get(run_id:str,decision:str|None=None):return sector_strategies.get_run(run_id,decision)
+def sector_strategy_run_get(run_id:str,decision:str|None=None,view:str=Query('full',pattern='^(full|browse)$')):
+    return JSONResponse(sector_strategies.get_run(run_id,decision,view=view))
 @router.get('/sector-tracking-rounds')
 def sector_tracking_list(strategy_id:str|None=None,status:str='tracking',triggered_only:bool=False):return sector_tracking.list_tracking(strategy_id,status,triggered_only)
 @router.post('/sector-tracking-rounds')

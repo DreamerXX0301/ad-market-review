@@ -63,7 +63,7 @@ def tool_schemas(*, include_news=False, include_full_review=False):
          {'date': {'type': 'string', 'description': '节点日YYYY-MM-DD或today'},
           'as_of': {'type': 'string', 'description': '用户明确指定的反馈截止交易日YYYY-MM-DD；只看节点日时传空串。最多反馈之后五个市场交易日'}},
          ['date', 'as_of']),
-        ('read_market_detail', '读取系统已保存的盘面页面事实：指数、板块表现、情绪及次日观察条件、近30交易日涨幅榜、历史监管监控、龙虎榜、竞价及午评明细、炸板分析和当日主线。mainline读取所选日已核验的方向、原始个股原因和该日人工归类；query可按方向或股票名称、代码筛选。auction/noon读取对应时点已存个股、方向、题材分布及封炸跌停池，query先筛完整已留存来源再有界返回，不要求今天已收盘。dragon_tiger分别返回单日和三日股票/机构/游资榜；query唯一精确命中股票名称或代码时另附对应席位，匿名席位不合并、金额不跨区间相加。abnormal保留监控标签、来源观察日与期限；供应商区间不是官方监管期限。gainers_related按真实分类名称关键词筛完整前1000并取股票并集，gainers_topic按真实topic_id等值筛选；两者query必填。其他分区query用于名称或代码筛选，空串不筛选。返回有界名单，区分已观察数、确认总数及截取范围；观察条件不是确定预测，板块成交额不是净流入。',
+        ('read_market_detail', '读取系统已保存的盘面页面事实：指数、板块表现、情绪及次日观察条件、近30交易日涨幅榜、历史监管监控、龙虎榜、竞价及午评明细、炸板分析和当日主线。mainline读取所选日已核验的方向、原始个股原因和该日人工归类；query为空时附同代际收盘主线复盘cycle_review，含主观察、挑战者、昨日规则复核和有据的轮动样例。query可按方向或股票名称、代码筛选。auction/noon读取对应时点已存个股、方向、题材分布及封炸跌停池，query先筛完整已留存来源再有界返回，不要求今天已收盘。dragon_tiger分别返回单日和三日股票/机构/游资榜；query唯一精确命中股票名称或代码时另附对应席位，匿名席位不合并、金额不跨区间相加。abnormal保留监控标签、来源观察日与期限；供应商区间不是官方监管期限。gainers_related按真实分类名称关键词筛完整前1000并取股票并集，gainers_topic按真实topic_id等值筛选；两者query必填。其他分区query用于名称或代码筛选，空串不筛选。返回有界名单，区分已观察数、确认总数及截取范围；观察条件不是确定预测，板块成交额不是净流入。',
          {'date': {'type': 'string', 'description': 'YYYY-MM-DD或today；仅gainers_related/gainers_topic可用latest读取最新已发布完成日，明确问今天用today，不回退旧日。'},
           'section': {'type': 'string', 'enum': list(DETAIL_SECTIONS)},
           'query': {'type': 'string', 'description': '最多80字符。gainers_related传分类名称关键词，如电池；gainers_topic传真实topic_id。其他分区不筛选传空串。'}}, ['date', 'section', 'query']),
@@ -614,6 +614,69 @@ def _stock_quote(result, identifier, day, page, now):
     _bind_detail(result, day, {'date': day, 'snapshot_id': status.get('snapshot_id'), 'instrument': identity, 'quote': quote}, heads, supplement)
 
 
+def _cycle_review(day, snapshot_id, now):
+    """Only disclose bounded, same-generation review facts, never the underlying archive."""
+    from app.services import mainline_review
+
+    missing = {'state': 'unknown', 'reason': '本次发布代际没有可用的同日收盘主线复盘证据。'}
+    try:
+        value = mainline_review.read(day, snapshot_id, now=now, connection=_business_read_connection,
+                                     denied=_source_denied)
+    except (HTTPException, sqlite3.Error, ValueError, OSError):
+        return missing
+    if (value.get('date') != day or value.get('snapshot_id') != snapshot_id
+            or not value.get('point') or _source_denied(value)):
+        return missing
+    focus, ledger, rotation = value['focus'], value['ledger'], value['rotation']
+
+    def position(row):
+        if not row:
+            return None
+        item = _pick_fields(row, ('selection', 'phase', 'second_wave', 'independent_count', 'net_count'))
+        item['name'] = row['topic']['name'][:48]
+        # The v2 storage enum describes a past response, not an inference of leadership.
+        facts = {'leader': '曾居前二', 'early': '初期响应', 'late': '后发响应', 'capacity': '大额响应'}
+        item['roles'] = [{**_pick_fields(stock, ('instrument_id', 'name')),
+                          'response': facts.get(stock.get('role'), '待核'), 'tracked': stock.get('core')}
+                         for stock in row.get('roles', [])[:2]]
+        return item
+
+    result = {'state': value['state'], 'available_at': value['point']['available_at'],
+              'topics_scanned': value['topics_scanned'], 'topics_comparable': value['topics_comparable'],
+              'archive_replay': value['replay'], 'frame_sha256': value['frame_sha256'],
+              'primary': position(focus.get('primary')), 'challenger': position(focus.get('challenger')),
+              'previous_date': ledger.get('previous_date'),
+              'rule_replay': (ledger.get('origin') or {}).get('replay'),
+              'previous_rules': [_pick_fields(item, ('name', 'predicted', 'outcome', 'shown_next',
+                                  'original_count', 'next_count', 'retained', 'risk'))
+                                 for item in ledger.get('items', [])[:3]],
+              'coverage': {name: value[name]['state'] for name in mainline_review.PANELS}}
+    windows = value['learning'].get('windows')
+    if windows:
+        window = windows[-1]
+        # Never combine backfilled and contemporaneous decisions into a success rate.
+        result['evaluation'] = {'start': window['start'], 'days': window['days']}
+        for group in ('live', 'replay'):
+            scores = window[group]
+            if scores['days']:
+                result['evaluation'][group] = {
+                    **_pick_fields(scores, ('scored', 'met', 'pending', 'insufficient')),
+                    'original_correct': scores['baseline']['correct'],
+                    'candidate_correct': scores['candidate']['correct'],
+                    'continuations_found': scores['candidate']['true_positive'],
+                    'always_negative_correct': scores['always_negative']['correct']}
+    if rotation.get('items'):
+        clue = rotation['items'][0]
+        result['example'] = {**_pick_fields(clue, ('topic_name', 'label', 'evidence', 'counter')),
+                             'stock': _pick_fields(clue.get('stock'), ('instrument_id', 'name'))}
+    # Keep the ladder and its coverage even on unusually large names or evidence.
+    if len(dumps(result).encode()) > 2400:
+        result.pop('example', None)
+    if len(dumps(result).encode()) > 2400:
+        result.pop('evaluation', None)
+    return result if len(dumps(result).encode()) <= 2400 else missing
+
+
 def _limit_up(result, day, now, *, market=None, full_review=False, mainline_query=None):
     available = _completed_market(result, day, now, market=market)
     if available is None: return
@@ -642,8 +705,11 @@ def _limit_up(result, day, now, *, market=None, full_review=False, mainline_quer
         _gap(result, 'source_permission', '来源明确禁止AI处理或外发'); return
     rows = [_stock_fields(row) for row in data.get('items', []) if not _denied(row)]
     if mainline_query is not None:
-        _mainline_evidence(result, day, data.get('system_mainlines'), rows, mainline_query)
+        cycle = None if mainline_query else _cycle_review(day, status['snapshot_id'], now)
+        _mainline_evidence(result, day, data.get('system_mainlines'), rows, mainline_query, cycle)
         _bind_detail(result, day, data, heads, supplement)
+        if cycle and cycle.get('frame_sha256'):
+            result['source_bindings']['published_detail']['cycle_review_sha256'] = digest(cycle)
         result['source_bindings']['published_detail']['pool_projection_sha256'] = digest(fp) if fp else None
         return
     heights = [row['board_count'] for row in rows if isinstance(row.get('board_count'), int) and not isinstance(row['board_count'], bool)]
@@ -673,6 +739,7 @@ def _limit_up(result, day, now, *, market=None, full_review=False, mainline_quer
     if full_review:
         from app.services.ai_full_market_review import project_ladder_review
         projection['review_details'] = project_ladder_review(data, rows, groups)
+        projection['review_details']['cycle_review'] = _cycle_review(day, status['snapshot_id'], now)
     if not exact: _gap(result, 'limit_up_coverage', coverage.get('reason') or '来源池、报价或来源高度未完整，已确认家数和高度仅描述已观察样本')
     result['evidence'] = [{'evidence_id': 'limit_up', 'source': 'local_verified_closing_ladder', 'kind': 'limit_up_details',
         'title': '指定日涨停梯队和分类', 'dates': {'trade_date': day}, 'data': _fit_detail(projection)}]
@@ -685,9 +752,13 @@ def _manual_topic_fields(row):
     return _pick_fields(row, ('topic_id', 'name', 'kind'))
 
 
-def _mainline_evidence(result, day, mainlines, rows, query):
+def _mainline_evidence(result, day, mainlines, rows, query, cycle=None):
     if not isinstance(mainlines, dict) or mainlines.get('state') == 'unavailable':
         _gap(result, 'mainline_directions', '缺少与该日期和发布代际一致的当日主线证据')
+        if cycle and cycle.get('frame_sha256'):
+            result['evidence'] = [{'evidence_id': 'cycle_review', 'kind': 'mainline_directions',
+                'source': 'local_verified_mainline_close', 'title': '指定日主线复盘',
+                'dates': {'trade_date': day}, 'data': {'cycle_review': cycle}}]
         return
     stocks = {row['instrument_id']: row for row in rows}
     needle = query.casefold()
@@ -727,6 +798,8 @@ def _mainline_evidence(result, day, mainlines, rows, query):
                   'query': query, 'groups': group_table('groups'), 'other_groups': group_table('other_groups'),
                   'related_groups': group_table('related_groups'),
                   'individual_cues': clue_table('individual_cues'), 'missing_reason': clue_table('missing_reason')}
+    if cycle:
+        projection['cycle_review'] = cycle
     if not coverage.get('source_pool_complete') or coverage.get('rejected_row_count') or coverage.get('missing_reason_count'):
         _gap(result, 'mainline_directions', mainlines.get('reason') or '部分主线来源或样本待核验')
     result['evidence'] = [{'evidence_id': 'mainline_directions', 'kind': 'mainline_directions',

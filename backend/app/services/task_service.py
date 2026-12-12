@@ -285,7 +285,7 @@ def task_view(identifier: str, after_seq: int = 0, *, view='full', log_limit=100
             AND json_type(details_json,'$.actual_total_batches') IS NOT NULL ORDER BY seq DESC LIMIT 1""",
             (identifier,)).fetchone()
         from .collection_controls import protected, estimate
-        stop_allowed = not protected(connection, row)
+        stop_allowed = not protected(connection, row, parameters=parameters)
         remaining = estimate(connection, row, now_ms()) if row['status'] in ('queued', 'running') and operation in ('auction_snapshot', 'noon_snapshot') else None
         workspace = None
         if row['kind'] == 'increment':
@@ -315,12 +315,21 @@ def list_tasks(limit=50,summary=False):
     if summary:
         with connect() as connection:
             connection.execute('BEGIN')
-            saved=connection.execute('SELECT * FROM job ORDER BY created_at_ms DESC,rowid DESC LIMIT ?', (max(1,min(limit,200)),)).fetchall()
+            # The frozen monitor universe, board plan and auction inputs can
+            # dwarf the entire history response. Project them out before
+            # crossing into Python. This is a read-only display projection;
+            # retries, controls, full detail and worker inputs use the original.
+            saved = connection.execute("""SELECT job_id,request_key,kind,target_date,status,phase,
+                accepted_batches,created_at_ms,finished_at_ms,error_summary,
+                CASE WHEN kind='source_check'
+                  THEN json_remove(parameters_json,'$.universe','$.boards','$.frozen_inputs')
+                  ELSE parameters_json END AS parameters_json
+                FROM job ORDER BY created_at_ms DESC,rowid DESC LIMIT ?""", (max(1,min(limit,200)),)).fetchall()
             total=connection.execute('SELECT count(*) FROM job').fetchone()[0]
             observed=now_ms()
             return {'items':[_summary_task_view(connection,row,observed) for row in saved],'total':total,'summary':True}
     with connect() as connection:
-        ids = [r[0] for r in connection.execute("SELECT job_id FROM job ORDER BY created_at_ms DESC LIMIT ?", (max(1, min(limit, 200)),))]
+        ids = [r[0] for r in connection.execute("SELECT job_id FROM job ORDER BY created_at_ms DESC,rowid DESC LIMIT ?", (max(1, min(limit, 200)),))]
         total = connection.execute("SELECT count(*) FROM job").fetchone()[0]
     return {"items": [task_view(i) for i in ids], "total": total}
 
@@ -400,7 +409,7 @@ def _activity_view(connection, row, *, expand_batch=True, parameters=None):
             receipt.update(strategy_id=current_item['strategy_id'], strategy_name=current_item['name'],
                 stage=current_item['stage'], message=f'已完成策略 {batch["completed_count"]}/{batch["total_count"]} · 步骤 {batch["completed_steps"]}/{batch["total_steps"]} · 正在运行：{current_item["name"]}')
     from .collection_controls import protected, estimate
-    receipt['interactive_stop_allowed'] = not protected(connection, row)
+    receipt['interactive_stop_allowed'] = not protected(connection, row, parameters=parameters)
     if operation in ('auction_snapshot', 'noon_snapshot') and item['status'] in ('queued', 'running'):
         receipt['estimate'] = estimate(connection, row, now_ms())
     return receipt
@@ -444,7 +453,7 @@ def task_activity(observation_date=None, *, historical=False):
         connection.execute('BEGIN')
         auction_waiting = "status='failed' AND EXISTS(SELECT 1 FROM market_auction_automation_run ar WHERE ar.job_id=job.job_id AND ar.state='waiting_retry' AND ar.automatic_control=1)"
         active_filter = "(status IN ('running','queued') OR ("+auction_waiting+")) AND NOT (status='queued' AND coalesce(json_extract(parameters_json,'$.operation'),'') IN ('strategy_batch_item','strategy_batch_tracking'))"
-        active = connection.execute('SELECT * FROM job WHERE '+active_filter+" ORDER BY CASE status WHEN 'running' THEN 0 ELSE 1 END,created_at_ms LIMIT 200").fetchall()
+        active = connection.execute('SELECT * FROM job WHERE '+active_filter+" ORDER BY CASE status WHEN 'running' THEN 0 ELSE 1 END,created_at_ms,rowid LIMIT 200").fetchall()
         recent = connection.execute("SELECT * FROM job WHERE status NOT IN ('running','queued') AND NOT ("+auction_waiting+") ORDER BY coalesce(finished_at_ms,created_at_ms) DESC,created_at_ms DESC,rowid DESC LIMIT 5").fetchall()
         active_count = connection.execute('SELECT count(*) FROM job WHERE '+active_filter).fetchone()[0]
         return {'items': [_activity_view(connection, row) for row in active+recent],

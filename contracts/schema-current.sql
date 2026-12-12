@@ -57,6 +57,9 @@
 -- 054_core_observation_manual.sql sha256=e85a295eb7516938329b6002f0608432c74f18b59a47618f01413270257e260d
 -- 055_intraday_mainline_activity.sql sha256=e3df66d0ee5b0200f4b2c51ca555a00df8363d56342015628dedbab4051ae9dc
 -- 056_intraday_mainline_sealed_activity.sql sha256=6af00963ef6bcae889c4855e35f48bcf5447b08deb93486047830e23a00c282e
+-- 057_review_ledger.sql sha256=2c2386a8d05f80515e6e969682b57399fc5e9d33701ac452d8d8ddcf6e18336c
+-- 058_review_ai_forecast.sql sha256=cb227dcce26c51603d79d2e3828fa1ef1997a63c2ac98c4ba58a69a8277d8708
+-- 059_workbench_read_indexes.sql sha256=e4bbe9b6b2f5549a2a5b62dff10e8bacdb7d538d5849324a9e8632f9879a2604
 PRAGMA foreign_keys=ON;
 PRAGMA recursive_triggers=ON;
 BEGIN IMMEDIATE;
@@ -1100,6 +1103,40 @@ CREATE TABLE retention_pin (
   CHECK(expires_at_ms IS NULL OR expires_at_ms>created_at_ms)
 ) STRICT;
 
+CREATE TABLE review_ai_forecast (
+    trade_date TEXT NOT NULL,
+    provider_id TEXT NOT NULL,
+    model TEXT NOT NULL,
+    message_id TEXT NOT NULL UNIQUE REFERENCES ai_message(message_id) ON DELETE CASCADE,
+    payload_json TEXT NOT NULL CHECK(json_valid(payload_json) AND length(payload_json)<=4096),
+    content_sha256 TEXT NOT NULL CHECK(length(content_sha256)=64),
+    PRIMARY KEY (trade_date, provider_id, model)
+) STRICT;
+
+CREATE TABLE review_ledger_check (
+    version TEXT NOT NULL,
+    archive_version TEXT NOT NULL,
+    trade_date TEXT NOT NULL,
+    next_date TEXT NOT NULL CHECK (trade_date < next_date),
+    payload_json TEXT NOT NULL CHECK (json_valid(payload_json) AND length(payload_json)<=32768),
+    content_sha256 TEXT NOT NULL CHECK (length(content_sha256)=64),
+    PRIMARY KEY (version, archive_version, trade_date),
+    UNIQUE (version, archive_version, next_date),
+    FOREIGN KEY (version, archive_version, trade_date)
+        REFERENCES review_ledger_day(version, archive_version, trade_date) ON DELETE CASCADE,
+    FOREIGN KEY (version, archive_version, next_date)
+        REFERENCES review_ledger_day(version, archive_version, trade_date) ON DELETE CASCADE
+) STRICT;
+
+CREATE TABLE review_ledger_day (
+    version TEXT NOT NULL,
+    archive_version TEXT NOT NULL,
+    trade_date TEXT NOT NULL,
+    payload_json TEXT NOT NULL CHECK (json_valid(payload_json) AND length(payload_json)<=32768),
+    content_sha256 TEXT NOT NULL CHECK (length(content_sha256)=64),
+    PRIMARY KEY (version, archive_version, trade_date)
+) STRICT;
+
 CREATE TABLE sector_selection_candidate (
  run_id TEXT NOT NULL REFERENCES sector_selection_run(run_id),
  topic_code TEXT NOT NULL,
@@ -1613,8 +1650,14 @@ CREATE INDEX core_observation_session_plan_day ON core_observation_session_plan(
 
 CREATE INDEX core_observation_snapshot_day ON core_observation_snapshot(trade_date,published_at_ms DESC,snapshot_id);
 
+CREATE INDEX intraday_capture_receipt
+    ON market_intraday_capture(trade_date,slot,snapshot_id,content_sha256);
+
 CREATE INDEX intraday_mainline_activity_day_frame
     ON intraday_mainline_activity_day(version, trade_date, ordinal);
+
+CREATE INDEX intraday_mainline_close_days
+    ON intraday_mainline_frame(version, trade_date) WHERE slot='close';
 
 CREATE INDEX intraday_mainline_latest_directions
     ON intraday_mainline_direction(version, trade_date, ordinal);
@@ -1629,6 +1672,26 @@ CREATE INDEX intraday_monitor_event_stock ON intraday_monitor_event(instrument_i
 CREATE INDEX intraday_monitor_evidence_batch ON intraday_monitor_evidence(batch_id);
 
 CREATE INDEX intraday_monitor_evidence_event ON intraday_monitor_evidence(event_id,observed_at_ms,receipt_id);
+
+CREATE INDEX job_activity_time ON job(coalesce(finished_at_ms,created_at_ms),created_at_ms);
+
+CREATE INDEX job_created ON job(created_at_ms);
+
+CREATE INDEX job_domain_status_finished ON job(
+    CASE WHEN kind='source_check' THEN CASE json_extract(parameters_json,'$.operation')
+        WHEN 'sector_chart' THEN 'sector_charts' WHEN 'sector_charts' THEN 'sector_charts'
+        WHEN 'strategy_batch' THEN 'selection' WHEN 'strategy_batch_tracking' THEN 'tracking_review'
+        ELSE 'source_check' END ELSE kind END,
+    status,finished_at_ms DESC
+);
+
+CREATE INDEX job_operation_created ON job(kind,json_extract(parameters_json,'$.operation'),created_at_ms);
+
+CREATE INDEX job_status ON job(status);
+
+CREATE INDEX job_unfinished_or_leased ON job(job_id)
+    WHERE status NOT IN ('succeeded','no_change','partial','failed','cancelled')
+       OR lease_owner IS NOT NULL OR lease_expires_at_ms IS NOT NULL;
 
 CREATE INDEX line_alert_by_day ON line_alert_event(trade_date DESC,created_at_ms DESC);
 
@@ -1685,6 +1748,9 @@ CREATE INDEX sentiment_snapshot_by_known ON market_sentiment_snapshot(recorded_a
 CREATE INDEX snapshots_by_module_date ON dataset_snapshot(module,scope_key,data_end DESC);
 
 CREATE INDEX topic_override_asof ON topic_override(topic_id,instrument_id,effective_business_date,recorded_at_ms);
+
+CREATE INDEX tracking_event_round_time
+    ON tracking_event(round_id,business_date,recorded_at_ms,event_type);
 
 CREATE INDEX tracking_round_by_instrument_date
 ON tracking_round(instrument_id, entry_business_date DESC, created_at_ms DESC);
@@ -2234,6 +2300,21 @@ BEGIN SELECT RAISE(ABORT,'retain manual sentiment snapshot'); END;
 
 CREATE TRIGGER retain_sentiment_snapshot_update BEFORE UPDATE ON market_sentiment_snapshot
 BEGIN SELECT RAISE(ABORT,'retain manual sentiment snapshot'); END;
+
+CREATE TRIGGER review_ai_forecast_frozen BEFORE UPDATE ON review_ai_forecast
+BEGIN
+    SELECT RAISE(ABORT, '首次复盘预测已留存');
+END;
+
+CREATE TRIGGER review_ledger_check_frozen BEFORE UPDATE ON review_ledger_check
+BEGIN
+    SELECT RAISE(ABORT, '次日核验已冻结');
+END;
+
+CREATE TRIGGER review_ledger_day_frozen BEFORE UPDATE ON review_ledger_day
+BEGIN
+    SELECT RAISE(ABORT, '昨日判断已冻结');
+END;
 
 CREATE TRIGGER sector_tracking_entry_gate BEFORE INSERT ON sector_tracking_round BEGIN
  SELECT CASE WHEN NOT EXISTS(

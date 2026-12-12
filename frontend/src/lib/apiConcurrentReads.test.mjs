@@ -174,6 +174,43 @@ for (const column of [
     }),
   );
 }
+const changes = [];
+globalThis.window = new EventTarget();
+window.addEventListener("workbench-read-changed", (event) =>
+  changes.push(...event.detail),
+);
+const start = requests.length;
+const reports = api("/backtests");
+const preflights = ["a", "b"].map((strategy_id) =>
+  api("/backtests/availability?view=summary", {
+    method: "post",
+    body: JSON.stringify({ strategy_id }),
+  }),
+);
+const during = api("/backtests");
+assert.equal(requests.length, start + 3);
+answer(requests[start + 1], { available: true });
+answer(requests[start + 2], { available: false });
+assert.notDeepEqual(...(await Promise.all(preflights)));
+const after = api("/backtests");
+assert.equal(requests.length, start + 3);
+assert.deepEqual(changes, []);
+answer(requests[start], { items: [] });
+await Promise.all([reports, during, after]);
+for (const [method, path] of [
+  ["DELETE", "/backtests/availability"],
+  ["POST", "/backtests/availability/restore"],
+  ["POST", "/backtests/report/restore"],
+]) {
+  const index = requests.length;
+  const previous = api("/backtests");
+  const write = api(path, { method });
+  const current = api("/backtests");
+  assert.equal(requests.length, index + 3);
+  for (const request of requests.slice(index)) answer(request, {});
+  await Promise.all([previous, write, current]);
+  assert.deepEqual(changes.splice(0), [{ scope: "backtest" }]);
+}
 console.log(
   "Concurrent GETs: shared transport, independent abort/data, mutation/date freshness and lossless chart columns passed",
 );

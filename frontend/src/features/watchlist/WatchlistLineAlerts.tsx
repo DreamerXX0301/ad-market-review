@@ -448,10 +448,18 @@ export default function WatchlistLineAlerts({
           ]}
           emptyTitle="没有匹配的提醒"
           emptyDescription="可更换状态或搜索词；筛选范围为当前已加载的记录。"
-          emptyAction={<button type="button" className="btn small" onClick={() => {
-            setQuery("");
-            setState("all");
-          }}>清空提醒筛选</button>}
+          emptyAction={
+            <button
+              type="button"
+              className="btn small"
+              onClick={() => {
+                setQuery("");
+                setState("all");
+              }}
+            >
+              清空提醒筛选
+            </button>
+          }
         />
       ) : null}
       {unknowns.length > 0 && (

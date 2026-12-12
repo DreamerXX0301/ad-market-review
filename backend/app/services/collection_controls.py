@@ -5,8 +5,9 @@ import statistics
 from fastapi import HTTPException
 
 
-def protected(connection, row):
-    parameters = json.loads(row['parameters_json'])
+def protected(connection, row, *, parameters=None):
+    if parameters is None:
+        parameters = json.loads(row['parameters_json'])
     if row['kind'] == 'increment' or parameters.get('operation') in ('auction_snapshot', 'noon_snapshot'):
         return True
     parent = parameters.get('parent_sync_job_id')
@@ -41,7 +42,7 @@ def estimate(connection, row, observed):
     history = connection.execute("""SELECT finished_at_ms-created_at_ms AS elapsed FROM job
         WHERE kind=? AND job_id<>? AND created_at_ms<=? AND status IN ('succeeded','partial','no_change')
         AND json_extract(parameters_json,'$.operation')=? AND finished_at_ms>created_at_ms
-        ORDER BY created_at_ms DESC LIMIT 12""", (row['kind'], row['job_id'], row['created_at_ms'], operation)).fetchall()
+        ORDER BY created_at_ms DESC,rowid DESC LIMIT 12""", (row['kind'], row['job_id'], row['created_at_ms'], operation)).fetchall()
     samples = sorted(item[0] for item in history)
     result = {'sample_count': len(samples), 'remaining_min_ms': None, 'remaining_max_ms': None,
               'expected_finish_at_ms': None, 'reason': '同类已完成任务不足3次，暂无法估计剩余时间'}

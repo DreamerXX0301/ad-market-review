@@ -1911,6 +1911,28 @@
   font-size: var(--workbench-type-caption, 10px);
   opacity: 0.8;
 }
+.ai-composer > .ai-review-forecast {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  margin-top: 8px;
+  line-height: 1.55;
+  color: var(--muted);
+  cursor: pointer;
+}
+.ai-review-forecast input {
+  flex: none;
+  margin: 3px 0 0;
+  accent-color: var(--blue);
+}
+.ai-review-forecast strong {
+  display: block;
+  color: var(--text);
+}
+.ai-review-forecast input:focus-visible {
+  outline: 2px solid var(--blue);
+  outline-offset: 2px;
+}
 .ai-chat-workspace .ai-egress-note {
   margin-top: 6px;
   color: var(--workbench-type-muted, var(--muted));

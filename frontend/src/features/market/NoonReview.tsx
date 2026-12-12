@@ -283,7 +283,9 @@ function QuoteTable({
   if (!display) {
     const identities = rows.map((row) => row.instrument_id || row.topic_code);
     // Legacy rows without a unique identity cannot restore a disclosure safely.
-    display = identities.some((id) => !id) || new Set(identities).size !== identities.length;
+    display =
+      identities.some((id) => !id) ||
+      new Set(identities).size !== identities.length;
   }
   const scroll = useWorkspaceTableScroll(display);
   const expanded = useRef(new Set<string>());
@@ -344,7 +346,9 @@ function QuoteTable({
           .map((tag) => tag.name)
           .filter(Boolean)
           .join("、") || null,
-      cell: (row: Row) => <QuoteTags row={row} disclosure={disclosure(row, "tags")} />,
+      cell: (row: Row) => (
+        <QuoteTags row={row} disclosure={disclosure(row, "tags")} />
+      ),
     },
     column(
       "previous_board_count",
@@ -435,7 +439,10 @@ function QuoteTable({
               ? "昨日人工关注"
               : "本次午间来源";
         return (
-          <details className="noon-reason-details" {...disclosure(row, "reason")}>
+          <details
+            className="noon-reason-details"
+            {...disclosure(row, "reason")}
+          >
             <summary>来源原因</summary>
             <span
               title={`${origin} ${row.theme_date || ""}；保留来源原文，不代表已核验归因。`}
@@ -1685,15 +1692,14 @@ export default function NoonReview({
       )}
       {tab !== "close" && result.loading && !view && <Loading />}
       <div className="noon-tabs" {...tabs.listProps} aria-label="午评内容">
-        {([
-          ["overview", "午间总览"],
-          ["previous", "昨日复盘对照"],
-          ["close", "收盘回看"],
-        ] as const).map(([key, label]) => (
-          <button
-            key={key}
-            {...tabs.tabProps(key)}
-          >
+        {(
+          [
+            ["overview", "午间总览"],
+            ["previous", "昨日复盘对照"],
+            ["close", "收盘回看"],
+          ] as const
+        ).map(([key, label]) => (
+          <button key={key} {...tabs.tabProps(key)}>
             {label}
           </button>
         ))}
@@ -1734,37 +1740,40 @@ export default function NoonReview({
           )}
         </section>
       )}
-      {!payload && (["overview", "previous"] as const).map((name) => (
-        <div key={name} {...tabs.panelProps(name)}>
-        {tab === name && view && !["queued", "running", "paused"].includes(view.state) && (
-          <Panel>
-            <Empty
-              title={
-                missingNoon?.label ||
-                noonStateText[view.state] ||
-                "尚无可展示快照"
-              }
-              description={
-                view.state === "purged"
-                  ? "该日午评正文与专属原件已按当时的保留期限清理。当天名额与清理回执继续保留。"
-                  : view.state === "failed" || view.state === "cancelled"
-                    ? view.task?.message ||
-                      "本日已有采集任务，不能再次新建。没有有效快照的内容保持缺失。"
-                    : missingNoon?.reason ||
-                      "交易日11:31至13:00前开放午评采集，按当日窗口留存。"
-              }
-              action={
-                recentDate && (
-                  <a className="btn" href={`#noon?date=${recentDate}`}>
-                    查看最近留存午评 {recentDate}
-                  </a>
-                )
-              }
-            />
-          </Panel>
-        )}
-        </div>
-      ))}
+      {!payload &&
+        (["overview", "previous"] as const).map((name) => (
+          <div key={name} {...tabs.panelProps(name)}>
+            {tab === name &&
+              view &&
+              !["queued", "running", "paused"].includes(view.state) && (
+                <Panel>
+                  <Empty
+                    title={
+                      missingNoon?.label ||
+                      noonStateText[view.state] ||
+                      "尚无可展示快照"
+                    }
+                    description={
+                      view.state === "purged"
+                        ? "该日午评正文与专属原件已按当时的保留期限清理。当天名额与清理回执继续保留。"
+                        : view.state === "failed" || view.state === "cancelled"
+                          ? view.task?.message ||
+                            "本日已有采集任务，不能再次新建。没有有效快照的内容保持缺失。"
+                          : missingNoon?.reason ||
+                            "交易日11:31至13:00前开放午评采集，按当日窗口留存。"
+                    }
+                    action={
+                      recentDate && (
+                        <a className="btn" href={`#noon?date=${recentDate}`}>
+                          查看最近留存午评 {recentDate}
+                        </a>
+                      )
+                    }
+                  />
+                </Panel>
+              )}
+          </div>
+        ))}
       {payload && (
         <div id="noon-original-content" hidden={tab === "close"}>
           <div className="noon-capture-proof">
@@ -1797,64 +1806,64 @@ export default function NoonReview({
             </aside>
             <div className="noon-reading-content">
               <div {...tabs.panelProps("overview")} className="noon-tab-stack">
-              <div className="noon-indices" id="noon-overview-start">
-                {INDICES.map(([id, name]) => {
-                  const quote =
-                    noonRows(payload.indices).find(
-                      (row) => row.instrument_id === id,
-                    ) || {};
-                  const comparison =
-                    snapshot.workbench?.index_comparisons?.[id];
-                  const amountDelta = noonIndexAmountDelta(comparison);
-                  const changePct = noonNumber(comparison?.change_pct);
-                  const absoluteYi =
-                    amountDelta == null ? null : Math.abs(amountDelta) / 1e8;
-                  const deltaText =
-                    absoluteYi == null || amountDelta == null
-                      ? null
-                      : amountDelta === 0
-                        ? "持平"
-                        : `${amountDelta > 0 ? "放量" : "缩量"}${absoluteYi < 0.005 ? "不足 0.01" : " " + num(absoluteYi)} 亿元`;
-                  return (
-                    <article key={id} className="noon-index">
-                      <span>{name}</span>
-                      <strong className={tone(noonNumber(quote.change_pct))}>
-                        {num(noonNumber(quote.latest_price))}
-                      </strong>
-                      <div>
-                        <b className={tone(noonNumber(quote.change_pct))}>
-                          {percent(noonNumber(quote.change_pct))}
-                        </b>
-                        <small>累计 {amount(noonNumber(quote.amount))}</small>
-                      </div>
-                      <div
-                        className="noon-index-comparison"
-                        title={
-                          comparison?.reason ||
-                          "本份午评未留存可核验的昨日同期基准"
-                        }
-                      >
-                        <span>
-                          {comparison?.state === "unavailable"
-                            ? "昨日同期成交额"
-                            : comparison?.label || "昨日同期成交额"}
-                        </span>
-                        {deltaText ? (
-                          <b className={tone(amountDelta)}>{deltaText}</b>
-                        ) : (
-                          <span>暂无可比数据</span>
+                <div className="noon-indices" id="noon-overview-start">
+                  {INDICES.map(([id, name]) => {
+                    const quote =
+                      noonRows(payload.indices).find(
+                        (row) => row.instrument_id === id,
+                      ) || {};
+                    const comparison =
+                      snapshot.workbench?.index_comparisons?.[id];
+                    const amountDelta = noonIndexAmountDelta(comparison);
+                    const changePct = noonNumber(comparison?.change_pct);
+                    const absoluteYi =
+                      amountDelta == null ? null : Math.abs(amountDelta) / 1e8;
+                    const deltaText =
+                      absoluteYi == null || amountDelta == null
+                        ? null
+                        : amountDelta === 0
+                          ? "持平"
+                          : `${amountDelta > 0 ? "放量" : "缩量"}${absoluteYi < 0.005 ? "不足 0.01" : " " + num(absoluteYi)} 亿元`;
+                    return (
+                      <article key={id} className="noon-index">
+                        <span>{name}</span>
+                        <strong className={tone(noonNumber(quote.change_pct))}>
+                          {num(noonNumber(quote.latest_price))}
+                        </strong>
+                        <div>
+                          <b className={tone(noonNumber(quote.change_pct))}>
+                            {percent(noonNumber(quote.change_pct))}
+                          </b>
+                          <small>累计 {amount(noonNumber(quote.amount))}</small>
+                        </div>
+                        <div
+                          className="noon-index-comparison"
+                          title={
+                            comparison?.reason ||
+                            "本份午评未留存可核验的昨日同期基准"
+                          }
+                        >
+                          <span>
+                            {comparison?.state === "unavailable"
+                              ? "昨日同期成交额"
+                              : comparison?.label || "昨日同期成交额"}
+                          </span>
+                          {deltaText ? (
+                            <b className={tone(amountDelta)}>{deltaText}</b>
+                          ) : (
+                            <span>暂无可比数据</span>
+                          )}
+                        </div>
+                        {deltaText && (
+                          <small className="noon-index-baseline">
+                            基准 {amount(comparison?.previous_amount)}
+                            {changePct != null && <> · {percent(changePct)}</>}
+                          </small>
                         )}
-                      </div>
-                      {deltaText && (
-                        <small className="noon-index-baseline">
-                          基准 {amount(comparison?.previous_amount)}
-                          {changePct != null && <> · {percent(changePct)}</>}
-                        </small>
-                      )}
-                    </article>
-                  );
-                })}
-              </div>
+                      </article>
+                    );
+                  })}
+                </div>
                 <div className="noon-main-grid">
                   <div className="noon-column">
                     <Panel

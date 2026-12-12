@@ -16,13 +16,16 @@ import sqlite3
 import threading
 
 from app.infrastructure.config import published_dir, sqlite_path
-from app.analytics.market_storage import load_reference
+from app.analytics.market_storage import (
+    REFERENCE_VERSION, ReferencePartCache, load_reference, safe_object, verify_immutable_file,
+)
 
 REFERENCE_CACHE_LIMIT = 4
 INDEX_CACHE_LIMIT = 2
 CATALOG_ROW_LIMIT = 4096
 _references = OrderedDict()
 _indexes = OrderedDict()
+_building = {}
 _lock = threading.RLock()
 _FIELDS = ('topics', 'concept_catalog', 'industry_catalog', 'sectors_snapshot',
            'sectors_snapshot_date_semantics', 'sectors_snapshot_trade_date',
@@ -108,17 +111,31 @@ def _artifact(row, root):
         return None
 
 
-def _read_reference(path, signature):
+def _read_reference(path, signature, *, parts=None):
     with _lock:
-        if signature in _references:
+        cached = _references.get(signature)
+        if cached is not None:
             _references.move_to_end(signature)
-            return _references[signature]
+    if cached is not None:
+        value, sources = cached
+        # An unchanged descriptor cannot vouch for a removed/replaced shared
+        # object. Check only the source fields retained by this projection.
+        for key, digest, size in sources:
+            verify_immutable_file(safe_object(path.parent.parent, key), digest, size)
+        return value
     raw = path.read_bytes()
     if hashlib.sha256(raw).hexdigest() != signature[1]:
         raise ValueError('历史参考文件校验失败')
-    value = _subset(load_reference(path))
+    document = json.loads(raw)
+    if not isinstance(document, dict):
+        raise ValueError('历史参考文件结构无效')
+    value = _subset(load_reference(path, document=document, parts=parts))
+    sources = ()
+    if document.get('storage_version') in ('market-reference-parts-v1', REFERENCE_VERSION):
+        sources = tuple((item['object_key'], item['sha256'], item['bytes'])
+                        for key, item in document['fields'].items() if key in _FIELDS)
     with _lock:
-        _references[signature] = value
+        _references[signature] = (value, sources)
         _references.move_to_end(signature)
         while len(_references) > REFERENCE_CACHE_LIMIT:
             _references.popitem(last=False)
@@ -227,34 +244,54 @@ def _archive_index(*, monitor_only=False):
         descriptors.append({'generation': generation, 'snapshot_day': row['data_end'],
                             'published_at_ms': row['published_at_ms'],
                             'path': str(path), 'signature': signature})
+    if monitor_only:
+        return _build_index(descriptors, listed_generations, failures, truncated, monitor_only=True)
     fingerprint = (str(root), str(sqlite_path()), truncated, failures,
                    tuple(sorted(str(value) for value in listed_generations)),
                    tuple((item['generation'], item['snapshot_day'], item['published_at_ms'],
                           item['signature']) for item in descriptors))
-    with _lock:
-        if not monitor_only and fingerprint in _indexes:
-            _indexes.move_to_end(fingerprint)
-            return _indexes[fingerprint]
+    # Overview and sectors can arrive together on a cold start. Only identical
+    # catalogs wait for one another. Hold no SQLite connection or lock over I/O.
+    while True:
+        with _lock:
+            if fingerprint in _indexes:
+                _indexes.move_to_end(fingerprint)
+                return _indexes[fingerprint]
+            ready = _building.get(fingerprint)
+            if ready is None:
+                ready = _building[fingerprint] = threading.Event()
+                break
+        ready.wait()
+    try:
+        result = _build_index(descriptors, listed_generations, failures, truncated, monitor_only=False)
+        with _lock:
+            _indexes[fingerprint] = result
+            while len(_indexes) > INDEX_CACHE_LIMIT:
+                _indexes.popitem(last=False)
+        return result
+    finally:
+        with _lock:
+            del _building[fingerprint]
+            ready.set()
+
+
+def _build_index(descriptors, listed_generations, failures, truncated, *, monitor_only):
     entries = []
+    # A complete catalog walk encounters identical content-addressed objects
+    # across generations. Keep them only while building this index.
+    parts = None if monitor_only else ReferencePartCache()
     for descriptor in descriptors:
         try:
             reference = (_read_monitor_reference(Path(descriptor['path']), descriptor['signature']) if monitor_only
-                         else _read_reference(Path(descriptor['path']), descriptor['signature']))
+                         else _read_reference(Path(descriptor['path']), descriptor['signature'], parts=parts))
             dates, abnormal = _source_dates(reference, descriptor['snapshot_day'])
             entries.append({**descriptor, 'topic_dates': dates, 'abnormal_date': abnormal,
                             'abnormal_fetched_at': reference.get('abnormal_fetched_at'),
                             **({'monitor_reference': reference} if monitor_only else {})})
         except (OSError, ValueError, TypeError):
             failures += 1
-    result = {'entries': entries, 'listed_generations': listed_generations,
-              'failure_count': failures, 'truncated': truncated}
-    if not monitor_only:
-        with _lock:
-            _indexes[fingerprint] = result
-            _indexes.move_to_end(fingerprint)
-            while len(_indexes) > INDEX_CACHE_LIMIT:
-                _indexes.popitem(last=False)
-    return result
+    return {'entries': entries, 'listed_generations': listed_generations,
+            'failure_count': failures, 'truncated': truncated}
 
 
 def resolve_reference(kind, day, market_status, current_reference, *, latest=False):
@@ -273,9 +310,6 @@ def resolve_reference(kind, day, market_status, current_reference, *, latest=Fal
         entries.append({'generation': generation, 'snapshot_day': market_status['data_end'],
                         'published_at_ms': 0, 'topic_dates': topic_dates,
                         'abnormal_date': abnormal, 'current': True})
-    available = sorted({value for entry in entries
-                        for value in (entry['topic_dates'] if kind == 'sectors' else [entry['abnormal_date']])
-                        if value and (latest or value <= market_status['data_end'])})
     candidates = [entry for entry in entries if day in entry['topic_dates']] if kind == 'sectors' else [entry for entry in entries if entry['abnormal_date'] == day]
     if latest:
         # 名单观察日独立于行情日；非交易日采集的名单仍可显式查看。
@@ -286,6 +320,7 @@ def resolve_reference(kind, day, market_status, current_reference, *, latest=Fal
         candidates.sort(key=lambda entry: (entry['snapshot_day'] == day, entry['published_at_ms'] or 0), reverse=True)
     chosen = None
     reference = {}
+    unreadable = set()
     for entry in candidates:
         try:
             source = entry['monitor_reference'] if latest else current if entry.get('current') else _read_reference(Path(entry['path']), entry['signature'])
@@ -297,10 +332,13 @@ def resolve_reference(kind, day, market_status, current_reference, *, latest=Fal
             elif selected.get('abnormal_observed_date') != (entry['abnormal_date'] if latest else day) or not isinstance(selected.get('abnormal'), list):
                 continue
             chosen = entry
-            reference = deepcopy(selected)
+            reference = {key: deepcopy(value) for key, value in selected.items()}
             break
         except (ValueError, OSError, TypeError):
-            continue
+            unreadable.add(entry.get('signature'))
+    available = sorted({value for entry in entries if entry.get('signature') not in unreadable
+                        for value in (entry['topic_dates'] if kind == 'sectors' else [entry['abnormal_date']])
+                        if value and (latest or value <= market_status['data_end'])})
     if kind == 'sectors':
         notice = '仅使用选择日已有留存、当日所知的成员样本；成员采集日期可能早于盘面日，须不晚于观察日。日增量沿用成员，完整成员需手动刷新；这不是当日新采集或完整历史时点成分。存档日期是离散日期，不保证中间每日连续；未确认交易日的行业指数快照不冒充指数涨跌幅。'
         label = '行业与题材成员存档'
@@ -308,7 +346,7 @@ def resolve_reference(kind, day, market_status, current_reference, *, latest=Fal
         notice = ('仅显示已发布存档中观察日最新的来源监控名单，读取不联网；名单观察日与行情日分别标明，不代表所选盘面日的历史状态。'
                   if latest else '仅显示名单来源观察日与选择日完全一致的来源监控名单；日期无留存即未知，监控标签不等于交易所正式函件。')
         label = '最新已留存监控名单' if latest else '异动与监管名单存档'
-    failures = index['failure_count']
+    failures = index['failure_count'] + len(unreadable)
     if failures:
         notice += f' {failures}条存档缺失或校验失败，已跳过。'
     if index['truncated']:

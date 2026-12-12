@@ -249,6 +249,102 @@ def test_archive_cache_is_bounded_copied_and_invalidates_changed_or_gc_files(arc
     assert len(history._indexes) <= history.INDEX_CACHE_LIMIT
 
 
+def test_archive_part_cache_is_scoped_to_one_catalog_scan(archives, monkeypatch):
+    import weakref
+    import gc
+    from app.analytics.market_storage import write_reference
+    root, save = archives
+    day = '2026-10-19'
+    stage = root / 'published' / 'market-stage'
+    stage.mkdir(parents=True)
+    write_reference(reference(day), stage.parent, stage, stage.name)
+    document = json.loads((stage / 'reference.json').read_text())
+    for i in range(6):
+        save(f'market-archive-{i}', day, document)
+    target = stage.parent / document['fields']['topics']['object_key']
+    original = Path.read_bytes
+    reads, caches = [], []
+    def count_reads(path):
+        if path == target:
+            reads.append(path)
+        return original(path)
+    class ObservedCache(history.ReferencePartCache):
+        def __init__(self):
+            super().__init__()
+            caches.append(weakref.ref(self))
+    monkeypatch.setattr(history, 'ReferencePartCache', ObservedCache)
+    monkeypatch.setattr(Path, 'read_bytes', count_reads)
+    assert len(history._archive_index()['entries']) == 6
+    gc.collect()
+    assert len(caches) == len(reads) == 1 and caches[0]() is None
+    status = {'snapshot_id': 'market-current', 'data_end': day}
+    view, _ = history.resolve_reference('sectors', day, status, {})
+    view['topics'][0]['instrument_ids'].append(B)
+    assert history.resolve_reference('sectors', day, status, {})[0]['topics'][0]['instrument_ids'] == [A]
+    assert len(history._archive_index(monitor_only=True)['entries']) == 6
+    assert len(caches) == 1
+    target.write_bytes(target.read_bytes().replace(A.encode(), B.encode()))
+    # The descriptor itself is still intact. An already selected projection
+    # must reject tampered nested bytes even before the next catalog rebuild.
+    lost, coverage = history.resolve_reference('sectors', day, status, {})
+    assert lost == {} and coverage['available_dates'] == []
+    assert not coverage['selected_date_available'] and '校验失败' in coverage['notice']
+    history.clear_history_cache()
+    broken = history._archive_index()
+    assert broken['entries'] == [] and broken['failure_count'] == 6
+    assert len(caches) == 2
+
+
+@pytest.mark.parametrize('first_fails', [False, True])
+def test_simultaneous_catalog_reads_share_build_and_release_waiters(archives, monkeypatch, first_fails):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+    _, save = archives
+    day = '2026-10-19'
+    save('market-first', day, reference(day))
+    entered, release, waiting = Event(), Event(), Event()
+    original = history._build_index
+    calls = []
+    def build(*args, **kwargs):
+        if not kwargs['monitor_only']:
+            calls.append(True)
+            if len(calls) == 1:
+                entered.set()
+                assert release.wait(10)
+                if first_fails:
+                    raise RuntimeError('fixture interruption')
+        return original(*args, **kwargs)
+    monkeypatch.setattr(history, '_build_index', build)
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        first = pool.submit(history._archive_index)
+        try:
+            assert entered.wait(10)
+            gate, = history._building.values()
+            wait = gate.wait
+            def wait_for_build():
+                waiting.set()
+                assert wait(10)
+            monkeypatch.setattr(gate, 'wait', wait_for_build)
+            second = pool.submit(history._archive_index)
+            assert waiting.wait(10)
+            # A monitor projection and a different publication can both
+            # finish without waiting for this generation.
+            assert len(pool.submit(history._archive_index, monitor_only=True).result(10)['entries']) == 1
+            save('market-second', day, reference(day))
+            assert len(pool.submit(history._archive_index).result(10)['entries']) == 2
+        finally:
+            release.set()
+        if first_fails:
+            with pytest.raises(RuntimeError, match='interruption'):
+                first.result(10)
+        else:
+            assert first.result(10) == second.result(10)
+        assert len(second.result(10)['entries']) == 1
+        assert len(calls) == (3 if first_fails else 2)
+        assert not history._building
+    assert len(history._archive_index()['entries']) == 2
+
+
 def test_per_feature_coverage_uses_real_source_dates_instead_of_global_price_range():
     status = {'data_begin': '2023-10-20', 'data_end': '2026-10-20'}
     ref = {'pool_history': {}, '_supplement': {

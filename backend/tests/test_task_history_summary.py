@@ -71,6 +71,36 @@ def test_200_summary_receipts_stay_under_250kb_without_per_task_connections(isol
     assert all('source_sha' not in row['parameters'] and row['logs']==[] for row in body['items'])
 
 
+@pytest.mark.parametrize('operation,plan', [
+    ('intraday_monitor', 'universe'), ('sector_charts', 'boards'), ('auction_snapshot', 'frozen_inputs'),
+])
+def test_summary_skips_frozen_payload_before_decode_but_detail_keeps_it(isolated, monkeypatch, operation, plan):
+    parent = tasks.create_task('increment', {})
+    visible = {'operation': operation, 'parent_sync_job_id': parent['job_id'], 'year_history': False,
+               'recent_days': 0, 'scope': None, 'instrument': {'name': '测试'}}
+    payload = {**visible, plan: [{'evidence': 'large-frozen-sample' * 1000}]}
+    # Auction and monitor tasks are registered only by the worker. Seed a
+    # saved receipt directly in this disposable database for the read test.
+    job_id = 'fixture-' + operation
+    with core.connect() as c:
+        c.execute("""INSERT INTO job(job_id,request_key,logical_key,kind,parameters_json,parameters_hash,
+            status,created_at_ms) VALUES(?,?,?,'source_check',?,?,'queued',?)""",
+            (job_id, job_id, job_id, json.dumps(payload), core.digest(payload), core.now_ms()))
+        row = c.execute('SELECT * FROM job WHERE job_id=?', (job_id,)).fetchone()
+        full_summary = tasks._summary_task_view(c, row, core.now_ms())
+    original = json.loads
+    def require_small(raw, *args, **kwargs):
+        if isinstance(raw, str):
+            assert 'large-frozen-sample' not in raw
+        return original(raw, *args, **kwargs)
+    with monkeypatch.context() as patched:
+        patched.setattr(json, 'loads', require_small)
+        item = tasks.list_tasks(summary=True)['items'][0]
+    assert item['parameters'] == visible and not item['interactive_stop_allowed']
+    assert {**item, 'duration_ms': full_summary['duration_ms']} == full_summary
+    assert tasks.task_view(job_id)['parameters'] == payload
+
+
 def test_summary_keeps_frozen_market_supplement_scope(isolated):
     scope={'operation':'market_supplement','year_history':False,'recent_days':1,
            'parent_sync_job_id':'fixture-parent','revalidate_only':False}

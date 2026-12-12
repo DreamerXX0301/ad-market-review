@@ -202,6 +202,12 @@ def test_day_change_fails_frozen_items_and_blocks_paused_resume(ws):
 
 def test_sector_sequential_results_are_separate(workspace, monkeypatch):
     monkeypatch.setattr(sector_tracking, 'get_market', lambda: workspace.market)
+    execute = sector_strategies.run_strategy
+    def browse_only(*args, **kwargs):
+        result = execute(*args, **kwargs)
+        assert 'cache_refs' not in result
+        return result
+    monkeypatch.setattr(sector_strategies, 'run_strategy', browse_only)
     cached(workspace)
     one = create(name='板块一'); two = create(name='板块二', definition={'field': 'close', 'op': '>', 'value': 999999})
     app = FastAPI(); app.include_router(router); client = TestClient(app)
@@ -212,7 +218,8 @@ def test_sector_sequential_results_are_separate(workspace, monkeypatch):
     assert result['status'] == 'succeeded' and result['succeeded_count'] == 2
     assert [x['strategy_id'] for x in result['items']] == [two['strategy_id'], one['strategy_id']]
     assert sector_strategies.get_run(result['items'][0]['run_id'])['matched_count'] == 0
-    assert sector_strategies.get_run(result['items'][1]['run_id'])['matched_count'] > 0
+    matched = sector_strategies.get_run(result['items'][1]['run_id'])
+    assert matched['matched_count'] > 0 and matched['cache_refs']['items']
     with core.connect() as c:
         assert c.execute('SELECT count(*) FROM selection_run').fetchone()[0] == 0
         assert c.execute('SELECT count(*) FROM sector_tracking_round').fetchone()[0] > 0

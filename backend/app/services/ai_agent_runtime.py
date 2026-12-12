@@ -246,7 +246,12 @@ class AgentRuntimeMixin:
         else:
             with connect() as db:append_event(db,task,'tool',{'name':name,'call_id':call_id,'state':'running','label':'正在查询本地资料'})
             from app.services.ai_read_tools import execute_read_tool
-            result=execute_read_tool(name,args,page_context=request['page_anchor'],fallback_context=request.get('fallback_context'),
+            anchor=request['page_anchor']
+            if (name=='read_market_overview' and request.get('review_forecast') is True
+                    and request.get('initial_market_overview_read') is True
+                    and (request.get('semantic_scope') or {}).get('semantic_purpose')=='market_review'):
+                anchor={**anchor,'forecast_model':(task['provider_id'], task['model'])}
+            result=execute_read_tool(name,args,page_context=anchor,fallback_context=request.get('fallback_context'),
                                      **_auction_read_options(request,name,args))
             executed.append({'name':name,'args':args})
             if len(executed)>=tool_budget(request['round_protocol'])['max_reads']:
@@ -450,6 +455,9 @@ class AgentRuntimeMixin:
             stamp=now_ms();message_id=new_id('ai-message')
             if task['session_id']:
                 db.execute('INSERT INTO ai_message VALUES(?,?,?,?,?,?,?,?)',(message_id,task['session_id'],identifier,'assistant',output['text'],dumps(output),state,stamp))
+                if state=='completed' and not output['partial']:
+                    from app.services.review_forecast import remember
+                    remember(db, task, message_id, output['text'], stamp, self.agent_state, response.get('response_model'))
                 db.execute('UPDATE ai_session SET updated_at_ms=?,expires_at_ms=? WHERE session_id=?',(stamp,stamp+service.SESSION_TTL,task['session_id']))
             if reason:
                 db.execute("UPDATE ai_request_receipt SET state='failed',finished_at_ms=?,reason_code=? WHERE task_id=? AND state='sent'",(stamp,reason,identifier))

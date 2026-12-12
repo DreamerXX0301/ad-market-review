@@ -26,7 +26,7 @@ def initialization_state(market=None, exclude_job_id=None):
             AND job_id!=?
             AND EXISTS (SELECT 1 FROM job_event e WHERE e.job_id=j.job_id
                 AND json_extract(e.details_json,'$.coverage.collection_complete')=1)
-            ORDER BY created_at_ms DESC LIMIT 200""", (exclude_job_id or '',)).fetchall()
+            ORDER BY created_at_ms DESC,rowid DESC LIMIT 200""", (exclude_job_id or '',)).fetchall()
         active = connection.execute("""SELECT 1 FROM job WHERE kind='source_check'
             AND status IN ('queued','running','paused')
             AND json_extract(parameters_json,'$.operation')='sector_charts'

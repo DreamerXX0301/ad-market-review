@@ -74,7 +74,7 @@ def data_status(*, view='full'):
     with connect() as c:
         initialization=initialization_state(c)
         rows=c.execute("SELECT s.*,v.observed_rows,v.unexplained_missing,v.expected_rows FROM published_head h JOIN dataset_snapshot s ON h.snapshot_id=s.snapshot_id LEFT JOIN snapshot_coverage v ON v.snapshot_id=s.snapshot_id AND v.feature=s.module ORDER BY s.module").fetchall()
-        latest=c.execute("SELECT job_id FROM job WHERE kind IN ('initialise','increment','topic_init','topic_refresh','source_check') ORDER BY created_at_ms DESC LIMIT 1").fetchone()
+        latest=c.execute("SELECT job_id FROM job WHERE kind IN ('initialise','increment','topic_init','topic_refresh','source_check') ORDER BY created_at_ms DESC,rowid DESC LIMIT 1").fetchone()
     raw=next((json.loads(r['lineage_json']).get('coverage',{}) for r in rows if r['module']=='daily_raw'),{})
     from .local_coverage_check import read_view
     audit=read_view(market)

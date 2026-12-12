@@ -270,6 +270,8 @@ worker在业务事务内重新核对冻结范围、自选保护和任务租约�
 | `POST /tracking-rounds/{round_id}/remove` | 软结束；可设置 ignore_reentry |
 | `DELETE /strategies/{id}/ignores/{instrument_id}` | 解除忽略重入 |
 
+个股跟踪列表每次按所选轮次读取最新事件、最新核对、估值日最后一次核对和观察日的全部提醒。跟踪中的估值日是当前业务日，已结束轮次沿用结束日。最新记录依次按业务日、记录毫秒和行号倒序确定。同一条记录符合多项条件时只读取一次。提醒按记录时间倒序，同毫秒按写入顺序排列。单轮详情保留完整事件，政策、题材和事件随请求重新核对。
+
 个股政策使用 alert_logic/exit_logic=`AND|OR`、alerts/exits、duration_sessions（默认 30）、事件日开关（默认 false）。D0 为入池日；未知交易日进度不补零。提醒不结束，死叉不等于“金叉=false”。本轮高/低锚点是原入池快照唯一日 K 的 high/low，不是跟踪累计值或周柱；严格高于/跌破，相等不触发，行动不可比时未知。
 
 ### 个股跟踪价区整理（tracking-level-prune-v1）
@@ -307,6 +309,8 @@ worker在业务事务内重新核对冻结范围、自选保护和任务租约�
 
 个股跟踪页面分开请求 `view=browse` 的轮次或提醒。轮次覆盖全部匹配结果，`status=history` 仅在此视图可用，按已结束轮次筛选。`entry_basis` 仅返回原价与信号口径，保留全部列表排序、分组、筛选、价格和政策编辑所需事实，`tracking_reference_evidence` 在列表保留状态与原因。提醒视图保持独立事件原排序、原分页上限及触发条件证据，包含同样的真实轮次与提醒计数，无需读取轮次列表。二者以 `view=browse, projection_version=tracking-browse-v1` 标注，顶层 `current_topics_observed_date` 等于当前业务日，`current_topic_catalog` 是题材ID到名称的字典，`current_topic_ids_by_instrument` 是证券到完整有序题材ID数组的映射。真实无已确认归属用空数组，缺映射、缺引用或口径不符保持未知。策略政策、当前题材、热点作用域和事件每次重新读取。轮次列表在一次请求内对全部匹配轮次统一选取最新事件、最新复核、各轮估值日复核和当前业务日提醒。事件并列时沿用记录时间与入库顺序，每轮详情仍能读取完整历史。
 
+同一次轮次列表请求内，相同入池日与估值日复用交易日龄计算，结束轮次仍按各自结束日估值。个股浏览按证券批量读取公司行动除权日，供本次涨幅与入池比较核对，按原有含首尾日期的区间判断。空来源和日期异常不得当作已确认的空事件清单。除权日投影不写入跨请求报价缓存，也不代替复核、前复权、策略或回测需要的完整证据。
+
 图表的上一只和下一只按当前筛选排序冻结，按标的去重，保留点击的具体轮次。只对当前选择的轮次读取 `entry-evidence`，逐条匹配证券、入池日、观察日、原价口径和入池价，回执里 `entry_checks` 为原冻结结构。未来或早于入池的观察日、缺数据或不能核验的入池价口径返回 `state=unknown` 和 `reason`，不以当前策略补历史。此读取独立于图表价格，完整单轮详情保持原样。
 
 上述个股跟踪列表/详情、已保存个股运行列表/分类详情以及自选列表的GET响应，直接编码已构造的JSON数据，避免重复递归复制。完整响应的字段、精确值、未知状态及证据不变，读取不执行新策略、不修改轮次，不改变分类筛选和计数范围。
@@ -336,6 +340,10 @@ PUT保留完整`noon/after_close={enabled,time}`与可选`expected_revision`；�
 
 `GET /data/status?view=workbench` 返回冻结门禁、安全日期、来源就绪、发布代际、模块覆盖、任务状态和最新增量范围等工作台所需字段。最新任务嵌入轻量投影且不带日志。发布文件核算单独使用 `GET /data/storage?snapshot_id={id}`，返回 `market_snapshot_id`、统计时点及与完整状态相同口径的 `summary`。核算开始前或进行中代际变化时返回409。没有发布数据时统计可用性遵循原 `summary` 口径。默认 `GET /data/status` 继续返回兼容完整投影。
 
+任务历史、工作台最新任务按创建时间倒序，同毫秒后写入的排在前面。活动列表保持运行优先，同优先级按创建时间和写入顺序排列。迁移 059 为任务域、状态、时间、业务操作、未结束或仍持有租约的任务、盘中回执和个股跟踪事件建立索引。任务域版本仍覆盖全部历史，最近五项只限制展示。终态记录只要仍有租约持有人或到期时间，就继续参与策略删除门禁。
+
+数据中心以首次成功的历史响应建立比较基线。首次选中已发布任务时，详情、最新任务和历史记录的标识及状态一致，且无待接续步骤时，复用已取得的状态和历史。选中任务由运行转为发布、其他任务新发布、摘要与详情不一致及后续任务排队仍按原流程刷新。摘要读取时在 SQL 中省去来源任务的 `universe`、`boards` 和 `frozen_inputs` 正文，展示参数仍按原白名单生成。完整详情、重试、权限判断与 worker 执行都保留原始参数。
+
 盘面补充任务摘要保留冻结的 `year_history`、`recent_days` 和 `revalidate_only` 标量。数据中心用这些字段与父任务标记区分当日盘面增量、历史回补和本地证据核验。
 
 新初始化、盘后增量和盘面补充任务冻结 `pool_history_version=limit-pools-rolling-year-v1`。初始化和补缺覆盖上年对应日之后至目标日的已核验交易日。日常增量的来源请求只访问目标日；已校验的历史证据在上一行情代际、证券身份目录与对应日期的行情均匹配时继承，变更日期按原签名规则核验。逻辑统计窗口与受保护的原始证据保留策略分开。已冻结旧任务保持原范围。
@@ -364,8 +372,9 @@ PUT保留完整`noon/after_close={enabled,time}`与可选`expected_revision`；�
 - `GET/PUT /sector-strategies/{id}/automation` 返回 `strategy_id/refresh_after_sync/auto_track`，两个开关默认关闭，自动入池需开启重新筛选。新盘后增量冻结已启用的板块策略范围和自动入池授权，完成同日数据及来源核验后才使用本地板块行情执行。之后关闭设置会收窄授权，旧冻结任务不扩展范围。命中只加入当前板块策略跟踪池，保留手动移除意图及原轮次；已提交的入池分块按原回执幂等恢复。启用自动入池的板块策略核对其现存轮次的当前业务日，不补跑历史。
 - 同步进度将此轮板块筛选和核对关联到该增量，并在 `workspace.strategies` 中标记 `target_type=sector`。每条板块结果可包含 `ignored_count`、`tracking_skipped_reason` 和 `tracking_review`；顶层 `workspace.tracking` 仍为个股核对回执。
 - 板块条件仅 all/any 与白名单叶，逐叶周期；量额/MA/MACD/KDJ/BOLL收口与方向/新高/底部抬高可用，股票 ST、涨停、题材成员、换手和 history_event 不支持。固定日线 N 新高不变成 N 周/月。
-- `POST /sector-strategies/{id}/runs {request_key?}` 读取本地板块证据实际求值，有可轮询真实 selection 任务；请求返回运行结果。只接受当前业务日，不从盘面历史日期入池。
-- `GET /sector-strategy-runs?strategy_id=&limit=`、`GET /sector-strategy-runs/{id}?decision=`：返回冻结版本、目录签名、输入 SHA、cache_refs 及候选。候选含 target_type=sector、target_id/topic_code/topic_id、sector_kind/name、decision/close_price/metrics_by_period/checks/coverage。
+- `POST /sector-strategies/{id}/runs?response_decision=matched&view=browse` 的请求体可包含 `request_key`。按当前业务日读取本地板块证据并执行可轮询的 selection 任务。两个查询参数均可省略，只控制返回内容。相同请求键重读原运行时可切换视图，冻结输入、候选和运行标识不变。
+- `GET /sector-strategy-runs?strategy_id=&limit=` 返回运行摘要和分类计数。`GET /sector-strategy-runs/{id}?decision=matched&view=browse` 读取指定运行。GET 的 `decision` 和 POST 的 `response_decision` 均支持 `matched|unmatched|unknown`，省略时返回所有候选，各项计数始终覆盖完整运行。
+- 运行详情 GET 与执行 POST 默认 `view=full`，含运行级 `cache_refs`。显式 `view=browse` 仅省去该顶层字段，仍返回冻结版本、策略、目录签名、输入 SHA 和各候选的 `cache_refs`、指标、覆盖与检查依据。其他视图值返回 422。浏览页按策略类型、运行、分类和视图区分缓存，完整来源可用同一运行 ID 查询。
 - `POST /sector-tracking-rounds {run_id,target_ids}`、GET 列表/详情、POST `/review`、PATCH `/{id}/policy`、POST `/{id}/remove`、GET `/sector-tracking-events`：独立板块轮次，不写个股跟踪。
 - 板块政策使用 alert_logic/exit_logic=`ANY|ALL`；其余期限、事件日开关与提醒/结束含义相同。锚点固定日线原始指数点位，不能套到成员股票。
 - `GET /sector-tracking-rounds/{id}/members?as_of=&membership_scope=` 是带 round_id 的兼容入口；无需轮次可调用 `/sectors/{topic_code}/members`。latest 与 historical 含义见 [Analytics API](analytics-api.md)。
@@ -384,7 +393,9 @@ PUT保留完整`noon/after_close={enabled,time}`与可选`expected_revision`；�
 
 报告v2阅读界面使用本地章节状态：桌面左侧小目录、窄屏横向标签，每次只显示一章，默认总览；完成任务、来源缺口与详细核查信息默认折叠。证据搜索、材料类型/发布时间状态筛选、每页8条分页，以及完全相同问题与原因的展示合并，均在已回读报告上进行，不新增服务端字段、筛选接口或研究任务，不删改留存证据、未知状态、来源时间或报告内容。条目数不是独立文档数；日期过滤只区分来源是否提供发布时间。引用保留原证据编号，可自动清筛选、选择目标页并定位，不改变应用hash路由；冻结图仅进入趋势章节后挂载，副图切换不读取当前行情。旧v1继续按原结构可读，不自动升级或重新采集。
 
-`POST /backtests/availability {strategy_id}` 返回可用区间、预热、身份/条件限制；`POST /backtests` 冻结策略、规则、区间和配置，唯一 worker 执行；GET 列表/详情读取结果账本。七项 stats 为 total_return/annual_return/max_drawdown/win_rate/payoff_ratio/trade_count/final_equity，可无定义项保持 null。
+`POST /backtests/availability {strategy_id}` 返回可用区间、预热、身份和条件限制。它是只读预检，各次请求按各自的请求体独立执行。前端保留正在读取的报告列表和已核验的盘面预读，不发布回测变更。
+
+`POST /backtests` 冻结策略、规则、区间和配置，由唯一 worker 执行。GET 列表和详情读取结果账本。创建、删除和恢复仍执行写操作的失效流程。七项 stats 为 total_return/annual_return/max_drawdown/win_rate/payoff_ratio/trade_count/final_equity，无定义的项保持 null。
 
 `GET /backtests?deleted=false&limit=100&offset=0` 返回正常历史，`deleted=true`只看回收站；limit为1–100，offset非负，返回items/total及分页信息。`DELETE /backtests/{id}` 可单独移入回收站，`POST /backtests/{id}/restore` 幂等恢复。metadata含删除状态、时间、可删除/恢复及阻断原因，另带本报告的active_purge；活动任务或租约未释放409。父策略已删除时，单独恢复回测409，须先恢复策略；已删除报告的详情404。原request_key指向回收站记录时409，不能静默返回隐藏结果；用户可在恢复后重读，或明确使用新request_key新建。
 

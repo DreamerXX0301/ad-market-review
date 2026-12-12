@@ -1,0 +1,272 @@
+.review-focus {
+  container-type: inline-size;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  font-size: 0.8125rem;
+  line-height: 1.55;
+  font-variant-numeric: tabular-nums;
+  color: var(--text);
+}
+.review-focus :is(p, dl, dd, ul) {
+  margin: 0;
+}
+.review-focus-pair {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 1rem;
+  margin-bottom: 0.7rem;
+}
+.review-focus-position {
+  --side: var(--blue);
+  min-width: 0;
+  container-type: inline-size;
+  padding: 1rem 1.15rem;
+  background:
+    linear-gradient(
+      145deg,
+      color-mix(in srgb, var(--side) 9%, transparent),
+      transparent 72%
+    ),
+    var(--surface);
+  border: 1px solid color-mix(in srgb, var(--side) 36%, var(--border-soft));
+  border-radius: 12px;
+}
+.review-focus-position[data-side="challenge"] {
+  --side: var(--accent-secondary);
+}
+.review-focus-prior,
+.review-focus-title,
+.review-focus-side,
+.review-focus-stamp,
+.review-focus-tags,
+.review-focus-check,
+.review-focus-risk > strong,
+.review-focus-prior > span,
+.review-focus-check > strong {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.25rem 0.65rem;
+}
+.review-focus-side,
+.review-focus-risk > strong,
+.review-focus-check > strong,
+.review-focus-prior > span {
+  gap: 0.35rem;
+}
+.review-focus-side {
+  color: var(--side);
+  font-weight: 650;
+}
+.review-focus-title strong {
+  font-size: 1.3rem;
+  line-height: 1.35;
+  font-weight: 700;
+}
+.review-focus-status,
+.review-focus-tags em {
+  color: var(--side);
+  background: color-mix(in srgb, currentColor 12%, var(--surface));
+  font-weight: 600;
+  padding: 0.06rem 0.4rem;
+  border-radius: 5px;
+  font-style: normal;
+  font-size: 0.75rem;
+}
+.review-focus-status {
+  margin-inline-start: auto;
+}
+.review-focus-status[data-continued="true"] {
+  color: var(--cyan);
+}
+.review-focus-stamp,
+.review-focus-muted,
+.review-focus-details,
+.review-focus-stats {
+  color: var(--muted);
+  font-size: 0.75rem;
+}
+.review-focus-stamp {
+  margin-top: 0.45rem;
+}
+.review-focus-stamp strong[data-phase="acceleration"],
+.review-focus-stamp strong[data-phase="diffusion"] {
+  color: var(--cyan);
+}
+.review-focus-stamp strong[data-phase="retreat"] {
+  color: var(--amber);
+}
+.review-focus .review-focus-stats {
+  display: grid;
+  grid-template-columns: 1.3fr 1.18fr minmax(4.2rem, 0.72fr);
+  gap: 0.45rem;
+  padding-block: 1.05rem 0.9rem;
+  border-bottom: 1px solid var(--border);
+  margin-bottom: 0.45rem;
+}
+.review-focus-stats dd {
+  margin-top: 0.15rem;
+  min-height: 1.9rem;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0 0.28rem;
+  color: var(--subtle);
+}
+.review-focus-stats b,
+.review-focus-stats strong {
+  font-size: 1.45rem;
+  line-height: 1.25;
+  color: var(--text);
+  font-weight: 650;
+}
+.review-focus-stats strong {
+  font-size: 1.05rem;
+  line-height: 1.8;
+}
+.review-focus-stats [data-sign="1"] {
+  color: var(--red);
+}
+.review-focus-stats [data-sign="-1"] {
+  color: var(--green);
+}
+.review-focus-net {
+  color: var(--side);
+  margin-inline-start: 0.25rem;
+}
+.review-focus-roles {
+  padding: 0;
+  list-style: none;
+}
+.review-focus-roles li {
+  padding-block: 0.25rem;
+}
+.review-focus-position .review-stock {
+  display: flex;
+}
+.review-focus-position .review-quote {
+  justify-content: flex-end;
+  margin-inline-start: auto;
+}
+.review-focus-position .review-quote b {
+  text-align: end;
+  min-width: 4.2rem;
+  font-weight: 650;
+}
+.review-focus-tags {
+  gap: 0.4rem;
+  font-size: 0.75rem;
+  color: var(--subtle);
+}
+.review-focus-risk {
+  color: var(--amber);
+  background: color-mix(in srgb, currentColor 8%, var(--surface));
+  padding: 0.5rem 0.7rem;
+  margin-top: 0.5rem;
+  border-radius: 7px;
+}
+.review-focus-risk:not([data-period="current"]) {
+  background: transparent;
+  color: var(--muted);
+  padding: 0.3rem 0 0;
+  font-size: 0.75rem;
+}
+.review-focus-risk[data-period="earlier"] {
+  border-top: 1px solid var(--border-soft);
+  border-radius: 0;
+}
+.review-focus-risk .review-stock {
+  font-size: 0.8125rem;
+}
+.review-focus-risk .review-stock > span:not(.review-quote) {
+  font-size: 0.75rem;
+}
+.review-focus-prior,
+.review-focus-check {
+  padding-block: 0.28rem;
+  gap: 0.2rem 0.9rem;
+  color: var(--subtle);
+}
+.review-focus-prior > span:first-child {
+  color: var(--muted);
+}
+.review-focus-check > strong {
+  color: var(--blue);
+}
+.review-focus-details {
+  padding-top: 0.5rem;
+}
+.review-focus-details summary {
+  cursor: pointer;
+  color: var(--muted);
+  width: fit-content;
+  max-width: 100%;
+}
+.review-focus-details summary:hover {
+  color: var(--blue);
+}
+.review-focus-proof {
+  border-top: 1px solid var(--border-soft);
+  margin-top: 0.5rem;
+  padding-top: 0.5rem;
+}
+.review-focus-details p {
+  margin-block-start: 0.25rem;
+}
+@container (max-width: 55rem) {
+  .review-focus-pair {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 0.75rem;
+  }
+  .review-focus-position {
+    padding: 0.85rem;
+  }
+}
+@container (max-width: 27rem) {
+  .review-focus-net {
+    flex-basis: 100%;
+    margin: 0;
+  }
+  .review-focus-title strong {
+    font-size: 1.125rem;
+  }
+  .review-focus-stats b {
+    font-size: 1.25rem;
+  }
+  .review-focus-position .review-stock {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 0 0.25rem;
+  }
+  .review-focus-position .review-quote {
+    grid-column: 2;
+    grid-row: 1 / span 2;
+    max-width: 9.5rem;
+  }
+  .review-focus-position .review-stock-name {
+    justify-self: start;
+  }
+  .review-focus-position .review-focus-tags {
+    grid-column: 1;
+  }
+}
+.review-focus-old-cores,
+.review-focus-risk {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.2rem 0.8rem;
+}
+.review-focus-old-cores {
+  flex-basis: 100%;
+  margin-inline-start: 1.25rem;
+}
+.review-focus-old-cores .review-stock {
+  font-size: 0.8125rem;
+}
+.review-focus-old-cores > span:first-child {
+  color: var(--muted);
+}
+.review-focus-risk > .review-stock {
+  flex-basis: 100%;
+}

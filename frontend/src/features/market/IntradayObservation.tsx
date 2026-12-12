@@ -16,6 +16,7 @@ import CopyStockCode from "../../components/CopyStockCode";
 import BriefCard from "./IntradayBriefCard";
 import IntradayPageNavigation from "./IntradayPageNavigation";
 import IntradayMainline, {
+  readObservationSlot,
   readMainlineActivityReturn,
   readMainlineLink,
 } from "./IntradayMainline";
@@ -3608,7 +3609,7 @@ export default function IntradayObservation({
     () =>
       readMainlineLink(date)?.slot ??
       readMainlineActivityReturn(date)?.slot ??
-      null,
+      readObservationSlot(date),
   );
   const [rotationBoard, setRotationBoard] = useState<string>();
   const [mainlineOrigin, setMainlineOrigin] =
@@ -3718,6 +3719,16 @@ export default function IntradayObservation({
     setRotationBoard(board);
   }
   function selectSlot(slot: string, focusMainline = false) {
+    const linked = readObservationSlot(date);
+    if (linked && linked !== slot) {
+      const args = new URLSearchParams(window.location.hash.split("?")[1]);
+      args.set("slot", slot);
+      window.history.replaceState(
+        window.history.state,
+        "",
+        "#intraday?" + args,
+      );
+    }
     pendingDrill.current = null;
     setMainlineOrigin(null);
     setSelected(slot);

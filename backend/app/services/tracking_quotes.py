@@ -42,10 +42,10 @@ def clear_tracking_quote_cache():
         _cache.clear()
 
 
-def tracking_quotes(market, rounds, calendar, day, *, strict_close=False):
+def tracking_quotes(market, rounds, calendar, day, *, strict_close=False, action_days=None):
     pairs = {(row['instrument_id'], row.get('end_business_date') if row['status'] != 'tracking' else day)
              for row in rounds}
-    return _browse_quotes(market, pairs, calendar, day, strict_close=strict_close)
+    return _browse_quotes(market, pairs, calendar, day, strict_close=strict_close, action_days=action_days)
 
 
 def watchlist_quotes(market, symbols, calendar, day, *, require_current=None):
@@ -54,7 +54,7 @@ def watchlist_quotes(market, symbols, calendar, day, *, require_current=None):
 
 
 def _browse_quotes(market, pairs, calendar, day, *, strict_close, include_action_dates=False,
-                   require_current=None):
+                   require_current=None, action_days=None):
     if not pairs:
         if require_current is not None:
             require_current()
@@ -101,9 +101,11 @@ def _browse_quotes(market, pairs, calendar, day, *, strict_close, include_action
         # Unlike actions(), the batch evidence API explicitly returns None
         # when the action artifact is missing. An empty list alone is no proof.
         action_reader = getattr(market, 'actions_for_instruments', None)
-        action_batch = action_reader(symbols) if (bulk or include_action_dates) and callable(action_reader) else None
+        action_batch = None
+        if action_days is None and (bulk or include_action_dates) and callable(action_reader):
+            action_batch = action_reader(symbols)
         for symbol, date, previous, key in missing:
-            action_dates = action_dates_for(action_batch, symbol)
+            action_dates = action_days.get(symbol) if action_days is not None else action_dates_for(action_batch, symbol)
             if bulk:
                 bars = [dict(row) for row in selected.get(symbol, []) if row.get('date') in (date, previous)]
                 for row in bars:

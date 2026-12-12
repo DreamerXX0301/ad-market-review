@@ -52,7 +52,7 @@ Provider含`provider_id,name,configured,enabled,model,config_revision,verificati
 
 ```text
 {kind:'stock'|'market',provider_id,consent:true,request_key,
- text?,instrument_id?,report_id?,as_of?,context_digest?,
+ text?,instrument_id?,report_id?,as_of?,context_digest?,market_scope?,review_forecast?,
  expected_config_revision?,expected_model?,allow_web?,attachments?,news_context?}
 ```
 
@@ -61,6 +61,8 @@ Provider含`provider_id,name,configured,enabled,model,config_revision,verificati
 从「消息与事件」进入时使用 `kind:'market'` 和明确的 `as_of`。可选锚点 `news_context` 为 `{kind:'day'}`、`{kind:'news',source,id}` 或 `{kind:'event',source,id,days:7|30}`。日期按页面观察日解释，隔夜消息的发布时间仍按来源时间记录。消息和事件在服务端按锚点查找。打开对话后须主动发送才能开始解读。
 
 盘面总览的「AI 完整复盘」新草稿使用 `kind:'market'`、明确的 `as_of` 和 `market_scope:'full_review'`。该范围与个股、研究报告及 `news_context` 互斥。首问通过盘面复盘领域校验后，由服务端先执行一次 `read_market_overview(scope=selected_day)`，再将各盘面研究栏目的同日摘要、样本、来源及缺口交给模型。该读取按现有单次工具和轮次预算约束，只读本地归档，不回退其他日期。已取得证据时，跳过首轮计划中同日、无查询条件的重复总览或全档盘中摘要，保留具体追问和其他日期的读取。完整复盘会话的后续轮次可再次规划全量同日读取；普通会话沿用原流程。
+
+完整复盘默认先复核昨日规则，再列主观察和挑战者，各至多一个，允许留空。提示要求区分分歧修复、轮动与切换，检查原核心风险、前后排响应及补涨补跌的时序，说明最强反证和次日验证条件。只有首问明确传入 `review_forecast:true` 且取得有效 `forecast_card` 才要求给出同轮延续概率。该字段默认关闭，续问不接受。授权、历史计数、同日留存和计分见[AI 判断复核契约](review_forecast.md)。
 
 发送旁显示服务、资料查询与费用说明，点击发送对应本次`consent:true`；浏览、填建议问题或GET不产生授权调用。新前端提交看到的配置代际和模型，服务端短事务再次核对。
 
@@ -124,6 +126,16 @@ overview优先已发布日盘广度、四指数、成交额及前日队列反馈
 
 竞价候选的单股方向不推成全板块；重点名单涨停数不称整板块/全市场排名，行业概念可重叠，融资融券等宽标签不称主线。保留原成员日期，不用当前成员回填。午间到收盘累计成交额差不是净流入，也不是精确午后连续时序。fund_flow只接纳带实际日期的独立来源净流入材料，并保留其供应商分类与覆盖限制；缺失时不以成交额替代。
 
+### 收盘主线复盘依据
+
+`read_market_detail(section=mainline,query="")` 与 `read_market_overview(scope=selected_day)` 的涨停梯队证据按需附带 [cycle_review](intraday-mainline.md)。只使用本实例只读业务连接和本次发布头对应的同日 V2 原档。代际不符、原档缺失或来源限制 AI 处理时保留缺口。筛选单股或题材时不附加全局复盘。原有原因归类与复盘投影独立，原榜缺失时可单独返回有依据的复盘。
+
+为避免把历史响应误读为龙头评级，`cycle_review` 只把角色投影为 `instrument_id, name, response, tracked`。其中 `response` 说明初期响应、曾居前二、大额响应或后发响应，`tracked` 表示是否列入跟踪。原始 `leader` 和 `core` 不传给模型。此摘要不提供同方向完整封板结构，市场梯队和相关行业不能补齐缺失证据。已提交轮次保留冻结提示词。
+
+摘要上限 2400 字节，含覆盖、主观察和挑战者、各自至多两个角色、最多三条昨日规则核验、最多一条轮动样例及最近留存窗口的同分母评价。预算不足依次省略样例和评价，仍超限则标注缺口。完整复盘在必要计数无法容纳时可省略该摘要并标记 `cycle_review_omitted_for_budget`。工具最终上限仍为 24 KiB。明细的 `published_detail.cycle_review_sha256` 和完整复盘的模块来源摘要用于对账。模型不接收完整账本、归档内容、成员目录或路径。
+
+`archive_replay` 表示本日原帧是否跨日生成，`rule_replay` 表示前一日规则是否回放。`predicted` 是试验假设，`outcome` 是同轮延续是否达标，`risk` 是原核心负反馈，`retained` 是原队伍再次独立响应的只数。评价按 `live/replay` 分开，空组不返回。总正确数、延续找回数和收益不可互换。
+
 ## 联网、回答与流式读取
 
 用户没有本地/联网模式开关。模型按问题先调用本地只读工具，确需外部资料时可规划`request_web_search`；该函数本身不搜索，后续才启用一次官方原生搜索。仅当前已支持的OpenAI模型可联网，不能为其他模型自动切换服务。实际域名、来源、引用及费用见[联网契约](ai-web-chat-v1.md)。通用概念或本地资料已足够时可以不联网。
@@ -163,7 +175,7 @@ request_key全AI任务唯一，1—200字符；相同key、相同参数返回原
 
 父研究仍按原七日缓存管理；读取工具不续期。已完成AI消息保存自足工具结果，父报告或原行情缓存清理后历史仍可阅读，不pin整套行情。后续若无当前研究，可明确使用同股旧材料，而不能把旧材料称最新。
 
-删除会话前须结束running请求，queued项可取消。删除/到期清理会话、消息、来源及相关请求正文和流事件，保留任务及每次请求的价格、usage和费用凭证；费用不因删除或清Key归零。
+删除会话前须结束running请求，queued项可取消。删除或到期清理会话、消息、关联的主线预测、来源及相关请求正文和流事件，保留任务及每次请求的价格、usage和费用凭证。费用不因删除或清Key归零。
 
 ## 运行、安全与恢复
 

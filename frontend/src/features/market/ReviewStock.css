@@ -1,0 +1,68 @@
+.review-stock,
+.review-stock .review-stock-name,
+.review-quote,
+.review-quote-drop {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+}
+.review-stock {
+  min-width: 0;
+  max-width: 100%;
+  flex-wrap: wrap;
+  gap: 0.25rem 0.5rem;
+  font-size: 0.875rem;
+  font-weight: 400;
+  vertical-align: middle;
+}
+.review-stock .review-stock-name {
+  padding: 0;
+  min-height: 1.65rem;
+  height: auto;
+  gap: 2px;
+  color: var(--text);
+  border: 0;
+  background: transparent;
+  font: inherit;
+  font-weight: 650;
+  white-space: normal;
+  text-align: start;
+}
+.review-stock-name svg {
+  color: var(--muted);
+  flex-shrink: 0;
+}
+.review-stock button.review-stock-name:hover {
+  color: var(--blue);
+  text-decoration: underline;
+}
+.review-quote {
+  flex-wrap: wrap;
+  font-variant-numeric: tabular-nums;
+  color: var(--subtle);
+  line-height: 1.5;
+  white-space: nowrap;
+}
+.review-quote[data-direction="up"] b {
+  color: var(--red);
+}
+.review-quote[data-direction="down"] b {
+  color: var(--green);
+}
+.review-quote small {
+  font-size: 0.75rem;
+  color: var(--muted);
+}
+.review-quote-limit,
+.review-quote-drop {
+  padding-inline: 0.36rem;
+  border-radius: 4px;
+  font-size: 0.75rem;
+  font-weight: 650;
+  color: var(--green);
+  background: color-mix(in srgb, currentColor 12%, var(--surface));
+}
+.review-quote-drop {
+  gap: 3px;
+  color: var(--amber);
+}

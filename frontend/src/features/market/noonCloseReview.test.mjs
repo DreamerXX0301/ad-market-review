@@ -102,6 +102,10 @@ try {
   assert.ok(loaded.includes("合成核验股") && loaded.includes("收盘已核验"));
   assert.ok(loaded.includes("0.0"), "a real zero noon temperature remains visible");
   assert.ok(globalThis.__closePaths.some(p => p?.includes("review_id=review-fixed")));
+  assert.ok(!loaded.includes("主线复盘"), "a noon snapshot cannot stand in for a closing generation");
+  const bound = render({ ...fixture, review: { ...fixture.review, source_snapshot_id: "fixture-close" } });
+  assert.match(bound, /主线复盘/);
+  assert.ok(!globalThis.__closePaths.some(p => p?.includes("/mainline/review")), "a collapsed review stays idle");
   const keptVersion = render({ ...fixture, state: "partial", last_check_status: "warning", last_check_reason: "合成覆盖缺口，保留先前已核验版本", last_checked_at_ms:1793163600000 });
   assert.ok(keptVersion.includes('class="noon-close-check-warning"') && keptVersion.includes("本次覆盖不足，保留原核验版本") && keptVersion.includes("合成覆盖缺口"));
   assert.ok(keptVersion.includes("最近补核验") && keptVersion.includes("核验于"), "latest check time does not replace the saved version generation time");

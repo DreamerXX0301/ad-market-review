@@ -93,7 +93,11 @@ export default function Tracking({
   const targetTabs = useTabList(target, setTarget);
   return (
     <div className="page-stack">
-      <div className="sector-target-tabs" {...targetTabs.listProps} aria-label="跟踪目标">
+      <div
+        className="sector-target-tabs"
+        {...targetTabs.listProps}
+        aria-label="跟踪目标"
+      >
         <button
           {...targetTabs.tabProps("stock")}
           className={target === "stock" ? "active" : ""}
@@ -296,7 +300,11 @@ function PolicyEditor({
       onSaved();
       onClose();
     } catch (failure) {
-      setError(failure instanceof Error ? failure.message : "保存跟踪政策失败，请重试。");
+      setError(
+        failure instanceof Error
+          ? failure.message
+          : "保存跟踪政策失败，请重试。",
+      );
     } finally {
       saving.current = false;
       setBusy(false);
@@ -540,18 +548,22 @@ function StockTracking({
       .filter((topic) => topic.members_complete === true && !topic.archived)
       .map((topic) => topic.topic_id),
   );
-  const projection = useMemo(() => trackingBrowseRows(browseData), [browseData]);
+  const projection = useMemo(
+    () => trackingBrowseRows(browseData),
+    [browseData],
+  );
   const navigationId = tab === "alerts" ? "event_id" : "round_id";
   const navigationRowsById = useMemo(
     () => new Map(projection.rows.map((row) => [row[navigationId], row])),
     [projection.rows, navigationId],
   );
   const scopedRecords = useMemo(
-    () => tab === "alerts"
-      ? projection.rows
-      : projection.rows.filter(
-          (row) => (row.status === "tracking") === (tab === "active"),
-        ),
+    () =>
+      tab === "alerts"
+        ? projection.rows
+        : projection.rows.filter(
+            (row) => (row.status === "tracking") === (tab === "active"),
+          ),
     [tab, projection.rows],
   );
   const substateStats = useMemo(
@@ -583,15 +595,17 @@ function StockTracking({
       row._topic_filter_state === "matched" ||
       (includeUnknown && row._topic_filter_state === "unknown"),
   );
-  const hotFilter = useHotBrowseFilter(
-    topicRows,
-    browseData?.hot_filter_scope,
-  );
+  const hotFilter = useHotBrowseFilter(topicRows, browseData?.hot_filter_scope);
   const rows = hotFilter.rows;
   const stockGroups = useMemo(
     () =>
       tab === "active"
-        ? groupTrackingStocks(rows, browseData?.business_date, substate, substateStats.byStock)
+        ? groupTrackingStocks(
+            rows,
+            browseData?.business_date,
+            substate,
+            substateStats.byStock,
+          )
         : [],
     [tab, rows, browseData?.business_date, substate, substateStats.byStock],
   );
@@ -612,7 +626,9 @@ function StockTracking({
     hotFilter.setEnabled(false);
   }
   const resetFilterAction = hasFilters ? (
-    <button type="button" className="btn small" onClick={resetFilters}>清空跟踪筛选</button>
+    <button type="button" className="btn small" onClick={resetFilters}>
+      清空跟踪筛选
+    </button>
   ) : undefined;
   const toast = useToast();
   async function review() {
@@ -663,7 +679,9 @@ function StockTracking({
       result.reload();
       eventsResult.reload();
     } catch (failure) {
-      setRemoveError(failure instanceof Error ? failure.message : "移出跟踪池失败，请重试。");
+      setRemoveError(
+        failure instanceof Error ? failure.message : "移出跟踪池失败，请重试。",
+      );
     } finally {
       removing.current = false;
       setBusy("");
@@ -696,7 +714,8 @@ function StockTracking({
     clickedRow: Row,
     navigationStrategyId?: string,
   ) => {
-    const round = navigationRowsById.get(clickedRow[navigationId]) || clickedRow;
+    const round =
+      navigationRowsById.get(clickedRow[navigationId]) || clickedRow;
     const navigationRows = orderedRows.map((row) => {
       const original = navigationRowsById.get(row[navigationId]) || row;
       return {
@@ -762,7 +781,9 @@ function StockTracking({
               <Badge key={topic.topic_id}>{topic.name || topic.topic_id}</Badge>
             ))
         ) : (
-          <span className="muted">{value === undefined ? "归属数据待核验" : "暂无已确认归属"}</span>
+          <span className="muted">
+            {value === undefined ? "归属数据待核验" : "暂无已确认归属"}
+          </span>
         )}
       </div>
       {row._topic_filter_state === "unknown" && (
@@ -1128,7 +1149,10 @@ function StockTracking({
           unknownCount={unknownCount}
           scope={browseData?.current_topics_scope}
         />
-        <HotBrowseFilter model={hotFilter} onRefreshList={browseResult.reload} />
+        <HotBrowseFilter
+          model={hotFilter}
+          onRefreshList={browseResult.reload}
+        />
         {tab === "active" && (
           <div className="panel-footnote tracking-group-summary" role="status">
             当前筛选：{stockGroups.length} 只股票 / {rows.length} 个跟踪轮次。
@@ -1160,7 +1184,10 @@ function StockTracking({
           </div>
         )}
         {browseResult.error || projection.invalid ? (
-          <ErrorBox message={browseResult.error || "跟踪摘要格式不完整，请重新加载"} retry={browseResult.reload} />
+          <ErrorBox
+            message={browseResult.error || "跟踪摘要格式不完整，请重新加载"}
+            retry={browseResult.reload}
+          />
         ) : browseResult.loading && !browseData ? (
           <Loading />
         ) : tab === "alerts" ? (
@@ -1403,7 +1430,11 @@ function StockTracking({
         </Modal>
       )}
       {remove && (
-        <Modal title="移出跟踪池" onClose={closeRemove} closeDisabled={busy === "remove"}>
+        <Modal
+          title="移出跟踪池"
+          onClose={closeRemove}
+          closeDisabled={busy === "remove"}
+        >
           <div className="modal-body">
             <p>结束「{remove.name}」本轮跟踪，记录和历史事件会保留。</p>
             <label>
@@ -1421,14 +1452,14 @@ function StockTracking({
             {removeError && <ErrorBox message={removeError} />}
           </div>
           <div className="modal-footer">
-            <button className="btn" disabled={busy === "remove"} onClick={closeRemove}>
+            <button
+              className="btn"
+              disabled={busy === "remove"}
+              onClick={closeRemove}
+            >
               取消
             </button>
-            <button
-              className="btn danger"
-              disabled={!!busy}
-              onClick={doRemove}
-            >
+            <button className="btn danger" disabled={!!busy} onClick={doRemove}>
               {busy === "remove" ? "正在移出…" : "确认移出"}
             </button>
           </div>

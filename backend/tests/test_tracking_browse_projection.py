@@ -128,12 +128,31 @@ def test_stock_queries_scale_by_chunk_and_do_not_load_historic_json(connection):
     statements = []; connection.set_trace_callback(statements.append)
     prepared = stock._browse_inputs(connection, selected, DAY)
     connection.set_trace_callback(None)
-    assert len(statements) == 4  # Three policy chunks, one event ranking for all rounds.
+    assert len(statements) == 4  # Three policy chunks, one event query for all rounds.
     assert sum('FROM tracking_event' in query for query in statements) == 1
     assert len(prepared) == 260
     assert all(value['events'] is None for value in prepared.values())
     assert all(value['saved_review']['evidence_json'] == '{"current":true}' for value in prepared.values())
     assert all(value['latest'] == value['latest_review'] == value['saved_review'] for value in prepared.values())
+
+
+def test_stock_list_seeks_match_detail_for_mixed_rounds_and_missing_reviews(connection):
+    selected = [stock_round('empty'), stock_round('ended', ended=True), stock_round('alerts')]
+    seed_stock(connection, selected[1])
+    for day, stamp in [(END, 900), (DAY, 10), (DAY, 10), (DAY, 11)]:
+        event(connection, 'tracking_event', 'alerts', 'alert', day, stamp, {})
+    event(connection, 'tracking_event', 'unrelated', 'alert', DAY, 12, {})
+    assert stock._browse_inputs(connection, [], DAY) == {}
+    listing = stock._browse_inputs(connection, selected, DAY)
+    detail = stock._browse_inputs(connection, selected, DAY, with_events=True)
+    assert listing.keys() == detail.keys() == {'empty', 'ended', 'alerts'}
+    for rid, item in listing.items():
+        for key in ('latest', 'latest_review', 'saved_review', 'alerts', 'policy'):
+            assert item[key] == detail[rid][key]
+    assert listing['empty']['latest'] is listing['alerts']['latest_review'] is None
+    assert [item['recorded_at_ms'] for item in listing['alerts']['alerts']] == [11, 10, 10]
+    assert listing['ended']['saved_review']['business_date'] == END
+    assert listing['ended']['latest_review']['business_date'] == DAY
 
 
 def test_stock_entry_and_shared_event_payload_decode_only_once(connection, monkeypatch):

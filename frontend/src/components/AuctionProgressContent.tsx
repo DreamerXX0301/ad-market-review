@@ -140,7 +140,10 @@ export function useAuctionRunProgress(onFinished?: (task: Row) => void) {
         if (stopped || cause.name === "AbortError") return;
       }
       if (!stopped)
-        timer = setTimeout(readAutomatic, auctionDiscoveryDelay(accepted, document.hidden));
+        timer = setTimeout(
+          readAutomatic,
+          auctionDiscoveryDelay(accepted, document.hidden),
+        );
     }
     void readAutomatic();
     const visible = () => {

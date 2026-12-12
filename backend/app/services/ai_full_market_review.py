@@ -26,6 +26,17 @@ PROMPT = (
     '4. 炸板与封板：对照封住、炸板、触板分母及同口径变化。分析炸板集中方向、代表股及回落，区分今日炸板、昨日炸板反馈和昨日涨停未晋级；'
     '方向关联样本占比与该板块炸板率口径不同。\n'
     '5. 涨停梯队：列各已观察层级的家数和代表股，点出已确认最高板、首板厚度、断层及主要方向。来源原因聚类只能作为候选。\n'
+    '主线复盘先复核昨日规则，再看今天。用 cycle_review 分清同轮延续、原股留存和原核心负反馈，'
+    '注明事后回放。评价时分开当时记录和回放，同时列出全部判不延续的正确数与真实延续找回数，勿当作收益。'
+    '最多列一个主观察和一个不同的挑战者，两者都可留空。说明阶段、独立响应和重叠，区分分歧修复、轮动和切换。'
+    'cycle_review 的 response 是历史响应，tracked 仅标识跟踪股。该摘要不含本方向完整连板高度和封板家数，'
+    '需要同口径资料才能判断，不能拿市场梯队、其他行业或个股样本代替。扩大题材范围须有当时可知的共同催化或明确归属。分开列原分支与去重后新增分支的封板变化、同股晋级和掉队。不能为凑梯队扩大名单，跨标签重叠或封板数量变化不能证明资金流向。'
+    '检查前排走强后是否新增封板，后排是否响应，跟踪股有无滞涨、异动或负反馈。助涨、低位补涨、滞后补跌要有先后顺序和反证。'
+    '分档首次可见不等于首封。先核同支与跨支，固定昨日后排核今天，列更早出现者及掉队者。'
+    '首板前三个交易日已封过的再起单列，缺少启动前同支高标、相对滞后或随后晋级的证据就保留补涨待核。单股大跌不代表整个题材退潮。'
+    '证据不足就写待核，不硬选龙头，不从掉榜推断退潮，不从成交活跃推断热钱净流入。'
+    '给出最强反证，若与用户预设冲突，直接说明依据。区分规则、事实与自己的推断。'
+    '缺少同日复盘资料时不拿其他日期或相似板块补齐。只有本轮明确启用预测且取得预测卡时才给出次日同轮概率。\n'
     '6. 行业与概念：对比强弱板块、收盘涨幅和涨停方向的广度，讨论强度、集中度及延续线索。\n'
     '7. 外部线索与风险：结合已留存消息和同日事件、龙虎榜、30日榜、异动与监管，区分同期线索和可核验归因。未来日程仅为安排。\n'
     '8. 下一交易日复核：按延续、分化或走弱等情景列出具体观察条件及否定条件，注明所需数据与缺口。\n'
@@ -448,6 +459,14 @@ def _fit(result):
         if not choices:
             choices = [item for row in result['evidence'] for item in _sample_lists(row['data'])]
         if not choices:
+            # Even a very full overview must keep the other modules' required coverage.
+            ladder = next((row['data'] for row in result['evidence'] if row['kind'] == 'ladder'), {})
+            if ladder.pop('forecast_card', None) is not None:
+                result['summary']['forecast_omitted_for_budget'] = True
+                continue
+            if ladder.pop('cycle_review', None) is not None:
+                result['summary']['cycle_review_omitted_for_budget'] = True
+                continue
             raise ValueError('全面盘面复盘必要资料超过容量')
         rows, table = max(choices, key=lambda item: (len(item[0]) > 1, len(dumps(item[0][-1]).encode())))
         rows.pop()
@@ -499,6 +518,20 @@ def fill_full_review(result, page_context):
             data, state, reason = _intraday(module_raw)
         elif module == 'ladder':
             data, state, reason = _ladder(module_raw)
+            model = page_context.get('forecast_model')
+            cycle = data.get('cycle_review') or {}
+            if (model and cycle.get('frame_sha256') and cycle.get('archive_replay') is False
+                    and state in ('available', 'partial')):
+                from app.services import review_forecast
+                try:
+                    with tools._business_read_connection() as conn:
+                        conn.execute('BEGIN')
+                        card = review_forecast.card(conn, day, original_status['snapshot_id'], model,
+                                                    int(now.timestamp() * 1000), frame_sha256=cycle['frame_sha256'])
+                        if card:
+                            data['forecast_card'] = card
+                except (*review_forecast.INVALID, HTTPException):
+                    result['summary']['forecast_unavailable'] = True
         elif module == 'news_events':
             module_raw, data, state, reason = news, news_data, news_state, news_reason
         else:
@@ -518,6 +551,8 @@ def fill_full_review(result, page_context):
         facts = [row for row in module_raw['evidence'] if module not in _PHASE_KINDS or row['kind'] in _PHASE_KINDS[module]]
         module_sources = list(dict.fromkeys([*[row['source'] for row in facts], *module_raw['source']]))
         bindings[module] = {'input_sha256': digest((module_raw['source_bindings'], facts))}
+        if module == 'ladder' and data.get('forecast_card'):
+            bindings[module]['forecast_sha256'] = digest(data['forecast_card'])
         if module_sources:
             sources.update(module_sources)
             if len(module_sources) > 1:

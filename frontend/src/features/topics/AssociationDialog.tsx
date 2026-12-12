@@ -53,14 +53,21 @@ export default function AssociationDialog({
       onSaved();
       onClose();
     } catch (failure) {
-      setError(failure instanceof Error ? failure.message : "提交关联失败，请重试。");
+      setError(
+        failure instanceof Error ? failure.message : "提交关联失败，请重试。",
+      );
     } finally {
       pending.current = false;
       setBusy(false);
     }
   }
   return (
-    <Modal title="关联多个题材 / 行业" wide closeDisabled={busy} onClose={() => !pending.current && onClose()}>
+    <Modal
+      title="关联多个题材 / 行业"
+      wide
+      closeDisabled={busy}
+      onClose={() => !pending.current && onClose()}
+    >
       <div className="modal-body topic-association-body">
         <div className="topic-association-summary">
           <strong>已选 {instruments.length} 只股票</strong>
@@ -159,7 +166,11 @@ export default function AssociationDialog({
         {error && <ErrorBox message={error} />}
       </div>
       <div className="modal-footer">
-        <button className="btn" disabled={busy} onClick={() => !pending.current && onClose()}>
+        <button
+          className="btn"
+          disabled={busy}
+          onClick={() => !pending.current && onClose()}
+        >
           取消
         </button>
         <button

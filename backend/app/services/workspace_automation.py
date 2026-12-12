@@ -84,7 +84,7 @@ def _run_sector_after_sync(parent_job_id, parameters):
             with connect() as connection:
                 result['name'] = authorized(connection)
             run = sector_strategies.run_strategy(sid, {'request_key': parent_job_id + ':sector-selection:' + sid},
-                response_decision='matched', transaction_guard=authorized)
+                response_decision='matched', view='browse', transaction_guard=authorized)
             result.update(run_id=run['run_id'], matched=run['matched_count'], unknown=run['unknown_count'], added_count=0,
                           skipped_count=0, ignored_count=0)
             if frozen['auto_track']:

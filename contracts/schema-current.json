@@ -1,7 +1,7 @@
 {
   "source": "repository migrations applied to disposable in-memory SQLite",
   "runtime_initialization": "python -m app.cli migrate",
-  "migration_version": 56,
+  "migration_version": 59,
   "migrations": [
     {
       "name": "001_initial.sql",
@@ -222,15 +222,27 @@
     {
       "name": "056_intraday_mainline_sealed_activity.sql",
       "sha256": "6af00963ef6bcae889c4855e35f48bcf5447b08deb93486047830e23a00c282e"
+    },
+    {
+      "name": "057_review_ledger.sql",
+      "sha256": "2c2386a8d05f80515e6e969682b57399fc5e9d33701ac452d8d8ddcf6e18336c"
+    },
+    {
+      "name": "058_review_ai_forecast.sql",
+      "sha256": "cb227dcce26c51603d79d2e3828fa1ef1997a63c2ac98c4ba58a69a8277d8708"
+    },
+    {
+      "name": "059_workbench_read_indexes.sql",
+      "sha256": "e4bbe9b6b2f5549a2a5b62dff10e8bacdb7d538d5849324a9e8632f9879a2604"
     }
   ],
   "counts": {
-    "table": 118,
-    "index": 72,
+    "table": 121,
+    "index": 81,
     "view": 1,
-    "trigger": 186
+    "trigger": 189
   },
-  "schema_sha256": "69f10d27fbe1e7d83ed147530251112379d1e058bb2f490565ecc66eb90d5e38",
+  "schema_sha256": "f8b9bd44ff6719c2cacd0a0de2c599ab142dcf2eaa644adcc53e7da76170eafe",
   "tables": {
     "_schema_migration": {
       "columns": [
@@ -7679,6 +7691,238 @@
         "pin_identity_immutable",
         "pin_live_artifacts",
         "pin_renew_live"
+      ]
+    },
+    "review_ai_forecast": {
+      "columns": [
+        {
+          "cid": 0,
+          "name": "trade_date",
+          "type": "TEXT",
+          "notnull": 1,
+          "dflt_value": null,
+          "pk": 1
+        },
+        {
+          "cid": 1,
+          "name": "provider_id",
+          "type": "TEXT",
+          "notnull": 1,
+          "dflt_value": null,
+          "pk": 2
+        },
+        {
+          "cid": 2,
+          "name": "model",
+          "type": "TEXT",
+          "notnull": 1,
+          "dflt_value": null,
+          "pk": 3
+        },
+        {
+          "cid": 3,
+          "name": "message_id",
+          "type": "TEXT",
+          "notnull": 1,
+          "dflt_value": null,
+          "pk": 0
+        },
+        {
+          "cid": 4,
+          "name": "payload_json",
+          "type": "TEXT",
+          "notnull": 1,
+          "dflt_value": null,
+          "pk": 0
+        },
+        {
+          "cid": 5,
+          "name": "content_sha256",
+          "type": "TEXT",
+          "notnull": 1,
+          "dflt_value": null,
+          "pk": 0
+        }
+      ],
+      "foreign_keys": [
+        {
+          "id": 0,
+          "seq": 0,
+          "table": "ai_message",
+          "from": "message_id",
+          "to": "message_id",
+          "on_update": "NO ACTION",
+          "on_delete": "CASCADE",
+          "match": "NONE"
+        }
+      ],
+      "triggers": [
+        "review_ai_forecast_frozen"
+      ]
+    },
+    "review_ledger_check": {
+      "columns": [
+        {
+          "cid": 0,
+          "name": "version",
+          "type": "TEXT",
+          "notnull": 1,
+          "dflt_value": null,
+          "pk": 1
+        },
+        {
+          "cid": 1,
+          "name": "archive_version",
+          "type": "TEXT",
+          "notnull": 1,
+          "dflt_value": null,
+          "pk": 2
+        },
+        {
+          "cid": 2,
+          "name": "trade_date",
+          "type": "TEXT",
+          "notnull": 1,
+          "dflt_value": null,
+          "pk": 3
+        },
+        {
+          "cid": 3,
+          "name": "next_date",
+          "type": "TEXT",
+          "notnull": 1,
+          "dflt_value": null,
+          "pk": 0
+        },
+        {
+          "cid": 4,
+          "name": "payload_json",
+          "type": "TEXT",
+          "notnull": 1,
+          "dflt_value": null,
+          "pk": 0
+        },
+        {
+          "cid": 5,
+          "name": "content_sha256",
+          "type": "TEXT",
+          "notnull": 1,
+          "dflt_value": null,
+          "pk": 0
+        }
+      ],
+      "foreign_keys": [
+        {
+          "id": 0,
+          "seq": 0,
+          "table": "review_ledger_day",
+          "from": "version",
+          "to": "version",
+          "on_update": "NO ACTION",
+          "on_delete": "CASCADE",
+          "match": "NONE"
+        },
+        {
+          "id": 0,
+          "seq": 1,
+          "table": "review_ledger_day",
+          "from": "archive_version",
+          "to": "archive_version",
+          "on_update": "NO ACTION",
+          "on_delete": "CASCADE",
+          "match": "NONE"
+        },
+        {
+          "id": 0,
+          "seq": 2,
+          "table": "review_ledger_day",
+          "from": "next_date",
+          "to": "trade_date",
+          "on_update": "NO ACTION",
+          "on_delete": "CASCADE",
+          "match": "NONE"
+        },
+        {
+          "id": 1,
+          "seq": 0,
+          "table": "review_ledger_day",
+          "from": "version",
+          "to": "version",
+          "on_update": "NO ACTION",
+          "on_delete": "CASCADE",
+          "match": "NONE"
+        },
+        {
+          "id": 1,
+          "seq": 1,
+          "table": "review_ledger_day",
+          "from": "archive_version",
+          "to": "archive_version",
+          "on_update": "NO ACTION",
+          "on_delete": "CASCADE",
+          "match": "NONE"
+        },
+        {
+          "id": 1,
+          "seq": 2,
+          "table": "review_ledger_day",
+          "from": "trade_date",
+          "to": "trade_date",
+          "on_update": "NO ACTION",
+          "on_delete": "CASCADE",
+          "match": "NONE"
+        }
+      ],
+      "triggers": [
+        "review_ledger_check_frozen"
+      ]
+    },
+    "review_ledger_day": {
+      "columns": [
+        {
+          "cid": 0,
+          "name": "version",
+          "type": "TEXT",
+          "notnull": 1,
+          "dflt_value": null,
+          "pk": 1
+        },
+        {
+          "cid": 1,
+          "name": "archive_version",
+          "type": "TEXT",
+          "notnull": 1,
+          "dflt_value": null,
+          "pk": 2
+        },
+        {
+          "cid": 2,
+          "name": "trade_date",
+          "type": "TEXT",
+          "notnull": 1,
+          "dflt_value": null,
+          "pk": 3
+        },
+        {
+          "cid": 3,
+          "name": "payload_json",
+          "type": "TEXT",
+          "notnull": 1,
+          "dflt_value": null,
+          "pk": 0
+        },
+        {
+          "cid": 4,
+          "name": "content_sha256",
+          "type": "TEXT",
+          "notnull": 1,
+          "dflt_value": null,
+          "pk": 0
+        }
+      ],
+      "foreign_keys": [],
+      "triggers": [
+        "review_ledger_day_frozen"
       ]
     },
     "sector_selection_candidate": {

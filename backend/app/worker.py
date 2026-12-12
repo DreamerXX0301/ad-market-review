@@ -598,6 +598,7 @@ def run(once=False):
         next_research_cleanup=0
         next_idle_heartbeat=0
         next_mainline_check=0
+        next_ledger_check=0
         from app.services.automatic_tasks import AutomaticReviewScheduler
         automatic_scheduler=AutomaticReviewScheduler()
         from app.services.news_scheduler import NewsScheduler, PROTECTED_START, PROTECTED_END
@@ -694,11 +695,21 @@ def run(once=False):
                     from app.services.intraday_mainline_activity import step as project_activity
                     try:
                         advanced = project_mainline()
+                        if advanced:
+                            next_ledger_check = 0
                         activity_advanced = project_activity()
                         next_mainline_check = time.monotonic() + (0 if advanced or activity_advanced else 20)
                     except Exception as error:
                         next_mainline_check = time.monotonic() + 60
                         logger.warning('盘中主线本地留档稍后核验 %s', type(error).__name__)
+                if time.monotonic() >= next_ledger_check:
+                    try:
+                        from app.services.review_ledger import step as project_ledger
+                        ledger_advanced = project_ledger()
+                        next_ledger_check = time.monotonic() + (0 if ledger_advanced else 20)
+                    except Exception as error:
+                        next_ledger_check = time.monotonic() + 60
+                        logger.warning('收盘判断复核稍后重试 %s', type(error).__name__)
                 if news_scheduler is not None:
                     try:news_scheduler.tick()
                     except Exception as error:

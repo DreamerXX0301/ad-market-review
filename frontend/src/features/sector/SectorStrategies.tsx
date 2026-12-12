@@ -288,7 +288,7 @@ export default function SectorStrategies({
     setError("");
     try {
       const data = await post(
-        `/sector-strategies/${chosen.strategy_id}/runs?response_decision=matched`,
+        `/sector-strategies/${chosen.strategy_id}/runs?response_decision=matched&view=browse`,
         {
           request_key: key,
         },

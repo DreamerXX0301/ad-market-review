@@ -770,6 +770,42 @@ class MarketData:
         for row in selected:result[row['instrument_id']].append({'date':row['date'],'close':row['close']})
         return result
 
+    def action_dates_for_instruments(self, instrument_ids):
+        """Read only ex-dates for browsing. An absent artifact or an invalid
+        date is not proof that there were no actions for the affected stock.
+        """
+        symbols = list(dict.fromkeys(canonical(symbol) for symbol in instrument_ids))
+        if not symbols:
+            return {}
+        with self._lock:
+            head = self._load()
+            if not head:
+                return None
+            path = self.data_dir/'published'/head['snapshot_id']/'corporate-actions.parquet'
+            if not path.is_file():
+                return None
+            con = duckdb.connect(':memory:')
+            try:
+                selected = con.execute('''SELECT upper(thscode),ex_date_ms FROM read_parquet(?)
+                    WHERE upper(thscode) IN (SELECT unnest(?)) ORDER BY ex_date_ms''',
+                    [str(path), symbols]).fetchall()
+            finally:
+                con.close()
+        days = {symbol: [] for symbol in symbols}
+        converted = {}
+        for symbol, stamp in selected:
+            if stamp not in converted:
+                try:
+                    converted[stamp] = date_ms(stamp)
+                except (TypeError, ValueError, OverflowError, OSError):
+                    converted[stamp] = None
+            day = converted[stamp]
+            if day is None:
+                days[symbol] = None
+            elif days[symbol] is not None:
+                days[symbol].append(day)
+        return {k: tuple(v) if v is not None else None for k, v in days.items()}
+
     def actions_for_instruments(self, instrument_ids):
         """Batch action evidence; None means no action file, never zero actions."""
         symbols=list(dict.fromkeys(canonical(symbol) for symbol in instrument_ids))

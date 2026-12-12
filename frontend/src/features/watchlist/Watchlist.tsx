@@ -545,11 +545,19 @@ export default function Watchlist({
               ]}
               emptyTitle="没有匹配的自选"
               emptyDescription="可调整搜索词、来源或热点筛选。搜索同时匹配已知行业和题材名称。"
-              emptyAction={<button type="button" className="btn small" onClick={() => {
-                setQuery("");
-                setSource("all");
-                hotFilter.setEnabled(false);
-              }}>清空自选筛选</button>}
+              emptyAction={
+                <button
+                  type="button"
+                  className="btn small"
+                  onClick={() => {
+                    setQuery("");
+                    setSource("all");
+                    hotFilter.setEnabled(false);
+                  }}
+                >
+                  清空自选筛选
+                </button>
+              }
             />
           ) : null}
           {allRows.length > 0 && (

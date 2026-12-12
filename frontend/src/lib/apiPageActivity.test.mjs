@@ -355,13 +355,21 @@ async function stageGainers(day, options = {}, overlappingRead = false) {
 }
 ApiPageActivity.value = true;
 await stageGainers("2026-10-26", {}, true);
+const availability = api("/backtests/availability", {
+  method: "POST",
+  body: JSON.stringify({ strategy_id: "fixture" }),
+});
+const explicitPreflight = requests.at(-1);
+assert.equal(explicitPreflight.url, "/api/v1/backtests/availability");
+await answer(explicitPreflight, { available: true });
+await availability;
 path = firstGainersReadPath("2026-10-26");
 const beforeWarmActivation = requests.length;
 render();
 assert.match(requests.at(-1).url, /\/api\/v1\/tasks\/activity\?date=2026-10-\d{2}&historical=true/);
 assert.equal(render().data, null, "warm data remains hidden until its revisions are rechecked");
 await answer(requests.at(-1), proof());
-assert.equal(requests.length, beforeWarmActivation + 1, "valid warm data eliminates the duplicate ranked-page GET");
+assert.equal(requests.length, beforeWarmActivation + 1, "a read-only backtest preflight preserves warmed rankings and their revision check");
 assert.deepEqual(render().data.items, ["2026-10-26"]);
 
 await stageGainers("2026-10-14");
@@ -591,8 +599,9 @@ const beforeBlockedQueue = requests.length;
 await answer(requests.at(-1), { ...nowProof, active_count: 1 });
 assert.equal(await blockedQueue, false);
 assert.equal(requests.length, beforeBlockedQueue, "a busy same-day proof prevents historical fallback work");
-assert.ok(
-  requests.every((request) => !request.options.method),
+assert.deepEqual(
+  requests.filter((request) => request.options.method),
+  [explicitPreflight],
   "visibility only rereads GETs",
 );
 path = `/market/ladder/nodes?date=${recentDay}&as_of=${today}`;

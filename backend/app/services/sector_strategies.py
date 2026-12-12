@@ -611,10 +611,20 @@ def _candidate(row):
         'checks': obj(row['checks_json'], {}), 'cache_refs': obj(row['cache_refs_json'], {})}
 
 
-def get_run(rid, decision=None):
+def _validate_run_view(decision, view):
     if decision not in (None, 'matched', 'unmatched', 'unknown'): fail('板块结果筛选无效')
+    if view not in ('full', 'browse'): fail('板块结果视图无效')
+
+
+def get_run(rid, decision=None, *, view='full'):
+    _validate_run_view(decision, view)
+    # Only the run-wide source manifest is optional. Each returned board
+    # keeps its own evidence, and counts always cover the complete run.
+    columns = 'r.*' if view == 'full' else (
+        'r.run_id,r.job_id,r.strategy_id,r.strategy_version,r.business_date,r.market_snapshot_id,'
+        'r.catalog_signature,r.input_sha256,r.status,r.created_at_ms,r.completed_at_ms')
     with connect() as connection:
-        run = one(connection, 'SELECT r.*,s.name strategy_name FROM sector_selection_run r JOIN sector_strategy s USING(strategy_id) WHERE run_id=?', (rid,), '选板运行不存在')
+        run = one(connection, f'SELECT {columns},s.name strategy_name FROM sector_selection_run r JOIN sector_strategy s USING(strategy_id) WHERE run_id=?', (rid,), '选板运行不存在')
         counts = {key: 0 for key in ('matched', 'unmatched', 'unknown')}
         counts.update({row['decision']: row['n'] for row in rows(connection,
             'SELECT decision,count(*) n FROM sector_selection_candidate WHERE run_id=? GROUP BY decision', (rid,))})
@@ -625,7 +635,8 @@ def get_run(rid, decision=None):
     return {**{key: value for key, value in run.items() if not key.endswith('_json')},
         'target_type': 'sector', 'period': version['period'], 'sector_kind': version['sector_kind'],
         'definition': obj(version['definition_json'], {}), 'policy': obj(version['policy_json'], {}),
-        'evaluator_version': version['evaluator_version'], 'cache_refs': obj(run['cache_refs_json'], {}),
+        'evaluator_version': version['evaluator_version'],
+        **({'cache_refs': obj(run['cache_refs_json'], {})} if view == 'full' else {}),
         'counts': counts, **{key+'_count': value for key, value in counts.items()},
         'total': sum(counts.values()), 'items': [_candidate(record) for record in records]}
 
@@ -643,8 +654,8 @@ def list_runs(sid=None, limit=50):
     return {'items': data, 'total': len(data), 'target_type': 'sector'}
 
 
-def run_strategy(sid, payload=None, *, queued_job=None, response_decision=None, transaction_guard=None):
-    if response_decision not in (None, 'matched', 'unmatched', 'unknown'): fail('板块结果筛选无效')
+def run_strategy(sid, payload=None, *, queued_job=None, response_decision=None, view='full', transaction_guard=None):
+    _validate_run_view(response_decision, view)
     payload = payload or {}
     if not isinstance(payload, dict) or set(payload)-{'request_key', 'date', 'business_date'}: fail('选板只接受请求标识和当前业务日')
     request_key = payload.get('request_key') or new_id('sector-selection-request')
@@ -659,7 +670,10 @@ def run_strategy(sid, payload=None, *, queued_job=None, response_decision=None, 
         old_job = connection.execute('SELECT * FROM job WHERE request_key=?', (request_key,)).fetchone()
         if old_job and not queued_job:
             old = connection.execute('SELECT run_id,strategy_id FROM sector_selection_run WHERE job_id=?', (old_job['job_id'],)).fetchone()
-            if old and old['strategy_id'] == sid: return get_run(old['run_id'], response_decision)
+            if old and old['strategy_id'] == sid:
+                # Release the write reservation before reading the immutable result.
+                connection.commit()
+                return get_run(old['run_id'], response_decision, view=view)
             fail('请求标识已使用或选板仍在运行，请查看原任务', 409)
         st = _view(connection, sid)
         if st['archived']: fail('板块策略已归档，不能运行', 409)
@@ -735,7 +749,7 @@ def run_strategy(sid, payload=None, *, queued_job=None, response_decision=None, 
             connection.execute("UPDATE job SET status='succeeded',phase='completed',finished_at_ms=?,accepted_batches=100,planned_batches=100 WHERE job_id=?", (now_ms(), job_id))
             log(connection, job_id, 'info', 'completed', '板块策略已完成；缺少缓存或预热的结果保持待核验',
                 {key: sum(item['decision'] == key for item in candidates) for key in ('matched', 'unmatched', 'unknown')})
-        return get_run(rid, response_decision)
+        return get_run(rid, response_decision, view=view)
     except Exception as error:
         message = str(getattr(error, 'detail', error))[:500]
         with connect() as connection:

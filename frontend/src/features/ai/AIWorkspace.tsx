@@ -87,7 +87,9 @@ export default function AIWorkspace({
   pageLaunchId,
 }: AIWorkspaceProps) {
   const active = usePageActive();
-  const providers = useApi<{ items: AIProvider[] }>("/ai/providers");
+  const providers = useApi<{ items: AIProvider[]; usage?: { day: string } }>(
+    "/ai/providers",
+  );
   const [providerId, setProviderId] = useState("");
   const [sessionId, setSessionId] = useState(() =>
     typeof window !== "undefined"
@@ -113,6 +115,19 @@ export default function AIWorkspace({
       ? undefined
       : marketScope,
   );
+  const [reviewForecast, setReviewForecast] = useState(false);
+  const reviewOpening =
+    !sessionId &&
+    kind === "market" &&
+    marketScope === "full_review" &&
+    marketScopeDraft === "full_review" &&
+    !!asOf &&
+    !instrumentId &&
+    !reportId &&
+    !newsContext &&
+    !newsDraft;
+  const budgetDay = providers.data?.usage?.day;
+  const offerForecast = reviewOpening && asOf === budgetDay;
   const [submitting, setSubmitting] = useState(false);
   const [stopping, setStopping] = useState(false);
   const [error, setError] = useState("");
@@ -221,6 +236,18 @@ export default function AIWorkspace({
   useEffect(() => {
     attempt.current = null;
   }, [binding]);
+  // Consent belongs to exactly this draft, model revision and observation date.
+  useLayoutEffect(() => {
+    setReviewForecast(false);
+  }, [
+    offerForecast,
+    binding,
+    asOf,
+    pageLaunchId,
+    initialQuestion,
+    text,
+    attachments,
+  ]);
   useEffect(() => {
     if (!active) return;
     const next = chatLocation(
@@ -395,6 +422,7 @@ export default function AIWorkspace({
     setHistoryOpen(false);
     setSessionId("");
     setTaskId("");
+    setReviewForecast(false);
     if (!keepDraft) {
       setText("");
       setMarketScopeDraft(undefined);
@@ -458,6 +486,7 @@ export default function AIWorkspace({
           ...(instrumentId ? { instrument_id: instrumentId } : {}),
           ...(asOf ? { as_of: asOf } : {}),
           ...(marketScopeDraft ? { market_scope: marketScopeDraft } : {}),
+          ...(offerForecast && reviewForecast ? { review_forecast: true } : {}),
           ...(newsDraft ? { news_context: newsDraft } : {}),
           provider_id: providerId,
           expected_config_revision: provider!.config_revision,
@@ -1178,6 +1207,28 @@ export default function AIWorkspace({
               {text.length ? `${text.length}/2000 · ` : ""}Ctrl / ⌘ + Enter
             </span>
           </div>
+          {reviewOpening && budgetDay && !offerForecast && (
+            <p className="ai-egress-note">
+              所选日期仅供回看。只有当天正式收盘榜留档后，才能记录次日预测。
+            </p>
+          )}
+          {offerForecast && (
+            <label className="ai-review-forecast">
+              <input
+                type="checkbox"
+                autoComplete="off"
+                checked={reviewForecast}
+                disabled={!allowed || pending || readingFiles}
+                onChange={(event) => setReviewForecast(event.target.checked)}
+              />
+              <span>
+                <strong>预测并记录下一交易日的主线延续概率</strong>
+                勾选后随本次提问发送本地 {asOf} 正式收盘榜（最多 3
+                条）及同一服务、同一模型近 60
+                个收盘日的已核验匿名汇总，不含旧对话或预测原文。以当日首次有效判断为准，记录随对话删除或到期。不会自动发送。
+              </span>
+            </label>
+          )}
           <p className="ai-egress-note">
             {newsDraft
               ? `随问题引用 ${asOf} 的${newsDraftLabels[newsDraft.kind]}。AI 回答可能计费。`

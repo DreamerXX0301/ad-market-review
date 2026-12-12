@@ -217,9 +217,9 @@ def _policy_at(c,r,day):
 def _browse_inputs(connection, selected, day, *, with_events=False):
     """Fresh request-local policy/event projection, never a page cache.
 
-    Windows rank narrow SQLite row identities before fetching event JSON. A
-    list reads only latest/current evidence; a detail still returns its full
-    selected round history. No unrelated/history JSON collection enters Python.
+    Lists seek the last event, last review and valuation-day review per
+    round, plus every alert on the observation day. Details still read all
+    events for the selected round. Neither path caches evidence across reads.
     """
     result={row['round_id']:{'latest':None,'latest_review':None,'saved_review':None,'alerts':[],
                              'events':[] if with_events else None} for row in selected}
@@ -248,23 +248,31 @@ def _browse_inputs(connection, selected, day, *, with_events=False):
         return result
     valuations = {r['round_id']: r['end_business_date'] if r['status'] != 'tracking' else day
                   for r in selected}
-    # Bind all round IDs through one JSON parameter. Ranking each policy-sized
-    # chunk separately made SQLite build a full automatic event index per chunk.
+    # Bind all round IDs through one JSON parameter, independently of policy chunks.
     if with_events:
         events = connection.execute('''SELECT * FROM tracking_event
             WHERE round_id IN (SELECT key FROM json_each(?))
             ORDER BY business_date,recorded_at_ms,rowid''', (js(valuations),))
     else:
+        # Seek by round and date. The same index covers the review predicate.
+        # The outer IN removes duplicate hits and ignores missing (NULL) probes
+        # before reading JSON. Restore detail order, including same-ms ties.
         events = connection.execute('''WITH wanted(round_id,valuation_date) AS MATERIALIZED
               (SELECT key,value FROM json_each(?)),
-          ranked AS (SELECT e.rowid AS event_rowid,e.event_type,e.business_date,w.valuation_date,
-            row_number() OVER(PARTITION BY e.round_id ORDER BY e.business_date DESC,e.recorded_at_ms DESC,e.rowid DESC) AS latest_order,
-            row_number() OVER(PARTITION BY e.round_id,e.event_type ORDER BY e.business_date DESC,e.recorded_at_ms DESC,e.rowid DESC) AS type_order,
-            row_number() OVER(PARTITION BY e.round_id,e.event_type,e.business_date ORDER BY e.recorded_at_ms DESC,e.rowid DESC) AS date_order
-            FROM tracking_event e JOIN wanted w ON w.round_id=e.round_id)
-          SELECT e.* FROM ranked k JOIN tracking_event e ON e.rowid=k.event_rowid
-          WHERE k.latest_order=1 OR (k.event_type='review' AND (k.type_order=1 OR (k.business_date=k.valuation_date AND k.date_order=1)))
-            OR (k.event_type='alert' AND k.business_date=?)
+          selected(event_rowid) AS (
+            SELECT (SELECT e.rowid FROM tracking_event e WHERE e.round_id=w.round_id
+                    ORDER BY e.business_date DESC,e.recorded_at_ms DESC,e.rowid DESC LIMIT 1) FROM wanted w
+            UNION ALL
+            SELECT (SELECT e.rowid FROM tracking_event e WHERE e.round_id=w.round_id AND e.event_type='review'
+                    ORDER BY e.business_date DESC,e.recorded_at_ms DESC,e.rowid DESC LIMIT 1) FROM wanted w
+            UNION ALL
+            SELECT (SELECT e.rowid FROM tracking_event e WHERE e.round_id=w.round_id AND e.event_type='review'
+                      AND e.business_date=w.valuation_date
+                    ORDER BY e.recorded_at_ms DESC,e.rowid DESC LIMIT 1) FROM wanted w
+            UNION ALL
+            SELECT e.rowid FROM tracking_event e WHERE e.event_type='alert' AND e.business_date=?
+              AND e.round_id IN (SELECT round_id FROM wanted))
+          SELECT e.* FROM tracking_event e WHERE e.rowid IN (SELECT event_rowid FROM selected)
           ORDER BY e.business_date,e.recorded_at_ms,e.rowid''', (js(valuations), day))
     for raw in events:
         event = dict(raw)
@@ -294,7 +302,7 @@ def _browse_payload(event, memo=None):
 def _age(calendar,entry,day):
     return trading_age(calendar,entry,day)
 
-def _entry_comparison(r,day,price,market=None,price_context=None,entry_basis=None):
+def _entry_comparison(r,day,price,market=None,price_context=None,entry_basis=None,*,action_days=None):
     basis=obj(r['entry_basis_json'],{}) if entry_basis is None else entry_basis
     if price is None:return None,'unknown','缺少当日收盘价'
     if basis.get('price_basis')!='none':return None,'unknown','当前实现没有经过验收的跨复权锚转换'
@@ -312,12 +320,15 @@ def _entry_comparison(r,day,price,market=None,price_context=None,entry_basis=Non
         return price*money(r['entry_price_e8'])/reference,'verified',None
     market=market or get_market()
     if day==r['entry_business_date']:return price,'not_required',None
-    if hasattr(market,'corporate_actions_between'):
+    if action_days is not None:
+        actions=any(r['entry_business_date']<=date<=day for date in action_days)
+    elif hasattr(market,'corporate_actions_between'):
         actions=market.corporate_actions_between(r['instrument_id'],r['entry_business_date'],day)
-        if actions is None:return None,'unknown','期间公司行动覆盖未知'
-        if actions:return None,'unknown','期间存在公司行动，未经验证的复权转换不触发结束'
-        return price,'not_required',None
-    return None,'unknown','未验证期间公司行动，不能直接跨日比较入池基准'
+    else:
+        return None,'unknown','未验证期间公司行动，不能直接跨日比较入池基准'
+    if actions is None:return None,'unknown','期间公司行动覆盖未知'
+    if actions:return None,'unknown','期间存在公司行动，未经验证的复权转换不触发结束'
+    return price,'not_required',None
 
 def _event_view(r, payloads=None, *, summary=False):
     if summary:return {k:v for k,v in r.items() if k!='evidence_json'}
@@ -328,12 +339,16 @@ def _round_view(c,r,master,calendar,bars,day,with_events=False,current_membershi
     valuation_date=r['end_business_date'] if r['status']!='tracking' else day
     basis=obj(r['entry_basis_json'],{}) if entry_basis is None else entry_basis
     payloads=browse['payloads'] if browse is not None else {}
-    ms=quote if quote is not None else metrics_for(bars,valuation_date,calendar);age=_age(calendar,r['entry_business_date'],valuation_date);p=browse['policy'] if browse is not None else _policy_at(c,r,valuation_date)
+    ms=quote if quote is not None else metrics_for(bars,valuation_date,calendar)
+    age=browse['trading_age'] if browse is not None and 'trading_age' in browse else _age(calendar,r['entry_business_date'],valuation_date)
+    p=browse['policy'] if browse is not None else _policy_at(c,r,valuation_date)
     saved_review=browse['saved_review'] if browse is not None else c.execute("SELECT * FROM tracking_event WHERE round_id=? AND event_type='review' AND business_date=? ORDER BY recorded_at_ms DESC,rowid DESC LIMIT 1",(r['round_id'],valuation_date)).fetchone()
     forward=_signal_price_basis(r,basis)=='forward'
     saved=_browse_payload(saved_review,payloads) if saved_review and (not lightweight or forward or r['status']!='tracking') else None
     if r['status']!='tracking' and saved_review:ms=saved.get('metrics',ms)
-    price=ms.get('close');normalized,state,reason=_entry_comparison(r,valuation_date,price,market,entry_basis=basis)
+    price=ms.get('close')
+    normalized,state,reason=_entry_comparison(r,valuation_date,price,market,entry_basis=basis,
+        action_days=browse.get('action_days') if browse is not None else None)
     frozen_comparison=None
     if forward and saved_review:
         frozen=obj(saved.get('metrics'),{}) if isinstance(saved.get('metrics'),str) else saved.get('metrics',{})
@@ -348,7 +363,7 @@ def _round_view(c,r,master,calendar,bars,day,with_events=False,current_membershi
             frozen_comparison=frozen
             state=saved.get('comparison_state','unknown');reason=saved.get('comparison_reason')
     latest=browse['latest'] if browse is not None else c.execute('SELECT * FROM tracking_event WHERE round_id=? ORDER BY business_date DESC,recorded_at_ms DESC,rowid DESC LIMIT 1',(r['round_id'],)).fetchone()
-    alerts=browse['alerts'] if browse is not None else rows(c,"SELECT * FROM tracking_event WHERE round_id=? AND event_type='alert' AND business_date=? ORDER BY recorded_at_ms DESC",(r['round_id'],day))
+    alerts=browse['alerts'] if browse is not None else rows(c,"SELECT * FROM tracking_event WHERE round_id=? AND event_type='alert' AND business_date=? ORDER BY recorded_at_ms DESC,rowid",(r['round_id'],day))
     latest_review=browse['latest_review'] if browse is not None else c.execute("SELECT * FROM tracking_event WHERE round_id=? AND event_type='review' ORDER BY business_date DESC,recorded_at_ms DESC,rowid DESC LIMIT 1",(r['round_id'],)).fetchone()
     review_payload=(_browse_payload(latest_review,payloads) if latest_review
                     and (not lightweight or latest_review['business_date']==valuation_date) else None)
@@ -417,14 +432,26 @@ def list_tracking(strategy_id=None,status='tracking',triggered_only=False,view='
     bases={id(row):obj(row['entry_basis_json'],{}) for row in data}
     entry_highs=load_entry_highs(data,bases=bases)
     entry_lows=load_entry_lows(data,bases=bases)
-    quotes=tracking_quotes(market,data,calendar,day)
+    # The quote and entry comparison only need the action dates. Read them
+    # once for this list, never cache them as part of the quote or policy.
+    dates_reader=getattr(market,'action_dates_for_instruments',None)
+    action_days=dates_reader(r['instrument_id'] for r in data) if lightweight and data and callable(dates_reader) else None
+    quotes=tracking_quotes(market,data,calendar,day,action_days=action_days)
     # The final require_scope rejects publication changes during this request.
     status_reader=getattr(market,'status',None)
     market_status=status_reader() if callable(status_reader) else {}
     with connect() as c:
         prepared=_browse_inputs(c,data,day)
+        ages={}
         for r in data:
             valuation_date=r['end_business_date'] if r['status']!='tracking' else day
+            window=(r['entry_business_date'],valuation_date)
+            if window not in ages:
+                ages[window]=_age(calendar,*window)
+            projection=prepared[r['round_id']]
+            projection['trading_age']=ages[window]
+            if action_days is not None:
+                projection['action_days']=action_days.get(r['instrument_id'])
             item=_round_view(c,r,master,calendar,[],day,current_memberships=current_memberships,entry_high=entry_high_for(r,entry_highs),entry_low=entry_low_for(r,entry_lows),quote=quotes[(r['instrument_id'],valuation_date)],market=market,browse=prepared[r['round_id']],entry_basis=bases[id(r)],market_status=market_status,summary=view!='full',lightweight=lightweight)
             if not triggered_only or item['alerts']:items.append(item)
     require_scope(hot_scope,market)

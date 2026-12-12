@@ -133,7 +133,11 @@ export default function SectorTracking({
       setRemove(null);
       refresh();
     } catch (failure) {
-      setRemoveError(failure instanceof Error ? failure.message : "移除板块跟踪失败，请重试。");
+      setRemoveError(
+        failure instanceof Error
+          ? failure.message
+          : "移除板块跟踪失败，请重试。",
+      );
     } finally {
       removing.current = false;
       setBusy("");
@@ -489,7 +493,11 @@ export default function SectorTracking({
             {removeError && <ErrorBox message={removeError} />}
           </div>
           <div className="modal-footer">
-            <button className="btn" disabled={busy === "remove"} onClick={closeRemove}>
+            <button
+              className="btn"
+              disabled={busy === "remove"}
+              onClick={closeRemove}
+            >
               取消
             </button>
             <button

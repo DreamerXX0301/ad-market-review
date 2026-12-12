@@ -278,3 +278,42 @@ def test_dead_cross_requires_current_and_previous_positive_finite_volume_after_c
         assert actual['macd_dead_cross']==scalar['macd_dead_cross']
     assert inputs.last_checkpoint_position==crossing-1 and inputs.last_compute_steps==1
     assert actual['kd_dead_cross'] is None and actual['macd_dead_cross'] is None
+
+
+@pytest.mark.parametrize('strict', [False, True])
+def test_dated_output_matches_single_session_steps_with_sparse_columns(strict):
+    calendar = calendar_days(280)
+    frame = pd.DataFrame([
+        *security_rows('600001.SH', calendar, actions={62, 65, 131}),
+        *security_rows('000001.SZ', calendar, missing={0, 34, 63, 64, 130, 246, 279}),
+        *security_rows('688001.SH', calendar, start=240),
+        *security_rows('600002.SH', calendar, flat=True),
+    ])
+    frame['corporate_action_coverage_known'] = True
+    frame.loc[(frame.instrument_id == '600001.SH') & (frame.date == calendar[245]),
+              'corporate_action_coverage_known'] = False
+    walked = PanelInputs(frame, calendar)
+    if strict:
+        walked = walked.history_view(frame)
+    for i, day in enumerate(calendar):
+        # The single-day calls expose all prior outputs and restore the exact
+        # prior state. Long walks calculate only the final day's output.
+        expected = walked.latest(day, arrays=True)
+        if i not in (0, 8, 30, 35, 65, 66, 132, 245, 246, 249, 250, 279):
+            continue
+        fresh = PanelInputs(frame, calendar)
+        if strict:
+            fresh = fresh.history_view(frame)
+        got = fresh.latest(day, arrays=True)
+        assert got.keys() == expected.keys()
+        assert fresh.last_compute_steps == i + 1
+        for field in expected:
+            np.testing.assert_array_equal(got[field], expected[field], err_msg=f'{day} {field}')
+        assert list(fresh._checkpoints)[-1] == i
+        for key, state in walked._checkpoints[i].items():
+            actual = fresh._checkpoints[i][key]
+            if key == 'sums':
+                for n in WINDOWS:
+                    np.testing.assert_array_equal(actual[n], state[n])
+            else:
+                np.testing.assert_array_equal(actual, state)

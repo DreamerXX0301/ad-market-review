@@ -172,8 +172,12 @@ function revisionCoversPath(path: string) {
   );
 }
 
+function isBacktestPreflight(path: string, method: string) {
+  return method === "POST" && path.split("?")[0] === "/backtests/availability";
+}
+
 function savedMutationScope(path: string, method: string | undefined) {
-  if (!method || method === "GET") return;
+  if (!method || method === "GET" || isBacktestPreflight(path, method)) return;
   const endpoint = path.split("?")[0];
   if (/^\/core-observation(?:\/|$)/.test(endpoint)) return "core_observation";
   if (method === "POST" && endpoint === "/market/ladder/topic-adjustments")
@@ -313,6 +317,8 @@ function responseText(
   // Share only concurrent default GETs. Each consumer parses its own value;
   // no completed responses, policies or task states are cached here.
   const method = (options.method || "GET").toUpperCase();
+  // Availability is read-only, but each POST still has its own input body.
+  if (isBacktestPreflight(path, method)) return readResponse(path, options);
   if (method !== "GET") {
     clearHistoricalWarmReads();
     pendingReads.clear();

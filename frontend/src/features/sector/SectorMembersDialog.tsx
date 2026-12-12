@@ -96,10 +96,7 @@ export default function SectorMembersDialog({
             role="group"
             aria-label="板块详情视图"
           >
-            <button
-              type="button"
-              onClick={() => onChart(asOf)}
-            >
+            <button type="button" onClick={() => onChart(asOf)}>
               板块K线
             </button>
             <Badge>当前查看成分股</Badge>

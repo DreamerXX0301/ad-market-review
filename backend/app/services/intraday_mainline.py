@@ -490,6 +490,7 @@ def read(day, slot=None, snapshot_id=None, *, tracking=False):
     base = {'version': VERSION, 'date': day, 'requested_slot': slot, 'requested_snapshot_id': snapshot_id}
     if slot is not None and snapshot_id is None:
         return {**base, 'state': 'empty', 'reason': '所选档位没有可绑定的盘口留档', 'items': [], 'singles': []}
+    board_cache = {}
     with connect() as conn:
         if tracking:
             conn.execute('BEGIN')
@@ -502,10 +503,20 @@ def read(day, slot=None, snapshot_id=None, *, tracking=False):
                 value, _ = _frame_point(row) if tracking else (_unpack(row, MAX_FRAME), None)
                 if tracking:
                     from app.services.intraday_mainline_activity import read_bound
-                    from app.services.intraday_mainline_tracking import summarize
+                    from app.services.intraday_mainline_tracking import membership_catalog, summarize, _covered
 
-                    value.update(summarize(conn, row, value))
+                    # Same-slot turnover gates V2 ranking, but does not change a verified seal.
+                    for_themes = (slot in sources.SLOTS[:-1] and snapshot_id
+                                  and value.get('coverage', {}).get('market_ok') is True)
+                    catalog = membership_catalog(conn, value) if _covered(value) or for_themes else {}
+                    value.update(summarize(conn, row, value, catalog=catalog))
                     value['activity'] = read_bound(conn, row, value['point'])
+                    if slot in sources.SLOTS[:-1] and snapshot_id:
+                        from app.services import review_focus, review_stocks
+
+                        value['focus'] = review_focus.build_slot(conn, row, value)
+                        value['slot_stocks'], value['height'], value['themes'] = review_stocks.build_slot(
+                            conn, row, value, board_cache, catalog)
             except (OSError, ValueError, KeyError, TypeError):
                 reason = '主线留存投影SHA或来源身份待核' if tracking else '主线留存投影SHA核验失败'
                 return {**base, 'state': 'unknown', 'reason': reason,
@@ -520,7 +531,7 @@ def read(day, slot=None, snapshot_id=None, *, tracking=False):
     value.pop('membership_catalog', None)
     if value['items']:
         with connect() as conn:
-            _attach_representative_boards(conn, value['items'], value['point'])
+            _attach_representative_boards(conn, value['items'], value['point'], board_cache)
     return {**base, **value, 'recorded_at_ms': row['recorded_at_ms'],
             'replay': sources.local_stamp(row['recorded_at_ms']).date().isoformat() > day}
 
@@ -755,17 +766,24 @@ def read_direction(day, slot, snapshot_id, key, round_id, page, event_page):
     cutoff = _frame_point(frame)[1]
     direction = _summary(_unpack_direction(current) if selected_current_round and current != saved else item)
     topic_sealed_count = None
+    board_structure = None
     with connect() as conn:
         cache = {}
+        roster = catalog.get(key)
+        bound = (selected_current_round and current == saved and proof['point'] == cutoff
+                 and (item['observation'] or {}).get('at') == cutoff and _basis_compatible(roster, item['topic']))
+        if bound:
+            from app.services import review_height
+            board_structure = review_height.detail_structure(
+                conn, frame, cutoff, proof.get('source'), catalog, item, cache)
         _attach_representative_boards(conn, [direction], cutoff, cache)
         members = [_with_stock_board(conn, {**stock, 'affiliations': links[stock['instrument_id']]}, cutoff, cache)
                    for stock in members]
-        roster = catalog.get(key)
-        if (selected_current_round and current == saved and (item['observation'] or {}).get('at') == proof['point']
-                and _basis_compatible(roster, item['topic'])):
+        if bound:
             _, sealed = _point_boards(conn, proof['point'], cutoff, cache)
             topic_sealed_count = len(sealed.keys() & set(roster['members'])) or None
     return {'point': cutoff, 'direction': direction, 'topic_sealed_count': topic_sealed_count,
+            'board_structure': board_structure,
             'evidence_point': proof['point'], 'previous_stage': previous_stage,
             'rounds': [{'id': row['round_id'], 'last_date': row['last'].split(':')[0]} for row in rounds],
             'round': {name: value for name, value in state.items() if name not in ('members', 'growth_pending')},

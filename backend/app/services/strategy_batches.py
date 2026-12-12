@@ -158,7 +158,7 @@ def create_batch(payload):
         # still follows the single worker and unfinished-batch admission rules.
         running = connection.execute("SELECT 1 FROM job WHERE status='running' LIMIT 1").fetchone()
         if running: tasks.active_task_conflict(connection)
-        existing = connection.execute("SELECT * FROM job WHERE kind='source_check' AND status IN ('queued','running','paused') AND json_extract(parameters_json,'$.operation')=? ORDER BY created_at_ms LIMIT 1", (OPERATION,)).fetchone()
+        existing = connection.execute("SELECT * FROM job WHERE kind='source_check' AND status IN ('queued','running','paused') AND json_extract(parameters_json,'$.operation')=? ORDER BY created_at_ms,rowid LIMIT 1", (OPERATION,)).fetchone()
         if existing:
             active = _view(connection, existing)
             raise HTTPException(409, {'message': f'已有策略批次未结束：{active["completed_count"]}/{active["total_count"]}。请查看原批次，继续或取消后再新建。', 'batch_id': existing['job_id']})
@@ -330,12 +330,13 @@ def execute_item(job):
     parent_id = parameters['batch_job_id']
     _record_progress(parent_id)
     try:
+        payload = {'request_key': job['request_key']}
         if parameters['target_type'] == 'sector':
             from .sector_strategies import run_strategy
-        else:
-            from .strategies import run_strategy
-        return run_strategy(parameters['strategy_id'], {'request_key': job['request_key']},
-                            queued_job=job, response_decision='matched')
+            return run_strategy(parameters['strategy_id'], payload, queued_job=job,
+                                response_decision='matched', view='browse')
+        from .strategies import run_strategy
+        return run_strategy(parameters['strategy_id'], payload, queued_job=job, response_decision='matched')
     except Exception as error:
         reason = str(getattr(error, 'detail', error))[:500]
         tasks.finish(job['job_id'], 'failed', '本项策略失败，其他项继续', reason, lease_owner=job['lease_owner'])

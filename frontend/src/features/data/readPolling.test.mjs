@@ -31,6 +31,98 @@ function visit(node) {
 visit(ast);
 assert.equal(syncWindowPath, "/data/sync-window");
 
+// Exercise the component's refresh decisions with each possible first
+// response order. Include a second effect pass as in React StrictMode.
+function refreshScenario() {
+  const reloads = [];
+  const scope = {
+    selectedId: "job_a",
+    data: null,
+    recent: [],
+    history: {
+      data: null,
+      loading: true,
+      reload: () => reloads.push("history"),
+    },
+    task: { data: null },
+    result: { loading: true, reload: () => reloads.push("status") },
+    publishedStatuses: ["succeeded", "partial", "no_change"],
+    observedTask: { current: null },
+    previousHistoryStatuses: { current: null },
+    waitingForChild: false,
+    pendingHistoryChain: false,
+  };
+  const callbacks = ["previousHistoryStatuses", "observedTask"].map((ref) => {
+    const effect = effects.find((node) => node.getText(ast).includes(ref));
+    assert.ok(effect);
+    return Function(
+      ...Object.keys(scope),
+      `return (${effect.getText(ast)})();`,
+    );
+  });
+  function render() {
+    for (const run of callbacks) run(...Object.values(scope));
+  }
+  function receive(source, status = "succeeded", id = "job_a") {
+    if (source === "history") {
+      scope.recent = [{ job_id: id, status }];
+      scope.history.data = { items: scope.recent };
+      scope.history.loading = false;
+    } else if (source === "status") {
+      scope.data = { latest_task: { job_id: id, status } };
+      scope.result.loading = false;
+    } else scope.task.data = { task_id: id, status };
+    render();
+  }
+  render();
+  return { scope, receive, render, reloads };
+}
+for (const order of [
+  ["status", "history", "detail"],
+  ["status", "detail", "history"],
+  ["history", "status", "detail"],
+  ["history", "detail", "status"],
+  ["detail", "history", "status"],
+  ["detail", "status", "history"],
+]) {
+  const { receive, render, reloads } = refreshScenario();
+  for (const source of order) receive(source);
+  render();
+  assert.deepEqual(reloads, [], order.join(" → "));
+  receive("history", "running", "job_b");
+  receive("history", "partial", "job_b");
+  receive("history", "partial", "job_b");
+  assert.deepEqual(
+    reloads,
+    ["status"],
+    "refresh once for external publication",
+  );
+}
+for (const reason of [
+  "transition",
+  "deep-link",
+  "waitingForChild",
+  "pendingHistoryChain",
+  "stale-history",
+  "failed-history",
+]) {
+  const { receive, scope, render, reloads } = refreshScenario();
+  if (reason === "transition") receive("detail", "running");
+  if (reason === "waitingForChild" || reason === "pendingHistoryChain")
+    scope[reason] = true;
+  receive("status", "succeeded", reason === "deep-link" ? "job_b" : "job_a");
+  if (reason === "failed-history") {
+    scope.history.error = "offline";
+    scope.history.loading = false;
+  } else
+    receive("history", reason === "stale-history" ? "running" : "succeeded");
+  receive("detail", "succeeded", "job_stale");
+  assert.deepEqual(reloads, [], "ignore a superseded selection");
+  receive("detail");
+  render();
+  assert.deepEqual(reloads, ["status", "history"], reason);
+}
+
 function timerEffect(name, scheduler) {
   return effects.find((effect) => {
     let found = false;

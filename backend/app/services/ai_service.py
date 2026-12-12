@@ -568,7 +568,7 @@ def _bound_session(row,session,limits):
     return any(session['config_signature']==config_signature(row,{**limits,'timeout_seconds':seconds}) for seconds in (30,45,60))
 
 
-def _agent_request(row,session,context,text,history,*,opening=False):
+def _agent_request(row,session,context,text,history,*,opening=False,review_forecast=False):
     from app.services import ai_agent_protocol as agent
     from app.services.ai_read_tools import tool_schemas
     from app.services import ai_scope
@@ -582,6 +582,9 @@ def _agent_request(row,session,context,text,history,*,opening=False):
         from app.services.ai_full_market_review import PROMPT
         frozen['answer_profile']=DETAILED_MARKET_REVIEW
         frozen['system_prompt'] += '\n' + PROMPT
+    if full_review and opening and review_forecast:
+        from app.services.review_forecast import PROMPT as FORECAST_PROMPT
+        frozen['system_prompt'] += '\n' + FORECAST_PROMPT
     schemas=(tool_schemas(include_full_review=True) if full_review
              else tool_schemas(include_news=True) if has_news else tool_schemas())
     focus={}
@@ -599,6 +602,8 @@ def _agent_request(row,session,context,text,history,*,opening=False):
         request['initial_news_read']=True
     if full_review and opening:
         request['initial_market_overview_read']=True
+        if review_forecast:
+            request['review_forecast']=True
     from app.services.ai_scope_semantic import schema
     request['intent_plan_schema']=schema(request)
     ai_scope.apply_to_request(request)
@@ -631,6 +636,8 @@ def create_session(payload):
     kind=payload['kind']
     news_selection=payload.get('news_context')
     market_scope=payload.get('market_scope')
+    if payload.get('review_forecast') is True and market_scope!='full_review':
+        fail(422,'invalid_market_scope','仅盘面完整复盘首问可选择记录次日判断')
     if market_scope is not None:
         observed=payload.get('as_of')
         try:
@@ -649,7 +656,7 @@ def create_session(payload):
         except (TypeError,ValueError):
             fail(422,'invalid_news_context','消息与事件解读需要明确的观察日和归档范围')
     if market_scope:
-        default_question='请用本地资料详细复盘所选交易日的 A 股盘面，分章节分析情绪、炸板、涨停梯队和各时段轮动，给出具体证据及覆盖缺口。'
+        default_question='请用本地资料详细复盘所选交易日的 A 股盘面，分章节分析情绪、炸板、涨停梯队和各时段轮动。核对昨日判断、主观察与挑战者，给出反证、覆盖缺口和次日验证条件。'
     elif news_selection is not None:
         default_question='请用本地资料解读所选消息与事件，说明和 A 股有关的事实及待核验点。'
     else:
@@ -670,6 +677,10 @@ def create_session(payload):
         report=db.execute('SELECT instrument_id,data_cutoff FROM research_report WHERE report_id=?',(payload.get('report_id'),)).fetchone() if payload.get('report_id') else None
         instrument=payload.get('instrument_id') or (report['instrument_id'] if report else None)
         as_of=payload.get('as_of') or (report['data_cutoff'] if report else day_key())
+        if payload.get('review_forecast') is True:
+            from app.services.review_forecast import preflight
+            reason=preflight(db,as_of,(row['provider_id'],row['model']),now_ms())
+            if reason:fail(409,'forecast_unavailable',reason)
         context={'kind':'page_anchor','subject':instrument or 'A股市场复盘','instrument_id':instrument,'as_of':as_of,'report_id':payload.get('report_id')}
         if news_selection is not None:
             context.update(subject='消息与事件',news_context=news_selection)
@@ -680,7 +691,8 @@ def create_session(payload):
         binding={'version':'ai-session-binding-v1','binding':{'credential_revision':row['credential_revision'],'credential_ref':row['credential_ref']}}
         db.execute('INSERT INTO ai_session(session_id,kind,report_id,instrument_id,as_of,provider_id,model,config_signature,context_digest,context_json,protocol_json,created_at_ms,updated_at_ms,expires_at_ms) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
                    (identifier,kind,payload.get('report_id'),instrument,as_of,row['provider_id'],row['model'],config_signature(row,limits),digest(context),dumps(context),dumps(binding),stamp,stamp,stamp+SESSION_TTL))
-        request=files.enrich_request(_agent_request(row,session,context,text,[],opening=True),[],message_id,prepared)
+        request=files.enrich_request(_agent_request(row,session,context,text,[],opening=True,
+            review_forecast=payload.get('review_forecast') is True),[],message_id,prepared)
         result=_enqueue(db,row,limits,'message',payload['request_key'],fingerprint,request,identifier)
         db.execute('INSERT INTO ai_message VALUES(?,?,?,?,?,?,?,?)',(message_id,identifier,result['task_id'],'user',text,dumps(files.envelope(prepared)) if prepared else None,'completed',stamp))
     return result

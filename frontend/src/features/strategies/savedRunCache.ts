@@ -16,14 +16,17 @@ const cache = new Map<string, Entry>();
 let bytes = 0,
   candidates = 0;
 const keyFor = (target: SavedRunTarget, id: string, decision: string) =>
-  `${target}:${id}:${decision}`;
+  `${target}:${savedRunPath(target, id, decision)}`;
 
 export function savedRunPath(
   target: SavedRunTarget,
   id: string,
   decision: string,
 ) {
-  return `${target === "sector" ? "/sector-strategy-runs/" : "/strategy-runs/"}${encodeURIComponent(id)}?decision=${encodeURIComponent(decision)}`;
+  const run = `${encodeURIComponent(id)}?decision=${encodeURIComponent(decision)}`;
+  return target === "sector"
+    ? `/sector-strategy-runs/${run}&view=browse`
+    : `/strategy-runs/${run}`;
 }
 
 export function savedStrategyScope(

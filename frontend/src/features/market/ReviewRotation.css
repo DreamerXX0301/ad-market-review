@@ -1,0 +1,139 @@
+.review-rotation {
+  min-width: 0;
+  color: var(--subtle);
+  font-size: 0.8125rem;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+.review-rotation :is(ul, p) {
+  margin: 0;
+  padding: 0;
+}
+.review-rotation ul {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.875rem;
+  list-style: none;
+}
+.review-rotation-card {
+  display: flex;
+  flex-direction: column;
+  container-type: inline-size;
+  --review-accent: var(--blue);
+}
+.review-rotation-card:is([data-kind="catch_up"], [data-kind="board_support"]) {
+  --review-accent: var(--cyan);
+}
+.review-rotation-card:is([data-kind="lag_down"], [data-kind="lag_watch"]) {
+  --review-accent: var(--amber);
+}
+.review-rotation-card:is([data-kind="switch_watch"], [data-kind="return"]) {
+  --review-accent: var(--accent-secondary);
+}
+.review-rotation .review-panel-caption,
+.review-rotation .review-panel-caption > span,
+.review-rotation-head,
+.review-rotation-head > strong,
+.review-rotation-side > div,
+.review-rotation-side > p {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.25rem 0.5rem;
+  align-items: center;
+}
+.review-rotation .review-panel-caption {
+  column-gap: 1rem;
+}
+.review-rotation-head {
+  justify-content: space-between;
+}
+.review-rotation-head > strong {
+  color: var(--text);
+  font-size: 1.125rem;
+  line-height: 1.35;
+}
+.review-rotation-head svg {
+  color: var(--review-accent);
+}
+.review-rotation-pair {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 1.125rem minmax(0, 1fr);
+  gap: 0.5rem;
+  align-items: center;
+  padding-block: 0.875rem;
+  margin-bottom: 0.625rem;
+  border-bottom: 1px solid var(--border-soft);
+}
+.review-rotation-pair > :not(.review-rotation-side) {
+  text-align: center;
+  color: var(--muted);
+}
+.review-rotation-side {
+  color: var(--muted);
+  font-size: 0.75rem;
+}
+.review-rotation-side strong {
+  color: var(--review-accent);
+}
+.review-rotation-side p {
+  color: var(--subtle);
+  margin-top: 0.25rem;
+}
+.review-rotation-side p b {
+  font-size: 1.25rem;
+  color: var(--text);
+}
+.review-rotation .review-stock {
+  display: flex;
+  margin-top: 0.2rem;
+}
+.review-rotation .review-quote {
+  flex-basis: 100%;
+}
+.review-rotation .review-quote::before {
+  content: "今收";
+  color: var(--muted);
+  font-size: 0.75rem;
+}
+.review-rotation small {
+  color: var(--muted);
+  font-size: 0.75rem;
+}
+.review-rotation .review-rotation-evidence {
+  padding-bottom: 0.55rem;
+}
+.review-rotation .review-rotation-counter {
+  display: flex;
+  gap: 0.4rem;
+  padding: 0.45rem 0.6rem;
+  margin-top: auto;
+  color: var(--amber);
+  background: color-mix(in srgb, currentColor 8%, var(--surface));
+  font-size: 0.75rem;
+  border-radius: 7px;
+}
+.review-rotation-counter svg {
+  flex: none;
+  margin-top: 0.13rem;
+}
+.review-rotation .review-rotation-note {
+  color: var(--muted);
+  font-size: 0.75rem;
+  margin-top: 0.65rem;
+}
+@container (max-width: 52rem) {
+  .review-rotation ul {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+@container (max-width: 24rem) {
+  .review-rotation-side > div > span {
+    flex-basis: 100%;
+  }
+  .review-rotation-side .review-stock {
+    gap: 0.125rem;
+  }
+  .review-rotation-side small {
+    flex-basis: 100%;
+  }
+}

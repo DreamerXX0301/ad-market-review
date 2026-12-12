@@ -28,7 +28,7 @@ assert.equal(
 );
 assert.equal(
   savedRunPath("sector", "s", "matched"),
-  "/sector-strategy-runs/s?decision=matched",
+  "/sector-strategy-runs/s?decision=matched&view=browse",
 );
 const scope = savedStrategyScope(
   "stock",

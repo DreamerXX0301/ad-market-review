@@ -270,6 +270,36 @@ def test_daily_mainline_uses_dated_manual_placement_and_preserves_raw_reason(mar
     assert group['manual_count'] == 1
     assert group['members']['items'] == [{'instrument_id': SYMBOL, 'name': '招商银行', 'board_count': 2,
         'source_reason': '光伏', 'matched_tags': [], 'manual_override': {key: override[key] for key in ('topic_id', 'name', 'kind')}}]
+    assert 'cycle_review' not in evidence['data']
+
+
+def test_cycle_review_on_unfiltered_details_and_full_overview_only(market, monkeypatch):
+    from app.services import ai_full_market_review as full
+
+    cycle = {'state': 'partial', 'frame_sha256': 'f' * 64, 'primary': {'name': '主观察样本'}}
+    calls = []
+
+    def project(day, snapshot_id, now):
+        calls.append((day, snapshot_id))
+        return deepcopy(cycle)
+
+    monkeypatch.setattr(tools, '_cycle_review', project)
+    monkeypatch.setattr(market_supplement, '_load_supplement_with_fingerprint', lambda *a, **kw: ({}, {}))
+    monkeypatch.setattr(market_node_topics, 'read_overrides', lambda *a, **kw: {})
+    monkeypatch.setattr(market_ladder, 'build_ladder', lambda *a, **kw: {
+        'items': [], 'main_coverage': {'complete': True}, 'system_mainlines': {'state': 'unavailable'}})
+    value = tools.execute_read_tool('read_market_detail', {'date': DAY, 'section': 'mainline', 'query': ''})
+    assert value['evidence'][0]['data']['cycle_review']['primary'] == cycle['primary']
+    assert value['source_bindings']['published_detail']['cycle_review_sha256'] == tools.digest(cycle)
+    assert len(dumps(value).encode()) <= tools.MAX_RESULT_BYTES
+    raw = tools._result('ladder', DAY)
+    tools._limit_up(raw, DAY, tools.local_now(), market=market, full_review=True)
+    assert full._ladder(raw)[0]['cycle_review'] == cycle
+    tools._limit_up(tools._result('plain', DAY), DAY, tools.local_now(), market=market)
+    assert calls == [(DAY, SNAPSHOT)] * 2
+    market.ref['egress_allowed'] = False
+    denied = tools.execute_read_tool('read_market_detail', {'date': DAY, 'section': 'mainline', 'query': ''})
+    assert not denied['evidence'] and len(calls) == 2
 
 
 def test_large_ladder_keeps_counts_and_explicit_bounded_lists(market, monkeypatch):

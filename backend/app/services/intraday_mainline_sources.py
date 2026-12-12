@@ -151,36 +151,82 @@ def read_close(record, *, with_names=True):
     return value, max(stamp, local_time(value['published_at']))
 
 
+def read_frame_close(connection, frame, point, source):
+    """Reopen only the original close, including its dated pools and publication time."""
+    day, identity = point['date'], point['snapshot_id']
+    if point['slot'] != 'close' or (day, 'close', identity, point['available_at']) != (
+            frame['trade_date'], frame['slot'], frame['source_id'], frame['available_at']):
+        raise ValueError('收盘留档身份不符')
+    record = close_record(connection, day, generation=identity)
+    if (not record or record['manifest_sha256'] != frame['source_sha256']
+            or not source or source.get('sql_sha256') != frame['source_sha256']):
+        raise ValueError('收盘发布回执不符')
+    value, known = read_close(record, with_names=False)
+    binding = value['source_binding']
+    if (binding != source.get('close') or value['date'] != day or value['generation'] != identity
+            or binding['content_sha256'] != source.get('sha256')
+            or binding['collected_end_at'] != point['observed_at'] or known.isoformat() != point['available_at']):
+        raise ValueError('原收盘代际或时点不符')
+    return value
+
+
+def _seal_names(value, quotes, heights, up):
+    """Compact rows may omit names. Only use matching prices in the same capture."""
+    names = {code: set() for code in heights if not up[code].get('name') and not quotes[code].get('name')}
+    if not names:
+        return
+    rows = [value.get('sealed_stocks'), value.get('stocks')]
+    boards, ladder = value.get('board_stocks'), value.get('ladder')
+    if isinstance(boards, dict):
+        rows.extend(group.get('items') for group in boards.values() if isinstance(group, dict))
+    if isinstance(ladder, dict) and isinstance(ladder.get('groups'), list):
+        rows.extend(group.get('items') for group in ladder['groups'] if isinstance(group, dict))
+    for samples in rows:
+        if not isinstance(samples, (list, tuple)):
+            continue
+        for sample in samples:
+            if not isinstance(sample, dict):
+                continue
+            code, name = sample.get('instrument_id'), sample.get('name')
+            if (isinstance(code, str) and code in names and isinstance(name, str) and name and name != code
+                    and sample.get('change_pct') == quotes[code]['change_pct']):
+                names[code].add(name)
+    for code, matches in names.items():
+        if len(matches) == 1:
+            up[code] = {**up[code], 'name': matches.pop()}
+
+
+def read_frame_slot(connection, frame, point, *, source=None, with_names=False):
+    """Read the exact saved observation. Pool absence never substitutes for coverage."""
+    day, slot, identity = (point[field] for field in ('date', 'slot', 'snapshot_id'))
+    if slot not in SLOTS[:-1] or (day, slot, identity, point.get('available_at')) != (
+            frame['trade_date'], frame['slot'], frame['source_id'], frame['available_at']):
+        raise ValueError('所选盘中时点不符')
+    record = capture_record(connection, day, slot)
+    if (record is None or record['snapshot_id'] != identity
+            or record['content_sha256'] != frame['source_sha256']):
+        raise ValueError('原盘口留档身份不符')
+    value, captured, proof = capture_input(record)
+    if captured != point or source is not None and source.get('sha256') != proof['sha256']:
+        raise ValueError('原盘口时点或来源不符')
+    quotes = frame_quotes(value)
+    pools = _pools(value)
+    heights = sealed_heights(value, quotes, pools=pools)
+    if with_names:
+        _seal_names(value, quotes, heights, pools['limit_up'][0])
+    return quotes, heights, pools
+
+
 def read_frame_boards(connection, frame, point, *, source=None):
     """Return original quotes and positive seal heights for one archived observation."""
-    day, slot, identity = (point[field] for field in ('date', 'slot', 'snapshot_id'))
-    if slot not in SLOTS or (day, slot, identity, point.get('available_at')) != (
-            frame['trade_date'], frame['slot'], frame['source_id'], frame['available_at']):
-        return {}, {}
     try:
-        if slot == 'close':
-            record = close_record(connection, day, generation=identity)
-            if (not record or record['manifest_sha256'] != frame['source_sha256']
-                    or not source or source.get('sql_sha256') != frame['source_sha256']):
-                return {}, {}
-            value, known = read_close(record, with_names=False)
-            binding = value['source_binding']
-            if (binding != source.get('close') or value['date'] != day or value['generation'] != identity
-                    or binding['content_sha256'] != source.get('sha256')
-                    or binding['collected_end_at'] != point['observed_at'] or known.isoformat() != point['available_at']):
-                return {}, {}
+        if point['slot'] == 'close':
+            value = read_frame_close(connection, frame, point, source)
             quotes = value['quotes']
             return quotes, {row['instrument_id']: row.get('continue_day_cnt')
                             for row in value['pools']['limit_up']['items'] if row['instrument_id'] in quotes}
-        record = capture_record(connection, day, slot)
-        if (record is None or record['snapshot_id'] != identity
-                or record['content_sha256'] != frame['source_sha256']):
-            return {}, {}
-        value, captured, proof = capture_input(record)
-        if captured != point or source is not None and source.get('sha256') != proof['sha256']:
-            return {}, {}
-        quotes = frame_quotes(value)
-        return quotes, sealed_heights(value, quotes)
+        quotes, heights, _ = read_frame_slot(connection, frame, point, source=source)
+        return quotes, heights
     except (HTTPException, OSError, KeyError, TypeError, ValueError):
         return {}, {}
 

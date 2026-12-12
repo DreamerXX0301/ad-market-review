@@ -1,0 +1,180 @@
+.review-topic-link {
+  display: inline;
+  color: inherit;
+  text-decoration: none;
+  font-weight: 700;
+  overflow-wrap: anywhere;
+}
+.review-topic-link svg {
+  margin-left: 0.15rem;
+  color: var(--muted);
+  vertical-align: baseline;
+}
+.review-topic-link:hover,
+.review-topic-link:focus-visible,
+.review-topic-link:hover svg {
+  color: var(--side, var(--review-accent, var(--blue)));
+}
+.review-slot-delta,
+.review-slot-filters,
+.review-slot-heading,
+.review-slot-meta,
+.review-slot-lost,
+.review-slot-lost > * {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.3rem 0.8rem;
+}
+.review-slot-delta,
+.review-slot-meta {
+  color: var(--muted);
+  font-size: 0.75rem;
+}
+.review-slot-delta {
+  margin: 0.6rem 0 0.32rem;
+}
+.review-slot-delta b {
+  color: var(--subtle);
+}
+.review-slot-moves,
+.review-slot-risks {
+  display: grid;
+  gap: 0.8rem;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+.review-slot-moves > article:nth-child(2) {
+  --review-accent: var(--accent-secondary);
+}
+.review-slot-moves > article:nth-child(3) {
+  --review-accent: var(--cyan);
+}
+.review-slot-heading {
+  color: var(--text);
+  font-size: 1rem;
+  font-weight: 650;
+  gap: 0.35rem 0.6rem;
+}
+.review-slot-moves .review-slot-heading > span:last-child {
+  color: var(--review-accent, var(--blue));
+  font-size: 0.75rem;
+  margin-left: auto;
+}
+.review-slot-moves dl {
+  display: grid;
+  gap: 0.6rem;
+  margin: 0.8rem 0 0.5rem;
+}
+.review-slot-moves dl > div,
+.review-slot-moves dd {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.15rem 0.5rem;
+  margin: 0;
+  color: var(--subtle);
+  font-size: 0.8125rem;
+}
+.review-slot-moves dl > div {
+  justify-content: space-between;
+}
+.review-slot-moves dd {
+  gap: 0.35rem;
+  font-variant-numeric: tabular-nums;
+}
+.review-slot-moves dd strong {
+  color: var(--text);
+  font-size: 1.1rem;
+}
+.review-slot-moves dd [data-sign="1"] {
+  color: var(--red);
+}
+.review-slot-moves dd [data-sign="-1"] {
+  color: var(--green);
+}
+.review-slot-meta {
+  margin: 0.35rem 0 0;
+}
+.review-slot-meta + .review-stock {
+  margin-top: 0.6rem;
+  padding-top: 0.6rem;
+  border-top: 1px solid var(--border);
+}
+:is(.review-slot-moves, .review-slot-risks) .review-stock {
+  display: flex;
+  justify-content: space-between;
+  padding-block: 0.12rem;
+}
+.review-slot-lost {
+  margin-top: 0.9rem;
+  font-size: 0.8125rem;
+  color: var(--subtle);
+  gap: 0.5rem 1.3rem;
+}
+.review-slot-lost > * {
+  gap: 0.4rem;
+}
+.review-slot-lost > strong {
+  color: var(--muted);
+}
+.review-slot-filters {
+  gap: 0.4rem;
+  margin-bottom: 0.6rem;
+}
+.review-slot-filters button {
+  background: transparent;
+  color: var(--subtle);
+  border-radius: 6px;
+  font-size: 0.8125rem;
+  padding: 0.3rem 0.65rem;
+  border: 1px solid var(--border);
+}
+.review-slot-filters button:hover,
+.review-slot-filters button[aria-pressed="true"] {
+  color: var(--blue);
+  border-color: var(--blue);
+  background: var(--blue-bg);
+}
+.review-slot-risks {
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 18rem), 1fr));
+}
+.review-slot-risks .review-panel-card {
+  padding: 0.85rem 1rem;
+  --review-accent: var(--muted);
+}
+.review-slot-risks [data-core="true"],
+.review-slot-risks .review-panel-badge {
+  --review-accent: var(--amber);
+}
+.review-slot-risks .review-panel-badge {
+  margin-left: auto;
+}
+@container (max-width: 55rem) {
+  .review-slot-moves {
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 18rem), 1fr));
+  }
+}
+.review-slot-heading small[data-rank] {
+  font-size: 0.75rem;
+  color: var(--blue);
+}
+.review-slot-heading small[data-rank="1"] {
+  color: var(--accent-secondary);
+}
+button.review-risk-expand {
+  display: flex;
+  gap: 0.3rem;
+  align-items: center;
+  margin: 0.7rem auto 0;
+  padding: 0.3rem 0.75rem;
+  background: none;
+  border: 0;
+  font-size: 0.8125rem;
+  color: var(--blue);
+}
+button.review-risk-expand:hover {
+  text-decoration: underline;
+}
+button.review-risk-expand[aria-expanded="true"] svg {
+  transform: rotate(180deg);
+}

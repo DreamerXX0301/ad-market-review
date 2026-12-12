@@ -305,6 +305,54 @@ def test_selection_all_candidates_frozen_with_unknown_missing_board_and_real_pro
             assert connection.execute('SELECT count(*) FROM '+table).fetchone()[0] == 0
 
 
+def test_sector_run_browse_omits_only_the_run_manifest_and_reuses_the_same_run(workspace, monkeypatch):
+    from contextlib import contextmanager
+    import sqlite3
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from app.routers.workspace import router
+
+    cached(workspace)
+    sid = create()['strategy_id']
+    path = f'/api/v1/sector-strategies/{sid}/runs'
+    payload = {'request_key': 'sector-browse-once'}
+    app = FastAPI()
+    app.include_router(router)
+    with TestClient(app) as client:
+        assert client.post(path + '?view=invalid', json=payload).status_code == 422
+        assert strategies.list_runs(sid)['total'] == 0
+        created = client.post(path + '?response_decision=matched&view=browse', json=payload).json()
+        url = '/api/v1/sector-strategy-runs/' + created['run_id']
+        full = client.get(url).json()
+        assert full == client.get(url + '?view=full').json() == client.post(path, json=payload).json()
+        assert full['cache_refs']['items'] and created['items'][0]['cache_refs']
+        assert client.get(url + '?view=invalid').status_code == 422
+        assert client.get('/api/v1/sector-strategy-runs/absent?view=browse').status_code == 404
+
+        # Deny a physical read of the run-wide column. Per-candidate references
+        # live in a different table and must remain available in browse mode.
+        @contextmanager
+        def without_manifest():
+            with core.connect() as connection:
+                def authorize(action, table, column, *_):
+                    if (action, table, column) == (sqlite3.SQLITE_READ, 'sector_selection_run', 'cache_refs_json'):
+                        return sqlite3.SQLITE_DENY
+                    return sqlite3.SQLITE_OK
+                connection.set_authorizer(authorize)
+                yield connection
+        monkeypatch.setattr(strategies, 'connect', without_manifest)
+        for decision in (None, 'matched', 'unmatched', 'unknown'):
+            query = '?view=browse' + ('&decision=' + decision if decision else '')
+            expected = {key: value for key, value in full.items() if key != 'cache_refs'}
+            if decision:
+                expected['items'] = [item for item in full['items'] if item['decision'] == decision]
+            assert client.get(url + query).json() == expected
+            if decision == 'matched':
+                assert created == expected
+        assert client.post(path + '?view=browse&response_decision=matched', json=payload).json() == created
+        assert strategies.list_runs(sid)['total'] == 1
+
+
 def test_kind_filter_and_observation_date_are_independent_from_market_view(workspace):
     cached(workspace)
     st = create(sector_kind='concept')

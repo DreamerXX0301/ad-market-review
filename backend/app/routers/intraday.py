@@ -44,6 +44,23 @@ def mainline(date: str, slot: str | None = Query(None, max_length=30),
     return read(date, slot, snapshot_id, tracking=view == 'tracking')
 
 
+@router.get('/mainline/review')
+def mainline_review(date: str, snapshot_id: str = Query(min_length=1, max_length=128),
+                    slot: Literal['close'] = 'close'):
+    from app.services.mainline_review import read
+
+    return JSONResponse(content=read(date, snapshot_id))
+
+
+@router.get('/mainline/theme-history')
+def theme_history(date: str, slot: str = Query(min_length=1, max_length=30),
+                  snapshot_id: str = Query(min_length=1, max_length=128),
+                  key: list[str] | None = Query(None, max_length=6)):
+    from app.services.review_theme_history import read
+
+    return JSONResponse(content=read(date, slot, snapshot_id, key or []))
+
+
 @router.get('/mainline/activity-notices')
 def mainline_activity_notices(date: str):
     from app.services.intraday_mainline_activity import live

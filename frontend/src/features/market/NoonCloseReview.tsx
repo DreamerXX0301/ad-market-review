@@ -1,4 +1,5 @@
 import NoonStockChange from "./NoonStockChange";
+import MainlineReview from "./MainlineReview";
 import { useEffect, useRef, useState } from "react";
 import type { ComponentProps } from "react";
 import { ChevronDown, ChevronUp, Copy, RefreshCw } from "lucide-react";
@@ -1012,6 +1013,12 @@ export default function NoonCloseReview({
           )}
           {review && (
             <>
+              {review.source_snapshot_id && (
+                <MainlineReview
+                  date={date}
+                  snapshotId={review.source_snapshot_id}
+                />
+              )}
               <div className="noon-close-colors">
                 <span className="up">红 · 上涨 / 封板 / 修复</span>
                 <span className="down">绿 · 下跌 / 跌停 / 走弱</span>

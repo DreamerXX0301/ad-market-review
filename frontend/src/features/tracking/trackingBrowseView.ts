@@ -3,15 +3,19 @@ import type { Row } from "../../lib/api";
 const isMap = (value: unknown): value is Row =>
   !!value && typeof value === "object" && !Array.isArray(value);
 
-export function trackingBrowseRows(
-  payload: Row | null | undefined,
-): { rows: Row[]; invalid: boolean; gaps: number } {
+export function trackingBrowseRows(payload: Row | null | undefined): {
+  rows: Row[];
+  invalid: boolean;
+  gaps: number;
+} {
   if (!payload) return { rows: [], invalid: false, gaps: 0 };
   if (
     payload.view !== "browse" ||
     payload.projection_version !== "tracking-browse-v1" ||
     !Array.isArray(payload.items) ||
-    payload.items.some((row: unknown) => !isMap(row) || typeof row.instrument_id !== "string") ||
+    payload.items.some(
+      (row: unknown) => !isMap(row) || typeof row.instrument_id !== "string",
+    ) ||
     !isMap(payload.current_topic_catalog) ||
     !isMap(payload.current_topic_ids_by_instrument) ||
     typeof payload.business_date !== "string" ||

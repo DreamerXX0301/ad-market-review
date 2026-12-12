@@ -87,6 +87,70 @@ def test_reference_fields_and_index_months_reuse_losslessly(tmp_path):
     assert before['indices']['000001.SH'][1]!=after['indices']['000001.SH'][1]
 
 
+def test_scan_reuses_only_verified_reference_parts_within_both_limits(tmp_path, monkeypatch):
+    from app.analytics.market_storage import ReferencePartCache, load_reference, write_reference
+    root = tmp_path / 'published'
+    stage = root / 'market-parts'
+    stage.mkdir(parents=True)
+    values = {'a': ['A'], 'b': ['B'], 'c': ['C'], 'large': ['D' * 100]}
+    write_reference(values, root, stage, stage.name)
+    path = stage / 'reference.json'
+    fields = json.loads(path.read_text())['fields']
+    cache = ReferencePartCache()
+    reads = []
+    original = Path.read_bytes
+    def counted(target):
+        reads.append(target)
+        return original(target)
+    monkeypatch.setattr(Path, 'read_bytes', counted)
+
+    def read(key):
+        document = {'storage_version': 'market-reference-parts-v1', 'fields': {key: fields[key]}, 'indices': {}}
+        assert load_reference(path, document=document, parts=cache)[key] == values[key]
+
+    cache.MAX_PARTS = 2
+    for key in ('a', 'b', 'a', 'c', 'b'):
+        read(key)
+    assert reads == [root / fields[k]['object_key'] for k in ('a', 'b', 'c', 'b')]
+    cache.MAX_SOURCE_BYTES = fields['a']['bytes']
+    for key in ('a', 'large', 'large', 'a', 'b'):
+        read(key)
+    assert reads[4:] == [root / fields[k]['object_key'] for k in ('a', 'large', 'large', 'b')]
+    assert cache._bytes <= cache.MAX_SOURCE_BYTES and len(cache._parts) == 1
+
+
+@pytest.mark.parametrize('damage', ['same-size', 'truncated', 'missing', 'symlink', 'parent-link', 'during-read'])
+def test_archive_part_hit_never_hides_change_or_unsafe_path(tmp_path, monkeypatch, damage):
+    from app.analytics.market_storage import ReferencePartCache, load_reference, write_reference
+    root = tmp_path / 'published'
+    stage = root / 'market-parts'
+    stage.mkdir(parents=True)
+    write_reference({'topics': ['A']}, root, stage, stage.name)
+    path = stage / 'reference.json'
+    target = root / json.loads(path.read_text())['fields']['topics']['object_key']
+    cache = ReferencePartCache()
+    assert load_reference(path, parts=cache)['topics'] == ['A']
+    if damage == 'same-size':
+        temp = target.with_suffix('.tmp')
+        temp.write_bytes(b'["B"]')
+        temp.replace(target)
+    elif damage == 'truncated':
+        target.write_bytes(b'[]')
+    elif damage == 'missing':
+        target.unlink()
+    elif damage == 'during-read':
+        cache = ReferencePartCache()
+        original = Path.read_bytes
+        monkeypatch.setattr(Path, 'read_bytes', lambda p: b'["B"]' if p == target else original(p))
+    else:
+        source = target.parent if damage == 'parent-link' else target
+        moved = source.with_name(source.name + '-moved')
+        source.rename(moved)
+        source.symlink_to(moved, target_is_directory=damage == 'parent-link')
+    with pytest.raises((OSError, ValueError)):
+        load_reference(path, parts=cache)
+
+
 def test_warm_descriptor_cache_does_not_expose_mutable_structure(tmp_path):
     market,_=publish(tmp_path,'market-'+'6'*24,prices())
     descriptor=Path(market.status()['path'])/'daily.manifest.json'

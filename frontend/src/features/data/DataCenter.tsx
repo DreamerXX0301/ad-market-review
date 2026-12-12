@@ -465,6 +465,7 @@ export default function DataCenter({
   }>({ active: false, scope: "", key: "" });
   const recent = list(history.data);
   const previousHistoryStatuses = useRef<Map<string, string> | null>(null);
+  const observedTask = useRef<{ id: string; status: string } | null>(null);
   const chain = taskChainState(task.data);
   const selectedActive = activeStatuses.includes(task.data?.status || "");
   const activeHistory = recent.some((item) =>
@@ -539,6 +540,8 @@ export default function DataCenter({
     waitingForChild,
   ]);
   useEffect(() => {
+    // Only a successful history response can establish the initial baseline.
+    if (!history.data) return;
     const previous = previousHistoryStatuses.current;
     const publishedElsewhere = recent.some((item) => {
       const id = item.task_id || item.job_id;
@@ -558,16 +561,54 @@ export default function DataCenter({
     }
   }, [history.data]);
   useEffect(() => {
+    const detail = task.data;
+    if (!detail || (detail.task_id || detail.job_id) !== selectedId) return;
+    const previous = observedTask.current;
+    const status = detail.status;
+    if (previous?.id === selectedId && previous.status === status) return;
+    const published = publishedStatuses.includes(status);
+    const canReuseSummaries =
+      previous?.id !== selectedId &&
+      published &&
+      !waitingForChild &&
+      !pendingHistoryChain;
+    // On entry the three reads can finish in any order. Wait for both
+    // summaries before deciding whether the first detail adds new information.
     if (
-      task.data &&
-      ["completed", "success", "succeeded", "no_change", "partial"].includes(
-        task.data.status,
+      canReuseSummaries &&
+      ((!data && result.loading) || (!history.data && history.loading))
+    )
+      return;
+    observedTask.current = { id: selectedId, status };
+    if (!published) return;
+    const latest = data?.latest_task;
+    if (
+      canReuseSummaries &&
+      !history.error &&
+      !result.error &&
+      (latest?.task_id || latest?.job_id) === selectedId &&
+      latest.status === status &&
+      recent.some(
+        (item) =>
+          (item.task_id || item.job_id) === selectedId &&
+          item.status === status,
       )
-    ) {
-      result.reload();
-      history.reload();
-    }
-  }, [task.data?.status, selectedId]);
+    )
+      return;
+    result.reload();
+    history.reload();
+  }, [
+    selectedId,
+    task.data,
+    data,
+    result.loading,
+    result.error,
+    history.data,
+    history.loading,
+    history.error,
+    waitingForChild,
+    pendingHistoryChain,
+  ]);
   async function start(mode: string) {
     if (submission.current.active) return;
     const scope = JSON.stringify([mode, storageSnapshot, data?.business_date]);

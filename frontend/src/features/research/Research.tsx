@@ -555,46 +555,50 @@ export default function Research({
           </button>
         }
       >
-        {history.error && <ErrorBox message={history.error} retry={history.reload} />}
+        {history.error && (
+          <ErrorBox message={history.error} retry={history.reload} />
+        )}
         {history.loading && !history.data && <Loading />}
-        {history.data && <Table
-          rows={list(history.data).map((r) => ({
-            ...r,
-            name: r.name || r.instrument?.name,
-          }))}
-          columns={[
-            { key: "name" },
-            { key: "data_cutoff", title: "行情截止" },
-            {
-              key: "created_at_ms",
-              title: "创建时间",
-              render: (v) => dateTime(v),
-            },
-            {
-              key: "status",
-              render: (value) =>
-                researchTaskProgress({ status: value }).statusLabel,
-            },
-            {
-              key: "report_id",
-              title: "报告",
-              render: (v, r) => (
-                <button
-                  className="link"
-                  onClick={() => load(v || r.job_id || r.task_id)}
-                >
-                  打开报告
-                </button>
-              ),
-            },
-          ]}
-          onStock={(id) => onStock(id)}
-          onStockNavigate={(id, _rows, row) =>
-            onStock(id, stockMetricDate(row.data_cutoff) || undefined)
-          }
-          emptyTitle="尚无研究记录"
-          emptyDescription="在上方选定标的后运行研究，完成的报告会保留在这里。"
-        />}
+        {history.data && (
+          <Table
+            rows={list(history.data).map((r) => ({
+              ...r,
+              name: r.name || r.instrument?.name,
+            }))}
+            columns={[
+              { key: "name" },
+              { key: "data_cutoff", title: "行情截止" },
+              {
+                key: "created_at_ms",
+                title: "创建时间",
+                render: (v) => dateTime(v),
+              },
+              {
+                key: "status",
+                render: (value) =>
+                  researchTaskProgress({ status: value }).statusLabel,
+              },
+              {
+                key: "report_id",
+                title: "报告",
+                render: (v, r) => (
+                  <button
+                    className="link"
+                    onClick={() => load(v || r.job_id || r.task_id)}
+                  >
+                    打开报告
+                  </button>
+                ),
+              },
+            ]}
+            onStock={(id) => onStock(id)}
+            onStockNavigate={(id, _rows, row) =>
+              onStock(id, stockMetricDate(row.data_cutoff) || undefined)
+            }
+            emptyTitle="尚无研究记录"
+            emptyDescription="在上方选定标的后运行研究，完成的报告会保留在这里。"
+          />
+        )}
       </Panel>
       {material && (
         <Modal
