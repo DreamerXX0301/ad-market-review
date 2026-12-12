@@ -485,6 +485,8 @@ PUT保留完整`noon/after_close={enabled,time}`与可选`expected_revision`；�
 
 当盘中监控默认展示旧交易日且该日有留存提醒时，`monitor_archive` 提供 `{date,event_count,stock_count,stocks}`，按证券去重，预览最近最多五只股票的代码、名称、提醒数和类型名称。铃铛显示独立的留档角标，支持打开全日或指定股原记录。当前 `date` 和未读字段仍对应服务日，留档不用于已读提交、页内提示或声音。
 
+新版铃铛仅在打开后按需补读明细。盘中历史留档或超出预览范围的当日记录复用 `GET /intraday-monitor/events?date=…&scope=day`。留档须核对日期、完整性、股票数、事件数和摘要身份，服务日另核对当天证券集合与原回执。补读不能生成已读令牌。日报以 `GET /watchlist/line-alerts?scope=today&as_of=…&limit=…` 读取对应业务日，最多 1,000 条。未通过核验时只展示已核摘要和重试入口，切换日期或类别后不复用旧明细。逐项状态数按记录计算，命中股票按证券去重。
+
 `POST /watchlist/bell-read` 接收 `monitor_events` 事件 ID 到已查看的 `last_seen_at_ms` 映射；确认后的回落记录也可按原令牌显式已读。继续接受旧客户端已取得的 `core_event_ids`。铃铛「全部标已读」提交 `{"scope":"all_day_records","date":"YYYY-MM-DD"}`，确认写事务开始时当日全部有 v4 冻结确认回执的未读记录，含预览外、已回落及待核验记录。旧客户端的 `all_today` 范围继续对应当天仍有效的确认。服务日期变化返回 409。请求均使用有写入门禁的短事务，返回 `updated/stale/missing/already_read`，单位为事件。
 
 `GET /watchlist/line-alerts/summary` 为「盘后日报」。保留 `business_date/total/limit=5/items`，旧 `items` 包含最新五条事件的 ID、证券名称代码、规则、状态、标题、交易日和创建时间。新增 `stock_total` 以及最近 20 只的 `stock_items`，合并业务日内已保存的手动画线与自动量价提醒。每股含 `instrument_id/code/name/event_count/latest_at_ms/sources/rules`，规则按来源、规则和标题去重。另查同日个股跟踪事件，`tracking_digest` 按下述类别分别返回去重 `_stocks` 和 `_rounds` 数量：

@@ -1,0 +1,310 @@
+/* Keep the input still as a query replaces the compact home view. */
+.desk-layout .modal-backdrop:has(> .modal > .desk-command) {
+  --search-top: clamp(12px, 13dvh, 140px);
+  align-items: flex-start;
+  padding: var(--search-top) 12px 12px;
+}
+.desk-layout .modal:has(> .desk-command) {
+  max-height: calc(100dvh - var(--search-top) - 12px);
+}
+.desk-layout .modal:has(> .desk-command) > .modal-title {
+  background: var(--surface);
+  padding: 14px 18px 0;
+  border: 0;
+  flex: none;
+}
+.desk-layout .modal-body.desk-command {
+  --search-row: 42px;
+  gap: 10px;
+  padding: 12px 18px 14px;
+  overflow: hidden;
+}
+.desk-command > :not([role="listbox"]) {
+  flex: none;
+}
+.desk-layout .desk-command [role="listbox"] {
+  margin: 0;
+  max-height: 440px;
+  scrollbar-width: thin;
+}
+.desk-command-history {
+  max-height: calc(3 * var(--search-row));
+  overflow-y: auto;
+  scrollbar-width: thin;
+  scroll-snap-type: y proximity;
+}
+.desk-command-history .desk-option {
+  scroll-snap-align: start;
+}
+.desk-command .desk-recent small {
+  margin: 0 auto 0 4px;
+  font-size: 12px;
+  color: var(--muted);
+  font-weight: 400;
+}
+.desk-layout .desk-command .desk-recent {
+  margin: 0 0 3px;
+  min-height: 30px;
+  gap: 3px;
+  font-size: 13px;
+  color: var(--subtle);
+  font-weight: 560;
+}
+.desk-command .desk-recent:not(:first-child) {
+  margin-top: 8px;
+  padding-top: 7px;
+  border-top: 1px solid var(--border-soft);
+}
+.desk-command p[role],
+.desk-command [role="listbox"] > p {
+  margin: 0;
+  padding: 7px 4px;
+  font-size: 13px;
+  overflow-wrap: anywhere;
+  max-height: 25dvh;
+  overflow: auto;
+}
+.desk-command p[role="alert"],
+.desk-command-suggestions {
+  color: var(--amber);
+}
+.desk-command-suggestions {
+  padding: 8px;
+  font-size: 12px;
+}
+.desk-command p button,
+.desk-command-filters button {
+  padding: 5px 8px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--blue);
+  font-size: 13px;
+}
+.desk-command-filters {
+  display: flex;
+  gap: 5px;
+}
+.desk-command-filters button {
+  padding: 6px 13px;
+  color: var(--muted);
+}
+.desk-command-filters button:hover,
+.desk-command p button:hover,
+.desk-command .desk-option:hover {
+  background: var(--surface3);
+}
+.desk-command-filters button[aria-pressed="true"],
+.desk-command .desk-option[data-active="true"] {
+  color: var(--sun-ink);
+  background: var(--sun-soft);
+}
+.desk-command .desk-option {
+  gap: 4px;
+  padding-right: 6px;
+  border-radius: 8px;
+  min-width: 0;
+  min-height: var(--search-row);
+}
+.desk-layout .desk-command .desk-option button[role="option"] {
+  padding: 5px 8px;
+  min-height: var(--search-row);
+  gap: 10px;
+  font-size: 14px;
+}
+.desk-layout .desk-command .desk-option button[role="option"] svg {
+  margin-left: 0;
+}
+.desk-command .desk-option strong {
+  color: var(--text);
+  font-weight: 560;
+  text-overflow: ellipsis;
+  overflow: hidden;
+  white-space: nowrap;
+}
+.desk-command
+  .desk-option[data-active="true"]
+  button[role="option"]
+  > span:first-child {
+  background: var(--surface);
+}
+.desk-command-match,
+.desk-command-group {
+  color: var(--muted);
+  font-size: 12px;
+  white-space: nowrap;
+}
+.desk-command-group {
+  margin-left: auto;
+}
+.desk-command-code {
+  display: flex;
+  align-items: center;
+  flex: none;
+  gap: 5px;
+  color: var(--subtle);
+}
+.desk-command-code code {
+  font:
+    13px ui-monospace,
+    SFMono-Regular,
+    Menlo,
+    Consolas,
+    monospace;
+  user-select: text;
+}
+.desk-command-code .copy-stock-code-value {
+  display: none;
+}
+.desk-command-code .copy-stock-code-button {
+  width: 30px;
+  height: 30px;
+}
+.desk-command-code .copy-stock-code-button svg {
+  width: 14px;
+  height: 14px;
+}
+/* A failure must leave the code exposed and selectable on the last row. */
+.desk-command .desk-option:has(.copy-failed) {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  gap: 0 5px;
+}
+.desk-command .desk-command-code:has(.copy-failed),
+.desk-command .desk-command-code .copy-failed {
+  display: contents;
+}
+.desk-command .copy-failed .copy-stock-code-feedback {
+  position: static;
+  grid-column: 1 / -1;
+  text-align: right;
+  width: auto;
+  max-width: none;
+  padding: 0 5px 6px;
+  border: 0;
+  background: transparent;
+  box-shadow: none;
+}
+.desk-command-shortcuts {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 6px;
+}
+.desk-command-shortcuts .desk-option {
+  background: var(--surface2);
+  padding-right: 0;
+}
+.desk-layout .desk-command-shortcuts .desk-option button[role="option"] {
+  padding-inline: 11px;
+  gap: 8px;
+}
+.desk-layout .desk-command-shortcuts .desk-option button[role="option"] svg {
+  color: var(--blue);
+}
+.desk-command-keys {
+  display: flex;
+  gap: 14px;
+  padding-top: 10px;
+  border-top: 1px solid var(--border-soft);
+  font-size: 12px;
+  color: var(--muted);
+}
+.desk-command-keys kbd {
+  font: inherit;
+  color: var(--subtle);
+  background: var(--surface2);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  padding: 1px 4px;
+}
+.desk-command-keys span:last-child {
+  margin-left: auto;
+}
+:root[data-layout="desk"] .desk-command button:focus-visible {
+  outline-offset: -2px;
+}
+@media (max-width: 600px) {
+  .desk-layout .modal-backdrop:has(> .modal > .desk-command) {
+    --search-top: 12px;
+    padding-inline: 8px;
+  }
+  .desk-layout .modal:has(> .desk-command) > .modal-title {
+    padding: 10px 12px 0;
+  }
+  .desk-layout .modal-body.desk-command {
+    --search-row: 44px;
+    gap: 8px;
+    padding: 10px;
+  }
+  .desk-layout .desk-command .desk-search-input {
+    padding-inline: 8px;
+  }
+  :root[data-layout="desk"]
+    .desk-command
+    .desk-search-input
+    input[role="combobox"] {
+    font-size: 16px;
+  }
+  .desk-command-shortcuts {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .desk-command-filters {
+    display: grid;
+    grid-template-columns: repeat(6, minmax(0, 1fr));
+    gap: 2px;
+  }
+  .desk-command-filters button {
+    padding: 7px 0;
+  }
+  .desk-layout .desk-command .desk-option button[role="option"] {
+    padding-inline: 4px;
+    gap: 6px;
+  }
+  .desk-layout .desk-command .desk-command-shortcuts button[role="option"] {
+    padding-inline: 9px;
+  }
+  .desk-command .desk-option {
+    padding-right: 0;
+  }
+  .desk-command-code {
+    gap: 1px;
+  }
+  .desk-command-code code {
+    font-size: 12px;
+  }
+  .desk-command-keys {
+    gap: 8px;
+  }
+}
+@media (max-width: 430px) {
+  .desk-layout
+    .desk-command
+    .desk-option
+    button[role="option"]:has(.desk-command-match) {
+    display: grid;
+    grid-template-columns: max-content minmax(0, 1fr);
+    row-gap: 0;
+  }
+  .desk-command
+    .desk-option
+    button:has(.desk-command-match)
+    > span:first-child {
+    grid-row: span 2;
+  }
+  .desk-command-match {
+    grid-column: 2;
+    font-size: 11px;
+  }
+  .desk-command [role="listbox"] > .desk-option strong {
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+}
+@media (max-height: 600px) {
+  .desk-layout .modal-backdrop:has(> .modal > .desk-command) {
+    --search-top: 8px;
+  }
+  .desk-command-keys {
+    display: none;
+  }
+}
