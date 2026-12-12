@@ -5,6 +5,7 @@ export const CHART_PREFERENCES_KEY = "shixu-chart-preferences-v4";
 export const PREVIOUS_CHART_PREFERENCES_KEY = "shixu-chart-preferences-v3";
 export const EARLIER_CHART_PREFERENCES_KEY = "shixu-chart-preferences-v2";
 export const LEGACY_CHART_PREFERENCES_KEY = "shixu-chart-preferences-v1";
+export const COMPACT_MAS = [5, 10, 20, 60] as const;
 export const MA_WINDOWS = [5, 10, 20, 30, 60, 250] as const;
 export const CHART_INDICATOR_ORDER = [
   "volume",
@@ -204,12 +205,34 @@ export function effectiveChartBoll(
   return isIndex ? preferences.indexShowBoll : preferences.stockShowBoll;
 }
 
-export function parseChartPreferences(raw: string | null): ChartPreferences {
+function readChartPreferences(raw: string | null) {
+  let value;
   try {
-    return normalizeChartPreferences(raw ? JSON.parse(raw) : null);
+    value = raw ? JSON.parse(raw) : null;
   } catch {
-    return defaults();
+    value = null;
   }
+  const valid = [1, 2, 3, 4].includes(value?.version);
+  const preferences = normalizeChartPreferences(value);
+  // Older stores serialized every full chart default on unrelated changes.
+  // Only custom selections should override a compact chart's initial lines.
+  const selected = (key: "stockMas" | "indexMas") =>
+    valid &&
+    (preferences[key].join() !== defaults()[key].join() ||
+      (value[key + "Selected"] === true && Array.isArray(value[key])));
+  return {
+    preferences,
+    hasStockMas: selected("stockMas"),
+    hasIndexMas: selected("indexMas"),
+    hasStockPriceBasis:
+      valid && ["none", "forward"].includes(value.stockPriceBasis),
+    hasStockBoll: valid && typeof value.stockShowBoll === "boolean",
+    hasIndexBoll: valid && typeof value.indexShowBoll === "boolean",
+  };
+}
+
+export function parseChartPreferences(raw: string | null): ChartPreferences {
+  return readChartPreferences(raw).preferences;
 }
 
 /** Index point series never inherit a stock's adjustment model. */
@@ -221,10 +244,10 @@ export function effectiveChartPriceBasis(
 }
 
 export function createChartPreferenceStore(storage?: PreferenceStorage | null) {
-  let initial = defaults(),
+  let initial = readChartPreferences(null),
     persistent = !!storage;
   try {
-    initial = parseChartPreferences(
+    initial = readChartPreferences(
       storage?.getItem(CHART_PREFERENCES_KEY) ??
         storage?.getItem(PREVIOUS_CHART_PREFERENCES_KEY) ??
         storage?.getItem(EARLIER_CHART_PREFERENCES_KEY) ??
@@ -234,16 +257,38 @@ export function createChartPreferenceStore(storage?: PreferenceStorage | null) {
   } catch {
     persistent = false;
   }
-  let snapshot = { preferences: initial, persistent };
+  let snapshot = { ...initial, persistent };
   const listeners = new Set<() => void>();
-  function publish(preferences: ChartPreferences, nextPersistent: boolean) {
-    if (
-      JSON.stringify(snapshot.preferences) === JSON.stringify(preferences) &&
-      snapshot.persistent === nextPersistent
-    )
-      return;
-    snapshot = { preferences, persistent: nextPersistent };
+  function publish(next: typeof initial, nextPersistent: boolean) {
+    const updated = { ...next, persistent: nextPersistent };
+    if (JSON.stringify(snapshot) === JSON.stringify(updated)) return;
+    snapshot = updated;
     for (const listener of listeners) listener();
+  }
+  function save(next: typeof initial) {
+    // An unset option retains the default for the surface where it is
+    // displayed. Changing an unrelated line must not silently opt out.
+    let saved = false;
+    try {
+      if (storage) {
+        const value: Partial<ChartPreferences> & {
+          stockMasSelected?: true;
+          indexMasSelected?: true;
+        } = { ...next.preferences };
+        if (next.hasStockMas) value.stockMasSelected = true;
+        else delete value.stockMas;
+        if (next.hasIndexMas) value.indexMasSelected = true;
+        else delete value.indexMas;
+        if (!next.hasStockPriceBasis) delete value.stockPriceBasis;
+        if (!next.hasStockBoll) delete value.stockShowBoll;
+        if (!next.hasIndexBoll) delete value.indexShowBoll;
+        storage.setItem(CHART_PREFERENCES_KEY, JSON.stringify(value));
+        saved = true;
+      }
+    } catch {
+      // Browser privacy/quota failures keep the live preferences in memory.
+    }
+    publish(next, saved);
   }
   return {
     getSnapshot: () => snapshot,
@@ -259,32 +304,23 @@ export function createChartPreferenceStore(storage?: PreferenceStorage | null) {
         ...patch,
         version: 4,
       });
-      let saved = false;
-      try {
-        if (storage) {
-          storage.setItem(CHART_PREFERENCES_KEY, JSON.stringify(preferences));
-          saved = true;
-        }
-      } catch {
-        /* Browser privacy/quota failures keep this window's live preferences. */
-      }
-      publish(preferences, saved);
+      save({
+        preferences,
+        hasStockMas: snapshot.hasStockMas || Array.isArray(patch.stockMas),
+        hasIndexMas: snapshot.hasIndexMas || Array.isArray(patch.indexMas),
+        hasStockPriceBasis:
+          snapshot.hasStockPriceBasis ||
+          patch.stockPriceBasis === "none" ||
+          patch.stockPriceBasis === "forward",
+        hasStockBoll:
+          snapshot.hasStockBoll || typeof patch.stockShowBoll === "boolean",
+        hasIndexBoll:
+          snapshot.hasIndexBoll || typeof patch.indexShowBoll === "boolean",
+      });
     },
-    reset: () => {
-      const preferences = defaults();
-      let saved = false;
-      try {
-        if (storage) {
-          storage.setItem(CHART_PREFERENCES_KEY, JSON.stringify(preferences));
-          saved = true;
-        }
-      } catch {
-        /* Same in-memory fallback as direct toolbar changes. */
-      }
-      publish(preferences, saved);
-    },
+    reset: () => save(readChartPreferences(null)),
     receiveStorage: (raw: string | null) =>
-      publish(parseChartPreferences(raw), !!storage),
+      publish(readChartPreferences(raw), !!storage),
     receiveStorageEvent: (event: {
       key: string | null;
       newValue: string | null;
@@ -295,7 +331,7 @@ export function createChartPreferenceStore(storage?: PreferenceStorage | null) {
         (!event.storageArea || event.storageArea === storage)
       )
         publish(
-          parseChartPreferences(event.key === null ? null : event.newValue),
+          readChartPreferences(event.key === null ? null : event.newValue),
           !!storage,
         );
     },

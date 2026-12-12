@@ -200,12 +200,15 @@ def _rank_sample(ranked):
 
 
 def ranking_distribution(market, status, reference, day, ranked, *, connection_factory=None,
-                         include_latest_classification_reference=False):
+                         include_latest_classification_reference=False, include_all_memberships=False):
     """Return copied rank rows plus an independent, fixed pre-filter summary."""
     sample = _rank_sample(ranked)
-    seen = {row['instrument_id'] for row in sample}
+    # 搜索和全市场榜单需要对第 1000 名以后的股票使用同一份有日期的归属。
+    # 只扩展逐股归属的读取范围，分布和计数仍只取原榜前 1000 名。
+    classified = ranked if include_all_memberships else sample
+    seen = {row['instrument_id'] for row in classified}
     memberships, context = _memberships(
-        market, status, reference, day, sample, connection_factory,
+        market, status, reference, day, classified, connection_factory,
         include_latest_classification_reference=include_latest_classification_reference,
     )
     distribution = {'version': 'gainers-top1000-distribution-v1', 'date': day,

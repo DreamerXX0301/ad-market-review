@@ -14,7 +14,6 @@ from app.services import intraday_mainline_tracking as tracking
 from app.services import review_focus
 from app.services.noon_analysis import number
 
-SAMPLES = 3
 UNVERIFIED = (*review_focus.BAD_PROOF, HTTPException, sqlite3.Error)
 
 
@@ -79,7 +78,7 @@ def _seals(point, selected):
 
 
 def _structure(seals, exact, independent):
-    """Member breadth is distinct from independent participation. Count before truncating samples."""
+    """Member breadth is distinct from independent participation."""
     if not exact or any(s['height'] is None for s in seals.values()):
         return None
     heights = {code: stock['height'] for code, stock in seals.items()}
@@ -108,31 +107,28 @@ def _ladder(seals, exact, *, topic=None, round_id=None, independent=(), roles=()
         return _unknown('当档涨停池或报价覆盖不足', {'topic': topic, 'round_id': round_id})
     role_map = {role['instrument_id']: role for role in roles}
     grouped = defaultdict(list)
-    missing = 0
     for code, stock in seals.items():
-        if stock['height'] is None:
-            missing += 1
-            continue
         role = role_map.get(code, {})
-        grouped[stock['height']].append({**stock, 'core': bool(role.get('core')),
-                                        'leader': role.get('role') == 'leader',
-                                        'independent': code in independent})
+        row = {**stock, 'core': bool(role.get('core')), 'leader': role.get('role') == 'leader',
+               'independent': code in independent}
+        grouped[row.pop('height')].append(row)
+    # The original pool already bounds this read. Never recover a truncated
+    # tier from a different capture, an independent-response list or a quote.
+    for stocks in grouped.values():
+        stocks.sort(key=lambda s: (not s['core'], not s['leader'], s['first_time'] or '99:99', s['instrument_id']))
+    unranked = grouped.pop(None, [])
     levels = []
     for height, stocks in sorted(grouped.items(), reverse=True):
-        stocks.sort(key=lambda s: (not s['core'], not s['leader'], s['first_time'] or '99:99', s['instrument_id']))
-        samples = []
-        for stock in stocks[:SAMPLES]:
-            stock.pop('height')
-            samples.append(stock)
-        levels.append({'height': height, 'count': len(stocks), 'stocks': samples})
+        levels.append({'height': height, 'count': len(stocks), 'stocks': stocks})
     reason = None
     if not exact:
         reason = '当档涨停池或报价覆盖不足，仅列已核样本'
-    elif missing:
+    elif unranked:
         reason = '部分封板缺少连板高度'
     return {'topic': topic, 'round_id': round_id, 'state': 'partial' if reason else 'available',
             'reason': reason, 'levels': levels, 'highest': max(grouped, default=None),
-            'sealed_count': len(seals), 'unknown_count': missing if exact else None}
+            'sealed_count': len(seals), 'unknown_count': len(unranked) if exact else None,
+            'unranked': unranked}
 
 
 def _roster(catalog, key, day):
@@ -148,6 +144,29 @@ def _roster(catalog, key, day):
             or digest([basis, observed, members]) != topic['membership_sha256']):
         raise ValueError('归属原档待核')
     return topic, set(members)
+
+
+def frozen_topics(catalog, symbols, day):
+    """Share one dated index across the market, both positions and their evidence tables."""
+    if not symbols:
+        return []
+    result = []
+    for key, row in catalog.items():
+        try:
+            if symbols.isdisjoint(row['members']):
+                continue
+            topic, members = _roster(catalog, key, day)
+            name = topic['name']
+            if not isinstance(name, str) or not 0 < len(name.strip()) <= 100:
+                continue
+            result.append({'key': key, 'kind': topic['kind'], 'source': topic['source'],
+                           'name': name, 'code': topic['code'], 'membership_date': topic['membership_date'],
+                           'historical_membership': topic['historical_membership'],
+                           'symbols': sorted(members & symbols)})
+        except UNVERIFIED:
+            # A missing classification cannot invalidate an independently verified seal.
+            continue
+    return result
 
 
 def _bound_independent(item, topic, members, point):
@@ -199,7 +218,7 @@ def _broader(catalog, topic, members, day):
     return None
 
 
-def build(conn, frame, point, catalog, focus, selected):
+def build(conn, frame, point, catalog, focus, selected, *, named=()):
     """Reuse request-scoped observations. No later frame, price or role can fill a gap."""
     try:
         seals, exact = _seals(point, selected())
@@ -254,5 +273,7 @@ def build(conn, frame, point, catalog, focus, selected):
             pass  # A bad cross-reference cannot suppress the direct ladder.
         return result
 
-    return {'point': point, 'market': market, 'primary': side(focus.get('primary')),
+    return {'point': point, 'market': market,
+            'frozen_topics': frozen_topics(catalog, set(seals).union(named), point['date']),
+            'primary': side(focus.get('primary')),
             'challenger': side(focus.get('challenger'))}

@@ -270,6 +270,7 @@ def task_view(identifier: str, after_seq: int = 0, *, view='full', log_limit=100
             events = list(reversed(connection.execute("""SELECT * FROM job_event WHERE job_id=? AND seq>?
                 ORDER BY seq DESC LIMIT ?""", (identifier, after_seq, log_limit)).fetchall()))
             projection = {
+                'title': _task_title(row['kind'], parameters),
                 'log_count': connection.execute('SELECT count(*) FROM job_event WHERE job_id=?', (identifier,)).fetchone()[0],
                 'chain_logs': _chain_events(connection, identifier),
             }
@@ -334,6 +335,23 @@ def list_tasks(limit=50,summary=False):
     return {"items": [task_view(i) for i in ids], "total": total}
 
 
+def _task_title(kind, parameters):
+    operation = parameters.get('operation')
+    target = parameters.get('target_type')
+    preparing_price_baseline = operation == 'automatic_price_alert_check' and parameters.get('origin') == 'configuration'
+    return {
+        'initialise': '首次初始化', 'increment': '盘后增量', 'research': '个股研究',
+        'backtest': '策略回测', 'topic_init': '本地题材导入',
+        'topic_refresh': '新增题材同步' if parameters.get('scope') == 'catalog-additions-v1' else '题材库同步',
+        'tracking_review': '板块跟踪核对' if target == 'sector' else '个股跟踪核对',
+        'selection': '板块策略筛选' if target == 'sector' else '个股策略选股',
+        'source_check': {'sector_chart': '单板块历史K线', 'sector_charts': '板块K线尾部增量' if parameters.get('mode') == 'increment' else '全库板块历史K线',
+                         'market_supplement': '盘面补充', 'dragon_tiger':'龙虎榜补齐', 'local_storage_conversion':'本地存储升级', 'local_coverage_check':'本地数据核验','line_alert_check':'个股划线提醒核验','automatic_price_alert_check':'准备自动提醒参考位' if preparing_price_baseline else '自动量价提醒核验','listing_status_check':'上市身份核验','quote_gap_source_check':'报价缺口来源核验', 'strategy_batch': '板块策略批量筛选' if target == 'sector' else '个股策略批量选股',
+                         'strategy_batch_tracking': '板块命中自动入池' if target == 'sector' else '个股命中自动入池',
+                         'noon_snapshot': '午评快照采集', 'intraday_snapshot': '盘中快照采集', 'intraday_monitor': '关注池盘中监控', 'core_observation_sample': '核心分钟采样验证', 'core_observation_calendar': '准备今日核心验证日历', 'auction_snapshot': '盘前竞价终态采集'}.get(operation, '数据来源任务'),
+    }.get(kind, '后台任务')
+
+
 def _activity_view(connection, row, *, expand_batch=True, parameters=None):
     """Small display-only receipt; never serialize credentials or full event history."""
     item = dict(row)
@@ -353,17 +371,7 @@ def _activity_view(connection, row, *, expand_batch=True, parameters=None):
         strategy_name = strategy['name'] if strategy else None
     operation = parameters.get('operation')
     preparing_price_baseline = operation == 'automatic_price_alert_check' and parameters.get('origin') == 'configuration'
-    title = {
-        'initialise': '首次初始化', 'increment': '盘后增量', 'research': '个股研究',
-        'backtest': '策略回测', 'topic_init': '本地题材导入',
-        'topic_refresh': '新增题材同步' if parameters.get('scope') == 'catalog-additions-v1' else '题材库同步',
-        'tracking_review': '板块跟踪核对' if target == 'sector' else '个股跟踪核对',
-        'selection': '板块策略筛选' if target == 'sector' else '个股策略选股',
-        'source_check': {'sector_chart': '单板块历史K线', 'sector_charts': '板块K线尾部增量' if parameters.get('mode') == 'increment' else '全库板块历史K线',
-                         'market_supplement': '盘面补充', 'dragon_tiger':'龙虎榜补齐', 'local_storage_conversion':'本地存储升级', 'local_coverage_check':'本地数据核验','line_alert_check':'个股划线提醒核验','automatic_price_alert_check':'准备自动提醒参考位' if preparing_price_baseline else '自动量价提醒核验','listing_status_check':'上市身份核验','quote_gap_source_check':'报价缺口来源核验', 'strategy_batch': '板块策略批量筛选' if target == 'sector' else '个股策略批量选股',
-                         'strategy_batch_tracking': '板块命中自动入池' if target == 'sector' else '个股命中自动入池',
-                         'noon_snapshot': '午评快照采集', 'intraday_snapshot': '盘中快照采集', 'intraday_monitor': '关注池盘中监控', 'core_observation_sample': '核心分钟采样验证', 'core_observation_calendar': '准备今日核心验证日历', 'auction_snapshot': '盘前竞价终态采集'}.get(operation, '数据来源任务'),
-    }.get(item['kind'], '后台任务')
+    title = _task_title(item['kind'], parameters)
     # accepted_batches is a weighted percentage only after progress() reports.
     # A freshly started job with the schema default 0 has no measured progress.
     reported = item['accepted_batches'] > 0 or any(key in details for key in

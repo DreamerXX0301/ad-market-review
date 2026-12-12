@@ -4,6 +4,7 @@ import { createPortal } from "react-dom";
 import { Check, ChevronDown } from "lucide-react";
 import { useModalPortalOwner } from "./modalPortalOwner";
 import "./ChartControls.css";
+import "./ChartMas.css";
 
 export type ChartChoice = {
   value: string;
@@ -278,6 +279,11 @@ export function ChartToggle({
     <button
       type="button"
       className={`chart-option-toggle${checked ? " selected" : ""}`}
+      data-ma-window={
+        typeof label === "string" && /^MA[0-9]+$/.test(label)
+          ? label.slice(2)
+          : undefined
+      }
       aria-pressed={checked}
       title={title}
       style={

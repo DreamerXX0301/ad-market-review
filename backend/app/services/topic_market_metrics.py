@@ -96,8 +96,10 @@ def read_topic_market_metrics(as_of=None, range_start=None, snapshot_id=None, *,
     if snapshot_id is not None and snapshot_id != generation:
         fail(changed, 409)
     day_only = view == 'day'
-    if day_only and range_start is not None:
-        fail('当日预览只接受观察日，请通过完整行情查看日期区间')
+    if view not in ('day', '7d', 'full'):
+        fail('不支持的板块行情视图')
+    if view != 'full' and range_start is not None:
+        fail('当日和近七日视图只接受观察日，请通过完整行情查看日期区间')
     calendar = market.calendar()
     day, days = _session_range(calendar, status, as_of, range_start)
     supplement_head = _supplement_head()
@@ -107,12 +109,16 @@ def read_topic_market_metrics(as_of=None, range_start=None, snapshot_id=None, *,
     catalog, *_ = _catalog(market.reference())
     directory, identities = _bind_directory(_directory(), catalog)
     prices = index_metrics(market, status, calendar, day, range_start, identities,
-                           day_only=day_only) if identities else {}
+                           day_only=day_only, include_30d=view == 'full') if identities else {}
     limits = limit_metrics(market, status, days, identities) if identities else {}
     if get_market().status().get('snapshot_id') != generation or _supplement_head() != supplement_head:
         fail(changed, 409)
 
-    fields = DAY_FIELDS + (('daily_return_pending',) if day_only else PERIOD_FIELDS)
+    fields = DAY_FIELDS + {
+        'day': ('daily_return_pending',),
+        '7d': ('return_7d_pct',),
+        'full': PERIOD_FIELDS,
+    }[view]
     if range_start is not None:
         fields += RANGE_FIELDS
     for row in directory:
@@ -127,6 +133,6 @@ def read_topic_market_metrics(as_of=None, range_start=None, snapshot_id=None, *,
     result = {'date': day, 'snapshot_id': generation, 'range_start': range_start,
               'range_expected_days': len(days) if range_start is not None else None,
               'items': directory, 'total': len(directory)}
-    if day_only or revision is not None:
+    if view != 'full' or revision is not None:
         result['revision'] = read_revision
     return result

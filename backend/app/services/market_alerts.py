@@ -44,6 +44,8 @@ def list_alerts(as_of=None, limit=100, scope='all'):
                            *_source(automatic['items'], 'automatic_price_volume')])[:limit],
         **{key: manual.get(key, 0) + automatic.get(key, 0)
            for key in ('total', 'today_total', 'history_total', 'rules_total')},
+        'enabled_rules': {'manual_line': manual['rules_total'],
+                          'automatic_price_volume': automatic['rules_total']},
         'latest_check': manual['latest_check'] or automatic['latest_check'],
         'latest_checks': {'manual_line': manual['latest_check'],
                           'automatic_price_volume': automatic['latest_check']},

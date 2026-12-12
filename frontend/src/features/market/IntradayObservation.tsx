@@ -1,4 +1,11 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import RelatedTags from "../desk/RelatedTags";
+import { inDesk } from "../desk/navigation";
+import DeskObservation from "../desk/DeskObservation";
+import DeskCollection from "../desk/DeskCollection";
+import { stageHref, stageLabel, type Stage } from "../desk/navigation";
+import { Head, Note } from "../desk/Prototype";
+import { useContext, useEffect, useMemo, useRef, useState } from "react";
+import { DeskSlotContext } from "../desk/DeskSlotContext";
 import {
   Activity,
   Clock3,
@@ -11,7 +18,14 @@ import {
   TrendingUp,
 } from "lucide-react";
 import type { ReactNode } from "react";
-import { Empty, ErrorBox, Loading, Panel, Warning } from "../../components/UI";
+import {
+  Empty,
+  ErrorBox,
+  Loading,
+  Modal,
+  Panel,
+  Warning,
+} from "../../components/UI";
 import CopyStockCode from "../../components/CopyStockCode";
 import BriefCard from "./IntradayBriefCard";
 import IntradayPageNavigation from "./IntradayPageNavigation";
@@ -57,23 +71,8 @@ import { useHistoricalPrefetch } from "./useHistoricalPrefetch";
 import { reviewCapturePhase } from "./reviewCaptureWindow";
 import "./IntradayObservation.css";
 
-export function intradayTimelineSample(view: Row, sample: Row) {
-  if (
-    !Array.isArray(view.rotation_columns) ||
-    !Array.isArray(sample.rotation_rows)
-  )
-    return sample;
-  const { rotation_rows, ...header } = sample;
-  const rotation_sectors = rotation_rows.map((values: unknown[]) =>
-    Object.fromEntries(
-      view.rotation_columns.map((field: string, index: number) => [
-        field,
-        values[index],
-      ]),
-    ),
-  );
-  return { ...header, rotation_sectors };
-}
+import { intradayTimelineSample } from "./intradayTimelineSample";
+export { intradayTimelineSample };
 
 export function intradayBoundDetail(
   detail: Row | null | undefined,
@@ -1947,10 +1946,18 @@ export function Ranking({
                             </span>
                           )}
                         </div>
-                        <ThemeChips
-                          row={row}
-                          showMissing={compact && Array.isArray(row.themes)}
-                        />
+                        {!sector && memberScope && inDesk() ? (
+                          <RelatedTags
+                            row={row}
+                            date={memberScope.date}
+                            compact
+                          />
+                        ) : (
+                          <ThemeChips
+                            row={row}
+                            showMissing={compact && Array.isArray(row.themes)}
+                          />
+                        )}
                         {row.signals?.length > 0 && (
                           <small>{row.signals.join(" · ")}</small>
                         )}
@@ -3619,13 +3626,42 @@ export default function IntradayObservation({
   const pendingDrill = useRef<{ date: string; slot: string } | null>(null);
   const refreshedConflict = useRef<string | null>(null);
   const details = useRef<HTMLDivElement>(null);
+  const reportSlot = useContext(DeskSlotContext);
+  const [collection, setCollection] = useState(false);
+  const [anchorDetail, showAnchor] = useState<"summary" | "details" | null>(
+    null,
+  );
+  const intradaySlots = slots.filter(
+    (s) => !["auction", "noon", "close"].includes(s.key),
+  );
   const selectedSlot = intradaySelectedSlot(
     selected,
-    slots,
+    reportSlot && !selected && intradaySlots.length ? intradaySlots : slots,
     samples,
     view?.current_slot?.key,
   );
   const sample = samples.get(selectedSlot);
+  useEffect(() => {
+    setCollection(false);
+    setDeskDetail(null);
+    showAnchor(null);
+  }, [date, active]);
+  useEffect(() => {
+    showAnchor(null);
+  }, [selectedSlot]);
+  useEffect(() => {
+    if (active && reportSlot)
+      reportSlot({
+        date,
+        slot: selectedSlot,
+        showStatus: () => setCollection(true),
+        verified: Boolean(
+          sample?.id &&
+          (sample.date ?? sample.trade_date) === date &&
+          sample.slot === selectedSlot,
+        ),
+      });
+  }, [active, date, selectedSlot, sample?.id, reportSlot]);
   const timelineRead = view?.view === "timeline";
   const initialDetail = intradayBoundDetail(view?.initial_slot, date, sample);
   const slotPath =
@@ -3705,6 +3741,12 @@ export default function IntradayObservation({
     }
     if (!slots.some((item) => item.key === slot)) return;
     setMainlineOrigin(origin ?? null);
+    if (reportSlot && selectedSlot === slot && snapshot) {
+      setRotationBoard(board);
+      if (slot === "close") showAnchor("details");
+      else setDeskDetail({ slot, key: "archive", more: true });
+      return;
+    }
     if (
       !origin &&
       selectedSlot === slot &&
@@ -3717,6 +3759,7 @@ export default function IntradayObservation({
     pendingDrill.current = { date, slot };
     setSelected(slot);
     setRotationBoard(board);
+    if (reportSlot) setDeskDetail({ slot, key: "archive", more: true });
   }
   function selectSlot(slot: string, focusMainline = false) {
     const linked = readObservationSlot(date);
@@ -3733,6 +3776,7 @@ export default function IntradayObservation({
     setMainlineOrigin(null);
     setSelected(slot);
     setRotationBoard(undefined);
+    if (reportSlot && slot !== selectedSlot) setDeskDetail(null);
     if (focusMainline && slot !== selectedSlot) {
       mainlineHeading.current?.focus({ preventScroll: true });
       mainlineHeading.current?.scrollIntoView({
@@ -3823,6 +3867,127 @@ export default function IntradayObservation({
   const selectedLabel =
     sample?.label || sample?.slot_label || selectedWindow?.label;
   const pulse = sample?.market_pulse;
+  const [deskDetail, setDeskDetail] = useState<{
+    slot: string;
+    key: string;
+    more?: boolean;
+  } | null>(null);
+  const deskSlot =
+    !!reportSlot && !!sample && !["auction", "close"].includes(selectedSlot);
+  const detail =
+    deskSlot && deskDetail && deskDetail.slot === selectedSlot
+      ? deskDetail.key
+      : null;
+  const showDetail = (key: string) =>
+    setDeskDetail({ slot: selectedSlot, key });
+  const sheetError =
+    slotRead.error ||
+    (!snapshot && slotRead.data ? "快照身份与本档不一致。" : "");
+  const mainline = (
+    <IntradayMainline
+      renderDesk={
+        deskSlot
+          ? (frame) => (
+              <DeskObservation
+                key={selectedSlot + sample?.id}
+                frame={frame}
+                samples={samples}
+                slot={selectedSlot}
+                date={date}
+                snapshot={sample}
+                evidence={snapshot}
+                evidenceError={sheetError}
+                onStock={openStock}
+                canClose={!!closingDate}
+                detail={showDetail}
+                warning={partialNote || undefined}
+                sheet={
+                  detail
+                    ? {
+                        kind: detail,
+                        choose: showDetail,
+                        close: () => setDeskDetail(null),
+                        snapshot,
+                        brief,
+                        error: sheetError,
+                        reload: refresh,
+                        advanced: moreEvidence,
+                        startExpanded: deskDetail?.more,
+                        visit: snapshot?.strength_coverage
+                          ? (code) => selectDirection(selectedSlot, code)
+                          : undefined,
+                      }
+                    : undefined
+                }
+              />
+            )
+          : undefined
+      }
+      date={date}
+      today={today}
+      slot={view ? selectedSlot : undefined}
+      snapshotId={sample?.id}
+      refresh={mainlineRefresh}
+      followLive={!!view && !result.error && selected === null}
+      restDay={selectedPhase === "non_trading" || selectedPhase === "weekend"}
+      headingRef={mainlineHeading}
+      slotOptions={slots.map((slot) => ({
+        key: slot.key,
+        label: `${slot.start} ${samples.get(slot.key)?.label || slot.label}${samples.has(slot.key) ? "" : " · 暂无快照"}`,
+      }))}
+      onSlot={selectSlot}
+      onBoard={selectDirection}
+      onStock={
+        onStock
+          ? (id, point) =>
+              onStock(id, {
+                date: point.date,
+                slot: point.slot,
+                snapshotId: point.snapshot_id,
+                retainObservation: true,
+              })
+          : undefined
+      }
+    />
+  );
+  const timeline = (
+    <div className="intraday-timeline" role="group" aria-label="盘中观察时段">
+      {slots.map((slot) => {
+        const item = samples.get(slot.key);
+        const current = view?.current_slot?.key === slot.key;
+        const pendingCapture = running && job?.parameters?.slot === slot.key;
+        const phase = intradayWindowPhase(view, date, slot);
+        const status = item
+          ? item.quality === "partial"
+            ? "部分留存"
+            : "已留存"
+          : pendingCapture
+            ? "采集中"
+            : current && phase !== "non_trading"
+              ? "采集窗口"
+              : (emptySlotLabels[phase] ??
+                (slot.key === "close" && !historical ? "等待发布" : "未留存"));
+        return (
+          <button
+            key={slot.key}
+            className="intraday-slot"
+            data-current={current}
+            data-available={!!item}
+            title={partialSnapshotNote(item) || undefined}
+            aria-pressed={selectedSlot === slot.key}
+            onClick={() => selectSlot(slot.key, true)}
+          >
+            <time>{slot.start}</time>
+            <span>{item?.label || slot.label}</span>
+            <small>
+              {status}
+              {slot.legacy ? " · 旧窗口" : ""}
+            </small>
+          </button>
+        );
+      })}
+    </div>
+  );
   const mainlineReturn = mainlineOrigin && snapshot && (
     <button
       ref={returnToMainline}
@@ -3840,10 +4005,250 @@ export default function IntradayObservation({
       返回主线方向
     </button>
   );
+  const extraContent = !snapshot ? null : detail === "brief" && brief ? (
+    <BriefCard
+      brief={brief}
+      selectedSlot={selectedSlot}
+      onSelectDirection={selectDirection}
+    />
+  ) : detail === "change" &&
+    snapshot.board_changes?.baseline_slot &&
+    Object.values(snapshot.board_changes.groups || {}).some(
+      (v: any) => v?.count != null,
+    ) ? (
+    <IntradayBoardChanges
+      key={snapshot.id}
+      snapshot={snapshot}
+      onStock={openStock}
+    />
+  ) : detail === "ladder" && snapshot.ladder?.groups?.length ? (
+    <LadderCard ladder={snapshot.ladder} onStock={openStock} />
+  ) : detail === "broken" && snapshot.ladder?.broken_board?.items?.length ? (
+    <BrokenBoardDetails
+      pool={snapshot.ladder.broken_board}
+      onStock={openStock}
+    />
+  ) : detail === "relay" &&
+    snapshot.relay_feedback?.prior_session?.items?.length ? (
+    <PriorSessionCard
+      prior={snapshot.relay_feedback.prior_session}
+      priorBroken={snapshot.relay_feedback.prior_broken_session}
+      onStock={openStock}
+    />
+  ) : detail === "archive" && snapshot.strength_coverage ? (
+    <StrengthView
+      key={snapshot.id + (rotationBoard || "")}
+      snapshot={snapshot}
+      onStock={openStock}
+      requestedBoard={rotationBoard}
+      historyScope={historyScope}
+      mainlineReturn={mainlineReturn}
+    />
+  ) : detail === "rotation" &&
+    slots.filter(
+      (s) =>
+        samples.has(s.key) &&
+        s.start <= selectedWindow?.start &&
+        !["auction", "close"].includes(s.key),
+    ).length >= 2 ? (
+    <Rotation
+      key={date + selectedSlot}
+      stages={slots.filter((s) => s.start <= selectedWindow?.start)}
+      samples={samples}
+      activeStage={selectedSlot}
+      onSelect={selectDirection}
+    />
+  ) : null;
+  const moreEvidence = extraContent ? (
+    <div className="intraday-stage-details" ref={details} tabIndex={-1}>
+      {extraContent}
+    </div>
+  ) : undefined;
+  if (reportSlot)
+    return (
+      <div className="desk-pulse">
+        {view?.preview_notice && <Warning>{view.preview_notice}</Warning>}
+        {error && <ErrorBox message={error} />}
+        {result.error && <ErrorBox message={result.error} retry={reload} />}
+        {job?.error_summary && !running && (
+          <Warning>{job.error_summary}</Warning>
+        )}
+        {sheetError && <ErrorBox message={sheetError} retry={refresh} />}
+        {deskSlot ? (
+          mainline
+        ) : sample ? (
+          <>
+            <div className="ui-view">
+              <section className="card">
+                <Head
+                  title={stageLabel(selectedSlot) + "留档"}
+                  side={<span className="tag">{date}</span>}
+                >
+                  <div className="wrap">
+                    {brief && (
+                      <button
+                        className="btn small"
+                        type="button"
+                        onClick={() => showAnchor("summary")}
+                      >
+                        累计简报
+                      </button>
+                    )}
+                    {anchor && (
+                      <button
+                        className="btn small"
+                        type="button"
+                        onClick={() => showAnchor("details")}
+                      >
+                        留档明细
+                      </button>
+                    )}
+                    <a
+                      className="btn small"
+                      href={stageHref(date, selectedSlot as Stage)}
+                    >
+                      回到{selectedSlot === "close" ? "复盘台" : "竞价"}
+                      <ArrowUpRight size={14} />
+                    </a>
+                  </div>
+                </Head>
+              </section>
+            </div>
+            {mainline}
+            {active && anchorDetail && (
+              <Modal
+                title={
+                  stageLabel(selectedSlot) +
+                  (anchorDetail === "summary" ? "累计简报" : "留档明细") +
+                  " · " +
+                  date
+                }
+                wide
+                escapeUnderStock
+                onClose={() => showAnchor(null)}
+              >
+                <div
+                  className="modal-body intraday-stage-details"
+                  ref={details}
+                >
+                  {anchorDetail === "summary" && brief ? (
+                    <BriefCard
+                      brief={brief}
+                      selectedSlot={selectedSlot}
+                      onSelectDirection={selectDirection}
+                    />
+                  ) : anchor ? (
+                    <AnchorDetails
+                      key={anchor.id + rotationBoard}
+                      snapshot={anchor}
+                      requestedBoard={rotationBoard}
+                      onStock={openStock}
+                      historyScope={historyScope}
+                      mainlineReturn={mainlineReturn}
+                    />
+                  ) : (
+                    <p>此档明细待核。</p>
+                  )}
+                </div>
+              </Modal>
+            )}
+          </>
+        ) : result.loading && !view ? (
+          <Loading />
+        ) : (
+          <div className="ui-view" data-ui-page="intraday">
+            <section className="card">
+              <Head
+                title={
+                  selectedSlot
+                    ? stageLabel(selectedSlot) + " 暂无快照"
+                    : "盘中观察"
+                }
+              >
+                <button
+                  type="button"
+                  className="btn small"
+                  onClick={() => setCollection(true)}
+                >
+                  各档状态与留存时间
+                </button>
+              </Head>
+              <div className="pad stack">
+                <Note>
+                  {emptyDetailByPhase[selectedPhase] ||
+                    view?.reason ||
+                    "所选时点没有留存快照，其他时点的行情不能替代。"}
+                </Note>
+                <div className="wrap">
+                  {slots
+                    .filter((s) => samples.has(s.key))
+                    .map((s) => (
+                      <a
+                        key={s.key}
+                        className="btn small"
+                        href={stageHref(date, s.key as Stage)}
+                      >
+                        查看 {s.start} {s.label}
+                      </a>
+                    ))}
+                  {view?.latest_observed_date && (
+                    <a
+                      className="btn"
+                      href={"#intraday?date=" + view.latest_observed_date}
+                    >
+                      查看最近留存盘中观察 {view.latest_observed_date}
+                    </a>
+                  )}
+                </div>
+              </div>
+            </section>
+          </div>
+        )}
+        {active && collection && (
+          <DeskCollection
+            date={date}
+            view={view}
+            slot={selectedSlot}
+            busy={running}
+            submitting={pending || !!submitted}
+            reload={refresh}
+            close={() => setCollection(false)}
+            select={selectSlot}
+            reset={onResetDate}
+            canReset={!!today && (historical || dateFixed)}
+            capture={capture}
+            entries={slots.map((s) => {
+              const r = samples.get(s.key);
+              const phase = intradayWindowPhase(view, date, s);
+              return {
+                key: s.key,
+                start: s.start,
+                label: r?.label || s.label,
+                status:
+                  (r
+                    ? r.quality === "partial"
+                      ? "部分留存"
+                      : "已留存"
+                    : running && job?.parameters?.slot === s.key
+                      ? "采集中"
+                      : view?.current_slot?.key === s.key &&
+                          phase !== "non_trading"
+                        ? "采集窗口"
+                        : emptySlotLabels[phase] || "未留存") +
+                  (s.legacy ? " · 旧窗口" : ""),
+                at: r?.collected_end_at,
+                quality: r?.quality,
+                reason: partialSnapshotNote(r) || undefined,
+              };
+            })}
+          />
+        )}
+      </div>
+    );
   return (
     <div className="intraday-workbench">
       <section className="panel intraday-header" aria-label="盘中观察">
-        <div className="intraday-hero">
+        <div className="intraday-hero" data-desk-section="盘中采集与状态">
           <div className="intraday-hero-meta" role="status">
             {date && (
               <time className="intraday-active-date" dateTime={date}>
@@ -3911,80 +4316,8 @@ export default function IntradayObservation({
         {job?.error_summary && !running && (
           <Warning>{job.error_summary}</Warning>
         )}
-        <IntradayMainline
-          date={date}
-          today={today}
-          slot={view ? selectedSlot : undefined}
-          snapshotId={sample?.id}
-          refresh={mainlineRefresh}
-          followLive={!!view && !result.error && selected === null}
-          restDay={
-            selectedPhase === "non_trading" || selectedPhase === "weekend"
-          }
-          headingRef={mainlineHeading}
-          slotOptions={slots.map((slot) => ({
-            key: slot.key,
-            label: `${slot.start} ${samples.get(slot.key)?.label || slot.label}${samples.has(slot.key) ? "" : " · 暂无快照"}`,
-          }))}
-          onSlot={selectSlot}
-          onBoard={selectDirection}
-          onStock={
-            onStock
-              ? (id, point) =>
-                  onStock(id, {
-                    date: point.date,
-                    slot: point.slot,
-                    snapshotId: point.snapshot_id,
-                    retainObservation: true,
-                  })
-              : undefined
-          }
-        />
-        {slots.length > 0 && (
-          <div
-            className="intraday-timeline"
-            role="group"
-            aria-label="盘中观察时段"
-          >
-            {slots.map((slot) => {
-              const item = samples.get(slot.key);
-              const current = view?.current_slot?.key === slot.key;
-              const pendingCapture =
-                running && job?.parameters?.slot === slot.key;
-              const phase = intradayWindowPhase(view, date, slot);
-              const status = item
-                ? item.quality === "partial"
-                  ? "部分留存"
-                  : "已留存"
-                : pendingCapture
-                  ? "采集中"
-                  : current && phase !== "non_trading"
-                    ? "采集窗口"
-                    : (emptySlotLabels[phase] ??
-                      (slot.key === "close" && !historical
-                        ? "等待发布"
-                        : "未留存"));
-              return (
-                <button
-                  key={slot.key}
-                  className="intraday-slot"
-                  data-current={current}
-                  data-available={!!item}
-                  title={partialSnapshotNote(item) || undefined}
-                  aria-pressed={selectedSlot === slot.key}
-                  onClick={() => selectSlot(slot.key, true)}
-                >
-                  <time>{slot.start}</time>
-                  <span>{item?.label || slot.label}</span>
-                  <small>
-                    {status}
-                    {slot.legacy ? " · 旧窗口" : ""}
-                  </small>
-                </button>
-              );
-            })}
-          </div>
-        )}
+        {mainline}
+        {slots.length > 0 && timeline}
         {(pulse?.breadth || pulse?.turnover) && (
           <div className="intraday-quick-read" aria-label="所选时段市场读数">
             <strong>本档市场</strong>
@@ -4002,7 +4335,7 @@ export default function IntradayObservation({
             )}
           </div>
         )}
-        {partialNote && (
+        {partialNote && !deskSlot && (
           <div className="intraday-coverage-note" role="status">
             <strong>部分留存</strong>
             <span>{partialNote}</span>

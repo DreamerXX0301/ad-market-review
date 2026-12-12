@@ -30,6 +30,7 @@ export function useChartAnnotations(
   data: Row | null,
   enabled: boolean,
   initiallyOpen = false,
+  quietByDefault = false,
 ) {
   const path = enabled
     ? `/instruments/${encodeURIComponent(instrumentId)}/annotations`
@@ -43,7 +44,7 @@ export function useChartAnnotations(
   const toast = useToast();
   const membership = useWatchlistMembership(enabled && !isIndex);
   const defaults = (type: ChartLineType = "support") =>
-    isIndex ? quietLineSettings(type) : newLineSettings(type);
+    isIndex || quietByDefault ? quietLineSettings(type) : newLineSettings(type);
   const [open, setOpen] = useState(initiallyOpen),
     [drawing, setDrawing] = useState(false),
     [show, setShow] = useState(true),
@@ -72,7 +73,7 @@ export function useChartAnnotations(
   useEffect(() => {
     if (!drawing) return;
     const cancel = (event: KeyboardEvent) => {
-      if (event.key === "Escape") {
+      if (event.key === "Escape" && !document.querySelector(".desk-bell")) {
         event.preventDefault();
         event.stopImmediatePropagation();
         setDrawing(false);
@@ -139,7 +140,7 @@ export function useChartAnnotations(
     if (!enabled || !scope || busy || !Number.isFinite(value) || value <= 0)
       return;
     setPrice(String(Number(value.toFixed(4))));
-    setEditing(null);
+    if (!quietByDefault) setEditing(null);
     setDrawing(false);
     setOpen(true);
   };
@@ -162,6 +163,7 @@ export function useChartAnnotations(
         setSettings(defaults());
         setColor(defaultLineColor("support"));
         toast(message);
+        return true;
       }
     } catch (error) {
       if (currentContext.current === requestContext)
@@ -179,7 +181,7 @@ export function useChartAnnotations(
     }
     if (!path || !scope) return;
     const rules = savedLineSettings(settings);
-    void mutate(
+    return mutate(
       () =>
         editing
           ? patch(`${path}/${encodeURIComponent(editing.annotation_id)}`, {
@@ -213,7 +215,7 @@ export function useChartAnnotations(
           .filter((item: Row) => !item.saved)
           .map((item: Row) => item.candidate_id),
       );
-      setShow(true);
+      if (!quietByDefault) setShow(true);
     } catch (error) {
       if (currentContext.current === requestContext)
         setError((error as Error).message);
@@ -225,7 +227,7 @@ export function useChartAnnotations(
   const saveLevels = () => {
     if (!path || !preview || !selectedCandidates.length) return;
     const requestContext = context;
-    void mutate(async () => {
+    return mutate(async () => {
       await post(`${path}/recommendations/save`, {
         parameters: preview.parameters,
         preview_id: preview.preview_id,
@@ -261,6 +263,7 @@ export function useChartAnnotations(
     setEditing,
     busy,
     error,
+    setError,
     result,
     lines,
     views,
@@ -303,17 +306,18 @@ export function ChartAnnotationButton({
   );
 }
 
+export type AnnotationPanelProps = {
+  state: AnnotationController;
+  displayedIds?: ReadonlySet<string>;
+  onDisplayChange?: (annotationId: string, visible: boolean) => void;
+  onDisplayAllChange?: (visible: boolean) => void;
+};
 export function ChartAnnotationPanel({
   state,
   displayedIds,
   onDisplayChange,
   onDisplayAllChange,
-}: {
-  state: AnnotationController;
-  displayedIds?: ReadonlySet<string>;
-  onDisplayChange?: (annotationId: string, visible: boolean) => void;
-  onDisplayAllChange?: (visible: boolean) => void;
-}) {
+}: AnnotationPanelProps) {
   const typeGroup = useId();
   const priceInput = useRef<HTMLInputElement>(null);
   if (!state.enabled || !state.open) return null;

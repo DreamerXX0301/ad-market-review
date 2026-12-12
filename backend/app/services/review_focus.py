@@ -13,42 +13,10 @@ ROLES = ('leader', 'early', 'late', 'capacity')
 BAD_PROOF = (KeyError, TypeError, ValueError, OSError, EOFError, IndexError, AttributeError, ArithmeticError, ZlibError)
 
 
-def _close(frame, body):
-    point = body['point']
-    source = body['source']
-    binding = source['close']
-    known = sources.local_time(point['available_at'])
-    return (frame['ordinal'] == sources.SLOTS.index('close')
-            and binding['slot'] == point['slot'] == frame['slot'] == 'close'
-            and frame['trade_date'] == point['date'] == binding['date'] == known.date().isoformat()
-            and frame['source_id'] == point['snapshot_id'] == binding['snapshot_id']
-            and sources.local_time(point['observed_at']) == sources.closing(point['date']) <= known
-            and source['sql_sha256'] == frame['source_sha256']
-            and binding['content_sha256'] == source['sha256'])
-
-
 def _matches(item, compact):
     return (archive._basis_compatible(compact, item['topic'])
             and all(compact['observation'][k] == item['observation'][k]
                     for k in ('at', 'strong', 'independent', 'breadth_excess', 'median_excess')))
-
-
-def _previous_lead(conn, body, point, lookup):
-    # Use exactly the tracking ranking, without loading representatives, related
-    # sources or the intraday slot comparison just to recover the first place.
-    frame, signals = v2._previous_close(conn, body, point)
-    if frame is None:
-        return None, None, {}
-    saved, origin = archive._frame_point(frame)
-    if not _close(frame, saved):
-        return None, None, {}
-    current = v2._rows(conn, frame)
-    if len(current) != saved['coverage'].get('tracked', len(current)):
-        return None, None, {}
-    history = v2._history(conn, frame, saved, origin, current, {})
-    prior, earlier = v2._previous_close(conn, saved, origin)
-    ranked = v2._tracking_rows(conn, current, history, prior, earlier, origin, lookup)
-    return origin, ranked[0]['item'] if ranked else None, signals
 
 
 def _metric(item):
@@ -224,7 +192,7 @@ def _position(conn, item, point, rank, selection, eligible, continuation, lookup
     return row
 
 
-def _project(conn, frame, body, ranking):
+def _project(conn, frame, body, ranking, previous_ranking=None):
     result = _blank()
     point = body['point']
 
@@ -242,7 +210,10 @@ def _project(conn, frame, body, ranking):
     # ranking or promote the previous day's leader ahead of today's close.
     if closing:
         try:
-            origin, old, signals = _previous_lead(conn, body, point, lookup)
+            prior = previous_ranking() if previous_ranking else v2.prior_ranking(conn, body)
+            origin = prior.body['point'] if prior else None
+            old = prior.selected[0]['item'] if prior and prior.selected else None
+            signals = prior.signals if prior else {}
         except BAD_PROOF:
             origin, old, signals = None, None, {}
         result['previous_at'] = origin
@@ -337,7 +308,7 @@ def build_slot(conn, frame, body) -> dict:
         return _blank('unknown', '本档方向或原档身份未通过核验')
 
 
-def build(conn, frame, body, tracking) -> dict:
+def build(conn, frame, body, tracking, previous_ranking=None) -> dict:
     """Project only the selected published close in the caller's read transaction."""
     try:
         point = body['point']
@@ -345,8 +316,8 @@ def build(conn, frame, body, tracking) -> dict:
             return _blank('pending', '等待所选交易日正式收盘档')
         if not v2._covered(body):
             return _blank('unknown', body.get('reason') or '收盘量价覆盖待核')
-        if not _close(frame, body):
+        if not v2.verified_close(frame, body):
             return _blank('unknown', '正式收盘来源或时点不符')
-        return _project(conn, frame, body, tracking['items'])
+        return _project(conn, frame, body, tracking['items'], previous_ranking)
     except BAD_PROOF:
         return _blank('unknown', '收盘方向或原档身份未通过核验')

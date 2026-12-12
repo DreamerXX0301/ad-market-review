@@ -1,7 +1,5 @@
 import assert from "node:assert/strict";
 import { build } from "vite";
-import { createRequire } from "node:module";
-import { pathToFileURL } from "node:url";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 
@@ -16,11 +14,10 @@ const output = await build({ configFile: false, root, logLevel: "silent",
       return "export function usePageActive(){return true;} export function api(){throw Error('render does not submit or collect');} export function useApi(path){globalThis.__closePaths.push(path);return {data:path?.includes('/items?')?globalThis.__closeItems:globalThis.__closeView,loading:false,error:null,reload(){}};}";
     },
   }],
-  build: { write: false, ssr: new URL("./NoonCloseReview.tsx", import.meta.url).pathname, minify: false },
+  build: { rolldownOptions: { output: { codeSplitting: false } }, write: false, ssr: new URL("./NoonCloseReview.tsx", import.meta.url).pathname, minify: false },
 });
 const entry = output.output.find(item => item.type === "chunk" && item.isEntry);
-const require = createRequire(import.meta.url);
-const code = entry.code.replace(/from "([^".][^"]*)"/g, (_, id) => "from " + JSON.stringify(pathToFileURL(require.resolve(id)).href));
+const code = entry.code.replace(/from "([^".][^"]*)"/g, (_, id) => "from " + JSON.stringify(import.meta.resolve(id)));
 const { default: CloseReview, CloseRowsTable, CloseMetricStrip, CloseObservation } = await import("data:text/javascript;base64," + Buffer.from(code).toString("base64"));
 const day = "2026-10-28";
 const row = { instrument_id: "000001.SZ", name: "合成核验股", board: "main", previous_board_count: 4, final_board_count: null,

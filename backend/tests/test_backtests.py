@@ -219,6 +219,22 @@ def creation_context(tmp_path,monkeypatch):
     return store,{'strategy_id':'fixture-a','start_date':cal[-20],'end_date':cal[-1],'request_key':'fixture-click'}
 
 
+def test_preflight_matches_submitted_exit_average(creation_context):
+    from app.routers.backtests import availability as preflight
+    from fastapi import HTTPException
+    store,payload=creation_context
+    normal=preflight(payload)
+    assert normal['exit_ma']==0 and normal['min_sessions']==10
+    checked=preflight({**payload,'exit_ma':60})
+    assert checked['available'] and checked['min_date']==CalendarOnly().calendar()[60]>normal['min_date']
+    long={**payload,'exit_ma':250}
+    assert not preflight(long)['available']
+    with pytest.raises(ValueError,match='预热'):store.create_backtest(long)
+    for invalid in [True,17,5.1,None]:
+        with pytest.raises(HTTPException) as exc:preflight({**payload,'exit_ma':invalid})
+        assert exc.value.status_code==422
+
+
 def test_unsupported_universe_does_not_create_a_backtest_job(creation_context,monkeypatch):
     from app.core import connect
     store,payload=creation_context
@@ -229,6 +245,21 @@ def test_unsupported_universe_does_not_create_a_backtest_job(creation_context,mo
     with connect() as c:
         assert c.execute("SELECT count(*) FROM job WHERE kind='backtest'").fetchone()[0]==0
         assert c.execute('SELECT count(*) FROM backtest_run').fetchone()[0]==0
+
+
+def test_backtest_detail_has_frozen_bounds_and_actual_job_progress(creation_context):
+    from app.core import connect
+    store,payload=creation_context
+    item=store.create_backtest({**payload,'exit_ma':60})
+    detail=store.get_backtest(item['backtest_id'])
+    assert detail['range_acceptance']['calendar_sessions']==20
+    assert detail['warmup_contract']=={'bars':60,'period':'D'}
+    assert detail['strategy_snapshot']['version']==1
+    assert detail['task_phase']=='等待回测'
+    with connect() as c:
+        c.execute("UPDATE job SET phase='预热',accepted_batches=15 WHERE job_id=?",(detail['job_id'],))
+    assert store.get_backtest(item['backtest_id'])['task_percent']==15
+    assert 'strategy_snapshot' not in store.list_backtests()['items'][0]
 
 
 def test_all_missing_listing_dates_refuse_job_creation_without_equity(creation_context,monkeypatch):

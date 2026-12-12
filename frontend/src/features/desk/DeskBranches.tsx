@@ -1,0 +1,333 @@
+/** 34-themes. Counts, stock moves and shares always belong to the same saved point. */
+import ReplayLink from "./DeskReplay";
+import { useState, type ReactNode } from "react";
+import { ArrowRight, ArrowUpRight, CalendarRange } from "lucide-react";
+import { Modal } from "../../components/UI";
+import { amount, integer, num } from "../../lib/format";
+import type { ThemeData } from "../market/ReviewThemes";
+import { Change, Fold, Metrics, Note, DialogFoot } from "./Prototype";
+import { stageLabel } from "./navigation";
+
+type Row = ThemeData["items"][number];
+type Branch = Row["branches"][number];
+type Stock = Row["dropped"][number];
+const tall = (n: number | null) => (n ? integer(n) + " 板" : "—");
+const share = (v: number) => (Number.isFinite(v) ? num(v, 1) + "%" : "—");
+function Unsealed({ stock: s }: { stock: Stock }) {
+  return (
+    <span className="wrap">
+      {s.state === "limit_down" ? (
+        <b className="dn">跌停</b>
+      ) : s.change_pct != null && s.change_pct <= -5 ? (
+        <b className="tag amber">大跌</b>
+      ) : null}
+      <Change value={s.change_pct} />
+      {s.state === "unknown" && <small>状态待核</small>}
+    </span>
+  );
+}
+
+export default function DeskBranches({
+  data,
+  selected,
+  change,
+  history,
+  onStock,
+  replay,
+  alternatives,
+}: {
+  data?: ThemeData | null;
+  selected?: string;
+  change: (k: string) => void;
+  history: (k: string) => void;
+  onStock?: (code: string) => void;
+  replay?: boolean;
+  alternatives?: ReactNode;
+}) {
+  const [detail, inspect] = useState<{ stock: Stock; branch?: Branch }>();
+  const r = data?.items.find((t) => t.key === selected) || data?.items[0];
+  if (!data || data.state !== "available" || !r)
+    return (
+      <div className="ui-view">
+        <div className="stack">
+          <Note warm>
+            {data?.reason || "本档缺少匹配的题材证据，不改用其他时点。"}
+          </Note>
+          {alternatives}
+          {data && data.state === "empty" && (
+            <button className="btn" onClick={() => history("")}>
+              跨日演变
+            </button>
+          )}
+        </div>
+      </div>
+    );
+  const { point } = data,
+    intraday = point.slot !== "close",
+    prev = r.prior != null ? data.previous : null;
+  const peak = Math.max(1, ...r.branches.map((x) => x.sealed)),
+    t = r.turnover;
+  function stockRow(s: Stock, b?: Branch) {
+    const promo =
+      b &&
+      prev?.slot === "close" &&
+      prev.date < point.date &&
+      b.prior != null &&
+      s.prior_height != null &&
+      s.prior_height > 0 &&
+      s.height === s.prior_height + 1;
+    return (
+      <div className="spread" key={s.instrument_id}>
+        <div className="wrap">
+          {intraday || onStock ? (
+            <button
+              type="button"
+              className="link ink"
+              aria-label={s.name + (intraday ? " 查看本档" : " 查看收盘资料")}
+              onClick={() =>
+                intraday
+                  ? inspect({ stock: s, branch: b })
+                  : onStock?.(s.instrument_id)
+              }
+            >
+              {s.name}
+              <ArrowUpRight size={13} />
+            </button>
+          ) : (
+            s.name
+          )}
+          {promo && (
+            <span className="tag amber">{intraday ? "暂晋级" : "晋级"}</span>
+          )}
+        </div>
+        <span className="wrap">
+          {b ? tall(s.height) : "原 " + tall(s.prior_height)}　
+          {b ? <Change value={s.change_pct} /> : <Unsealed stock={s} />}
+        </span>
+      </div>
+    );
+  }
+  return (
+    <div className="ui-view" data-ui-page="branches">
+      <div className="stack">
+        <div className="spread">
+          <strong>
+            {point.date}　{stageLabel(point.slot)}
+          </strong>
+          <span className="meta">
+            可知于 {point.available_at?.slice(11, 19) || "待核"}　·　
+            {replay ? "事后回放" : "原档留存"}
+          </span>
+        </div>
+        <div className="dialognav" role="group" aria-label="题材">
+          {data.items.map((v) => (
+            <button
+              className={"pill" + (v.key === r.key ? " on" : "")}
+              type="button"
+              key={v.key}
+              aria-pressed={v.key === r.key}
+              onClick={() => change(v.key)}
+            >
+              {v.name}
+            </button>
+          ))}
+        </div>
+        <div className="spread">
+          <div className="wrap">
+            <h3>{r.name}</h3>
+            <span className="tag amber">{r.status}</span>
+            <span className="meta">
+              {r.basis}　·　
+              {prev
+                ? "对比 " + prev.date.slice(5) + " " + stageLabel(prev.slot)
+                : "暂无可比档"}
+            </span>
+          </div>
+          <button
+            type="button"
+            className="btn small gold"
+            onClick={() => history(r.key)}
+          >
+            <CalendarRange size={16} />
+            跨日演变
+          </button>
+        </div>
+        <p>{r.headline}</p>
+        <Metrics
+          rows={[
+            [
+              intraday ? "本档暂封" : "收盘涨停",
+              (prev ? integer(r.prior) + " → " : "") +
+                integer(r.sealed) +
+                " 只",
+            ],
+            ["最高板", tall(r.highest)],
+            [
+              intraday ? "日内累计成交额" : "全日成交额",
+              t ? amount(t.amount) : "待核",
+              t
+                ? t.basis +
+                  " " +
+                  integer(t.members) +
+                  " 只 · 前档 " +
+                  amount(t.prior_amount)
+                : "无可比金额",
+            ],
+          ]}
+        />
+        <div className="spread">
+          <b>分支封板梯队</b>
+          <span className="meta">横条与本题材最大分支等比例</span>
+        </div>
+        <div className="branch-tiles" key={r.key}>
+          {r.branches.map((b) => (
+            <div key={b.key} className="branch-box">
+              <div className="spread">
+                <h3>{b.name}</h3>
+                <b>
+                  {prev && b.prior != null ? integer(b.prior) + " → " : ""}
+                  {integer(b.sealed)} 只
+                </b>
+              </div>
+              <div className="branch-bar" aria-hidden="true">
+                {[b.first, b.second, b.high].map((n, i) => (
+                  <i key={i} style={{ width: (n / peak) * 100 + "%" }} />
+                ))}
+              </div>
+              <div className="branch-key">
+                <span>首板 {integer(b.first)}</span>
+                <span>二板 {integer(b.second)}</span>
+                <span>三板及以上 {integer(b.high)}</span>
+              </div>
+              <p className="sub">
+                {prev && b.prior != null
+                  ? "新进 " +
+                    integer(b.added) +
+                    "　保留 " +
+                    integer(b.kept) +
+                    "　移出 " +
+                    integer(b.lost)
+                  : "名单变化待核"}
+              </p>
+              {t && b.turnover && (
+                <div className="sub">
+                  成交占比　{share(b.turnover.prior_pct)} →{" "}
+                  {share(b.turnover.pct)}
+                  <br />
+                  成交额　{amount(b.turnover.prior_amount)} →{" "}
+                  {amount(b.turnover.amount)}
+                </div>
+              )}
+              <hr className="divider" />
+              {b.stocks.length ? (
+                b.stocks.map((s) => stockRow(s, b))
+              ) : (
+                <span className="meta">
+                  {b.sealed ? "代表股待核" : "暂无封板"}
+                </span>
+              )}
+            </div>
+          ))}
+        </div>
+        {prev && r.dropped.length > 0 && (
+          <Fold
+            key={r.key + "-drop"}
+            title={intraday ? "前排本档未封" : "前排收盘未封"}
+            meta={r.dropped.length + " 只"}
+          >
+            <div className="stack">{r.dropped.map((s) => stockRow(s))}</div>
+          </Fold>
+        )}
+        <Fold
+          key={r.key + "-why"}
+          title="统计范围与代表股涨停原因"
+          meta="原档证据"
+        >
+          <div className="stack">
+            {r.evidence.map((e, i) => (
+              <p className="sub" key={i}>
+                {e}
+              </p>
+            ))}
+            {r.branches.flatMap((b) =>
+              b.stocks.map((s) => (
+                <div key={b.key + s.instrument_id}>
+                  <b>
+                    {b.name} · {s.name}
+                  </b>
+                  <p className="sub">{s.reason || "本档原因待核"}</p>
+                </div>
+              )),
+            )}
+          </div>
+        </Fold>
+        {data.baseline_note && <Note>{data.baseline_note}</Note>}
+        <Note>
+          {r.caution} 新进指封板名单变化，可包含连板股。不同题材成员可能重叠。
+          {intraday && "暂封仍可能打开。点股名先看本档，再按需回放或对照收盘。"}
+        </Note>
+      </div>
+      {detail && (
+        <Modal
+          title={detail.stock.name + " · " + stageLabel(point.slot)}
+          onClose={() => inspect(undefined)}
+          escapeUnderStock
+        >
+          <div className="modal-body ui-view">
+            <div className="stack">
+              <div className="spread">
+                <span className="mono">{detail.stock.instrument_id}</span>
+                {detail.branch ? (
+                  <Change value={detail.stock.change_pct} />
+                ) : (
+                  <Unsealed stock={detail.stock} />
+                )}
+              </div>
+              <dl className="dl">
+                <dt>本档题材</dt>
+                <dd>
+                  {r.name} · {detail.branch?.name || "前排本档未封"}
+                </dd>
+                <dt>采集日期</dt>
+                <dd>{point.date}</dd>
+                <dt>可知于</dt>
+                <dd>{point.available_at?.slice(11, 19) || "待核"}</dd>
+                <dt>前档高度</dt>
+                <dd>{tall(detail.stock.prior_height)}</dd>
+                <dt>本档状态</dt>
+                <dd>
+                  {detail.branch
+                    ? "暂封 · " + tall(detail.stock.height)
+                    : detail.stock.state === "unknown"
+                      ? "待核"
+                      : "未封板"}
+                </dd>
+              </dl>
+              <Note>
+                {detail.stock.reason || "本档原因待核，不使用后续留档补齐。"}
+              </Note>
+              {intraday ? (
+                <ReplayLink
+                  point={point}
+                  id={detail.stock.instrument_id}
+                  name={detail.stock.name}
+                />
+              ) : onStock ? (
+                <button
+                  type="button"
+                  className="btn solid"
+                  onClick={() => onStock(detail.stock.instrument_id)}
+                >
+                  另看 {point.date.slice(5)} 收盘资料 <ArrowRight size={15} />
+                </button>
+              ) : (
+                <small>该日尚无可核验的收盘资料。</small>
+              )}
+            </div>
+            <DialogFoot close={() => inspect(undefined)} label="返回分支" />
+          </div>
+        </Modal>
+      )}
+    </div>
+  );
+}

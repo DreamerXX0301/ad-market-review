@@ -427,3 +427,25 @@ def test_pasted_partial_names_initials_and_pinyin_need_confirmation(annual, monk
     assert add(client, symbol='885728.TI').status_code == 422
     with core.connect() as c:
         assert c.execute('SELECT count(*) FROM zodiac_pool_member').fetchone()[0] == 0
+
+
+def test_compact_list_preserves_metrics_sort_and_per_round_evidence(annual):
+    market, client = annual
+    first = add(client, reason='测试', focused=True).json()['items'][0]['item']
+    advance(market, 73)
+    for status in ('tracking', 'ended'):
+        params = dict(status=status, sort='focused:desc,change_pct:desc,name:asc', limit=1)
+        original = listing(client, **params)
+        reduced = listing(client, compact=True, **params)
+        basis = original['items'][0].pop('entry_basis')
+        brief = reduced['items'][0].pop('entry_basis')
+        assert original == reduced
+        assert basis['source_snapshots'] and 'source_snapshots' not in brief
+        assert 'quote' not in brief and brief['quote_sha256'] == basis['quote_sha256']
+        assert brief['price_basis'] == basis['price_basis']
+        assert all(basis[k] == v for k, v in brief.items())
+        endpoint = '/api/v1/zodiac-pool-members/' + first['member_id']
+        assert client.get(endpoint + '/metrics').json()['item']['entry_basis'] == first['entry_basis']
+        if status == 'tracking':
+            assert client.post(endpoint + '/end', json=command(client, revision=first['revision'])).status_code == 200
+            advance(market, 77)

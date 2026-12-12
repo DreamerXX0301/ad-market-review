@@ -584,7 +584,13 @@ export default function EmotionDashboard({
   );
 }
 
-export function EmotionSources({ sentiment }: { sentiment: Row }) {
+export function EmotionSources({
+  sentiment,
+  captureLabel,
+}: {
+  sentiment: Row;
+  captureLabel?: string;
+}) {
   return (
     <section
       id="emotion-sources"
@@ -595,6 +601,7 @@ export function EmotionSources({ sentiment }: { sentiment: Row }) {
       <SentimentSnapshots
         key={`${sentiment.date}:${sentiment.provenance?.input_fingerprint}`}
         date={sentiment.date}
+        captureLabel={captureLabel}
         fingerprint={sentiment.provenance?.input_fingerprint}
       />
     </section>

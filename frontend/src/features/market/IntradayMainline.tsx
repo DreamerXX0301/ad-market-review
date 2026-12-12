@@ -1,3 +1,10 @@
+import { inDesk } from "../desk/navigation";
+import DeskRound from "../desk/DeskRound";
+import { exits, changes, stages, riskLabels } from "./mainlineLabels";
+import { mainlineHref as eventHref } from "./mainlineRoute";
+import { Modal } from "../../components/UI";
+import { readObservationSlot, linkKeys, slotPattern } from "./reviewNavigation";
+export { readObservationSlot } from "./reviewNavigation";
 import type { ThemeData } from "./ReviewThemes";
 import {
   useEffect,
@@ -68,6 +75,7 @@ type Stock = {
   change_pct?: number | null;
   board?: { state: "sealed"; count: number | null } | null;
   same_slot_ratio: number;
+  amount?: number | null;
   independent?: boolean;
   under_review?: string;
   risk_date?: string;
@@ -90,11 +98,15 @@ type Change = {
     breadth_excess?: number;
     median_excess?: number;
     independent?: string[];
+    change_pct?: number | null;
+    market_excess_pct?: number | null;
+    same_slot_ratio?: number | null;
   };
 };
 
 type Scope = { date: string; slot: string; snapshotId: string };
 type Direction = {
+  started_at?: Point | null;
   topic: Topic;
   round_id: string;
   phase: string;
@@ -206,7 +218,7 @@ export type Overview = {
   comparison?: SlotComparison;
 };
 
-type Detail = {
+export type Detail = {
   point: Point;
   evidence_point: Point;
   topic_sealed_count?: number | null;
@@ -238,6 +250,12 @@ type Detail = {
   event_page: number;
   members: Stock[];
   member_count: number;
+  member_total: number;
+  q: string;
+  member_filter: string;
+  sort_by: string;
+  event_filter: string;
+  event_names: Record<string, string>;
   member_limit: number;
   events: Change[];
   event_slot_count: number;
@@ -245,42 +263,6 @@ type Detail = {
 };
 
 type OpenStock = (symbol: string, point: Point) => void;
-
-const stages: Record<string, string> = {
-  found: "发现候选",
-  tracking: "已跟踪",
-  diffusion: "已扩散",
-  acceleration: "已加速",
-  retreat: "退潮",
-};
-
-const changes: Record<string, string> = {
-  found: "首次发现独立响应",
-  confirmed: "接力首次确认",
-  diffusion: "独立上涨范围持续增加",
-  acceleration: "相对强度与独立广度加速",
-  divergence: "同轮分歧待核",
-  same_wave_repair: "同波修复",
-  leader_risk: "跟踪股负反馈",
-  core_change: "跟踪股更替",
-  late_join: "后发响应",
-  retreat: "两次完整收盘核验退潮",
-  repair_watch: "退潮后出现修复迹象",
-  second_wave: "新证据确认二波",
-  expired: "跟踪到期",
-};
-
-const exits: Record<string, string> = {
-  idle_sessions: "5 个已核市场交易日无新增有效接力",
-  max_sessions: "达到单轮 10 个已核市场交易日上限",
-  two_weak_closes: "连续两个正式收盘广度走弱，且有跟踪股负反馈、接力不足",
-};
-
-const riskLabels: Record<string, string> = {
-  ma10_break: "正式收盘跌破 MA10",
-  open_and_weak: "放量开板后走弱",
-  price_weak: "相对价格显著走弱",
-};
 
 function timeLabel(value?: string | null) {
   return value ? value.replace("T", " ").slice(0, 19) : "待核";
@@ -363,7 +345,7 @@ type DayRead = {
   unavailable_slots: string[];
   items: DayEvent[];
 };
-type EventLink = Scope & {
+export type EventLink = Scope & {
   topic: string;
   round: string;
   kind: DayEventKind | "evidence";
@@ -405,35 +387,6 @@ export function readMainlineActivityReturn(date: string) {
 }
 
 const eventLabels = { found: "新发现", confirmed: "首次确认" };
-const linkKeys = [
-  "mainline_date",
-  "slot",
-  "snapshot_id",
-  "topic",
-  "round_id",
-  "event",
-];
-
-const slotPattern = /^(09[34]5|10[03]0|1100|noon|1330|1400|1430|close)$/;
-
-// An observation link selects a scheduled slot, never an unverified snapshot or event.
-export function readObservationSlot(date: string, hash = window.location.hash) {
-  const [route, query] = hash.split("?");
-  if (route !== "#intraday") return null;
-  const args = new URLSearchParams(query);
-  const slot = args.get("slot");
-  if (
-    args.get("date") !== date ||
-    !slot ||
-    !slotPattern.test(slot) ||
-    args.getAll("slot").length !== 1 ||
-    args.getAll("date").length !== 1 ||
-    linkKeys.some((key) => key !== "slot" && args.has(key))
-  )
-    return null;
-  return slot;
-}
-
 export function readMainlineLink(
   date: string,
   hash = window.location.hash,
@@ -474,18 +427,6 @@ function eventLink(event: {
     round: event.round_id,
     kind: event.type ?? "evidence",
   };
-}
-
-function eventHref(link: EventLink) {
-  return `#intraday?${new URLSearchParams({
-    date: link.date,
-    mainline_date: link.date,
-    slot: link.slot,
-    snapshot_id: link.snapshotId,
-    topic: link.topic,
-    round_id: link.round,
-    event: link.kind,
-  })}`;
 }
 
 function clearMainlineLink(date: string) {
@@ -2624,7 +2565,26 @@ function MainlineFrame({
   );
 }
 
+/** One verified frame powers both the timeline and the archive. */
+export type DeskFrame = {
+  data: Overview | null;
+  point: Point | null;
+  reload: () => void;
+  error: string;
+  loading: boolean;
+  archive: () => void;
+  topic: (
+    row: Pick<Parameters<typeof eventLink>[0], "topic" | "round_id">,
+    at: Point,
+    label?: React.ReactNode,
+    className?: string,
+  ) => React.ReactNode;
+  headingRef: (node: HTMLHeadingElement | null) => void;
+  selectSlot: (key: string) => void;
+  slotOptions: { key: string; label: string }[];
+};
 export default function IntradayMainline({
+  renderDesk,
   date,
   today,
   slot,
@@ -2638,6 +2598,7 @@ export default function IntradayMainline({
   onBoard,
   onStock,
 }: {
+  renderDesk?: (frame: DeskFrame) => React.ReactNode;
   date: string;
   today: string;
   slot?: string;
@@ -2929,6 +2890,121 @@ export default function IntradayMainline({
       : slot === "close"
         ? "主线复盘"
         : "盘中主线";
+  const content = (
+    <MainlineFrame
+      key={date}
+      selection={{ date, ...frame }}
+      overview={overview}
+      refresh={refresh}
+      archiveMode={archiveMode}
+      setArchiveMode={setArchiveMode}
+      isToday={today === date}
+      restDay={restDay}
+      onEvent={openEvent}
+      onBoard={
+        frame.slot && frame.snapshotId ? boardFor(frame.slot) : undefined
+      }
+      onStock={onStock}
+    />
+  );
+  const direction = drilling ? (
+    <DirectionDetail
+      key={eventHref(drill)}
+      topic={drill.topic}
+      scope={drill}
+      event={drill}
+      eventName={origin.current?.topicName}
+      identity={matched ? "bound" : slot ? "mismatch" : "checking"}
+      returnLabel={
+        origin.current?.from === "priority" || drill.kind === "evidence"
+          ? "返回主线跟踪"
+          : "返回早期线索"
+      }
+      onBoard={boardFor(drill.slot)}
+      onStock={onStock}
+      onClose={returnFromEvent}
+    />
+  ) : null;
+  const round =
+    drilling && inDesk() ? (
+      <DeskRound
+        link={drill}
+        name={origin.current?.topicName}
+        bound={!!matched}
+        board={boardFor(drill.slot)}
+        overview={overview.data}
+        close={returnFromEvent}
+      />
+    ) : null;
+  if (renderDesk && slot !== "close" && slot !== "auction") {
+    const valid =
+      !!point &&
+      point.date === date &&
+      point.slot === frame.slot &&
+      !!frame.snapshotId &&
+      point.snapshot_id === frame.snapshotId &&
+      overview.data?.date === date &&
+      overview.data.requested_slot === frame.slot &&
+      overview.data.requested_snapshot_id === frame.snapshotId;
+    return (
+      <>
+        {renderDesk({
+          data: valid ? overview.data : null,
+          point: valid ? point : null,
+          error:
+            overview.error ||
+            (!valid && !overview.loading
+              ? overview.data?.reason || "该日所选档位缺少可核对的主线留档。"
+              : ""),
+          loading: overview.loading,
+          reload: overview.reload,
+          archive: () => setArchiveMode("priority"),
+          selectSlot: manualSlot,
+          slotOptions,
+          headingRef: (element) => {
+            heading.current = element;
+            if (typeof headingRef === "function") headingRef(element);
+            else if (headingRef) headingRef.current = element;
+          },
+          topic: (row, at, label, className) => {
+            if (!row.topic.key || !row.round_id) return row.topic.name;
+            const item = { topic: row.topic, round_id: row.round_id, at };
+            return (
+              <a
+                className={className || "review-topic-link"}
+                href={eventHref(eventLink(item))}
+                onClick={(event) => openEvent(event, item, "priority")}
+              >
+                {label ?? row.topic.name}
+              </a>
+            );
+          },
+        })}
+        {archiveMode !== "review" && (
+          <Modal
+            title={"主线档案 · " + date}
+            wide
+            escapeUnderStock
+            onClose={() => setArchiveMode("review")}
+          >
+            <div className="modal-body intraday-mainline" ref={frameElement}>
+              {content}
+            </div>
+          </Modal>
+        )}
+        {round}
+      </>
+    );
+  }
+  if (inDesk() && slot === "close" && !restDay)
+    return (
+      <>
+        <div ref={frameElement} className="mainline-frame">
+          {content}
+        </div>
+        {round}
+      </>
+    );
   return (
     <section className="panel intraday-mainline" aria-label={title}>
       <div className="mainline-title">
@@ -2972,40 +3048,9 @@ export default function IntradayMainline({
         )}
       </div>
       <div ref={frameElement} hidden={drilling} className="mainline-frame">
-        <MainlineFrame
-          key={date}
-          selection={{ date, ...frame }}
-          overview={overview}
-          refresh={refresh}
-          archiveMode={archiveMode}
-          setArchiveMode={setArchiveMode}
-          isToday={today === date}
-          restDay={restDay}
-          onEvent={openEvent}
-          onBoard={
-            frame.slot && frame.snapshotId ? boardFor(frame.slot) : undefined
-          }
-          onStock={onStock}
-        />
+        {content}
       </div>
-      {drilling && (
-        <DirectionDetail
-          key={eventHref(drill)}
-          topic={drill.topic}
-          scope={drill}
-          event={drill}
-          eventName={origin.current?.topicName}
-          identity={matched ? "bound" : slot ? "mismatch" : "checking"}
-          returnLabel={
-            origin.current?.from === "priority" || drill.kind === "evidence"
-              ? "返回主线跟踪"
-              : "返回早期线索"
-          }
-          onBoard={boardFor(drill.slot)}
-          onStock={onStock}
-          onClose={returnFromEvent}
-        />
-      )}
+      {drilling && direction}
     </section>
   );
 }

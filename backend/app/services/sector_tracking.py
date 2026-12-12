@@ -291,7 +291,23 @@ def _view(row, day, calendar, info, policy, events, payloads=None):
     return public
 
 
-def list_tracking(strategy_id=None, status='tracking', triggered_only=False):
+def _compact_round(item):
+    # The list needs exact anchors, policy and alert identities. Full source
+    # references and the historical evidence remain available on the round.
+    hidden = {'entry_cache_refs', 'entry_high_basis', 'entry_low_basis', 'coverage'}
+    result = {key: value for key, value in item.items() if key not in hidden}
+    result['entry_basis'] = {k: v for k, v in item['entry_basis'].items()
+                             if k in ('date', 'unit', 'price_basis', 'anchor_state', 'anchor_reason')}
+
+    def event(row):
+        return {k: v for k, v in row.items() if k != 'evidence'} if row else None
+
+    result['latest_event'] = event(item['latest_event'])
+    result['alerts'] = [event(row) for row in item['alerts']]
+    return result
+
+
+def list_tracking(strategy_id=None, status='tracking', triggered_only=False, *, compact=False):
     if status not in (*STATUSES, 'all', 'ended', None): fail('不支持的板块跟踪状态')
     context = _context()
     with connect() as connection:
@@ -312,7 +328,7 @@ def list_tracking(strategy_id=None, status='tracking', triggered_only=False):
         frozen = _ended_info(row, events, valuation,browse['payloads'])
         if frozen is None and key not in cached: cached[key] = _metrics_for(context['market'], row['target_id'], valuation, periods,**({'include_higher_lows':True} if structured else {}),**boll_options)
         item = _view(row, context['day'], context['calendar'], frozen if frozen is not None else cached[key], policy, events,browse['payloads'])
-        if not triggered_only or item['alerts']: output.append(item)
+        if not triggered_only or item['alerts']: output.append(_compact_round(item) if compact else item)
     return {'items': output, 'total': len(output), 'counts': counts, 'business_date': context['day'], 'target_type': 'sector'}
 
 
@@ -371,7 +387,8 @@ def remove_tracking(identifier, payload=None):
     return get_tracking(identifier)
 
 
-def list_events(strategy_id=None, event_type=None, business_date=None, limit=100, round_id=None):
+def list_events(strategy_id=None, event_type=None, business_date=None, limit=100, round_id=None, *, offset=0):
+    if type(offset) is not int or not 0 <= offset <= 2147483647: fail('事件偏移量无效')
     if event_type is not None and event_type not in EVENT_TYPES: fail('不支持的板块跟踪事件类型')
     if not isinstance(limit, int) or isinstance(limit, bool) or not 1 <= limit <= 1000: fail('事件条数需要1至1000')
     with connect() as connection:
@@ -379,7 +396,7 @@ def list_events(strategy_id=None, event_type=None, business_date=None, limit=100
         for column, value in (('r.strategy_id', strategy_id), ('e.event_type', event_type), ('e.business_date', business_date), ('e.round_id', round_id)):
             if value: sql += ' AND '+column+'=?'; args.append(value)
         total = connection.execute('SELECT count(*) FROM ('+sql+')', args).fetchone()[0]
-        data = rows(connection, sql+' ORDER BY e.business_date DESC,e.recorded_at_ms DESC,e.rowid DESC LIMIT ?', args+[limit])
+        data = rows(connection, sql+' ORDER BY e.business_date DESC,e.recorded_at_ms DESC,e.rowid DESC LIMIT ? OFFSET ?', args+[limit, offset])
         day = current(connection)
     return {'items': [{**_event_view(row), 'target_type': 'sector'} for row in data], 'total': total,
             'business_date': day, 'target_type': 'sector'}

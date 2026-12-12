@@ -1,0 +1,441 @@
+/* Keep the shared prototype cards. Only adapt layout and controls in this window. */
+:root[data-layout="desk"] .ui-view[data-ui-page="evolution"] {
+  .ev-panel {
+    scroll-margin-block: 16px 80px;
+    font-variant-numeric: tabular-nums;
+  }
+  .ev-panel > summary {
+    line-height: 1.6;
+  }
+  .ev-panel .div-content,
+  .ev-panel .div-content article,
+  .ev-panel .div-step,
+  .ev-switch {
+    grid-template-columns: minmax(0, 1fr);
+    min-width: 0;
+  }
+  .ev-panel :is(button, summary) {
+    scroll-margin-block: 56px 90px;
+  }
+  .ev-panel :is(.pay-example, .rn-stock, .btn, .link) {
+    max-width: 100%;
+    white-space: normal;
+  }
+  .ev-panel :is(.pay-example, .rn-stock) {
+    min-height: 36px;
+    text-align: left;
+  }
+  .ev-panel :is(.pay-example, .rn-stock) > span {
+    min-width: 0;
+  }
+  .ev-panel .pay-price strong > .num {
+    font-size: var(--ui-font);
+    font-weight: 600;
+  }
+  .ev-panel .pay-price .up {
+    color: var(--up);
+  }
+  .ev-panel .pay-price .dn {
+    color: var(--dn);
+  }
+  .pay-timing .spread > div:last-child {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    align-items: baseline;
+  }
+  .ev-switch {
+    display: grid;
+    gap: 7px;
+  }
+  .ev-switch .pill:disabled:not(.on) {
+    opacity: 0.7;
+    cursor: not-allowed;
+  }
+  .ev-switch .pill {
+    padding-inline: 11px;
+  }
+  .ev-switch .pay-slots strong {
+    font-weight: 520;
+    color: var(--dim);
+  }
+  .ev-track-scroll {
+    min-width: 0;
+    overflow: auto;
+    padding-inline: 3px;
+  }
+  .ev-track-scroll table.track-grid {
+    min-width: 324px;
+  }
+  .ev-track-scroll .track-grid th button.desk-sort-head {
+    gap: 2px;
+    font-size: var(--meta);
+    min-height: 32px;
+  }
+  .ev-track-scroll .track-grid th button.desk-sort-head svg {
+    width: 12px;
+  }
+  .rel-tracks:focus-visible {
+    outline: 2px solid var(--focus);
+    outline-offset: 3px;
+  }
+
+  /* Sort a whole branch together with its first-seen evidence. */
+  table.rn-matrix {
+    display: grid;
+    white-space: normal;
+    text-align: left;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 6px;
+  }
+  .rn-matrix .rn-lane {
+    display: block;
+    min-width: 0;
+  }
+  .rn-matrix tr {
+    display: grid;
+    grid-auto-columns: minmax(0, 1fr);
+    grid-auto-flow: column;
+  }
+  .rn-matrix :is(td, th) {
+    display: grid;
+    align-content: center;
+    min-width: 0;
+    border: none;
+    padding: 0;
+    height: auto;
+    position: static;
+    background: transparent;
+    text-align: left;
+    white-space: normal;
+  }
+  .rn-matrix thead th {
+    justify-items: start;
+    padding-inline: 13px;
+  }
+  .rn-matrix thead button {
+    min-height: 34px;
+  }
+  .rn-matrix tbody tr:hover td {
+    background: transparent;
+  }
+  .rn-matrix .rn-order {
+    line-height: 1.6;
+    margin-top: 7px;
+  }
+  .rn-matrix .rn-cell {
+    height: 100%;
+  }
+  .rn-matrix .rn-cell > span:last-child {
+    padding-block: 7px;
+  }
+  .rn-matrix .rn-cell .rn-stock {
+    width: 100%;
+  }
+  .rn-step > strong {
+    grid-area: auto;
+    margin: 0;
+  }
+  .rn-step dl > div {
+    min-width: 0;
+  }
+  .rn-originals {
+    margin-top: 0;
+  }
+
+  /* Price evidence and board outcomes use separate rows. */
+  [data-shift="single"] > .div-content {
+    container: repair / inline-size;
+  }
+  :is(.dd-first, .dd-roster, .dd-follow) .link {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    min-height: 30px;
+    text-align: left;
+  }
+  .dd-roster > p {
+    padding: 0 12px 10px;
+  }
+  .dd-table :is(td, th) {
+    padding: 8px 12px;
+    line-height: 1.65;
+    vertical-align: middle;
+  }
+  .dd-table tbody tr > td {
+    font-size: var(--ui-font);
+  }
+  .dd-price {
+    display: grid;
+    justify-items: end;
+    gap: 3px;
+  }
+  .dd-mobile {
+    display: none;
+  }
+
+  @container pay (max-width: 690px) {
+    .pay-total {
+      grid-template-columns: 1.5fr 1fr;
+      gap: 12px;
+      padding: 12px;
+    }
+    .pay-total .pay-numbers {
+      grid-column: 1/-1;
+    }
+    .pay-total .pay-numbers,
+    .pay-timing .pay-numbers {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+    .ev-panel .pay-example {
+      min-height: 40px;
+      padding-inline: 0;
+    }
+  }
+  @container pay (max-width: 455px) {
+    .pay-carry .pay-example > span:first-child {
+      flex-basis: 100%;
+    }
+    .pay-carry .pay-example {
+      justify-content: start;
+    }
+  }
+  @container pay (max-width: 310px) {
+    .pay-total {
+      grid-template-columns: 1fr;
+    }
+    .pay-total > div:nth-child(2) {
+      display: flex;
+      align-items: baseline;
+      flex-wrap: wrap;
+      gap: 3px 6px;
+    }
+  }
+
+  @container renew (max-width: 770px) {
+    .rn-originals {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 6px 12px;
+    }
+    .rn-originals > div:first-child {
+      grid-column: 1/-1;
+      display: flex;
+      flex-wrap: wrap;
+      gap: 5px 12px;
+    }
+    .rn-originals > div:nth-child(2) {
+      border: 0;
+      padding-left: 0;
+    }
+    .rn-originals > div:nth-child(2):last-child {
+      grid-column: 1/-1;
+    }
+    .rn-adds > small {
+      margin-left: 0;
+    }
+    .rn-steps:has(.rn-step:nth-child(3)) {
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+    }
+    .rn-step {
+      padding: 11px;
+      gap: 4px;
+    }
+    .rn-step dl {
+      display: grid;
+      gap: 5px;
+    }
+    .rn-step dl > div {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 2px 6px;
+    }
+    .rn-step > strong {
+      font-size: 15px;
+    }
+  }
+  @container renew (max-width: 560px) {
+    .rn-originals,
+    .rn-steps,
+    .rn-steps:has(.rn-step:nth-child(3)) {
+      grid-template-columns: minmax(0, 1fr);
+    }
+    .rn-originals > div + div {
+      border: 0;
+      padding: 0;
+    }
+    .rn-step {
+      grid-template-columns: auto 1fr;
+      align-items: center;
+      gap: 6px 10px;
+    }
+    .rn-step > strong {
+      text-align: right;
+    }
+    .rn-step dl,
+    .rn-step small {
+      grid-column: 1/-1;
+    }
+    .rn-step dl {
+      display: flex;
+      align-items: flex-start;
+      gap: 5px;
+      justify-content: space-between;
+    }
+    .rn-step dl > div {
+      display: grid;
+      justify-content: start;
+    }
+    .rn-matrix thead th {
+      padding-inline: 2px;
+    }
+    .rn-matrix thead button {
+      gap: 2px;
+    }
+    .rn-matrix tbody tr {
+      grid-auto-flow: row;
+      gap: 5px;
+    }
+    .rn-matrix .rn-lane {
+      padding: 10px;
+    }
+    .rn-matrix .rn-cell {
+      grid-template-columns: 68px minmax(0, 1fr);
+      align-items: center;
+      gap: 3px;
+      padding: 2px 0 0;
+      border: none;
+      border-top: 1px solid var(--thin);
+    }
+    .rn-matrix .rn-cell > span {
+      padding-inline: 0;
+    }
+    .rn-matrix .rn-order {
+      margin-inline: 0;
+    }
+    .rn-matrix .rn-lane-name {
+      padding: 0;
+    }
+    .rn-matrix .rn-lane-name small {
+      width: auto;
+    }
+    .rn-samples > span:first-child,
+    .pay-slots strong {
+      width: 100%;
+    }
+    .rn-adds,
+    .rn-baseline,
+    .rn-prices {
+      display: grid;
+      gap: 5px;
+    }
+    .rn-stop {
+      padding: 10px;
+    }
+    .rn-stock {
+      min-height: 38px;
+    }
+  }
+
+  /* Keep sorting available even when the roster wraps into two-column cards. */
+  @container repair (max-width: 750px) {
+    .dd-roster .dd-table {
+      scroll-padding-top: 120px;
+    }
+    .dd-table :is(table, thead, tbody) {
+      display: block;
+      width: 100%;
+    }
+    .dd-roster .dd-table thead {
+      position: sticky;
+      z-index: 3;
+      top: 0;
+      height: auto;
+      clip-path: none;
+      overflow: visible;
+      padding: 5px 8px;
+      background: var(--sub);
+    }
+    .dd-table thead tr {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 0 9px;
+    }
+    .dd-roster .dd-table thead th {
+      display: block;
+      height: auto;
+      position: static;
+      padding: 0;
+      border: none;
+    }
+    .dd-table thead th button {
+      min-height: 32px;
+    }
+    .dd-table tbody tr {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 8px;
+      border-top: 1px solid var(--line);
+      padding: 10px;
+    }
+    .dd-roster .dd-table tbody tr > td {
+      display: block;
+      min-width: 0;
+      position: static;
+      padding: 0;
+      white-space: normal;
+      height: auto;
+      border: none;
+      text-align: left;
+    }
+    .dd-table tbody tr > td:first-child {
+      grid-column: 1/-1;
+    }
+    .dd-ticker {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 2px 9px;
+    }
+    .dd-price {
+      justify-items: start;
+    }
+    .dd-mobile {
+      display: block;
+    }
+  }
+  @media (max-width: 600px) {
+    .ev-switch .pill {
+      min-height: 36px;
+      padding: 6px 10px;
+    }
+    .ev-switch .pay-slots strong {
+      width: 100%;
+    }
+    .ev-panel > summary .div-more span {
+      display: inline;
+    }
+    .ev-panel .div-step {
+      padding-inline-start: 8px;
+    }
+  }
+}
+:root[data-layout="desk"] .ui-view[data-ui-page="history-proof"] {
+  .dd-cards {
+    text-align: left;
+  }
+  .dl dd:has(.dd-cards) {
+    grid-column: 1/-1;
+  }
+}
+/* Match the 16px inner gutter in the narrow independent and proof dialogs. */
+:root[data-layout="desk"]
+  .modal
+  > .modal-body.ui-view:is(
+    [data-ui-page="evolution"],
+    [data-ui-page="history-proof"]
+  )
+  > .ui-actions::after {
+  inset-inline: -16px;
+}

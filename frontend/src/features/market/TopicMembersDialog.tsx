@@ -1,3 +1,6 @@
+import DeskMembers from "../desk/DeskMembers";
+import { inDesk } from "../desk/navigation";
+import { Seg } from "../desk/Prototype";
 import { useState } from "react";
 import { Search, X } from "lucide-react";
 import { list, useApi } from "../../lib/api";
@@ -33,7 +36,7 @@ import {
 import {
   MemberBoardCell,
   MemberReturnCell,
-  MemberYearLimitCell,
+  MemberLimitCell,
   MemberRecentLimitCell,
 } from "./MarketMemberMetrics";
 
@@ -53,6 +56,7 @@ const compactMemberColumns = new Set([
   "board",
   "change_pct",
   "change_30d_pct",
+  "limit_up_30d",
   "limit_up_ytd",
 ]);
 
@@ -69,10 +73,17 @@ export function TopicMembersContent({
   const [showAllMetrics, setShowAllMetrics] = useState(false);
   const [query, setQuery] = useState("");
   const [board, setBoard] = useState("all");
-  const scope =
-    date === latestDate && latestMemberTopicCode(topic)
-      ? "latest"
-      : "historical";
+  const [memberView, setMemberView] = useState<"historical" | "latest">(
+    "historical",
+  );
+  const canReadLatest = date === latestDate && !!latestMemberTopicCode(topic);
+  const allowSwitch =
+    canReadLatest && !!topicMemberScopeRequest(topic, date, "historical");
+  const scope = canReadLatest
+    ? inDesk() && allowSwitch
+      ? memberView
+      : "latest"
+    : "historical";
   const path = topicMemberScopeRequest(topic, date, scope);
   const result = useApi<Row>(path);
   const payload = result.data;
@@ -162,9 +173,16 @@ export function TopicMembersContent({
       ),
     },
     {
+      key: "limit_up_30d",
+      title: "近30日涨停次数",
+      render: (_value: unknown, row: Row) => (
+        <MemberLimitCell row={row} recent />
+      ),
+    },
+    {
       key: "limit_up_ytd",
       title: "年内涨停次数",
-      render: (_value: unknown, row: Row) => <MemberYearLimitCell row={row} />,
+      render: (_value: unknown, row: Row) => <MemberLimitCell row={row} />,
     },
     {
       key: "last_limit_up_date",
@@ -222,6 +240,54 @@ export function TopicMembersContent({
     compact && !showAllMetrics
       ? columns.filter((column) => compactMemberColumns.has(column.key))
       : columns;
+  if (inDesk()) {
+    const body = (
+      <>
+        {(onChart || allowSwitch) && (
+          <div className="padx wrap">
+            {onChart && (
+              <button type="button" className="btn small" onClick={onChart}>
+                板块 K 线
+              </button>
+            )}
+            {allowSwitch && (
+              <Seg
+                micro
+                label="成员来源"
+                value={memberView}
+                items={[
+                  ["historical", "指定日归档"],
+                  ["latest", "最新成员"],
+                ]}
+                onChange={setMemberView}
+              />
+            )}
+          </div>
+        )}
+        <DeskMembers
+          key={path || date}
+          topic={topic}
+          date={date}
+          scope={scope}
+          quoteDate={quoteDate}
+          onStock={onStock}
+          members={items}
+          data={data}
+          unbound={!path}
+          loading={result.loading}
+          error={result.error}
+          reload={result.reload}
+        />
+      </>
+    );
+    return compact ? (
+      body
+    ) : (
+      <div className="modal-body ui-view">
+        <div className="stack">{body}</div>
+      </div>
+    );
+  }
   return (
     <>
       <div

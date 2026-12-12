@@ -45,8 +45,14 @@ playwright-report/
 !/docs/数据源与权限.md
 !/docs/Docker部署.md
 !/docs/界面导览.md
+!/docs/题材目录与联合查股.md
+!/docs/策略管理.md
+!/docs/市场情绪.md
+!/docs/图表工作台.md
+!/docs/数据中心说明.md
 !/docs/盘面使用与数据核验.md
 !/docs/主线生命周期.md
+!/docs/主线复盘.md
 !/docs/昨日判断复核.md
 !/docs/补涨补跌与轮动.md
 !/docs/复盘学习评价.md

@@ -15,6 +15,7 @@
 | `GET /topics/{topic_id}/history` | 来源与人工覆盖审计 |
 | `POST /topics/initialize` | 导入本地已有真实目录，不等于远端全量采集 |
 | `GET /topic-members` | 多分类交并集、精确当日行情及全量排序 |
+| `POST /topic-members/association-preview` | 只读核验关联范围、返回拟新增与已关联数量 |
 | `POST /topic-members/associate` | 多股票、多分类原子追加关联 |
 
 来源成员和人工覆盖分开；撤销人工修改恢复来源集合，不抹历史。来源成员未完整时 `member_count=null`，`observed_member_count` 是样本下界；完整空集才为零。归档分类可读，不可新增关联。
@@ -27,6 +28,10 @@
 
 `view=day` 仅读观察日指数日表和封板证据，省略 `range_start`。观察日指数端点须回读已验收日 K 时，`daily_return_pending=true`。响应额外返回绑定补充索引指针的 `revision`；完整请求可原样传入该值，代际和版本一致才接受并回显。前端先展示当日结果，待完整响应到达后原子替换，只接受与请求日期、行情代际和补充版本匹配的响应。省略 `view` 和 `revision` 保持原完整读取行为。
 
+`view=7d` 供行业与概念列表、详情和板块比较共用。只投影当日、前一交易日和前第七个交易日，不接受 `range_start`，返回当日行情、`return_7d_pct`、归档成分的当日涨停证据以及 `revision`。缺少所需端点时按同一身份和证据规则核验已验收的板块 K 线，不为本视图读取或回退核验 T−30。缺档、冲突与不可核归属仍为未知。题材目录的完整请求仍返回近 30 日和可选区间读数。
+
+当所选日在首份板块 K 线存档之前时，按交易日顺序核验最近的覆盖窗口。该窗口须能证明观察日以及所缺的所有基准日收盘点位，否则沿用原有历史截取与缺口核验流程。即使获取日在观察日之后，也只使用观察日及之前的原始点位。命中缓存仍复核来源文件摘要，并检查是否新出现了更近或当日的验收记录。指数窗口不提供成分归属或收盘涨停证据。
+
 响应含 `date/snapshot_id/range_start/range_expected_days/items/total`。目录行以本地 `topic_id` 与 `/topics` 关联，显式来源、来源代码分别为 `source/topic_code`，人工分类、跨源或身份待核验给出 `identity_reason`。只以明确供应商标识和代码接入同一来源指数。当前成员数、名称、归档和人工调整继续读取业务题材目录。
 
 - `daily_return_pct/return_7d_pct/return_30d_pct` 使用同源同代码原始指数准确日收盘，基准分别为 `T−1/T−7/T−30`；`range_return_pct` 使用起日前一交易日及截止日的收盘。收益为 `(截止日收盘 / 基准日收盘 − 1) × 100`。端点缺失、冲突或身份不足返回 `null`，原因见 `price_reasons`。端点收益与区间内是否拥有完整 K 线分开核验。
@@ -35,13 +40,19 @@
 
 联合查询使用重复 `topic_ids`（1–20 个），`match=any|all`、query、sort_by、sort_order；可选重复 `boards=main|chinext|star|beijing`（主板、创业板、科创板、北交所，最多4项，不接受重复或其他值）。省略 boards 时不限；指定多个板块取其并集，再与分类交并集、搜索结果取交集。按当前已核验股票名录复用股票范围的板块分类，不从没有名录身份的成员代码猜测；未知身份在不限时保留，指定板块时不匹配，勾选四个板块不等于包含未知的“不限”。返回 `selected_topics/members_complete/business_date/quote_date/snapshot_id/warnings/boards`（boards 按上述固定顺序回显）；行含身份、`board/board_label/board_scope/board_reason`、topics/industries/matched_topics、精确当日报价及统一个股统计。board 未知为 unknown，原因非空；当前名录板块不是历史上市身份。无当日报价保留行且行情为 null，不以旧值替代。
 
-排序支持 change_pct/amount/turnover_rate/close/name/code/return_ytd_pct/change_30d_pct/limit_up_ytd/last_limit_up_date/sessions_since_limit_up；上市板块在历史指标批量计算前筛选，完整过滤结果与 total/metric_coverage 一致，服务端全量排序后前端每页25只，切换板块回到第一页。null 在两个方向均最后，下界不作精确次数排序。筛选不改变当前业务日，也不写入分类归属或已选股票的其他关联。
+`sort_order=asc|desc`。按行情和身份排序时，`sort_by` 支持 `change_pct/amount/turnover_rate/close/name/code/return_ytd_pct/change_30d_pct/limit_up_30d/limit_up_ytd/last_limit_up_date/sessions_since_limit_up`。其他列支持 `matched_topics`（当前分类）、`watchlist`（自选）、`board_label`（板别）、`industries`（行业）、`topics`（全部归属）和 `events`（事件）。多个分类或事件依照页面展示顺序逐项比较名称拼音，同音再看原文。自选取本次查询时本地自选成员关系，降序优先已自选，查询不会调整自选。事件仅比较同一证券、业务日和行情版本已确认且在该列展示的炸板、炸板来源样本、反包板候选和地天板类型。按事件排序时一次批量核验筛选后的有报价成员，其他排序仅对返回页补事件标签。
+
+上市板块在历史指标批量计算前筛选，过滤结果与 `total/metric_coverage` 一致。服务端先对完整结果排序，再生成 `ordered_ids`、`selection_head` 和分页结果。相同值按证券标识升序，空值、未知板别和无相应标签的记录在两个方向均最后，下界不作精确次数排序。新版每页请求 25 只，切换板块或排序回到第一页。筛选与排序不改变当前业务日，也不写入分类归属或已选股票的其他关联。
 
 联合成员 `query` 在已选成员的股票名称、代码、题材和行业内查找，支持文字匹配、全拼和首字母。代码只匹配原值、前缀或子串。没有常规命中时可返回同音或轻微错字候选，并附 `search_match` 标明“可能想找”。搜索只筛选已选成员，沿用原交并集、板块筛选和排序。打开成员详情时，若有 `quote_date`，前后切股按打开时完整匹配结果的显示顺序跨页浏览，使用该报价日。
 
 三个汉字的查询仅与名称后两个字相同且读音不同时，不返回该名称的错字建议。
 
-批量关联 body 为 `{instrument_ids,topic_ids,reason?}`，最多 100 股、20 分类。全部验证后同事务追加 include，保留其他归属；已有有效关系 unchanged，被人工排除的可重新纳入。返回 added/unchanged 及数量。它按当前有效状态幂等，不承诺跨后续人工修改的请求重放。
+不传 `limit` 保留完整返回。传入 `limit=1..100&offset=0`（偏移为非负整数）时，`items` 只含当前页，`total/metric_coverage/warnings` 仍基于全部匹配项，`ordered_ids` 为全量顺序，`selection_head` 为该顺序的前 100 项标识、代码和名称。可用 `has_more` 判断下一页。
+
+只读的 `POST /topic-members/association-preview` 接收 `{instrument_ids,topic_ids,reason?}`，返回当前业务日、股数、分类数、`added_count/unchanged_count` 和 `revision`。确认时原样提交 `expected_revision`。写入事务内重新校验同一业务日、发布版本、目标分类版本、股票与有效成员关系，变化返回 409，不部分写入。原有不带版本的调用保留。分类编辑和归档可在 `PATCH /topics/{id}` 携带该分类的整数 `expected_revision`，版本冲突同样返回 409。
+
+批量关联 body 为 `{instrument_ids,topic_ids,reason?,expected_revision?}`，最多 100 股、20 分类。全部验证后同事务追加 include，保留其他归属；已有有效关系 unchanged，被人工排除的可重新纳入。返回 added/unchanged 及数量。它按当前有效状态幂等，不承诺跨后续人工修改的请求重放。
 
 ## 当日主线归因（手工证据 V0.1）
 
@@ -307,6 +318,10 @@ worker在业务事务内重新核对冻结范围、自选保护和任务租约�
 
 省略或 `view=full` 保持原完整响应。兼容 `view=summary` 仍返回全部匹配轮次，保留全部排序字段、价格与未知原因、完整政策、当前题材及热点作用域。`entry_basis` 保留完整 `entry_checks` 与原有标量，只省略 `source_lineage/entry_topics/entry_high/entry_low`；行级省略 `topics/topics_snapshot/entry_high_basis/entry_low_basis`；`latest_event/alerts` 保留事件头而省略 `evidence`。前复权 `tracking_reference_evidence` 仍完整。摘要返回 `view=summary` 与 `counts.alerts`，后者与同策略范围的 `GET /tracking-events?event_type=alert` 总数相同，跨活动和结束轮次，不受列表状态或触发过滤影响。
 
+个股与板块的提醒列表均接受可选 `offset`（默认 0，非负整数，最大 2147483647），按策略、事件类型和触发业务日筛选后分页。保持原有稳定次序，`total` 为分页前匹配数，翻页不移动事件报价日期。个股 `view=browse` 中已结束的轮次附带 `reentry_ignored`，为该策略与股票组合当前的忽略状态，同一组合的多条历史轮次一致。解除忽略不会恢复已结束的轮次。
+
+板块跟踪列表 `GET /sector-tracking-rounds?compact=true` 保留期限、政策、日行情、入池点位及高低点、时间和状态。入池依据仅保留日期、单位、价格口径及锚点状态与原因，省略缓存引用、报价覆盖明细、高低点依据以及最新事件与提醒的嵌套证据。轮次详情与未指定 compact 的响应继续提供完整依据。
+
 个股跟踪页面分开请求 `view=browse` 的轮次或提醒。轮次覆盖全部匹配结果，`status=history` 仅在此视图可用，按已结束轮次筛选。`entry_basis` 仅返回原价与信号口径，保留全部列表排序、分组、筛选、价格和政策编辑所需事实，`tracking_reference_evidence` 在列表保留状态与原因。提醒视图保持独立事件原排序、原分页上限及触发条件证据，包含同样的真实轮次与提醒计数，无需读取轮次列表。二者以 `view=browse, projection_version=tracking-browse-v1` 标注，顶层 `current_topics_observed_date` 等于当前业务日，`current_topic_catalog` 是题材ID到名称的字典，`current_topic_ids_by_instrument` 是证券到完整有序题材ID数组的映射。真实无已确认归属用空数组，缺映射、缺引用或口径不符保持未知。策略政策、当前题材、热点作用域和事件每次重新读取。轮次列表在一次请求内对全部匹配轮次统一选取最新事件、最新复核、各轮估值日复核和当前业务日提醒。事件并列时沿用记录时间与入库顺序，每轮详情仍能读取完整历史。
 
 同一次轮次列表请求内，相同入池日与估值日复用交易日龄计算，结束轮次仍按各自结束日估值。个股浏览按证券批量读取公司行动除权日，供本次涨幅与入池比较核对，按原有含首尾日期的区间判断。空来源和日期异常不得当作已确认的空事件清单。除权日投影不写入跨请求报价缓存，也不代替复核、前复权、策略或回测需要的完整证据。
@@ -393,7 +408,9 @@ PUT保留完整`noon/after_close={enabled,time}`与可选`expected_revision`；�
 
 报告v2阅读界面使用本地章节状态：桌面左侧小目录、窄屏横向标签，每次只显示一章，默认总览；完成任务、来源缺口与详细核查信息默认折叠。证据搜索、材料类型/发布时间状态筛选、每页8条分页，以及完全相同问题与原因的展示合并，均在已回读报告上进行，不新增服务端字段、筛选接口或研究任务，不删改留存证据、未知状态、来源时间或报告内容。条目数不是独立文档数；日期过滤只区分来源是否提供发布时间。引用保留原证据编号，可自动清筛选、选择目标页并定位，不改变应用hash路由；冻结图仅进入趋势章节后挂载，副图切换不读取当前行情。旧v1继续按原结构可读，不自动升级或重新采集。
 
-`POST /backtests/availability {strategy_id}` 返回可用区间、预热、身份和条件限制。它是只读预检，各次请求按各自的请求体独立执行。前端保留正在读取的报告列表和已核验的盘面预读，不发布回测变更。
+`POST /backtests/availability {strategy_id, exit_ma?}` 返回可用区间、预热、身份和条件限制，另含 `min_sessions=10` 和核验的退出均线 `exit_ma`。退出均线默认 0（不用），可选 5、10、20、30、60、250 日，采用提交任务相同的参数校验和每日预热边界。修改均线后重新核验，仅保留仍落在新区间的日期。它是只读预检，各次请求按各自的请求体独立执行。前端保留正在读取的报告列表和已核验的盘面预读，不发布回测变更。
+
+`GET /backtests/{backtest_id}` 详情另含 `task_phase`、`task_percent`、`range_acceptance`、`warmup_contract` 与 `strategy_snapshot`，取自该任务及创建时冻结的记录。回测历史列表不加载这些明细，也不借用当前策略条件。
 
 `POST /backtests` 冻结策略、规则、区间和配置，由唯一 worker 执行。GET 列表和详情读取结果账本。创建、删除和恢复仍执行写操作的失效流程。七项 stats 为 total_return/annual_return/max_drawdown/win_rate/payoff_ratio/trade_count/final_equity，无定义的项保持 null。
 
@@ -508,7 +525,7 @@ PUT可额外传 `reset_monitoring:true` 显式重新设定已启用的一周短�
 
 `POST /watchlist/automatic-price-alerts/evaluate {request_key?}` 显式排队 `operation=automatic_price_alert_check`。新同步冻结 `automatic_price_alert_check_version=automatic-price-alert-v1`，在完整数据链和已授权策略/跟踪之后接续；无启用规则不创建任务，旧冻结任务不扩大范围。冻结head、业务日和自动配置clock，提交前重验lease，rule_id/revision/mode/trade_date去重；暂停取消不自动继续。读取不联网，不修改手动画线。
 
-原 `/watchlist/line-alerts`、`/summary` 与自选 `latest_line_alert` 合并两类独立事件，增加 `source_kind=manual_line|automatic_price_volume`。按事件日排序后有界截断，持久计数相加；摘要保留当日总数和最近 5 条的兼容投影，并提供按股票分组及跟踪变化。列表另含 `latest_checks:{manual_line,automatic_price_volume}`，不把手动完成当成自动已检查。`latest_check` 保留手动兼容值，无手动检查时取自动检查。自动事件兼容证券、日期、rule/state、价格和OHLC字段，另含 `level_date/level_evidence/volume_evidence/algorithm`；界面分别展示算法基准与手动画线依据。只提供应用内提醒，不发外部通知或执行交易。
+原 `/watchlist/line-alerts`、`/summary` 与自选 `latest_line_alert` 合并两类独立事件，增加 `source_kind=manual_line|automatic_price_volume`。按事件日排序后有界截断，持久计数相加；摘要保留当日总数和最近 5 条的兼容投影，并提供按股票分组及跟踪变化。列表的 `enabled_rules:{manual_line,automatic_price_volume}` 分来源统计读取时启用的规则模式，两项之和为 `rules_total`，不随历史截止日回拨，不以最近任务检查数代替。列表另含 `latest_checks:{manual_line,automatic_price_volume}`，不把手动完成当成自动已检查。`latest_check` 保留手动兼容值，无手动检查时取自动检查。自动事件兼容证券、日期、rule/state、价格和OHLC字段，另含 `level_date/level_evidence/volume_evidence/algorithm`；界面分别展示算法基准与手动画线依据。只提供应用内提醒，不发外部通知或执行交易。
 
 配置读取在一个短只读SQLite事务中取得规则、baseline及核验回执；合并提醒列表和摘要也在同一个SQLite读快照中读取两类来源的总数、记录、业务日和检查状态。并发保存或worker提交不能使同一响应混入不同提交时点的数据；事务内不读取行情文件或联网。
 
@@ -550,3 +567,7 @@ PUT可额外传 `reset_monitoring:true` 显式重新设定已启用的一周短�
 包含日 K 触压或回踩条件的已保存个股运行，读取命中结果时可附加 `zone_watch`。分组只收相应条件路径整体为真的候选；未完整核验价区、日 K 或所需量比的命中项仍留在普通候选中。组内按信号日已知事实排序。结果表默认显示全部候选，可按形态筛选并选择只看每组前三。触压依次看收盘相对昨收是否为负、距下沿与峰收差；回踩依次看最低是否在区内、下影占比、量比；站上依次看收盘距上沿、量比、上影占比。同排序值按代码。排序依据与观察、确认及失效价位从原运行证据派生，不读取未来行情或改写选股结果。个股跟踪详情可从同一入池证据展示 `entry_zone_observations`，自动提醒仍按该轮已保存政策执行。
 
 新版运行还可返回 `zone_watch.year_limit_up`。窗口从信号日所在自然年 1 月 1 日起，含已发布正式信号日；逐股核对同日来源收盘涨停池、未复权收盘和正成交量。已确认下界至少 3 次即为 `qualified`，可证上界少于 3 次为 `below_threshold`，其余为 `unknown`。响应提供窗口、覆盖、已核次数及来源代际。该证据随运行保存，仅用于界面可选筛选，旧运行保持原证据，选股与跟踪准入沿用原规则。
+
+### 数据中心任务详情
+
+任务详情 `GET /api/v1/tasks/{task_id}?view=workbench` 增加 `title`，与任务历史摘要使用同一套命名规则。原输入白名单与日志上限不变。执行原始状态 `status` 与结果可用状态 `display_status` 分列，已验收的部分完成项保留实际缺口，不重复创建重试。盘后、竞价、午评与受保护衔接步骤仍由原控制契约限制。按时段或分钟冻结的任务不能从历史列表复制或恢复，内部批次、需重新冻结输入的选股、跟踪和回测回相应功能操作。

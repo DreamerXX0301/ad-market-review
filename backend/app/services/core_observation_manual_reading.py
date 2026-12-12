@@ -1,4 +1,4 @@
-"""Describe the prices that were observable at each retained five-minute snapshot."""
+"""Describe the prices that were observable at each retained intraday snapshot."""
 from app.services.noon_collection import finite
 
 
@@ -159,7 +159,7 @@ def describe_path(records):
     segments = sum(r['reading']['previous_slot'] is None for r in valid)
     result = {'coverage': {'expected': len(records), 'observed': len(valid), 'segments': segments},
               'latest': None, 'sample_high': None, 'sample_low': None, 'points': [],
-              'path_summary': '该股尚无有效五分钟留样'}
+              'path_summary': '该股尚无有效盘中留样'}
     if not valid:
         result['path_parts'] = [{'text': result['path_summary']}]
         return result

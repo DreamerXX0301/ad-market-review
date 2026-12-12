@@ -24,7 +24,7 @@ export function confirmedIntradayAutomation(before: Row, next?: Row | null) {
 }
 
 /** The existing independent revision and authorization endpoint are preserved. */
-export default function IntradayAutomationSettings() {
+export function useIntradayPlan() {
   const active = usePageActive();
   const settings = useApi<Row>(PATH);
   const value = intradayAutomationValue(settings.data);
@@ -93,6 +93,34 @@ export default function IntradayAutomationSettings() {
           typeof slot.start === "string" && /^\d{2}:\d{2}$/.test(slot.start),
       )
     : [];
+  return {
+    active,
+    settings,
+    value,
+    saving,
+    error,
+    notice,
+    toggle,
+    setError,
+    setNotice,
+    slots,
+  };
+}
+export type IntradayPlanModel = ReturnType<typeof useIntradayPlan>;
+export default function IntradayAutomationSettings() {
+  const model = useIntradayPlan();
+  const {
+    active,
+    settings,
+    value,
+    saving,
+    error,
+    notice,
+    toggle,
+    setError,
+    setNotice,
+    slots,
+  } = model;
   return (
     <section
       id="intraday-automatic-settings"

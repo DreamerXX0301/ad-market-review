@@ -1,3 +1,5 @@
+import { inDesk } from "../desk/navigation";
+import { DeskProviderForm, DeskProviders } from "../desk/DeskProviders";
 import { useEffect, useId, useRef, useState } from "react";
 import {
   Check,
@@ -51,7 +53,7 @@ const stateLabels: Record<string, string> = {
   stale: "配置已变化",
 };
 
-function ProviderEditor({
+function useProviderEditor({
   provider,
   onClose,
   onSaved,
@@ -83,6 +85,7 @@ function ProviderEditor({
     }
   }, [active, onClose]);
   async function save(verify: boolean) {
+    if (busy || (inDesk() && import.meta.env.VITE_DESK_PREVIEW === "1")) return;
     if (!modelAllowed) {
       setError("请选择受支持的常用GPT模型");
       return;
@@ -130,6 +133,49 @@ function ProviderEditor({
       setBusy(null);
     }
   }
+  return {
+    provider,
+    onClose,
+    key,
+    setKey,
+    model,
+    setModel,
+    budget,
+    setBudget,
+    count,
+    setCount,
+    timeout,
+    setTimeoutSeconds,
+    busy,
+    error,
+    keyId,
+    modelAllowed,
+    save,
+  };
+}
+export type ProviderForm = ReturnType<typeof useProviderEditor>;
+function ProviderEditor(props: Parameters<typeof useProviderEditor>[0]) {
+  const state = useProviderEditor(props);
+  if (inDesk()) return <DeskProviderForm model={state} />;
+  const {
+    provider,
+    onClose,
+    key,
+    setKey,
+    model,
+    setModel,
+    budget,
+    setBudget,
+    count,
+    setCount,
+    timeout,
+    setTimeoutSeconds,
+    busy,
+    error,
+    keyId,
+    modelAllowed,
+    save,
+  } = state;
   return (
     <Modal
       title={`配置 ${provider.name}`}
@@ -276,7 +322,8 @@ function ProviderEditor({
   );
 }
 
-export default function AIProviderSettings() {
+function useProviders() {
+  const locked = inDesk() && import.meta.env.VITE_DESK_PREVIEW === "1";
   const providers = useApi<{
     items: AIProvider[];
     usage?: {
@@ -346,6 +393,7 @@ export default function AIProviderSettings() {
     }
   }, [active]);
   async function verify(provider: AIProvider) {
+    if (locked || busy) return;
     setBusy(provider.provider_id);
     setError("");
     const signature = `${provider.provider_id}:${provider.config_revision}`;
@@ -368,6 +416,7 @@ export default function AIProviderSettings() {
     }
   }
   async function toggle(provider: AIProvider) {
+    if (locked || busy) return;
     setBusy(provider.provider_id);
     setError("");
     try {
@@ -387,6 +436,93 @@ export default function AIProviderSettings() {
       setBusy("");
     }
   }
+  async function cancel() {
+    if (!taskId || !task.pending || locked || busy) return;
+    setBusy("cancel");
+    try {
+      await aiWrite(`/tasks/${taskId}/cancel`);
+      task.reload();
+    } catch (e: any) {
+      setError(e.message);
+    } finally {
+      setBusy("");
+    }
+  }
+  async function remove() {
+    if (!clearing || locked || busy) return;
+    setBusy(clearing.provider_id);
+    setError("");
+    try {
+      await aiWrite(
+        `/providers/${clearing.provider_id}/credential?expected_revision=${clearing.config_revision}`,
+        undefined,
+        "DELETE",
+      );
+      setClearing(null);
+      providers.reload();
+    } catch (e: any) {
+      setError(e.message);
+    } finally {
+      setBusy("");
+    }
+  }
+  return {
+    providers,
+    editing,
+    setEditing,
+    clearing,
+    setClearing,
+    busy,
+    error,
+    taskId,
+    task,
+    verify,
+    toggle,
+    cancel,
+    remove,
+    stateLabels,
+    capabilityLabels,
+  };
+}
+export type ProvidersModel = ReturnType<typeof useProviders>;
+export default function AIProviderSettings() {
+  const model = useProviders();
+  const {
+    providers,
+    editing,
+    setEditing,
+    clearing,
+    setClearing,
+    busy,
+    error,
+    taskId,
+    task,
+    verify,
+    toggle,
+    cancel,
+    remove,
+  } = model;
+  const editor = (
+    <>
+      {editing && (
+        <ProviderEditor
+          provider={editing}
+          onClose={() => setEditing(null)}
+          onSaved={async (saved, shouldVerify) => {
+            providers.reload();
+            if (shouldVerify) await verify(saved);
+          }}
+        />
+      )}
+    </>
+  );
+  if (inDesk())
+    return (
+      <>
+        <DeskProviders model={model} />
+        {editor}
+      </>
+    );
   return (
     <div className="ai-settings page-stack">
       <div className="ai-heading">
@@ -437,17 +573,7 @@ export default function AIProviderSettings() {
           </div>
           {task.error && <ErrorBox message={task.error} retry={task.reload} />}
           {task.pending && (
-            <button
-              className="btn small"
-              onClick={async () => {
-                try {
-                  await aiWrite(`/tasks/${taskId}/cancel`);
-                  task.reload();
-                } catch (e: any) {
-                  setError(e.message);
-                }
-              }}
-            >
+            <button className="btn small" onClick={cancel}>
               取消验证
             </button>
           )}
@@ -587,16 +713,7 @@ export default function AIProviderSettings() {
         验证只证明本次认证、调用与格式兼容，不证明内容正确。关闭或清除 Key
         后仍可阅读本地历史会话；历史默认保留 30 天，可手动保留或删除。
       </Warning>
-      {editing && (
-        <ProviderEditor
-          provider={editing}
-          onClose={() => setEditing(null)}
-          onSaved={async (saved, shouldVerify) => {
-            providers.reload();
-            if (shouldVerify) await verify(saved);
-          }}
-        />
-      )}
+      {editor}
       {clearing && (
         <Modal
           title={`清除 ${clearing.name} Key`}
@@ -613,27 +730,7 @@ export default function AIProviderSettings() {
             >
               取消
             </button>
-            <button
-              className="btn danger"
-              disabled={!!busy}
-              onClick={async () => {
-                setBusy(clearing.provider_id);
-                setError("");
-                try {
-                  await aiWrite(
-                    `/providers/${clearing.provider_id}/credential?expected_revision=${clearing.config_revision}`,
-                    undefined,
-                    "DELETE",
-                  );
-                  setClearing(null);
-                  providers.reload();
-                } catch (e: any) {
-                  setError(e.message);
-                } finally {
-                  setBusy("");
-                }
-              }}
-            >
+            <button className="btn danger" disabled={!!busy} onClick={remove}>
               <Trash2 size={13} />
               清除 Key
             </button>

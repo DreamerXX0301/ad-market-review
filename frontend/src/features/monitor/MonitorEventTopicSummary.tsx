@@ -40,6 +40,7 @@ type Props = {
   selectedTopicId?: string;
   stock?: boolean;
   onLocate: (instrumentId: string) => void;
+  opened?: boolean;
 };
 
 export function buildMonitorEventTopicSummary(
@@ -138,6 +139,7 @@ export default function MonitorEventTopicSummary({
   topicDate,
   selectedTopicId,
   stock = false,
+  opened = false,
   onLocate,
 }: Props) {
   const groups = useMemo(
@@ -149,9 +151,12 @@ export default function MonitorEventTopicSummary({
   const selected = [...groups.industry, ...groups.concept].find(
     (group) => group.id === expanded,
   );
-  if (!groups.industry.length && !groups.concept.length) return null;
+  if (!groups.industry.length && !groups.concept.length)
+    return opened ? (
+      <p className="sub">该日没有可核验的行业或概念归属。</p>
+    ) : null;
   return (
-    <details className="monitor-event-topic-summary">
+    <details open={opened} className="monitor-event-topic-summary">
       <summary>行业概念速览 · 当前筛选个股平均涨幅</summary>
       {lanes.map(([kind, label]) => {
         const lane = groups[kind];

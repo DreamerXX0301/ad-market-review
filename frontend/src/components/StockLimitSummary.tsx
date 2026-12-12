@@ -1,4 +1,6 @@
-import { useEffect } from "react";
+import { Modal } from "./UI";
+import { num } from "../lib/format";
+import { useEffect, useState } from "react";
 import {
   CalendarClock,
   Flame,
@@ -16,12 +18,16 @@ import "./StockLimitSummary.css";
 export default function StockLimitSummary({
   instrumentId,
   asOf,
+  studio = false,
   showBoardTags = true,
+  showCloseDate = false,
   onBoardData,
 }: {
   instrumentId: string;
   asOf?: string;
+  studio?: boolean;
   showBoardTags?: boolean;
+  showCloseDate?: boolean;
   onBoardData?: (value: { row: Row; date: string } | null) => void;
 }) {
   const result = useApi<Row>(stockSummaryEndpoint(instrumentId, asOf));
@@ -40,6 +46,18 @@ export default function StockLimitSummary({
     Number.isInteger(coverage.expected_days)
       ? `核验覆盖 ${coverage.covered_days}/${coverage.expected_days} 个交易日`
       : null;
+  if (studio)
+    return (
+      <StudioSummary
+        view={view}
+        row={view.valid ? result.data : null}
+        instrumentId={instrumentId}
+        loading={result.loading}
+        error={result.error}
+        retry={result.reload}
+        coverage={annualCoverage}
+      />
+    );
   return (
     <div
       className="stock-limit-summary-container"
@@ -51,7 +69,9 @@ export default function StockLimitSummary({
             <Activity size={17} />
           </span>
           <div>
-            <span>今日涨幅</span>
+            <span>
+              {showCloseDate && asOf ? asOf.slice(5) + " 收盘涨幅" : "今日涨幅"}
+            </span>
             <strong className={view.daily.known ? view.daily.tone : "unknown"}>
               {view.suspended ? (
                 <span className="badge warn">停牌</span>
@@ -177,6 +197,130 @@ export default function StockLimitSummary({
           volume={false}
           feedback={false}
         />
+      )}
+    </div>
+  );
+}
+
+function StudioSummary({
+  view,
+  row,
+  instrumentId,
+  loading,
+  error,
+  retry,
+  coverage,
+}: {
+  view: ReturnType<typeof stockExtraMetrics>;
+  row?: Row | null;
+  instrumentId: string;
+  loading: boolean;
+  error?: string | null;
+  retry: () => void;
+  coverage: string | null;
+}) {
+  const [expanded, open] = useState(false);
+  const prev = row?.change_pct_previous_date;
+  const previous = typeof prev === "string" && prev < view.date ? prev : null;
+  const values = [
+    {
+      label: "今日涨幅",
+      ...view.daily,
+      note:
+        view.daily.known && previous
+          ? "较 " + previous + " 收盘"
+          : view.daily.note,
+    },
+    { label: "近 30 交易日", ...view.thirty },
+    { label: "最近确认涨停", tone: "", ...view.recent },
+    { label: "年内涨幅", ...view.ytd },
+    {
+      label: "年内涨停",
+      tone: "",
+      ...view.annual,
+      note: coverage?.replace("核验覆盖 ", "覆盖 ") || view.annual.note,
+    },
+  ];
+  const close =
+    row?.quote_available &&
+    row?.quote_date === view.date &&
+    Number.isFinite(row?.close)
+      ? row.close
+      : null;
+  return (
+    <div
+      className="stock-limit-summary-container"
+      data-summary-loading={loading}
+    >
+      <div className="stock-limit-summary" aria-label="个股行情与涨停历史摘要">
+        {values.map((v) => (
+          <button
+            type="button"
+            className="stock-limit-metric"
+            key={v.label}
+            title={v.reason}
+            onClick={() => open(true)}
+          >
+            <div>
+              <span>{v.label}</span>
+              <strong className={v.known ? v.tone : "unknown"}>
+                {loading && !view.valid ? "核验中…" : v.known ? v.value : "—"}
+              </strong>
+              <small>
+                {!v.known && !loading
+                  ? v.reason
+                  : v.note.replace(
+                      /\b\d{4}-(?=\d\d-\d\d)/g,
+                      v.label === "今日涨幅" ? "$&" : "",
+                    )}
+              </small>
+            </div>
+          </button>
+        ))}
+      </div>
+      {error && (
+        <button className="btn small" type="button" onClick={retry}>
+          统计暂不可用 · 重试
+        </button>
+      )}
+      {expanded && (
+        <Modal
+          title={"观察日指标 · " + (row?.name || instrumentId)}
+          onClose={() => open(false)}
+        >
+          <div className="modal-body desk-tool-stack">
+            <p>
+              观察日 {view.date || "待核验"} ·
+              头部使用当日未复权实际收盘，不随悬停和周月切换而变化。
+            </p>
+            <div className="desk-tool-row">
+              <span>当日收盘</span>
+              <strong>{close == null ? "—" : num(close) + " 元"}</strong>
+            </div>
+            <div className="desk-tool-row">
+              <span>前收日期</span>
+              <strong>{previous || "—"}</strong>
+            </div>
+            {values.map((v) => (
+              <article key={v.label} className="studio-record">
+                <div className="desk-tool-row">
+                  <span>{v.label}</span>
+                  <strong className={v.tone}>{v.value}</strong>
+                </div>
+                <small>{v.note}</small>
+                {v.reason && <p>{v.reason}</p>}
+              </article>
+            ))}
+            <p>覆盖不足时，已核实次数按下界展示。没有足够依据的指标留空。</p>
+            <button
+              type="button"
+              className="btn primary"
+              onClick={() => open(false)}
+            >
+              返回看图
+            </button>
+          </div>
+        </Modal>
       )}
     </div>
   );

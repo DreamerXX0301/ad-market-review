@@ -1,0 +1,591 @@
+// Synthetic, local-only observations. Import the same TSX, binding and sorting code as the desk.
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { fileURLToPath } from "node:url";
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { build } from "vite";
+
+const entry = fileURLToPath(import.meta.url);
+const bundle = await build({
+  root: fileURLToPath(new URL("../../../", import.meta.url)),
+  configFile: false,
+  logLevel: "silent",
+  plugins: [
+    {
+      name: "day-window-spec",
+      enforce: "pre",
+      load(id) {
+        if (id === entry)
+          return [
+            'export * from "./dayWindowData"',
+            'export { DeskShift } from "./DeskShifts"',
+            'export { default as Payoff } from "./DeskPayoff"',
+            'export { default as Renewal } from "./DeskRenewal"',
+            'export { DeskTracks } from "./DeskLinkage"',
+            'export { readThemeTarget } from "../market/reviewNavigation"',
+          ].join("\n");
+      },
+    },
+  ],
+  build: {
+    write: false,
+    ssr: entry,
+    minify: false,
+    rolldownOptions: { output: { codeSplitting: false } },
+  },
+});
+const source = bundle.output
+  .find((c) => c.isEntry)
+  .code.replace(
+    /from "([^".][^"]*)"/g,
+    (_, id) => "from " + JSON.stringify(import.meta.resolve(id)),
+  );
+const desk = await import(
+  "data:text/javascript;base64," + Buffer.from(source).toString("base64")
+);
+const render = (component, props) =>
+  renderToStaticMarkup(createElement(component, { reveal: true, ...props }));
+const text = (html) => html.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ");
+const point = (day, slot = "close") => ({
+  date: "2026-03-0" + day,
+  slot,
+  snapshot_id: "fixture-" + day + "-" + slot,
+  available_at:
+    "2026-03-0" +
+    day +
+    "T" +
+    (slot === "close" ? "17:00" : "10:30") +
+    ":00+08:00",
+});
+const points = [2, 3, 4, 5, 6].map((n) => point(n));
+const [origin, base, first, second, last] = points;
+const dates = points.map((p) => p.date);
+const key = "fixture";
+const stock = (id, height) => ({
+  instrument_id: id,
+  name: "样本" + id,
+  branch: "甲",
+  height,
+});
+const leader = stock("A", 4);
+const before = {
+  sealed: 5,
+  first: 1,
+  highest: 4,
+  top_count: 2,
+  leaders: [leader, stock("B", 4)],
+};
+
+test("只接收日期、档位、快照和可知时间均相符的原档", () => {
+  const p = point(6, "1030");
+  const live = {
+    version: "intraday-mainline-v2",
+    date: p.date,
+    point: p,
+    requested_slot: p.slot,
+    requested_snapshot_id: p.snapshot_id,
+  };
+  const close = {
+    version: "mainline-review-v1",
+    date: last.date,
+    slot: "close",
+    point: last,
+    snapshot_id: last.snapshot_id,
+  };
+  assert.equal(desk.frameFor(live, p), live);
+  assert.equal(desk.frameFor(close, last), close);
+  for (const change of [
+    { date: first.date },
+    { slot: "auction" },
+    { snapshot_id: "other" },
+    { available_at: second.available_at },
+  ]) {
+    assert.equal(
+      desk.frameFor({ ...live, point: { ...p, ...change } }, p),
+      null,
+    );
+    assert.equal(
+      desk.frameFor({ ...close, point: { ...last, ...change } }, last),
+      null,
+    );
+  }
+  assert.equal(desk.frameFor({ ...live, requested_slot: "noon" }, p), null);
+  assert.equal(
+    desk.frameFor({ ...live, requested_snapshot_id: "other" }, p),
+    null,
+  );
+  assert.equal(desk.verifiedSequence(points, dates), true);
+  assert.equal(desk.verifiedSequence([base, second], dates), false);
+  assert.equal(desk.verifiedSequence([point(5, "1030"), last], dates), false);
+  assert.equal(
+    desk.verifiedSequence(
+      [base, { ...first, snapshot_id: base.snapshot_id }],
+      dates,
+    ),
+    false,
+  );
+  assert.equal(desk.verifiedPoint({ ...first, date: "2026-02-30" }), false);
+});
+
+test("下一收盘不能跳过缺档或交易日，原批次最多三个收盘", () => {
+  const options = (published, windows) =>
+    desk.closeChoices(base, base.date, points.slice(0, 2), published, windows);
+  const rest = dates.filter((d) => d !== first.date);
+  assert.deepEqual(options(dates, dates), {
+    days: [base.date, first.date, second.date],
+    next: first.date,
+  });
+  assert.deepEqual(options(dates, rest), {
+    days: [base.date, second.date],
+    next: null,
+  });
+  assert.equal(options(rest, dates).next, null);
+  assert.equal(
+    desk.closeChoices(point(3, "1030"), base.date, points, dates, dates).next,
+    null,
+  );
+  const request = {
+    key,
+    date: base.date,
+    expected: base,
+    panel: "renewal",
+    batch: base.date,
+  };
+  assert.equal(
+    desk.matchingClose([point(3, "1030"), base], request).point,
+    base,
+  );
+  assert.equal(desk.matchingClose([base, base], request), null);
+  assert.equal(
+    desk.matchingClose([{ ...base, snapshot_id: "wrong" }], request),
+    null,
+  );
+});
+
+test("直达只接受单一日期、档位与可识别面板，题材键不作请求参数", () => {
+  const source = { point: last, items: [{ key }] };
+  assert(desk.identifiedThemes(source));
+  for (const items of [[{ key }, { key }], [{ key: " " }], [null], [{}]]) {
+    assert.equal(desk.identifiedThemes({ ...source, items }), false);
+  }
+  const route = "#intraday?date=" + last.date + "&slot=close&chapter=themes";
+  const read = (tail) => desk.readThemeTarget(last.date, "close", route + tail);
+  for (const panel of ["renewal", "transition"]) {
+    const suffix = "&theme=" + key + "&panel=" + panel;
+    assert.deepEqual(read(suffix), { key, panel });
+    assert.equal(read(suffix + "&panel=" + panel).panel, undefined);
+    for (const extra of [
+      "&theme=x",
+      "&date=" + last.date,
+      "&slot=close",
+      "&snapshot_id=other",
+      "&event=event",
+    ]) {
+      assert.equal(read(suffix + extra), null);
+    }
+  }
+  assert.equal(read("&panel=renewal").panel, undefined);
+});
+
+const score = (total, up, down) => ({
+  total,
+  valid: total,
+  up,
+  down,
+  failed: down,
+  resealed: up,
+  deep: down,
+  limit_down: 0,
+  board_unknown: 0,
+  median_pct: up === down ? 0 : up > down ? 10 : -10,
+});
+const tier = (total, up, down) => ({
+  ...score(total, up, down),
+  examples: [],
+  outside: { valid: 4, total: 4, median_pct: null },
+});
+const payoff = {
+  key,
+  point: last,
+  prior_date: second.date,
+  lag: null,
+  current: {
+    high: tier(2, 1, 1),
+    middle: tier(2, 0, 2),
+    first: tier(1, 0, 1),
+    advanced: 1,
+    later: null,
+    all: score(5, 1, 4),
+  },
+};
+const subject = {
+  key,
+  name: "本题材",
+  days: [{}, {}, {}, before, { promoted: 1 }],
+  payoff,
+};
+
+test("昨日并列最高、集中掉队、外部样本下限和下一收盘的原档身份", () => {
+  assert.equal(desk.dayPayoff(subject, points), payoff);
+  const shown = text(
+    render(desk.Payoff, { item: subject, points, data: payoff }),
+  );
+  assert.match(
+    shown,
+    /中位集中掉队.*昨封 5 只.*题材外同层 不足 5 只.*同支晋级 1 \/ 2/,
+  );
+  const prior = { ...second, key, roster: before };
+  assert.equal(desk.originalClose(payoff, points, prior), true);
+  assert.equal(
+    desk.originalClose(payoff, points, { ...prior, snapshot_id: "different" }),
+    false,
+  );
+  assert.equal(
+    desk.originalClose({ ...payoff, prior_date: first.date }, points, prior),
+    false,
+  );
+  assert.equal(
+    desk.originalClose(payoff, points, { ...prior, key: "other" }),
+    false,
+  );
+  for (const patch of [
+    { sealed: 6 },
+    { top_count: 1 },
+    { first: 2 },
+    { partial: true },
+  ]) {
+    assert.equal(
+      desk.originalClose(payoff, points, {
+        ...prior,
+        roster: { ...before, ...patch },
+      }),
+      false,
+    );
+  }
+  const current = payoff.current;
+  for (const patch of [
+    { key: "other" },
+    { prior_date: first.date },
+    { point: { ...last, slot: "noon" } },
+    { current: { ...current, high: tier(1, 1, 0) } },
+    { current: { ...current, all: score(6, 1, 5) } },
+    {
+      current: {
+        ...current,
+        middle: {
+          ...current.middle,
+          outside: { valid: 4, total: 4, median_pct: -10 },
+        },
+      },
+    },
+  ])
+    assert.equal(
+      desk.dayPayoff({ ...subject, payoff: { ...payoff, ...patch } }, points),
+      null,
+    );
+});
+
+test("只有前日冻结名单时不显示昨封分母，先跌与后跌组报价不全时不下结论", () => {
+  const group = {
+    total: 1,
+    valid: 1,
+    held: 1,
+    turned: 1,
+    deep: 1,
+    repeated: 0,
+    leaders: 4,
+    leader_valid: 4,
+    weak: 1,
+    examples: [],
+  };
+  const data = {
+    ...payoff,
+    current: null,
+    lag: { date: first.date, first: group, later: null, later_total: null },
+  };
+  const item = { ...subject, days: [{}, {}, before, before, {}], payoff: data };
+  assert.equal(desk.dayPayoff(item, points), data);
+  const shown = text(render(desk.Payoff, { item, points, data }));
+  assert.match(shown, /滞后大跌.*固定 2026-03-04 名单.*连续两日下跌 0 只/);
+  assert.doesNotMatch(shown, /昨封|昨日封板|涨跌幅中位数/);
+  assert.doesNotMatch(
+    desk.payoffSummary({
+      ...data,
+      lag: { ...data.lag, first: { ...group, leader_valid: 3 } },
+    }),
+    /滞后大跌/,
+  );
+});
+
+const step = { original: 0, high: 0, fresh: 1, restart: 0, pending: 0 };
+const batch = {
+  date: first.date,
+  prior_date: base.date,
+  since: origin.date,
+  start_feedback: {
+    high: { valid: 2, down: 1, deep: 1 },
+    all: { valid: 5, down: 2, deep: 1 },
+    single_pct: null,
+  },
+  steps: [
+    { ...step, date: first.date },
+    { ...step, date: second.date, first: 1, second: null, uncertain: 0 },
+    { ...step, date: last.date, first: 1, second: 1, uncertain: 0 },
+  ],
+  originals: [],
+  restarts: [],
+  unresolved: [],
+  branches: 1,
+  lanes: [
+    {
+      branch: "甲",
+      old_high: false,
+      promoted: 1,
+      second: 1,
+      first: 1,
+      examples: [3, 2, 1].map((n) => ({
+        ...stock("同支" + n, n),
+        change_pct: 10,
+      })),
+      order: { slot: "1030", before: 0, together: 1, after: 0 },
+    },
+  ],
+};
+const renewal = { key, point: last, events: [batch] };
+const renewed = {
+  key,
+  name: "本题材",
+  renewal,
+  days: [
+    {},
+    before,
+    { sealed: 1, first: 1, promoted: 0 },
+    { sealed: 2, first: 1, high: 0, second: 1, promoted: 1 },
+    { sealed: 3, first: 1, second: 1, high: 1, promoted: 2 },
+  ],
+};
+
+test("同支三层按本批起点核验，换批后不用其他有效批次代替", () => {
+  assert.equal(desk.dayRenewal(renewed, points), renewal);
+  const shown = render(desk.Renewal, { item: renewed, data: renewal, points });
+  assert.match(
+    text(shown),
+    /同支三层齐全.*原高标 并列 2 只 1 \/ 2 下跌.*10:30 档首次可见/,
+  );
+  assert.equal((shown.match(/aria-sort="none"/g) || []).length, 4);
+  const missing = text(
+    render(desk.Renewal, {
+      item: renewed,
+      data: renewal,
+      points,
+      batch: base.date,
+    }),
+  );
+  assert.match(missing, /该档没有 2026-03-03 的首板批次/);
+  assert.doesNotMatch(missing, /样本同支/);
+  const newer = { date: second.date, steps: [step, { ...step, fresh: 0 }] };
+  const today = { date: last.date, steps: [step] };
+  const events = [batch, newer, today];
+  assert.equal(desk.selectedBatch(events), newer);
+  assert.equal(desk.selectedBatch(events, last.date), today);
+  assert.equal(desk.selectedBatch(events, origin.date), undefined);
+  assert.match(desk.renewalSummary(newer, false), /未见连续晋级/);
+  assert.match(
+    desk.renewalSummary({ steps: [{ ...step, fresh: 0 }] }, false),
+    /无首板/,
+  );
+  assert.match(
+    desk.renewalSummary(
+      { steps: [step, { ...step, restart: 1, fresh: 0 }] },
+      false,
+    ),
+    /仅隔日重启/,
+  );
+  for (const patch of [
+    { prior_date: origin.date },
+    { since: null },
+    { steps: [null] },
+    { steps: batch.steps.slice(0, 2) },
+    { originals: [{ ...stock("错高", 4), start_height: 4, change_pct: 10 }] },
+  ]) {
+    assert.equal(
+      desk.dayRenewal(
+        {
+          ...renewed,
+          renewal: { ...renewal, events: [{ ...batch, ...patch }] },
+        },
+        points,
+      ),
+      null,
+    );
+  }
+});
+
+test("首板日未核只显示原因，归因中断后仅核原股，待核不计为断板", () => {
+  const gap = {
+    date: first.date,
+    prior_date: base.date,
+    since: origin.date,
+    steps: [{ date: first.date, reason: "报价待核" }],
+  };
+  const stopped = {
+    ...gap,
+    start_feedback: batch.start_feedback,
+    steps: [batch.steps[0], { date: second.date, reason: "归因变化" }],
+    stock_only: { total: 1, held: 0, pending: 1, examples: [] },
+  };
+  for (const e of [gap, stopped]) {
+    const data = { ...renewal, events: [e] },
+      item = { ...renewed, renewal: data };
+    assert.equal(desk.dayRenewal(item, points), data);
+    const html = render(desk.Renewal, { item, points, data });
+    if (e === gap) {
+      assert.match(text(html), /报价待核，首板批次待核/);
+      assert.doesNotMatch(html, /details|rn-prices|仅核原股/);
+    } else {
+      assert.match(
+        text(html),
+        /03-05.*归因变化.*仅核原股.*03-06 收盘.*0 只未连续，1 只待核/,
+      );
+      assert.doesNotMatch(html, /rn-matrix|rn-stock/);
+    }
+  }
+});
+
+const livePoints = [origin, base, first, second, point(6, "1030")];
+const members = [
+  { ...leader, base_price: 10, price: 9 },
+  { ...stock("C", 1), base_price: 10, price: 7.9 },
+  { ...stock("D", 1), base_price: 10, price: 8.2 },
+];
+const drawdown = {
+  base_date: base.date,
+  valid: 5,
+  down: 3,
+  high_valid: 2,
+  high_down: 1,
+  members,
+};
+const check = {
+  date: second.date,
+  state: "verified",
+  high: 0,
+  peers: 0,
+  same: null,
+  examples: [],
+  repair: {
+    valid: 3,
+    back: 2,
+    up_below: 1,
+    other: 0,
+    held: null,
+    lost: null,
+    prices: { A: 10, C: 9, D: 10.1 },
+  },
+};
+const pending = {
+  date: last.date,
+  state: "pending",
+  repair: {
+    valid: 3,
+    back: 2,
+    up_below: 0,
+    other: null,
+    held: 1,
+    lost: 1,
+    prices: { A: 10.1, C: 10, D: 9 },
+  },
+};
+const event = {
+  date: first.date,
+  held: 0,
+  kind: "gap",
+  prior: null,
+  drawdown,
+  checks: [check, pending],
+};
+const low = {
+  highest: 1,
+  top_count: 1,
+  sealed: 1,
+  leaders: [stock("X", 1)],
+  promoted: 0,
+};
+const shifted = { key, name: "本题材", days: [{}, before, low, low, low] };
+function shift(e) {
+  const item = {
+    ...shifted,
+    transition: { key, point: livePoints.at(-1), events: [e] },
+  };
+  return render(desk.DeskShift, {
+    item,
+    history: { points: livePoints, items: [item] },
+  });
+}
+
+test("固定分歧日样例，恰好到基准计收复，守住、再失和新收复分列", () => {
+  assert.equal(desk.priceGroup(event, shifted, livePoints), drawdown);
+  const state = (n, j) => desk.priceState(members[n], event, j).label;
+  assert.equal(state(0, 0), "收复");
+  assert.equal(state(1, 0), "上涨未收复");
+  assert.equal(state(0, 1), "暂时守住");
+  assert.equal(state(1, 1), "暂时收复");
+  assert.equal(state(2, 1), "暂时再失");
+  const html = shift(event);
+  assert.match(
+    text(html),
+    /03-04 下跌组 · 暂时收复 2 \/ 3.*固定样例 样本A.*上次收复 2 只 守住 1 再失 1 本次才收复 1/,
+  );
+  assert.equal((html.match(/aria-sort="none"/g) || []).length, 7);
+  assert.doesNotMatch(html, /<details class="dd-roster" open/);
+  assert.equal(desk.boardVerdict(event, 1, low, low), "封板面待核");
+});
+
+test("价格对账失败只隐藏价格扩展，原分歧仍在；缺口后不能跨日接回", () => {
+  const missing = {
+    ...check,
+    repair: {
+      ...check.repair,
+      valid: 2,
+      up_below: 0,
+      prices: { A: 10, C: null, D: 10.1 },
+    },
+  };
+  const bad = [
+    { drawdown: { ...drawdown, base_date: origin.date } },
+    {
+      drawdown: { ...drawdown, members: [members[0], members[2], members[1]] },
+    },
+    { checks: [check, { ...pending, repair: { ...pending.repair, held: 2 } }] },
+    { checks: [missing, pending] },
+  ];
+  for (const change of bad) {
+    const e = { ...event, ...change };
+    assert.equal(desk.priceGroup(e, shifted, livePoints), null);
+    assert.match(text(shift(e)), /三板断档/);
+    assert.doesNotMatch(shift(e), /dd-roster|dd-lead|dd-first/);
+  }
+  const aggregate = {
+    ...event,
+    drawdown: { ...drawdown, members: undefined },
+    checks: event.checks.map((c) => ({
+      ...c,
+      repair: { ...c.repair, prices: undefined },
+    })),
+  };
+  assert.match(text(shift(aggregate)), /暂时收复 2 \/ 3.*仅附汇总/);
+  assert.doesNotMatch(shift(aggregate), /dd-roster/);
+});
+
+test("轨迹股票、逐档板高均可排序，未封、题外和待核分别展示", () => {
+  const row = { ...leader, cells: [leader, 0, "outside", null, stock("A", 1)] };
+  const html = render(desk.DeskTracks, {
+    item: shifted,
+    points: livePoints,
+    data: { tracks: [row] },
+  });
+  assert.equal((html.match(/aria-sort="none"/g) || []).length, 6);
+  assert.match(text(html), /未封.*题外.*待核.*暂首板/);
+  assert.match(html, /2026-03-06 10:30 板高/);
+});

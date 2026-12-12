@@ -1,3 +1,5 @@
+import DeskZodiacEditor from "../desk/DeskZodiacEditor";
+import { inDesk } from "../desk/navigation";
 import ZodiacSelect from "./ZodiacSelect";
 import { useEffect, useRef, useState } from "react";
 import { post, patch } from "../../lib/api";
@@ -107,21 +109,16 @@ function Metadata({
     </div>
   );
 }
-export default function ZodiacEditor({
-  year,
-  head,
-  item,
-  mode,
-  onClose,
-  onSaved,
-}: Props) {
+function useEditor({ year, head, item, mode, onClose, onSaved }: Props) {
   const [selections, setSelections] = useState<Row[]>(item ? [item] : []),
     [text, setText] = useState(""),
     [preview, setPreview] = useState<Row[] | null>(null),
     [busy, setBusy] = useState(false),
     [error, setError] = useState(""),
     [endReason, setEndReason] = useState("");
-  const [inputMethod, setInputMethod] = useState<"search" | "paste">("search");
+  const [inputMethod, setInputMethod] = useState<"search" | "paste">(
+    inDesk() && mode === "batch" ? "paste" : "search",
+  );
   const adding = mode === "add" || mode === "batch";
   const searchMode = adding && inputMethod === "search";
   const pasteMode = adding && inputMethod === "paste";
@@ -190,7 +187,7 @@ export default function ZodiacEditor({
       setBusy(false);
     }
   }
-  async function save() {
+  async function save(overrides: Record<string, Row> = {}) {
     if (busy || (searchMode && !searchReady) || (pasteMode && !chosen.length))
       return;
     setBusy(true);
@@ -213,7 +210,7 @@ export default function ZodiacEditor({
                   }))
                 : selections.map((selection) => ({
                     instrument_id: selection.instrument_id,
-                    ...serialize(meta),
+                    ...serialize(overrides[selection.instrument_id] || meta),
                   })),
             };
     const body = JSON.stringify(content);
@@ -245,6 +242,76 @@ export default function ZodiacEditor({
     edit: "编辑观察理由",
     end: "移出观察",
   }[mode];
+  return {
+    year,
+    head,
+    item,
+    mode,
+    onClose,
+    selections,
+    setSelections,
+    text,
+    setText,
+    preview,
+    setPreview,
+    busy,
+    error,
+    setError,
+    endReason,
+    setEndReason,
+    inputMethod,
+    setInputMethod,
+    adding,
+    searchMode,
+    pasteMode,
+    checkError,
+    setCheckAttempt,
+    currentChecks,
+    searchReady,
+    meta,
+    setMeta,
+    chosen,
+    inspect,
+    save,
+    title,
+  };
+}
+export type ZodiacForm = ReturnType<typeof useEditor>;
+export default function ZodiacEditor(props: Props) {
+  const model = useEditor(props);
+  if (inDesk()) return <DeskZodiacEditor model={model} />;
+  const {
+    year,
+    head,
+    item,
+    mode,
+    onClose,
+    selections,
+    setSelections,
+    text,
+    setText,
+    preview,
+    setPreview,
+    busy,
+    error,
+    setError,
+    endReason,
+    setEndReason,
+    setInputMethod,
+    adding,
+    searchMode,
+    pasteMode,
+    checkError,
+    setCheckAttempt,
+    currentChecks,
+    searchReady,
+    meta,
+    setMeta,
+    chosen,
+    inspect,
+    save,
+    title,
+  } = model;
   return (
     <Modal
       title={title}

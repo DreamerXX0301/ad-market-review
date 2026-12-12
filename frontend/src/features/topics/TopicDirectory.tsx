@@ -54,7 +54,7 @@ export function matchesTopic(
   );
 }
 
-function metricReason(column: TopicMarketColumn, row: Row | undefined) {
+export function metricReason(column: TopicMarketColumn, row: Row | undefined) {
   if (column.key === "daily_limit_up_count")
     return row?.daily_limit_up_reason || row?.identity_reason || "";
   if (column.key === "range_limit_up_count")
@@ -62,7 +62,7 @@ function metricReason(column: TopicMarketColumn, row: Row | undefined) {
   return row?.price_reasons?.[column.key] || row?.identity_reason || "";
 }
 
-function metricText(column: TopicMarketColumn, row: Row | undefined) {
+export function metricText(column: TopicMarketColumn, row: Row | undefined) {
   const value = topicMarketValue(row?.[column.key], column.unit);
   if (value !== null)
     return column.unit === "%" ? percent(value) : integer(value) + " 家";

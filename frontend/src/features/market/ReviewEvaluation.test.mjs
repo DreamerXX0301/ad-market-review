@@ -87,6 +87,15 @@ const learning = (changes) =>
 const summary = learning({});
 assert.match(summary, /候选比原判断多对 1 条，仍未超过「全部判不延续」/);
 assert.match(summary, /无可评样本/);
+assert.match(
+  summary,
+  /候选判对 2 \/ 4 条.*实际延续 1 条，候选找回 0 条.*漏掉 1 条/,
+);
+assert.match(summary, /总体正确率.*延续找回率/);
+assert.match(summary, /至少 5 条记录.*超过一半/);
+assert.match(summary, /事后回放只能复核历史，不能证明规则有提升/);
+assert.match(summary, /滚动候选.*50.0%.*2 \/ 4.*0.0%.*0 \/ 1/);
+assert.equal((summary.match(/class="desk-sort-head"/g) || []).length, 5);
 assert.deepEqual(
   [...summary.matchAll(/style="width:([\d.]+)%"/g)].map((m) => Number(m[1])),
   [25, 100, 50, 0, 75, 0],

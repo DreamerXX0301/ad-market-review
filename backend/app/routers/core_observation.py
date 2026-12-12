@@ -150,10 +150,16 @@ def save_manual_settings(payload: dict = Body(...)):
     return manual.save_settings(payload)
 
 
+@router.get('/manual-session-revision')
+def manual_session_revision(date: str | None = None):
+    from app.services.core_observation_manual_session import revision
+    return revision(date)
+
+
 @router.get('/manual-session')
-def manual_session(date: str | None = None):
+def manual_session(date: str | None = None, compact: bool = False, slot: str | None = None):
     from app.services.core_observation_manual_session import read
-    return read(date)
+    return read(date, compact=compact or bool(slot), detail=slot)
 
 
 @router.get('/manual-suggestions')

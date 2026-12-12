@@ -41,17 +41,20 @@ const component = ast.statements.find(
   (node) =>
     ts.isFunctionDeclaration(node) && node.name?.text === "StockTracking",
 );
+const model = ast.statements.find(
+  node => ts.isFunctionDeclaration(node) && node.name?.text === "useStockTracking",
+);
 const declarations = new Map();
-for (const statement of component.body.statements) {
+for (const statement of [...model.body.statements, ...component.body.statements]) {
   if (ts.isVariableStatement(statement))
     for (const node of statement.declarationList.declarations)
       declarations.set(node.name.getText(ast), node.initializer);
 }
 function evaluate(expression, scope) {
   return Function(
-    ...Object.keys(scope),
+    "inDesk", ...Object.keys(scope),
     compile("const value = " + expression + ";") + "\nreturn value;",
-  )(...Object.values(scope));
+  )(() => false, ...Object.values(scope));
 }
 for (const [tab, status] of [
   ["active", "tracking"],

@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { BellRing, Settings2 } from "lucide-react";
+import { BellRing, BellPlus } from "lucide-react";
 import { api, notifyReadChanges, useApi } from "../lib/api";
 import type { Row } from "../lib/api";
 import {
@@ -38,8 +38,13 @@ export default function AutomaticPriceAlertSettings({
   const [open, setOpen] = useState(initialOpen);
   return (
     <>
-      <button type="button" className="btn small" onClick={() => setOpen(true)}>
-        <Settings2 size={13} />
+      <button
+        type="button"
+        className="btn small"
+        aria-label="提醒设置"
+        onClick={() => setOpen(true)}
+      >
+        <BellPlus size={13} />
         提醒设置
       </button>
       <button

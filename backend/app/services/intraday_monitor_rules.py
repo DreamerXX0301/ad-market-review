@@ -130,6 +130,10 @@ def level_buffer(lower, upper):
     return max(BUFFER_ABSOLUTE, (lower + upper) / 2 * BUFFER_RATIO)
 
 
+def pressure_confirmation_buffer(upper):
+    return max(.02, upper * .003)
+
+
 def _position(price, lower, upper, buffer):
     if lower <= price <= upper:
         return 'inside'
@@ -314,7 +318,7 @@ def evaluate_snapshot(levels, quote, previous_state=None, *, trade_date, slot_ke
         breakout = old.get('breakout_sample')
         deep_after_approach = old.get('deep_after_approach', False)
         retest_broken = old.get('retest_broken', False)
-        pressure_buffer = max(.02, upper * .003)
+        pressure_buffer = pressure_confirmation_buffer(upper)
         retest_floor = upper - buffer
         if kind == 'resistance':
             new_low_below = (low is not None and low < lower - buffer

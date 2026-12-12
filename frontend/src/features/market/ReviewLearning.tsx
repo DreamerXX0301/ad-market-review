@@ -1,6 +1,8 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
+import { isCalendarDate } from "../../components/marketDate";
+import { DataRows } from "../desk/Prototype";
 import {
-  ArrowRight,
+  ChevronRight,
   CalendarRange,
   ChartNoAxesCombined,
   ClipboardCheck,
@@ -101,23 +103,25 @@ const rules = {
 
 function flags(item: Trial) {
   return [
-    item.predicted !== item.met && (item.met ? "基线漏判" : "基线误判"),
+    item.predicted !== item.met && (item.met ? "原判断漏判" : "原判断误判"),
     item.candidate !== item.met && (item.met ? "候选漏判" : "候选误判"),
     item.dropped_met && "掉榜仍延续",
-    item.risk && "原核心负反馈",
-    item.team_loss && "原队伍留存不足一半",
-    item.early_switch && "疑似切换过早",
+    item.risk && "原跟踪股负反馈",
+    item.team_loss && "原队伍留下不到一半",
+    item.early_switch && "可能过早换了榜首",
   ].filter(Boolean);
 }
 
-function EvidenceRow({ item }: { item: Trial }) {
+function EvidenceRow({ item }: { item: CaseRow }) {
   const next = item.replacement;
   const alerts = flags(item);
   return (
-    <li className="review-panel-card review-learning-case">
+    <article className="review-panel-card review-learning-case">
       <div className="review-learning-title">
         <span className="review-panel-badge">第 {item.rank} 名</span>
-        <strong>{item.name}</strong>
+        <strong>
+          {item.date} · {item.name}
+        </strong>
       </div>
       <dl className="review-learning-verdict">
         <div>
@@ -155,10 +159,10 @@ function EvidenceRow({ item }: { item: Trial }) {
       </p>
       <p className={item.risk ? "review-learning-risk" : undefined}>
         {item.risk == null
-          ? `${item.risk_note ?? "原核心风险待核"}。`
+          ? `${item.risk_note ?? "原跟踪股风险待核"}。`
           : item.risk
-            ? `原核心出现负反馈${item.risk_note ? `（${item.risk_note}）` : ""}。`
-            : "未见原核心负反馈。"}
+            ? `原跟踪股出现负反馈${item.risk_note ? `（${item.risk_note}）` : ""}。`
+            : "未见原跟踪股负反馈。"}
       </p>
       {next && (
         <p>
@@ -167,197 +171,516 @@ function EvidenceRow({ item }: { item: Trial }) {
           {next.reason && `，${next.reason}`}。
         </p>
       )}
+      <p>
+        此前同组 {item.prior} 次，原判断错 {item.prior_errors} 次。这次候选
+        {item.predicted === item.candidate
+          ? "沿用原判断"
+          : "改判为“" + verdict(item.candidate) + "”"}
+        。
+      </p>
       <details>
-        <summary>
-          此前同组 {item.prior} 次，原判断错 {item.prior_errors} 次
-        </summary>
+        <summary>查看方向代码与轮次</summary>
         <p>
           {item.key} · 轮次 {item.round_id}
         </p>
       </details>
-    </li>
+    </article>
   );
 }
 
-function DailyReview({ rows }: { rows: Day[] }) {
+type CaseRow = Trial & { date: string };
+type CheckKey = keyof Summary["checks"];
+type Filter = CheckKey | "all" | "miss" | "false" | "changed" | "original";
+const checks: { key: CheckKey; label: string; basis: string }[] = [
+  { key: "dropped_met", label: "掉榜仍延续", basis: "次日跌出前三的方向" },
+  { key: "risk", label: "原跟踪股出现负反馈", basis: "跟踪股风险可核的方向" },
+  {
+    key: "team_loss",
+    label: "原队伍留下不到一半",
+    basis: "能核对两日名单的方向",
+  },
+  {
+    key: "early_switch",
+    label: "可能过早换了榜首",
+    basis: "新旧榜首结果都已核实的交替",
+  },
+];
+const groups: { key: Filter; label: string }[] = [
+  { key: "all", label: "全部可评" },
+  { key: "miss", label: "候选漏判" },
+  { key: "false", label: "候选误判" },
+  { key: "original", label: "原判断有误" },
+  { key: "changed", label: "候选改判" },
+  ...checks,
+];
+
+function matches(item: Trial, filter: Filter) {
+  switch (filter) {
+    case "all":
+      return true;
+    case "miss":
+      return item.met && !item.candidate;
+    case "false":
+      return !item.met && item.candidate;
+    case "original":
+      return item.predicted !== item.met;
+    case "changed":
+      return item.predicted !== item.candidate;
+    default:
+      return item[filter] === true;
+  }
+}
+
+function Ratio({ count, total }: { count: number; total: number }) {
+  if (!total) return <span title="没有真实延续样本">—</span>;
+  return (
+    <span className="review-learning-ratio">
+      <b>{((count / total) * 100).toFixed(1)}%</b>
+      <small>
+        {count} / {total}
+      </small>
+      <span aria-hidden className="review-learning-meter">
+        <span style={{ width: (count / total) * 100 + "%" }} />
+      </span>
+    </span>
+  );
+}
+
+function Scores({
+  stats,
+  minPrior,
+  filter,
+  apply,
+}: {
+  stats: Summary;
+  minPrior?: number;
+  filter: Filter;
+  apply: (key: Filter) => void;
+}) {
+  const { candidate, baseline, always_negative, met, scored } = stats;
+  const diff = candidate.correct - baseline.correct;
+  const compare =
+    diff > 0
+      ? "候选比原判断多对 " +
+        diff +
+        " 条" +
+        (candidate.correct <= always_negative.correct
+          ? "，仍未超过「全部判不延续」"
+          : "")
+      : diff < 0
+        ? "候选比原判断少对 " + -diff + " 条"
+        : "候选和原判断的正确条数相同";
+  const lines = (Object.keys(rules) as (keyof typeof rules)[]).map((key) => ({
+    key,
+    label: rules[key],
+    ...stats[key],
+  }));
+  return (
+    <>
+      <div className="review-learning-takeaway">
+        <div>
+          <strong>
+            候选判对 {candidate.correct} / {scored} 条
+          </strong>
+          <span>{compare}。</span>
+        </div>
+        <div>
+          {met ? (
+            <>
+              <strong>
+                实际延续 {met} 条，候选找回 {candidate.true_positive} 条
+              </strong>
+              <span>
+                漏掉 {candidate.false_negative} 条。原判断找回{" "}
+                {baseline.true_positive} 条。
+              </span>
+            </>
+          ) : (
+            <strong>没有真实延续样本，无法计算找回率。</strong>
+          )}
+        </div>
+      </div>
+      <div className="review-learning-comparison">
+        <section className="review-panel-card review-learning-scores">
+          <div className="review-learning-title">
+            <ChartNoAxesCombined size={18} aria-hidden />
+            <strong>同一批样本，三种判断</strong>
+            <span className="review-panel-badge">
+              候选改判 {stats.changed} 次
+            </span>
+          </div>
+          <DataRows
+            caption="同一批可评方向的次日延续判断"
+            classes="table-pinned review-learning-table"
+            rows={lines}
+            heads={["规则", "总体正确率", "延续找回率", "误判", "漏判"]}
+            rowKey={(r) => r.key}
+            sortBy={[
+              (r) => r.label,
+              (r) => r.correct,
+              (r) => (met ? r.true_positive : null),
+              (r) => r.false_positive,
+              (r) => r.false_negative,
+            ]}
+            align={{
+              0: "left",
+              1: "right",
+              2: "right",
+              3: "right",
+              4: "right",
+            }}
+            cells={(r) => [
+              <b data-rule={r.key}>{r.label}</b>,
+              <Ratio count={r.correct} total={scored} />,
+              <Ratio count={r.true_positive} total={met} />,
+              r.false_positive,
+              r.false_negative,
+            ]}
+          />
+          <p>
+            滚动候选用此前已核实的同类记录试算。只有
+            {minPrior ? "至少 " + minPrior + " 条记录" : "样本足够"}
+            且原判断出错的比例超过一半，才会反向判断。
+          </p>
+          <p>
+            <b>总体正确率</b>看全部 {scored} 条里判对多少，包括正确判断未延续。
+            <b>延续找回率</b>只看实际延续的 {met} 条里找回多少。
+          </p>
+          <p>判了延续却没延续，算误判。实际延续却判了不延续，算漏判。</p>
+        </section>
+        <section className="review-panel-card review-learning-checks">
+          <div className="review-learning-title">
+            <ScanSearch size={18} aria-hidden />
+            <strong>按情况查看明细</strong>
+          </div>
+          <div className="review-learning-drills">
+            {checks.map(({ key, label, basis }) => {
+              const { known, count } = stats.checks[key];
+              return (
+                <button
+                  type="button"
+                  key={key}
+                  disabled={!count}
+                  aria-pressed={filter === key}
+                  onClick={() => apply(filter === key ? "all" : key)}
+                >
+                  <span>
+                    {label}
+                    <small>{basis}</small>
+                  </span>
+                  <span>
+                    {known ? (
+                      <>
+                        <b>{count}</b> / {known}
+                      </>
+                    ) : (
+                      "无可评样本"
+                    )}
+                  </span>
+                  <ChevronRight size={14} aria-hidden />
+                </button>
+              );
+            })}
+          </div>
+          <p>
+            每项只看能核实的记录，同一条可能出现多次。
+            {stats.switch_unverified > 0 &&
+              "另有 " + stats.switch_unverified + " 次榜首交替待核。"}
+          </p>
+        </section>
+      </div>
+    </>
+  );
+}
+
+const keyOf = (r: CaseRow) => [r.date, r.key, r.round_id].join("/");
+function DailyReview({
+  rows,
+  filter,
+  change,
+}: {
+  rows: Day[];
+  filter: Filter;
+  change: (key: Filter) => void;
+}) {
   const days = rows.slice().reverse();
   const [date, setDate] = useState("");
-  const current =
-    days.find((r) => r.date === date) ??
-    days.find((r) => r.items.some((i) => flags(i).length)) ??
-    days.find((r) => r.items.length) ??
-    days[0];
-  if (!current) return null;
+  const [selection, select] = useState("");
+  const day = days.find((d) => d.date === date);
+  const scope = day ? [day] : days;
+  const all: CaseRow[] = scope.flatMap((d) =>
+    d.items.map((item) => ({ ...item, date: d.date })),
+  );
+  const shown = all.filter((i) => matches(i, filter));
+  const selected = shown.find((i) => keyOf(i) === selection);
+  if (!days.length) return null;
+  const note = (item: Trial) => flags(item).join(" · ");
   return (
     <div className="review-learning-days">
-      <label className="review-learning-title">
+      <div className="review-learning-title">
         <ClipboardCheck size={18} aria-hidden />
         <strong>错例与逐日复算</strong>
-        <select value={current.date} onChange={(e) => setDate(e.target.value)}>
-          {days.map((d) => {
-            const warnings = d.items.filter((i) => flags(i).length).length;
-            return (
+        <div className="review-learning-controls">
+          <select
+            aria-label="复算日期"
+            value={date}
+            onChange={(e) => {
+              setDate(e.target.value);
+              select("");
+            }}
+          >
+            <option value="">全部日期 · {days.length} 日</option>
+            {days.map((d) => (
               <option key={d.date} value={d.date}>
                 {d.date} ·{" "}
                 {d.gap
                   ? "缺档"
                   : !d.total
                     ? "空榜"
-                    : `${d.items.length} 条可评${warnings ? `，${warnings} 条需复看` : ""}`}
+                    : d.items.length + " 条可评"}
               </option>
-            );
-          })}
-        </select>
-      </label>
-      {current.gap && <p>{current.gap}</p>}
-      {current.issues.length > 0 && <p>{current.issues.join("。")}</p>}
-      {!current.total && !current.gap && (
-        <p>当日收盘空榜，没有待复算的判断。</p>
-      )}
-      {current.items.length > 0 && (
-        <div className="review-learning-daily-score">
-          <span>当天 {current.items.length} 条可评</span>
-          <span>
-            原判断正确{" "}
-            <b>{current.items.filter((i) => i.predicted === i.met).length}</b>{" "}
-            条
-          </span>
-          <span>
-            候选正确{" "}
-            <b>{current.items.filter((i) => i.candidate === i.met).length}</b>{" "}
-            条
-          </span>
-          <span>
-            全部判不延续正确 <b>{current.items.filter((i) => !i.met).length}</b>{" "}
-            条
-          </span>
+            ))}
+          </select>
+          <select
+            aria-label="复算范围"
+            value={filter}
+            onChange={(e) => {
+              change(e.target.value as Filter);
+              select("");
+            }}
+          >
+            {groups.map((g) => (
+              <option value={g.key} key={g.key}>
+                {g.label} · {all.filter((i) => matches(i, g.key)).length}
+              </option>
+            ))}
+          </select>
         </div>
-      )}
-      {current.total > current.items.length && (
+      </div>
+      {day?.gap && <p>{day.gap}</p>}
+      {!!day?.issues.length && <p>{day.issues.join("。")}</p>}
+      {day && !day.total && !day.gap && <p>当日收盘空榜，没有待复算的判断。</p>}
+      {day && day.total > day.items.length && (
         <p>
-          未计分 · 未到期 {current.pending}，证据不足 {current.unknown}
-          ，无明确判断 {current.unpredicted}
+          未计分 · 未到期 {day.pending} 条，证据不足 {day.unknown}{" "}
+          条，无明确判断 {day.unpredicted} 条。
         </p>
       )}
-      {!!current.items.length && (
-        <ul>
-          {current.items.map((i) => (
-            <EvidenceRow key={i.rank} item={i} />
-          ))}
-        </ul>
+      {!!all.length && (
+        <div className="review-learning-daily-score">
+          <span>
+            当前筛选 {shown.length} / {all.length} 条
+          </span>
+          <span>
+            原判断正确{" "}
+            <b>{shown.filter((i) => i.predicted === i.met).length}</b> 条
+          </span>
+          <span>
+            候选正确 <b>{shown.filter((i) => i.candidate === i.met).length}</b>{" "}
+            条
+          </span>
+          <span>
+            全部判不延续正确 <b>{shown.filter((i) => !i.met).length}</b> 条
+          </span>
+          <span>点方向核对原始证据</span>
+        </div>
+      )}
+      {selected && (
+        <div className="review-learning-chosen">
+          <button className="link" type="button" onClick={() => select("")}>
+            收起证据
+          </button>
+          <EvidenceRow item={selected} />
+        </div>
+      )}
+      {!!all.length && (
+        <DataRows
+          caption="逐日判断与次日结果"
+          classes="table-pinned review-learning-trials"
+          key={date + filter}
+          rows={shown}
+          rowKey={keyOf}
+          size={8}
+          initialOrder={{ column: 1, direction: "desc" }}
+          heads={[
+            "方向",
+            "判断日",
+            "排名",
+            "原判断",
+            "滚动候选",
+            "次日结果",
+            "重合只数",
+            "复看原因",
+          ]}
+          sortBy={[
+            (r) => r.name,
+            (r) => r.date,
+            (r) => r.rank,
+            (r) => Number(r.predicted),
+            (r) => Number(r.candidate),
+            (r) => Number(r.met),
+            (r) => r.retained,
+            note,
+          ]}
+          align={{
+            0: "left",
+            1: "right",
+            2: "right",
+            3: "center",
+            4: "center",
+            5: "center",
+            6: "right",
+            7: "left",
+          }}
+          cells={(r) => [
+            <button
+              type="button"
+              className="link ink"
+              aria-expanded={keyOf(r) === selection}
+              onClick={(e) => {
+                select(keyOf(r) === selection ? "" : keyOf(r));
+                e.currentTarget
+                  .closest(".review-learning-days")
+                  ?.scrollIntoView({ block: "start" });
+              }}
+            >
+              {r.name}
+              <ChevronRight size={12} />
+            </button>,
+            r.date,
+            r.rank,
+            verdict(r.predicted),
+            <span
+              className={r.candidate !== r.met ? "review-learning-risk" : ""}
+            >
+              {verdict(r.candidate)}
+            </span>,
+            <span title={r.next_date}>{verdict(r.met)}</span>,
+            r.retained,
+            note(r) || "—",
+          ]}
+          empty={<p>当前日期没有符合条件的判断，可以切换日期或筛选范围。</p>}
+        />
       )}
     </div>
   );
 }
 
-function Ratio({ count, total }: { count: number; total: number }) {
-  if (!total) return <>—</>;
+function Evaluation({
+  data,
+  stats,
+  rows,
+  replay,
+}: {
+  data: ReviewLearningData;
+  stats: Summary;
+  rows: Day[];
+  replay: boolean;
+}) {
+  const [filter, change] = useState<Filter>("all");
+  const [revision, restart] = useState(0);
+  const target = useRef<HTMLDivElement>(null);
+  function apply(key: Filter) {
+    change(key);
+    restart((n) => n + 1);
+    target.current?.scrollIntoView({ block: "start" });
+  }
   return (
     <>
-      {count} / {total}
-      <span aria-hidden className="review-learning-meter">
-        <span style={{ width: (count / total) * 100 + "%" }} />
-      </span>
+      {stats.scored > 0 ? (
+        <Scores
+          stats={stats}
+          minPrior={data.min_prior}
+          filter={filter}
+          apply={apply}
+        />
+      ) : (
+        <div className="review-panel-card review-learning-note" role="status">
+          <div className="review-learning-title">
+            <ListChecks size={19} aria-hidden />
+            <strong>本组暂无可计分的判断</strong>
+          </div>
+          <p>
+            {stats.days
+              ? data.reason || "可查看下方逐日记录。"
+              : "可切换原判断记录时间，查看另一组留档。"}
+          </p>
+        </div>
+      )}
+      <div className="review-learning-sample">
+        <p>
+          本组 {stats.days} 日中 {stats.scored_days} 日可评，空榜{" "}
+          {stats.empty_days} 日，缺档 {stats.unknown_days} 日。
+          {stats.total
+            ? "可评 " +
+              stats.scored +
+              " / " +
+              stats.total +
+              " 条，未到期 " +
+              stats.pending +
+              " 条，证据不足 " +
+              stats.unknown +
+              " 条，无明确判断 " +
+              stats.unpredicted +
+              " 条。"
+            : "本组没有可核对的判断。"}
+        </p>
+        <p className="review-learning-risk">
+          <TriangleAlert size={14} aria-hidden />{" "}
+          {stats.insufficient &&
+            "可评不足 " + data.min_days + " 日，样本有限。"}
+          {replay
+            ? "事后回放只能复核历史，不能证明规则有提升。"
+            : "仅反映本组样本，不能据此推断未来效果。"}
+          规则对照不评价 AI 预测或投资收益，不改策略。
+        </p>
+        <details>
+          <summary>查看规则与取样范围</summary>
+          <p>
+            原判断采用收盘时冻结的假设。滚动候选回看此前最多 {data.lookback}{" "}
+            个留存收盘，只用判断日前已核实、同记录类型、同排名、同原判断的样本。
+            至少 {data.min_prior}{" "}
+            条且原判断错误超过一半才反向，其余沿用原判断。当时记录组不使用回放反馈学习。空榜和待核不计对错，未入榜不推断为不延续。
+          </p>
+          <p>
+            只有原榜首掉榜仍延续，原榜外的新榜首次日未延续，才提示可能过早换了榜首。这只描述两次收盘记录，不代表实际交易。
+          </p>
+          {data.reason && <p>{data.reason}</p>}
+        </details>
+      </div>
+      <div ref={target}>
+        <DailyReview
+          key={revision}
+          rows={rows}
+          filter={filter}
+          change={change}
+        />
+      </div>
     </>
   );
 }
 
-function Scores({ stats }: { stats: Summary }) {
-  const { checks, candidate, baseline, always_negative, met, scored } = stats;
-  const apparentGain =
-    candidate.correct > baseline.correct &&
-    candidate.correct <= always_negative.correct;
+export function validLearningDates(data: ReviewLearningData) {
+  const end = data.as_of,
+    days = data.daily;
+  if (!end || !isCalendarDate(end)) return false;
   return (
-    <div className="review-learning-comparison">
-      <section className="review-panel-card">
-        <div className="review-learning-title">
-          <ChartNoAxesCombined size={19} aria-hidden />
-          <strong>次日延续对照</strong>
-          <span className="review-panel-badge">
-            候选改判 {stats.changed} 次
-          </span>
-        </div>
-        <div className="review-learning-table">
-          <table aria-label="同一批可评方向的次日延续判断">
-            <thead>
-              <tr>
-                <th scope="col">规则</th>
-                <th scope="col">正确 / 可评</th>
-                <th scope="col">延续召回</th>
-                <th scope="col">误判</th>
-                <th scope="col">漏判</th>
-              </tr>
-            </thead>
-            <tbody>
-              {(["baseline", "candidate", "always_negative"] as const).map(
-                (key) => (
-                  <tr key={key} data-rule={key}>
-                    <th scope="row">{rules[key]}</th>
-                    <td>
-                      <Ratio count={stats[key].correct} total={scored} />
-                    </td>
-                    <td>
-                      <Ratio count={stats[key].true_positive} total={met} />
-                    </td>
-                    <td>{stats[key].false_positive}</td>
-                    <td>{stats[key].false_negative}</td>
-                  </tr>
-                ),
-              )}
-            </tbody>
-          </table>
-        </div>
-        <div className="review-learning-recall">
-          {met ? (
-            <span>
-              实际延续 <b>{met}</b> 条 <ArrowRight aria-hidden size={14} />{" "}
-              候选找回 <b>{candidate.true_positive}</b> 条，漏掉{" "}
-              <b>{candidate.false_negative}</b> 条
-            </span>
-          ) : (
-            "没有真实延续样本，无法计算召回。"
-          )}
-          {apparentGain && (
-            <p>
-              候选比原判断多对 {candidate.correct - baseline.correct}{" "}
-              条，仍未超过「全部判不延续」。
-            </p>
-          )}
-        </div>
-      </section>
-      <section className="review-panel-card review-learning-checks">
-        <div className="review-learning-title">
-          <ScanSearch size={19} aria-hidden />
-          <strong>哪些情况值得复看</strong>
-        </div>
-        <dl>
-          {Object.entries({
-            掉榜仍延续: checks.dropped_met,
-            原核心负反馈: checks.risk,
-            原队伍留存不足一半: checks.team_loss,
-            疑似切换过早: checks.early_switch,
-          }).map(([label, check]) => (
-            <div key={label}>
-              <dt>{label}</dt>
-              <dd>
-                {check.known ? (
-                  <>
-                    <b>{check.count}</b> / {check.known}
-                  </>
-                ) : (
-                  "无可评样本"
-                )}
-              </dd>
-            </div>
-          ))}
-        </dl>
-        <p>
-          分母依次为掉榜、核心可核、留存可核及两次收盘都可核的新旧榜首交替次数。各项可重叠。
-          {stats.switch_unverified > 0 &&
-            `另有 ${stats.switch_unverified} 次交替待核。`}
-        </p>
-      </section>
-    </div>
+    !days?.length ||
+    (days.at(-1)?.date === end &&
+      days.every(
+        (day, i) =>
+          isCalendarDate(day.date) &&
+          (!i || days[i - 1].date < day.date) &&
+          day.date <= end &&
+          day.items.every(
+            (item) =>
+              item.next_date === days[i + 1]?.date &&
+              item.next_date <= end &&
+              (!item.replacement ||
+                (item.replacement.next_date === days[i + 2]?.date &&
+                  item.replacement.next_date <= end)),
+          ),
+      ))
   );
 }
 
@@ -372,8 +695,13 @@ export default function ReviewLearning({ data }: { data: ReviewLearningData }) {
         {data.reason ?? "收盘复核记录待核。"}
       </p>
     );
+  if (!validLearningDates(data))
+    return (
+      <p className="review-panel-card review-learning-note" role="status">
+        复算日期与所选收盘不一致，暂不计分。
+      </p>
+    );
   const group = source ?? (window.live.days ? "live" : "replay");
-  const stats = window[group];
   const rows = data.daily
     .slice(-window.size)
     .filter((r) => r.replay === (group === "replay"));
@@ -406,56 +734,13 @@ export default function ReviewLearning({ data }: { data: ReviewLearningData }) {
           {window.start} 至 {data.as_of} · 按留存收盘计
         </span>
       </div>
-      {stats.scored > 0 ? (
-        <Scores stats={stats} />
-      ) : (
-        <div className="review-panel-card review-learning-note" role="status">
-          <div className="review-learning-title">
-            <ListChecks size={19} aria-hidden />
-            <strong>本组暂无可计分的判断</strong>
-          </div>
-          <p>
-            {stats.days
-              ? data.reason || "可查看下方逐日记录。"
-              : "可切换原判断记录时间，查看另一组留档。"}
-          </p>
-        </div>
-      )}
-      <div className="review-learning-sample">
-        <p>
-          本组 {stats.days} 日中 {stats.scored_days} 日可评，空榜{" "}
-          {stats.empty_days} 日，缺档 {stats.unknown_days} 日。
-          {stats.total
-            ? `可评 ${stats.scored} / ${stats.total} 条，未到期 ${stats.pending} 条，证据不足 ${stats.unknown} 条，无明确判断 ${stats.unpredicted} 条。`
-            : "本组没有可核对的判断。"}
-        </p>
-        <p className="review-learning-risk">
-          <TriangleAlert size={14} aria-hidden />{" "}
-          {stats.insufficient
-            ? `可评不足 ${data.min_days} 日，样本不足，不能判断提升。`
-            : "仅比较本组次数，不能据此推断未来效果。"}
-          事后回放不能证明提升。规则试验不代表 AI 预测或投资收益，不改策略。
-        </p>
-        <details>
-          <summary>查看规则与取样范围</summary>
-          <p>
-            召回为找回条数 /
-            实际延续条数。误判指预期延续却未达标，漏判指预期不延续却达标。样本不均衡时，总正确数可能误导。
-          </p>
-          <p>
-            基线采用收盘时冻结的假设。候选回看此前最多 {data.lookback}{" "}
-            个留存收盘，只用判断日之前已核实、同记录类型、同排名、同原判断的样本。
-            至少 {data.min_prior}{" "}
-            条且原判断错误超过一半才反向，其余沿用基线。当时记录组不使用回放反馈学习。
-            空榜和待核不计对错，未入榜不视为预测不延续。
-          </p>
-          <p>
-            原榜首掉榜仍延续，原榜外的新榜首次日未延续，才提示疑似切换过早。掉榜本身不代表退潮。
-          </p>
-          {data.reason && <p>{data.reason}</p>}
-        </details>
-      </div>
-      <DailyReview key={`${data.as_of}-${window.size}-${group}`} rows={rows} />
+      <Evaluation
+        key={[data.as_of, window.size, group].join("/")}
+        data={data}
+        rows={rows}
+        stats={window[group]}
+        replay={group === "replay"}
+      />
     </div>
   );
 }

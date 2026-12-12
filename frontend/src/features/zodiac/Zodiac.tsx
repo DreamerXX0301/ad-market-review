@@ -1,3 +1,5 @@
+import DeskZodiac from "../desk/DeskZodiac";
+import { inDesk } from "../desk/navigation";
 import ZodiacSelect from "./ZodiacSelect";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import {
@@ -56,7 +58,7 @@ const mobileColumns = selectedColumns("综合", undefined);
 const ZodiacEditor = lazyView(() => import("./ZodiacEditor"));
 const ZodiacDetails = lazyView(() => import("./ZodiacDetails"));
 
-export default function Zodiac({
+function useZodiacWorkspace({
   onStock,
 }: {
   onStock: (
@@ -81,7 +83,8 @@ export default function Zodiac({
     [focused, setFocused] = useState(false),
     [board, setBoard] = useState(""),
     [completeness, setCompleteness] = useState(""),
-    [sort, setSort] = useState("focused:desc"),
+    [priority, setPriority] = useState(inDesk()),
+    [sort, setSort] = useState(inDesk() ? "change_pct:desc" : "focused:desc"),
     [secondary, setSecondary] = useState("added_business_date:desc"),
     [page, setPage] = useState(0),
     [group, setGroup] = useState<string>("综合"),
@@ -114,13 +117,17 @@ export default function Zodiac({
   } | null>(null);
   const overview = useApi<Row>("/zodiac-pools");
   const params = new URLSearchParams({
+    ...(inDesk() ? { compact: "true" } : {}),
     status,
     query: debounced,
     relation,
     focused: String(focused),
     board,
     completeness,
-    sort: poolSort(sort, secondary),
+    sort:
+      (priority && sort !== "focused:desc" && secondary !== "focused:desc"
+        ? "focused:desc,"
+        : "") + poolSort(sort, secondary),
     offset: String(page * pageSize),
     limit: String(pageSize),
   });
@@ -218,6 +225,7 @@ export default function Zodiac({
         scopeKey: `zodiac:${year}:${status}:${params}`,
         label: yearLabel(year),
         asOf: row.metrics_as_of,
+        maxChartDate: row.status === "ended" ? row.metrics_as_of : undefined,
       }),
       initialChartTool,
     );
@@ -278,6 +286,167 @@ export default function Zodiac({
     if (secondary.split(":")[0] === key) setSecondary("");
     setPage(0);
   }
+  return {
+    notify,
+    active,
+    preference,
+    setPreference,
+    year,
+    setYear,
+    yearDraft,
+    setYearDraft,
+    status,
+    setStatus,
+    query,
+    setQuery,
+    debounced,
+    setDebounced,
+    relation,
+    setRelation,
+    focused,
+    setFocused,
+    board,
+    setBoard,
+    completeness,
+    setCompleteness,
+    sort,
+    setSort,
+    priority,
+    setPriority,
+    secondary,
+    setSecondary,
+    page,
+    setPage,
+    group,
+    setGroup,
+    composing,
+    setComposing,
+    mobile,
+    custom,
+    setCustom,
+    density,
+    setDensity,
+    editor,
+    setEditor,
+    detail,
+    setDetail,
+    verifying,
+    overview,
+    result,
+    data,
+    resultsRef,
+    tableScrollLeft,
+    sortSpace,
+    shown,
+    availableYears,
+    refresh,
+    openEditor,
+    openStock,
+    selectYear,
+    verify,
+    moveColumn,
+    sortOptions,
+    sortColumn,
+    pageSize,
+  };
+}
+export type ZodiacWorkspace = ReturnType<typeof useZodiacWorkspace>;
+export default function Zodiac(
+  props: Parameters<typeof useZodiacWorkspace>[0],
+) {
+  const model = useZodiacWorkspace(props);
+  const {
+    notify,
+    active,
+    preference,
+    setPreference,
+    year,
+    setYear,
+    yearDraft,
+    setYearDraft,
+    status,
+    setStatus,
+    query,
+    setQuery,
+    relation,
+    setRelation,
+    focused,
+    setFocused,
+    board,
+    setBoard,
+    completeness,
+    setCompleteness,
+    sort,
+    setSort,
+    secondary,
+    setSecondary,
+    page,
+    setPage,
+    group,
+    setGroup,
+    setComposing,
+    mobile,
+    custom,
+    setCustom,
+    density,
+    setDensity,
+    editor,
+    setEditor,
+    detail,
+    setDetail,
+    result,
+    data,
+    resultsRef,
+    tableScrollLeft,
+    sortSpace,
+    shown,
+    availableYears,
+    refresh,
+    openEditor,
+    openStock,
+    selectYear,
+    verify,
+    moveColumn,
+    sortOptions,
+    sortColumn,
+  } = model;
+  const overlays = (
+    <>
+      {editor && (
+        <ZodiacEditor
+          {...editor}
+          onClose={() => setEditor(null)}
+          onSaved={(message) => {
+            setEditor(null);
+            refresh();
+            notify(message);
+          }}
+        />
+      )}
+      {detail && (
+        <ZodiacDetails
+          item={detail}
+          onClose={() => setDetail(null)}
+          onStock={(tool) => {
+            setDetail(null);
+            openStock(detail, tool);
+          }}
+          onVerify={() => void verify(detail)}
+          onEdit={(row) => {
+            setDetail(null);
+            openEditor("edit", row);
+          }}
+        />
+      )}
+    </>
+  );
+  if (inDesk())
+    return (
+      <>
+        <DeskZodiac model={model} />
+        {overlays}
+      </>
+    );
   function heading(key: string, label: string, floating = false) {
     const primary = sort.split(":")[0] === key;
     const direction = primary ? sort.split(":")[1] : undefined;
@@ -815,32 +984,7 @@ export default function Zodiac({
           </>
         )}
       </div>
-      {editor && (
-        <ZodiacEditor
-          {...editor}
-          onClose={() => setEditor(null)}
-          onSaved={(message) => {
-            setEditor(null);
-            refresh();
-            notify(message);
-          }}
-        />
-      )}
-      {detail && (
-        <ZodiacDetails
-          item={detail}
-          onClose={() => setDetail(null)}
-          onStock={(tool) => {
-            setDetail(null);
-            openStock(detail, tool);
-          }}
-          onVerify={() => void verify(detail)}
-          onEdit={(row) => {
-            setDetail(null);
-            openEditor("edit", row);
-          }}
-        />
-      )}
+      {overlays}
     </div>
   );
 }

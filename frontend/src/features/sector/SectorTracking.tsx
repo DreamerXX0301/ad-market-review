@@ -1,3 +1,6 @@
+import { inDesk } from "../desk/navigation";
+import { DeskSectorTracking } from "../desk/DeskTracking";
+import { useTrackingEventsQuery } from "../desk/trackData";
 import { makeFuzzyMatcher } from "../../lib/fuzzySearch";
 import { useEffect, useRef, useState } from "react";
 import { RefreshCw, Settings2, Trash2, Users } from "lucide-react";
@@ -27,7 +30,7 @@ import TrackingTabs from "../tracking/TrackingTabs";
 import { trackingProgressSortValue } from "../tracking/trackingFilterLogic";
 import "./SectorWorkspace.css";
 
-export default function SectorTracking({
+function useSectorTracking({
   onStock,
   initialStrategyId,
 }: {
@@ -54,14 +57,20 @@ export default function SectorTracking({
   useEffect(() => {
     if (initialStrategyId) setStrategyId(initialStrategyId);
   }, [initialStrategyId]);
+  const eventPages = useTrackingEventsQuery(strategyId, "sector");
   const params = new URLSearchParams({
     status: tab === "ended" ? "ended" : tab === "alerts" ? "all" : "tracking",
     triggered_only: String(tab === "tracking" && triggered),
   });
   if (strategyId) params.set("strategy_id", strategyId);
+  if (inDesk()) params.set("compact", "true");
   const result = useApi<Row>(`/sector-tracking-rounds?${params}`),
     events = useApi<Row>(
-      `/sector-tracking-events?event_type=alert&limit=500${strategyId ? `&strategy_id=${encodeURIComponent(strategyId)}` : ""}`,
+      inDesk()
+        ? tab === "alerts"
+          ? eventPages.endpoint
+          : null
+        : `/sector-tracking-events?event_type=alert&limit=500${strategyId ? `&strategy_id=${encodeURIComponent(strategyId)}` : ""}`,
     );
   const date = result.data?.business_date || "",
     chosenStrategy = list(strategies.data).find(
@@ -143,6 +152,204 @@ export default function SectorTracking({
       setBusy("");
     }
   }
+  return {
+    onStock,
+    strategies,
+    fields,
+    strategyId,
+    setStrategyId,
+    tab,
+    setTab,
+    triggered,
+    setTriggered,
+    kind,
+    setKind,
+    query,
+    setQuery,
+    members,
+    setMembers,
+    chart,
+    setChart,
+    policy,
+    setPolicy,
+    defaultPolicy,
+    setDefaultPolicy,
+    remove,
+    setRemove,
+    reason,
+    setReason,
+    removeError,
+    setRemoveError,
+    busy,
+    error,
+    setError,
+    result,
+    events,
+    date,
+    chosenStrategy,
+    rounds,
+    rows,
+    hasFilters,
+    refresh,
+    review,
+    closeRemove,
+    removeRound,
+    eventPages,
+  };
+}
+export type SectorTrackingModel = ReturnType<typeof useSectorTracking>;
+export default function SectorTracking(
+  props: Parameters<typeof useSectorTracking>[0],
+) {
+  const model = useSectorTracking(props);
+  const {
+    onStock,
+    strategies,
+    fields,
+    strategyId,
+    setStrategyId,
+    tab,
+    setTab,
+    triggered,
+    setTriggered,
+    kind,
+    setKind,
+    query,
+    setQuery,
+    members,
+    setMembers,
+    chart,
+    setChart,
+    policy,
+    setPolicy,
+    defaultPolicy,
+    setDefaultPolicy,
+    remove,
+    setRemove,
+    reason,
+    setReason,
+    removeError,
+    setRemoveError,
+    busy,
+    error,
+    result,
+    events,
+    date,
+    chosenStrategy,
+    rows,
+    hasFilters,
+    refresh,
+    review,
+    closeRemove,
+    removeRound,
+  } = model;
+  const dialogs = (
+    <>
+      {members && (
+        <SectorMembersDialog
+          round={members}
+          date={date}
+          onClose={() => setMembers(null)}
+          onStock={onStock}
+        />
+      )}
+      {chart && (
+        <SectorChartDialog
+          topic={{
+            topicCode: chart.topic_code,
+            name: chart.name,
+            proxy: false,
+            notice: "同花顺板块指数",
+          }}
+          date={chart.date}
+          onClose={() => setChart(null)}
+        />
+      )}
+      {policy && (
+        <SectorPolicyEditor
+          round={policy}
+          fields={list(fields.data)}
+          period={
+            policy.entry_period ||
+            list(strategies.data).find(
+              (strategy) => strategy.strategy_id === policy.strategy_id,
+            )?.period ||
+            "D"
+          }
+          onClose={() => setPolicy(null)}
+          onSaved={refresh}
+        />
+      )}
+      {defaultPolicy && (
+        <SectorPolicyEditor
+          round={defaultPolicy}
+          period={defaultPolicy.period}
+          fields={list(fields.data)}
+          strategyDefaults
+          onClose={() => setDefaultPolicy(null)}
+          onSaved={refresh}
+        />
+      )}
+      {remove && (
+        <Modal
+          title={`移除板块跟踪 · ${remove.name}`}
+          onClose={closeRemove}
+          closeDisabled={busy === "remove"}
+        >
+          <div
+            className={
+              inDesk()
+                ? "modal-body ui-view ui-sheet ui-track-options"
+                : "modal-body"
+            }
+          >
+            <Warning>
+              仅结束这个板块跟踪轮次，保留历史记录；不会修改个股池或其他轮次。
+            </Warning>
+            <label>
+              结束原因
+              <input
+                value={reason}
+                readOnly={busy === "remove"}
+                onChange={(e) => setReason(e.target.value)}
+                placeholder="手动移除"
+              />
+            </label>
+            {removeError && <ErrorBox message={removeError} />}
+          </div>
+          <div
+            className={
+              inDesk()
+                ? "dfoot ui-actions ui-view ui-track-actions"
+                : "modal-footer"
+            }
+          >
+            <button
+              className="btn"
+              disabled={busy === "remove"}
+              onClick={closeRemove}
+            >
+              取消
+            </button>
+            <button
+              className="btn danger"
+              disabled={!!busy}
+              onClick={removeRound}
+            >
+              {busy === "remove" ? "正在移除…" : "确认移除"}
+            </button>
+          </div>
+        </Modal>
+      )}
+    </>
+  );
+  if (inDesk())
+    return (
+      <>
+        <DeskSectorTracking model={model} />
+        {dialogs}
+      </>
+    );
   return (
     <div className="page-stack sector-workspace sector-tracking-workspace">
       <div className="section-intro">
@@ -426,90 +633,7 @@ export default function SectorTracking({
           板块跟踪与个股跟踪独立。入池第0日默认不提醒、不提前结束；打开成分股不会自动生成个股跟踪。
         </div>
       </Panel>
-      {members && (
-        <SectorMembersDialog
-          round={members}
-          date={date}
-          onClose={() => setMembers(null)}
-          onStock={onStock}
-        />
-      )}
-      {chart && (
-        <SectorChartDialog
-          topic={{
-            topicCode: chart.topic_code,
-            name: chart.name,
-            proxy: false,
-            notice: "同花顺板块指数",
-          }}
-          date={chart.date}
-          onClose={() => setChart(null)}
-        />
-      )}
-      {policy && (
-        <SectorPolicyEditor
-          round={policy}
-          fields={list(fields.data)}
-          period={
-            policy.entry_period ||
-            list(strategies.data).find(
-              (strategy) => strategy.strategy_id === policy.strategy_id,
-            )?.period ||
-            "D"
-          }
-          onClose={() => setPolicy(null)}
-          onSaved={refresh}
-        />
-      )}
-      {defaultPolicy && (
-        <SectorPolicyEditor
-          round={defaultPolicy}
-          period={defaultPolicy.period}
-          fields={list(fields.data)}
-          strategyDefaults
-          onClose={() => setDefaultPolicy(null)}
-          onSaved={refresh}
-        />
-      )}
-      {remove && (
-        <Modal
-          title={`移除板块跟踪 · ${remove.name}`}
-          onClose={closeRemove}
-          closeDisabled={busy === "remove"}
-        >
-          <div className="modal-body">
-            <Warning>
-              仅结束这个板块跟踪轮次，保留历史记录；不会修改个股池或其他轮次。
-            </Warning>
-            <label>
-              结束原因
-              <input
-                value={reason}
-                readOnly={busy === "remove"}
-                onChange={(e) => setReason(e.target.value)}
-                placeholder="手动移除"
-              />
-            </label>
-            {removeError && <ErrorBox message={removeError} />}
-          </div>
-          <div className="modal-footer">
-            <button
-              className="btn"
-              disabled={busy === "remove"}
-              onClick={closeRemove}
-            >
-              取消
-            </button>
-            <button
-              className="btn danger"
-              disabled={!!busy}
-              onClick={removeRound}
-            >
-              {busy === "remove" ? "正在移除…" : "确认移除"}
-            </button>
-          </div>
-        </Modal>
-      )}
+      {dialogs}
     </div>
   );
 }

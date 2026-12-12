@@ -129,6 +129,14 @@ def _metric(dimension, key):
     return _number(matches[0].get('value')) if len(matches) == 1 else None
 
 
+def observed_ice(up, temperature, coverage_pct):
+    """Only classify an already date- and scope-verified reading."""
+    up = _count(up)
+    if up is None or _number(temperature) is None or _number(coverage_pct) is None or coverage_pct < 80:
+        return None
+    return temperature <= 15 and up < 500
+
+
 def _breadth_scope(value):
     # market_service gives the retained SH/SZ series a clearer display label.
     # These two exact labels refer to the same existing source calculation;
@@ -410,7 +418,7 @@ def _stage(temperature, breadth, axes, conflicts, event_counts):
                 'conflicts': conflicts, 'limitations': limitations}
     up = _count(breadth.get('up'))
     code, label, reason = 'divergence', '分化', '样本可比率达标，但未命中冰点、高潮、修复、退潮或普涨阈值。'
-    if value <= 15 and up is not None and up < 500:
+    if observed_ice(up, value, coverage):
         code, label, reason = 'ice', '冰点', '温度≤15且上涨家数<500；只说明当日广度极低。'
     elif (value >= 85 and up is not None and up >= 3000 and event_counts['complete']
           and event_counts['up']['confirmed_count'] >= 80 and event_counts['down']['confirmed_count'] <= 5):
@@ -500,7 +508,7 @@ def _ice_history(day, calendar, history, universe_upper_bound):
         value, coverage = bounded['value'], bounded['coverage_pct']
         known = (len(matches) == 1 and scope is not None and _breadth_scope(row.get('scope')) == scope
                  and row.get('source') == source and coverage is not None and coverage >= 80)
-        ice = value <= 15 and (_count(row.get('up')) or 0) < 500 if known and value is not None else None
+        ice = observed_ice(row.get('up'), value, coverage) if known else None
         observations.append({'date': target, 'temperature': value if known else None,
                              'coverage_pct': coverage if known else None, 'is_ice': ice,
                              'state': 'known' if ice is not None else 'unknown',

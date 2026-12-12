@@ -44,6 +44,7 @@ export default function DatePicker({
   shortcutActive = false,
   selectCurrent = false,
   clearable = false,
+  displayValue,
 }: {
   value: string;
   onChange: (date: string) => void;
@@ -61,6 +62,7 @@ export default function DatePicker({
   shortcutActive?: boolean;
   selectCurrent?: boolean;
   clearable?: boolean;
+  displayValue?: string;
 }) {
   // Calendar convenience only; it never declares market data available today.
   const today = new Date();
@@ -292,7 +294,7 @@ export default function DatePicker({
       >
         <CalendarDays size={14} />
         <span className={value ? "" : "placeholder"}>
-          {value || placeholder}
+          {displayValue || value || placeholder}
         </span>
         <ChevronDown size={11} />
       </button>

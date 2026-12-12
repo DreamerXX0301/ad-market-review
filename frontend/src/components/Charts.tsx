@@ -1,3 +1,41 @@
+import { StudioIceRecords } from "../features/desk/StudioIceRecords";
+import StudioCanvas from "../features/desk/StudioCanvas";
+import { StudioBarDetails } from "../features/desk/StudioQuote";
+import {
+  colors as studioColors,
+  trendColor,
+  labels as studioLabels,
+  type StudioCommands,
+  type Range as StudioRange,
+  type Scene,
+  type Subplot,
+  type Zoom,
+} from "../features/desk/studioGeometry";
+import {
+  StudioSwitch,
+  StudioTrend,
+  StudioVolume,
+  StudioList,
+  StudioMore,
+  StudioZoom,
+  type StockActions,
+  type StudioGroup,
+} from "../features/desk/StudioControls";
+import { studioEvents } from "../features/desk/studioEvents";
+import DeskStockProfile from "../features/desk/DeskStockProfile";
+import { DeskSessionContext } from "../features/desk/DeskSession";
+import DeskChartTable from "../features/desk/DeskChartTable";
+import DeskChartLayers, {
+  DeskChartEvidenceList,
+  type DeskChartLayer,
+} from "../features/desk/DeskChartLayers";
+import DeskDrawing from "../features/desk/DeskDrawing";
+import { type AnnotationPanelProps } from "./ChartDrawingTools";
+import DeskChartBar, {
+  DeskToolHeading,
+  type ToolView,
+} from "../features/desk/DeskChartBar";
+import { inDesk } from "../features/desk/navigation";
 import { useContext, useEffect, useRef, useState, useMemo } from "react";
 import type { ReactNode } from "react";
 import {
@@ -30,6 +68,13 @@ import {
 import { LabelLayout } from "echarts/features";
 import { CanvasRenderer } from "echarts/renderers";
 import {
+  ArrowLeft,
+  ChevronDown,
+  ChevronUp,
+  Focus,
+  Moon,
+  MoveHorizontal,
+  Sun,
   ChevronLeft,
   ChevronRight,
   Maximize2,
@@ -53,6 +98,7 @@ import {
 import { chartAutomaticTrendlines } from "./chartAutomaticTrendlines";
 import ChartPriceVolume from "./ChartPriceVolume";
 import AutomaticPriceAlertSettings from "./AutomaticPriceAlertSettings";
+import { LINE_ALERTS_OPEN } from "../features/watchlist/lineAlertNotification";
 import {
   chartPriceVolume,
   priceVolumeLineLabels,
@@ -106,6 +152,7 @@ import "./StockNavigation.css";
 import StockLimitSummary from "./StockLimitSummary";
 import BoardTags from "../features/market/BoardTags";
 import StockHeaderQuote from "./StockHeaderQuote";
+import type { IntradayReplayPoint } from "./intradayChartNavigation";
 import StockCompactMetrics from "./StockCompactMetrics";
 import {
   noonCollectionTime,
@@ -156,6 +203,7 @@ import {
   effectiveChartWaves,
   CHART_INDICATOR_ORDER,
   MA_WINDOWS,
+  normalizeChartPreferences,
 } from "./chartPreferences";
 import type { ChartPanel } from "./chartPreferences";
 import { useChartPreferences } from "./useChartPreferences";
@@ -175,6 +223,8 @@ import {
   wavePatternWindow,
 } from "./wavePresentation";
 import type { WaveMode } from "./wavePresentation";
+import DeskWave from "../features/desk/DeskWave";
+import DeskMeasure from "../features/desk/DeskMeasure";
 import {
   historicalChartEvents,
   projectHistoricalChartEvent,
@@ -215,6 +265,12 @@ export function CandleChart({
   showStockSummary = true,
   showDataNotes = true,
   frozenChartsByPeriod,
+  deskTools = false,
+  eventPicker,
+  deskStockActions,
+  deskGroup,
+  deskListRequest,
+  deskSummary,
   entryFocus = false,
   mobileChartPanels = false,
   controlledPeriod,
@@ -223,6 +279,7 @@ export function CandleChart({
   onViewPriceAlerts,
   initialChartTool,
   initialPriceBasis,
+  onScopedPriceBasisChange,
   dateControls,
   noonPreview,
   noonMode = Boolean(noonPreview),
@@ -241,6 +298,12 @@ export function CandleChart({
   showStockSummary?: boolean;
   showDataNotes?: boolean;
   frozenChartsByPeriod?: Partial<Record<ChartPeriod, Row>>;
+  deskTools?: boolean;
+  eventPicker?: ReactNode;
+  deskStockActions?: StockActions;
+  deskGroup?: StudioGroup;
+  deskListRequest?: number;
+  deskSummary?: { compact: boolean; setCompact: (value: boolean) => void };
   entryFocus?: boolean;
   mobileChartPanels?: boolean;
   controlledPeriod?: ChartPeriod;
@@ -251,9 +314,35 @@ export function CandleChart({
   onViewPriceAlerts?: () => void;
   initialChartTool?: StockChartTool;
   initialPriceBasis?: "none" | "forward";
+  onScopedPriceBasisChange?: (value: "none" | "forward") => void;
   dateControls?: ReactNode;
 }) {
-  const { preferences, persistent, update, reset } = useChartPreferences();
+  const {
+    preferences,
+    persistent,
+    update,
+    reset,
+    hasStockPriceBasis,
+    hasStockBoll,
+    hasIndexBoll,
+  } = useChartPreferences();
+  const [deskView, setDeskView] = useState<ToolView>(
+    !deskTools
+      ? null
+      : initialChartTool === "automatic-alerts"
+        ? "volume"
+        : initialChartTool === "annotations"
+          ? "draw"
+          : null,
+  );
+  const studioController = useRef<StudioCommands | null>(null);
+  const [studioRange, setStudioRange] = useState<StudioRange | null>(null);
+  const [showFacts, setShowFacts] = useState(false);
+  const [hoverReadout, setHoverReadout] = useState(true);
+  const [heldReadout, setHeldReadout] = useState<string | null>(null);
+  const readoutPin = useRef(heldReadout);
+  readoutPin.current = heldReadout;
+  const [table, setTable] = useState(false);
   const [mobilePanel, setMobilePanel] = useState<"tools" | "quote" | null>(
     initialChartTool ? "tools" : null,
   );
@@ -269,6 +358,10 @@ export function CandleChart({
     scope: string;
     ids: Set<string>;
   }>({ scope: "", ids: new Set() });
+  const [deskHorizontalVisibility, setDeskHorizontalVisibility] = useState<{
+    scope: string;
+    overrides: Map<string, boolean>;
+  }>({ scope: "", overrides: new Map() });
   const [priceVolumeVisibility, setPriceVolumeVisibility] = useState<{
     scope: string;
     overrides: Map<string, boolean>;
@@ -284,11 +377,13 @@ export function CandleChart({
   const [entryCanvasReadyKey, setEntryCanvasReadyKey] = useState("");
   const [entryLocateNonce, setEntryLocateNonce] = useState(0);
   const [fitPanesToWindow, setFitPanesToWindow] = useState(true);
+  const [mainOnly, setMainOnly] = useState(false);
   const [entryPanels, setEntryPanels] = useState([
     "volume",
     "boll",
     "kdj",
     "macd",
+    ...(deskTools && !dataEndpoint ? ["breadth"] : []),
   ]);
   const knownIndex = [
     "000001.SH",
@@ -345,8 +440,22 @@ export function CandleChart({
   const [selectedTrendEvent, setSelectedTrendEvent] = useState<number | null>(
     null,
   );
+  const [oldTrendOverrides, setOldTrendOverrides] = useState<
+    Map<number, boolean>
+  >(new Map());
   const trendHistoryDisclosure = useRef<HTMLDetailsElement>(null);
   const showTrendEvent = (index: number) => {
+    if (deskTools) {
+      setOldTrendVisible(index, true);
+      changeDeskView("trend");
+      setSelectedTrendEvent(index);
+      requestAnimationFrame(() => {
+        entryControls.current
+          ?.querySelector<HTMLElement>(`[data-trend-event="${index}"]`)
+          ?.focus();
+      });
+      return;
+    }
     const disclosure = trendHistoryDisclosure.current;
     if (!disclosure) return;
     disclosure.open = true;
@@ -355,6 +464,8 @@ export function CandleChart({
       .querySelector<HTMLElement>(`[data-trend-event="${index}"]`)
       ?.focus({ preventScroll: true });
   };
+  const openTrendEvent = useRef(showTrendEvent);
+  openTrendEvent.current = showTrendEvent;
   useEffect(() => {
     setSelectedTrendEvent(null);
     if (trendHistoryDisclosure.current)
@@ -365,7 +476,10 @@ export function CandleChart({
   const [scopedPriceBasis, setScopedPriceBasis] = useState(initialPriceBasis);
   const priceBasis = isIndex
     ? "none"
-    : (scopedPriceBasis ?? effectiveChartPriceBasis(preferences, isIndex));
+    : (scopedPriceBasis ??
+      (deskTools && !noonMode && !hasStockPriceBasis
+        ? "forward"
+        : effectiveChartPriceBasis(preferences, isIndex)));
   const [hiddenTrendItems, setHiddenTrendItems] = useState(EMPTY_LINE_IDS);
   useEffect(
     () => setHiddenTrendItems(EMPTY_LINE_IDS),
@@ -379,14 +493,17 @@ export function CandleChart({
     });
   const cycleLabel = period === "D" ? "日" : period === "W" ? "周" : "月";
   const mas = effectiveChartMas(preferences, isIndex);
-  const panels = entryFocus
+  const sessionPanels = entryFocus && !deskTools;
+  const panels = sessionPanels
     ? entryPanels.filter((key) => key !== "boll")
     : effectiveChartPanels(preferences, isIndex);
-  const showBoll = entryFocus
+  const showBoll = sessionPanels
     ? entryPanels.includes("boll")
-    : effectiveChartBoll(preferences, isIndex);
+    : deskTools && !(isIndex ? hasIndexBoll : hasStockBoll)
+      ? true
+      : effectiveChartBoll(preferences, isIndex);
   const setShowBoll = (value: boolean) => {
-    if (entryFocus)
+    if (sessionPanels)
       setEntryPanels((current) =>
         value
           ? [...new Set([...current, "boll"])]
@@ -416,12 +533,22 @@ export function CandleChart({
     setWaveModeOverride(value);
     setWavePatternKey("latest");
   };
-  const { showLimits, showEventBaseline } = preferences;
+  const [limitVisibilityOverride, setLimitVisibilityOverride] = useState<
+    boolean | null
+  >(null);
+  useEffect(
+    () => setLimitVisibilityOverride(null),
+    [instrumentId, preferences.showLimits],
+  );
+  const showLimits = limitVisibilityOverride ?? preferences.showLimits;
+  const { showEventBaseline } = preferences;
   const setPriceBasis = (value: string) => {
     if (!isIndex) {
       const next = value === "forward" ? "forward" : "none";
-      if (initialPriceBasis) setScopedPriceBasis(next);
-      else update({ stockPriceBasis: next });
+      if (initialPriceBasis) {
+        setScopedPriceBasis(next);
+        onScopedPriceBasisChange?.(next);
+      } else update({ stockPriceBasis: next });
     }
   };
   const instance = useRef<echarts.ECharts | null>(null);
@@ -437,6 +564,11 @@ export function CandleChart({
       end,
     });
   }
+  function locateDeskChartDate(date: string, other?: string) {
+    studioController.current?.locate(date, other);
+    setActiveDate(date);
+    if (window.matchMedia("(max-width: 920px)").matches) changeDeskView(null);
+  }
   function zoomBy(delta: number) {
     const current = zoomWindow.current;
     const width = Math.min(
@@ -446,6 +578,12 @@ export function CandleChart({
     const center = (current.start + current.end) / 2;
     const start = Math.min(100 - width, Math.max(0, center - width / 2));
     zoomTo(start, start + width);
+  }
+  function zoomRecent() {
+    const barsToShow = period === "D" ? 35 : period === "W" ? 24 : 18;
+    const start =
+      ((bars.length - barsToShow) / Math.max(1, bars.length - 1)) * 100;
+    zoomTo(Math.max(0, start), 100);
   }
   const frozenMode = frozenChartsByPeriod !== undefined;
   const chartRequestPath = frozenMode
@@ -504,17 +642,17 @@ export function CandleChart({
     end?: string;
     invalid?: boolean;
   } | null>(null);
-  useEffect(
-    () => setMeasurement(null),
-    [
-      instrumentId,
-      asOf,
-      period,
-      data?.snapshot_id,
-      data?.as_of,
-      data?.price_basis,
-    ],
-  );
+  useEffect(() => {
+    setMeasurement(null);
+    setDeskView((view) => (view === "range" ? null : view));
+  }, [
+    instrumentId,
+    asOf,
+    period,
+    data?.snapshot_id,
+    data?.as_of,
+    data?.price_basis,
+  ]);
   const noonBar = useMemo(
     () => provisionalNoonBar(noonPreview, data, period),
     [noonPreview, data, period],
@@ -527,6 +665,30 @@ export function CandleChart({
     () => chartAutomaticTrendlines(data, instrumentId, period, asOf),
     [data, instrumentId, period, asOf],
   );
+  useEffect(() => setOldTrendOverrides(new Map()), [automaticTrendlines]);
+  const oldTrendVisible = (index: number) =>
+    oldTrendOverrides.get(index) ??
+    (selectedTrendEvent === index || showAllTrendHistory);
+  const setOldTrendVisible = (index: number, visible: boolean) => {
+    setOldTrendOverrides((old) => {
+      const next = new Map(old);
+      if (visible && (!showAutomaticTrendlines || !trendLayers.events))
+        automaticTrendlines.events.forEach((_, item) => next.set(item, false));
+      return next.set(index, visible);
+    });
+    if (visible) {
+      if (!showAutomaticTrendlines)
+        setHiddenTrendItems(
+          new Set(
+            [...automaticTrendlines.lines, ...automaticTrendlines.zones].map(
+              (item) => item.id,
+            ),
+          ),
+        );
+      setAutomaticTrendlineOverride(true);
+      setTrendLayer("events", true);
+    }
+  };
   const trendMarkers = useRef<typeof automaticTrendlines.events>([]);
   trendMarkers.current =
     showAutomaticTrendlines && trendLayers.events
@@ -581,22 +743,122 @@ export function CandleChart({
     entryStage,
     entryNotes,
     `${instrumentId}|${asOf || ""}|${controlledPeriod === undefined ? period : ""}|${entryLocateNonce}`,
-    entryFocus,
+    entryFocus && !deskTools,
     !result.loading &&
       (!!data || !!result.error) &&
       (!bars.length || entryCanvasReadyKey === entryCanvasKey),
     initialChartTool === "annotations",
+    deskTools,
+    initialChartTool === "profile",
   );
   const annotations = useChartAnnotations(
     instrumentId,
     data,
     !frozenMode &&
+      !(deskTools && noonMode) &&
       !dataEndpoint &&
       (isIndex ||
         instrumentKind === "stock" ||
         data?.instrument?.kind === "stock"),
     initialChartTool === "annotations",
+    deskTools,
   );
+  const changeDeskView = (view: ToolView) => {
+    if (deskView === "draw" && annotations.busy) return;
+    if (deskView === "draw" && view !== "draw") {
+      annotations.setDrawing(false);
+      annotations.setPreview(null);
+      annotations.setSelectedCandidates([]);
+      annotations.setError("");
+    }
+    if (view && view !== "range") setMeasurement(null);
+    setDeskView(view);
+  };
+  const groupRequest = useRef(deskListRequest);
+  useEffect(() => {
+    if (deskTools && deskGroup && deskListRequest !== groupRequest.current)
+      changeDeskView("list");
+    groupRequest.current = deskListRequest;
+  }, [deskListRequest]);
+  useEffect(() => {
+    if (!deskTools || !deskGroup) return;
+    const step = (e: KeyboardEvent) => {
+      if (
+        e.defaultPrevented ||
+        e.isComposing ||
+        e.metaKey ||
+        e.altKey ||
+        e.ctrlKey ||
+        e.shiftKey ||
+        !["ArrowLeft", "ArrowRight"].includes(e.key) ||
+        annotations.drawing ||
+        measurement ||
+        studioController.current?.keyBusy() ||
+        document.querySelector(
+          '.desk-bell,[aria-modal="true"] .modal[aria-modal="true"],.chart-choice-menu',
+        ) ||
+        (e.target instanceof Element &&
+          e.target.closest(
+            "input,textarea,select,[contenteditable=true],.studio-plots,[role=slider],.studio-track,[role=group]",
+          ))
+      )
+        return;
+      const index = deskGroup.items.findIndex((i) => i.id === instrumentId);
+      const item =
+        index >= 0 && deskGroup.items[index + (e.key === "ArrowLeft" ? -1 : 1)];
+      if (item) {
+        e.preventDefault();
+        deskGroup.select(item.id);
+      }
+    };
+    document.addEventListener("keydown", step);
+    return () => document.removeEventListener("keydown", step);
+  }, [deskTools, deskGroup, instrumentId, annotations.drawing, measurement]);
+  useEffect(() => {
+    if (!deskTools || !deskView) return;
+    const node = entryControls.current;
+    if (node) {
+      node.scrollTop = 0;
+      if (!node.querySelector('.modal[aria-modal="true"]'))
+        node.focus({ preventScroll: true });
+    }
+  }, [deskTools, deskView]);
+  useEffect(() => {
+    if (!deskTools || annotations.drawing || measurement || table) return;
+    const close = (event: KeyboardEvent) => {
+      if (
+        event.key !== "Escape" ||
+        event.defaultPrevented ||
+        document.querySelector(".desk-bell") ||
+        entryRoot.current
+          ?.closest(".stock-drawer")
+          ?.querySelector('.modal[aria-modal="true"]') ||
+        document.querySelector(
+          '.chart-choice-menu,[role="listbox"]:not([hidden])',
+        )
+      )
+        return;
+      const held = studioController.current?.unpin();
+      if (!held && !deskView) return;
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      if (held) return;
+      const prior = entryRoot.current?.querySelector<HTMLElement>(
+        '.desk-canvas-tools [aria-expanded="true"]',
+      );
+      changeDeskView(null);
+      prior?.focus({ preventScroll: true });
+    };
+    document.addEventListener("keydown", close, true);
+    return () => document.removeEventListener("keydown", close, true);
+  }, [
+    deskTools,
+    deskView,
+    annotations.drawing,
+    annotations.busy,
+    measurement,
+    table,
+  ]);
   const annotationPick = useRef<((price: number) => void) | null>(null);
   annotationPick.current = annotations.drawing ? annotations.picked : null;
   const rangePicking =
@@ -607,40 +869,68 @@ export function CandleChart({
   } | null>(null);
   const rangePreview = useRef<HTMLDivElement>(null);
   const rangeButton = useRef<HTMLButtonElement>(null);
+  const cancelMeasurement = () => {
+    setMeasurement(null);
+    setDeskView((view) => (view === "range" ? null : view));
+  };
+  const measureBetween = (first: string, second: string) => {
+    const [start, end] = [first, second].sort();
+    setMeasurement({ start, end });
+  };
   const touchChartPan = useRef<{
     x: number;
     y: number;
     start: number;
     end: number;
-    locked: boolean;
+    startedAt: number;
+    mode: "pan" | "read" | null;
   } | null>(null);
   rangePicker.current = rangePicking
     ? { period, from: measurement?.start }
     : null;
   useEffect(() => {
-    if (annotations.drawing) setMeasurement(null);
+    if (annotations.drawing) cancelMeasurement();
   }, [annotations.drawing]);
+  useEffect(() => {
+    if (deskTools && measurement?.end) setDeskView("range");
+  }, [deskTools, measurement?.end]);
   useEffect(() => {
     if (!measurement || annotations.drawing) return;
     const cancel = (event: KeyboardEvent) => {
       if (
         event.key !== "Escape" ||
+        event.defaultPrevented ||
+        document.querySelector(".desk-bell") ||
+        entryRoot.current?.querySelector('.modal[aria-modal="true"]') ||
         !entryRoot.current?.contains(document.activeElement)
       )
         return;
       event.preventDefault();
       event.stopImmediatePropagation();
-      setMeasurement(null);
+      cancelMeasurement();
+      if (deskTools)
+        entryRoot.current
+          ?.querySelector<HTMLElement>('[data-control="range"]')
+          ?.focus({ preventScroll: true });
     };
     document.addEventListener("keydown", cancel, true);
     return () => document.removeEventListener("keydown", cancel, true);
-  }, [!!measurement, annotations.drawing]);
+  }, [!!measurement, annotations.drawing, deskTools]);
   const rangeStats = useMemo(
     () =>
       data && measurement?.start && measurement.end
         ? chartRangeStats(data, [measurement.start, measurement.end], period)
         : null,
     [data, measurement?.start, measurement?.end, period],
+  );
+  const measurementDates = useMemo(
+    () =>
+      deskView === "range"
+        ? completedBars
+            .filter((bar) => rangeEndpoint(bar, period))
+            .map((bar) => bar.date)
+        : [],
+    [deskView, completedBars, period],
   );
   const entryWindow = useMemo(
     () => singlePageDefaultWindow(period, completedBars, data),
@@ -680,10 +970,12 @@ export function CandleChart({
   useEffect(() => setLineControlsOpen(false), [lineScope]);
   const hiddenLineIds =
     hiddenLineState.scope === lineScope ? hiddenLineState.ids : EMPTY_LINE_IDS;
+  const linePreview =
+    !deskTools || deskView === "draw" ? annotations.preview : null;
   const allAnnotationViews = useMemo(
     () => [
       ...annotations.views.filter((view) => view.price != null),
-      ...(annotations.preview?.items || [])
+      ...(linePreview?.items || [])
         .filter(
           (item: Row) =>
             !item.saved &&
@@ -705,7 +997,7 @@ export function CandleChart({
     ],
     [
       annotations.views,
-      annotations.preview,
+      linePreview,
       annotations.selectedCandidates,
       instrumentId,
     ],
@@ -719,7 +1011,9 @@ export function CandleChart({
         group: "annotation",
         price: view.price!,
         color: annotationColors[view.line.color] || "#79a9ff",
-        enabled: annotations.show,
+        enabled:
+          annotations.show ||
+          (deskTools && view.line.annotation_id.startsWith("preview:")),
         detail: `${lineLabel(view.line, view.price!)} · ${levelOriginLabel(view.line)} · ${view.reason}`,
       }));
     if (baselineView.price != null)
@@ -754,6 +1048,7 @@ export function CandleChart({
   }, [
     allAnnotationViews,
     annotations.show,
+    deskTools,
     baselineView.price,
     baselineView.reason,
     baselineLabel,
@@ -766,8 +1061,23 @@ export function CandleChart({
     showPriceVolumeByDefault,
   ]);
   const visibleLineLabels = useMemo(
-    () => visibleChartLineLabels(allLineLabels, hiddenLineIds),
-    [allLineLabels, hiddenLineIds],
+    () =>
+      !deskTools || deskHorizontalVisibility.scope !== lineScope
+        ? visibleChartLineLabels(allLineLabels, hiddenLineIds)
+        : allLineLabels.filter(
+            (line) =>
+              (line.group === "price-volume"
+                ? undefined
+                : deskHorizontalVisibility.overrides.get(line.id)) ??
+              (line.enabled && !hiddenLineIds.has(line.id)),
+          ),
+    [
+      allLineLabels,
+      hiddenLineIds,
+      deskTools,
+      deskHorizontalVisibility,
+      lineScope,
+    ],
   );
   const visibleLineIds = new Set(visibleLineLabels.map((line) => line.id));
   const priceVolumeLines = allLineLabels.filter(
@@ -783,6 +1093,9 @@ export function CandleChart({
     period,
     bars,
     plotWidth - plotLeft - plotRight,
+    deskTools
+      ? Math.max(12, (plotWidth - plotLeft - plotRight) / 98)
+      : undefined,
   );
   if (bars.length && zoomContext.current !== nextZoomContext) {
     zoomWindow.current = {
@@ -817,6 +1130,10 @@ export function CandleChart({
       });
       return;
     }
+    if (deskTools) {
+      setDeskHorizontalLines([id], checked);
+      return;
+    }
     setHiddenLineState((old) => {
       const ids = new Set(old.scope === lineScope ? old.ids : []);
       if (checked && !line.enabled)
@@ -832,6 +1149,13 @@ export function CandleChart({
       else if (line.group === "history") setShowHistoricalEvents(true);
     }
   };
+  function setDeskHorizontalLines(ids: string[], visible: boolean) {
+    setDeskHorizontalVisibility((old) => {
+      const overrides = new Map(old.scope === lineScope ? old.overrides : []);
+      for (const id of ids) overrides.set(id, visible);
+      return { scope: lineScope, overrides };
+    });
+  }
   const togglePriceVolumeLines = (show: boolean) => {
     setPriceVolumeVisibility({
       scope: priceVolumeScope,
@@ -858,7 +1182,10 @@ export function CandleChart({
   };
   const latestBars = useRef(bars);
   latestBars.current = bars;
-  useEffect(() => setActiveDate(null), [instrumentId, asOf, period]);
+  useEffect(() => {
+    setActiveDate(null);
+    setHeldReadout(null);
+  }, [instrumentId, asOf, period]);
   useEffect(() => setWavePatternKey("latest"), [instrumentId, asOf, period]);
   useEffect(() => {
     setWavePatternKey("latest");
@@ -882,7 +1209,7 @@ export function CandleChart({
         : [...mas, n],
     });
   const togglePanel = (key: ChartPanel) => {
-    if (entryFocus)
+    if (sessionPanels)
       setEntryPanels((current) =>
         current.includes(key)
           ? current.filter((value) => value !== key)
@@ -898,8 +1225,8 @@ export function CandleChart({
   // Hidden overlays should not scan the entire five-year response on open.
   // Re-enabling one still computes from this chart's current dated payload.
   const boll = useMemo(
-    () => (showBoll ? chartBoll(data, !frozenMode) : []),
-    [data, showBoll, frozenMode],
+    () => (showBoll || deskTools ? chartBoll(data, !frozenMode) : []),
+    [data, showBoll, frozenMode, deskTools],
   );
   const last = bars.at(-1);
   const currentIndexCrossing =
@@ -917,11 +1244,16 @@ export function CandleChart({
   const activeProvisional =
     !!provisional && activeBar?.date === provisional.date;
   const activeBoll = boll.find((point) => point.date === activeBar?.date);
-  const activeChange = activeBar?.noon_provisional
+  const snapshotPeriod = activeBar?.noon_provisional
+    ? activeBar.intraday_provisional
+      ? "盘中"
+      : "午间"
+    : null;
+  const activeChange = snapshotPeriod
     ? {
-        label: "午间涨跌幅",
-        value: activeBar.change_pct,
-        reason: "午间快照记录的涨跌幅",
+        label: snapshotPeriod + "涨跌幅",
+        value: activeBar?.change_pct,
+        reason: snapshotPeriod + "快照记录的涨跌幅",
       }
     : candleChange(activeBar, period);
   const activeExtremes = candleExtremeChange(activeBar, period);
@@ -939,15 +1271,27 @@ export function CandleChart({
   const chosen = CHART_INDICATOR_ORDER.filter((key) =>
     key === "boll"
       ? showBoll
-      : panels.includes(key) && (key !== "breadth" || broad),
+      : panels.includes(key) &&
+        (key !== "breadth" || (deskTools ? isIndex && !dataEndpoint : broad)),
   );
-  const showVolumeMarkers = isIndex
+  const defaultShowVolumeMarkers = isIndex
     ? preferences.indexShowVolumeMarkers
     : preferences.stockShowVolumeMarkers;
+  const [showCrosses, setShowCrosses] = useState(true);
+  const [volumeMarkersOverride, setVolumeMarkersOverride] = useState<
+    boolean | null
+  >(null);
+  const [divergencesOverride, setDivergencesOverride] = useState<
+    boolean | null
+  >(null);
+  const showVolumeMarkers = volumeMarkersOverride ?? defaultShowVolumeMarkers;
+  const showDivergences =
+    divergencesOverride ?? preferences.showIndicatorDivergences;
+  const showSignalEvidence = deskView === "signals";
   const volumePanelVisible = chosen.includes("volume");
-  const volumeMarkers = useMemo(
+  const volumeEvidence = useMemo(
     () =>
-      showVolumeMarkers && volumePanelVisible
+      (showVolumeMarkers && volumePanelVisible) || deskTools
         ? chartVolumeMarkers(completedBars, period, data?.quote_gaps)
         : null,
     [
@@ -956,9 +1300,11 @@ export function CandleChart({
       period,
       showVolumeMarkers,
       volumePanelVisible,
+      deskTools,
     ],
   );
-  const showDivergences = preferences.showIndicatorDivergences;
+  const volumeMarkers =
+    showVolumeMarkers && volumePanelVisible ? volumeEvidence : null;
   const showMacd = chosen.includes("macd");
   const showKdj = chosen.includes("kdj");
   const oscillatorGaps = useMemo(
@@ -970,24 +1316,37 @@ export function CandleChart({
   );
   const indicatorCrosses = useMemo(
     () => ({
-      macd: showMacd
-        ? chartIndicatorCrosses(completedBars, oscillatorGaps, period, "macd")
-        : [],
-      kdj: showKdj
-        ? chartIndicatorCrosses(completedBars, oscillatorGaps, period, "kdj")
-        : [],
+      macd:
+        (showMacd && showCrosses) || showSignalEvidence
+          ? chartIndicatorCrosses(completedBars, oscillatorGaps, period, "macd")
+          : [],
+      kdj:
+        (showKdj && showCrosses) || showSignalEvidence
+          ? chartIndicatorCrosses(completedBars, oscillatorGaps, period, "kdj")
+          : [],
     }),
-    [completedBars, oscillatorGaps, period, showMacd, showKdj],
+    [
+      completedBars,
+      oscillatorGaps,
+      period,
+      showMacd,
+      showKdj,
+      showCrosses,
+      showSignalEvidence,
+    ],
   );
   const divergences = useMemo(() => {
-    if (!showDivergences || (!showMacd && !showKdj)) return null;
+    if (!showSignalEvidence && (!showDivergences || (!showMacd && !showKdj)))
+      return null;
     return {
-      macd: showMacd
-        ? chartDivergences(completedBars, oscillatorGaps, period, "macd")
-        : null,
-      kdj: showKdj
-        ? chartDivergences(completedBars, oscillatorGaps, period, "kdj")
-        : null,
+      macd:
+        showMacd || showSignalEvidence
+          ? chartDivergences(completedBars, oscillatorGaps, period, "macd")
+          : null,
+      kdj:
+        showKdj || showSignalEvidence
+          ? chartDivergences(completedBars, oscillatorGaps, period, "kdj")
+          : null,
     };
   }, [
     completedBars,
@@ -996,6 +1355,7 @@ export function CandleChart({
     showDivergences,
     showMacd,
     showKdj,
+    showSignalEvidence,
   ]);
   const palette = chartPalette();
   const maColors = palette.movingAverages;
@@ -1014,27 +1374,28 @@ export function CandleChart({
       );
   const waves = data?.waves;
   const waveAsOf = data?.as_of || asOf || last?.date || "";
+  const inspectWaves = showWaves || (deskTools && deskView === "wave");
   const patterns = useMemo(
     () =>
-      showWaves && waveMode !== "turning"
+      inspectWaves && waveMode !== "turning"
         ? wavePatterns(
             waves,
             completedBars.map((bar) => bar.date),
             waveAsOf,
           )
         : [],
-    [waves, completedBars, waveAsOf, showWaves, waveMode],
+    [waves, completedBars, waveAsOf, inspectWaves, waveMode],
   );
   const turns = useMemo(
     () =>
-      showWaves && waveMode === "turning"
+      inspectWaves && waveMode === "turning"
         ? waveTurningPoints(
             waves,
             completedBars.map((bar) => bar.date),
             waveAsOf,
           )
         : [],
-    [waves, completedBars, waveAsOf, showWaves, waveMode],
+    [waves, completedBars, waveAsOf, inspectWaves, waveMode],
   );
   const candidates = useMemo(
     () => waveCandidates(patterns, waveMode),
@@ -1063,15 +1424,167 @@ export function CandleChart({
     !frozenMode &&
     data?.instrument?.kind === "stock" &&
     data?.limit_event_coverage?.applicable !== false;
+  const marksByBar = useMemo(
+    () =>
+      deskTools && supportsLimits
+        ? studioEvents(completedBars, period)
+        : new Map(),
+    [deskTools, completedBars, supportsLimits, period],
+  );
+  const boardEventRows = useMemo(
+    () => [...marksByBar.values()].flat(),
+    [marksByBar],
+  );
+  const deskLayers: DeskChartLayer[] = deskTools
+    ? [
+        ...(boardEventRows.length
+          ? [
+              {
+                id: "board-events",
+                name: "涨跌停与板型",
+                detail: `${boardEventRows.length} 项已留存事件`,
+                color: palette.up,
+                visible: showLimits,
+                setVisible: (value: boolean) =>
+                  setLimitVisibilityOverride(value),
+              },
+            ]
+          : []),
+        ...(waves
+          ? [
+              {
+                id: "wave",
+                name: "波浪结构",
+                detail:
+                  waveMode === "turning"
+                    ? "仅转折"
+                    : selectedPatterns[0]?.label || "已确认转折与五浪候选",
+                color: palette.waveTurning,
+                visible: showWaves,
+                setVisible: setWaveVisibilityOverride,
+              },
+            ]
+          : []),
+        ...automaticTrendlines.lines.map((line) => ({
+          id: line.id,
+          name: line.label,
+          detail: `${num(line.endPrice)} · ${line.endDate}`,
+          color: trendColor(line.kind),
+          visible:
+            showAutomaticTrendlines &&
+            trendLayers[line.scope] &&
+            !hiddenTrendItems.has(line.id),
+          setVisible: (value: boolean) =>
+            setDeskTrendItem(line.id, line.scope, value),
+        })),
+        ...automaticTrendlines.zones.map((zone) => ({
+          id: zone.id,
+          name: zone.label,
+          detail: `${num(zone.low)} – ${num(zone.high)} · ${zone.touches} 次触及`,
+          color: trendColor(zone.kind),
+          visible:
+            showAutomaticTrendlines &&
+            trendLayers.zones &&
+            !hiddenTrendItems.has(zone.id),
+          setVisible: (value: boolean) =>
+            setDeskTrendItem(zone.id, "zones", value),
+        })),
+        ...automaticTrendlines.events.map((event, index) => ({
+          id: `trend-event:${index}`,
+          name: `旧线 · ${event.date}`,
+          detail:
+            event.label +
+            (event.confirmedOn ? ` · ${event.confirmedOn} 确认` : ""),
+          color: trendColor(event.line.kind),
+          visible:
+            showAutomaticTrendlines &&
+            trendLayers.events &&
+            oldTrendVisible(index),
+          setVisible: (value: boolean) => setOldTrendVisible(index, value),
+        })),
+        ...allLineLabels.map((line) => ({
+          id: line.id,
+          name: line.label || line.detail.split(" · ", 1)[0],
+          detail:
+            line.group === "price-volume"
+              ? `${num(line.price)} ${priceVolume?.unit || ""} · ${line.distancePct == null ? "距收盘待核" : percent(line.distancePct)}`
+              : line.detail.slice(line.detail.indexOf(" · ") + 3),
+          note: line.group === "price-volume" ? line.detail : undefined,
+          color: line.color,
+          visible: visibleLineIds.has(line.id),
+          setVisible: (value: boolean) => toggleLine(line.id, value),
+        })),
+      ]
+    : [];
+  function setDeskTrendItem(
+    id: string,
+    group: "main" | "near" | "zones",
+    visible: boolean,
+  ) {
+    setHiddenTrendItems((old) => {
+      const next = new Set(old);
+      if (visible) {
+        if (!showAutomaticTrendlines || !trendLayers[group]) {
+          for (const item of automaticTrendlines.lines)
+            if (!showAutomaticTrendlines || item.scope === group)
+              next.add(item.id);
+          if (!showAutomaticTrendlines || group === "zones")
+            for (const zone of automaticTrendlines.zones) next.add(zone.id);
+        }
+        next.delete(id);
+      } else next.add(id);
+      return next;
+    });
+    if (visible) {
+      if (!showAutomaticTrendlines)
+        setOldTrendOverrides(
+          new Map(automaticTrendlines.events.map((_, index) => [index, false])),
+        );
+      setAutomaticTrendlineOverride(true);
+      setTrendLayer(group, true);
+    }
+  }
+  function toggleDeskLayers(visible: boolean) {
+    if (boardEventRows.length) setLimitVisibilityOverride(visible);
+    if (waves) setWaveVisibilityOverride(visible);
+    setHiddenTrendItems(
+      visible
+        ? new Set()
+        : new Set(
+            [...automaticTrendlines.lines, ...automaticTrendlines.zones].map(
+              (item) => item.id,
+            ),
+          ),
+    );
+    setAutomaticTrendlineOverride(visible);
+    if (visible)
+      setTrendLayers({ main: true, near: true, zones: true, events: true });
+    setOldTrendOverrides(
+      new Map(automaticTrendlines.events.map((_, index) => [index, visible])),
+    );
+    setDeskHorizontalLines(
+      allLineLabels
+        .filter((line) => line.group !== "price-volume")
+        .map((line) => line.id),
+      visible,
+    );
+    togglePriceVolumeLines(visible);
+  }
   const forwardOption = data?.price_basis_options?.find(
     (item: Row) => item.value === "forward",
   );
   const {
     wide: widePlot,
-    axis: axisFontSize,
+    axis: baseAxisFont,
     tooltip: tooltipFontSize,
   } = chartTextSizes(plotWidth, wideViewport);
+  const axisFontSize = deskTools
+    ? plotWidth < 600
+      ? 10.5
+      : 11.5
+    : baseAxisFont;
   const option = useMemo(() => {
+    if (deskTools) return {};
     const pal = chartPalette(),
       dates = bars.map((b) => b.date);
     const axisColor = widePlot ? pal.axisText : pal.text;
@@ -1229,7 +1742,7 @@ export function CandleChart({
             ...plotTrend(event.line),
             id: `trend-event:${index}`,
             name: event.label,
-            data: selected || showAllTrendHistory ? event.line.values : [],
+            data: oldTrendVisible(index) ? event.line.values : [],
             z: selected ? 12 : 5,
             lineStyle: {
               color: selected ? pal.trendFocus : event.line.color,
@@ -1614,7 +2127,8 @@ export function CandleChart({
         line("K", "kdj_k", pal.oscillatorFirst, guide);
         line("D", "kdj_d", pal.oscillatorSecond);
       }
-      const crosses = oscillator ? indicatorCrosses[oscillator] : undefined;
+      const crosses =
+        oscillator && showCrosses ? indicatorCrosses[oscillator] : undefined;
       if (crosses?.length) {
         series.push({
           id: `indicator-cross:${oscillator}`,
@@ -1635,7 +2149,8 @@ export function CandleChart({
           z: 7,
         });
       }
-      const turns = oscillator ? divergences?.[oscillator] : null;
+      const turns =
+        oscillator && showDivergences ? divergences?.[oscillator] : null;
       if (turns?.size) {
         for (const kind of ["top", "bottom"] as const) {
           const turnLabel = kind === "top" ? "顶背离" : "底背离";
@@ -1698,6 +2213,15 @@ export function CandleChart({
         lineStyle: { color: "#61758e", type: "dashed" },
       },
       tooltip: {
+        ...(deskTools
+          ? {
+              triggerOn: heldReadout
+                ? "none"
+                : hoverReadout
+                  ? "mousemove|click"
+                  : "click",
+            }
+          : {}),
         trigger: "axis",
         axisPointer: { type: "cross" },
         backgroundColor: pal.tooltip,
@@ -1744,7 +2268,12 @@ export function CandleChart({
           const volumePoint = volumeMarkers?.get(b.date);
           const divergenceExplanation = (["macd", "kdj"] as const)
             .flatMap((indicator) =>
-              (divergences?.[indicator]?.get(b.date) || []).map(
+              (
+                (showDivergences &&
+                  (indicator === "macd" ? showMacd : showKdj) &&
+                  divergences?.[indicator]?.get(b.date)) ||
+                []
+              ).map(
                 (point) =>
                   `<div><strong>${indicator === "macd" ? "MACD" : "KDJ"} ${point.kind === "top" ? "顶背离" : "底背离"}</strong> · ${point.confirmedOn} 确认</div>` +
                   `<div>${point.previous.date.slice(5)} → ${point.current.date.slice(5)} · ${point.kind === "top" ? "高点" : "低点"} ${num(point.previous.price)} → ${num(point.current.price)}</div>` +
@@ -1898,12 +2427,20 @@ export function CandleChart({
     trendLayers,
     selectedTrendEvent,
     showAllTrendHistory,
+    oldTrendOverrides,
     mas.join(","),
     boll,
     showBoll,
     volumeMarkers,
     indicatorCrosses,
     divergences,
+    showCrosses,
+    showDivergences,
+    showMacd,
+    showKdj,
+    deskTools,
+    hoverReadout,
+    heldReadout,
     rangePicking,
     measurement?.start,
     rangeStats,
@@ -1937,9 +2474,1363 @@ export function CandleChart({
     axisFontSize,
     tooltipFontSize,
   ]);
+  const basisControls = (
+    <div className="chart-toolbar-group" role="group" aria-label="图表口径">
+      {frozenMode ? (
+        <span
+          className="chart-index-basis"
+          title="报告内留存行情；不读取当前行情，不随个股复权偏好重算"
+        >
+          报告冻结图 · 未复权
+        </span>
+      ) : isIndex ? (
+        <span
+          className="chart-index-basis"
+          title="指数显示原始点位，不使用或修改个股默认复权口径"
+        >
+          {deskTools && dataEndpoint ? "板块原始点位" : "指数原始点位"}
+        </span>
+      ) : (
+        <ChartSelect
+          label="K线复权口径"
+          value={priceBasis}
+          onChange={setPriceBasis}
+          options={[
+            {
+              value: "none",
+              label: "未复权",
+              description: "来源原始价格",
+            },
+            {
+              value: "forward",
+              label: "本地前复权",
+              description:
+                forwardOption?.available === false
+                  ? "公司行动条件不足，暂不可用"
+                  : "以当前观察日为锚换算历史价格",
+              disabled: forwardOption?.available === false,
+            },
+          ]}
+        />
+      )}
+      {data &&
+        !frozenMode &&
+        !isIndex &&
+        actualPriceBasis.label !==
+          (priceBasis === "forward" ? "本地前复权" : "未复权") && (
+          <span className="chart-index-basis" title={actualPriceBasis.reason}>
+            图表价格：{actualPriceBasis.label}
+          </span>
+        )}
+      {period === "D" && !dataEndpoint && !frozenMode ? (
+        <ChartSelect
+          label="图表指标连续口径"
+          value={indicatorContinuity}
+          title="仅切换图表MA/MACD/KDJ/BOLL；不填停牌或缺失K线，策略与回测仍按严格市场交易日"
+          onChange={(value) =>
+            setIndicatorContinuity(value as "quotes" | "market_sessions")
+          }
+          options={[
+            {
+              value: "quotes",
+              label: deskTools ? "报价序列" : "指标：报价序列",
+              description: "按有效报价连续计算，缺失日不补K线",
+            },
+            {
+              value: "market_sessions",
+              label: deskTools ? "严格交易日" : "指标：严格交易日",
+              description: "报价缺口中断指标预热；策略保持此口径",
+            },
+          ]}
+        />
+      ) : (
+        <span
+          className="chart-index-basis"
+          title={
+            period === "D"
+              ? "板块日K指标采用严格市场交易日口径"
+              : "周/月指标保留完整周期与报价覆盖约束"
+          }
+        >
+          {!deskTools && "指标："}
+          {period === "D" ? "严格交易日" : "完整周期"}
+        </span>
+      )}
+    </div>
+  );
+  const zoomControls = (
+    <div className="chart-zoom">
+      {entryFocus && (
+        <button
+          type="button"
+          className={deskTools ? "icon-btn desk-zoom-fit" : "btn small"}
+          aria-label={fitPanesToWindow ? "恢复大图" : "适配一屏"}
+          aria-pressed={fitPanesToWindow}
+          title="压缩主图和副图，尽量在当前窗口内一起展示"
+          onClick={() => setFitPanesToWindow((fit) => !fit)}
+        >
+          {deskTools ? (
+            <Maximize2 size={15} />
+          ) : fitPanesToWindow ? (
+            "恢复大图"
+          ) : (
+            "适配一屏"
+          )}
+        </button>
+      )}
+      <button
+        type="button"
+        className={deskTools ? "icon-btn desk-zoom-recent" : "btn small"}
+        disabled={!bars.length}
+        aria-label="聚焦近期"
+        title="放大图表右侧最近的K线"
+        onClick={zoomRecent}
+      >
+        {deskTools ? <Focus size={15} /> : "聚焦近期"}
+      </button>
+      <button className="icon-btn" title="缩小" onClick={() => zoomBy(15)}>
+        <Minus size={14} />
+      </button>
+      <button className="icon-btn" title="放大" onClick={() => zoomBy(-15)}>
+        <Plus size={14} />
+      </button>
+      <button
+        className="icon-btn"
+        title="恢复默认可读范围"
+        onClick={() => zoomTo(readableWindow.start, readableWindow.end)}
+      >
+        <RotateCcw size={13} />
+      </button>
+      <button
+        className="icon-btn"
+        title="显示全部"
+        onClick={() => zoomTo(0, 100)}
+      >
+        {deskTools ? <MoveHorizontal size={15} /> : <Maximize2 size={13} />}
+      </button>
+    </div>
+  );
+  const drawingProps: AnnotationPanelProps = {
+    state: annotations,
+    displayedIds: new Set(
+      visibleLineLabels
+        .filter((line) => line.group === "annotation")
+        .map((line) => line.id.slice("annotation:".length)),
+    ),
+    onDisplayChange: (id, checked) => toggleLine("annotation:" + id, checked),
+    onDisplayAllChange: (show) => {
+      if (deskTools) {
+        const savedIds = annotations.views
+          .filter((view) => view.price != null)
+          .map((view) => `annotation:${view.line.annotation_id}`);
+        setDeskHorizontalLines(savedIds, show);
+        annotations.setShow(show);
+        return;
+      }
+      setHiddenLineState((old) => {
+        const ids = new Set(old.scope === lineScope ? old.ids : []);
+        allLineLabels
+          .filter((line) => line.group === "annotation")
+          .forEach((line) => (show ? ids.delete(line.id) : ids.add(line.id)));
+        return { scope: lineScope, ids };
+      });
+      annotations.setShow(show);
+    },
+  };
+  const resetDeskPreferences = () => {
+    const defaults = normalizeChartPreferences(null);
+    update(
+      isIndex
+        ? {
+            indexMas: defaults.indexMas,
+            indexPanels: defaults.indexPanels,
+            indexShowBoll: true,
+            showIndicatorDivergences: defaults.showIndicatorDivergences,
+            indexShowAutomaticTrendlines: defaults.indexShowAutomaticTrendlines,
+            indexShowAllTrendHistory: defaults.indexShowAllTrendHistory,
+            indexShowWaves: defaults.indexShowWaves,
+            indexWaveMode: defaults.indexWaveMode,
+            indexShowPriceVolumeLines: defaults.indexShowPriceVolumeLines,
+            indexShowVolumeMarkers: defaults.indexShowVolumeMarkers,
+          }
+        : {
+            stockMas: defaults.stockMas,
+            stockPanels: defaults.stockPanels,
+            stockShowBoll: true,
+            showIndicatorDivergences: defaults.showIndicatorDivergences,
+            stockShowAutomaticTrendlines: defaults.stockShowAutomaticTrendlines,
+            stockShowAllTrendHistory: defaults.stockShowAllTrendHistory,
+            stockShowWaves: defaults.stockShowWaves,
+            stockWaveMode: defaults.stockWaveMode,
+            stockShowPriceVolumeLines: defaults.stockShowPriceVolumeLines,
+            stockShowVolumeMarkers: defaults.stockShowVolumeMarkers,
+            stockPriceBasis: noonMode ? defaults.stockPriceBasis : "forward",
+            showLimits: defaults.showLimits,
+            showEventBaseline: defaults.showEventBaseline,
+          },
+    );
+    setMainOnly(false);
+    setHoverReadout(true);
+    setHeldReadout(null);
+    setFitPanesToWindow(true);
+    setEntryPanels([
+      "volume",
+      "boll",
+      "kdj",
+      "macd",
+      ...(isIndex && !dataEndpoint ? ["breadth"] : []),
+    ]);
+    setShowCrosses(true);
+    setVolumeMarkersOverride(null);
+    setDivergencesOverride(null);
+    setLimitVisibilityOverride(null);
+    setWaveVisibilityOverride(null);
+    setWaveModeOverride(null);
+    setAutomaticTrendlineOverride(null);
+    setShowAllTrendHistoryOverride(null);
+    setOldTrendOverrides(new Map());
+    setHiddenTrendItems(new Set());
+    setTrendLayers({ main: true, near: true, zones: true, events: true });
+    setDeskHorizontalVisibility({ scope: "", overrides: new Map() });
+    setPriceVolumeVisibility({ scope: "", overrides: new Map() });
+    deskSummary?.setCompact(false);
+  };
+  const signalRows = showSignalEvidence
+    ? [
+        ...(["kdj", "macd"] as const).flatMap((key) => [
+          ...indicatorCrosses[key].map((event) => ({
+            date: event.date,
+            name: key.toUpperCase() + (event.rising ? " · 金叉" : " · 死叉"),
+          })),
+          ...[...(divergences?.[key]?.values() || [])].flat().map((event) => ({
+            date: event.current.date,
+            name:
+              key.toUpperCase() +
+              (event.kind === "top" ? " · 顶背离" : " · 底背离"),
+            detail: `${event.previous.date} → ${event.current.date} · ${event.confirmedOn} 确认`,
+          })),
+        ]),
+        ...[...(volumeEvidence || [])].flatMap(([date, point]) =>
+          point.label ? [{ date, name: `${point.label} · 成交量` }] : [],
+        ),
+      ].sort((left, right) => right.date.localeCompare(left.date))
+    : [];
+  if (deskTools) {
+    const kind = dataEndpoint ? "板块" : isIndex ? "指数" : "个股";
+    const stock = !isIndex && !dataEndpoint;
+    const onPane = (pane: Subplot) => {
+      setMainOnly(false);
+      if (pane === "boll") setShowBoll(!showBoll);
+      else togglePanel(pane);
+    };
+    const zoom = (key: Zoom) => studioController.current?.zoom(key);
+    const ready = !!bars.length && !result.loading && !result.error;
+    const zoomProps = {
+      zoom,
+      fit: fitPanesToWindow,
+      setFit: setFitPanesToWindow,
+      disabled: !ready,
+    };
+    const s: Scene = {
+      bars,
+      data: data || {},
+      period,
+      basis: actualPriceBasis.label,
+      isIndex,
+      sector: !!dataEndpoint,
+      fit: fitPanesToWindow,
+      mas,
+      panes: chosen,
+      boll: new Map(boll.map((point) => [point.date, point])),
+      markers: volumeEvidence,
+      showVolumeMarkers,
+      crosses: indicatorCrosses,
+      showCrosses,
+      divergences,
+      showDivergences,
+      trend: automaticTrendlines,
+      trendEvents: showAutomaticTrendlines && trendLayers.events,
+      visible: new Set(
+        deskLayers.filter((layer) => layer.visible).map((layer) => layer.id),
+      ),
+      lines: visibleLineLabels,
+      wave: showWaves
+        ? waveMode === "turning"
+          ? turns
+          : selectedPatterns[0]?.points || []
+        : [],
+      turning: waveMode === "turning",
+      marks: supportsLimits && showLimits,
+      marksByBar,
+      reference: historyViews
+        .filter((v) =>
+          visibleLineIds.has("history:" + v.event.key + ":" + v.event.date),
+        )
+        .map((v) => ({ date: v.event.date, name: v.event.label })),
+    };
+    const quoteGaps: Row[] = data?.quote_gaps || [],
+      indicatorGaps: Row[] = data?.indicator_gaps || [];
+    const selectedRange =
+      studioRange && studioRange.first < bars.length
+        ? studioRange
+        : { first: 0, count: bars.length };
+    const lastIdx = Math.max(1, bars.length - 1);
+    const windowPct = {
+      start: (100 * selectedRange.first) / lastIdx,
+      end: (100 * (selectedRange.first + selectedRange.count - 1)) / lastIdx,
+    };
+    const closePanel = () => {
+      if (deskView === "range") cancelMeasurement();
+      else changeDeskView(null);
+    };
+    const pressMeasure = () => {
+      if (measurement) return cancelMeasurement();
+      if (deskView === "draw" && annotations.busy) return;
+      changeDeskView(
+        window.matchMedia("(max-width: 920px)").matches ? null : "range",
+      );
+      setMeasurement({});
+    };
+    return (
+      <div
+        ref={entryRoot}
+        className="candle-chart entry-single-chart studio"
+        data-desk-tool={deskView || "chart"}
+        data-desk-picking={annotations.drawing || undefined}
+        data-chart-kind={kind}
+        data-default-window-start={bars[selectedRange.first]?.date}
+        data-default-window-sessions={entryWindow.sessions}
+      >
+        {showStockSummary &&
+          stock &&
+          !frozenMode &&
+          !noonMode &&
+          !deskSummary?.compact && (
+            <StockLimitSummary
+              studio
+              instrumentId={instrumentId}
+              asOf={asOf || data?.as_of}
+              showBoardTags={false}
+              onBoardData={onBoardPresentation}
+            />
+          )}
+        <DeskChartBar
+          period={period}
+          onPeriodChange={onPeriodChange ?? setLocalPeriod}
+          basis={basisControls}
+          zoom={<StudioZoom {...zoomProps} />}
+          annotations={annotations.enabled && !noonMode}
+          view={deskView}
+          change={changeDeskView}
+          lines={s.visible.size}
+          trend
+          wave
+          volume
+          measuring={!!measurement}
+          canMeasure={completedBars.length >= 2 && !annotations.drawing}
+          measure={pressMeasure}
+        />
+        <div className="studio-notices">
+          {dateControls && (
+            <div className="chart-stage-date">{dateControls}</div>
+          )}
+          {annotations.drawing && (
+            <div className="desk-pick-notice" role="status">
+              点价格主图选价{" "}
+              <button
+                type="button"
+                className="link"
+                onClick={() => annotations.setDrawing(false)}
+              >
+                取消取价
+              </button>
+            </div>
+          )}
+          {measurement && deskView !== "range" && (
+            <div className="desk-pick-notice">
+              <span>
+                {measurement.invalid
+                  ? "请选择另一根完整 K 线"
+                  : measurement.end
+                    ? measurement.start + " → " + measurement.end
+                    : measurement.start
+                      ? measurement.start + " · 选择终点"
+                      : "点两根完整 K 线或拖选"}
+              </span>
+              <button
+                type="button"
+                className="link"
+                onClick={() => changeDeskView("range")}
+              >
+                测量详情
+              </button>
+              <button
+                type="button"
+                className="link"
+                onClick={cancelMeasurement}
+              >
+                退出
+              </button>
+            </div>
+          )}
+          {noonMode && noonPreview && (
+            <div
+              className="ohlc-strip noon-chart-summary"
+              role="region"
+              aria-label={noonPreview.slot_label ? "盘中快照" : "午间快照"}
+            >
+              <strong>
+                {noonPreview.trade_date} {noonPreview.slot_label || "午间快照"}
+              </strong>
+              {noonPreview.quote && (
+                <span>
+                  {noonPreview.slot_label ? "盘中" : "午间"}
+                  {isIndex ? "点位" : "价"}{" "}
+                  <b>{num(noonPreview.quote.latest_price)}</b>
+                </span>
+              )}
+              {noonCollectionTime(noonPreview) && (
+                <span>采集完成 {noonCollectionTime(noonPreview)}</span>
+              )}
+              <span>
+                {period !== "D"
+                  ? "周K、月K显示观察日前已发布的行情"
+                  : noonBar
+                    ? "末根日 K 为快照临时柱，趋势线基于已发布日 K"
+                    : noonPreview.reason ||
+                      "前收或价格口径未能核对，快照报价单独显示"}
+              </span>
+            </div>
+          )}
+        </div>
+        <section
+          ref={entryStage}
+          tabIndex={-1}
+          data-chart-period={period}
+          data-zoom-start={windowPct.start}
+          data-zoom-end={windowPct.end}
+          className="studio-stage"
+          aria-label="K线与全部技术副图"
+        >
+          {ready ? (
+            <StudioCanvas
+              key={entryCanvasKey}
+              scene={s}
+              focused={mainOnly}
+              setFocused={setMainOnly}
+              controller={studioController}
+              readout={hoverReadout}
+              drawing={annotations.drawing}
+              measurement={measurement}
+              view={deskView}
+              pickPrice={annotations.picked}
+              measure={setMeasurement}
+              selectTrend={showTrendEvent}
+              toggleMA={toggleMA}
+              togglePane={onPane}
+              open={changeDeskView}
+              showTable={(r) => {
+                setStudioRange(r);
+                setTable(true);
+              }}
+              selected={setActiveDate}
+              onWindow={setStudioRange}
+            />
+          ) : (
+            <div className="studio-empty" role="status">
+              {result.loading
+                ? "正在读取行情…"
+                : result.error || data?.reason || "该日期与周期没有可用报价。"}
+              {!result.loading && (
+                <button
+                  type="button"
+                  className="btn small"
+                  onClick={() => changeDeskView("gaps")}
+                >
+                  数据缺口
+                </button>
+              )}
+            </div>
+          )}
+        </section>
+        <section
+          ref={entryControls}
+          className="entry-chart-controls"
+          tabIndex={-1}
+          hidden={!deskView}
+          aria-label="图表设置与划线"
+        >
+          {deskView && <DeskToolHeading view={deskView} close={closePanel} />}
+          {deskView === "tools" && (
+            <StudioMore
+              zoom={<StudioZoom {...zoomProps} more />}
+              open={changeDeskView}
+              stock={stock}
+              actions={deskStockActions}
+              group={deskGroup}
+              replay={noonMode}
+              hasBars={ready}
+              example={() => {
+                changeDeskView(null);
+                studioController.current?.example();
+              }}
+            />
+          )}
+          {deskView === "list" && (
+            <StudioList
+              group={deskGroup}
+              id={instrumentId}
+              name={data?.instrument?.name || instrumentId}
+            />
+          )}
+          {deskView === "layers" && (
+            <DeskChartLayers
+              layers={deskLayers}
+              onAll={toggleDeskLayers}
+              events={() => changeDeskView("event")}
+              indicators={() => changeDeskView("signals")}
+            />
+          )}
+          {deskView === "trend" && (
+            <StudioTrend
+              trend={automaticTrendlines}
+              layers={deskLayers}
+              visible={showAutomaticTrendlines}
+              show={setAutomaticTrendlineOverride}
+              groups={trendLayers}
+              setGroup={setTrendLayer}
+              old={oldTrendVisible}
+              toggleOld={setOldTrendVisible}
+              allOld={(visible) =>
+                setOldTrendOverrides(
+                  new Map(
+                    automaticTrendlines.events.map((_, i) => [i, visible]),
+                  ),
+                )
+              }
+              locate={(i) => {
+                const event = automaticTrendlines.events[i];
+                setOldTrendVisible(i, true);
+                setSelectedTrendEvent(i);
+                locateDeskChartDate(event.date, event.confirmedOn);
+              }}
+              selected={selectedTrendEvent}
+            />
+          )}
+          {deskView === "volume" && (
+            <StudioVolume
+              value={priceVolume}
+              profile={priceVolumeProfile}
+              loading={result.loading}
+              switchMode={
+                supportsShortVolume
+                  ? (v) => {
+                      setPriceVolumeChoice(v);
+                      setPriceVolumeVisibility({
+                        scope: "",
+                        overrides: new Map(),
+                      });
+                    }
+                  : undefined
+              }
+              lines={deskLayers.filter((l) => l.id.startsWith("price-volume:"))}
+              toggle={togglePriceVolumeLines}
+              actions={
+                !noonMode &&
+                !frozenMode &&
+                stock &&
+                data?.instrument?.kind === "stock" &&
+                data.instrument.instrument_id === instrumentId ? (
+                  <AutomaticPriceAlertSettings
+                    key={instrumentId}
+                    instrumentId={instrumentId}
+                    name={data.instrument.name}
+                    onViewAlerts={onViewPriceAlerts}
+                    initialOpen={initialChartTool === "automatic-alerts"}
+                  />
+                ) : undefined
+              }
+            />
+          )}
+          {deskView === "draw" && annotations.enabled && !noonMode && (
+            <DeskDrawing
+              key={instrumentId}
+              {...drawingProps}
+              period={cycleLabel}
+              last={last}
+            />
+          )}
+          {deskView === "wave" &&
+            (waves ? (
+              <DeskWave
+                kind={kind}
+                visible={showWaves}
+                setVisible={setWaveVisibilityOverride}
+                mode={waveMode}
+                changeMode={changeWaveMode}
+                candidates={candidates}
+                selected={selectedPatterns[0]}
+                selectedKey={effectivePatternKey}
+                select={setWavePatternKey}
+                turns={turns}
+                notice={waves.notice}
+                locate={(day) => locateDeskChartDate(day)}
+                locateStructure={() => {
+                  const selected = selectedPatterns[0];
+                  if (!selected) return;
+                  setWaveVisibilityOverride(true);
+                  locateDeskChartDate(selected.end_date, selected.start_date);
+                }}
+              />
+            ) : (
+              <div className="desk-tool-stack">
+                <p>本期未留存可核验的转折与波浪结构。</p>
+              </div>
+            ))}
+          {deskView === "range" && measurement && (
+            <DeskMeasure
+              dates={measurementDates}
+              start={measurement.start}
+              end={measurement.end}
+              invalid={measurement.invalid}
+              stats={rangeStats}
+              basis={actualPriceBasis.label}
+              unit={data?.volume_unit || ""}
+              chooseStart={(day) => {
+                setMeasurement({ start: day });
+                studioController.current?.locate(day);
+              }}
+              chooseEnd={(day) => {
+                const start = measurement.start;
+                if (!start || start === day) return;
+                studioController.current?.showRange(start, day);
+                measureBetween(start, day);
+              }}
+              showPlot={() => {
+                changeDeskView(null);
+                entryStage.current
+                  ?.querySelector<HTMLElement>(".studio-plots")
+                  ?.focus({ preventScroll: true });
+              }}
+              restart={() => {
+                setMeasurement({});
+                studioController.current?.unpin();
+                if (window.matchMedia("(max-width: 920px)").matches)
+                  changeDeskView(null);
+              }}
+              close={cancelMeasurement}
+            />
+          )}
+          {deskView === "quote" && activeBar && (
+            <div className="desk-tool-stack">
+              <p>
+                鼠标悬停、长按滑动或用方向键逐根查看。点一下固定，再点同一根解除。
+              </p>
+              <StudioBarDetails scene={s} bar={activeBar} />
+            </div>
+          )}
+          {stock && !noonMode && typeof data?.as_of === "string" && (
+            <div hidden={deskView !== "chip"}>
+              <StockChipDistribution
+                inline
+                instrumentId={instrumentId}
+                date={data.as_of}
+              />
+            </div>
+          )}
+          {deskView === "signals" && (
+            <div className="desk-tool-stack">
+              <StudioSwitch
+                label="金叉 / 死叉"
+                note="K、D 与 DIF、DEA 的交叉"
+                checked={showCrosses}
+                onChange={setShowCrosses}
+              />
+              <StudioSwitch
+                label="顶背离 / 底背离"
+                note="保留两端日期与确认日期"
+                checked={showDivergences}
+                onChange={setDivergencesOverride}
+              />
+              <StudioSwitch
+                label="倍量与地量"
+                note="相对前期成交量与前 20 期最低量"
+                checked={showVolumeMarkers}
+                onChange={setVolumeMarkersOverride}
+              />
+              <StudioIceRecords
+                scene={s}
+                locate={(day) => {
+                  setMainOnly(false);
+                  if (!panels.includes("breadth")) togglePanel("breadth");
+                  locateDeskChartDate(day);
+                }}
+              />
+              <details>
+                <summary>副图口径</summary>
+                <p>
+                  BOLL 使用同周期同复权的开高低收，以 20
+                  周期均线为中轴，上下各两倍总体标准差。KDJ 为 9、3、3，MACD 为
+                  12、26、9。指标缺口保留空值。
+                </p>
+                <p>
+                  倍量与前一完整周期相比，地量低于前 20
+                  个完整周期的最低量。背离标注以确认日为准。
+                </p>
+              </details>
+              <DeskChartEvidenceList
+                key={entryCanvasKey}
+                rows={signalRows}
+                locate={(day) => locateDeskChartDate(day)}
+                empty="当前报价序列没有可定位的确认信号。"
+              />
+            </div>
+          )}
+          {deskView === "event" && (
+            <div className="desk-tool-stack">
+              {stock && (
+                <StudioSwitch
+                  label="标记涨跌停与板型"
+                  checked={showLimits}
+                  onChange={setLimitVisibilityOverride}
+                />
+              )}
+              {stock && (
+                <details>
+                  <summary>基准与策略事件</summary>
+                  {eventPicker}
+                  {historicalChecksReason && <p>{historicalChecksReason}</p>}
+                  {!historyViews.length && !eventBaseline && (
+                    <p>本次查看没有绑定可核验的基准及策略事件。</p>
+                  )}
+                  {historyViews.map(({ event, price, reason, converted }) => (
+                    <article className="studio-record" key={event.key}>
+                      <strong>
+                        {event.label} · {event.match}
+                      </strong>
+                      <small>
+                        {event.date} · 冻结原始
+                        {eventPriceNames[event.priceField]}{" "}
+                        {num(event.rawPrice)} 元
+                      </small>
+                      <p>
+                        {price == null
+                          ? reason
+                          : (converted ? "同图前复权 " : "同图未复权 ") +
+                            num(price) +
+                            " 元"}
+                      </p>
+                      {bars.some((b) => b.date === event.date) && (
+                        <button
+                          className="btn small"
+                          type="button"
+                          onClick={() => locateDeskChartDate(event.date)}
+                        >
+                          定位事件
+                        </button>
+                      )}
+                    </article>
+                  ))}
+                </details>
+              )}
+              <DeskChartEvidenceList
+                key={entryCanvasKey}
+                rows={[...boardEventRows].reverse()}
+                locate={(day) => locateDeskChartDate(day)}
+                empty={
+                  isIndex
+                    ? "个股涨跌停和板型标记仅适用于股票。"
+                    : period === "D"
+                      ? "当前报价序列没有已核验的板型记录。"
+                      : "当前周期内没有可核验的单日板型记录。"
+                }
+              />
+              <p>
+                {period !== "D" && "周、月标记汇总对应周期内的原始日线事件。"}
+                只列当前图组内已核验的真实来源事件。未留存的日期不能推断为未触板。
+              </p>
+            </div>
+          )}
+          {deskView === "gaps" && (
+            <div className="desk-tool-stack">
+              <strong>报价与指标口径</strong>
+              <div className="desk-tool-row">
+                <span>标的</span>
+                <strong>{instrumentId}</strong>
+              </div>
+              <div className="desk-tool-row">
+                <span>观察日</span>
+                <strong>{asOf || data?.as_of || "—"}</strong>
+              </div>
+              <div className="desk-tool-row">
+                <span>窗口</span>
+                <strong>
+                  {completedBars.length} 根{cycleLabel} K
+                </strong>
+              </div>
+              <div className="desk-tool-row">
+                <span>价格口径</span>
+                <strong>{actualPriceBasis.label}</strong>
+              </div>
+              <div className="desk-tool-row">
+                <span>指标口径</span>
+                <strong>
+                  {period !== "D"
+                    ? "完整周期"
+                    : dataEndpoint || indicatorContinuity === "market_sessions"
+                      ? "严格交易日"
+                      : "报价序列"}
+                </strong>
+              </div>
+              {actualPriceBasis.reason && <p>{actualPriceBasis.reason}</p>}
+              {data?.adjustment?.anchor_date && (
+                <p>复权锚点 {data.adjustment.anchor_date}</p>
+              )}
+              {last?.complete === false && (
+                <p className="studio-note">
+                  {last?.week_closed === false || last?.month_closed === false
+                    ? "当前周或月仍未结束。"
+                    : "末根报价尚未完整。"}
+                </p>
+              )}
+              {supportsLimits && (
+                <p>{limitCoverageText(data?.limit_event_coverage)}</p>
+              )}
+              {data?.breadth_scope && <p>{data.breadth_scope}</p>}
+              <div className="desk-tool-row">
+                <strong>无报价区间</strong>
+                <small>
+                  {Array.isArray(data?.quote_gaps)
+                    ? quoteGaps.length + " 段"
+                    : "覆盖待核验"}
+                </small>
+              </div>
+              {quoteGaps.map((item, i) => (
+                <article key={i} className="studio-record">
+                  <strong>
+                    {item.start_date} → {item.end_date}
+                  </strong>
+                  <small>
+                    恢复报价 {item.resume_quote_date || "未知"} · 缺{" "}
+                    {item.missing_market_sessions ?? "—"} 个市场交易日
+                  </small>
+                </article>
+              ))}
+              <div className="desk-tool-row">
+                <strong>指标预热与断层</strong>
+                <small>
+                  {Array.isArray(data?.indicator_gaps)
+                    ? indicatorGaps.length + " 段"
+                    : "覆盖待核验"}
+                </small>
+              </div>
+              {indicatorGaps.map((item, i) => (
+                <article key={i} className="studio-record">
+                  <strong>
+                    {item.start_date} → {item.end_date || item.start_date}
+                  </strong>
+                  <small>{item.reason}</small>
+                  <small>
+                    {item.affected_fields
+                      ?.map(chartIndicatorLabel)
+                      .filter(Boolean)
+                      .join("、")}
+                  </small>
+                </article>
+              ))}
+              {stock &&
+                !frozenMode &&
+                priceBasis === "none" &&
+                forwardOption?.available && (
+                  <button
+                    type="button"
+                    className="btn"
+                    onClick={() => setPriceBasis("forward")}
+                  >
+                    切换本地前复权
+                  </button>
+                )}
+              <p>
+                不插值，不补造 K
+                线。日线连续显示仅供浏览。策略、跟踪和回测仍使用严格信号。未完成周期不会作为确认依据。
+              </p>
+              <DataNotes items={chartDataNotes(data?.warnings)} />
+            </div>
+          )}
+          {deskView === "settings" && (
+            <div className="desk-tool-stack">
+              <div className="desk-tool-row">
+                <strong>{kind}偏好</strong>
+                <small>{persistent ? "自动保存" : "此会话"}</small>
+              </div>
+              <p>
+                均线、波浪和副图按图种保存。图层临时显隐、查看范围和读数只影响当前图表。
+              </p>
+              <strong>主图均线</strong>
+              <div className="studio-pills">
+                {MA_WINDOWS.map((n) => (
+                  <button
+                    key={n}
+                    data-ma-window={n}
+                    type="button"
+                    aria-pressed={mas.includes(n)}
+                    onClick={() => toggleMA(n)}
+                  >
+                    <i style={{ background: "var(--ma" + n + ")" }} />
+                    MA{n}
+                  </button>
+                ))}
+              </div>
+              <strong>副图</strong>
+              {CHART_INDICATOR_ORDER.filter(
+                (k) => k !== "breadth" || (isIndex && !dataEndpoint),
+              ).map((k) => (
+                <StudioSwitch
+                  key={k}
+                  label={studioLabels[k]}
+                  checked={chosen.includes(k)}
+                  onChange={() => onPane(k)}
+                />
+              ))}
+              <strong>查看方式</strong>
+              <StudioSwitch
+                label="滑动显示读数"
+                note="鼠标悬停，触屏长按滑动"
+                checked={hoverReadout}
+                onChange={setHoverReadout}
+              />
+              <StudioSwitch
+                label="适配一屏"
+                checked={fitPanesToWindow}
+                onChange={setFitPanesToWindow}
+              />
+              {deskSummary && (
+                <StudioSwitch
+                  label="收起五项摘要"
+                  checked={deskSummary.compact}
+                  onChange={deskSummary.setCompact}
+                />
+              )}
+              <strong>辅助标记</strong>
+              {stock && (
+                <StudioSwitch
+                  label="涨跌停与板型标记"
+                  checked={preferences.showLimits}
+                  onChange={(value) => {
+                    setLimitVisibilityOverride(null);
+                    update({ showLimits: value });
+                  }}
+                />
+              )}
+              <StudioSwitch
+                label="自动趋势线"
+                checked={defaultAutomaticTrendlines}
+                onChange={(value) => {
+                  setAutomaticTrendlineOverride(null);
+                  update(
+                    isIndex
+                      ? { indexShowAutomaticTrendlines: value }
+                      : { stockShowAutomaticTrendlines: value },
+                  );
+                }}
+              />
+              <StudioSwitch
+                label="默认显示全部旧线"
+                checked={defaultShowAllTrendHistory}
+                onChange={(value) => {
+                  setShowAllTrendHistoryOverride(null);
+                  setOldTrendOverrides(new Map());
+                  update(
+                    isIndex
+                      ? { indexShowAllTrendHistory: value }
+                      : { stockShowAllTrendHistory: value },
+                  );
+                }}
+              />
+              <StudioSwitch
+                label="波浪结构"
+                checked={defaultShowWaves}
+                onChange={(value) => {
+                  setWaveVisibilityOverride(null);
+                  update(
+                    isIndex
+                      ? { indexShowWaves: value }
+                      : { stockShowWaves: value },
+                  );
+                }}
+              />
+              <div className="desk-tool-row">
+                <span>默认显示范围</span>
+                <ChartSelect
+                  label="默认波浪结构显示范围"
+                  value={defaultWaveMode}
+                  onChange={(v) => {
+                    setWaveModeOverride(null);
+                    setWavePatternKey("latest");
+                    update(
+                      isIndex
+                        ? { indexWaveMode: v as WaveMode }
+                        : { stockWaveMode: v as WaveMode },
+                    );
+                  }}
+                  options={[
+                    { value: "latest", label: "最新结构" },
+                    { value: "turning", label: "仅转折" },
+                  ]}
+                />
+              </div>
+              <StudioSwitch
+                label="量价参考线"
+                checked={showPriceVolumeByDefault}
+                onChange={(value) => {
+                  setPriceVolumeVisibility({ scope: "", overrides: new Map() });
+                  update(
+                    isIndex
+                      ? { indexShowPriceVolumeLines: value }
+                      : { stockShowPriceVolumeLines: value },
+                  );
+                }}
+              />
+              <StudioSwitch
+                label="金叉与死叉"
+                checked={showCrosses}
+                onChange={setShowCrosses}
+              />
+              <StudioSwitch
+                label="顶背离与底背离"
+                checked={preferences.showIndicatorDivergences}
+                onChange={(value) => {
+                  setDivergencesOverride(null);
+                  update({ showIndicatorDivergences: value });
+                }}
+              />
+              <StudioSwitch
+                label="倍量与地量"
+                checked={defaultShowVolumeMarkers}
+                onChange={(value) => {
+                  setVolumeMarkersOverride(null);
+                  update(
+                    isIndex
+                      ? { indexShowVolumeMarkers: value }
+                      : { stockShowVolumeMarkers: value },
+                  );
+                }}
+              />
+              {stock && (
+                <>
+                  <StudioSwitch
+                    label="跟踪图事件基准线"
+                    checked={showEventBaseline}
+                    onChange={(value) => update({ showEventBaseline: value })}
+                  />
+                  <div className="desk-tool-row">
+                    <span>个股默认价格口径</span>
+                    <ChartSelect
+                      label="全局个股复权口径"
+                      value={
+                        noonMode || hasStockPriceBasis
+                          ? preferences.stockPriceBasis
+                          : "forward"
+                      }
+                      onChange={(v) =>
+                        update({
+                          stockPriceBasis: v === "forward" ? "forward" : "none",
+                        })
+                      }
+                      options={[
+                        { value: "none", label: "未复权" },
+                        { value: "forward", label: "本地前复权" },
+                      ]}
+                    />
+                  </div>
+                </>
+              )}
+              {!persistent && <p>浏览器未允许保存偏好，刷新后可能恢复默认。</p>}
+              <div className="desk-layer-actions">
+                <button
+                  type="button"
+                  className="btn small"
+                  onClick={resetDeskPreferences}
+                >
+                  恢复本类默认偏好
+                </button>
+                <button
+                  type="button"
+                  className="btn small"
+                  onClick={() => {
+                    resetDeskPreferences();
+                    reset();
+                  }}
+                >
+                  恢复全部默认
+                </button>
+                <button
+                  type="button"
+                  className="btn small primary"
+                  onClick={closePanel}
+                >
+                  完成
+                </button>
+              </div>
+            </div>
+          )}
+        </section>
+        {table && ready && (
+          <DeskChartTable
+            bars={bars}
+            data={data}
+            period={period}
+            window={windowPct}
+            boll={boll}
+            showForming={!frozenMode}
+            label={
+              (data?.instrument?.name || instrumentId) +
+              " · " +
+              cycleLabel +
+              " K"
+            }
+            basis={actualPriceBasis.label}
+            onClose={() => setTable(false)}
+            locate={(i) => {
+              setTable(false);
+              locateDeskChartDate(bars[i].date);
+            }}
+          />
+        )}
+      </div>
+    );
+  }
+  const preferenceForm = preferencesOpen && (
+    <div className="modal-body chart-preferences-form">
+      <p className="muted">
+        同类图表共用显示偏好，修改即时生效并自动保存。周期和缩放范围由各张图独立设置。
+      </p>
+      <fieldset>
+        <legend>均线</legend>
+        <div className="chart-preferences-mas">
+          {MA_WINDOWS.map((n, i) => (
+            <ChartToggle
+              key={n}
+              label={`MA${n}`}
+              color={maColors[i]}
+              checked={mas.includes(n)}
+              onChange={() => toggleMA(n)}
+            />
+          ))}
+        </div>
+      </fieldset>
+      {deskTools && (
+        <fieldset>
+          <legend>查看方式</legend>
+          <div className="chart-preferences-mas">
+            <ChartToggle
+              label="滑动显示读数"
+              checked={hoverReadout}
+              onChange={setHoverReadout}
+            />
+            <ChartToggle
+              label="适配一屏"
+              checked={fitPanesToWindow}
+              onChange={setFitPanesToWindow}
+            />
+            <ChartToggle
+              label="金叉与死叉"
+              checked={showCrosses}
+              onChange={setShowCrosses}
+            />
+            {deskSummary && (
+              <ChartToggle
+                label="收起五项摘要"
+                checked={deskSummary.compact}
+                onChange={deskSummary.setCompact}
+              />
+            )}
+          </div>
+        </fieldset>
+      )}
+      <fieldset>
+        <legend>副图指标</legend>
+        <div className="chart-preferences-mas">
+          {CHART_INDICATOR_ORDER.filter(
+            (key) => key !== "breadth" || isIndex,
+          ).map((key) => (
+            <ChartToggle
+              key={key}
+              label={
+                {
+                  volume: "成交量",
+                  boll: "BOLL 布林带",
+                  kdj: "KDJ",
+                  macd: "MACD",
+                  breadth: "上涨家数",
+                }[key]
+              }
+              color={key === "boll" ? palette.bollMiddle : undefined}
+              checked={key === "boll" ? showBoll : panels.includes(key)}
+              onChange={() =>
+                key === "boll" ? setShowBoll(!showBoll) : togglePanel(key)
+              }
+            />
+          ))}
+          <ChartToggle
+            label="成交量标记"
+            checked={deskTools ? defaultShowVolumeMarkers : showVolumeMarkers}
+            onChange={(value) => {
+              setVolumeMarkersOverride(null);
+              update(
+                isIndex
+                  ? { indexShowVolumeMarkers: value }
+                  : { stockShowVolumeMarkers: value },
+              );
+            }}
+          />
+          <ChartToggle
+            label="MACD／KDJ 背离标记"
+            checked={preferences.showIndicatorDivergences}
+            onChange={(value) => {
+              setDivergencesOverride(null);
+              update({ showIndicatorDivergences: value });
+            }}
+          />
+        </div>
+        <p className="muted">
+          倍量与前一完整周期相比，地量低于前 20 个完整周期的最低量。
+        </p>
+      </fieldset>
+      <fieldset>
+        <legend>参考线与结构</legend>
+        <div className="chart-preferences-mas">
+          <ChartToggle
+            label="默认显示量价参考线"
+            checked={showPriceVolumeByDefault}
+            onChange={(value) => {
+              setPriceVolumeVisibility({
+                scope: "",
+                overrides: new Map(),
+              });
+              update(
+                isIndex
+                  ? { indexShowPriceVolumeLines: value }
+                  : { stockShowPriceVolumeLines: value },
+              );
+            }}
+          />
+          <ChartToggle
+            label="默认显示自动趋势线"
+            checked={
+              isIndex
+                ? preferences.indexShowAutomaticTrendlines
+                : preferences.stockShowAutomaticTrendlines
+            }
+            onChange={(value) =>
+              update(
+                isIndex
+                  ? { indexShowAutomaticTrendlines: value }
+                  : { stockShowAutomaticTrendlines: value },
+              )
+            }
+          />
+          <ChartToggle
+            label="默认显示全部穿线旧线"
+            checked={defaultShowAllTrendHistory}
+            onChange={(value) =>
+              update(
+                isIndex
+                  ? { indexShowAllTrendHistory: value }
+                  : { stockShowAllTrendHistory: value },
+              )
+            }
+          />
+          <ChartToggle
+            label="默认显示波浪结构"
+            checked={defaultShowWaves}
+            onChange={(value) => {
+              setWaveVisibilityOverride(null);
+              update(
+                isIndex ? { indexShowWaves: value } : { stockShowWaves: value },
+              );
+            }}
+            color="#b292f0"
+          />
+          <label>
+            默认显示范围
+            <ChartSelect
+              label="默认波浪结构显示范围"
+              value={defaultWaveMode}
+              onChange={(value) => {
+                setWaveModeOverride(null);
+                setWavePatternKey("latest");
+                update(
+                  isIndex
+                    ? { indexWaveMode: value as WaveMode }
+                    : { stockWaveMode: value as WaveMode },
+                );
+              }}
+              options={[
+                { value: "latest", label: "最新结构" },
+                { value: "turning", label: "仅转折" },
+              ]}
+            />
+          </label>
+        </div>
+        <p className="muted">
+          工具栏可临时切换当前图的趋势线与波浪结构。具体结构日期由各张图选择。
+        </p>
+      </fieldset>
+      {(!deskTools || !isIndex) && (
+        <fieldset>
+          <legend>个股价格与标记</legend>
+          <div className="chart-preferences-mas">
+            <label>
+              个股默认价格口径
+              <ChartSelect
+                label="全局个股复权口径"
+                value={preferences.stockPriceBasis}
+                onChange={(value) =>
+                  update({
+                    stockPriceBasis: value === "forward" ? "forward" : "none",
+                  })
+                }
+                options={[
+                  { value: "none", label: "未复权" },
+                  { value: "forward", label: "本地前复权" },
+                ]}
+              />
+            </label>
+            <ChartToggle
+              label="默认显示个股日K涨跌停及日形态标记"
+              checked={preferences.showLimits}
+              onChange={(value) => {
+                setLimitVisibilityOverride(null);
+                update({ showLimits: value });
+              }}
+            />
+            <ChartToggle
+              label="默认显示跟踪图事件基准线"
+              checked={showEventBaseline}
+              color="#c79136"
+              onChange={(value) => update({ showEventBaseline: value })}
+            />
+          </div>
+          <p className="muted">
+            指数使用原始点位。个股的本地前复权证据不足时，图表显示原始价格。
+          </p>
+        </fieldset>
+      )}
+      <p className="muted">这些设置只影响图表显示。</p>
+      {!persistent && (
+        <Warning>
+          浏览器未允许保存偏好，当前窗口内仍已同步；刷新后可能恢复默认。
+        </Warning>
+      )}
+    </div>
+  );
   return (
     <div
       ref={entryRoot}
+      data-desk-tool={deskTools ? deskView || "chart" : undefined}
+      data-desk-quote={deskTools ? (showFacts ? "full" : "brief") : undefined}
+      data-desk-picking={(deskTools && annotations.drawing) || undefined}
       data-default-window-start={
         entryFocus ? readableWindow.firstDate || undefined : undefined
       }
@@ -1961,6 +3852,7 @@ export function CandleChart({
             instrumentId={instrumentId}
             asOf={asOf || data?.as_of}
             showBoardTags={!entryFocus}
+            showCloseDate={noonMode}
             onBoardData={onBoardPresentation}
           />
         )}
@@ -2037,7 +3929,7 @@ export function CandleChart({
             role="group"
             aria-label="常用工具"
           >
-            {priceVolumeLines.length > 0 && (
+            {!deskTools && priceVolumeLines.length > 0 && (
               <ChartToggle
                 label="量价参考线"
                 checked={priceVolumeLines.some((line) =>
@@ -2047,7 +3939,7 @@ export function CandleChart({
                 title="切换当前图的量价参考线，默认显示可在图表偏好中设置"
               />
             )}
-            {supportsLimits && period === "D" && (
+            {!deskTools && supportsLimits && period === "D" && (
               <ChartToggle
                 label="涨跌停标记"
                 title="显示已核验收盘涨跌停及地天、一字日形态；同日合并标注，不按涨幅或图上价格猜测"
@@ -2055,16 +3947,17 @@ export function CandleChart({
                 onChange={(value) => update({ showLimits: value })}
               />
             )}
-            {automaticTrendlines.available && (
-              <ChartToggle
-                label="自动趋势线"
-                checked={showAutomaticTrendlines}
-                onChange={setAutomaticTrendlineOverride}
-                title={automaticTrendlines.reason}
-              />
-            )}
-            <ChartAnnotationButton state={annotations} />
-            {waves && (
+            {(!deskTools || deskView === "trend") &&
+              automaticTrendlines.available && (
+                <ChartToggle
+                  label="自动趋势线"
+                  checked={showAutomaticTrendlines}
+                  onChange={setAutomaticTrendlineOverride}
+                  title={automaticTrendlines.reason}
+                />
+              )}
+            {!deskTools && <ChartAnnotationButton state={annotations} />}
+            {!deskTools && waves && (
               <div className="chart-wave-selectors">
                 <ChartToggle
                   label="波浪结构"
@@ -2153,142 +4046,65 @@ export function CandleChart({
               />
             ))}
           </div>
-          <div
-            className="chart-toolbar-group"
-            role="group"
-            aria-label="图表口径"
-          >
-            {frozenMode ? (
-              <span
-                className="chart-index-basis"
-                title="报告内留存行情；不读取当前行情，不随个股复权偏好重算"
-              >
-                报告冻结图 · 未复权
-              </span>
-            ) : isIndex ? (
-              <span
-                className="chart-index-basis"
-                title="指数显示原始点位，不使用或修改个股默认复权口径"
-              >
-                指数原始点位
-              </span>
-            ) : (
-              <ChartSelect
-                label="K线复权口径"
-                value={priceBasis}
-                onChange={setPriceBasis}
-                options={[
-                  {
-                    value: "none",
-                    label: "未复权",
-                    description: "来源原始价格",
-                  },
-                  {
-                    value: "forward",
-                    label: "本地前复权",
-                    description:
-                      forwardOption?.available === false
-                        ? "公司行动条件不足，暂不可用"
-                        : "以当前观察日为锚换算历史价格",
-                    disabled: forwardOption?.available === false,
-                  },
-                ]}
-              />
-            )}
-            {data &&
-              !frozenMode &&
-              !isIndex &&
-              actualPriceBasis.label !==
-                (priceBasis === "forward" ? "本地前复权" : "未复权") && (
-                <span
-                  className="chart-index-basis"
-                  title={actualPriceBasis.reason}
-                >
-                  图表价格：{actualPriceBasis.label}
-                </span>
-              )}
-            {period === "D" && !dataEndpoint && !frozenMode ? (
-              <ChartSelect
-                label="图表指标连续口径"
-                value={indicatorContinuity}
-                title="仅切换图表MA/MACD/KDJ/BOLL；不填停牌或缺失K线，策略与回测仍按严格市场交易日"
-                onChange={(value) =>
-                  setIndicatorContinuity(value as "quotes" | "market_sessions")
-                }
-                options={[
-                  {
-                    value: "quotes",
-                    label: "指标：报价序列",
-                    description: "按有效报价连续计算，缺失日不补K线",
-                  },
-                  {
-                    value: "market_sessions",
-                    label: "指标：严格交易日",
-                    description: "报价缺口中断指标预热；策略保持此口径",
-                  },
-                ]}
-              />
-            ) : (
-              <span
-                className="chart-index-basis"
-                title={
-                  period === "D"
-                    ? "板块日K指标采用严格市场交易日口径"
-                    : "周/月指标保留完整周期与报价覆盖约束"
-                }
-              >
-                指标：{period === "D" ? "严格交易日" : "完整周期"}
-              </span>
-            )}
-          </div>
+          {!deskTools && basisControls}
           <div
             className="chart-toolbar-group"
             role="group"
             aria-label="显示设置"
           >
-            <ChartLineControls
-              lines={allLineLabels}
-              visible={visibleLineLabels}
-              open={lineControlsOpen}
-              onOpen={setLineControlsOpen}
-              onToggle={toggleLine}
-              onAll={toggleAllLines}
-            />
-            {automaticTrendlines.available && (
-              <details className="chart-auto-trend-layers">
-                <summary className="btn small">趋势图层</summary>
-                <div className="chart-auto-trend-layer-menu">
-                  <ChartToggle
-                    label="主线"
-                    checked={trendLayers.main}
-                    onChange={(value) => setTrendLayer("main", value)}
-                  />
-                  <ChartToggle
-                    label="近端线"
-                    checked={trendLayers.near}
-                    onChange={(value) => setTrendLayer("near", value)}
-                  />
-                  <ChartToggle
-                    label="水平区"
-                    checked={trendLayers.zones}
-                    onChange={(value) => setTrendLayer("zones", value)}
-                  />
-                  <ChartToggle
-                    label="穿线记录"
-                    checked={trendLayers.events}
-                    onChange={(value) => setTrendLayer("events", value)}
-                  />
-                </div>
-              </details>
+            {!deskTools && (
+              <ChartLineControls
+                lines={allLineLabels}
+                visible={visibleLineLabels}
+                open={lineControlsOpen}
+                onOpen={setLineControlsOpen}
+                onToggle={toggleLine}
+                onAll={toggleAllLines}
+              />
             )}
-            <button
-              className="btn small chart-preferences-button"
-              title="指数与个股的均线、波浪显示分别保存；修改后自动保存"
-              onClick={() => setPreferencesOpen(true)}
-            >
-              <Settings2 size={13} />
-              图表偏好
-            </button>
+            {(!deskTools || deskView === "trend") &&
+              automaticTrendlines.available && (
+                <details
+                  className="chart-auto-trend-layers"
+                  open={deskTools || undefined}
+                >
+                  <summary className="btn small">趋势图层</summary>
+                  <div className="chart-auto-trend-layer-menu">
+                    {(
+                      [
+                        ["main", "主线"],
+                        ["near", "近端线"],
+                        ["zones", "水平区"],
+                        ["events", "穿线记录"],
+                      ] as const
+                    ).map(([key, label]) => (
+                      <ChartToggle
+                        key={key}
+                        label={label}
+                        checked={
+                          trendLayers[key] &&
+                          (!deskTools || showAutomaticTrendlines)
+                        }
+                        onChange={(value) => {
+                          if (deskTools && value && !showAutomaticTrendlines)
+                            setAutomaticTrendlineOverride(true);
+                          setTrendLayer(key, value);
+                        }}
+                      />
+                    ))}
+                  </div>
+                </details>
+              )}
+            {!deskTools && (
+              <button
+                className="btn small chart-preferences-button"
+                title="指数与个股的均线、波浪显示分别保存；修改后自动保存"
+                onClick={() => setPreferencesOpen(true)}
+              >
+                <Settings2 size={13} />
+                图表偏好
+              </button>
+            )}
           </div>
         </div>
         <div className="chart-view-bar">
@@ -2328,7 +4144,10 @@ export function CandleChart({
                   <button
                     type="button"
                     key={zone.id}
-                    className="chart-auto-trend-key-item"
+                    className={
+                      "chart-auto-trend-key-item" +
+                      (deskTools ? " desk-trend-zone" : "")
+                    }
                     aria-pressed={!hiddenTrendItems.has(zone.id)}
                     onClick={() => toggleTrendItem(zone.id)}
                     title={`点击显示或隐藏 · ${zone.touches} 次拐点反应`}
@@ -2345,6 +4164,12 @@ export function CandleChart({
                     <strong>
                       {num(zone.low)}–{num(zone.high)}
                     </strong>
+                    {deskTools && (
+                      <small>
+                        {zone.touches} 次触及 · {zone.startDate} 至{" "}
+                        {zone.endDate}
+                      </small>
+                    )}
                   </button>
                 ))}
               {(!showAutomaticTrendlines ||
@@ -2388,54 +4213,123 @@ export function CandleChart({
                       className="chart-auto-trend-events"
                       aria-label="穿线记录"
                     >
-                      {automaticTrendlines.events.map((event, index) => (
-                        <button
-                          type="button"
-                          className="chart-auto-trend-event"
-                          key={`${event.date}:${event.line.scope}:${event.line.kind}`}
-                          data-trend-event={index}
-                          aria-pressed={selectedTrendEvent === index}
-                          style={
-                            selectedTrendEvent === index
-                              ? { borderColor: palette.trendFocus }
-                              : undefined
-                          }
-                          onClick={() =>
-                            setSelectedTrendEvent(
-                              selectedTrendEvent === index ? null : index,
-                            )
-                          }
-                        >
-                          <strong
+                      {automaticTrendlines.events.map((event, index) =>
+                        deskTools ? (
+                          <article
+                            className="chart-auto-trend-event desk-trend-event"
+                            key={`${event.date}:${event.line.scope}:${event.line.kind}`}
                             style={
                               selectedTrendEvent === index
-                                ? { color: palette.trendFocus }
+                                ? { borderColor: palette.trendFocus }
                                 : undefined
                             }
                           >
-                            {index + 1} · {event.label}
-                          </strong>
-                          <span>
-                            {event.date.slice(5)} · 原{event.line.label}{" "}
-                            {num(event.price)}
-                            {event.confirmedOn &&
-                              ` · ${event.confirmedOn.slice(5)} 确认`}
-                          </span>
-                        </button>
-                      ))}
+                            <strong>{event.label}</strong>
+                            <span>
+                              事件日 {event.date} · 穿线价 {num(event.price)}
+                            </span>
+                            <span>
+                              确认日 {event.confirmedOn || "待核验"} · 原
+                              {event.line.label}
+                            </span>
+                            <div className="desk-trend-event-actions">
+                              <button
+                                type="button"
+                                className="btn small"
+                                data-trend-event={index}
+                                onClick={() => {
+                                  setOldTrendVisible(index, true);
+                                  setSelectedTrendEvent(index);
+                                  locateDeskChartDate(event.date);
+                                  if (
+                                    window.matchMedia("(max-width: 920px)")
+                                      .matches
+                                  )
+                                    changeDeskView(null);
+                                }}
+                              >
+                                定位穿线
+                              </button>
+                              <button
+                                type="button"
+                                className="btn small"
+                                aria-label={`旧线 ${event.date} ${event.line.label}`}
+                                aria-pressed={oldTrendVisible(index)}
+                                onClick={() => {
+                                  const visible = oldTrendVisible(index);
+                                  setOldTrendVisible(index, !visible);
+                                  if (visible && selectedTrendEvent === index)
+                                    setSelectedTrendEvent(null);
+                                }}
+                              >
+                                {oldTrendVisible(index)
+                                  ? "隐藏旧线"
+                                  : "显示旧线"}
+                              </button>
+                            </div>
+                          </article>
+                        ) : (
+                          <button
+                            type="button"
+                            className="chart-auto-trend-event"
+                            key={`${event.date}:${event.line.scope}:${event.line.kind}`}
+                            data-trend-event={index}
+                            aria-pressed={selectedTrendEvent === index}
+                            style={
+                              selectedTrendEvent === index
+                                ? { borderColor: palette.trendFocus }
+                                : undefined
+                            }
+                            onClick={() =>
+                              setSelectedTrendEvent(
+                                selectedTrendEvent === index ? null : index,
+                              )
+                            }
+                          >
+                            <strong
+                              style={
+                                selectedTrendEvent === index
+                                  ? { color: palette.trendFocus }
+                                  : undefined
+                              }
+                            >
+                              {index + 1} · {event.label}
+                            </strong>
+                            <span>
+                              {event.date.slice(5)} · 原{event.line.label}{" "}
+                              {num(event.price)}
+                              {event.confirmedOn &&
+                                ` · ${event.confirmedOn.slice(5)} 确认`}
+                            </span>
+                          </button>
+                        ),
+                      )}
                     </div>
                   </div>
                 </details>
                 <ChartToggle
                   label="全部旧线"
                   title="显示或隐藏穿线记录对应的全部旧线"
-                  checked={showAllTrendHistory}
+                  checked={
+                    deskTools
+                      ? automaticTrendlines.events.every((_, index) =>
+                          oldTrendVisible(index),
+                        )
+                      : showAllTrendHistory
+                  }
                   onChange={(value) => {
+                    if (deskTools) setOldTrendOverrides(new Map());
                     setShowAllTrendHistoryOverride(value);
                     setSelectedTrendEvent(null);
                   }}
                 />
               </>
+            )}
+          {deskTools &&
+            showAutomaticTrendlines &&
+            trendLayers.events &&
+            !automaticTrendlines.events.length && (
+              <p className="desk-tool-explain">当前图没有已确认的穿线记录。</p>
             )}
           {currentIndexCrossing >= 0 && (
             <button
@@ -2449,66 +4343,7 @@ export function CandleChart({
               {automaticTrendlines.events[currentIndexCrossing].label}
             </button>
           )}
-          <div className="chart-zoom">
-            {entryFocus && (
-              <button
-                type="button"
-                className="btn small"
-                aria-pressed={fitPanesToWindow}
-                title="压缩主图和副图，尽量在当前窗口内一起展示"
-                onClick={() => setFitPanesToWindow((fit) => !fit)}
-              >
-                {fitPanesToWindow ? "恢复大图" : "适配一屏"}
-              </button>
-            )}
-            <button
-              type="button"
-              className="btn small"
-              disabled={!bars.length}
-              title="放大图表右侧最近的K线"
-              onClick={() => {
-                const visible = period === "D" ? 35 : period === "W" ? 24 : 18;
-                zoomTo(
-                  Math.max(
-                    0,
-                    ((bars.length - visible) / Math.max(1, bars.length - 1)) *
-                      100,
-                  ),
-                  100,
-                );
-              }}
-            >
-              聚焦近期
-            </button>
-            <button
-              className="icon-btn"
-              title="缩小"
-              onClick={() => zoomBy(15)}
-            >
-              <Minus size={14} />
-            </button>
-            <button
-              className="icon-btn"
-              title="放大"
-              onClick={() => zoomBy(-15)}
-            >
-              <Plus size={14} />
-            </button>
-            <button
-              className="icon-btn"
-              title="恢复默认可读范围"
-              onClick={() => zoomTo(readableWindow.start, readableWindow.end)}
-            >
-              <RotateCcw size={13} />
-            </button>
-            <button
-              className="icon-btn"
-              title="显示全部"
-              onClick={() => zoomTo(0, 100)}
-            >
-              <Maximize2 size={13} />
-            </button>
-          </div>
+          {!deskTools && zoomControls}
         </div>
         <ChartPriceVolume
           view={priceVolume}
@@ -2529,11 +4364,12 @@ export function CandleChart({
           }
           visibleIds={visibleLineIds}
           onToggle={toggleLine}
+          onToggleAll={deskTools ? togglePriceVolumeLines : undefined}
           actions={
             !frozenMode &&
             !dataEndpoint &&
             !isIndex &&
-            period === "D" &&
+            (deskTools || period === "D") &&
             data?.instrument?.kind === "stock" &&
             data.instrument.instrument_id === instrumentId ? (
               <AutomaticPriceAlertSettings
@@ -2546,31 +4382,7 @@ export function CandleChart({
             ) : undefined
           }
         />
-        <ChartAnnotationPanel
-          state={annotations}
-          displayedIds={
-            new Set(
-              visibleLineLabels
-                .filter((line) => line.group === "annotation")
-                .map((line) => line.id.slice("annotation:".length)),
-            )
-          }
-          onDisplayChange={(id, checked) =>
-            toggleLine(`annotation:${id}`, checked)
-          }
-          onDisplayAllChange={(show) => {
-            setHiddenLineState((old) => {
-              const ids = new Set(old.scope === lineScope ? old.ids : []);
-              allLineLabels
-                .filter((line) => line.group === "annotation")
-                .forEach((line) =>
-                  show ? ids.delete(line.id) : ids.add(line.id),
-                );
-              return { scope: lineScope, ids };
-            });
-            annotations.setShow(show);
-          }}
-        />
+        <ChartAnnotationPanel {...drawingProps} />
       </section>
       <section
         ref={entryStage}
@@ -2581,6 +4393,18 @@ export function CandleChart({
         className={entryFocus ? "entry-single-stage" : undefined}
         aria-label={entryFocus ? "K线与全部技术副图" : undefined}
       >
+        {deskTools && annotations.drawing && (
+          <div className="desk-pick-notice" role="status">
+            点价格主图选价{" "}
+            <button
+              type="button"
+              className="link"
+              onClick={() => annotations.setDrawing(false)}
+            >
+              取消取价
+            </button>
+          </div>
+        )}
         {dateControls && <div className="chart-stage-date">{dateControls}</div>}
         {noonMode && noonPreview && (
           <div
@@ -2618,13 +4442,39 @@ export function CandleChart({
           aria-label="当前K线行情与数据说明"
           tabIndex={0}
           style={{
-            height: bars.length
-              ? chartHoverSummaryHeight(plotWidth, widePlot) -
-                (entryFocus && plotWidth > 0 && plotWidth < 480 ? 24 : 0)
-              : undefined,
+            height:
+              bars.length && !deskTools
+                ? chartHoverSummaryHeight(plotWidth, widePlot) -
+                  (entryFocus && plotWidth > 0 && plotWidth < 480 ? 24 : 0)
+                : undefined,
           }}
         >
-          {completedBars.length >= 2 && (
+          {deskTools && measurement && deskView !== "range" && (
+            <div className="desk-range-banner" role="status">
+              {rangeStats
+                ? `${rangeStats.start} 至 ${rangeStats.end} · ${percent(rangeStats.change.value)}`
+                : measurement.invalid
+                  ? "请选择两根不同的已完成 K 线。"
+                  : measurement.start
+                    ? `已选 ${measurement.start}，再点另一根 K 线`
+                    : "在主图拖选或点两根完整 K 线"}
+              <button
+                className="link"
+                type="button"
+                onClick={() => changeDeskView("range")}
+              >
+                看明细
+              </button>
+              <button
+                className="link"
+                type="button"
+                onClick={cancelMeasurement}
+              >
+                退出测量
+              </button>
+            </div>
+          )}
+          {!deskTools && completedBars.length >= 2 && (
             <div className="chart-range-tools">
               <button
                 type="button"
@@ -2696,15 +4546,80 @@ export function CandleChart({
               )}
             </div>
           )}
+          {deskTools && activeBar && (
+            <div className="desk-ohlc-line">
+              <time>{activeBar.date}</time>
+              {activeBar.noon_provisional && (
+                <small>
+                  {activeBar.intraday_provisional ? "盘中未收盘" : "午间未收盘"}
+                </small>
+              )}
+              {activeProvisional && (
+                <small>本{cycleLabel}形成中 · 指标暂算</small>
+              )}
+              {period !== "D" &&
+                activeBar.complete === false &&
+                !activeProvisional && <small>周期未完成或覆盖不足</small>}
+              <span>
+                开 <b>{num(activeBar.open)}</b>
+              </span>
+              <span>
+                高 <b>{num(activeBar.high)}</b>
+              </span>
+              <span>
+                低 <b>{num(activeBar.low)}</b>
+              </span>
+              <span>
+                {activeBar.noon_provisional ? "现" : "收"}{" "}
+                <b>{num(activeBar.close)}</b>
+              </span>
+              <strong
+                className={tone(activeChange.value)}
+                title={activeChange.reason}
+              >
+                {percent(activeChange.value)}
+              </strong>
+              {data?.price_basis === "forward_event_affine" && (
+                <span>原始收盘 {num(activeBar.raw_close)}</span>
+              )}
+              {MA_WINDOWS.map((n, i) => (
+                <button
+                  type="button"
+                  key={n}
+                  aria-pressed={mas.includes(n)}
+                  onClick={() => toggleMA(n)}
+                  title={
+                    n +
+                    " 根" +
+                    cycleLabel +
+                    "K均线" +
+                    (activeBar["ma" + n] == null ? " · 预热不足" : "")
+                  }
+                >
+                  <i style={{ background: maColors[i] }} />
+                  MA{n}
+                  {mas.includes(n) && <span> {num(activeBar["ma" + n])}</span>}
+                </button>
+              ))}
+              {heldReadout && (
+                <button type="button" onClick={() => setHeldReadout(null)}>
+                  解除固定读数
+                </button>
+              )}
+              <button
+                type="button"
+                aria-expanded={showFacts}
+                onClick={() => setShowFacts(!showFacts)}
+              >
+                {showFacts ? "收起本根" : "本根详情"}
+              </button>
+            </div>
+          )}
           {activeBar && (
             <div className="ohlc-strip">
               <span>
                 {activeBar.date}
-                {activeBar.noon_provisional
-                  ? activeBar.intraday_provisional
-                    ? " · 盘中未收盘"
-                    : " · 午间未收盘"
-                  : ""}
+                {snapshotPeriod && " · " + snapshotPeriod + "未收盘"}
               </span>
               {activeProvisional && (
                 <span
@@ -2743,11 +4658,7 @@ export function CandleChart({
                 </small>
               </span>
               <span>
-                {activeBar.noon_provisional
-                  ? activeBar.intraday_provisional
-                    ? "盘中价"
-                    : "午间价"
-                  : "收"}{" "}
+                {snapshotPeriod ? snapshotPeriod + "价" : "收"}{" "}
                 <b className={tone(activeBar.close - activeBar.open)}>
                   {num(activeBar.close)}
                 </b>
@@ -2809,7 +4720,7 @@ export function CandleChart({
               {data.indicator_continuity_notice}
             </div>
           )}
-          {activeMAState.missing.length > 0 && (
+          {!snapshotPeriod && activeMAState.missing.length > 0 && (
             <div className="source-line" title={activeMAState.reason}>
               {activeBar?.date} ·{" "}
               {activeMAState.missing.map(chartIndicatorLabel).join("、")}{" "}
@@ -2837,7 +4748,59 @@ export function CandleChart({
         ) : (
           <div
             ref={plotRoot}
+            tabIndex={deskTools ? 0 : undefined}
+            aria-label={deskTools ? "K 线主图，方向键读取报价" : undefined}
             className={`candle-plot${entryFocus ? " candle-plot-touch-pan" : ""}${annotations.drawing || rangePicking ? " drawing-line" : ""}`}
+            onKeyDown={
+              deskTools
+                ? (event) => {
+                    if (
+                      event.target !== event.currentTarget ||
+                      rangePicking ||
+                      annotations.drawing ||
+                      event.ctrlKey ||
+                      event.metaKey ||
+                      event.altKey
+                    )
+                      return;
+                    if (event.key.toLowerCase() === "i") {
+                      event.preventDefault();
+                      setShowFacts(true);
+                      focusEntrySection(entryStage.current);
+                      return;
+                    }
+                    const edge = bars.length - 1;
+                    const start = Math.round(
+                      (zoomWindow.current.start / 100) * edge,
+                    );
+                    const end = Math.round(
+                      (zoomWindow.current.end / 100) * edge,
+                    );
+                    const current = bars.findIndex(
+                      (bar) => bar.date === activeBar?.date,
+                    );
+                    const target =
+                      event.key === "Home"
+                        ? start
+                        : event.key === "End"
+                          ? end
+                          : event.key === "ArrowLeft"
+                            ? Math.max(start, Math.min(end, current - 1))
+                            : event.key === "ArrowRight"
+                              ? Math.max(start, Math.min(end, current + 1))
+                              : null;
+                    if (target == null || !bars[target]) return;
+                    event.preventDefault();
+                    setHeldReadout(null);
+                    setActiveDate(bars[target].date);
+                    instance.current?.dispatchAction({
+                      type: "showTip",
+                      seriesIndex: 0,
+                      dataIndex: target,
+                    });
+                  }
+                : undefined
+            }
             onTouchStartCapture={
               entryFocus
                 ? (event) => {
@@ -2861,7 +4824,8 @@ export function CandleChart({
                       x: touch.clientX,
                       y: touch.clientY,
                       ...zoomWindow.current,
-                      locked: false,
+                      startedAt: performance.now(),
+                      mode: null,
                     };
                   }
                 : undefined
@@ -2874,16 +4838,34 @@ export function CandleChart({
                     const touch = event.touches[0];
                     const dx = touch.clientX - drag.x;
                     const dy = touch.clientY - drag.y;
-                    if (
-                      !drag.locked &&
-                      Math.max(Math.abs(dx), Math.abs(dy)) < 7
-                    )
-                      return;
-                    if (!drag.locked && Math.abs(dy) >= Math.abs(dx)) {
-                      touchChartPan.current = null;
+                    if (!drag.mode) {
+                      if (
+                        deskTools &&
+                        hoverReadout &&
+                        performance.now() - drag.startedAt >= 300
+                      ) {
+                        drag.mode = "read";
+                      } else {
+                        if (Math.max(Math.abs(dx), Math.abs(dy)) < 7) return;
+                        if (Math.abs(dy) >= Math.abs(dx)) {
+                          touchChartPan.current = null;
+                          return;
+                        }
+                        drag.mode = "pan";
+                      }
+                    }
+                    if (drag.mode === "read") {
+                      event.stopPropagation();
+                      const chart = instance.current;
+                      const frame = chart?.getDom().getBoundingClientRect();
+                      if (frame)
+                        chart?.dispatchAction({
+                          type: "updateAxisPointer",
+                          x: touch.clientX - frame.left,
+                          y: touch.clientY - frame.top,
+                        });
                       return;
                     }
-                    drag.locked = true;
                     event.stopPropagation();
                     const width = drag.end - drag.start;
                     const plotWidth = Math.max(
@@ -2910,6 +4892,21 @@ export function CandleChart({
             onWheelCapture={
               entryFocus
                 ? (event) => {
+                    if (deskTools && event.shiftKey && !event.ctrlKey) {
+                      event.stopPropagation();
+                      const { start, end } = zoomWindow.current;
+                      const width = end - start;
+                      const direction = Math.sign(event.deltaY || event.deltaX);
+                      const moved = Math.min(
+                        100 - width,
+                        Math.max(
+                          0,
+                          start + direction * Math.max(1, width / 12),
+                        ),
+                      );
+                      zoomTo(moved, moved + width);
+                      return;
+                    }
                     // ECharts stops native canvas wheel events before exposing
                     // modifier filtering, so plain scrolling must bypass it.
                     if (!event.ctrlKey) event.stopPropagation();
@@ -2944,7 +4941,9 @@ export function CandleChart({
                       ? point
                       : null;
                   if (dragStart)
-                    rangeButton.current?.focus({ preventScroll: true });
+                    (rangeButton.current || entryStage.current)?.focus({
+                      preventScroll: true,
+                    });
                 });
                 c.getZr().on("mousemove", (event) => {
                   const preview = rangePreview.current;
@@ -2982,7 +4981,7 @@ export function CandleChart({
                     setMeasurement({ start: picker.from, invalid: true });
                     return;
                   }
-                  setMeasurement({ start: first.date, end: last.date });
+                  measureBetween(first.date, last.date);
                 });
                 c.getZr().on("globalout", () => {
                   dragStart = null;
@@ -3007,7 +5006,7 @@ export function CandleChart({
                     ) {
                       setMeasurement({ start: picker.from, invalid: true });
                     } else if (picker.from) {
-                      setMeasurement({ start: picker.from, end: bar.date });
+                      measureBetween(picker.from, bar.date);
                     } else {
                       setMeasurement({ start: bar.date });
                     }
@@ -3037,7 +5036,17 @@ export function CandleChart({
                       limit = distance;
                     }
                   }
-                  if (nearest !== -1) showTrendEvent(nearest);
+                  if (nearest !== -1) openTrendEvent.current(nearest);
+                  else if (deskTools) {
+                    const bar = barAtPoint(point);
+                    if (bar) {
+                      if (readoutPin.current) setHeldReadout(null);
+                      else {
+                        setActiveDate(bar.date);
+                        setHeldReadout(bar.date);
+                      }
+                    }
+                  }
                 });
                 c.on("datazoom", () => {
                   userZoomed.current = true;
@@ -3069,6 +5078,7 @@ export function CandleChart({
                   }
                 });
                 c.on("updateAxisPointer", (event: any) => {
+                  if (readoutPin.current) return;
                   const axis = event.axesInfo?.find(
                     (item: any) => item.axisDim === "x",
                   );
@@ -3100,6 +5110,7 @@ export function CandleChart({
               width={lineRailWidth}
               onMore={() => {
                 if (mobileChartPanels) setMobilePanel("tools");
+                if (deskTools) changeDeskView("layers");
                 setLineControlsOpen(true);
               }}
             />
@@ -3142,7 +5153,8 @@ export function CandleChart({
                 {key === "boll" && (
                   <>
                     <span className="candle-boll-close">
-                      收 {num(activeBar?.close)}
+                      {snapshotPeriod ? snapshotPeriod + "价" : "收"}{" "}
+                      {num(activeBar?.close)}
                     </span>
                     <span style={{ color: palette.bollUpper }}>
                       上轨 {num(activeBoll?.upper)}
@@ -3158,7 +5170,9 @@ export function CandleChart({
                         className="candle-pane-reason"
                         title={activeBoll?.reason}
                       >
-                        {activeBoll?.reason || "BOLL预热依据待核验"}
+                        {snapshotPeriod
+                          ? "临时柱不计指标"
+                          : activeBoll?.reason || "BOLL预热依据待核验"}
                       </span>
                     )}
                   </>
@@ -3230,7 +5244,7 @@ export function CandleChart({
                     );
                     return state.missing.length > 0 ? (
                       <span className="muted" title={state.reason}>
-                        {state.label}
+                        {snapshotPeriod ? "临时柱不计指标" : state.label}
                       </span>
                     ) : null;
                   })()}
@@ -3274,6 +5288,41 @@ export function CandleChart({
               />
             ))}
           </div>
+          {deskTools && (
+            <div className="desk-canvas-links">
+              <button
+                type="button"
+                onClick={() => {
+                  setShowFacts(true);
+                  focusEntrySection(entryStage.current);
+                }}
+              >
+                本根行情
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const gaps =
+                    entryNotes.current?.querySelector<HTMLDetailsElement>(
+                      ".chart-gap-explanation",
+                    );
+                  if (gaps) gaps.open = true;
+                  focusEntrySection(gaps || entryNotes.current);
+                }}
+              >
+                {data?.indicator_gaps?.length || data?.quote_gaps?.length
+                  ? "预热与缺口"
+                  : "指标说明"}
+              </button>
+              <button
+                type="button"
+                disabled={!bars.length}
+                onClick={() => setTable(true)}
+              >
+                数据表
+              </button>
+            </div>
+          )}
           <span>
             {entryWindow.label}
             {readableWindow.widthAdapted
@@ -3404,7 +5453,12 @@ export function CandleChart({
                 ? "本地前复权"
                 : data.price_basis || "价格口径待核验"}{" "}
             · {completedBars.length} 根{cycleLabel}K
-            {noonBar ? " + 1 根午间临时柱" : ""} ·{" "}
+            {noonBar
+              ? noonBar.intraday_provisional
+                ? " + 1 根盘中临时柱"
+                : " + 1 根午间临时柱"
+              : ""}{" "}
+            ·{" "}
             {broad
               ? (data.breadth_scope || "上涨家数：沪深已留存可比样本") + " · "
               : ""}
@@ -3557,7 +5611,7 @@ export function CandleChart({
         )}
         {showDataNotes && <DataNotes items={chartDataNotes(data?.warnings)} />}
       </div>
-      {entryFocus && (
+      {entryFocus && !deskTools && (
         <nav className="entry-chart-navigation" aria-label="图表位置">
           {(
             [
@@ -3593,196 +5647,7 @@ export function CandleChart({
           title={`图表偏好 · ${isIndex ? "指数" : "个股"}`}
           onClose={() => setPreferencesOpen(false)}
         >
-          <div className="modal-body chart-preferences-form">
-            <p className="muted">
-              同类图表共用显示偏好，修改即时生效并自动保存。周期和缩放范围由各张图独立设置。
-            </p>
-            <fieldset>
-              <legend>均线</legend>
-              <div className="chart-preferences-mas">
-                {MA_WINDOWS.map((n, i) => (
-                  <ChartToggle
-                    key={n}
-                    label={`MA${n}`}
-                    color={maColors[i]}
-                    checked={mas.includes(n)}
-                    onChange={() => toggleMA(n)}
-                  />
-                ))}
-              </div>
-            </fieldset>
-            <fieldset>
-              <legend>副图指标</legend>
-              <div className="chart-preferences-mas">
-                {CHART_INDICATOR_ORDER.filter(
-                  (key) => key !== "breadth" || isIndex,
-                ).map((key) => (
-                  <ChartToggle
-                    key={key}
-                    label={
-                      {
-                        volume: "成交量",
-                        boll: "BOLL 布林带",
-                        kdj: "KDJ",
-                        macd: "MACD",
-                        breadth: "上涨家数",
-                      }[key]
-                    }
-                    color={key === "boll" ? palette.bollMiddle : undefined}
-                    checked={key === "boll" ? showBoll : panels.includes(key)}
-                    onChange={() =>
-                      key === "boll" ? setShowBoll(!showBoll) : togglePanel(key)
-                    }
-                  />
-                ))}
-                <ChartToggle
-                  label="成交量标记"
-                  checked={showVolumeMarkers}
-                  onChange={(value) =>
-                    update(
-                      isIndex
-                        ? { indexShowVolumeMarkers: value }
-                        : { stockShowVolumeMarkers: value },
-                    )
-                  }
-                />
-                <ChartToggle
-                  label="MACD／KDJ 背离标记"
-                  checked={showDivergences}
-                  onChange={(value) =>
-                    update({ showIndicatorDivergences: value })
-                  }
-                />
-              </div>
-              <p className="muted">
-                倍量与前一完整周期相比，地量低于前 20 个完整周期的最低量。
-              </p>
-            </fieldset>
-            <fieldset>
-              <legend>参考线与结构</legend>
-              <div className="chart-preferences-mas">
-                <ChartToggle
-                  label="默认显示量价参考线"
-                  checked={showPriceVolumeByDefault}
-                  onChange={(value) => {
-                    setPriceVolumeVisibility({
-                      scope: "",
-                      overrides: new Map(),
-                    });
-                    update(
-                      isIndex
-                        ? { indexShowPriceVolumeLines: value }
-                        : { stockShowPriceVolumeLines: value },
-                    );
-                  }}
-                />
-                <ChartToggle
-                  label="默认显示自动趋势线"
-                  checked={
-                    isIndex
-                      ? preferences.indexShowAutomaticTrendlines
-                      : preferences.stockShowAutomaticTrendlines
-                  }
-                  onChange={(value) =>
-                    update(
-                      isIndex
-                        ? { indexShowAutomaticTrendlines: value }
-                        : { stockShowAutomaticTrendlines: value },
-                    )
-                  }
-                />
-                <ChartToggle
-                  label="默认显示全部穿线旧线"
-                  checked={defaultShowAllTrendHistory}
-                  onChange={(value) =>
-                    update(
-                      isIndex
-                        ? { indexShowAllTrendHistory: value }
-                        : { stockShowAllTrendHistory: value },
-                    )
-                  }
-                />
-                <ChartToggle
-                  label="默认显示波浪结构"
-                  checked={defaultShowWaves}
-                  onChange={(value) => {
-                    setWaveVisibilityOverride(null);
-                    update(
-                      isIndex
-                        ? { indexShowWaves: value }
-                        : { stockShowWaves: value },
-                    );
-                  }}
-                  color="#b292f0"
-                />
-                <label>
-                  默认显示范围
-                  <ChartSelect
-                    label="默认波浪结构显示范围"
-                    value={defaultWaveMode}
-                    onChange={(value) => {
-                      setWaveModeOverride(null);
-                      setWavePatternKey("latest");
-                      update(
-                        isIndex
-                          ? { indexWaveMode: value as WaveMode }
-                          : { stockWaveMode: value as WaveMode },
-                      );
-                    }}
-                    options={[
-                      { value: "latest", label: "最新结构" },
-                      { value: "turning", label: "仅转折" },
-                    ]}
-                  />
-                </label>
-              </div>
-              <p className="muted">
-                工具栏可临时切换当前图的趋势线与波浪结构。具体结构日期由各张图选择。
-              </p>
-            </fieldset>
-            <fieldset>
-              <legend>个股价格与标记</legend>
-              <div className="chart-preferences-mas">
-                <label>
-                  个股默认价格口径
-                  <ChartSelect
-                    label="全局个股复权口径"
-                    value={preferences.stockPriceBasis}
-                    onChange={(value) =>
-                      update({
-                        stockPriceBasis:
-                          value === "forward" ? "forward" : "none",
-                      })
-                    }
-                    options={[
-                      { value: "none", label: "未复权" },
-                      { value: "forward", label: "本地前复权" },
-                    ]}
-                  />
-                </label>
-                <ChartToggle
-                  label="默认显示个股日K涨跌停及日形态标记"
-                  checked={showLimits}
-                  onChange={(value) => update({ showLimits: value })}
-                />
-                <ChartToggle
-                  label="默认显示跟踪图事件基准线"
-                  checked={showEventBaseline}
-                  color="#c79136"
-                  onChange={(value) => update({ showEventBaseline: value })}
-                />
-              </div>
-              <p className="muted">
-                指数使用原始点位。个股的本地前复权证据不足时，图表显示原始价格。
-              </p>
-            </fieldset>
-            <p className="muted">这些设置只影响图表显示。</p>
-            {!persistent && (
-              <Warning>
-                浏览器未允许保存偏好，当前窗口内仍已同步；刷新后可能恢复默认。
-              </Warning>
-            )}
-          </div>
+          {preferenceForm}
           <div className="modal-footer">
             <button className="btn" onClick={reset}>
               恢复全部默认偏好
@@ -3799,7 +5664,11 @@ export function CandleChart({
     </div>
   );
 }
-export type StockDrawerView = { date?: string; period: ChartPeriod };
+export type StockDrawerView = {
+  date?: string;
+  period: ChartPeriod;
+  profile?: boolean;
+};
 
 export function StockDrawer({
   id,
@@ -3807,11 +5676,13 @@ export function StockDrawer({
   latestMarketDate,
   noonSnapshotId,
   intradaySnapshotId,
+  replayPoint,
   onClose,
   onResearch,
   eventBaseline,
   navigation,
   onStep,
+  onSelectFromGroup,
   initialChartTool,
   initialView,
   embedded = false,
@@ -3821,16 +5692,21 @@ export function StockDrawer({
   latestMarketDate?: string;
   noonSnapshotId?: string;
   intradaySnapshotId?: string;
+  replayPoint?: IntradayReplayPoint;
   onClose: () => void;
   onResearch?: (id: string, name: string, view: StockDrawerView) => void;
   eventBaseline?: ChartEventBaseline;
   navigation?: StockNavigation;
   onStep?: (direction: -1 | 1) => void;
+  onSelectFromGroup?: (id: string) => void;
   initialChartTool?: StockChartTool;
   initialView?: StockDrawerView;
   embedded?: boolean | "chart-first";
 }) {
-  const chartFirst = embedded === "chart-first";
+  const deskStock = inDesk() && !embedded;
+  const session = useContext(DeskSessionContext);
+  const [compactHeader, setCompactHeader] = useState(false);
+  const chartFirst = embedded === "chart-first" || deskStock;
   const [loaded, setLoaded] = useState<{
     id: string;
     asOf?: string;
@@ -3851,8 +5727,13 @@ export function StockDrawer({
   } | null>(
     initialView?.date ? { id, openedAsOf, value: initialView.date } : null,
   );
+  const [stage, setStage] = useState<"profile" | "chart" | null>(null);
   const marketDates = useContext(ChartMarketDatesContext);
-  const availableChartDates = stockChartDates(marketDates, navigation, id);
+  const availableChartDates = stockChartDates(
+    marketDates,
+    navigation,
+    id,
+  ).filter((day) => !replayPoint || (!!openedAsOf && day <= openedAsOf));
   useEffect(() => {
     setDateSelection((current) =>
       current?.id === id && current.openedAsOf === openedAsOf ? current : null,
@@ -3862,11 +5743,15 @@ export function StockDrawer({
     dateSelection?.id === id && dateSelection.openedAsOf === openedAsOf
       ? dateSelection.value
       : undefined;
-  const asOf = chartDate || openedAsOf;
+  const asOf =
+    replayPoint && chartDate && openedAsOf && chartDate > openedAsOf
+      ? openedAsOf
+      : chartDate || openedAsOf;
   const selectedSnapshot =
-    chartDate && chartDate !== (openedAsOf || latestMarketDate)
+    asOf && asOf !== (openedAsOf || latestMarketDate)
       ? undefined
       : intradaySnapshotId || noonSnapshotId;
+  const replay = selectedSnapshot ? replayPoint : undefined;
   const drawerPeriod = periodSelection?.id === id ? periodSelection.value : "D";
   const setDrawerPeriod = (value: ChartPeriod) =>
     setPeriodSelection({ id, value });
@@ -3893,6 +5778,7 @@ export function StockDrawer({
   const noonPreview =
     noon.data &&
     noon.data.snapshot_id === selectedSnapshot &&
+    (!replay || noon.data.trade_date === replay.date) &&
     (!noon.data.quote || noon.data.quote.instrument_id === id)
       ? noon.data
       : undefined;
@@ -3907,6 +5793,40 @@ export function StockDrawer({
     : null;
   const meta = data?.instrument || detailData?.instrument || detailData || {};
   const position = stockNavigationPosition(navigation, id);
+  // A group may specify its own price basis. Keep that override on the two
+  // views of this instrument without changing the user's saved default.
+  const {
+    preferences: chartPrefs,
+    hasStockPriceBasis,
+    update: updateChartPrefs,
+  } = useChartPreferences();
+  const [basisChoice, setBasisChoice] = useState<{
+    id: string;
+    group: typeof navigation;
+    value: "none" | "forward";
+  }>();
+  const localBasis =
+    position && navigation?.initialPriceBasis
+      ? basisChoice?.id === id && basisChoice.group === navigation
+        ? basisChoice.value
+        : navigation.initialPriceBasis
+      : undefined;
+  const changeDrawerBasis = (value: "none" | "forward") => {
+    if (localBasis) setBasisChoice({ id, group: navigation, value });
+    else updateChartPrefs({ stockPriceBasis: value });
+  };
+  // Profile and studio share one selection, including the chosen event. A direct
+  // chart action (drawing or alert) bypasses the profile and returns to its caller.
+  const fromProfile =
+    deskStock &&
+    !selectedSnapshot &&
+    meta.kind !== "index" &&
+    (initialView?.profile ??
+      (initialChartTool === "profile" ||
+        (!initialChartTool && navigation?.entry === "profile")));
+  const showProfile = deskStock && (stage ? stage === "profile" : fromProfile);
+  const backToProfile = fromProfile || stage !== null;
+  const [deskListRequest, requestGroup] = useState(0);
   const sourceBaseline =
     position?.current.eventBaseline ?? (position ? undefined : eventBaseline);
   const explicitBaseline =
@@ -3992,20 +5912,26 @@ export function StockDrawer({
     };
   }, [embedded]);
   useEffect(() => {
-    if (embedded) return;
+    if (embedded || showProfile) return;
+    closeButtonRef.current?.focus({ preventScroll: true });
     const f = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
+      if (e.key === "Escape" && !e.defaultPrevented) {
         // A chart preferences dialog inside this drawer handles its own Escape.
-        if (drawerRef.current?.querySelector('.modal[aria-modal="true"]'))
+        if (
+          drawerRef.current?.querySelector(
+            '.modal[aria-modal="true"],.desk-bell',
+          )
+        )
           return;
         e.preventDefault();
         e.stopImmediatePropagation();
-        onClose();
+        if (backToProfile) setStage("profile");
+        else onClose();
       }
     };
     document.addEventListener("keydown", f);
     return () => document.removeEventListener("keydown", f);
-  }, [embedded, onClose]);
+  }, [embedded, onClose, showProfile, backToProfile]);
   const headerSummary =
     entryHeaderBoard &&
     entryHeaderBoard.row.instrument_id === id.toUpperCase() &&
@@ -4013,17 +5939,93 @@ export function StockDrawer({
     entryHeaderBoard.row.snapshot_id === detailData?.snapshot_id
       ? entryHeaderBoard.row
       : null;
+  if (showProfile) {
+    const day = asOf || detailData?.data_date || latestMarketDate || "";
+    const hasBaseline =
+      eventReference.loading ||
+      eventReference.error ||
+      eventReference.items.length ||
+      eventReference.explicit;
+    return (
+      <section
+        className="stock-drawer desk-profile-host"
+        ref={drawerRef}
+        onKeyDown={(e) => {
+          if (
+            !position ||
+            !onStep ||
+            e.defaultPrevented ||
+            e.nativeEvent.isComposing ||
+            e.altKey ||
+            e.ctrlKey ||
+            e.metaKey ||
+            e.shiftKey
+          )
+            return;
+          const node = e.target as HTMLElement;
+          if (
+            node.closest(".modal") !==
+              drawerRef.current?.querySelector(".modal") ||
+            node.closest(
+              "input,textarea,select,[contenteditable=true],.desk-chart",
+            )
+          )
+            return;
+          if (e.key === "ArrowLeft" || e.key === "ArrowRight") {
+            e.preventDefault();
+            e.stopPropagation();
+            onStep(e.key === "ArrowLeft" ? -1 : 1);
+          }
+        }}
+      >
+        <DeskStockProfile
+          key={id + "|" + day}
+          id={id}
+          name={meta.name || position?.current.name || id}
+          day={day}
+          detail={detailData}
+          group={navigation?.label}
+          position={position}
+          step={onStep}
+          period={drawerPeriod}
+          priceBasis={
+            localBasis ??
+            (hasStockPriceBasis ? chartPrefs.stockPriceBasis : "forward")
+          }
+          changePriceBasis={changeDrawerBasis}
+          changePeriod={setDrawerPeriod}
+          study={onResearch}
+          close={onClose}
+          error={detail.error}
+          reload={detail.reload}
+          full={() => setStage("chart")}
+          roundId={eventReference.sourceBaseline?.roundId}
+          eventPicker={
+            hasBaseline ? (
+              <StockEventBaseline state={eventReference} />
+            ) : (
+              <p>截至 {day} 没有可核验的跟踪事件。图中不显示事件参照线。</p>
+            )
+          }
+        />
+      </section>
+    );
+  }
   const Frame = embedded ? "section" : "aside";
-  const Details = embedded ? "details" : "div";
+  const Details = embedded || deskStock ? "details" : "div";
   const stockDetails = (
     <Details
       className={
         "drawer-heading" + (position && onStep ? " with-stock-navigation" : "")
       }
     >
-      {embedded && <summary>个股资料与自选</summary>}
+      {(embedded || deskStock) && <summary>个股资料与自选</summary>}
       <div>
-        <div className="eyebrow">个股行情详情</div>
+        <div className="eyebrow">
+          {replay
+            ? `个股回放 · ${replay.date} ${replay.time} · 正式行情截至 ${asOf}`
+            : "个股行情详情"}
+        </div>
         <div className="stock-title-row">
           <h2>
             {meta.name || position?.current.name || id}{" "}
@@ -4089,7 +6091,7 @@ export function StockDrawer({
               个股研究
             </button>
           )}
-          {!embedded && (
+          {!embedded && !deskStock && (
             <button
               ref={closeButtonRef}
               className="icon-btn"
@@ -4126,6 +6128,8 @@ export function StockDrawer({
             : "stock-drawer single-page-stock-frame"
         }
         data-chart-first={chartFirst ? "" : undefined}
+        data-desk-frame={deskStock ? "stock" : undefined}
+        data-desk-folded={(deskStock && compactHeader) || undefined}
         role={embedded ? undefined : "dialog"}
         aria-modal={embedded ? undefined : true}
         aria-label="个股行情详情"
@@ -4133,7 +6137,11 @@ export function StockDrawer({
       >
         {navigation?.observationDate && (
           <div className="core-chart-context">
-            <span>核心观察</span>
+            <span>
+              {navigation.scopeKey.startsWith("core-observation")
+                ? "核心观察"
+                : navigation.label}
+            </span>
             <span>
               观察日 <time>{navigation.observationDate}</time>
             </span>
@@ -4144,52 +6152,80 @@ export function StockDrawer({
         )}
         <div className="entry-page-bar">
           <div className="entry-header-identity">
+            {deskStock && (
+              <button
+                type="button"
+                aria-label={backToProfile ? "返回个股详情" : "返回原页面"}
+                className="icon-btn desk-chart-back"
+                onClick={() =>
+                  backToProfile ? setStage("profile") : onClose()
+                }
+              >
+                <ArrowLeft size={18} />
+              </button>
+            )}
             <strong>
               {meta.name || position?.current.name || id}{" "}
               <CopyStockCode
                 code={meta.code || position?.current.code || id.slice(0, 6)}
                 instrumentId={id}
+                variant={deskStock ? "full" : "short"}
               />
             </strong>
-            <div className="entry-header-board" aria-label="观察日板况">
-              {headerSummary && (
-                <BoardTags
-                  row={headerSummary}
-                  date={entryHeaderBoard!.date}
-                  snapshotId={headerSummary.snapshot_id}
-                  height
-                  boardText
-                  typeCodes={[
-                    "broken_board",
-                    "broken_pool_source",
-                    "rebound_board",
-                  ]}
-                  volume={false}
-                  feedback={false}
-                />
-              )}
-              <PatternStatus bar={stockPatternHeader(detailData, asOf)} />
-            </div>
-            <div
-              className="segmented entry-header-period"
-              role="group"
-              aria-label="K线周期"
-            >
-              {(["D", "W", "M"] as const).map((value) => (
-                <button
-                  key={value}
-                  type="button"
-                  className={drawerPeriod === value ? "active" : ""}
-                  aria-pressed={drawerPeriod === value}
-                  onClick={() => setDrawerPeriod(value)}
-                >
-                  {value === "D" ? "日 K" : value === "W" ? "周 K" : "月 K"}
-                </button>
-              ))}
-            </div>
+            {!replay && !deskStock && (
+              <div className="entry-header-board" aria-label="观察日板况">
+                {headerSummary && (
+                  <BoardTags
+                    row={headerSummary}
+                    date={entryHeaderBoard!.date}
+                    snapshotId={headerSummary.snapshot_id}
+                    height
+                    boardText
+                    typeCodes={[
+                      "broken_board",
+                      "broken_pool_source",
+                      "rebound_board",
+                    ]}
+                    volume={false}
+                    feedback={false}
+                  />
+                )}
+                <PatternStatus bar={stockPatternHeader(detailData, asOf)} />
+              </div>
+            )}
+            {!deskStock && (
+              <div
+                className="segmented entry-header-period"
+                role="group"
+                aria-label="K线周期"
+              >
+                {(["D", "W", "M"] as const).map((value) => (
+                  <button
+                    key={value}
+                    type="button"
+                    className={drawerPeriod === value ? "active" : ""}
+                    aria-pressed={drawerPeriod === value}
+                    onClick={() => setDrawerPeriod(value)}
+                  >
+                    {value === "D" ? "日 K" : value === "W" ? "周 K" : "月 K"}
+                  </button>
+                ))}
+              </div>
+            )}
           </div>
           {selectedSnapshot ? (
             <div className="entry-header-metrics">
+              {replay && (
+                <div
+                  className="entry-header-metric"
+                  style={{ gridColumn: "span 2" }}
+                >
+                  <span>回放时点</span>
+                  <b>
+                    {replay.date.slice(5)} {replay.time}
+                  </b>
+                </div>
+              )}
               <div className="entry-header-metric">
                 <span>{snapshotLabel}价</span>
                 <b>
@@ -4204,9 +6240,16 @@ export function StockDrawer({
                   {percent(noonPreview?.quote?.change_pct)}
                 </b>
               </div>
+              {replay && asOf && (
+                <div className="entry-header-metric">
+                  <span>正式行情至</span>
+                  <b>{asOf.slice(5)}</b>
+                </div>
+              )}
             </div>
           ) : (
             <StockCompactMetrics
+              priceOnly={deskStock}
               summary={headerSummary}
               detail={detailData}
               instrumentId={id}
@@ -4218,7 +6261,87 @@ export function StockDrawer({
             />
           )}
           <div className="entry-header-actions">
-            {availableChartDates.length > 0 && (
+            {deskStock && !selectedSnapshot && meta.kind === "stock" && (
+              <WatchlistButton
+                compact
+                instrumentId={id}
+                trackingRoundId={eventReference.sourceBaseline?.roundId}
+                sourceKind={
+                  eventReference.sourceBaseline?.roundId ? "tracking" : "stock"
+                }
+                observedDate={asOf || detailData?.data_date}
+              />
+            )}
+            {deskStock && !selectedSnapshot && meta.kind === "stock" && (
+              <div className="desk-chart-alerts">
+                <AutomaticPriceAlertSettings
+                  key={id}
+                  instrumentId={id}
+                  name={meta.name}
+                  onViewAlerts={onClose}
+                />
+              </div>
+            )}
+            {deskStock && session && (
+              <>
+                <button
+                  type="button"
+                  className="icon-btn desk-chart-theme"
+                  title={session.theme === "dark" ? "切换浅色" : "切换深色"}
+                  aria-label={
+                    session.theme === "dark" ? "切换浅色" : "切换深色"
+                  }
+                  onClick={session.toggleTheme}
+                >
+                  {session.theme === "dark" ? (
+                    <Sun size={17} />
+                  ) : (
+                    <Moon size={17} />
+                  )}
+                </button>
+                {!selectedSnapshot && (
+                  <div className="desk-chart-bell" ref={session.mountBell} />
+                )}
+                {meta.kind === "stock" && !selectedSnapshot && (
+                  <button
+                    type="button"
+                    className="icon-btn desk-chart-fold"
+                    aria-label={compactHeader ? "展开行情摘要" : "收起行情摘要"}
+                    aria-expanded={!compactHeader}
+                    title={compactHeader ? "展开行情摘要" : "收起行情摘要"}
+                    onClick={() => setCompactHeader((v) => !v)}
+                  >
+                    {compactHeader ? (
+                      <ChevronDown size={17} />
+                    ) : (
+                      <ChevronUp size={17} />
+                    )}
+                  </button>
+                )}
+              </>
+            )}
+            {deskStock && !selectedSnapshot && (
+              <div className="studio-heading-date">
+                {availableChartDates.length === 0 && (
+                  <span>{asOf || detailData?.data_date || "待核验"}</span>
+                )}
+                {availableChartDates.length > 0 && (
+                  <MarketDatePicker
+                    dates={availableChartDates}
+                    value={asOf || latestMarketDate || ""}
+                    onChange={(value) => {
+                      if (availableChartDates.includes(value))
+                        setDateSelection({ id, openedAsOf, value });
+                    }}
+                    scope="chart"
+                  />
+                )}
+                <small>
+                  {meta.kind === "index" ? "收盘点位" : "未复权收盘"} · 存档
+                </small>
+              </div>
+            )}
+            {!deskStock && availableChartDates.length > 0 && (
               <MarketDatePicker
                 dates={availableChartDates}
                 value={asOf || latestMarketDate || ""}
@@ -4229,41 +6352,54 @@ export function StockDrawer({
                 scope="chart"
               />
             )}
-            <div
-              className="stock-navigation-controls entry-header-navigation"
-              role="group"
-              aria-label="按当前结果浏览股票"
-              title={
-                position
-                  ? "按打开时的筛选与排序浏览全部已加载结果"
-                  : "从榜单、策略、跟踪、自选、生肖观察池或成员列表打开后可按原顺序浏览"
-              }
-            >
-              <button
-                className="btn small"
-                disabled={!position?.previousId || !onStep}
-                onClick={() => onStep?.(-1)}
-                aria-label="上一只股票"
+            {(!deskStock || position) && (
+              <div
+                className="stock-navigation-controls entry-header-navigation"
+                role="group"
+                aria-label="按当前结果浏览股票"
+                title={
+                  position
+                    ? "按打开时的筛选与排序浏览全部已加载结果"
+                    : "从榜单、策略、跟踪、自选、生肖观察池或成员列表打开后可按原顺序浏览"
+                }
               >
-                <ChevronLeft size={15} />
-                <span>上一只</span>
-              </button>
-              {position && (
-                <output aria-live="polite" aria-atomic="true">
-                  {position.position} / {position.total}
-                </output>
-              )}
-              <button
-                className="btn small"
-                disabled={!position?.nextId || !onStep}
-                onClick={() => onStep?.(1)}
-                aria-label="下一只股票"
-              >
-                <span>下一只</span>
-                <ChevronRight size={15} />
-              </button>
-            </div>
-            {chartFirst ? (
+                <button
+                  className="btn small"
+                  disabled={!position?.previousId || !onStep}
+                  onClick={() => onStep?.(-1)}
+                  aria-label="上一只股票"
+                >
+                  <ChevronLeft size={15} />
+                  <span>上一只</span>
+                </button>
+                {position && deskStock ? (
+                  <button
+                    className="studio-position"
+                    type="button"
+                    title="同组标的"
+                    onClick={() => requestGroup((n) => n + 1)}
+                  >
+                    {position.position} / {position.total}
+                  </button>
+                ) : (
+                  position && (
+                    <output aria-live="polite" aria-atomic="true">
+                      {position.position} / {position.total}
+                    </output>
+                  )
+                )}
+                <button
+                  className="btn small"
+                  disabled={!position?.nextId || !onStep}
+                  onClick={() => onStep?.(1)}
+                  aria-label="下一只股票"
+                >
+                  <span>下一只</span>
+                  <ChevronRight size={15} />
+                </button>
+              </div>
+            )}
+            {deskStock ? null : chartFirst ? (
               <button
                 type="button"
                 className="link"
@@ -4320,6 +6456,7 @@ export function StockDrawer({
             {!embedded && (
               <button
                 className="icon-btn"
+                ref={deskStock ? closeButtonRef : undefined}
                 aria-label="关闭当前详情"
                 onClick={onClose}
               >
@@ -4335,7 +6472,7 @@ export function StockDrawer({
         >
           {!chartFirst && stockDetails}
           <div className="drawer-body">
-            <StockEventBaseline state={eventReference} />
+            {!deskStock && <StockEventBaseline state={eventReference} />}
             {selectedSnapshot && !noonPreview && (
               <p className="muted">
                 {noon.loading
@@ -4348,20 +6485,73 @@ export function StockDrawer({
               noonMode={Boolean(selectedSnapshot)}
               key={`${id}:${position ? navigation?.initialPriceBasis || "saved" : "saved"}`}
               instrumentId={id}
-              initialPriceBasis={
-                position ? navigation?.initialPriceBasis : undefined
-              }
+              initialPriceBasis={localBasis}
+              onScopedPriceBasisChange={changeDrawerBasis}
               instrumentKind={meta.kind}
               asOf={asOf}
               height={660}
               entryFocus
-              mobileChartPanels={chartFirst}
+              deskTools={deskStock}
+              eventPicker={
+                deskStock && !selectedSnapshot ? (
+                  <StockEventBaseline state={eventReference} />
+                ) : undefined
+              }
+              deskSummary={
+                deskStock && meta.kind === "stock" && !selectedSnapshot
+                  ? { compact: compactHeader, setCompact: setCompactHeader }
+                  : undefined
+              }
+              deskGroup={
+                deskStock && position && navigation && onSelectFromGroup
+                  ? {
+                      title: navigation.label,
+                      items: navigation.items.map((item) => ({
+                        id: item.id,
+                        name: item.name || item.id,
+                      })),
+                      select: onSelectFromGroup,
+                    }
+                  : undefined
+              }
+              deskListRequest={deskListRequest}
+              deskStockActions={
+                deskStock && meta.kind === "stock" && !selectedSnapshot
+                  ? {
+                      profile: () => setStage("profile"),
+                      alerts: () => {
+                        onClose();
+                        window.location.hash = "watchlist?alerts=today";
+                        window.dispatchEvent(new Event(LINE_ALERTS_OPEN));
+                      },
+                      research: onResearch
+                        ? () =>
+                            onResearch(
+                              id,
+                              meta.name || position?.current.name || id,
+                              {
+                                date:
+                                  asOf ||
+                                  latestMarketDate ||
+                                  detailData?.data_date,
+                                period: drawerPeriod,
+                              },
+                            )
+                        : undefined,
+                    }
+                  : undefined
+              }
+              mobileChartPanels={chartFirst && !deskStock}
               controlledPeriod={drawerPeriod}
               onPeriodChange={setDrawerPeriod}
-              showStockSummary={!embedded}
+              showStockSummary={!embedded && (!deskStock || !selectedSnapshot)}
               onBoardPresentation={embedded ? undefined : setEntryHeaderBoard}
               onViewPriceAlerts={onClose}
-              initialChartTool={initialChartTool}
+              initialChartTool={
+                deskStock && initialChartTool === "profile"
+                  ? undefined
+                  : initialChartTool
+              }
               onLoad={(next) => {
                 if (
                   currentRequest.current.id === id &&
@@ -4375,10 +6565,11 @@ export function StockDrawer({
               historicalChecksReason={eventReference.historicalChecksReason}
               showDataNotes={false}
             />
-            {chartFirst && stockDetails}
-            {["stock", "equity", "a_share", "A"].includes(
-              meta.kind || meta.asset_type,
-            ) &&
+            {chartFirst && !deskStock && stockDetails}
+            {!deskStock &&
+              ["stock", "equity", "a_share", "A"].includes(
+                meta.kind || meta.asset_type,
+              ) &&
               typeof data?.as_of === "string" &&
               !!data.bars?.length && (
                 <StockChipDistribution
@@ -4386,34 +6577,36 @@ export function StockDrawer({
                   date={data.as_of}
                 />
               )}
-            <Panel title="资料与风险">
-              <div className="detail-list">
-                <p>
-                  数据截止{" "}
-                  <strong>
-                    {data?.as_of || asOf || data?.bars?.at(-1)?.date || "—"}
-                  </strong>
+            {!deskStock && (
+              <Panel title="资料与风险">
+                <div className="detail-list">
+                  <p>
+                    数据截止{" "}
+                    <strong>
+                      {data?.as_of || asOf || data?.bars?.at(-1)?.date || "—"}
+                    </strong>
+                  </p>
+                  <p>
+                    最新换手率{" "}
+                    <strong>
+                      {percent(
+                        detailData?.turnover_rate ??
+                          data?.bars?.at(-1)?.turnover_rate,
+                      )}
+                    </strong>
+                  </p>
+                  <p>
+                    真实盘口时序 <Badge tone="warn">未提供</Badge>
+                  </p>
+                </div>
+                <DataNotes
+                  items={chartDataNotes(data?.warnings, detailData?.warnings)}
+                />
+                <p className="footnote">
+                  缺失字段保持未知。行情详情不自动触发公告研究。
                 </p>
-                <p>
-                  最新换手率{" "}
-                  <strong>
-                    {percent(
-                      detailData?.turnover_rate ??
-                        data?.bars?.at(-1)?.turnover_rate,
-                    )}
-                  </strong>
-                </p>
-                <p>
-                  真实盘口时序 <Badge tone="warn">未提供</Badge>
-                </p>
-              </div>
-              <DataNotes
-                items={chartDataNotes(data?.warnings, detailData?.warnings)}
-              />
-              <p className="footnote">
-                缺失字段保持未知。行情详情不自动触发公告研究。
-              </p>
-            </Panel>
+              </Panel>
+            )}
           </div>
         </div>
       </Frame>

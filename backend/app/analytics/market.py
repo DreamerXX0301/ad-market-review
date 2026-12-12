@@ -20,6 +20,23 @@ MEMBERS = {'AI':('885728.TI','人工智能'), 'bank':('881155.TI','银行'), 'se
 ALGORITHM = INDICATOR_VERSION
 
 
+def period_chart_bars(daily_rows, calendar, as_of, period, continuity):
+    """Shared price and display recurrence, before optional tools or payload slicing."""
+    from .chart_indicators import display_indicators
+
+    rows = daily_rows
+    if period == 'W':
+        rows = aggregate_weekly(daily_rows, calendar, as_of)
+    if period == 'M':
+        from .monthly import aggregate_monthly, enrich_monthly_bars
+        rows = aggregate_monthly(daily_rows, calendar, as_of)
+        bars = enrich_monthly_bars(rows, include_chart_extremes=True)
+    else:
+        bars = enrich_bars(rows, calendar if period == 'D' else None, include_chart_extremes=True)
+    plotted, actual = display_indicators(bars, rows, continuity, period)
+    return rows, plotted, actual
+
+
 def hash_file(path):
     h = sha256()
     with open(path, 'rb') as stream:
@@ -493,7 +510,7 @@ class MarketData:
         except BaseException:
             con.close();spill.cleanup();self._reader_has_actions=False;raise
 
-    def _read_daily_frame(self,head,symbol=None,as_of=None):
+    def _read_daily_frame(self,head,symbol=None,as_of=None,*,since=None):
         """Read a fixed generation under one serial, metadata-cached reader.
 
         Quote pages are not retained in DuckDB. The independent Arrow whole-
@@ -511,6 +528,7 @@ class MarketData:
                 clauses=[];params=[]
                 if symbol is not None:clauses.append('instrument_id=?');params.append(symbol)
                 if as_of is not None:clauses.append('date<=?');params.append(as_of)
+                if since is not None:clauses.append('date>=?');params.append(since)
                 where=' WHERE '+' AND '.join(clauses) if clauses else ''
                 query=("WITH daily AS (SELECT * FROM snapshot_daily"+where+") "
                        "SELECT daily.*,actions.instrument_id IS NOT NULL corporate_action,"
@@ -974,24 +992,16 @@ class MarketData:
         if price_basis not in ('none','forward'):raise ValueError('价格口径仅支持none/forward')
         daily_rows=forward if price_basis=='forward' else raw
         actual_basis='forward_event_affine' if price_basis=='forward' and adjustment.get('usable') else 'none'
-        rows=daily_rows
-        if period=='W':rows=aggregate_weekly(daily_rows,calendar,as_of)
-        if period=='M':
-            from .monthly import aggregate_monthly,enrich_monthly_bars
-            rows=aggregate_monthly(daily_rows,calendar,as_of)
-            bars=enrich_monthly_bars(rows,include_chart_extremes=True)
-        else:bars=enrich_bars(rows,calendar if period=='D' else None,include_chart_extremes=True)
-        from .chart_indicators import FORMING_PERIOD_VERSION,display_indicators,forming_period_indicators,indicator_gaps,quote_gaps
-        bars,actual_continuity=display_indicators(bars,rows,indicator_continuity,period)
+        from .chart_indicators import FORMING_PERIOD_VERSION,forming_period_indicators,indicator_gaps,quote_gaps
+        rows,bars,actual_continuity=period_chart_bars(daily_rows,calendar,as_of,period,indicator_continuity)
         gaps=indicator_gaps(bars)
         missing_quotes=quote_gaps(raw,calendar)
         continuity_notice=('日K图表MA/MACD/KDJ按实际报价连续计算；不补停牌或缺失K线，不据缺行认定停牌。策略、跟踪与回测信号仍按严格市场交易日口径。'
                            if actual_continuity=='quotes' else '图表指标采用严格市场交易日/完整周期口径；停牌或未解释的缺报价会重新预热，周/月不会跳过缺失周期。')
         breadth_scope=None
         if canonical(instrument_id)=='000001.SH':
-            breadth={r['date']:r for r in self.breadth_history(as_of)}
-            for bar in bars:
-                r=breadth.get(bar['date']);bar['advancers']=r['up'] if r and r['up']+r['down']+r['flat']>0 else None
+            history=self.breadth_history(as_of)
+            master=None if ai_projection else self.reference().get('master')
             breadth_scope='沪深已留存且有前交易日可比价的样本，除权未知剔除；非沪深京全量'
         warnings=[w for w in status.get('warnings',[]) if not (actual_basis=='forward_event_affine' and '未复权' in w and ('指标' in w or '重启' in w))]
         if price_basis=='forward':warnings.append('本地事件前复权以当前观察日为锚，仅用于价格研究；不等于已处理回测持仓分红、送股或税费。' if adjustment.get('usable') else adjustment.get('reason','复权条件不足，保留未复权价格'))
@@ -1005,6 +1015,10 @@ class MarketData:
             raise ValueError('读取期间行情代际变化，请重试')
         if not same_snapshot:
             annotation_projection.update(available=False, reason='读取期间行情代际变化，不能证明原锚至本图的公司行动区间，请刷新')
+        if breadth_scope:
+            from app.services.chart_breadth import attach_advancers
+            attach_advancers(bars, history, master, calendar, as_of, same_snapshot=same_snapshot and bool(status.get('snapshot_id')),
+                             ai_projection=ai_projection)
         instrument=self.instrument(instrument_id)
         waves = None
         if not ai_projection and instrument.get('kind') in ('index','stock'):
@@ -1034,13 +1048,14 @@ class MarketData:
         calendar=self.calendar();raw=self.bars(instrument_id,as_of)
         bars=enrich_bars(raw,calendar,tail=2,include_chart_extremes=True)
         bars,_=display_indicators(bars,raw,'market_sessions','D')
-        if canonical(instrument_id)=='000001.SH':
-            dates={bar['date'] for bar in bars}
-            breadth={row['date']:row for row in self.breadth_history(as_of) if row['date'] in dates}
-            for bar in bars:
-                row=breadth.get(bar['date'])
-                bar['advancers']=row['up'] if row and row['up']+row['down']+row['flat']>0 else None
+        shanghai=canonical(instrument_id)=='000001.SH'
+        if shanghai:
+            history=self.breadth_history(as_of)
+            master=self.reference().get('master')
         same_snapshot=self.status().get('snapshot_id')==status.get('snapshot_id')
+        if shanghai:
+            from app.services.chart_breadth import attach_advancers
+            attach_advancers(bars, history, master, calendar, as_of, same_snapshot=same_snapshot and bool(status.get('snapshot_id')))
         result={'instrument':self.instrument(instrument_id),'period':'D','as_of':as_of,
                 'bars':bars,'snapshot_id':status.get('snapshot_id'),'price_basis':'none'}
         return attach_chart_session_distance(result,calendar,same_snapshot=same_snapshot)
@@ -1095,6 +1110,60 @@ class MarketData:
                 for row in result.values():row['breakout_valid']=False
             return result
 
+    @staticmethod
+    def _turnover_totals(frame, master):
+        stocks={symbol for symbol,info in master.items() if info.get('kind','stock')=='stock' and symbol.endswith(('.SH','.SZ','.BJ'))}
+        sample=frame.loc[frame.instrument_id.isin(stocks),['date','amount']].copy()
+        import numpy as np
+        valid=np.isfinite(sample.amount)&(sample.amount>=0)
+        sample['invalid_amount']=~valid
+        grouped=sample.groupby('date',sort=True).agg(amount=('amount','sum'),invalid_amount=('invalid_amount','sum'),observed=('amount','size'))
+        return [{'date':day,'amount':float(row['amount']) if row['invalid_amount']==0 else None,'observed':int(row['observed']),'invalid_amount':int(row['invalid_amount']),'scope':'沪深京已留存A股股票成交额','source':'fuyao','quality':'partial'} for day,row in grouped.iterrows()]
+
+    def session_quotes(self, day, *, event_flags=False, explain_changes=False):
+        """Only adjacent sessions are needed for a strict daily price change.
+
+        Use the ordinary evidence joins, corporate-action reset and symbol
+        order. Never seed the whole-market indicator cache with a short frame.
+        """
+        from .panel_inputs import PanelInputs
+        from math import isfinite
+        with self._lock:
+            head = self._load()
+            calendar = self.calendar()
+            if not head or day not in calendar:
+                raise ValueError('交易日行情未发布')
+            end = calendar.index(day)
+            dates = calendar[max(0, end - 1):end + 1]
+            frame = self._read_daily_frame(head, as_of=day, since=dates[0])
+            if frame.empty:
+                return [], []
+            if frame.duplicated(['instrument_id', 'date']).any():
+                raise ValueError('同一证券存在重复报价，无法核对市场样本')
+            inputs = PanelInputs(frame, dates)
+            changes = inputs.latest(day, requested_fields={'change_pct'}, arrays=True)['change_pct']
+            master = self._reference().get('master', {})
+            columns = ['instrument_id', 'date', 'close', 'amount']
+            if event_flags:
+                columns.append('limit_up')
+            selected = frame.loc[frame.date == day, columns]
+            rows = selected.to_dict('records')
+            if explain_changes:
+                previous = set(frame.loc[frame.date == dates[0], 'instrument_id']) if end else set()
+                actions = set(frame.loc[(frame.date == day) & frame.corporate_action.eq(True), 'instrument_id'])
+            for row in rows:
+                symbol = row['instrument_id']
+                change = float(changes[inputs.symbol_index[symbol]])
+                row.update(name=master.get(symbol, {}).get('name', symbol), code=symbol[:6],
+                           change_pct=change if isfinite(change) else None)
+                if explain_changes and not isfinite(change):
+                    # Report the break in the very same strict two-session input.
+                    # No-quote and no-corporate-action proof have different meanings.
+                    row['change_reason'] = ('corporate_action' if symbol in actions else
+                                            'calendar_start' if not end else
+                                            'no_previous' if symbol not in previous else 'not_comparable')
+            return rows, self._turnover_totals(frame, master)
+
     def turnover_history(self,as_of=None):
         """CNY turnover of retained A-share stocks on all three exchanges.
 
@@ -1107,13 +1176,7 @@ class MarketData:
                 frame=self._daily_frame()
                 if frame is None:return []
                 master=self._reference().get('master',{})
-                stocks={symbol for symbol,info in master.items() if info.get('kind','stock')=='stock' and symbol.endswith(('.SH','.SZ','.BJ'))}
-                sample=frame.loc[frame.instrument_id.isin(stocks),['date','amount']].copy()
-                import numpy as np
-                valid=np.isfinite(sample.amount)&(sample.amount>=0)
-                sample['invalid_amount']=~valid
-                grouped=sample.groupby('date',sort=True).agg(amount=('amount','sum'),invalid_amount=('invalid_amount','sum'),observed=('amount','size'))
-                self._turnover=[{'date':day,'amount':float(row['amount']) if row['invalid_amount']==0 else None,'observed':int(row['observed']),'invalid_amount':int(row['invalid_amount']),'scope':'沪深京已留存A股股票成交额','source':'fuyao','quality':'partial'} for day,row in grouped.iterrows()]
+                self._turnover=self._turnover_totals(frame,master)
             return [dict(row) for row in self._turnover if not as_of or row['date']<=as_of]
 
     def breadth_history(self,as_of=None):

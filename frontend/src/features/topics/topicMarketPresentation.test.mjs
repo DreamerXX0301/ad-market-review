@@ -17,6 +17,7 @@ async function load(path) {
 
 const {
   parseTopicMarketRanges,
+  topicMemberCount,
   topicIntervalDays,
   topicMarketDay,
   topicMarketFieldReady,
@@ -138,6 +139,10 @@ assert.equal(topicIntervalDays(dates, "2026-12-05", date), 0);
 assert.equal(topicIntervalDays(dates, date, start), 0);
 assert.equal(topicMarketRequest(date, "", start), null);
 assert.equal(
+  topicMarketRequest(date, snapshot, start, { view: "7d" }),
+  "/topics/market-metrics?as_of=2026-12-11&snapshot_id=market-generation&view=7d",
+);
+assert.equal(
   topicMarketRequest(date, snapshot, ""),
   "/topics/market-metrics?as_of=2026-12-11&snapshot_id=market-generation",
 );
@@ -241,3 +246,26 @@ assert.equal(
 console.log(
   "Topic market projection: closed filters, exact zero, unknown-last raw sorting, strict dates and stale-response isolation passed",
 );
+
+const bounds = parseTopicMarketRanges(
+  { member_count: { min: "2", max: "4" } },
+  [topicMemberCount],
+);
+assert.equal(topicPassesMarketRanges({ member_count: 2 }, bounds.ranges), true);
+assert.equal(
+  topicPassesMarketRanges(
+    { member_count: null, observed_member_count: 3 },
+    bounds.ranges,
+  ),
+  false,
+);
+assert.equal(
+  topicPassesMarketRanges({ member_count: 5 }, bounds.ranges),
+  false,
+);
+assert.ok(
+  parseTopicMarketRanges({ member_count: { min: "0.5", max: "" } }, [
+    topicMemberCount,
+  ]).error,
+);
+assert.equal(topicMarketFieldReady("member_count", "empty"), true);

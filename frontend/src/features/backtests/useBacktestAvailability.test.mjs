@@ -204,6 +204,15 @@ assert.equal(render().canRun, true);
 render({ ...input, active: false });
 assert.equal(render({ ...input, active: true }).canRun, true);
 assert.equal(requested.length, 9, "return preserves same-version verified availability");
+assert.equal(render({...input,exitMa:60}).canRun,false);
+assert.equal(JSON.parse(requested[9].options.body).exit_ma,60);
+render({...input,exitMa:250});
+assert.equal(requested[9].options.signal.aborted,true);
+requested[9].resolve(bounds());
+requested[10].resolve({...bounds('2026-08-01'),default_start:'2026-08-05'});
+await flush();
+assert.equal(render().start,'2026-08-05');
+assert.equal(render().canRun,true);
 slots.forEach((slot) => slot?.cleanup?.());
 console.log(
   "backtest availability: removed/archived selection fallback, authority readiness, scoped bounds/errors, late-response cancellation and same-strategy date preservation passed",

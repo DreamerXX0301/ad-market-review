@@ -62,12 +62,14 @@ def _published_points(snapshot_id, needed, previous, identities):
     return by_code, conflicts
 
 
-def _chart_prefix(plan_for_date, code, calendar, dates_by_stamp, prior_days, recent_days, missing):
-    """Use the shortest accepted chain that can prove the missing older points."""
+def _chart_prefix(plan_for_date, code, calendar, dates_by_stamp, anchors, recent_days, missing):
+    """Use the first accepted window that proves every required close."""
     root = charts._root().resolve()
+    if not (root/'accepted/fuyao/sector-chart').is_dir():
+        return None
     last_missing = max(missing)
     absent = []
-    for anchor in prior_days:
+    for anchor in anchors:
         if anchor < last_missing:
             continue
         relative = f'accepted/fuyao/sector-chart/{anchor}-{code}.json'
@@ -93,7 +95,7 @@ def _recent_points(cached, recent_days, anchor):
 
 
 def _chart_points(market, plan, plan_for_date, calendar, dates_by_stamp, prior_days,
-                  recent_days, key, missing):
+                  projection_days, recent_days, key, missing):
     remembered = _points_cache.read(key)
     if remembered is not None and (remembered['full'] or missing <= remembered['points'].keys()):
         try:
@@ -121,6 +123,18 @@ def _chart_points(market, plan, plan_for_date, calendar, dates_by_stamp, prior_d
         _points_cache.remember(key, {'points': exact.points, 'evidence': exact.view_evidence, 'full': True})
         return exact.points
 
+    # Historical observations can predate the first saved K-line window. Read
+    # the nearest receipt covering T before replaying all subsequent increments.
+    # Only dates <= T are projected. The absence proof includes T itself so
+    # a newly accepted exact receipt takes precedence even on a warm read.
+    if len(projection_days) > 1:
+        projection = _chart_prefix(plan_for_date, plan['topic_code'], calendar, dates_by_stamp,
+                                   projection_days, recent_days, missing | {plan['as_of']})
+        if projection is not None:
+            points, evidence = projection
+            _points_cache.remember(key, {'points': points, 'evidence': evidence, 'full': False})
+            return points
+
     cached = charts._read_chart_cache(market, plan, calendar, cache_projection=True, verify_identity=True)
     if cached is None and missing - {plan['as_of']}:
         # The day's standalone price table can publish before its full K line.
@@ -138,14 +152,18 @@ def _chart_points(market, plan, plan_for_date, calendar, dates_by_stamp, prior_d
     return points
 
 
-def index_metrics(market, status, calendar, day, range_start, identities, *, day_only=False):
+def index_metrics(market, status, calendar, day, range_start, identities, *, day_only=False, include_30d=True):
     """Load each needed day once, then replay at most one usable K-line per code."""
     if not identities:
         return {}
     position = calendar.index(day)
     offsets = [('daily_return_pct', 1)]
     if not day_only:
-        offsets.extend((('return_7d_pct', 7), ('return_30d_pct', 30)))
+        offsets.append(('return_7d_pct', 7))
+        # The sector list only compares seven sessions. An absent T-30 price
+        # cannot justify replaying the chart of every sector in this view.
+        if include_30d:
+            offsets.append(('return_30d_pct', 30))
     baseline = {field: calendar[position-offset] if position >= offset else None
                 for field, offset in offsets}
     if range_start is not None:
@@ -157,6 +175,8 @@ def index_metrics(market, status, calendar, day, range_start, identities, *, day
     recent_start = max(0, position - RECENT_CLOSE_SESSIONS + 1)
     prior_days = calendar[recent_start:position]
     recent_days = set(prior_days) | {day}
+    projection_days = [anchor for anchor in calendar[position:position+charts.MAX_PROJECTION_DAYS+1]
+                       if anchor <= status['data_end']]
     dates_by_stamp = {} if day_only else {charts._midnight(date): date for date in calendar}
     by_code, conflicts = _published_points(status['snapshot_id'], needed, previous, identities)
     context = (str(charts._root().resolve()), status['snapshot_id'], day, digest(calendar))
@@ -172,7 +192,7 @@ def index_metrics(market, status, calendar, day, range_start, identities, *, day
                 plan = plan_for_date(code, day)
                 key = (*context, code, identity['topic_id'], identity['kind'], charts.NORMALIZATION_VERSION)
                 chart_points = _chart_points(market, plan, plan_for_date, calendar, dates_by_stamp, prior_days,
-                                             recent_days, key, missing)
+                                             projection_days, recent_days, key, missing)
                 for date in chart_points.keys() & needed:
                     _record_point(known, conflicting_dates, date, chart_points[date])
             except (OSError, ValueError, TypeError, AttributeError, KeyError):

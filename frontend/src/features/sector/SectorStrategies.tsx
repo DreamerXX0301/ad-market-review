@@ -1,6 +1,9 @@
+import { inDesk } from "../desk/navigation";
+import DeskStrategy, { type BuilderContext } from "../desk/DeskStrategy";
+import { DeskSectorForm } from "../desk/DeskStrategyForm";
 import { useEffect, useRef, useState } from "react";
 import { Edit3, Play, Plus, RefreshCw } from "lucide-react";
-import { api, list, patch, post, requestKey, useApi } from "../../lib/api";
+import { list, patch, post, requestKey, useApi } from "../../lib/api";
 import type { Row } from "../../lib/api";
 import { num, percent, tone } from "../../lib/format";
 import {
@@ -48,12 +51,14 @@ import StrategyResultTabs, {
   StrategyRunNotice,
 } from "../strategies/StrategyResultTabs";
 
-function SectorStrategyEditor({
+function useSectorForm({
   strategy,
   fields,
   onClose,
   onSaved,
+  desk,
 }: {
+  desk?: BuilderContext;
   strategy?: Row;
   fields: Row[];
   onClose: () => void;
@@ -99,11 +104,14 @@ function SectorStrategyEditor({
         duration: Number(duration),
         existingPolicy: strategy?.policy,
       });
-      if (strategy)
-        await patch(`/sector-strategies/${strategy.strategy_id}`, body);
-      else await post("/sector-strategies", body);
-      onSaved();
-      onClose();
+      const saved = strategy?.strategy_id
+        ? await patch(`/sector-strategies/${strategy.strategy_id}`, body)
+        : await post("/sector-strategies", body);
+      if (desk) desk.committed(saved);
+      else {
+        onSaved();
+        onClose();
+      }
     } catch (e: any) {
       setError(e.message);
     } finally {
@@ -111,6 +119,50 @@ function SectorStrategyEditor({
       setBusy(false);
     }
   }
+  return {
+    strategy,
+    fields,
+    onClose,
+    name,
+    setName,
+    period,
+    setPeriod,
+    kind,
+    setKind,
+    definition,
+    setDefinition,
+    duration,
+    setDuration,
+    busy,
+    error,
+    setError,
+    saving,
+    save,
+  };
+}
+export type SectorForm = ReturnType<typeof useSectorForm>;
+function SectorStrategyEditor(props: Parameters<typeof useSectorForm>[0]) {
+  const form = useSectorForm(props);
+  if (props.desk) return <DeskSectorForm model={form} context={props.desk} />;
+  const {
+    strategy,
+    fields,
+    onClose,
+    name,
+    setName,
+    period,
+    setPeriod,
+    kind,
+    setKind,
+    definition,
+    setDefinition,
+    duration,
+    setDuration,
+    busy,
+    error,
+    saving,
+    save,
+  } = form;
   return (
     <Modal
       title={strategy ? "编辑板块策略" : "新建板块策略"}
@@ -187,7 +239,7 @@ function SectorStrategyEditor({
   );
 }
 
-export default function SectorStrategies({
+function useSectorStrategies({
   onNavigate,
   dataDate,
 }: {
@@ -214,7 +266,13 @@ export default function SectorStrategies({
   const [batchRunRequest, setBatchRunRequest] = useState<Row | null>(null);
   const chosen =
     strategies.find((item) => item.strategy_id === selectedId) || strategies[0];
-  const saved = useSavedStrategyRun("sector", chosen, decision, dataDate);
+  const [showResults, setShowResults] = useState(!inDesk());
+  const saved = useSavedStrategyRun(
+    "sector",
+    showResults ? chosen : undefined,
+    decision,
+    dataDate,
+  );
   const { run, setRun } = saved;
   const taskActivity = useTaskActivity();
   const runningChosen = strategyTaskBusy(
@@ -226,7 +284,7 @@ export default function SectorStrategies({
     taskActivity.tasks.some((task) => task.status === "running") ||
     taskActivity.pending.length > 0;
   const history = useApi<Row>(
-    chosen
+    showResults && chosen
       ? `/sector-strategy-runs?strategy_id=${encodeURIComponent(chosen.strategy_id)}`
       : null,
   );
@@ -329,6 +387,121 @@ export default function SectorStrategies({
     }
   }
   const rows = list(run).filter((row) => row.decision === decision);
+  return {
+    showResults,
+    setShowResults,
+    onNavigate,
+    dataDate,
+    result,
+    fieldResult,
+    fields,
+    strategies,
+    selectedId,
+    setSelectedId,
+    editor,
+    setEditor,
+    decision,
+    setDecision,
+    selected,
+    setSelected,
+    busy,
+    setBusy,
+    error,
+    setError,
+    chart,
+    setChart,
+    batchSelection,
+    batchBusy,
+    setBatchBusy,
+    batchRunRequest,
+    setBatchRunRequest,
+    chosen,
+    saved,
+    run,
+    setRun,
+    runningChosen,
+    runningElsewhere,
+    history,
+    toast,
+    runNotice,
+    execute,
+    join,
+    rows,
+  };
+}
+export type SectorStrategiesModel = ReturnType<typeof useSectorStrategies>;
+export default function SectorStrategies(
+  props: Parameters<typeof useSectorStrategies>[0],
+) {
+  const model = useSectorStrategies(props);
+  const {
+    onNavigate,
+    dataDate,
+    result,
+    fieldResult,
+    fields,
+    strategies,
+    setSelectedId,
+    editor,
+    setEditor,
+    decision,
+    setDecision,
+    selected,
+    setSelected,
+    busy,
+    error,
+    setError,
+    chart,
+    setChart,
+    batchSelection,
+    batchBusy,
+    setBatchBusy,
+    setBatchRunRequest,
+    chosen,
+    saved,
+    run,
+    runningChosen,
+    runningElsewhere,
+    history,
+    runNotice,
+    execute,
+    join,
+    rows,
+  } = model;
+  const chartDialog = (
+    <>
+      {chart && (
+        <SectorChartDialog
+          topic={{
+            topicCode: chart.topic_code,
+            name: chart.name,
+            proxy: false,
+            notice: "同花顺行业/概念板块指数",
+          }}
+          date={chart.date}
+          onClose={() => setChart(null)}
+        />
+      )}
+    </>
+  );
+  if (inDesk())
+    return (
+      <>
+        <DeskStrategy
+          model={model}
+          renderEditor={(ctx) => (
+            <SectorStrategyEditor
+              strategy={ctx.draft}
+              fields={fields}
+              desk={ctx}
+              onSaved={result.reload}
+              onClose={() => setEditor(undefined)}
+            />
+          )}
+        />
+        {chartDialog}
+      </>
+    );
   return (
     <div className="page-stack sector-workspace strategy-workspace">
       <div className="section-intro">
@@ -696,18 +869,7 @@ export default function SectorStrategies({
           onSaved={result.reload}
         />
       )}
-      {chart && (
-        <SectorChartDialog
-          topic={{
-            topicCode: chart.topic_code,
-            name: chart.name,
-            proxy: false,
-            notice: "同花顺行业/概念板块指数",
-          }}
-          date={chart.date}
-          onClose={() => setChart(null)}
-        />
-      )}
+      {chartDialog}
     </div>
   );
 }

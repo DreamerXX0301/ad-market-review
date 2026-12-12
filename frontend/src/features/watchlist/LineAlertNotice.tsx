@@ -1,5 +1,9 @@
 import { monitorHash } from "../monitor/monitorRoute";
-import { useEffect, useRef, useState } from "react";
+import { useContext, useEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
+import { DeskSessionContext } from "../desk/DeskSession";
+import { OPEN_DESK_BELL } from "../desk/DeskSession";
+import DeskBell from "../desk/DeskBell";
 import { BellRing, X } from "lucide-react";
 import { api, useApi, usePageActive } from "../../lib/api";
 import { useToast } from "../../components/UI";
@@ -29,9 +33,9 @@ type Tokens = {
   monitor_events: Record<string, number>;
   core_event_ids: string[];
 };
-type ReadRequest = Tokens | { scope: "all_day_records"; date: string };
-type Stock = { instrument_id: string; name: string; code: string };
-type Opportunity = Stock & {
+export type ReadRequest = Tokens | { scope: "all_day_records"; date: string };
+export type Stock = { instrument_id: string; name: string; code: string };
+export type Opportunity = Stock & {
   unread: boolean;
   confirmed?: boolean;
   sources: Source[];
@@ -48,7 +52,7 @@ type Opportunity = Stock & {
   }[];
   ack_tokens: Tokens;
 };
-type BellSummary = {
+export type BellSummary = {
   version: string;
   date: string;
   monitor_enabled: boolean;
@@ -75,7 +79,7 @@ type BellSummary = {
   } | null;
   stock_items: Opportunity[];
 };
-type DailySummary = {
+export type DailySummary = {
   business_date: string | null;
   total: number;
   stock_total: number;
@@ -125,6 +129,22 @@ export default function LineAlertNotice({
   onNavigate: (route: string) => void;
 }) {
   const [open, setOpen] = useState(false);
+  const desk = useContext(DeskSessionContext);
+  const returnToBell = useRef<{ hash: string; key: string } | null>(null);
+  const [restored, setRestored] = useState("");
+  useEffect(() => {
+    const target = returnToBell.current;
+    if (!target || desk?.stockOpen) return;
+    returnToBell.current = null;
+    if (window.location.hash !== target.hash) return;
+    setRestored(target.key);
+    setOpen(true);
+  }, [desk?.stockOpen]);
+  function leaveChart() {
+    returnToBell.current = null;
+    if (desk?.stockOpen) desk.closeChart();
+    setOpen(false);
+  }
   const [tabChoice, setTabChoice] = useState<"intraday" | "daily" | null>(null);
   const [visible, setVisible] = useState(
     () =>
@@ -187,7 +207,7 @@ export default function LineAlertNotice({
       );
   }, [daily.reload]);
   useEffect(() => {
-    if (!open) return;
+    if (!open || desk) return;
     const outside = (event: PointerEvent) => {
       if (!root.current?.contains(event.target as Node)) setOpen(false);
     };
@@ -203,7 +223,7 @@ export default function LineAlertNotice({
       document.removeEventListener("pointerdown", outside);
       document.removeEventListener("keydown", escape);
     };
-  }, [open]);
+  }, [open, !!desk]);
 
   const unread =
     summary?.record_unread_stock_count ?? summary?.unread_stock_count ?? 0;
@@ -310,8 +330,21 @@ export default function LineAlertNotice({
     window.dispatchEvent(new Event(LINE_ALERTS_OPEN));
   }
 
+  useEffect(() => {
+    if (!desk) return;
+    const openBell = () => {
+      setRestored("");
+      setTabChoice("intraday");
+      setReadNotice("");
+      setOpen(true);
+      daily.reload();
+      if (active) bell.reload();
+    };
+    window.addEventListener(OPEN_DESK_BELL, openBell);
+    return () => window.removeEventListener(OPEN_DESK_BELL, openBell);
+  }, [active, !!desk, daily.reload, bell.reload]);
   const batch = summary?.monitor_batch;
-  return (
+  const notice = (
     <div className="line-alert-notice" ref={root}>
       <button
         type="button"
@@ -319,6 +352,7 @@ export default function LineAlertNotice({
         onClick={() => {
           setOpen(!open);
           if (!open) {
+            setRestored("");
             setTabChoice(summary ? defaultTab : null);
             setReadNotice("");
             daily.reload();
@@ -347,7 +381,59 @@ export default function LineAlertNotice({
           </b>
         )}
       </button>
-      {open && (
+      {open && desk && (
+        <DeskBell
+          tab={tab}
+          choose={setTabChoice}
+          close={() => setOpen(false)}
+          summary={summary}
+          daily={dailySummary}
+          status={
+            tab === "intraday"
+              ? bell.error ||
+                (summary
+                  ? ""
+                  : bell.loading
+                    ? "正在读取盘中状态…"
+                    : "盘中状态待核验。")
+              : daily.error ||
+                (dailySummary
+                  ? ""
+                  : daily.loading
+                    ? "正在读取盘后日报…"
+                    : "暂无可核验的盘后日报。")
+          }
+          unread={unread}
+          records={records}
+          reading={reading}
+          readNotice={readNotice}
+          markRead={markRead}
+          notifications={notifications}
+          route={(key) => {
+            leaveChart();
+            onNavigate(key);
+          }}
+          openRecords={(day, id) => {
+            leaveChart();
+            openRecords(day, id);
+          }}
+          dailyRecords={() => {
+            leaveChart();
+            openDaily();
+          }}
+          openSignal={(stock, day) => {
+            leaveChart();
+            openStock(stock, day);
+          }}
+          restore={restored}
+          beforeChart={(key) => {
+            returnToBell.current = { hash: window.location.hash, key };
+            setTabChoice(tab);
+            setOpen(false);
+          }}
+        />
+      )}
+      {open && !desk && (
         <section
           id="today-line-alerts-popover"
           className="line-alert-notice-popover"
@@ -688,4 +774,5 @@ export default function LineAlertNotice({
       )}
     </div>
   );
+  return desk?.bellHost ? createPortal(notice, desk.bellHost) : notice;
 }

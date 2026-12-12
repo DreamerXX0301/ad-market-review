@@ -230,3 +230,53 @@ def test_business_day_changed_before_atomic_association_writes_nothing(membershi
     monkeypatch.setattr(topic_members,'_market_context',changed_context)
     response=client.post('/api/v1/topic-members/associate',json={'instrument_ids':[C,E],'topic_ids':[identifiers['概念甲']]})
     assert response.status_code==409 and overrides()==before
+
+def test_member_pages_preserve_scope_order_and_unknowns(memberships):
+    _, client, ids, _, _ = memberships
+    selected = (ids['概念甲'], ids['概念乙'])
+    full = query(client, *selected)
+    page = query(client, *selected, limit=2, offset=2)
+    assert 'ordered_ids' not in full and page['total'] == 5
+    assert page['items'] == full['items'][2:4] and page['has_more']
+    assert page['ordered_ids'] == [B, C, A, D, E]
+    assert page['selection_head'] == [{k: item[k] for k in ('instrument_id', 'code', 'name')}
+                                      for item in full['items']]
+    assert page['metric_coverage'] == full['metric_coverage']
+    assert not query(client, *selected, limit=2, offset=4)['has_more']
+    for params in ({'offset': 1}, {'limit': 101}, {'limit': 0}, {'limit': 10, 'offset': -1}):
+        assert client.get('/api/v1/topic-members', params={'topic_ids': selected, **params}).status_code in (400, 422)
+
+
+def test_topic_association_confirmation_is_read_only_and_binds_exact_pairs(memberships):
+    market, client, ids, _, _ = memberships
+    url = '/api/v1/topic-members/'
+    payload = {'topic_ids': [ids['概念甲']], 'instrument_ids': [A, C]}
+    start = overrides()
+    plan = client.post(url+'association-preview', json=payload).json()
+    assert plan['business_date'] == market.entry and plan['added_count'] == plan['unchanged_count'] == 1
+    assert overrides() == start
+    params = {**payload, 'expected_revision': plan['revision']}
+    for change in ({'topic_ids': [ids['概念乙']]}, {'instrument_ids': [A, E]}):
+        assert client.post(url+'associate', json={**params, **change}).status_code == 409
+        assert overrides() == start
+    result = client.post(url+'associate', json=params).json()
+    assert result['added_count'] == 1 and result['added'][0]['instrument_id'] == C
+    assert client.post(url+'associate', json=params).status_code == 409
+    assert overrides() == start + 1
+    assert client.post(url+'association-preview', json=payload).json()['added_count'] == 0
+
+
+def test_edit_topic_rejects_another_edit_and_invalidates_member_plan(memberships):
+    _, client, ids, _, _ = memberships
+    name = ids['概念甲']
+    endpoint = '/api/v1/topics/' + name
+    original = client.get(endpoint).json()
+    params = {'topic_ids': [name], 'instrument_ids': [C]}
+    plan = client.post('/api/v1/topic-members/association-preview', json=params).json()
+    edit = {'expected_revision': original['revision'], 'description': '定义与依据'}
+    saved = client.patch(endpoint, json=edit)
+    assert saved.status_code == 200 and saved.json()['revision'] == original['revision'] + 1
+    assert client.patch(endpoint, json={**edit, 'archived': True}).status_code == 409
+    assert not client.get(endpoint).json()['archived']
+    assert client.post('/api/v1/topic-members/associate',
+                       json={**params, 'expected_revision': plan['revision']}).status_code == 409

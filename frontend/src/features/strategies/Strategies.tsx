@@ -1,3 +1,9 @@
+import { inDesk } from "../desk/navigation";
+import DeskStrategy, {
+  DeskStrategyScope,
+  type BuilderContext,
+} from "../desk/DeskStrategy";
+import { DeskStockForm } from "../desk/DeskStrategyForm";
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowRight,
@@ -9,13 +15,12 @@ import {
   Play,
   Plus,
   RefreshCw,
-  Settings2,
   Trash2,
   RotateCcw,
 } from "lucide-react";
 import { api, list, patch, post, requestKey, useApi } from "../../lib/api";
 import type { Row } from "../../lib/api";
-import { dateTime, integer, percent, textValue } from "../../lib/format";
+import { dateTime, integer, textValue } from "../../lib/format";
 import {
   Badge,
   Empty,
@@ -24,7 +29,6 @@ import {
   Modal,
   Panel,
   Spinner,
-  Status,
   Table,
   useToast,
   Warning,
@@ -45,7 +49,7 @@ import {
   selectionAfterRecycle,
   visibleRecycleRows,
 } from "../../components/recyclePresentation";
-import { fallbackFields, fieldLabel, summarizeChecks } from "./Conditions";
+import { fallbackFields, fieldLabel } from "./Conditions";
 import RuleTreeEditor from "./RuleTreeEditor";
 import RuleEvidence from "./RuleEvidence";
 import {
@@ -129,6 +133,20 @@ export default function Strategies(props: StrategiesProps) {
   );
   useEffect(() => rememberStrategySelection("target", target), [target]);
   const tabs = useTabList(target, setTarget);
+  if (inDesk())
+    return (
+      <DeskStrategyScope
+        target={target}
+        set={setTarget}
+        stock={<StockStrategies {...props} />}
+        sector={
+          <SectorStrategies
+            onNavigate={props.onNavigate}
+            dataDate={props.dataDate}
+          />
+        }
+      />
+    );
   return (
     <div className="page-stack">
       <div
@@ -163,13 +181,15 @@ export default function Strategies(props: StrategiesProps) {
     </div>
   );
 }
-function StrategyEditor({
+function useStrategyForm({
   strategy,
   fields,
   topics,
   onClose,
   onSaved,
+  desk,
 }: {
+  desk?: BuilderContext;
   strategy?: Row;
   fields: Row[];
   topics: Row[];
@@ -177,7 +197,11 @@ function StrategyEditor({
   onSaved: () => void;
 }) {
   const editing = !!strategy?.strategy_id;
-  const initial = splitUniverse(strategy?.definition);
+  // A page draft preserves the boundary between scope and editable conditions.
+  const initial: ReturnType<typeof splitUniverse> =
+    desk && strategy?.page_editor
+      ? strategy.page_editor
+      : splitUniverse(strategy?.definition);
   const [priceBasis, setPriceBasis] = useState(() =>
     initialStrategyPriceBasis(strategy),
   );
@@ -194,12 +218,20 @@ function StrategyEditor({
       normalizeRuleTree(
         strategy
           ? initial.definition
-          : {
-              all: [
-                { field: "volume_ratio", op: ">=", value: 3 },
-                { field: "close", op: ">", right_field: "ma30" },
-              ],
-            },
+          : desk
+            ? {
+                all: [
+                  { field: "change_pct", op: ">=", value: 2 },
+                  { field: "volume_ratio", op: ">=", value: 1.5, period: "W" },
+                  { field: "is_st", op: "==", value: false },
+                ],
+              }
+            : {
+                all: [
+                  { field: "volume_ratio", op: ">=", value: 3 },
+                  { field: "close", op: ">", right_field: "ma30" },
+                ],
+              },
       ),
     ),
     [advanced, setAdvanced] = useState(false),
@@ -213,7 +245,9 @@ function StrategyEditor({
     [levelPrune, setLevelPrune] = useState<LevelPruneValue>(
       strategy?.policy?.level_prune || {},
     ),
-    [applyActive, setApplyActive] = useState(true),
+    [applyActive, setApplyActive] = useState<boolean>(
+      desk ? (strategy?.page_editor?.applyActive ?? true) : true,
+    ),
     [error, setError] = useState("");
   const saving = useRef(false);
   const toast = useToast();
@@ -283,8 +317,11 @@ function StrategyEditor({
           ? `策略已保存 · 更新 ${saved.policy_application?.applied_count ?? 0} 个跟踪轮次，保留 ${saved.policy_application?.skipped_custom_count ?? 0} 个自定义轮次`
           : "策略已保存，默认期限用于之后新入池轮次",
       );
-      onSaved();
-      onClose();
+      if (desk) desk.committed(saved);
+      else {
+        onSaved();
+        onClose();
+      }
     } catch (e: any) {
       setError(e.message);
     } finally {
@@ -292,6 +329,84 @@ function StrategyEditor({
       setBusy(false);
     }
   }
+  return {
+    strategy,
+    fields,
+    topics,
+    onClose,
+    editing,
+    priceBasis,
+    setPriceBasis,
+    universe,
+    setUniverse,
+    hotUniverse,
+    setHotUniverse,
+    tradeRules,
+    setTradeRules,
+    name,
+    setName,
+    period,
+    setPeriod,
+    definitionTree,
+    setDefinitionTree,
+    advanced,
+    setAdvanced,
+    json,
+    setJson,
+    busy,
+    duration,
+    setDuration,
+    levelPrune,
+    setLevelPrune,
+    applyActive,
+    setApplyActive,
+    error,
+    setError,
+    saving,
+    toast,
+    save,
+  };
+}
+export type StockForm = ReturnType<typeof useStrategyForm>;
+function StrategyEditor(props: Parameters<typeof useStrategyForm>[0]) {
+  const form = useStrategyForm(props);
+  if (props.desk) return <DeskStockForm model={form} context={props.desk} />;
+  const {
+    strategy,
+    fields,
+    topics,
+    onClose,
+    editing,
+    priceBasis,
+    setPriceBasis,
+    universe,
+    setUniverse,
+    hotUniverse,
+    setHotUniverse,
+    tradeRules,
+    setTradeRules,
+    name,
+    setName,
+    period,
+    setPeriod,
+    definitionTree,
+    setDefinitionTree,
+    advanced,
+    setAdvanced,
+    json,
+    setJson,
+    busy,
+    duration,
+    setDuration,
+    levelPrune,
+    setLevelPrune,
+    applyActive,
+    setApplyActive,
+    error,
+    setError,
+    saving,
+    save,
+  } = form;
   return (
     <Modal
       title={
@@ -435,7 +550,7 @@ function StrategyEditor({
     </Modal>
   );
 }
-function StockStrategies({
+function useStockStrategies({
   onStock,
   onNavigate,
   onRefresh,
@@ -486,12 +601,20 @@ function StockStrategies({
   const batchSelection = useBatchStrategySelection(strategies, "stock");
   const [batchBusy, setBatchBusy] = useState(false);
   const [batchRunRequest, setBatchRunRequest] = useState<Row | null>(null);
+  const [showResults, setShowResults] = useState(!inDesk());
   const history = useApi<Row>(
-    selectedId ? `/strategy-runs?strategy_id=${selectedId}` : null,
+    showResults && selectedId
+      ? `/strategy-runs?strategy_id=${selectedId}`
+      : null,
   );
   const chosen =
     strategies.find((s) => s.strategy_id === selectedId) || strategies[0];
-  const saved = useSavedStrategyRun("stock", chosen, decision, dataDate);
+  const saved = useSavedStrategyRun(
+    "stock",
+    showResults ? chosen : undefined,
+    decision,
+    dataDate,
+  );
   const { run, setRun } = saved;
   const runGate = stockRunGate(chosen, dataDate, run);
   const trackingGate = stockTrackingAdmission(run, chosen, dataDate);
@@ -753,6 +876,312 @@ function StockStrategies({
       else next.add(id);
       return next;
     });
+  return {
+    showResults,
+    setShowResults,
+    onStock,
+    onNavigate,
+    onRefresh,
+    dataDate,
+    strategyGeneration,
+    setStrategyGeneration,
+    trashOpen,
+    setTrashOpen,
+    trashOffset,
+    setTrashOffset,
+    deleteTarget,
+    setDeleteTarget,
+    purgeTarget,
+    setPurgeTarget,
+    recycleBusy,
+    setRecycleBusy,
+    recycleError,
+    setRecycleError,
+    trash,
+    trashRows,
+    result,
+    fieldsResult,
+    topicsResult,
+    strategies,
+    fields,
+    selectedId,
+    setSelectedId,
+    editor,
+    setEditor,
+    busy,
+    setBusy,
+    decision,
+    setDecision,
+    selected,
+    setSelected,
+    error,
+    setError,
+    zoneFilter,
+    setZoneFilter,
+    batchSelection,
+    batchBusy,
+    setBatchBusy,
+    batchRunRequest,
+    setBatchRunRequest,
+    history,
+    chosen,
+    saved,
+    run,
+    setRun,
+    runGate,
+    trackingGate,
+    taskActivity,
+    runningChosen,
+    runningElsewhere,
+    toast,
+    runNotice,
+    recycleStrategy,
+    bootstrap,
+    runStrategy,
+    join,
+    loadRun,
+    candidates,
+    zoneWatch,
+    tableCandidates,
+    annualLimitOnly,
+    zoneScope,
+    changeZoneFilter,
+    selectAllMatches,
+    toggleSelected,
+  };
+}
+export type StockStrategiesModel = ReturnType<typeof useStockStrategies>;
+function StockStrategies(props: Parameters<typeof useStockStrategies>[0]) {
+  const model = useStockStrategies(props);
+  const {
+    onStock,
+    onNavigate,
+    onRefresh,
+    dataDate,
+    strategyGeneration,
+    setStrategyGeneration,
+    trashOpen,
+    setTrashOpen,
+    trashOffset,
+    setTrashOffset,
+    deleteTarget,
+    setDeleteTarget,
+    purgeTarget,
+    setPurgeTarget,
+    recycleBusy,
+    recycleError,
+    setRecycleError,
+    trash,
+    trashRows,
+    result,
+    topicsResult,
+    strategies,
+    fields,
+    setSelectedId,
+    editor,
+    setEditor,
+    busy,
+    decision,
+    setDecision,
+    selected,
+    setSelected,
+    error,
+    setError,
+    zoneFilter,
+    batchSelection,
+    batchBusy,
+    setBatchBusy,
+    setBatchRunRequest,
+    history,
+    chosen,
+    saved,
+    run,
+    runGate,
+    trackingGate,
+    runningChosen,
+    runningElsewhere,
+    runNotice,
+    recycleStrategy,
+    bootstrap,
+    runStrategy,
+    join,
+    loadRun,
+    zoneWatch,
+    tableCandidates,
+    zoneScope,
+    changeZoneFilter,
+    selectAllMatches,
+    toggleSelected,
+  } = model;
+  const recycle = (
+    <>
+      {deleteTarget && (
+        <RecycleConfirm
+          kind="strategy"
+          item={deleteTarget}
+          busy={!!recycleBusy}
+          error={recycleError}
+          onClose={() => {
+            setDeleteTarget(null);
+            setRecycleError("");
+          }}
+          onConfirm={() => recycleStrategy(deleteTarget)}
+        />
+      )}
+      {purgeTarget && (
+        <PermanentDeleteDialog
+          key={purgeTarget.purgeId || purgeTarget.id}
+          target={purgeTarget}
+          onStock={onStock}
+          onChanged={() => {
+            setStrategyGeneration((current) => current + 1);
+            onRefresh?.();
+          }}
+          onClose={() => {
+            setPurgeTarget(null);
+            setStrategyGeneration((current) => current + 1);
+          }}
+        />
+      )}
+      {trashOpen && !purgeTarget && (
+        <Modal
+          title="策略回收站"
+          onClose={() => !recycleBusy && setTrashOpen(false)}
+        >
+          <div className="modal-body recycle-confirm-body">
+            <p>
+              恢复时，仅恢复本次连带移入的回测。永久删除会清理专属跟踪与关联回测；涉及自选股票的策略受到保护。
+            </p>
+            <PendingPurgeJobs
+              kind="strategy"
+              refresh={strategyGeneration}
+              onOpen={setPurgeTarget}
+              onChanged={() => setStrategyGeneration((current) => current + 1)}
+            />
+            {trash.error && (
+              <ErrorBox message={trash.error} retry={trash.reload} />
+            )}
+            {recycleError && <ErrorBox message={recycleError} />}
+            {trash.loading && !trash.data ? (
+              <Loading />
+            ) : trashRows.length ? (
+              <div className="strategy-recycle-list">
+                {trashRows.map((item) => (
+                  <div className="strategy-recycle-item" key={item.strategy_id}>
+                    <div>
+                      <strong>{item.name}</strong>
+                      <p>
+                        删除于 {dateTime(item.deleted_at_ms)} · 关联回测{" "}
+                        {integer(item.backtest_count)} 条
+                      </p>
+                    </div>
+                    <div className="recycle-row-actions">
+                      <button
+                        className="btn small"
+                        disabled={
+                          !!recycleBusy ||
+                          purgeBlocksRestore(item.active_purge) ||
+                          !!restorationReason(item)
+                        }
+                        title={
+                          purgeBlocksRestore(item.active_purge)
+                            ? "请先查看永久删除清理状态"
+                            : restorationReason(item) ||
+                              "恢复策略与本次连带删除的回测"
+                        }
+                        onClick={() => recycleStrategy(item, true)}
+                      >
+                        {recycleBusy === item.strategy_id ? (
+                          <Spinner />
+                        ) : (
+                          <RotateCcw size={13} />
+                        )}
+                        恢复
+                      </button>
+                      <button
+                        type="button"
+                        className={`btn small ${item.active_purge ? "" : "danger"}`}
+                        disabled={!!recycleBusy}
+                        onClick={() =>
+                          setPurgeTarget({
+                            kind: "strategy",
+                            id: item.strategy_id,
+                            name: item.name,
+                            purgeId: item.active_purge?.purge_id,
+                          })
+                        }
+                      >
+                        {item.active_purge ? "查看清理" : "永久删除"}
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            ) : (
+              <Empty
+                title="策略回收站为空"
+                description="删除的策略与关联回测可以在这里恢复。"
+              />
+            )}
+            {(trashOffset > 0 || trash.data?.has_more) && (
+              <div className="strategy-recycle-pagination">
+                <button
+                  className="btn small"
+                  disabled={trashOffset === 0 || !!recycleBusy || trash.loading}
+                  onClick={() =>
+                    setTrashOffset((value) => Math.max(0, value - 25))
+                  }
+                >
+                  上一页
+                </button>
+                <span>
+                  第 {Math.floor(trashOffset / 25) + 1} 页 · 共{" "}
+                  {integer(trash.data?.total)} 条
+                </span>
+                <button
+                  className="btn small"
+                  disabled={
+                    !trash.data?.has_more || !!recycleBusy || trash.loading
+                  }
+                  onClick={() => setTrashOffset((value) => value + 25)}
+                >
+                  下一页
+                </button>
+              </div>
+            )}
+          </div>
+          <div className="modal-footer">
+            <button
+              className="btn"
+              disabled={!!recycleBusy}
+              onClick={() => setTrashOpen(false)}
+            >
+              关闭
+            </button>
+          </div>
+        </Modal>
+      )}
+    </>
+  );
+  if (inDesk())
+    return (
+      <>
+        <DeskStrategy
+          model={model}
+          renderEditor={(ctx) => (
+            <StrategyEditor
+              strategy={ctx.draft}
+              fields={fields}
+              topics={list(topicsResult.data)}
+              desk={ctx}
+              onSaved={result.reload}
+              onClose={() => setEditor(undefined)}
+            />
+          )}
+        />
+        {recycle}
+      </>
+    );
   return (
     <div className="page-stack strategy-workspace">
       <div className="section-intro">
@@ -1236,152 +1665,7 @@ function StockStrategies({
           </Panel>
         </div>
       </div>
-      {deleteTarget && (
-        <RecycleConfirm
-          kind="strategy"
-          item={deleteTarget}
-          busy={!!recycleBusy}
-          error={recycleError}
-          onClose={() => {
-            setDeleteTarget(null);
-            setRecycleError("");
-          }}
-          onConfirm={() => recycleStrategy(deleteTarget)}
-        />
-      )}
-      {purgeTarget && (
-        <PermanentDeleteDialog
-          key={purgeTarget.purgeId || purgeTarget.id}
-          target={purgeTarget}
-          onStock={onStock}
-          onChanged={() => {
-            setStrategyGeneration((current) => current + 1);
-            onRefresh?.();
-          }}
-          onClose={() => {
-            setPurgeTarget(null);
-            setStrategyGeneration((current) => current + 1);
-          }}
-        />
-      )}
-      {trashOpen && !purgeTarget && (
-        <Modal
-          title="策略回收站"
-          onClose={() => !recycleBusy && setTrashOpen(false)}
-        >
-          <div className="modal-body recycle-confirm-body">
-            <p>
-              恢复时，仅恢复本次连带移入的回测。永久删除会清理专属跟踪与关联回测；涉及自选股票的策略受到保护。
-            </p>
-            <PendingPurgeJobs
-              kind="strategy"
-              refresh={strategyGeneration}
-              onOpen={setPurgeTarget}
-              onChanged={() => setStrategyGeneration((current) => current + 1)}
-            />
-            {trash.error && (
-              <ErrorBox message={trash.error} retry={trash.reload} />
-            )}
-            {recycleError && <ErrorBox message={recycleError} />}
-            {trash.loading && !trash.data ? (
-              <Loading />
-            ) : trashRows.length ? (
-              <div className="strategy-recycle-list">
-                {trashRows.map((item) => (
-                  <div className="strategy-recycle-item" key={item.strategy_id}>
-                    <div>
-                      <strong>{item.name}</strong>
-                      <p>
-                        删除于 {dateTime(item.deleted_at_ms)} · 关联回测{" "}
-                        {integer(item.backtest_count)} 条
-                      </p>
-                    </div>
-                    <div className="recycle-row-actions">
-                      <button
-                        className="btn small"
-                        disabled={
-                          !!recycleBusy ||
-                          purgeBlocksRestore(item.active_purge) ||
-                          !!restorationReason(item)
-                        }
-                        title={
-                          purgeBlocksRestore(item.active_purge)
-                            ? "请先查看永久删除清理状态"
-                            : restorationReason(item) ||
-                              "恢复策略与本次连带删除的回测"
-                        }
-                        onClick={() => recycleStrategy(item, true)}
-                      >
-                        {recycleBusy === item.strategy_id ? (
-                          <Spinner />
-                        ) : (
-                          <RotateCcw size={13} />
-                        )}
-                        恢复
-                      </button>
-                      <button
-                        type="button"
-                        className={`btn small ${item.active_purge ? "" : "danger"}`}
-                        disabled={!!recycleBusy}
-                        onClick={() =>
-                          setPurgeTarget({
-                            kind: "strategy",
-                            id: item.strategy_id,
-                            name: item.name,
-                            purgeId: item.active_purge?.purge_id,
-                          })
-                        }
-                      >
-                        {item.active_purge ? "查看清理" : "永久删除"}
-                      </button>
-                    </div>
-                  </div>
-                ))}
-              </div>
-            ) : (
-              <Empty
-                title="策略回收站为空"
-                description="删除的策略与关联回测可以在这里恢复。"
-              />
-            )}
-            {(trashOffset > 0 || trash.data?.has_more) && (
-              <div className="strategy-recycle-pagination">
-                <button
-                  className="btn small"
-                  disabled={trashOffset === 0 || !!recycleBusy || trash.loading}
-                  onClick={() =>
-                    setTrashOffset((value) => Math.max(0, value - 25))
-                  }
-                >
-                  上一页
-                </button>
-                <span>
-                  第 {Math.floor(trashOffset / 25) + 1} 页 · 共{" "}
-                  {integer(trash.data?.total)} 条
-                </span>
-                <button
-                  className="btn small"
-                  disabled={
-                    !trash.data?.has_more || !!recycleBusy || trash.loading
-                  }
-                  onClick={() => setTrashOffset((value) => value + 25)}
-                >
-                  下一页
-                </button>
-              </div>
-            )}
-          </div>
-          <div className="modal-footer">
-            <button
-              className="btn"
-              disabled={!!recycleBusy}
-              onClick={() => setTrashOpen(false)}
-            >
-              关闭
-            </button>
-          </div>
-        </Modal>
-      )}
+      {recycle}
       {editor !== undefined && (
         <StrategyEditor
           strategy={editor || undefined}

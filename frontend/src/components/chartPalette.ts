@@ -1,18 +1,20 @@
 export function chartPalette() {
   const light = document.documentElement.dataset.theme === "light";
+  const desk = document.documentElement.dataset.layout === "desk";
   return {
     text: light ? "#768298" : "#7d8ba0",
     axisText: light ? "#586980" : "#9aacc3",
-    line: light ? "#e6eaf0" : "#202b3a",
-    bg: light ? "#ffffff" : "#111924",
-    movingAverages: [
-      light ? "#303b4c" : "#f2f5fb",
-      light ? "#b72977" : "#f276b3",
-      light ? "#876307" : "#f4cb50",
-      light ? "#7347b0" : "#b292f0",
-      light ? "#086da3" : "#40b8f0",
-      light ? "#a54d14" : "#f29a4c",
-    ],
+    line: desk
+      ? light
+        ? "#e7ebe9"
+        : "#303539"
+      : light
+        ? "#e6eaf0"
+        : "#202b3a",
+    bg: light ? "#ffffff" : desk ? "#1b1e21" : "#111924",
+    movingAverages: light
+      ? ["#303b4c", "#b72977", "#876307", "#7347b0", "#086da3", "#a54d14"]
+      : ["#f3f5fb", "#f276b3", "#f3cc50", "#b292f0", "#40b8f0", "#f39a4c"],
     tooltip: light ? "#ffffff" : "#192332",
     tooltipText: light ? "#34435a" : "#dce6f5",
     provisional: light ? "#875b12" : "#efba55",

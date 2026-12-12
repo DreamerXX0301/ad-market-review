@@ -1,0 +1,106 @@
+:root[data-layout="desk"] .ui-sources .ui-source-body {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: var(--gap);
+  align-items: center;
+}
+:root[data-layout="desk"] .ui-sources .ui-source-content {
+  grid-column: 1/-1;
+  min-width: 0;
+}
+:root[data-layout="desk"] .ui-sources .ui-source-tools {
+  justify-self: end;
+}
+:root[data-layout="desk"] .ui-sources .ui-feed {
+  min-width: 0;
+  gap: 15px;
+}
+:root[data-layout="desk"] .ui-sources .ui-source-meta {
+  margin-top: auto;
+  display: grid;
+  gap: 6px;
+  color: var(--dim);
+  font-size: var(--meta);
+  font-variant-numeric: tabular-nums;
+}
+:root[data-layout="desk"] .ui-view .ui-cap.verified {
+  background: var(--dnBg);
+  color: var(--dn);
+}
+:root[data-layout="desk"] .ui-view .ui-cap.denied {
+  background: var(--upBg);
+  color: var(--up);
+}
+:root[data-layout="desk"] .ui-view .ui-cap.unsupported {
+  color: var(--dim);
+  background: transparent;
+  border: 1px solid var(--line);
+}
+:root[data-layout="desk"] .ui-view .ui-cap.highlighted {
+  box-shadow: 0 0 0 1px var(--blue);
+}
+:root[data-layout="desk"] .ui-view .ui-source-fact {
+  padding: 12px 0;
+  display: grid;
+  gap: 6px;
+  font-size: var(--label);
+  border-bottom: 1px solid var(--thin);
+}
+:root[data-layout="desk"] .ui-view .ui-source-fact small {
+  color: var(--dim);
+  font-size: var(--meta);
+}
+:root[data-layout="desk"] .ui-view .ui-source-key {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 8px;
+  align-items: center;
+}
+:root[data-layout="desk"] .ui-view .ui-feed-item {
+  display: flex;
+  gap: 12px;
+  align-items: flex-start;
+  padding: 8px 0;
+}
+:root[data-layout="desk"] .ui-view .ui-feed-item .symbol {
+  flex-shrink: 0;
+}
+:root[data-layout="desk"] .ui-view .ui-feed-item p {
+  margin-top: 6px;
+}
+:root[data-layout="desk"] .ui-view .ui-feed-item + .ui-feed-item {
+  border-top: 1px solid var(--thin);
+  padding-top: 18px;
+}
+:root[data-layout="desk"] .ui-view .ui-source-form fieldset {
+  padding: 0;
+  min-width: 0;
+  border: 0;
+  margin: 0;
+}
+:root[data-layout="desk"] .ui-view .ui-source-form fieldset label {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+  font-size: var(--label);
+  color: var(--dim);
+}
+:root[data-layout="desk"] .ui-view .ui-source-form :is(input, select) {
+  max-width: 100%;
+  width: 100%;
+  min-width: 0;
+}
+:root[data-layout="desk"] .ui-view .ui-source-form .muted {
+  font-size: var(--label);
+  color: var(--dim);
+  line-height: 1.55;
+}
+@media (max-width: 580px) {
+  :root[data-layout="desk"] .ui-sources .ui-source-body {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  :root[data-layout="desk"] .ui-sources .ui-source-tools {
+    justify-self: start;
+  }
+}

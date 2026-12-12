@@ -1,3 +1,5 @@
+import { useEffect, useRef } from "react";
+import { readThemeTarget, setLinkedTheme } from "./reviewNavigation";
 import {
   ArrowLeftRight,
   ArrowUpRight,
@@ -15,6 +17,8 @@ import type {
 import {
   boundComparison,
   boundTransition,
+  boundDrawdown,
+  type Drawdown,
   kinds,
   qualified,
   type Divergence,
@@ -117,14 +121,233 @@ function LeadLine({
   );
 }
 
+function priceMove(price: number, base: number) {
+  const pct = ((price - base) / base) * 100;
+  if (pct !== 0 && Math.abs(pct) < 0.005) return pct > 0 ? "略高" : "略低";
+  return (pct > 0 ? "+" : "") + pct.toFixed(2) + "%";
+}
+
+function PriceBar({
+  value,
+  total,
+  below = 0,
+  start = false,
+}: {
+  value: number;
+  total: number;
+  below?: number;
+  start?: boolean;
+}) {
+  if (!total) return null;
+  return (
+    <div className="tt-bar" aria-hidden>
+      <i
+        style={{
+          width: (100 * value) / total + "%",
+          background: start ? "var(--green)" : "var(--red)",
+        }}
+      />
+      {below > 0 && (
+        <i
+          style={{
+            width: (100 * below) / total + "%",
+            background: "var(--amber)",
+          }}
+        />
+      )}
+    </div>
+  );
+}
+
+function DrawdownLine({
+  d,
+  before,
+  live,
+  onStock,
+}: Actions & {
+  d: Drawdown;
+  before: HistoryDay;
+  live: boolean;
+}) {
+  const x = d.members?.[0];
+  return (
+    <div className="tt-price">
+      <div className="tt-stat">
+        <strong>{stamp(d.base_date)} 封板股</strong>
+        {d.valid > 0 && (
+          <b data-tint={d.down ? "green" : undefined}>
+            {d.down}/{d.valid} 只{live ? "暂跌" : "下跌"}
+          </b>
+        )}
+        {d.high_valid > 0 && (
+          <span>
+            原高 {d.high_down}/{d.high_valid} 只跌
+          </span>
+        )}
+        {d.valid < before.sealed && (
+          <b data-tint="amber">
+            {d.valid ? "另 " : ""}
+            {before.sealed - d.valid} 只报价待核
+          </b>
+        )}
+      </div>
+      <PriceBar value={d.down} total={d.valid} start />
+      {x && (
+        <div className="tt-stat">
+          <MemberName member={x} onStock={onStock} />
+          <span>
+            {x.base_price.toFixed(2)} → {x.price.toFixed(2)} 元
+          </span>
+          <b data-tint="green">{priceMove(x.price, x.base_price)}</b>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function boardVerdict(
+  e: Divergence,
+  j: number,
+  prevDay: HistoryDay,
+  now: HistoryDay,
+) {
+  const c = e.checks[j];
+  if (c.repair?.other == null) return "封板面待核";
+  if (c.state === "pending") return "盘中暂看";
+  const ok = qualified(now);
+  if (!j || e.checks[0].repair?.other == null)
+    return ok ? "封板面达标" : "封板面未达标";
+  if (qualified(prevDay)) return ok ? "两次均达标" : "达标后回落";
+  return ok ? "本次才达标" : "两次均未达标";
+}
+
+function RepairLine({
+  d,
+  e,
+  j,
+  prevDay,
+  now,
+}: {
+  d: Drawdown;
+  e: Divergence;
+  j: number;
+  prevDay: HistoryDay;
+  now: HistoryDay;
+}) {
+  const check = e.checks[j],
+    r = check.repair!;
+  const x = d.members?.[0];
+  const sample = x && recoveryState(x, e, j);
+  const price = sample?.price ?? null;
+  const missing = d.down - r.valid;
+  const live = check.state === "pending";
+  const before = e.checks[j - 1]?.repair;
+  const gap = before ? before.back - (r.held ?? 0) - (r.lost ?? 0) : 0;
+  return (
+    <>
+      <div className="tt-stat tt-gate">
+        <b
+          data-tint={
+            live || r.other === null
+              ? "amber"
+              : qualified(now)
+                ? "cyan"
+                : undefined
+          }
+        >
+          {boardVerdict(e, j, prevDay, now)}
+        </b>
+        {r.other !== null && (
+          <span>
+            {level(now)}
+            {now.highest >= 3 && " · 最高层外晋级 " + r.other + " 只"}
+          </span>
+        )}
+      </div>
+      {d.down > 0 && (
+        <div className="tt-price">
+          <div className="tt-stat">
+            {r.valid > 0 && (
+              <>
+                <strong>
+                  {live ? "暂时收复" : "收复"}{" "}
+                  <b data-tint={r.back ? "red" : "green"}>
+                    {r.back}/{r.valid}
+                  </b>{" "}
+                  只
+                </strong>
+                {r.up_below > 0 && <span>上涨未收复 {r.up_below} 只</span>}
+              </>
+            )}
+            {missing > 0 && (
+              <b data-tint="amber">
+                {r.valid ? "另 " : "下跌股 "}
+                {missing} 只价格待核
+              </b>
+            )}
+          </div>
+          <PriceBar total={r.valid} value={r.back} below={r.up_below} />
+          {before && (before.back > 0 || r.back > 0) && (
+            <div className="tt-stat">
+              {before.back > 0 && (
+                <>
+                  <span>守住 {r.held}</span>
+                  <b data-tint={r.lost ? "green" : undefined}>再失 {r.lost}</b>
+                </>
+              )}
+              {gap > 0 && <span>上次收复中 {gap} 只待核</span>}
+              {r.back > r.held! && (
+                <b data-tint="red">本次收复 {r.back - r.held!}</b>
+              )}
+            </div>
+          )}
+          {x && (
+            <div className="tt-stat">
+              <span>
+                {x.name}{" "}
+                {price !== null && (
+                  <b data-tint={sample?.tint}>{sample?.note}</b>
+                )}
+              </span>
+              {price === null ? (
+                <span>价格待核</span>
+              ) : (
+                <>
+                  <span>{price.toFixed(2)} 元</span>
+                  <span>
+                    较 {stamp(d.base_date)}{" "}
+                    <b
+                      data-tint={
+                        price < x.base_price
+                          ? "green"
+                          : price > x.base_price
+                            ? "red"
+                            : undefined
+                      }
+                    >
+                      {priceMove(price, x.base_price)}
+                    </b>
+                  </span>
+                </>
+              )}
+            </div>
+          )}
+        </div>
+      )}
+    </>
+  );
+}
+
 function Origin({
   e,
+  drawdown,
   day,
   before,
   live,
   onStock,
 }: Actions & {
   e: Divergence;
+  drawdown: Drawdown | null;
   day: HistoryDay;
   before: HistoryDay;
   live: boolean;
@@ -163,6 +386,14 @@ function Origin({
             </p>
           )}
           {e.kind === "split" && <p>并列股中有人晋级，不算低位卡位。</p>}
+          {drawdown && (
+            <DrawdownLine
+              d={drawdown}
+              before={before}
+              live={live}
+              onStock={onStock}
+            />
+          )}
         </>
       )}
     </div>
@@ -222,8 +453,19 @@ function Check({
   c,
   day,
   j,
+  drawdown,
+  prevDay,
+  now,
   onStock,
-}: Actions & { e: Divergence; c: Follow; day: HistoryDay; j: number }) {
+}: Actions & {
+  e: Divergence;
+  c: Follow;
+  day: HistoryDay;
+  j: number;
+  drawdown: Drawdown | null;
+  prevDay: HistoryDay;
+  now: HistoryDay;
+}) {
   const high = highCount(day);
   const through =
     c.state === "verified" &&
@@ -307,7 +549,109 @@ function Check({
           prior={e.checks[j - 1]?.recovery}
         />
       )}
+      {drawdown && (
+        <RepairLine d={drawdown} e={e} j={j} prevDay={prevDay} now={now} />
+      )}
     </div>
+  );
+}
+
+type Loser = NonNullable<Drawdown["members"]>[number];
+
+function recoveryState(x: Loser, e: Divergence, j: number) {
+  const price = e.checks[j].repair?.prices?.[x.instrument_id];
+  if (price == null) return { price: null, note: "价格待核", tint: "amber" };
+  const prior = e.checks[j - 1]?.repair?.prices?.[x.instrument_id] ?? x.price;
+  if (price >= x.base_price)
+    return {
+      price,
+      note: prior >= x.base_price ? "守住" : "收复",
+      tint: "red",
+    };
+  if (prior >= x.base_price) return { price, note: "再失", tint: "green" };
+  return price > prior
+    ? { price, note: "上涨未收复", tint: "amber" }
+    : { price, note: "未收复", tint: "green" };
+}
+
+function RepairRoster({
+  e,
+  d,
+  live,
+  onStock,
+}: Actions & { e: Divergence; d: Drawdown; live: boolean }) {
+  const members = d.members;
+  if (d.down < 2) return null;
+  if (!members) return <p>仅列汇总，本档未附完整下跌名单。</p>;
+  const last = e.checks.at(-1);
+  const sole =
+    last?.repair?.back === 1 &&
+    members.find(
+      (x) => (last.repair?.prices?.[x.instrument_id] ?? 0) >= x.base_price,
+    );
+  const dates = [
+    stamp(d.base_date) + " 基准",
+    stamp(e.date) + (live ? " 盘中" : " 分歧"),
+    ...e.checks.map(
+      (c) => stamp(c.date) + (c.state === "pending" ? " 盘中" : " 收盘"),
+    ),
+  ];
+  return (
+    <details className="tt-roster">
+      <summary>
+        <ChevronDown size={13} aria-hidden />
+        <span>核对 {d.down} 只下跌股</span>
+        {sole && (
+          <span>
+            {last?.state === "pending" ? "暂时收复" : "收复"} · {sole.name}
+          </span>
+        )}
+      </summary>
+      <div
+        className="tt-scroll"
+        role="region"
+        aria-label={stamp(e.date) + " 下跌股逐日价格，单位元"}
+        tabIndex={0}
+      >
+        <table>
+          <thead>
+            <tr>
+              <th scope="col">原封板股 · 价格（元）</th>
+              {dates.map((k) => (
+                <th scope="col" key={k}>
+                  {k}
+                </th>
+              ))}
+            </tr>
+          </thead>
+          <tbody>
+            {members.map((x) => (
+              <tr key={x.instrument_id}>
+                <th scope="row">
+                  <MemberName member={x} onStock={onStock} />
+                  <span>
+                    {x.branch} · {board(x.height)}
+                  </span>
+                </th>
+                <td data-stamp={dates[0]}>{x.base_price.toFixed(2)}</td>
+                <td data-stamp={dates[1]}>
+                  {x.price.toFixed(2)}{" "}
+                  <b data-tint="green">{priceMove(x.price, x.base_price)}</b>
+                </td>
+                {e.checks.map((c, j) => {
+                  const { price, note, tint } = recoveryState(x, e, j);
+                  return (
+                    <td data-stamp={dates[j + 2]} key={c.date}>
+                      {price?.toFixed(2)} <b data-tint={tint}>{note}</b>
+                    </td>
+                  );
+                })}
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </details>
   );
 }
 
@@ -320,62 +664,100 @@ function DivergenceRow({
   const i = history.points.findIndex((p) => p.date === e.date);
   const day = item.days[i],
     live = history.points[i].slot !== "close";
+  const drawdown = boundDrawdown(e, item, history.points);
   const peers = day.sealed - highCount(day);
   const first = e.checks[0];
   const ended = first?.state === "verified" && !first.high && !first.peers;
   return (
-    <li className="tt-row">
-      <Origin
-        e={e}
-        day={day}
-        before={item.days[i - 1]}
-        live={live}
-        onStock={onStock}
-      />
-      {e.checks.map((c, j) => (
-        <Check key={c.date} e={e} c={c} day={day} j={j} onStock={onStock} />
-      ))}
-      {e.kind !== "unknown" &&
-        !ended &&
-        e.checks.length < 2 &&
-        e.checks.at(-1)?.state !== "pending" &&
-        e.checks.at(-1)?.state !== "unknown" && (
-          <div className="tt-cell tt-next">
-            <span>
-              <Clock3 size={14} aria-hidden />
-              {live
-                ? "收盘再核"
-                : e.checks.length
-                  ? "再看一个收盘"
-                  : "下一收盘"}
-            </span>
-            <p>
-              {live
-                ? "先核实高标能否封住，再固定名单。"
-                : first?.state === "verified"
-                  ? "固定原名单，只核对继续晋级的 " +
-                    (first.high + first.peers) +
-                    " 只。"
-                  : !day.sealed
-                    ? "原名单为空，后续新封单独看。"
-                    : e.kind === "gap"
-                      ? "核对这 " + peers + " 只里还有谁晋级。"
-                      : e.kind === "within"
-                        ? "核换高股能否续板、同支有没有晋级，再谈卡位。"
-                        : peers
-                          ? "看高标能否续板，再查其余 " +
-                            peers +
-                            " 只里有谁同支晋级。"
-                          : "这档只有高标，新增首板另计。"}
-            </p>
-          </div>
-        )}
+    <li className="tt-episode">
+      <div className="tt-row">
+        <Origin
+          e={e}
+          day={day}
+          before={item.days[i - 1]}
+          drawdown={drawdown}
+          live={live}
+          onStock={onStock}
+        />
+        {e.checks.map((c, j) => (
+          <Check
+            key={c.date}
+            e={e}
+            c={c}
+            day={day}
+            j={j}
+            drawdown={drawdown}
+            prevDay={item.days[i + j]}
+            now={item.days[i + j + 1]}
+            onStock={onStock}
+          />
+        ))}
+        {e.kind !== "unknown" &&
+          (!ended || !!drawdown?.down) &&
+          e.checks.length < 2 &&
+          e.checks.at(-1)?.state !== "pending" &&
+          e.checks.at(-1)?.state !== "unknown" && (
+            <div className="tt-cell tt-next">
+              <span>
+                <Clock3 size={14} aria-hidden />
+                {live
+                  ? "收盘再核"
+                  : e.checks.length
+                    ? "再看一个收盘"
+                    : "下一收盘"}
+              </span>
+              <p>
+                {live
+                  ? "先核实高标能否封住，再固定名单。"
+                  : drawdown?.down
+                    ? first
+                      ? "再看这批下跌股中，谁能守住或重新收复分歧前收盘价。"
+                      : "再看这批下跌股能否回到 " +
+                        stamp(drawdown.base_date) +
+                        " 收盘价，同时核对封板家数和高度。"
+                    : first?.state === "verified"
+                      ? "固定原名单，只核对继续晋级的 " +
+                        (first.high + first.peers) +
+                        " 只。"
+                      : !day.sealed
+                        ? "原名单为空，后续新封单独看。"
+                        : e.kind === "gap"
+                          ? "核对这 " + peers + " 只里还有谁晋级。"
+                          : e.kind === "within"
+                            ? "核换高股能否续板、同支有没有晋级，再谈卡位。"
+                            : peers
+                              ? "看高标能否续板，再查其余 " +
+                                peers +
+                                " 只里有谁同支晋级。"
+                              : "这档只有高标，新增首板另计。"}
+              </p>
+            </div>
+          )}
+      </div>
+      {drawdown && (
+        <RepairRoster e={e} d={drawdown} live={live} onStock={onStock} />
+      )}
     </li>
   );
 }
 
 export function ThemeTransition({ history, item, onStock }: Props & Actions) {
   const data = boundTransition(item, history.points);
+  const anchor = useRef<HTMLDetailsElement>(null);
+  const target =
+    data && typeof window !== "undefined"
+      ? readThemeTarget(data.point.date, data.point.slot, window.location.hash)
+      : null;
+  const linked = target?.panel === "transition" && target.key === data?.key;
+  useEffect(() => {
+    const node = anchor.current;
+    if (!node || !linked) return;
+    node.open = true;
+    const frame = requestAnimationFrame(() =>
+      node.scrollIntoView({ block: "start" }),
+    );
+    return () => cancelAnimationFrame(frame);
+  }, [linked, data?.key, data?.point.snapshot_id]);
   if (!data) return null;
   const [today, prior] = data.events;
   const e =
@@ -387,8 +769,25 @@ export function ThemeTransition({ history, item, onStock }: Props & Actions) {
   const i = history.points.findIndex((p) => p.date === e.date);
   const live = history.points[i].slot !== "close",
     check = e.checks.at(-1);
+  const prices = data.events.map((x) => boundDrawdown(x, item, history.points));
+  const hasPrices = prices.some(Boolean);
+  // Keep the latest follow-up in reach even when today's new divergence is still awaiting a close.
+  const idx = data.events.findIndex(
+    (x, n) => x.checks.length && prices[n]?.down,
+  );
+  const latest = idx >= 0 ? data.events[idx].checks.at(-1) : undefined;
+  const result = latest?.repair;
+  const current = prices[data.events.indexOf(e)];
   return (
-    <details className="tt tt-local">
+    <details
+      className="tt tt-local"
+      key={data.key + "|" + data.point.snapshot_id}
+      ref={anchor}
+      onToggle={(event) => {
+        if (linked && !event.currentTarget.open)
+          setLinkedTheme(data.point.date, data.point.slot, true, data.key);
+      }}
+    >
       <summary>
         <span className="tt-title">
           <GitFork size={16} aria-hidden />
@@ -411,6 +810,28 @@ export function ThemeTransition({ history, item, onStock }: Props & Actions) {
                     : "待下一收盘"}
             </span>
           )}
+          {result ? (
+            <span className="tt-summary-price">
+              {stamp(data.events[idx].date)} 下跌股{" "}
+              {result.valid ? (
+                <b data-tint={result.back ? "red" : "green"}>
+                  {latest?.state === "pending" ? "暂时收复" : "收复"}{" "}
+                  {result.back}/{result.valid} 只
+                  {result.valid < prices[idx]!.down ? " · 部分待核" : ""}
+                </b>
+              ) : (
+                <b data-tint="amber">价格待核</b>
+              )}
+            </span>
+          ) : (
+            current &&
+            current.valid > 0 && (
+              <span>
+                原封板股 {current.down}/{current.valid} 只
+                {live ? "暂跌" : "下跌"}
+              </span>
+            )
+          )}
           {check?.recovery?.examples.length ? (
             <b data-tint="cyan">
               {check.recovery.examples[0].name}{" "}
@@ -421,7 +842,7 @@ export function ThemeTransition({ history, item, onStock }: Props & Actions) {
           ) : null}
         </span>
         <span className="tt-action">
-          <span>看接力</span>
+          <span>{hasPrices ? "看修复" : "看接力"}</span>
           <span>收起</span>
           <ChevronDown size={15} aria-hidden />
         </span>
@@ -438,7 +859,9 @@ export function ThemeTransition({ history, item, onStock }: Props & Actions) {
         ))}
       </ol>
       <p className="tt-foot">
-        分歧日三板及以上最高层记为高标。固定当日封板名单，只核同股同支连续晋级。跟进股与仍晋级的高标比较分支。穿越线索不能单独证明带动。
+        {hasPrices
+          ? "收复指分歧日下跌的原封板股回到分歧前收盘价。按可比股数统计，缺报价或前收口径变化的待核。封板面达标要求至少三只封板且最高至少三板。两次未达标也不能单独认定退潮。"
+          : "分歧日三板及以上最高层记为高标。固定当日封板名单，只核同股同支连续晋级。跟进股与仍晋级的高标比较分支。穿越线索不能单独证明带动。"}
       </p>
     </details>
   );

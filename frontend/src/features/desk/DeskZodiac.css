@@ -1,0 +1,102 @@
+:root[data-layout="desk"] .ui-zodiac .ui-z-list .zodiac-metric {
+  min-width: 56px;
+  white-space: nowrap;
+}
+:root[data-layout="desk"] .ui-zodiac .ui-z-list .elastic {
+  flex-wrap: nowrap;
+}
+:root[data-layout="desk"] .ui-zodiac .ui-z-list .zodiac-memberships {
+  min-width: 182px;
+}
+:root[data-layout="desk"] .ui-zodiac .ui-z-list .ui-z-sort {
+  color: var(--dim);
+  white-space: nowrap;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+}
+:root[data-layout="desk"] .ui-zodiac .ui-z-list .ui-z-sort:is(.active, :hover) {
+  color: var(--blue);
+}
+:root[data-layout="desk"] .ui-zodiac .ui-z-list .star.active {
+  color: var(--accentInk);
+  background: var(--soft);
+}
+:root[data-layout="desk"] .ui-zodiac .ui-z-list td {
+  padding: 10px 12px;
+}
+:root[data-layout="desk"] .ui-zodiac .ui-z-list.z-tight td {
+  padding: 5px 9px;
+  line-height: 1.2;
+  height: auto;
+}
+:root[data-layout="desk"] .ui-zodiac .ui-z-list .s-name b {
+  white-space: nowrap;
+}
+:root[data-layout="desk"] .ui-zodiac .ui-z-list .zodiac-tag {
+  color: var(--type);
+  background: var(--sub);
+  border-color: var(--line);
+  font-size: var(--meta);
+}
+:root[data-layout="desk"] .ui-zodiac .ui-z-list .zodiac-memberships-more {
+  color: var(--blue);
+}
+:root[data-layout="desk"] .ui-zodiac .down {
+  color: var(--dn);
+}
+:root[data-layout="desk"] .ui-zodiac .ui-z-facts {
+  display: grid;
+  grid-template-columns: minmax(88px, 21%) minmax(0, 1fr);
+  gap: 0;
+  line-height: 1.65;
+}
+:root[data-layout="desk"] .ui-zodiac .ui-z-facts > * {
+  padding-block: 10px;
+  border-block-end: 1px solid var(--thin);
+  overflow-wrap: anywhere;
+}
+:root[data-layout="desk"] .ui-zodiac .ui-z-facts > span {
+  font-size: var(--label);
+  color: var(--dim);
+}
+:root[data-layout="desk"] .ui-zodiac .ui-z-facts .link {
+  white-space: normal;
+  display: inline;
+  text-align: left;
+}
+:root[data-layout="desk"] .ui-zodiac .ui-z-raw summary {
+  color: var(--blue);
+  padding-block: 10px;
+}
+:root[data-layout="desk"] .ui-zodiac .ui-z-raw pre {
+  padding: 12px;
+  white-space: pre-wrap;
+  max-height: 365px;
+  overflow: auto;
+  background: var(--sub);
+  font-family: var(--mono);
+  font-size: var(--meta);
+  border-radius: 9px;
+  overflow-wrap: anywhere;
+}
+:root[data-layout="desk"] .ui-zodiac .ui-z-values {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 154px), 1fr));
+  gap: 16px;
+  padding-block: 12px;
+}
+:root[data-layout="desk"] .ui-z-form .searchline {
+  max-width: none;
+  width: 100%;
+}
+:root[data-layout="desk"] .ui-z-form .ui-choice {
+  overflow-wrap: anywhere;
+}
+:root[data-layout="desk"] .ui-zodiac .grow-area {
+  min-width: min(245px, 100%);
+  flex: auto;
+}
+:root[data-layout="desk"] .ui-z-form .report-chunk {
+  overflow-wrap: anywhere;
+}

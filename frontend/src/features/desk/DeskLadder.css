@@ -1,0 +1,283 @@
+/* Keep the prototype's surface, spacing and colour tokens across both themes. */
+:root[data-layout="desk"] .ui-ladder {
+  .ladder-grid {
+    display: grid;
+    grid-template-columns: clamp(268px, 23%, 336px) minmax(0, 1fr);
+    align-items: start;
+    gap: var(--gap);
+    min-width: 0;
+  }
+  .metric-band .numtile {
+    justify-content: flex-start;
+  }
+  .ladder-rail {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: var(--gap);
+  }
+  .ladder-list {
+    min-width: 0;
+    scroll-margin-top: calc(var(--top, 64px) + 16px);
+  }
+  .ladder-rail .cardhead {
+    padding: 12px 15px;
+  }
+  .ladder-rail .cardhead h2 {
+    font-size: 16px;
+  }
+  .ladder-rail .table-more,
+  .ladder-rail .footnote {
+    padding: 8px 15px;
+    font-size: var(--meta);
+  }
+  .ladder-rail .ladder-item {
+    padding-block: 8px;
+  }
+  .ladder-rail .ladder-options {
+    padding: 0 15px 8px;
+  }
+  .ladder-rail .ladder-scale {
+    height: 9px;
+  }
+  .ladder-find {
+    padding: 0 15px 10px;
+  }
+  .ladder-find .searchline {
+    width: 100%;
+  }
+  .ladder-find input {
+    min-width: 0;
+    width: 100%;
+  }
+  .ladder-list .tablebox :is(th, td) {
+    padding-inline: clamp(7px, 0.72vw, 14px);
+  }
+  .ladder-list .tablebox :is(th, td):first-child {
+    padding-left: 16px;
+  }
+  .ladder-list .ladder-stock-table :is(th, td):nth-last-child(2) {
+    width: 33%;
+    min-width: 204px;
+    text-align: left;
+  }
+  .ladder-list .tablebox td {
+    padding-block: 8px;
+  }
+  .ladder-directions .tablebox {
+    max-height: 310px;
+    scroll-padding-top: 38px;
+  }
+  .ladder-directions.expanded .tablebox {
+    max-height: min(55dvh, 550px);
+  }
+  .ladder-directions .tablebox :is(th, td) {
+    padding-inline: 6px;
+  }
+  .ladder-directions .tablebox table {
+    table-layout: fixed;
+  }
+  .ladder-directions .tablebox :is(th, td):first-child {
+    padding-left: 15px;
+    white-space: normal;
+  }
+  .ladder-directions .tablebox :is(th, td):nth-child(2) {
+    width: 4.5rem;
+  }
+  .ladder-directions .tablebox :is(th, td):last-child {
+    padding-right: 15px;
+    width: 5.6rem;
+  }
+  .ladder-directions .tablebox td {
+    height: 39px;
+    font-size: var(--label);
+  }
+  .ladder-directions
+    .tablebox
+    tr:has(.ladder-direction[aria-pressed="true"])
+    td {
+    background: var(--soft);
+    color: var(--accentInk);
+  }
+  .ladder-directions .tablebox tbody tr {
+    position: relative;
+  }
+  .ladder-direction::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    cursor: pointer;
+  }
+  .ladder-direction {
+    display: flex;
+    white-space: normal;
+    align-items: center;
+    text-align: left;
+    width: 100%;
+    overflow-wrap: anywhere;
+    padding-block: 4px;
+  }
+  .ladder-direction:hover {
+    color: var(--accentInk);
+    text-decoration: underline;
+    text-underline-offset: 3px;
+  }
+  .ladder-labels {
+    display: grid;
+    gap: 4px;
+    white-space: normal;
+    line-height: 1.5;
+    text-align: left;
+  }
+  .ladder-chips {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 4px;
+  }
+  .ladder-chips .tag {
+    white-space: normal;
+    text-align: left;
+    padding: 2px 6px;
+    font-size: var(--meta);
+    overflow-wrap: anywhere;
+  }
+  .ladder-chips .ladder-concept {
+    background: var(--blueBg);
+    color: var(--blue);
+  }
+  .ladder-chips button:not(.icon) {
+    min-height: 22px;
+  }
+  .ladder-chips .link {
+    font-size: var(--meta);
+    padding: 0 3px;
+  }
+  .ladder-chips .tag:is(button):is(:hover, [aria-pressed="true"]) {
+    box-shadow: inset 0 0 0 1px currentColor;
+  }
+  .ladder-reason,
+  .ladder-evidence small {
+    font-size: var(--meta);
+    color: var(--dim);
+  }
+  .ladder-evidence {
+    display: inline-flex;
+    flex-direction: column;
+    align-items: flex-end;
+    gap: 3px;
+  }
+  .ladder-evidence:hover small {
+    color: var(--blue);
+  }
+  .ladder-focus {
+    padding: 0 16px 14px;
+    display: grid;
+    gap: 9px;
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .ladder-focus .pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+  }
+  .ladder-focus .tag:hover {
+    color: var(--accentInk);
+  }
+  .ladder-touch {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .ladder-touch-overview {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 4px 18px;
+    color: var(--dim);
+    font-size: var(--label);
+  }
+  .ladder-touch-overview b {
+    color: var(--ink);
+    font-variant-numeric: tabular-nums;
+    margin-left: 5px;
+  }
+  .ladder-broken {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0 12px;
+    font-size: var(--meta);
+    color: var(--dim);
+  }
+  .ladder-broken .link {
+    font-size: var(--meta);
+    min-height: 24px;
+  }
+  .ladder-samples .copy-stock-code-value {
+    display: none;
+  }
+  .ladder-samples {
+    margin-top: 8px;
+    border: 1px solid var(--thin);
+    border-radius: var(--r);
+    overflow: hidden;
+  }
+}
+@media (max-width: 1180px) {
+  :root[data-layout="desk"] .ui-ladder {
+    .ladder-grid {
+      grid-template-columns: minmax(0, 1fr);
+    }
+    .ladder-rail {
+      grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr);
+      align-items: start;
+    }
+    .ladder-directions:not(.expanded) .tablebox {
+      max-height: 193px;
+    }
+  }
+}
+@media (max-width: 720px) {
+  :root[data-layout="desk"] .ui-ladder {
+    .ladder-rail {
+      grid-template-columns: minmax(0, 1fr);
+    }
+    .ladder-rail .ladder-options {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 5px;
+    }
+    .ladder-rail .ladder-item {
+      padding: 5px 8px;
+      width: auto;
+      gap: 6px;
+      border: 1px solid var(--thin);
+      border-radius: 7px;
+    }
+    .ladder-rail .ladder-item.pick {
+      background: var(--soft);
+      color: var(--accentInk);
+    }
+    .ladder-rail .ladder-item :is(b, .num) {
+      width: auto;
+    }
+    .ladder-rail .ladder-scale,
+    .ladder-rail [data-desk-section="连板分布"] .footnote {
+      display: none;
+    }
+    .ladder-rail .ladder-directions .cardhead {
+      padding-block: 8px;
+    }
+    .ladder-directions:not(.expanded) .tablebox {
+      max-height: 145px;
+    }
+    .ladder-directions:not(.expanded) .tablebox td {
+      height: 35px;
+    }
+    .ladder-directions:not(.expanded) .footnote {
+      border-top: 1px solid var(--thin);
+    }
+    .ladder-list .tablebox :is(th, td):first-child {
+      padding-left: 12px;
+    }
+  }
+}

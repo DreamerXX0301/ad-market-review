@@ -1,3 +1,6 @@
+import DeskClose from "../desk/DeskClose";
+import { closeLedger } from "../desk/mainlineEvidence";
+import { inDesk } from "../desk/navigation";
 import type { ThemeData } from "./ReviewThemes";
 import { useState, useEffect } from "react";
 import {
@@ -24,6 +27,7 @@ import ReviewForecast, { type ReviewForecastData } from "./ReviewForecast";
 import type { ReviewHeightData } from "./ReviewHeight";
 import type { CloseStocks } from "./ReviewStock";
 import ReviewTabs from "./ReviewTabs";
+import { useReviewChapter } from "./reviewNavigation";
 import ReviewThemes, { boundThemes } from "./ReviewThemes";
 import ThemeSummary from "./ThemeSummary";
 import "./MainlineReview.css";
@@ -45,7 +49,7 @@ type Scope = {
   topicLink?: (row: Position, at: ClosePoint) => React.ReactNode;
 };
 type Unverified = { state: "unknown"; unverified: true; reason: string };
-type Review = {
+export type Review = {
   version: "mainline-review-v1";
   date: string;
   slot: "close";
@@ -100,7 +104,7 @@ export function ReviewContent({
   reload,
   loading,
 }: Scope & { data: Review; reload?: () => void; loading?: boolean }) {
-  const [chapter, setChapter] = useState<Chapter>("focus");
+  const [chapter, setChapter, theme] = useReviewChapter<Chapter>(date, "close");
   const { point } = data;
   const mismatch =
     data.version !== "mainline-review-v1" ||
@@ -128,13 +132,7 @@ export function ReviewContent({
       </div>
     );
   }
-  const ledger =
-    data.ledger &&
-    !("unverified" in data.ledger) &&
-    data.ledger.today?.date === date &&
-    data.ledger.today.snapshot_id === snapshotId
-      ? data.ledger
-      : undefined;
+  const ledger = closeLedger(data);
   const stocks = {
     quotes: data.close_stocks,
     onStock: onStock && ((code: string) => onStock(code, point)),
@@ -161,6 +159,7 @@ export function ReviewContent({
             <ReviewThemes
               data={data.themes}
               point={point}
+              initialTheme={theme}
               onStock={stocks.onStock}
             />
           ) : (
@@ -180,15 +179,27 @@ export function ReviewContent({
             />
           ))}
         {chapter === "ledger" &&
-          panel(data.ledger, (value) => (
-            <ReviewLedger data={value} {...stocks} />
-          ))}
+          panel(data.ledger, () =>
+            ledger ? (
+              <ReviewLedger data={ledger} {...stocks} />
+            ) : (
+              <p className="review-panel-empty">
+                昨日判断与所选收盘时点不一致。
+              </p>
+            ),
+          )}
         {chapter === "rotation" &&
           panel(data.rotation, (value) => (
             <ReviewRotation data={value} {...stocks} />
           ))}
         {chapter === "learning" &&
-          panel(data.learning, (value) => <ReviewLearning data={value} />)}
+          panel(data.learning, (value) =>
+            value.as_of === date ? (
+              <ReviewLearning data={value} />
+            ) : (
+              <p className="review-panel-empty">规则样本与所选日期不一致。</p>
+            ),
+          )}
         {chapter === "forecast" && (
           <ReviewForecast data={data.forecast} date={date} />
         )}
@@ -243,18 +254,35 @@ function ReadReview(scope: Scope) {
   return (
     <div className="cycle-review-body">
       {!error && data ? (
-        <ReviewContent
-          {...scope}
-          data={data}
-          reload={reload}
-          loading={loading}
-        />
+        inDesk() ? (
+          <DeskClose
+            linked
+            data={data}
+            date={scope.date}
+            snapshotId={scope.snapshotId}
+            archive={scope.archive}
+            onStock={
+              scope.onStock && data.point
+                ? (code) => scope.onStock?.(code, data.point!)
+                : undefined
+            }
+            reload={reload}
+            loading={loading}
+          />
+        ) : (
+          <ReviewContent
+            {...scope}
+            data={data}
+            reload={reload}
+            loading={loading}
+          />
+        )
       ) : (
         <div className="cycle-review-toolbar">
           {error ? (
             <p role="alert">{error}</p>
           ) : (
-            <p role="status">正在核对收盘留档…</p>
+            <p role="status">正在核对收盘留档和题材记录…</p>
           )}
           {scope.archive}
         </div>

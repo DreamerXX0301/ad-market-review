@@ -12,6 +12,7 @@ import {
   groupFirstPositive,
   knownNumber,
   manualStatus,
+  sessionCadence,
   manualEvidenceTime,
   manualTime,
   memberInGroup,
@@ -283,7 +284,7 @@ export function ManualMembers({
   );
 }
 
-function observedLevelReading(
+export function observedLevelReading(
   observation: ManualObservedLevels,
   point: "本档" | "收盘",
   reportMissing = true,
@@ -583,13 +584,14 @@ export function ManualIntraday({
         )}
       </div>
       {!due.length && (
-        <ManualState title="暂无5分钟档案" reason={session.reason} />
+        <ManualState title="暂无盘中档案" reason={session.reason} />
       )}
       {!!due.length && (
         <details className="core-reading-raw">
           <summary>
             <ChevronRight size={14} />
-            5分钟原档 · {due.length} 档有采集状态
+            {sessionCadence(session.slots).replace(" ", "")}原档 · {due.length}{" "}
+            档有采集状态
           </summary>
           <div className="manual-core-archives">{renderSlots(latestFirst)}</div>
         </details>
@@ -611,7 +613,7 @@ function groupMatch(id: string | null, group: ManualGroupSelection) {
   );
 }
 
-const stageNames: Record<string, string> = {
+export const stageNames: Record<string, string> = {
   early_candidate: "初期候选",
   initial: "初期候选",
   adjustment_watch: "调整观察",
@@ -624,13 +626,13 @@ const stageNames: Record<string, string> = {
   breakout_confirmed: "突破已核",
   diffusion_confirmed: "扩散已核",
 };
-const basisName = (basis?: string) =>
+export const basisName = (basis?: string) =>
   basis === "official_close"
     ? "正式收盘"
     : basis === "last_sample"
       ? "盘中留样"
       : "口径待核";
-function priceLevel(label: string, level: ManualItem["support"]) {
+export function priceLevel(label: string, level: ManualItem["support"]) {
   if (!level) return null;
   const sides: Record<string, string> = {
     above: "在参照上方",
@@ -651,14 +653,14 @@ function priceLevel(label: string, level: ManualItem["support"]) {
   );
 }
 
-const intradayBoards: Record<string, string> = {
+export const intradayBoards: Record<string, string> = {
   sealed: "盘中封板",
   resealed: "盘中回封",
   broken: "盘中炸板",
   limit_down: "盘中跌停",
 };
 
-const closeBoards: Record<string, string> = {
+export const closeBoards: Record<string, string> = {
   sealed: "收盘涨停",
   limit_up: "收盘涨停",
   limit_down: "收盘跌停",

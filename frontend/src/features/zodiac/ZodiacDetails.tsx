@@ -1,3 +1,5 @@
+import DeskZodiacDetail from "../desk/DeskZodiacDetail";
+import { inDesk } from "../desk/navigation";
 import { useState } from "react";
 import {
   ArrowUpRight,
@@ -58,6 +60,26 @@ export default function ZodiacDetails({
   ];
   const shown = groupKeys[group].filter((k) => k !== "current_topics");
   const events: Row[] = result.data?.retained_events || [];
+  if (inDesk())
+    return (
+      <DeskZodiacDetail
+        {...{
+          result,
+          row,
+          events,
+          onStock,
+          onClose,
+          onEdit,
+          onVerify,
+          period,
+          setPeriod,
+          group,
+          setGroup,
+          technical,
+          shown,
+        }}
+      />
+    );
   return (
     <Modal title="个股观察" onClose={onClose} wide>
       <div className="zodiac-detail">

@@ -1,3 +1,5 @@
+import DeskCore from "../desk/DeskCore";
+import { inDesk } from "../desk/navigation";
 import { useEffect, useRef, useState } from "react";
 import {
   ArrowLeft,
@@ -15,7 +17,7 @@ import { lazyView } from "../../components/LazyView";
 import MarketDatePicker from "../../components/MarketDatePicker";
 import { createStockNavigation } from "../../components/stockNavigation";
 import { ErrorBox, Loading } from "../../components/UI";
-import { useApi, usePageActive } from "../../lib/api";
+import { api, useApi, usePageActive } from "../../lib/api";
 import { CoreAlertReader } from "./CoreAlertFeed";
 import { corePublishedChartDate } from "./coreObservationNavigation";
 import { useCoreReadingNavigation } from "./coreReadingNavigation";
@@ -37,6 +39,7 @@ import {
   groupSelectionKey,
   groupFirstPositive,
   latestManualSlot,
+  sessionCadence,
   manualDayPath,
   manualSettingsPath,
   manualStatus,
@@ -64,7 +67,7 @@ const tabs = [
   { id: "close", label: "盘后总结" },
   { id: "auction", label: "核心竞价" },
 ] as const;
-type Section = (typeof tabs)[number]["id"];
+type Section = (typeof tabs)[number]["id"] | "settings" | "suggestions";
 
 type Props = {
   date: string;
@@ -78,7 +81,7 @@ type Props = {
 
 const all: ManualGroupSelection = { kind: "all" };
 
-export default function ManualCoreObservation({
+function useManualWorkspace({
   date,
   defaultDate,
   fixedDate,
@@ -95,7 +98,9 @@ export default function ManualCoreObservation({
   const historical = !!today && date < today;
   const isToday = today === date;
   const sessionRead = useApi<ManualSession>(
-    alertPage ? null : manualDayPath("session", date),
+    alertPage
+      ? null
+      : manualDayPath("session", date) + (inDesk() ? "&compact=true" : ""),
   );
   const settingsRead = useApi<ManualSettings>(
     alertPage ? null : manualSettingsPath,
@@ -128,7 +133,7 @@ export default function ManualCoreObservation({
       )
     : sessionGroups;
   const groups = editing
-    ? pool?.groups || []
+    ? [...(pool?.groups || []), ...sessionGroups.filter((g) => g.automatic)]
     : isToday
       ? [
           ...frozenGroups,
@@ -163,9 +168,37 @@ export default function ManualCoreObservation({
       });
     }
   }
+  // 自动名单仅有当日留档。编辑始终使用独立手动池的原分组、版本和代码。
+  const hotMembers = new Map(
+    (session?.items || [])
+      .filter((r) => r.hot)
+      .map((r) => [r.instrument_id, r]),
+  );
+  const manualIds = new Set(pool?.items.map((r) => r.instrument_id));
+  const currentMembers = [
+    ...(pool?.items || []).map((r) => ({
+      ...r,
+      group_ids: [
+        ...r.group_ids,
+        ...(hotMembers.get(r.instrument_id)?.group_ids || []).filter((id) =>
+          sessionGroups.some((g) => g.automatic && g.id === id),
+        ),
+      ],
+    })),
+    ...Array.from(hotMembers.values())
+      .filter((r) => !manualIds.has(r.instrument_id))
+      .map((r) => ({
+        ...r,
+        group_ids: r.group_ids.filter((id) =>
+          sessionGroups.some((g) => g.automatic && g.id === id),
+        ),
+      })),
+  ];
   const source =
     (editing
-      ? pool?.items
+      ? inDesk()
+        ? currentMembers
+        : pool?.items
       : auctionView
         ? Array.from(auctionMembers.values())
         : session?.items) || [];
@@ -173,7 +206,11 @@ export default function ManualCoreObservation({
   const scopedFirst =
     session && group.kind !== "all" ? groupFirstPositive(session, group) : null;
   const records = (session?.items || [])
-    .filter((member) => memberInGroup(member, group))
+    .filter((member) =>
+      editing && inDesk()
+        ? members.some((m) => m.instrument_id === member.instrument_id)
+        : memberInGroup(member, group),
+    )
     .map((member) =>
       scopedFirst
         ? {
@@ -202,16 +239,77 @@ export default function ManualCoreObservation({
   const refreshPool = poolRead.reload;
   const refreshSettings = settingsRead.reload;
 
+  const minuteMode =
+    isToday && settings?.sampling_enabled && settings.interval_minutes === 1;
+  useEffect(() => {
+    if (
+      !active ||
+      !minuteMode ||
+      alertPage ||
+      chart ||
+      dialog ||
+      editor ||
+      section === "settings"
+    )
+      return;
+    let seen = "";
+    let timer = 0;
+    const abort = new AbortController();
+    const check = async () => {
+      if (abort.signal.aborted) return;
+      let delay = 4_000;
+      try {
+        if (document.visibilityState !== "visible") return;
+        const reply = await api<{
+          date: string;
+          version: string;
+          settings_revision: number;
+        }>(
+          "/core-observation/manual-session-revision?date=" +
+            encodeURIComponent(date),
+          { signal: abort.signal },
+        );
+        if (abort.signal.aborted || reply.date !== date) return;
+        if (reply.settings_revision !== settings?.revision) refreshSettings();
+        if (seen && seen !== reply.version) refreshSession();
+        seen = reply.version;
+      } catch {
+        delay = 30_000;
+        if (!abort.signal.aborted) refreshSession();
+      } finally {
+        if (!abort.signal.aborted) timer = window.setTimeout(check, delay);
+      }
+    };
+    void check();
+    return () => {
+      abort.abort();
+      window.clearTimeout(timer);
+    };
+  }, [
+    active,
+    minuteMode,
+    alertPage,
+    chart,
+    dialog,
+    editor,
+    section,
+    date,
+    settings?.revision,
+    refreshSettings,
+    refreshSession,
+  ]);
+
   useEffect(() => {
     if (!active || alertPage || chart || dialog || editor) return;
     const refresh = () => {
       if (document.visibilityState !== "visible") return;
       refreshPool();
-      if (isToday) refreshSession();
+      if (isToday && (!minuteMode || section === "settings")) refreshSession();
     };
     const resume = () => {
       if (document.visibilityState !== "visible") return;
       refreshSettings();
+      if (minuteMode && section !== "settings") refreshSession();
       refresh();
     };
     const timer = window.setInterval(refresh, 30_000);
@@ -225,6 +323,8 @@ export default function ManualCoreObservation({
   }, [
     active,
     isToday,
+    minuteMode,
+    section,
     alertPage,
     chart,
     dialog,
@@ -302,6 +402,113 @@ export default function ManualCoreObservation({
     })),
   ];
 
+  return {
+    active,
+    date,
+    defaultDate,
+    fixedDate,
+    today,
+    dates,
+    poolRead,
+    section,
+    setSection,
+    group,
+    groupName,
+    groups,
+    selection,
+    select,
+    members,
+    source,
+    choices,
+    editing,
+    session,
+    sessionRead,
+    notice,
+    setNotice,
+    chartDate,
+    chart,
+    canChart,
+    chartMembers,
+    activeSlot,
+    refreshSession,
+    refreshPool,
+    refreshSettings,
+    onDate,
+    location,
+    page,
+    root,
+    go,
+    back,
+    alertPage,
+    pool,
+    historical,
+    isToday,
+    settingsRead,
+    settings,
+    editor,
+    setEditor,
+    dialog,
+    setDialog,
+    search,
+    scopedFirst,
+    records,
+    setDay,
+    focusSearch,
+    commitPool,
+    refresh,
+  };
+}
+
+export type ManualWorkspace = ReturnType<typeof useManualWorkspace>;
+export default function ManualCoreObservation(props: Props) {
+  const model = useManualWorkspace(props);
+  if (inDesk() && !model.chart) return <DeskCore model={model} />;
+  const {
+    date,
+    defaultDate,
+    fixedDate,
+    today,
+    dates,
+    poolRead,
+    section,
+    setSection,
+    group,
+    groupName,
+    groups,
+    select,
+    members,
+    choices,
+    editing,
+    session,
+    sessionRead,
+    notice,
+    chartDate,
+    chart,
+    canChart,
+    chartMembers,
+    activeSlot,
+    refreshSession,
+    refreshPool,
+    root,
+    go,
+    back,
+    alertPage,
+    pool,
+    historical,
+    isToday,
+    settingsRead,
+    settings,
+    editor,
+    setEditor,
+    dialog,
+    setDialog,
+    search,
+    records,
+    setDay,
+    focusSearch,
+    commitPool,
+    refresh,
+  } = model;
   return (
     <div ref={root} className="manual-core">
       {alertPage && (
@@ -350,7 +557,7 @@ export default function ManualCoreObservation({
               </span>
             </div>
           </header>
-          {canChart ? (
+          {canChart && chartDate ? (
             <StockReading
               id={chart.symbol}
               asOf={chartDate}
@@ -480,9 +687,9 @@ export default function ManualCoreObservation({
               <span data-live={activeSlot?.status === "running"}>
                 <i />
                 {settings
-                  ? `5分钟${settings.sampling_enabled ? "已开启" : "已关闭"}`
+                  ? `${settings.interval_minutes}分钟${settings.sampling_enabled ? "已开启" : "已关闭"}`
                   : settingsRead.error
-                    ? "5分钟设置读取失败"
+                    ? "盘中设置读取失败"
                     : "正在读取采集设置"}
               </span>
               <span>
@@ -630,7 +837,9 @@ export default function ManualCoreObservation({
                   aria-current={section === tab.id ? "true" : undefined}
                   onClick={() => setSection(tab.id)}
                 >
-                  {tab.label}
+                  {tab.id === "intraday"
+                    ? sessionCadence(session?.slots).replace(" ", "")
+                    : tab.label}
                 </button>
               ))}
             </nav>

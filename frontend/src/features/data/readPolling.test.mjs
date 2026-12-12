@@ -233,16 +233,37 @@ function find(node) {
 }
 find(trackingAst);
 assert.ok(eventPath);
-const path = Function("tab", "strategyId", `return (${eventPath});`);
-assert.equal(path("active", "one"), null);
-assert.equal(path("history", "one"), null);
+const path = Function(
+  "tab",
+  "strategyId",
+  "inDesk",
+  "eventPages",
+  `return (${eventPath});`,
+);
+const useClassic = () => false;
+const useDesk = () => true;
+const inactivePages = {
+  get endpoint() {
+    assert.fail("an inactive alert tab must not use the paged event endpoint");
+  },
+};
+for (const layout of [useClassic, useDesk]) {
+  assert.equal(path("active", "one", layout, inactivePages), null);
+  assert.equal(path("history", "one", layout, inactivePages), null);
+}
 assert.equal(
-  path("alerts", "one"),
+  path("alerts", "one", useClassic, inactivePages),
   "/tracking-events?view=browse&limit=200&strategy_id=one&event_type=alert",
 );
 assert.equal(
-  path("alerts", ""),
+  path("alerts", "", useClassic, inactivePages),
   "/tracking-events?view=browse&limit=200&event_type=alert",
+);
+const pagedEventPath = "/tracking-events?event_type=alert&limit=200&offset=200&view=browse&strategy_id=one&business_date=2026-12-11";
+assert.equal(
+  path("alerts", "one", useDesk, { endpoint: pagedEventPath }),
+  pagedEventPath,
+  "the desk alert tab retains the selected page and business date",
 );
 console.log(
   "data polling and tracking event reads follow the active page and selected tab",

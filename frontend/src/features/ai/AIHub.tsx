@@ -13,6 +13,8 @@ import {
   readAILaunch,
   upgradeChatLocation,
 } from "./aiNavigation";
+import { inDesk } from "../desk/navigation";
+import { useQuestions } from "../desk/aiQuestions";
 import "./AIHub.css";
 
 const AIWorkspace = lazy(() => import("./AIWorkspace"));
@@ -23,8 +25,11 @@ export default function AIHub({ onConfigure }: { onConfigure?: () => void }) {
   const [launch, setLaunch] = useState(() =>
     readAILaunch(window.location.hash),
   );
+  const questions = useQuestions(launch, setLaunch);
+  const desk = inDesk();
+  const incoming = questions.incoming;
   useLayoutEffect(() => {
-    if (!active) return;
+    if (!active || desk) return;
     let frame = 0;
     const schedule = () => {
       cancelAnimationFrame(frame);
@@ -47,7 +52,7 @@ export default function AIHub({ onConfigure }: { onConfigure?: () => void }) {
       observer.disconnect();
       window.removeEventListener("resize", schedule);
     };
-  }, [active]);
+  }, [active, desk]);
   useEffect(() => {
     const followLink = (event: HashChangeEvent) => {
       const hash = new URL(event.newURL).hash;
@@ -61,15 +66,23 @@ export default function AIHub({ onConfigure }: { onConfigure?: () => void }) {
           window.location.hash !== target
         )
           window.history.replaceState(window.history.state, "", target);
+        if (desk) {
+          incoming.current(next);
+          return;
+        }
         setLaunch((current) => (current.key === next.key ? current : next));
       }
     };
     window.addEventListener("hashchange", followLink);
     return () => window.removeEventListener("hashchange", followLink);
-  }, []);
+  }, [desk, incoming]);
   return (
-    <section className="ai-hub-page" aria-label="AI 助手" ref={host}>
-      <div className="ai-hub-workspace">
+    <section
+      className={desk ? "ui-ask-hub" : "ai-hub-page"}
+      aria-label="AI 助手"
+      ref={host}
+    >
+      <div className={desk ? undefined : "ai-hub-workspace"}>
         <Suspense fallback={<Loading />}>
           <AIWorkspace
             key={launch.key}
@@ -79,7 +92,12 @@ export default function AIHub({ onConfigure }: { onConfigure?: () => void }) {
             asOf={launch.asOf}
             marketScope={launch.marketScope}
             newsContext={launch.newsContext}
-            initialQuestion={aiLaunchQuestion(launch)}
+            initialQuestion={
+              desk
+                ? (questions.initial ?? aiLaunchQuestion(launch))
+                : aiLaunchQuestion(launch)
+            }
+            desk={desk ? questions : undefined}
             onConfigure={onConfigure}
             allHistory
             pageRoute="ai"

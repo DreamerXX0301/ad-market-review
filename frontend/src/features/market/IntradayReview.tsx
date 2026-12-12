@@ -14,6 +14,7 @@ import type { DirectionIdentity, Overview, Point } from "./IntradayMainline";
 import ReviewFocus, { type Position } from "./ReviewFocus";
 import ReviewStock from "./ReviewStock";
 import ReviewTabs from "./ReviewTabs";
+import { useReviewChapter } from "./reviewNavigation";
 import ReviewThemes, { boundThemes } from "./ReviewThemes";
 import ThemeSummary from "./ThemeSummary";
 import "./IntradayReview.css";
@@ -78,7 +79,7 @@ function comparison(data: Overview, row: Position) {
   );
 }
 
-function Moves({ data, point, topicLink, onStock }: Context) {
+export function Moves({ data, point, topicLink, onStock }: Context) {
   const last = data.comparison;
   const comparable = last?.state === "available" ? last.point : null;
   const lost =
@@ -200,7 +201,7 @@ const filters = {
 };
 type Filter = keyof typeof filters;
 
-function riskTitle(risk: Risk) {
+export function riskTitle(risk: Risk) {
   const event = risk.event;
   switch (event?.type) {
     case "divergence":
@@ -227,7 +228,7 @@ function riskTitle(risk: Risk) {
 
 const riskPreviewSize = 6;
 
-function Risks({ data, point, topicLink, onStock }: Context) {
+export function Risks({ data, point, topicLink, onStock }: Context) {
   const [filter, setFilter] = useState<Filter>("all");
   const [expanded, setExpanded] = useState(false);
   const risks = data.risks ?? [];
@@ -352,8 +353,11 @@ export default function IntradayReview({
   reload: () => void;
   loading: boolean;
 }) {
-  const [chapter, setChapter] = useState<keyof typeof chapters>("focus");
   const { data, point, topicLink, onStock } = scope;
+  const [chapter, setChapter, theme] = useReviewChapter<keyof typeof chapters>(
+    point.date,
+    point.slot,
+  );
   const { focus, coverage } = data;
   const covered = data.state === "available";
   const slotStocks = data.slot_stocks;
@@ -379,7 +383,12 @@ export default function IntradayReview({
         )}
         {chapter === "themes" &&
           (boundThemes(data.themes, point) ? (
-            <ReviewThemes data={data.themes} point={point} onStock={onStock} />
+            <ReviewThemes
+              data={data.themes}
+              point={point}
+              initialTheme={theme}
+              onStock={onStock}
+            />
           ) : (
             <p className="review-panel-empty" role="status">
               本档缺少匹配的题材证据。

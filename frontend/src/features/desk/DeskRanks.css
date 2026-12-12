@@ -1,0 +1,94 @@
+:root[data-layout="desk"] .ui-ranks .rank-evidence,
+:root[data-layout="desk"] .ui-view .rank-evidence {
+  max-width: 340px;
+  min-width: 145px;
+  justify-content: flex-start;
+  gap: 4px;
+}
+:root[data-layout="desk"] .ui-view .rank-evidence .tag {
+  white-space: normal;
+  text-align: left;
+}
+:root[data-layout="desk"] .ui-ranks .rank-evidence .link {
+  font-size: var(--meta);
+}
+:root[data-layout="desk"] .ui-ranks .stockbtn .s-name {
+  align-items: flex-start;
+  gap: 3px;
+}
+:root[data-layout="desk"] .ui-ranks .cardhead {
+  flex-wrap: wrap;
+  gap: 9px;
+}
+:root[data-layout="desk"] .ui-ranks td.secwave svg {
+  display: block;
+  width: 78px;
+  height: 29px;
+  margin-left: auto;
+}
+:root[data-layout="desk"] .ui-ranks .home-below td {
+  height: 57px;
+}
+:root[data-layout="desk"] .ui-ranks .home-below .watchlist-button {
+  width: 31px;
+  height: 31px;
+  min-height: 31px;
+  padding: 5px;
+  border: 0;
+  background: transparent;
+}
+:root[data-layout="desk"] .ui-ranks .home-below .watchlist-button.selected {
+  color: var(--accentInk);
+  background: var(--soft);
+}
+:root[data-layout="desk"] .ui-ranks .home-below .watchlist-button svg {
+  width: 16px;
+  height: 16px;
+}
+:root[data-layout="desk"] .ui-ranks .home-below .table-more {
+  gap: 8px;
+  flex-wrap: wrap;
+}
+:root[data-layout="desk"] .ui-ranks .home-below a {
+  color: var(--dim);
+}
+:root[data-layout="desk"] .ui-ranks .select {
+  max-width: 100%;
+}
+:root[data-layout="desk"] .ui-ranks .home-last .btn {
+  display: inline-flex;
+}
+:root[data-layout="desk"] .ui-ranks .home-last .snap-sources {
+  white-space: normal;
+  line-height: 1.55;
+  text-align: left;
+}
+:root[data-layout="desk"] .ui-ranks .home-below .row-rank {
+  font-variant-numeric: tabular-nums;
+}
+:root[data-layout="desk"] .ui-ranks .home-below .mini-move {
+  min-width: 72px;
+}
+:root[data-layout="desk"] .ui-ranks .ebeam {
+  text-align: left;
+  align-items: flex-start;
+  flex-direction: column;
+}
+:root[data-layout="desk"] .ui-ranks .ebeam .meta {
+  white-space: normal;
+  line-height: 1.5;
+}
+@media (max-width: 1300px) and (min-width: 981px) {
+  :root[data-layout="desk"] .ui-ranks .home-below .hide-mid {
+    display: none;
+  }
+}
+@media (max-width: 730px) {
+  :root[data-layout="desk"] .ui-ranks .home-below .hide-mid {
+    display: none;
+  }
+  :root[data-layout="desk"] .ui-ranks .home-last .btn {
+    font-size: 12px;
+    padding-inline: 8px;
+  }
+}

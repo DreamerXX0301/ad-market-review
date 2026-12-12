@@ -1,3 +1,5 @@
+import DeskShell from "../features/desk/DeskShell";
+import { inDesk } from "../features/desk/navigation";
 import {
   Activity,
   ArrowLeftRight,
@@ -15,7 +17,6 @@ import {
   Moon,
   Network,
   Newspaper,
-  PanelLeftClose,
   Settings2,
   Search,
   ShieldAlert,
@@ -34,7 +35,6 @@ import MarketDatePicker from "./MarketDatePicker";
 import MarketDateNotice from "./MarketDateNotice";
 import ActiveTaskBanner from "./ActiveTaskBanner";
 import AuthorContact from "./AuthorContact";
-import { Badge } from "./UI";
 import "./Brand.css";
 import "./AppShell.css";
 import LineAlertNotice from "../features/watchlist/LineAlertNotice";
@@ -87,26 +87,7 @@ export const marketRoutes = new Set(navigation[0].items.map((x) => x.id));
 export const routeTitles = Object.fromEntries(
   navigation.flatMap((g) => g.items.map((x) => [x.id, x.name])),
 );
-export default function AppShell({
-  route,
-  marketHref,
-  onNavigate,
-  date,
-  onDate,
-  onResetDate,
-  today,
-  dateFixed,
-  datePublished,
-  dates,
-  dataDate,
-  dataLoading = false,
-  dataError = false,
-  theme,
-  onTheme,
-  onStock,
-  onSector,
-  children,
-}: {
+export type AppShellProps = {
   route: string;
   marketHref: string;
   onNavigate: (route: string) => void;
@@ -120,12 +101,36 @@ export default function AppShell({
   dataDate?: string;
   dataLoading?: boolean;
   dataError?: boolean;
+  version?: string;
+  instanceLabel?: string;
   theme: string;
   onTheme: () => void;
   onStock: (id: string) => void;
   onSector: (row: Row) => void;
   children: ReactNode;
-}) {
+};
+export default function AppShell(props: AppShellProps) {
+  const {
+    route,
+    marketHref,
+    onNavigate,
+    date,
+    onDate,
+    onResetDate,
+    today,
+    dateFixed,
+    datePublished,
+    dates,
+    dataDate,
+    dataLoading = false,
+    dataError = false,
+    theme,
+    onTheme,
+    onStock,
+    onSector,
+    children,
+  } = props;
+
   const mainRef = useRef<HTMLElement>(null);
   const sidebar = useRef<HTMLElement>(null);
   const menuButton = useRef<HTMLButtonElement>(null);
@@ -194,6 +199,14 @@ export default function AppShell({
     setMobileSearchOpen(false);
     searchButton.current?.focus({ preventScroll: true });
   }
+  if (inDesk())
+    return (
+      <DeskShell
+        {...props}
+        mainRef={mainRef}
+        entries={navigation.flatMap((group) => group.items)}
+      />
+    );
   const isMarket = marketRoutes.has(route);
   const workspace = isMarket
     ? "market"

@@ -26,7 +26,7 @@ async function moduleUrl(path) {
     "data:text/javascript;base64," + Buffer.from(source).toString("base64")
   );
 }
-const { YearLimitCountCell, RecentLimitCell } = await import(
+const { LimitCountCell, RecentLimitCell } = await import(
   await moduleUrl(new URL("./MemberHistoryCells.tsx", import.meta.url))
 );
 const render = (component, row) =>
@@ -37,16 +37,16 @@ const unknownZero = {
   limit_up_ytd_coverage: { covered_days: 1, expected_days: 191 },
 };
 const before = JSON.stringify(unknownZero);
-const unknown = render(YearLimitCountCell, unknownZero);
+const unknown = render(LimitCountCell, unknownZero);
 assert.match(unknown, /待核验/);
 assert.match(unknown, /暂无已确认记录/);
 assert.doesNotMatch(unknown, /已确认≥0次/);
 assert.match(
-  render(YearLimitCountCell, { ...unknownZero, limit_up_ytd: 0 }),
+  render(LimitCountCell, { ...unknownZero, limit_up_ytd: 0 }),
   /0 次/,
 );
 assert.match(
-  render(YearLimitCountCell, { ...unknownZero, limit_up_ytd_observed: 3 }),
+  render(LimitCountCell, { ...unknownZero, limit_up_ytd_observed: 3 }),
   /已确认≥3次/,
 );
 assert.equal(JSON.stringify(unknownZero), before);
@@ -65,3 +65,8 @@ assert.match(
 console.log(
   "member history cells: incomplete zero stays unknown, exact zero and positive bounds remain distinct, dated latest proof retains partial label",
 );
+
+const recentMarkup = (row) => renderToStaticMarkup(createElement(LimitCountCell, {row:{...row,limit_up_ytd:9},field:"limit_up_30d"}));
+assert.match(recentMarkup({limit_up_30d:0}), /0 次/);
+assert.match(recentMarkup({limit_up_30d_observed:2,limit_up_30d_coverage:{covered_days:29,expected_days:30}}), /已确认≥2次.*29\/30日/);
+assert.doesNotMatch(recentMarkup({limit_up_30d_observed:0}), /9 次|0 次|≥0次/);

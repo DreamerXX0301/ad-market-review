@@ -751,7 +751,9 @@ def read_events(day=None, limit=200, event_type=None, origin=None, *, scope='rec
                       if complete_day else items)
         rows = _event_today_quotes(connection, day, quote_rows, observed_now_ms, states)
         head = _head(connection)
+        from .recent_limit_reasons import attach_monitor_reasons, retained_basis
         generations = monitor_close_generations(connection, day, head)
+        basis = retained_basis(connection, day) if rows else None
         historical = bool(rows) and day < at.date().isoformat()
         receipt = archive_quote.final_receipt(connection, day, observed_now_ms, [r['instrument_id'] for r in rows]) if historical else None
     if historical:
@@ -763,6 +765,7 @@ def read_events(day=None, limit=200, event_type=None, origin=None, *, scope='rec
                 row['today_quote_reason'] = '所选日期没有可核验的 15:00 末档留存报价'
     closing = read_monitor_close(day, generations, now=at)
     decorated = _decorate([{**row, 'close': close_for_stock(closing, row['instrument_id'])} for row in rows], head)
+    attach_monitor_reasons(decorated, basis, day)
     result.update(close_date=day if closing else None, chart_as_of=head['business_date'] if head else None)
     if complete_day:
         facts = {row['instrument_id']: row for row in decorated}
@@ -935,6 +938,7 @@ def read_view(view='full'):
         universe, counts = _universe(connection, config, day=day, head=head)
         allowed, reason = _preconditions(connection, at)
         worker_alive = _worker_alive(connection, at)
+        verified_session = _verified_calendar(_json(connection, CALENDAR_KEY, {}), day)
         latest = connection.execute('''SELECT * FROM intraday_monitor_batch WHERE trade_date=?
             ORDER BY slot_key DESC LIMIT 1''', (day,)).fetchone()
         states = {row['instrument_id']: dict(row) for row in connection.execute(
@@ -945,7 +949,9 @@ def read_view(view='full'):
         scheduler = _json(connection, STATUS_KEY, {})
         busy = connection.execute("SELECT job_id,kind FROM job WHERE status='running' LIMIT 1").fetchone()
         version = _view_revision(connection, at, config, head, latest, worker_alive, scheduler, busy)
+        from .recent_limit_reasons import attach_monitor_reasons, retained_basis
         generations = monitor_close_generations(connection, day, head) if detailed else ()
+        basis = retained_basis(connection, day) if detailed else None
     closing = read_monitor_close(day, generations, now=at)
     events['items'] = [{**item, 'close': close_for_stock(closing, item['instrument_id'])} for item in events['items']]
     if head and detailed:
@@ -991,7 +997,12 @@ def read_view(view='full'):
             state = 'blocked'
     batch = {key: latest[key] for key in ('batch_id', 'trade_date', 'slot_key', 'status', 'started_at_ms',
              'completed_at_ms', 'requested_count', 'valid_count', 'unknown_count', 'level_unknown_count', 'event_count', 'reason')} if latest else None
+    if detailed:
+        attach_monitor_reasons([*stocks, *events['items']], basis, day)
+    hm = at.strftime('%H:%M')
     return {**version, 'chart_as_of': head['business_date'] if head else None, 'settings': config,
+            'server_now_ms': int(at.timestamp() * 1000),
+            'in_trading_session': verified_session and ('09:30' <= hm < '11:30' or '13:00' <= hm < '15:00'),
             'status': {'state': state, 'reason': reason, 'worker_alive': worker_alive, 'can_enable': allowed},
             'counts': counts, 'last_batch': batch,
             **({'stocks': _decorate(stocks, head), 'close_date': day if closing else None}

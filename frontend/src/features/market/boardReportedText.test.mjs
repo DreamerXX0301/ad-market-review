@@ -168,6 +168,16 @@ const api = encode(
   `export const useApi=()=>({data:${JSON.stringify(row)},loading:false,error:"",reload(){throw Error("render cannot fetch")}});`,
 );
 const metrics = encode(await compile("../../components/stockExtraMetrics.ts"));
+const visibility = encode(await compile("../../lib/indicatorVisibility.ts"));
+const formatting = encode(
+  (await compile("../../lib/format.ts")).replaceAll(
+    'from "./indicatorVisibility"',
+    `from ${JSON.stringify(visibility)}`,
+  ),
+);
+const ui = encode(
+  'export function Modal() { throw Error("metrics dialog should stay closed on initial render"); }',
+);
 const summaryModule = encode(
   (await compile("../../components/StockLimitSummary.tsx"))
     .replaceAll(
@@ -182,6 +192,8 @@ const summaryModule = encode(
       'from "lucide-react"',
       `from ${JSON.stringify(import.meta.resolve("lucide-react"))}`,
     )
+    .replaceAll('from "./UI"', `from ${JSON.stringify(ui)}`)
+    .replaceAll('from "../lib/format"', `from ${JSON.stringify(formatting)}`)
     .replaceAll('from "../lib/api"', `from ${JSON.stringify(api)}`)
     .replaceAll('from "./stockExtraMetrics"', `from ${JSON.stringify(metrics)}`)
     .replaceAll(
@@ -200,6 +212,16 @@ assert.ok(
   !summary.includes("地天板"),
   "the stock header's shape badges are not repeated in the summary",
 );
+const chartSummary = renderToStaticMarkup(
+  createElement(Summary, {
+    instrumentId: row.instrument_id,
+    asOf: date,
+    studio: true,
+  }),
+);
+assert.match(chartSummary, /个股行情与涨停历史摘要/);
+assert.match(chartSummary, /最近确认涨停/);
+assert.match(chartSummary, /近 30 交易日/);
 const headerOwnedSummary = renderToStaticMarkup(
   createElement(Summary, {
     instrumentId: row.instrument_id,

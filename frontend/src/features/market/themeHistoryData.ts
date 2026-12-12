@@ -2,6 +2,8 @@ import { useApi } from "../../lib/api";
 import type { CloseStocks } from "./ReviewStock";
 import type { ThemeData } from "./ReviewThemes";
 import type { Linkage } from "./themeRoleData";
+import type { Payoff } from "./themePayoffData";
+import type { Renewal } from "./themeRenewalData";
 import {
   boundTransition,
   type Comparison,
@@ -64,6 +66,8 @@ export type HistoryItem = {
   anchors: (Member & { note: string; quote: CloseStocks[string] })[];
   anchor_count: number;
   linkage?: Linkage;
+  payoff?: Payoff;
+  renewal?: Renewal;
   transition?: Transition;
 };
 export type History = {

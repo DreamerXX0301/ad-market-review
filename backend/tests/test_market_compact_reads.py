@@ -336,3 +336,58 @@ def test_watchlist_warm_read_checks_actual_published_action_file(retained_market
     assert unavailable['close'] is unavailable['change_pct'] is unavailable['action_dates'] is None
     assert '未通过核验' in unavailable['source_reason']
     market.close()
+
+
+@pytest.mark.parametrize('position', [0, 1, 2])
+def test_desk_session_projection_matches_dated_panel_without_warming_all_history(retained_market, position):
+    root, days, symbols = retained_market
+    market = MarketData(root)
+    day = days[position]
+    try:
+        records, totals = market.session_quotes(day)
+        flags, same_totals = market.session_quotes(day, event_flags=True)
+        with_reasons, explained_totals = market.session_quotes(day, explain_changes=True)
+        assert explained_totals == totals
+        assert [{k: v for k, v in r.items() if k != 'change_reason'} for r in with_reasons] == records
+        assert all('change_reason' not in r for r in records)
+        if position == 0:
+            assert {r['change_reason'] for r in with_reasons} == {'calendar_start'}
+        elif position == 1:
+            assert 'change_reason' not in with_reasons[0]
+            assert with_reasons[1]['change_reason'] == 'corporate_action'
+        assert totals == same_totals and 'limit_up' not in records[0]
+        assert market._frame is None and market._panel_inputs is None
+        assert len(records) == len(symbols)
+        assert [r['date'] for r in totals] == days[max(0, position - 1):position + 1]
+        assert all(r['date'] == day for r in records)
+        expected = market.panel(day)
+        assert [row['limit_up'] for row in flags] == [row['limit_up'] for row in expected]
+        assert records == [{key: row[key] for key in records[0]} for row in expected]
+        assert totals == market.turnover_history(day)[-2:]
+        if position == 1:
+            assert records[1]['change_pct'] is None  # ex-day
+            assert records[0]['change_pct'] == pytest.approx(10)
+    finally:
+        market.close()
+
+
+def test_desk_projection_does_not_compare_a_suspension_gap_or_repeat_a_symbol(retained_market):
+    root, days, symbols = retained_market
+    path = root/'published'/'fixture'/'daily.parquet'
+    raw = pd.read_parquet(path)
+    selected = raw[(raw.instrument_id != symbols[0]) | (raw.date != days[1])]
+    selected.to_parquet(path, index=False)
+    market = MarketData(root)
+    try:
+        result, _ = market.session_quotes(days[-1], explain_changes=True)
+        assert result[0]['change_pct'] is None
+        assert result[0]['change_reason'] == 'no_previous'
+    finally:
+        market.close()
+    pd.concat([selected, selected.tail(1)]).to_parquet(path, index=False)
+    market = MarketData(root)
+    try:
+        with pytest.raises(ValueError, match='重复报价'):
+            market.session_quotes(days[-1])
+    finally:
+        market.close()

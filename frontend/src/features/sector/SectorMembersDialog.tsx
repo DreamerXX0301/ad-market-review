@@ -1,3 +1,7 @@
+import { inDesk } from "../desk/navigation";
+import { Sheet } from "../desk/DeskControls";
+import DeskMembers from "../desk/DeskMembers";
+import { Seg, Note } from "../desk/Prototype";
 import { makeFuzzyMatcher } from "../../lib/fuzzySearch";
 import { useState } from "react";
 import { list, useApi } from "../../lib/api";
@@ -25,7 +29,7 @@ import {
 import {
   MemberBoardCell,
   MemberReturnCell,
-  MemberYearLimitCell,
+  MemberLimitCell,
 } from "../market/MarketMemberMetrics";
 import {
   HistoryReturnCell,
@@ -81,6 +85,61 @@ export default function SectorMembersDialog({
   const rows = list(data).filter((row) =>
     matches(row.name, row.code, row.instrument_id),
   );
+  if (round && inDesk())
+    return (
+      <Sheet title={identity.name + " · 成分股"} close={onClose}>
+        <div className="spread wrap">
+          <Seg
+            label="成员范围"
+            value={scope}
+            onChange={(k) => {
+              setScope(k);
+              if (k === "latest") setAsOf(date);
+            }}
+            items={[
+              ["latest", "最新成员"],
+              ["historical", "指定日历史成员"],
+            ]}
+          />
+          <div className="ui-field">
+            股票行情日
+            <DatePicker
+              ariaLabel="成分股行情观察日"
+              title="成分股行情观察日"
+              max={businessDate || date}
+              allowedDates={publishedDates}
+              value={asOf}
+              onChange={setAsOf}
+              disabled={scope === "latest"}
+              help="历史成员仅按指定日留档读取，当前成员与历史归属独立。"
+            />
+          </div>
+        </div>
+        <Note>
+          轮次跟踪板块指数自身，成员仅提供行情对照。
+          {scope === "latest"
+            ? "最新成员不能证明历史归属。"
+            : "只读取指定日期的历史成员。"}
+          {contextNotice}
+        </Note>
+        <DeskMembers
+          key={scope + asOf}
+          topic={identity}
+          date={asOf}
+          quoteDate={quoteDate || null}
+          scope={scope}
+          onStock={(id, navigation) =>
+            onStock(id, quoteDate || asOf, navigation)
+          }
+          members={list(data)}
+          data={data}
+          unbound={!identity.round_id}
+          loading={result.loading}
+          error={result.error}
+          reload={result.reload}
+        />
+      </Sheet>
+    );
   return (
     <Modal
       title={`${identity.name} · 成分股`}
@@ -288,9 +347,14 @@ export default function SectorMembersDialog({
                 ),
               },
               {
+                key: "limit_up_30d",
+                title: "近30日涨停次数",
+                render: (_, row) => <MemberLimitCell row={row} recent />,
+              },
+              {
                 key: "limit_up_ytd",
                 title: "年内涨停次数",
-                render: (_, row) => <MemberYearLimitCell row={row} />,
+                render: (_, row) => <MemberLimitCell row={row} />,
               },
               {
                 key: "last_limit_up_date",

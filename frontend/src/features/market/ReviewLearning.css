@@ -2,19 +2,21 @@
 .review-learning-days,
 .review-learning-case,
 .review-learning-comparison,
-.review-learning-days ul {
+.review-learning-sample {
   display: grid;
   min-width: 0;
-  gap: 0.85rem;
+  gap: 0.8rem;
   grid-template-columns: minmax(0, 1fr);
 }
 .review-learning {
+  container: learning / inline-size;
   color: var(--text);
-  font-size: 0.8125rem;
+  font-size: 0.875rem;
   font-variant-numeric: tabular-nums;
+  line-height: 1.55;
   overflow-wrap: anywhere;
 }
-.review-learning :is(p, ul, dl, dd) {
+.review-learning :is(p, dl, dd) {
   margin: 0;
 }
 .review-learning :is(p, dt),
@@ -22,9 +24,9 @@
   color: var(--subtle);
 }
 .review-learning :is(summary, details p, dt),
-.review-learning-checks p,
-.review-learning-sample {
-  font-size: 0.75rem;
+.review-learning-sample,
+.review-learning-comparison p {
+  font-size: 0.8125rem;
 }
 .review-learning summary {
   color: var(--blue);
@@ -38,11 +40,11 @@
 .review-learning-controls .review-panel-caption,
 .review-learning-title,
 .review-learning-daily-score,
-.review-learning-tags,
-.review-learning-recall span {
+.review-learning-tags {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
+  min-width: 0;
   gap: 0.4rem 0.65rem;
 }
 .review-learning select {
@@ -58,20 +60,50 @@
 }
 .review-learning-title {
   color: var(--text);
-  font-size: 1.05rem;
+  font-size: 1rem;
   gap: 0.5rem;
 }
 .review-learning-title svg {
   color: var(--review-accent, var(--blue));
 }
-.review-learning-title strong + .review-panel-badge {
+.review-learning-title strong + .review-panel-badge,
+.review-learning-title .review-learning-controls {
   margin-inline-start: auto;
 }
+.review-learning-takeaway {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  background: color-mix(in srgb, var(--blue) 6%, var(--surface));
+  border-radius: 12px;
+  padding: 0.85rem 1.1rem;
+  gap: 0.5rem;
+}
+.review-learning-takeaway div {
+  display: grid;
+  align-content: start;
+  gap: 0.2rem;
+}
+.review-learning-takeaway strong {
+  font-size: 1.125rem;
+  font-weight: 625;
+}
+.review-learning-takeaway span {
+  font-size: 0.875rem;
+  color: var(--subtle);
+}
 .review-learning-comparison {
-  grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr);
+  grid-template-columns: minmax(0, 1.85fr) minmax(18rem, 1fr);
+}
+.review-learning-comparison .review-panel-card {
+  min-width: 0;
+  padding: 0.95rem 1rem;
 }
 .review-learning-table {
-  margin-block: 0.55rem 0.75rem;
+  margin-block: 0.65rem;
+  overflow: auto;
+}
+.review-learning .tablebox {
+  max-width: 100%;
   overflow: auto;
 }
 .review-learning table {
@@ -80,15 +112,18 @@
   color: var(--text);
 }
 .review-learning :is(th, td) {
-  padding: 0.62rem 0.35rem;
+  padding: 0.5rem;
   text-align: right;
+  white-space: nowrap;
 }
-.review-learning th:first-child {
-  padding-inline-start: 0;
+.review-learning :is(th, td).cell-left {
   text-align: left;
 }
+.review-learning :is(th, td).cell-center {
+  text-align: center;
+}
 .review-learning thead th {
-  font-size: 0.75rem;
+  font-size: 0.8125rem;
   font-weight: 500;
   color: var(--muted);
 }
@@ -96,19 +131,28 @@
   border-block-start: 1px solid var(--border-soft);
   --rule: var(--blue);
 }
-.review-learning [data-rule="candidate"] {
-  --rule: var(--accent-secondary);
+.review-learning tr:has([data-rule="candidate"]) {
+  --rule: var(--accent-secondary, var(--blue));
 }
-.review-learning [data-rule="always_negative"] {
+.review-learning tr:has([data-rule="always_negative"]) {
   --rule: var(--subtle);
 }
-.review-learning tbody th {
+.review-learning td b[data-rule] {
   color: var(--rule);
+  font-weight: 570;
 }
-.review-learning tbody td {
-  white-space: nowrap;
-  font-size: 0.875rem;
-  font-weight: 600;
+.review-learning-ratio {
+  display: inline-grid;
+  grid-template-columns: auto auto;
+  align-items: baseline;
+  gap: 0.25rem 0.5rem;
+}
+.review-learning-ratio b {
+  font-weight: 630;
+}
+.review-learning-ratio small {
+  color: var(--muted);
+  font-size: 0.8rem;
 }
 .review-learning-meter,
 .review-learning-meter > span {
@@ -117,63 +161,87 @@
   height: 4px;
 }
 .review-learning-meter {
-  margin: 0.25rem 0 0 auto;
-  width: min(100%, 5rem);
+  grid-column: 1 / -1;
   background: var(--border-soft);
 }
 .review-learning-meter > span {
   background: var(--rule);
 }
-.review-learning-recall {
-  padding: 0.6rem 0.8rem;
-  border-radius: 7px;
-  color: var(--subtle);
-  background: color-mix(in srgb, var(--blue) 8%, var(--surface));
-}
-.review-learning-recall span {
-  gap: 0.2rem;
-}
-.review-learning-recall b {
-  color: var(--text);
-}
-.review-learning-recall svg {
-  margin-inline: 0.25rem;
-  color: var(--blue);
-}
-.review-learning .review-learning-recall p {
-  margin-block-start: 0.25rem;
-  color: var(--amber);
+.review-learning-scores p + p {
+  margin-top: 0.25rem;
 }
 .review-learning-checks {
   --review-accent: var(--accent-secondary);
 }
-.review-learning-checks dl {
+.review-learning-drills {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 1rem;
-  margin-block: 1.15rem;
+  margin-block: 0.45rem;
 }
-.review-learning-checks dd {
-  margin-top: 0.15rem;
-  color: var(--muted);
-}
-.review-learning-checks b {
+:is(:root[data-layout="desk"] .ui-view, :root)
+  .review-learning
+  .review-learning-drills
+  button {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  justify-content: stretch;
+  align-items: center;
+  gap: 0.55rem;
+  background: none;
+  box-shadow: none;
+  border: none;
+  border-bottom: 1px solid var(--border-soft);
+  border-radius: 0;
   color: var(--text);
-  font-size: 1.45rem;
-  font-weight: 650;
+  min-width: 0;
+  width: 100%;
+  height: auto;
+  text-align: left;
+  line-height: 1.45;
+  white-space: normal;
+  font-size: 0.875rem;
+  font-weight: 500;
+  padding: 0.5rem 0;
 }
-.review-learning-checks p {
-  padding-block-start: 0.75rem;
-  border-block-start: 1px solid var(--border);
+.review-learning-drills button span + span {
+  color: var(--muted);
+  white-space: nowrap;
+  font-size: 0.8125rem;
+}
+.review-learning-drills button b {
+  color: var(--text);
+  font-size: 1.125rem;
+  font-weight: 630;
+}
+.review-learning-drills small {
+  display: block;
+  color: var(--muted);
+  font-weight: 420;
+  margin-top: 2px;
+  font-size: 0.75rem;
+}
+.review-learning-drills button:disabled svg {
+  visibility: hidden;
+}
+:is(:root[data-layout="desk"] .ui-view, :root)
+  .review-learning-drills
+  button:disabled {
+  opacity: 1;
+  cursor: default;
+}
+:is(:root[data-layout="desk"] .ui-view, :root)
+  .review-learning
+  .review-learning-drills
+  button:is(:enabled:hover, [aria-pressed="true"]) {
+  color: var(--blue);
+  background: var(--surface2);
 }
 .review-learning .review-learning-risk {
-  color: var(--amber);
+  color: var(--sun-ink, var(--amber));
 }
 .review-learning-risk svg {
   vertical-align: -0.15rem;
 }
 .review-learning-sample {
-  display: grid;
   gap: 0.25rem;
 }
 .review-learning-days {
@@ -181,21 +249,13 @@
   border-block-start: 1px solid var(--border);
   gap: 0.55rem;
 }
-.review-learning-days select {
-  margin-inline-start: auto;
-}
 .review-learning-daily-score {
   gap: 0.25rem 1rem;
   color: var(--subtle);
-  font-size: 0.75rem;
+  font-size: 0.8125rem;
 }
 .review-learning-daily-score b {
   color: var(--text);
-}
-.review-learning-days ul {
-  list-style: none;
-  padding: 0;
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 17rem), 1fr));
 }
 .review-learning-case {
   align-content: start;
@@ -222,20 +282,75 @@
 .review-learning-verdict > div:last-child dd {
   color: var(--text);
 }
-@container (max-width: 49rem) {
+.review-learning-chosen {
+  display: grid;
+  gap: 0.5rem;
+  padding: 0.75rem 0.9rem;
+  border-radius: 10px;
+  border: 1px solid var(--border-soft);
+  background: var(--surface2, var(--surface));
+}
+.review-learning-chosen > button {
+  justify-self: end;
+}
+.review-learning-chosen .review-learning-case {
+  padding: 0;
+  border: 0;
+  background: transparent;
+}
+.review-learning-tags .review-panel-badge {
+  background: var(--sun-soft, var(--surface2));
+  color: var(--sun-ink, var(--amber));
+  padding: 2px 6px;
+  border-radius: 5px;
+  font-size: 0.75rem;
+}
+.review-learning .tablebox.review-learning-trials td:last-child {
+  min-width: 175px;
+  max-width: 290px;
+  white-space: normal;
+  line-height: 1.5;
+}
+.review-learning
+  .review-learning-trials
+  tbody
+  tr:has([aria-expanded="true"])
+  td {
+  background: var(--blue-bg);
+}
+@container learning (max-width: 65rem) {
   .review-learning-comparison {
     grid-template-columns: minmax(0, 1fr);
   }
-  .review-learning-controls .review-panel-caption,
-  .review-learning-days select {
-    margin-inline-start: 0;
+  .review-learning-drills {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    column-gap: 1rem;
   }
 }
-@container (max-width: 24rem) {
-  .review-learning :is(th, td) {
-    padding-inline: 0.2rem;
+@container learning (max-width: 42rem) {
+  .review-learning .review-learning-takeaway,
+  .review-learning .review-learning-drills {
+    grid-template-columns: minmax(0, 1fr);
   }
-  .review-learning tbody td {
-    font-size: 0.75rem;
+  .review-learning .review-learning-takeaway {
+    padding: 0.75rem;
+    gap: 0.75rem;
+  }
+  .review-learning-takeaway strong {
+    font-size: 1rem;
+  }
+  .review-learning-takeaway span {
+    font-size: 0.8125rem;
+  }
+  .review-learning-comparison .review-panel-card {
+    padding: 0.7rem;
+  }
+  .review-learning-controls .review-panel-caption,
+  .review-learning-title .review-learning-controls {
+    margin-inline-start: 0;
+  }
+  .review-learning-ratio {
+    grid-template-columns: auto;
+    gap: 0.1rem;
   }
 }

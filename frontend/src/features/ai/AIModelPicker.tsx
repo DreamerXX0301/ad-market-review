@@ -51,7 +51,7 @@ export default function AIModelPicker({
             spellCheck={false}
             onChange={(event) => onChange(event.target.value)}
             required
-            pattern="[A-Za-z0-9][A-Za-z0-9_.:\\-]{0,99}"
+            pattern="[A-Za-z0-9][A-Za-z0-9_.:\-]{0,99}"
           />
         </label>
       )}

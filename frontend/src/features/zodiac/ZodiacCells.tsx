@@ -4,10 +4,7 @@ import { useState } from "react";
 import { createPortal } from "react-dom";
 import { Modal } from "../../components/UI";
 import { num, percent, tone } from "../../lib/format";
-import {
-  YearLimitCountCell,
-  RecentLimitCell,
-} from "../topics/MemberHistoryCells";
+import { LimitCountCell, RecentLimitCell } from "../topics/MemberHistoryCells";
 import type { Column } from "./zodiacPresentation";
 
 export function Memberships({ row }: { row: Row }) {
@@ -134,7 +131,7 @@ export function MetricCell({ row, column }: { row: Row; column: Column }) {
       />
     );
   if (column.type === "topics") return <Memberships row={row} />;
-  if (column.type === "limit") return <YearLimitCountCell row={row} />;
+  if (column.type === "limit") return <LimitCountCell row={row} />;
   if (column.type === "recent") return <RecentLimitCell row={row} />;
   if (
     column.key === "limit_up_30d" &&

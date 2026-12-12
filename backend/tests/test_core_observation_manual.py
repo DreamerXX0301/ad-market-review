@@ -411,9 +411,15 @@ def test_auction_independent_or_shared_has_single_daily_request_and_exact_frozen
     call(env, 'PATCH', f'/manual-groups/{group["id"]}', json={'name': '盘中改名', 'revision': 3})
     assert call(env, 'GET', '/manual-pool')['default_date'] == PREVIOUS
     scheduler = global_auction.tick if shared else core_auction.tick_automatic
+    def revision():
+        return call(env, 'GET', '/manual-session-revision', params={'date': DAY})['version']
+    before = revision()
     assert scheduler(**({'manual_core': True} if shared else {'manual_mode': True}))
+    pending = revision()
+    assert pending != before
     job = tasks.claim_next('synthetic-core-auction-worker')
     worker.dispatch(job)
+    assert revision() != pending
     assert core_auction.tick_automatic(manual_mode=True) is None
     paths = [path for path, params in env.source.calls]
     assert paths.count('/api/a-share/auction/snapshot') == 1

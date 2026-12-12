@@ -1,0 +1,771 @@
+/* The same observation occupies the same cell in both desk themes. */
+:root[data-layout="desk"] .ui-view.ui-mood {
+  --mood-gap: clamp(10px, 1vw, 16px);
+  --mood-inset: clamp(13px, 1.2vw, 21px);
+
+  .mood-desk,
+  .mood-top,
+  .mood-axes,
+  .mood-structure {
+    display: grid;
+    align-items: stretch;
+    grid-template-columns: minmax(0, 1fr);
+    gap: var(--mood-gap);
+    min-width: 0;
+  }
+  .mood-desk .content-title {
+    margin: 3px 0 0;
+    gap: 8px;
+  }
+  .mood-desk .content-title > div:first-child {
+    display: flex;
+    align-items: baseline;
+    flex-wrap: wrap;
+    gap: 4px 14px;
+  }
+  .mood-desk .content-title .sub {
+    margin: 0;
+  }
+  .mood-desk .content-title .btn {
+    font-size: var(--label);
+  }
+  .mood-top {
+    grid-template-columns: minmax(282px, 1fr) minmax(285px, 1fr) minmax(
+        350px,
+        1.53fr
+      );
+  }
+  .mood-axes {
+    grid-template-columns:
+      minmax(286px, 1.19fr) minmax(209px, 0.95fr) minmax(220px, 0.95fr)
+      minmax(271px, 1.11fr);
+  }
+  .mood-structure {
+    grid-template-columns: minmax(0, 1.57fr) repeat(2, minmax(0, 1fr));
+  }
+  .mood-desk .card {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    padding: 10px var(--mood-inset) 13px;
+    scroll-margin-top: calc(var(--top, 64px) + 15px);
+  }
+  .mood-desk .mood-brief {
+    display: none;
+  }
+  .mood-heading {
+    min-height: 31px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 2px 7px;
+    margin-bottom: 6px;
+  }
+  .mood-heading h2,
+  .mood-heading h2 button {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    font-size: clamp(15px, 1.14vw, 18px);
+    letter-spacing: -0.02em;
+    font-weight: 630;
+    min-height: 30px;
+  }
+  .mood-heading h2 small {
+    margin-left: 3px;
+    font-weight: 460;
+  }
+  .mood-more svg {
+    color: var(--dim);
+  }
+  .mood-heading .link {
+    gap: 2px;
+    padding: 0;
+    font-size: var(--meta);
+  }
+  .mood-more:hover,
+  .mood-more:hover svg,
+  .mood-name:hover {
+    color: var(--blue);
+  }
+  .mood-more:hover,
+  .mood-name:hover {
+    text-decoration: underline;
+    text-underline-offset: 4px;
+  }
+  .mood-name {
+    color: var(--type);
+    font-size: var(--label);
+    min-height: 25px;
+  }
+  .mood-note,
+  .mood-gap,
+  .mood-daily-detail,
+  .mood-foot {
+    font-size: var(--meta);
+    color: var(--dim);
+    line-height: 1.55;
+  }
+  .mood-note {
+    margin-top: auto;
+    padding-top: 7px;
+  }
+  .mood-gap {
+    color: var(--alert);
+    margin: 8px 0;
+  }
+  .mood-temperature,
+  .mood-phase,
+  .mood-feature {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 2px 11px;
+  }
+  .mood-temperature > strong {
+    font-size: clamp(32px, 2.75vw, 43px);
+    line-height: 1.1;
+    letter-spacing: -0.035em;
+  }
+  .mood-temperature > span {
+    font-size: var(--label);
+    color: var(--dim);
+  }
+  .mood-temperature b {
+    margin-left: 4px;
+  }
+  .mood-daily .scale-legend {
+    padding-top: 9px;
+  }
+  .mood-daily .scale-legend > div {
+    gap: 4px;
+  }
+  .mood-daily .scale-legend .num {
+    font-size: clamp(17px, 1.35vw, 23px);
+  }
+  .mood-daily .scale-legend .neutral .num {
+    font-size: var(--ui-font);
+  }
+  .mood-daily .breadth-bar {
+    margin: 5px 0 8px;
+    height: 7px;
+    gap: 2px;
+  }
+  .mood-daily-detail,
+  .mood-foot {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 3px 8px;
+    justify-content: space-between;
+    align-items: center;
+  }
+  .mood-daily .mood-note {
+    padding-top: 2px;
+    color: var(--type);
+    font-size: var(--label);
+  }
+  .mood-phase {
+    align-items: center;
+  }
+  .mood-phase > strong {
+    font-size: clamp(21px, 1.65vw, 28px);
+    line-height: 1.25;
+    letter-spacing: -0.02em;
+  }
+  .mood-strip {
+    display: flex;
+    gap: 5px;
+    margin: 8px 0 1px;
+  }
+  .mood-strip > span {
+    display: grid;
+    gap: 3px;
+    min-width: 0;
+    flex: 1 1 0;
+    text-align: center;
+  }
+  .mood-strip b {
+    background: var(--sub);
+    padding: 3px 1px;
+    border-radius: 5px;
+    font-size: var(--label);
+  }
+  .mood-strip [data-band="high"] {
+    color: var(--up);
+    background: var(--upBg);
+  }
+  .mood-strip [data-band="low"] {
+    color: var(--dn);
+    background: var(--dnBg);
+  }
+  .mood-strip [data-band="ice"] {
+    color: var(--cyan);
+    background: color-mix(in srgb, var(--cyan) 12%, var(--surface));
+  }
+  .mood-strip [data-band="missing"] {
+    color: var(--dim);
+  }
+  .mood-contrast {
+    font-size: var(--label);
+    color: var(--type);
+    line-height: 1.55;
+    margin-top: 1px;
+  }
+
+  /* Each guide and bar uses the exact same zero-to-100 plotting box. Focus
+     is an outline so selecting a date never changes any column's height. */
+  .mood-history {
+    --plot-height: clamp(86px, 6.1vw, 106px);
+  }
+  .mood-history .mood-heading {
+    margin-bottom: 7px;
+  }
+  .mood-ice-key {
+    margin-left: auto;
+    margin-right: 7px;
+    display: inline-flex;
+    gap: 5px;
+    align-items: center;
+    color: var(--dim);
+    font-size: var(--meta);
+  }
+  .mood-ice-key::before,
+  .heatbar[data-ice="true"]::after {
+    content: "";
+    background: var(--cyan);
+    height: 6px;
+    width: 6px;
+    border-radius: 50%;
+  }
+  .mood-ice {
+    color: var(--cyan);
+  }
+  .mood-chart {
+    position: relative;
+    isolation: isolate;
+    padding-left: 21px;
+  }
+  .mood-axis {
+    position: absolute;
+    inset: 0 0 auto 0;
+    height: var(--plot-height);
+    pointer-events: none;
+    z-index: 1;
+  }
+  .mood-axis > span {
+    display: flex;
+    align-items: center;
+    width: 100%;
+    transform: translateY(50%);
+    position: absolute;
+    color: var(--dim);
+    font-size: 11px;
+    line-height: 1;
+    gap: 7px;
+  }
+  .mood-axis > span::after {
+    content: "";
+    flex: 1;
+    border-top: 1px dashed color-mix(in srgb, var(--dim) 32%, transparent);
+  }
+  .mood-chart .heatdays {
+    display: flex;
+    gap: 0;
+    padding: 0;
+    overflow: visible;
+  }
+  .mood-chart .heatdays .heatitem {
+    min-width: 0;
+    flex: 1 1 0;
+    gap: 4px;
+    padding: 0;
+  }
+  .mood-chart .heatdays .heatitem small {
+    font-size: 11px;
+  }
+  .mood-chart .heatbar {
+    display: flex;
+    flex-direction: column-reverse;
+    justify-content: flex-start;
+    align-items: center;
+    width: min(72%, 23px);
+    height: var(--plot-height);
+    border: 0;
+    border-radius: 3px;
+    color: var(--dim);
+    background: var(--sub);
+    overflow: visible;
+  }
+  .mood-chart .heatbar i {
+    background: var(--desk-sky);
+    border-radius: 3px;
+  }
+  .mood-chart .heatbar[data-unknown="true"] i {
+    background: var(--flatMark);
+  }
+  .mood-chart .heatbar[data-ice="true"]::after {
+    margin-bottom: 4px;
+  }
+  .mood-chart .heatitem.on .heatbar {
+    outline: 1.5px solid var(--ink);
+    outline-offset: 1px;
+  }
+  .mood-chart .heatitem.on small {
+    font-weight: 700;
+  }
+  .mood-history .banner-stat {
+    margin: auto 0 0;
+    padding: 7px 9px;
+    border-radius: 6px;
+    font-size: var(--meta);
+    min-height: 32px;
+    color: var(--type);
+    gap: 2px 6px;
+  }
+  .mood-history .banner-stat > span {
+    white-space: nowrap;
+  }
+  .mood-history .banner-stat a.link {
+    min-height: 0;
+    font-size: inherit;
+    color: var(--blue);
+  }
+
+  .mood-line {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 1px 7px;
+    padding: 3px 0;
+  }
+  .mood-line > span {
+    color: var(--dim);
+    font-size: var(--label);
+  }
+  .mood-line > strong {
+    font-size: var(--ui-font);
+    white-space: nowrap;
+    margin-left: auto;
+  }
+  .mood-feature {
+    min-height: 39px;
+  }
+  .mood-feature > strong {
+    font-size: clamp(21px, 1.56vw, 27px);
+    letter-spacing: -0.02em;
+  }
+  .mood-feature > span {
+    font-size: var(--meta);
+    color: var(--dim);
+  }
+  .mood-market .mood-note,
+  .mood-short .mood-note {
+    border-top: 1px solid var(--thin);
+  }
+  .mood-desk .mood-indices {
+    padding-inline: 0;
+    padding-bottom: 4px;
+  }
+  .mood-indices .mood-heading {
+    padding-inline: var(--mood-inset);
+  }
+  .mood-indices .tablebox :is(td, th) {
+    padding: 0 4px;
+    height: 32px;
+  }
+  .mood-indices .tablebox :is(td, th):first-child {
+    padding-left: var(--mood-inset);
+  }
+  .mood-indices .tablebox :is(td, th):last-child {
+    padding-right: var(--mood-inset);
+  }
+  .mood-indices .tablebox th {
+    height: 27px;
+  }
+  .mood-indices .tablebox th button {
+    min-height: 26px;
+    gap: 2px;
+    padding: 1px 0;
+  }
+  .mood-indices .tablebox td button.mood-name {
+    min-height: 28px;
+    color: var(--ink);
+    font-weight: 550;
+  }
+  .mood-indices .tablebox td .num {
+    font-size: var(--label);
+  }
+  .mood-plan .mood-line {
+    padding-bottom: 9px;
+  }
+  .mood-plan-detail {
+    border-top: 1px solid var(--thin);
+    margin-top: auto;
+    padding-top: 4px;
+  }
+  .mood-plan-detail .mood-heading {
+    margin-bottom: 3px;
+  }
+  .mood-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 5px 8px;
+  }
+  .mood-action {
+    color: var(--dim);
+    font-size: var(--meta);
+    font-weight: 580;
+  }
+  .mood-action.blocked {
+    color: var(--up);
+    background: var(--upBg);
+    border-radius: 4px;
+    padding-inline: 4px;
+  }
+  .mood-action.conditional {
+    color: var(--dn);
+  }
+  .mood-action.wait,
+  .mood-amber {
+    color: var(--accentInk);
+  }
+  .mood-topics {
+    display: grid;
+    grid-template-columns: minmax(6em, max-content) max-content 1fr;
+    gap: 2px 13px;
+    align-items: center;
+  }
+  .mood-topic {
+    display: contents;
+  }
+  .mood-topic-count {
+    color: var(--up);
+    font-weight: 600;
+    white-space: nowrap;
+    text-align: right;
+  }
+  .mood-stocks {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0 10px;
+    align-items: center;
+  }
+  .mood-stocks .mood-name {
+    min-height: 25px;
+    color: var(--blue);
+  }
+  .mood-structure .mood-note {
+    padding-top: 7px;
+  }
+  .mood-desk .mood-insights {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 8px 18px;
+    padding-block: 13px;
+  }
+  .mood-insights > div {
+    display: grid;
+    grid-template-columns: auto 1fr;
+    gap: 4px 12px;
+    align-content: start;
+    font-size: var(--label);
+    color: var(--type);
+  }
+  .mood-insights b {
+    color: var(--ink);
+    line-height: inherit;
+  }
+  .mood-insights details {
+    grid-column: 2;
+  }
+  .mood-insights summary {
+    color: var(--blue);
+    width: fit-content;
+    cursor: pointer;
+  }
+  .mood-insights p {
+    padding-top: 5px;
+  }
+  .mood-window-pairs {
+    display: grid;
+    gap: 8px;
+  }
+  .mood-window-pairs > div {
+    display: grid;
+    grid-template-columns: 0.65fr 1fr 1fr 1fr;
+    gap: 6px;
+    font-size: var(--label);
+    border-radius: 7px;
+    background: var(--sub);
+    padding: 10px 13px;
+  }
+  .mood-window-pairs strong {
+    text-align: right;
+  }
+
+  @media (max-width: 1340px) {
+    .mood-plan .mood-line {
+      font-size: var(--meta);
+    }
+    .mood-plan .mood-line > :is(span, strong) {
+      font-size: inherit;
+    }
+    .mood-actions {
+      gap: 4px;
+    }
+    .mood-axes {
+      grid-template-columns:
+        minmax(298px, 1.13fr) minmax(206px, 0.91fr) minmax(209px, 0.91fr)
+        minmax(255px, 1.12fr);
+    }
+  }
+  @media (max-width: 1190px) {
+    .mood-indices .tablebox :is(th, td) {
+      padding-inline: 3px;
+    }
+    .mood-indices .tablebox :is(th, td):first-child {
+      padding-left: 8px;
+    }
+    .mood-indices .tablebox :is(th, td):last-child {
+      padding-right: 8px;
+    }
+    .mood-indices .tablebox th button {
+      gap: 1px;
+    }
+    .mood-indices .tablebox th svg {
+      width: 11px;
+    }
+  }
+  @media (max-width: 1110px) {
+    .mood-axes {
+      grid-template-columns: minmax(290px, 1.16fr) 0.88fr 0.91fr 1.06fr;
+    }
+    .mood-structure {
+      grid-template-columns: 1.42fr 1fr 1fr;
+    }
+    .mood-topics {
+      gap: 3px 8px;
+    }
+    .mood-desk .mood-insights {
+      grid-template-columns: minmax(0, 1fr);
+    }
+  }
+  @media (min-width: 1011px) and (max-height: 820px) {
+    --mood-gap: 10px;
+    .mood-desk .card {
+      padding-block: 6px 9px;
+    }
+    .mood-desk .mood-indices {
+      padding-bottom: 2px;
+    }
+    .mood-indices .tablebox td {
+      height: 29px;
+    }
+    .mood-heading {
+      margin-bottom: 3px;
+    }
+    .mood-history {
+      --plot-height: 77px;
+    }
+    .mood-line {
+      padding-block: 2px;
+    }
+    .mood-feature {
+      min-height: 35px;
+    }
+    .mood-note,
+    .mood-structure .mood-note {
+      padding-top: 4px;
+    }
+    .mood-daily .scale-legend {
+      padding-top: 5px;
+    }
+    .mood-daily .breadth-bar {
+      margin: 5px 0;
+    }
+  }
+  @media (max-width: 1010px) {
+    .mood-top,
+    .mood-axes,
+    .mood-structure {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+    .mood-desk .mood-brief {
+      grid-column: 1/-1;
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      padding-block: 6px;
+      column-gap: 20px;
+    }
+    .mood-brief button {
+      display: grid;
+      grid-template-columns: 3.2em 1fr auto;
+      text-align: left;
+      color: var(--dim);
+      font-size: var(--label);
+      gap: 6px;
+      min-height: 32px;
+      white-space: normal;
+    }
+    .mood-brief button:last-child {
+      grid-column: 1/-1;
+    }
+    .mood-brief button:hover {
+      color: var(--blue);
+    }
+    .mood-brief button b {
+      color: var(--ink);
+      font-weight: 520;
+    }
+    .mood-history,
+    .mood-directions {
+      grid-column: 1/-1;
+    }
+    .mood-top .mood-history .banner-stat {
+      margin-top: 8px;
+    }
+  }
+  @media (max-width: 680px) {
+    .mood-top,
+    .mood-axes,
+    .mood-desk .mood-brief {
+      grid-template-columns: minmax(0, 1fr);
+    }
+    .mood-heading {
+      margin-bottom: 3px;
+    }
+    .mood-heading h2,
+    .mood-heading h2 button {
+      font-size: 16px;
+    }
+    .mood-desk .content-title .sub {
+      display: none;
+    }
+    .mood-desk .content-title h1 {
+      font-size: 21px;
+    }
+    .mood-desk .content-title .wrap {
+      gap: 3px;
+    }
+    .mood-desk .content-title button.btn {
+      padding-inline: 8px;
+    }
+    .mood-top .card {
+      padding-block: 6px 9px;
+    }
+    .mood-brief button + button {
+      border-top: 1px solid var(--thin);
+    }
+    .mood-daily .scale-legend {
+      padding-top: 5px;
+    }
+    .mood-daily .breadth-bar {
+      margin-block: 4px;
+    }
+    .mood-feature {
+      min-height: 34px;
+    }
+    .mood-desk .mood-indices {
+      padding-bottom: 7px;
+    }
+    .mood-strip {
+      margin-top: 5px;
+    }
+    .mood-top .mood-note {
+      padding-top: 3px;
+    }
+    .mood-axes .mood-note,
+    .mood-structure .mood-note {
+      margin-top: 5px;
+    }
+    .mood-chart .heatdays .heatitem small {
+      font-size: 10px;
+    }
+    .mood-history .banner-stat {
+      padding-inline: 6px;
+    }
+    .mood-window-pairs > div {
+      grid-template-columns: 1fr 1fr;
+    }
+    .mood-window-pairs strong {
+      text-align: left;
+    }
+    .sheetfold > summary {
+      flex-wrap: wrap;
+      gap: 4px;
+    }
+    .sheetfold > summary .meta {
+      white-space: normal;
+    }
+  }
+  @media (max-width: 379px) {
+    .mood-scope {
+      display: none;
+    }
+    .mood-brief button {
+      font-size: var(--meta);
+      gap: 3px;
+    }
+  }
+  @media (max-width: 585px) {
+    .mood-structure {
+      grid-template-columns: minmax(0, 1fr);
+    }
+    .mood-topic {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 0 8px;
+      align-items: center;
+      padding: 5px 0;
+    }
+    .mood-topic + .mood-topic {
+      border-top: 1px solid var(--thin);
+    }
+    .mood-topics {
+      display: block;
+    }
+    .mood-topic-count {
+      margin-left: auto;
+    }
+    .mood-stocks {
+      flex-basis: 100%;
+    }
+    .mood-ice-key {
+      margin-right: 1px;
+    }
+  }
+  @media (max-width: 395px) {
+    .mood-chart {
+      padding-left: 16px;
+    }
+    .mood-axis > span {
+      gap: 3px;
+    }
+    .mood-heading h2 small {
+      margin-left: 0;
+    }
+    .mood-chart .heatbar {
+      width: min(63%, 22px);
+    }
+    .mood-chart .heatdays .heatitem:nth-child(odd):not(.on) small {
+      visibility: hidden;
+    }
+    .mood-heading .link {
+      gap: 1px;
+    }
+    .mood-history .mood-heading {
+      gap: 2px 5px;
+    }
+    .mood-history .mood-heading h2 {
+      font-size: 15px;
+    }
+    .mood-indices .tablebox :is(td, th):first-child {
+      padding-left: 8px;
+    }
+    .mood-indices .tablebox :is(td, th):last-child {
+      padding-right: 8px;
+    }
+  }
+}

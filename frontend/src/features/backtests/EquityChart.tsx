@@ -1,3 +1,4 @@
+import { inDesk } from "../desk/navigation";
 import { useEffect, useMemo, useRef, useState } from "react";
 import * as echarts from "echarts/core";
 import type { EChartsOption } from "echarts";
@@ -194,10 +195,16 @@ function EquityChart({
   return (
     <div className="equity-curve">
       <div className="equity-curve-toolbar">
-        <div className="segmented" role="group" aria-label="回测曲线显示方式">
+        <div
+          className={inDesk() ? "seg" : "segmented"}
+          role="group"
+          aria-label="回测曲线显示方式"
+        >
           <button
             type="button"
-            className={displayedMode === "return" ? "active" : ""}
+            className={
+              displayedMode === "return" ? (inDesk() ? "on" : "active") : ""
+            }
             aria-pressed={displayedMode === "return"}
             disabled={!capitalKnown}
             title={
@@ -211,7 +218,9 @@ function EquityChart({
           </button>
           <button
             type="button"
-            className={displayedMode === "equity" ? "active" : ""}
+            className={
+              displayedMode === "equity" ? (inDesk() ? "on" : "active") : ""
+            }
             aria-pressed={displayedMode === "equity"}
             onClick={() => setMode("equity")}
           >

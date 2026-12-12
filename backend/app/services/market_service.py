@@ -270,7 +270,10 @@ def _sectors_from_panel(market, status, day, reference, indexed, *, evidence=Non
 
 @supplement_reader
 def market_page(kind, day=None, limit=100, *, query="", page=1, page_size=None, sort_by=None, sort_order="desc", top_n=None, monitor_scope='historical', rank_state='all', market=None, supplement_dates=None, gainers_lookup=None,
-                include_latest_classification_reference=False, summary_only=False, sector_activity_sessions=None, fuzzy_query=False, compact_gainers=False):
+                include_latest_classification_reference=False, summary_only=False, sector_activity_sessions=None, fuzzy_query=False, compact_gainers=False, gainers_board='all'):
+    boards = ('main', 'chinext', 'star', 'beijing')
+    if gainers_board != 'all' and (kind != 'gainers' or gainers_board not in (*boards, 'unknown') or gainers_lookup is not None):
+        raise HTTPException(422, '上市板块筛选仅支持近30日涨幅榜列表')
     if rank_state not in ('all', 'unranked') or (rank_state != 'all' and kind != 'gainers'):
         raise HTTPException(422, '未排名范围仅支持近30日涨幅榜')
     if rank_state == 'unranked' and top_n is not None:
@@ -317,7 +320,8 @@ def market_page(kind, day=None, limit=100, *, query="", page=1, page_size=None, 
         if gainers_lookup is None:
             base['items'], base['ranking_distribution'] = ranking_distribution(
                 market, status, reference, day, base['items'], connection_factory=connection_factory,
-                include_latest_classification_reference=include_latest_classification_reference)
+                include_latest_classification_reference=include_latest_classification_reference,
+                include_all_memberships=compact_gainers and top_n is None)
             if classification_reference := base['ranking_distribution'].get('classification_reference'):
                 base['classification_reference'] = classification_reference
         else:
@@ -333,6 +337,12 @@ def market_page(kind, day=None, limit=100, *, query="", page=1, page_size=None, 
         base["summary"] = {**summary,'top_n':top_n,'rank_state':rank_state,'available_total':available_total,'available_ranked_total':ranked_total,'available_unranked_total':available_total-ranked_total,'rank_scope_total':len(base['items']),'rank_scope':'先按近30日涨幅排名选择前N，再在该范围搜索、排序和分页' if top_n is not None else '全市场；端点未知者保留未排名'}
         if gainers_lookup is not None:
             base['items'] = matched
+        if gainers_board != 'all':
+            # Keep the published universe, original ranks and distribution fixed.
+            # Filtering a page of decorated rows would omit hits on later pages.
+            base['items'] = [r for r in base['items']
+                             if (r.get('board') if r.get('board') in boards else 'unknown') == gainers_board]
+            base['summary'].update(gainers_board=gainers_board, board_scope_total=len(base['items']))
         base["warnings"] = ["按30个市场交易日端点计算；端点经确认连续停牌时可用停牌前实际收盘并注明日期。中间缺报价另列缺口。区间已核验公司行动使用事件前复权价格，未核验则不计算涨幅。", "年内涨停以逐日来源池计数；覆盖不完整时只显示已确认次数下界，不补0。"]
     elif kind == "sectors":
         base.update(_sectors_from_panel(market, status, day, reference, indexed, evidence=evidence,
@@ -456,12 +466,21 @@ def market_page(kind, day=None, limit=100, *, query="", page=1, page_size=None, 
             base['data_coverage']['notice'] += ' 当前数据上下文未提供市场交易日历，日期覆盖待核验。'
     if sort_by is not None:
         if kind != 'gainers':raise HTTPException(422,'该列表尚未开放服务端表头排序')
-        allowed={'name','topics','change_pct','change_30d_pct','limit_up_ytd','last_limit_up_date','board_count','volume_ratio','technical_observation','risk_labels'}
+        allowed={'name','industries','topics','close','amount','change_pct','change_30d_pct','limit_up_ytd','last_limit_up_date','board_count','volume_ratio','technical_observation','risk_labels'}
         if sort_by not in allowed or sort_order not in ('asc','desc'):raise HTTPException(422,'排序字段或方向无效')
         def sort_value(row):
             value=row.get(sort_by)
-            if sort_by in ('topics','risk_labels'):
-                return ' · '.join(sorted(str(t.get('name','')) if isinstance(t,dict) else str(t) for t in value)).casefold() if value else None
+            if sort_by in ('industries', 'topics', 'risk_labels'):
+                # 以表格中首个可见标签为第一排序键。题材只取非行业标签。
+                labels = [tag.get('name') if isinstance(tag, dict) else tag for tag in value or ()
+                          if not (sort_by == 'topics' and isinstance(tag, dict) and tag.get('kind') == 'industry')]
+                return ' · '.join(label.casefold() for label in labels if isinstance(label, str) and label) or None
+            if sort_by in ('change_pct', 'amount', 'board_count', 'volume_ratio') and row.get('return_30d_observation_suspended'):
+                return None
+            if sort_by == 'board_count' and (not number(value) or value <= 0 or not float(value).is_integer()):
+                return None
+            if sort_by == 'volume_ratio' and (not number(value) or value < 0):
+                return None
             if sort_by in ('name','technical_observation','last_limit_up_date'):return value.casefold() if isinstance(value,str) and value else None
             return value if number(value) and not isinstance(value,bool) else None
         known=[r for r in base['items'] if sort_value(r) is not None]

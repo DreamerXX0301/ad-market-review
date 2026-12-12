@@ -138,7 +138,7 @@ def _slot_names(conn, body):
 
     # Only dereference named events already projected in the selected day's
     # bounded list. A different theme/round or an unverifiable member is skipped.
-    for row in body.get('risks', ())[:tracking.RISK_LIMIT]:
+    for row in body.get('risks', ()):
         event = row.get('event') or {}
         code = event.get('instrument_id')
         if not code or code in names:
@@ -211,6 +211,6 @@ def build_slot(conn, frame, body, board_cache, catalog):
     def selected():
         return quotes, heights, pools
 
-    height = (review_height.build(conn, frame, point, catalog, focus, selected) if covered else
+    height = (review_height.build(conn, frame, point, catalog, focus, selected, named=names) if covered else
               review_height.unavailable(point, focus, focus.get('reason') or '本档证据待核'))
     return feedback, height, review_themes.build(conn, frame, body, catalog, selected)

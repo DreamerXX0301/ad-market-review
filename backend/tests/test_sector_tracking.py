@@ -345,3 +345,24 @@ def test_weekly_match_without_current_daily_quote_cannot_enter(local, monkeypatc
     assert run['matched_count'] == 1 and run['items'][0]['close_price'] is None
     result = tracking.add_tracking({'run_id': run['run_id'], 'target_ids': [CODE]})
     assert result['added_count'] == 0
+
+def test_compact_rounds_and_sector_event_pages_preserve_original_order(local):
+    _, _, rid = add(local)
+    full = tracking.list_tracking()['items'][0]
+    listed = tracking.list_tracking(compact=True)['items'][0]
+    for key in ('entry_price','entry_high','entry_low','entry_business_date','policy','trading_age',
+                'today_change_pct','current_price','tracking_change_pct','status','target_id'):
+        assert listed[key] == full[key]
+    assert 'entry_cache_refs' not in listed
+    assert 'cache_refs' not in listed['entry_basis']
+    assert 'evidence' not in listed['latest_event']
+    assert 'evidence' in tracking.get_tracking(rid)['latest_event']
+    advance(local, 71)
+    tracking.remove_tracking(rid, {})
+    full = tracking.list_events()
+    assert full['total'] >= 2
+    for offset, expected in enumerate(full['items']):
+        page = tracking.list_events(limit=1, offset=offset)
+        assert page['total'] == full['total'] and page['items'] == [expected]
+    with pytest.raises(HTTPException):
+        tracking.list_events(offset=-1)

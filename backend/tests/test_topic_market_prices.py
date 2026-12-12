@@ -80,6 +80,48 @@ def test_day_file_reuses_signed_previous_endpoint_and_detects_conflict_with_char
     assert '冲突' in conflicting['price_reasons']['return_7d_pct']
 
 
+def test_seven_day_view_skips_unrequested_month_and_keeps_price_evidence(workspace, monkeypatch):
+    market = workspace.market
+    calendar = market.calendar()
+    n = calendar.index(DAY)
+    prior, base = calendar[n - 1], calendar[n - 7]
+    identity = _catalog(market.reference())[0][CODE]
+    def short():
+        return prices.index_metrics(market, market.status(), calendar, DAY, None,
+                                    {CODE: identity}, include_30d=False)[CODE]
+
+    # Independently published endpoints must be sufficient, even without a 30-day table.
+    def published(snapshot_id, needed):
+        assert set(needed) == {DAY, prior, base}
+        def row(date, value, previous, old):
+            return {'topic_id': identity['topic_id'], 'topic_code': CODE, 'kind': identity['kind'],
+                    'price_basis': 'none', 'previous_date': previous, 'date': date,
+                    'close': value, 'previous_close': old}
+        return {DAY: [row(DAY, 107, prior, 105)], base: [row(base, 100, calendar[n - 8], 99)]}
+
+    with monkeypatch.context() as patch:
+        patch.setattr(prices, '_supplement_dates', published)
+        patch.setattr(prices, '_chart_points', lambda *args: pytest.fail('T-30 is not needed'))
+        result = short()
+        assert result['daily_return_pct'] == pytest.approx((107 / 105 - 1) * 100)
+        assert result['return_7d_pct'] == pytest.approx(7)
+        assert 'return_30d_pct' not in result and not result['price_reasons']
+
+    incomplete = short()
+    assert incomplete['return_7d_pct'] is None and 'return_7d_pct' in incomplete['price_reasons']
+    cached(workspace)
+    assert short()['return_7d_pct'] == metrics(workspace)['return_7d_pct'] == pytest.approx(
+        (close(n) / close(n - 7) - 1) * 100)
+
+    def mixed(snapshot_id, needed):
+        return {DAY: published(snapshot_id, needed)[DAY]}
+
+    monkeypatch.setattr(prices, '_supplement_dates', mixed)
+    conflicted = short()
+    assert conflicted['return_7d_pct'] is None
+    assert '冲突' in conflicted['price_reasons']['return_7d_pct']
+
+
 def test_day_only_never_replays_charts_and_marks_unresolved_daily_return(workspace, monkeypatch):
     market = workspace.market
     calendar = market.calendar()
@@ -219,3 +261,66 @@ def test_cold_close_reader_verifies_rows_outside_projection(workspace, damage, e
         charts._read_cached(plan, calendar, verify_identity=True)
     with pytest.raises(ValueError, match=error):
         charts.read_cached_closes(plan, calendar, dates_by_stamp, days)
+
+
+def test_pre_archive_projection_uses_nearest_proven_window_and_yields_to_exact_day(workspace, monkeypatch):
+    market = workspace.market
+    calendar = market.calendar()
+    observation, closer, first = calendar[-41], calendar[-37], calendar[-30]
+    position = calendar.index(observation)
+    cached(workspace)
+    charts.collect_sector_chart(market, charts.plan_sector_chart(market, CODE, first), workspace.adapter)
+    reads = []
+    read_closes = charts.read_cached_closes
+
+    def record(plan, days, stamps, requested):
+        result = read_closes(plan, days, stamps, requested)
+        if result is not None:
+            reads.append(plan['as_of'])
+            assert max(result.points) == observation and set(result.points) <= requested
+        return result
+
+    monkeypatch.setattr(charts, 'read_cached_closes', record)
+    monkeypatch.setattr(charts, '_read_chart_cache', lambda *args, **kw: pytest.fail('unnecessary full replay'))
+    view = metrics(workspace, day=observation)
+    for offset in (7, 30):
+        assert view[f'return_{offset}d_pct'] == pytest.approx((close(position) / close(position-offset)-1)*100)
+    assert metrics(workspace, day=observation) == view
+    assert reads == [first]
+
+    for anchor in (closer, observation):
+        charts.collect_sector_chart(market, charts.plan_sector_chart(market, CODE, anchor), workspace.adapter)
+        assert metrics(workspace, day=observation) == view
+        assert reads[-1] == anchor
+    assert reads == [first, closer, observation]
+
+
+def test_pre_archive_projection_rechecks_raw_and_never_substitutes_later_close(workspace):
+    accepted = cached(workspace)
+    calendar = workspace.market.calendar()
+    day = calendar[-24]
+    assert metrics(workspace, day=day)['return_7d_pct'] is not None
+    raw = charts._root()/accepted['record']['raw_artifact']
+    previous = raw.stat()
+    raw.write_bytes(b' '*previous.st_size)
+    os.utime(raw, ns=(previous.st_atime_ns, previous.st_mtime_ns))
+    damaged = metrics(workspace, day=day)
+    assert damaged['daily_return_pct'] is None and damaged['return_7d_pct'] is None
+
+
+def test_pre_archive_projection_with_missing_endpoint_retries_normal_history(workspace):
+    market = workspace.market
+    calendar = market.calendar()
+    observation, first = calendar[-41], calendar[-30]
+    position = calendar.index(observation)
+    plan = charts.plan_sector_chart(market, CODE, first)
+    receipt = charts.collect_sector_chart(market, plan, workspace.adapter)
+    raw = json.loads((charts._root()/receipt['record']['raw_artifact']).read_bytes())
+    missing = charts._midnight(calendar[position-7])
+    raw['data']['item'] = [r for r in raw['data']['item'] if r['date_ms'] != missing]
+    SupplementCache(charts._root()).accept('fuyao', 'sector-chart', charts._cache_key(plan),
+                                           plan['request_signature'], receipt['record'], raw)
+    assert metrics(workspace, day=observation)['return_7d_pct'] is None
+    cached(workspace)
+    expected = (close(position) / close(position-7)-1)*100
+    assert metrics(workspace, day=observation)['return_7d_pct'] == pytest.approx(expected)

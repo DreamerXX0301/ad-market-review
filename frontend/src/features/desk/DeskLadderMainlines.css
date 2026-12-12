@@ -1,0 +1,135 @@
+:root[data-layout="desk"] .ui-ladder .daily-mainlines {
+  .ladder-rail {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .ladder-directions .tablebox {
+    max-height: min(58dvh, 610px);
+  }
+  .ladder-rail .cardhead {
+    gap: 6px;
+    flex-wrap: wrap;
+  }
+  .ladder-directions .tablebox td {
+    height: 48px;
+  }
+  .ladder-direction {
+    display: grid;
+    gap: 2px;
+    line-height: 1.45;
+  }
+  .ladder-direction small {
+    font-size: var(--meta);
+    color: var(--dim);
+  }
+  .ladder-direction .mainline-key {
+    margin-left: 6px;
+    color: var(--accentInk);
+  }
+  .ladder-directions .tablebox :is(th, td):nth-child(2) {
+    width: 3.9rem;
+  }
+  .ladder-directions .tablebox :is(th, td):last-child {
+    width: 5rem;
+  }
+  .mainline-detail .cardhead {
+    flex-wrap: wrap;
+    gap: 8px;
+    padding: 12px 16px 8px;
+  }
+  .mainline-summary {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 4px 10px;
+    color: var(--dim);
+    font-size: var(--meta);
+    padding: 0 16px 11px;
+  }
+  .mainline-summary button {
+    min-height: 23px;
+    font-size: var(--label);
+  }
+  .mainline-summary .link:not(.ink) {
+    margin-left: auto;
+  }
+  .mainline-stocks :is(td, th):nth-child(7) {
+    width: 31%;
+    min-width: 176px;
+  }
+  .mainline-stocks :is(td, th):nth-child(8) {
+    width: 19%;
+    min-width: 122px;
+  }
+  .mainline-stocks :is(td, th):last-child {
+    padding-right: 16px;
+  }
+  .mainline-stocks td .tag {
+    font-size: 12px;
+  }
+  .mainline-stocks .mainline-reason {
+    white-space: normal;
+    line-height: 1.55;
+    overflow-wrap: anywhere;
+    font-size: var(--meta);
+  }
+  .mainline-reason mark {
+    background: transparent;
+    color: var(--blue);
+    font-weight: 600;
+  }
+  .mainline-reason .tag {
+    margin-right: 6px;
+  }
+  .mainline-stocks .link {
+    font-size: var(--meta);
+  }
+}
+@media (min-width: 1024px) and (max-width: 1360px) {
+  :root[data-layout="desk"]
+    .ui-ladder
+    .daily-mainlines
+    .mainline-stocks
+    :is(td, th) {
+    padding-inline: 5px;
+  }
+  :root[data-layout="desk"]
+    .ui-ladder
+    .daily-mainlines
+    .mainline-stocks
+    :is(td, th):nth-child(7) {
+    min-width: 148px;
+  }
+  :root[data-layout="desk"]
+    .ui-ladder
+    .daily-mainlines
+    .mainline-stocks
+    :is(td, th):nth-child(8) {
+    min-width: 103px;
+  }
+}
+@media (max-width: 1180px) {
+  :root[data-layout="desk"]
+    .ui-ladder
+    .daily-mainlines
+    .ladder-directions
+    .tablebox {
+    max-height: 220px;
+  }
+}
+@media (max-width: 720px) {
+  :root[data-layout="desk"] .ui-ladder .daily-mainlines {
+    .ladder-directions .tablebox {
+      max-height: 176px;
+    }
+    .mainline-detail .cardhead {
+      padding-inline: 12px;
+    }
+    .mainline-summary {
+      padding-inline: 12px;
+    }
+    .mainline-detail .seg {
+      max-width: 100%;
+      flex-wrap: wrap;
+    }
+  }
+}

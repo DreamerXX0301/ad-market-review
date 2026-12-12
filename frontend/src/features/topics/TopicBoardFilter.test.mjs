@@ -119,7 +119,7 @@ async function moduleUrl(path) {
       target = encoded("export const topicKindLabel=()=>'';");
     else if (name.endsWith("/MemberHistoryCells"))
       target = encoded(
-        "export function HistoryReturnCell(){} export function MemberMetricCoverage(){} export function RecentLimitCell(){} export function YearLimitCountCell(){}",
+        "export function HistoryReturnCell(){} export function MemberMetricCoverage(){} export function RecentLimitCell(){} export function LimitCountCell(){}",
       );
     else if (name.startsWith(".")) {
       const { resolvedModule } = ts.resolveModuleName(

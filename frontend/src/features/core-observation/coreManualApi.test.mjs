@@ -23,8 +23,14 @@ async function load(file) {
   );
 }
 
-const { groupFirstPositive, groupSelectionKey, latestManualSlot, manualTime } =
-  await load("./coreManualApi.ts");
+const {
+  groupFirstPositive,
+  groupSelectionKey,
+  latestManualSlot,
+  manualTime,
+  manualStatus,
+  sessionCadence,
+} = await load("./coreManualApi.ts");
 
 test("核心日K使用可收缩的单列网格，图内较宽的工具条继续独立滚动", async () => {
   const readCss = (path) => readFile(new URL(path, import.meta.url), "utf8");
@@ -728,4 +734,97 @@ test("同股的末档结论、日涨幅和盘后开收方向按各自基准标�
     /data-tone="positive">高开<\/span><span[^>]*data-tone="negative">低收/,
   );
   assert.match(close, /data-tone="negative">收盘仍在压力下方/);
+});
+
+const { coreFocus, corePeers, hotTopics, slotWindow } = await load(
+  "../desk/coreData.ts",
+);
+
+test("一分钟历史可逐档跳转，旧档按五分钟显示，切换间隔时不冒用单一频率", () => {
+  const slots = Array.from({ length: 240 }, (_, i) => ({
+    slot: i,
+    interval_minutes: 1,
+  }));
+  assert.equal(sessionCadence(slots), "1 分钟");
+  assert.equal(sessionCadence([{}]), "5 分钟");
+  assert.equal(sessionCadence([{}, ...slots]), "分档留样");
+  assert.equal(manualStatus("source_blocked"), "来源拒绝，今日已停");
+  assert.equal(manualStatus("waiting_hot"), "等待热点");
+  assert.deepEqual(slotWindow(slots, slots[0]), slots.slice(0, 11));
+  assert.deepEqual(slotWindow(slots, slots[165]), slots.slice(160, 171));
+  assert.deepEqual(slotWindow(slots, slots[239]), slots.slice(-11));
+});
+
+test("当档涨幅和连续两档的变化分开，旧价、午后首档和失效回执不能算走强或回落", () => {
+  const slot = { slot: "10:31", status: "partial" };
+  const latest = { slot: slot.slot, previous_slot: "10:30", step_pct: -1.23 };
+  const row = { hot: {}, change_pct: 6.18, session_reading: { latest } };
+  assert.equal(coreFocus(row, slot).down, true);
+  assert.equal(coreFocus(row, slot).hot, true);
+  assert.equal(coreFocus(row, { ...slot, slot: "10:32" }).gap, true);
+  assert.equal(coreFocus(row, { ...slot, status: "failed" }).step, null);
+  latest.previous_slot = null;
+  assert.equal(coreFocus(row, slot).step, null);
+});
+
+test("同池对照核验原档来源、代码、成员日期或同一主线轮次，同名不能单独匹配", () => {
+  const slot = { slot: "10:31", status: "succeeded" };
+  const topic = {
+    source: "test",
+    kind: "industry",
+    code: "123",
+    membership_date: "2026-04-13",
+    name: "示例",
+  };
+  const make = (id, pct, fields = {}) => ({
+    instrument_id: id,
+    change_pct: pct,
+    session_reading: { latest: { slot: slot.slot } },
+    related: { topics: [{ ...topic, ...fields }], total: 8 },
+  });
+  const anchor = make("A", 2),
+    match = make("B", 5);
+  assert.equal(hotTopics(anchor).omitted_count, 7);
+  assert.equal(
+    hotTopics(anchor).themes[0].observed_date,
+    topic.membership_date,
+  );
+  const peers = corePeers(
+    anchor,
+    [
+      anchor,
+      match,
+      make("C", 4, { code: "124" }),
+      make("D", 3, { source: "other" }),
+      make("E", 4, { membership_date: "2026-04-14" }),
+      { ...make("F", 8), session_reading: { latest: { slot: "10:30" } } },
+    ],
+    slot,
+  );
+  assert.deepEqual(peers, [{ item: match, names: ["示例"], gap: 3 }]);
+  const origin = {
+    kind: "topic",
+    topic_id: "topic",
+    name: "同轮",
+    round_id: "round",
+    source_sha256: "abc",
+  };
+  const grouped = (id, attrs) => ({
+    ...make(id, 3),
+    related: null,
+    hot: { origins: [{ ...origin, ...attrs }] },
+  });
+  const groups = corePeers(
+    grouped("G"),
+    [
+      grouped("H"),
+      grouped("I", { round_id: "other" }),
+      grouped("J", { source_sha256: "def" }),
+    ],
+    slot,
+  );
+  assert.deepEqual(
+    groups.map((peer) => peer.item.instrument_id),
+    ["H"],
+  );
 });

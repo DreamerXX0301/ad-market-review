@@ -14,7 +14,9 @@ import {
 export default function SectorEvidence({
   checks,
   fields,
+  expanded = false,
 }: {
+  expanded?: boolean;
   checks: any;
   fields: Row[];
 }) {
@@ -24,7 +26,7 @@ export default function SectorEvidence({
     (check) => !check.hidden && check.result == null,
   ).length;
   return (
-    <details className="sector-evidence">
+    <details className="sector-evidence" open={expanded}>
       <summary>
         {unknown ? `${unknown}项待核验 · ` : ""}查看{leaves.length}项判断依据
       </summary>

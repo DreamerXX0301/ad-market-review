@@ -63,33 +63,43 @@ export function HistoryReturnCell({
   );
 }
 
-export function YearLimitCountCell({ row }: { row: Row }) {
-  const exact = count(row.limit_up_ytd),
-    observed =
-      count(row.limit_up_ytd_observed) && row.limit_up_ytd_observed > 0;
-  const coverage = row.limit_up_ytd_coverage || {};
+export function LimitCountCell({
+  row,
+  field = "limit_up_ytd",
+}: {
+  row: Row;
+  field?: "limit_up_ytd" | "limit_up_30d";
+}) {
+  const recent = field === "limit_up_30d";
+  const value = row[field],
+    lower = row[field + "_observed"];
+  const exact = count(value),
+    observed = count(lower) && lower > 0;
+  const coverage = row[field + "_coverage"] || {};
   const coverageText =
     count(coverage.covered_days) && count(coverage.expected_days)
       ? `核验覆盖 ${coverage.covered_days}/${coverage.expected_days} 个交易日`
-      : "年内来源覆盖待核验";
+      : "来源覆盖待核验";
   return (
     <div
       className="topic-history-cell"
       title={[
-        row.limit_up_ytd_reason,
+        row[field + "_reason"],
+        recent ? "截至观察日的近 30 个交易日" : "年初至观察日",
+        coverage.start && coverage.end
+          ? coverage.start + " 至 " + coverage.end
+          : undefined,
         coverageText,
-        "按逐日已核验来源收盘涨停池计数，不等于盘中触板次数",
+        "按已核验收盘涨停计数，同一交易日只计一次",
       ]
         .filter(Boolean)
         .join("；")}
     >
       {exact ? (
-        <span>{integer(row.limit_up_ytd)} 次</span>
+        <span>{integer(value)} 次</span>
       ) : (
         <Badge tone="warn">
-          {observed
-            ? `已确认≥${integer(row.limit_up_ytd_observed)}次`
-            : "待核验"}
+          {observed ? `已确认≥${integer(lower)}次` : "待核验"}
         </Badge>
       )}
       {!exact && (
@@ -158,6 +168,11 @@ export function MemberMetricCoverage({ coverage }: { coverage?: Row | null }) {
   const fields = [
     ["return_ytd_complete", "年内涨幅", coverage.price_scope],
     ["change_30d_complete", "近30交易日涨幅", coverage.price_scope],
+    [
+      "limit_up_30d_complete",
+      "近30日涨停次数",
+      "最近 30 个市场交易日均有明确核验结果，含观察日。",
+    ],
     [
       "limit_up_ytd_complete",
       "年内涨停次数",

@@ -442,6 +442,13 @@ def list_tracking(strategy_id=None,status='tracking',triggered_only=False,view='
     market_status=status_reader() if callable(status_reader) else {}
     with connect() as c:
         prepared=_browse_inputs(c,data,day)
+        # Re-entry is controlled by the strategy / instrument pair, not by
+        # the last round's end reason. Read once, outside any quote cache.
+        ignores = set()
+        if lightweight and any(r['status'] != 'tracking' for r in data):
+            ignores = {(s, i) for s, i in c.execute(
+                'SELECT strategy_id, instrument_id FROM tracking_ignore WHERE active=1' +
+                (' AND strategy_id=?' if strategy_id else ''), [strategy_id] if strategy_id else [])}
         ages={}
         for r in data:
             valuation_date=r['end_business_date'] if r['status']!='tracking' else day
@@ -453,6 +460,8 @@ def list_tracking(strategy_id=None,status='tracking',triggered_only=False,view='
             if action_days is not None:
                 projection['action_days']=action_days.get(r['instrument_id'])
             item=_round_view(c,r,master,calendar,[],day,current_memberships=current_memberships,entry_high=entry_high_for(r,entry_highs),entry_low=entry_low_for(r,entry_lows),quote=quotes[(r['instrument_id'],valuation_date)],market=market,browse=prepared[r['round_id']],entry_basis=bases[id(r)],market_status=market_status,summary=view!='full',lightweight=lightweight)
+            if lightweight and r['status'] != 'tracking':
+                item['reentry_ignored'] = (r['strategy_id'], r['instrument_id']) in ignores
             if not triggered_only or item['alerts']:items.append(item)
     require_scope(hot_scope,market)
     result={'items':items,'total':len(items),'counts':counts,'business_date':day,'hot_filter_scope':hot_scope,'current_topics_scope':CURRENT_TOPICS_SCOPE}
@@ -538,7 +547,8 @@ def release_ignore(sid,ident):
         c.execute('UPDATE tracking_ignore SET active=0,changed_at_ms=? WHERE strategy_id=? AND instrument_id=?',(now_ms(),sid,ident.upper()))
     return {'released':True}
 
-def list_events(strategy_id=None,event_type=None,business_date=None,limit=100,view='full'):
+def list_events(strategy_id=None,event_type=None,business_date=None,limit=100,view='full',*,offset=0):
+    if type(offset) is not int or not 0 <= offset <= 2147483647: fail('事件偏移量无效')
     if view not in ('full','browse'):fail('不支持的跟踪事件视图')
     lightweight=view=='browse'
     market=get_market()
@@ -548,7 +558,7 @@ def list_events(strategy_id=None,event_type=None,business_date=None,limit=100,vi
         for col,value in [('r.strategy_id',strategy_id),('e.event_code' if event_type in LEVEL_EVENT_TYPES else 'e.event_type',event_type),('e.business_date',business_date)]:
             if value:sql+=' AND '+col+'=?';args.append(value)
         total=c.execute('SELECT count(*) FROM ('+sql+')',args).fetchone()[0]
-        sql+=' ORDER BY e.business_date DESC,e.recorded_at_ms DESC,e.event_id DESC LIMIT ?';args.append(min(max(limit,1),1000));day=current(c);data=rows(c,sql,args)
+        sql+=' ORDER BY e.business_date DESC,e.recorded_at_ms DESC,e.event_id DESC LIMIT ? OFFSET ?';args.extend((min(max(limit,1),1000),offset));day=current(c);data=rows(c,sql,args)
         if lightweight:
             from app.services.hot_browse import browse_scope, require_scope
             hot_scope=browse_scope(c,market,expected_day=day)

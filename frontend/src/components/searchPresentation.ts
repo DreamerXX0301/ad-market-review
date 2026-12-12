@@ -85,6 +85,15 @@ function saveRecentStocks(stocks: RecentStock[]) {
   }
 }
 
+export function clearRecentStocks(): boolean {
+  try {
+    localStorage.removeItem(recentStocksKey);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export function loadRecentStocks(now = Date.now()): RecentStock[] {
   let raw: string | null;
   try {

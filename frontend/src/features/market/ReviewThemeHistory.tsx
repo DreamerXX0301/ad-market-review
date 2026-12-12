@@ -7,6 +7,8 @@ import {
 } from "lucide-react";
 import ReviewStock, { type StockProps } from "./ReviewStock";
 import ReviewThemeRoles from "./ReviewThemeRoles";
+import ReviewThemePayoff from "./ReviewThemePayoff";
+import ReviewThemeRenewal from "./ReviewThemeRenewal";
 import { ThemeComparison, ThemeTransition } from "./ReviewThemeTransition";
 import type {
   HistoryDay,
@@ -436,6 +438,12 @@ function Track({
             )}
           </div>
         </div>
+        {i === last && (
+          <ReviewThemePayoff item={item} points={points} onStock={onStock} />
+        )}
+        {i === last && (
+          <ReviewThemeRenewal item={item} points={points} onStock={onStock} />
+        )}
         {i === last && (
           <ThemeTransition item={item} history={history} onStock={onStock} />
         )}

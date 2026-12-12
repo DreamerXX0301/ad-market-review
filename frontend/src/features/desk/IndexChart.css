@@ -1,0 +1,200 @@
+.compact-reading {
+  position: absolute;
+  z-index: 3;
+  pointer-events: none;
+  width: min(220px, calc(100% - 8px));
+  background: var(--surface);
+  color: var(--subtle);
+  font-size: 12px;
+  line-height: 1.45;
+  display: grid;
+  gap: 4px;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  box-shadow: 0 4px 22px #11192620;
+  overflow-wrap: anywhere;
+}
+.compact-reading > div {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 3px;
+}
+.compact-reading > div:first-child {
+  border-bottom: 1px solid var(--border);
+  padding-bottom: 5px;
+  color: var(--muted);
+  font-size: 11.5px;
+  white-space: nowrap;
+}
+.compact-reading > div b:not(.up, .down) {
+  color: var(--text);
+}
+.compact-reading em {
+  font-style: normal;
+  border-radius: 4px;
+  color: var(--sun-ink);
+  background: var(--sun-soft);
+  font-size: 10.5px;
+  padding: 1px 3px;
+}
+.compact-reading:has(em) {
+  width: min(244px, calc(100% - 8px));
+}
+.compact-chart-options {
+  display: grid;
+  gap: 18px;
+  min-width: 0;
+}
+.compact-chart-options > div {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  justify-content: space-between;
+  flex-wrap: wrap;
+}
+.compact-chart-options p,
+.compact-chart-table p {
+  font-size: 13px;
+  line-height: 1.65;
+  color: var(--muted);
+  margin: 0;
+}
+.compact-chart-options h3 {
+  font-size: 14px;
+  margin: 0;
+}
+.compact-chart-options .desk-ma button {
+  border: 1px solid var(--border);
+  background: none;
+  font-size: 13px;
+  min-height: 32px;
+  border-radius: 18px;
+  padding: 0 11px;
+}
+.compact-chart-options .desk-ma button[aria-pressed="true"] {
+  background: var(--pop);
+  color: var(--pop-type);
+}
+.compact-chart-table .desk-scroll {
+  margin-top: 12px;
+  max-height: 57dvh;
+  overflow: auto;
+}
+.compact-chart-table table {
+  width: 100%;
+  font-size: 13px;
+  white-space: nowrap;
+  border-collapse: collapse;
+}
+.compact-chart-table tr > * {
+  text-align: right;
+  border-bottom: 1px solid var(--border-soft);
+  padding: 9px 11px;
+}
+.compact-chart-table th {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background: var(--surface2);
+}
+.compact-chart-table tr > :first-child {
+  position: sticky;
+  left: 0;
+  text-align: left;
+  background: var(--surface);
+  border-right: 1px solid var(--border-soft);
+}
+.compact-chart-table tr > th:first-child {
+  background: var(--surface2);
+  z-index: 2;
+}
+
+.compact-chart-options .desk-ma,
+.desk-chart .desk-ma:has([data-ma-window="250"]) {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+.compact-chart-options .desk-ma button[data-ma-window] {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  padding: 0 8px;
+}
+.compact-chart-options .desk-ma button[data-ma-window] i {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+}
+.compact-basis {
+  font-weight: 600;
+  color: var(--muted);
+}
+.desk-chart .compact-macd {
+  --compact-dif: #b4720a;
+  --compact-dea: #3865cd;
+  font-variant-numeric: tabular-nums;
+}
+:root[data-theme="dark"] .desk-chart .compact-macd {
+  --compact-dif: #ffc252;
+  --compact-dea: #78a9ff;
+}
+.desk-chart .desk-chartfoot .desk-ma {
+  flex-wrap: wrap;
+  overflow: visible;
+}
+.desk-chart .desk-chartfoot .desk-ma button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  padding: 0 7px;
+}
+.desk-chart .desk-chartfoot .desk-tools {
+  flex: none;
+}
+.desk-chart .desk-chartfoot .desk-ma i {
+  width: 9px;
+}
+@container (max-width: 590px) {
+  .desk-chart .desk-chartfoot {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+  }
+  .desk-chart .desk-chartfoot .desk-ma {
+    margin-right: auto;
+  }
+}
+@container (max-width: 470px) {
+  .desk-chart .desk-chartfoot .desk-ma {
+    display: grid;
+    width: 100%;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .desk-chart .desk-chartfoot .desk-ma button {
+    gap: 4px;
+    padding: 0 3px;
+    font-size: 11.5px;
+  }
+  .desk-chart .desk-chartfoot .desk-ma button span {
+    font-variant-numeric: tabular-nums;
+  }
+  .desk-chart .compact-macd text {
+    font-size: 11px;
+  }
+}
+@container (max-width: 260px) {
+  .desk-chart .desk-chartfoot .desk-ma i {
+    display: none;
+  }
+  .desk-chart .compact-macd text {
+    font-size: 10px;
+  }
+}
+.compact-chart-options [aria-pressed="true"].btn {
+  color: var(--sun-ink);
+  background: var(--sun-soft);
+}

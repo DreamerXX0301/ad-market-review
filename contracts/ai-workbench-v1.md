@@ -70,6 +70,14 @@ Provider含`provider_id,name,configured,enabled,model,config_revision,verificati
 
 SessionSummary含`session_id,kind,report_id,instrument_id,as_of,provider_id,model,context_digest,keep,created_at_ms,updated_at_ms,expires_at_ms`及可选首问title；列表按更新时间和ID倒序分页，不读消息正文全集。详情另含context，新建为小型`kind:page_anchor`对象，旧会话可保留原完整证据。兼容返回的mode/allow_web只描述旧存储格式，不表示当前轮次是否可联网；实际结果见消息source_context.web。
 
+## 新版提问与草稿
+
+新版编辑区按原型显示 1,800 字的起草上限。服务端原有请求长度约束不变。本页草稿仅在当前页面内存中保留文字和日期、时点、标的或消息等出处，刷新后清除。附件、授权、历史对话内容和模型配置不写入此草稿。更换出处时提供保存文字、放弃或取消选项。切换已存对话的模型会开启新对话，不把旧会话内容交给新模型。
+
+竞价、盘中、午评、收盘与研究入口只预填问题。证据区读对应日期的本地数据，盘中额外核对唯一同档留存。时点要求包含在可编辑的提问中，不额外提交一份前端行情快照。打开个股问题的出处时按标的、日期以及可选报告标识重新核对，不改变盘面共享日期。
+
+预测授权仍对应一张完整的复核卡。只有当天完整复盘的首问可以在资料授权面板确认正式收盘榜和同模型已核匿名统计两个范围。两项均确认才携带 `review_forecast:true`，只选一项按普通复盘发送。变更模型、输入、附件或会话会取消选择。文件选择及切换模型时都按能力返回的单文件、合计及数量限制校验。
+
 ## 用户附件与多模态输入
 
 新建和续问可提交 `attachments:[{name,media_type,data_base64}]`，允许PNG/JPEG/WebP、PDF、UTF-8 TXT/MD/Markdown/CSV/TSV/JSON及DOCX。每次最多3个、单个5MiB、合计10MiB；每会话原附件合计20MiB。API在解析JSON前逐块限制实际请求体14MiB，拒绝伪装类型、非法路径名、损坏内容与重复附件。文件仅在主动发送后持久化；浏览器草稿只在组件内存，不放localStorage或导出。

@@ -32,7 +32,10 @@ export type PoolEditor =
 
 type Request = { path: string; method: string; body?: object };
 
-function useManualWrite<T>(onSaved: (next: T) => void, onConflict: () => void) {
+export function useManualWrite<T>(
+  onSaved: (next: T) => void,
+  onConflict: () => void,
+) {
   const [busy, setBusy] = useState(false);
   const [conflict, setConflict] = useState(false);
   const [error, setError] = useState("");
@@ -70,7 +73,13 @@ function useManualWrite<T>(onSaved: (next: T) => void, onConflict: () => void) {
   return { busy, conflict, error, save };
 }
 
-function WriteError({ error, conflict }: { error: string; conflict: boolean }) {
+export function WriteError({
+  error,
+  conflict,
+}: {
+  error: string;
+  conflict: boolean;
+}) {
   return error ? (
     <p className="manual-core-form-error" role="alert">
       {conflict
@@ -274,7 +283,7 @@ export function ManualPoolDialog({
 
 type SettingKey = "sampling_enabled" | "auction_enabled";
 
-function AuctionScope({
+export function AuctionScope({
   scope,
   pool,
 }: {
@@ -350,7 +359,9 @@ function ManualSettingSwitch({
 }) {
   const [enabled, setEnabled] = useState(settings[setting]);
   const title =
-    setting === "sampling_enabled" ? "自动5分钟观察" : "自动核心竞价";
+    setting === "sampling_enabled"
+      ? "自动" + settings.interval_minutes + "分钟观察"
+      : "自动核心竞价";
   const help =
     setting === "sampling_enabled"
       ? `授权本机 worker 在已核验交易日的盘中时段按当前池采集，间隔 ${settings.interval_minutes} 分钟。`
@@ -445,7 +456,7 @@ export function ManualSettingsDialog({
         ) : session ? (
           <div className="manual-core-current-coverage">
             <p>
-              今日5分钟档 · <ManualCoverageLine coverage={latest?.coverage} />
+              今日盘中档 · <ManualCoverageLine coverage={latest?.coverage} />
               {latest?.reason && ` · ${latest.reason}`}
             </p>
             <p>
@@ -488,7 +499,7 @@ export function ManualSettingsDialog({
   );
 }
 
-const stageLabels: Record<string, string> = {
+export const stageLabels: Record<string, string> = {
   early_candidate: "初期候选",
   early: "初期候选",
   initial: "初期候选",

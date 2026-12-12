@@ -10,6 +10,7 @@
   line-height: 1.58;
 }
 .tt-local {
+  scroll-margin-top: var(--intraday-directory-anchor-offset, 112px);
   border-top: 1px solid var(--tt-divider);
   padding-top: 0.64rem;
   margin-top: 0.86rem;
@@ -100,6 +101,179 @@
 .tt-results strong {
   white-space: nowrap;
 }
+.tt-stat {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0.12rem 0.65rem;
+  font-variant-numeric: tabular-nums;
+}
+.tt-stat > * {
+  max-width: 100%;
+}
+.tt-gate {
+  margin-top: 0.25rem;
+}
+.tt-local .tt-cell:not(.tt-next) {
+  display: flex;
+  flex-direction: column;
+}
+.tt-summary-price {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 0.4rem;
+  flex-wrap: wrap;
+  border-radius: 0.38rem;
+  padding: 0.1rem 0.45rem;
+  background: color-mix(in srgb, var(--blue) 7%, transparent);
+}
+.tt-bar {
+  display: flex;
+  width: 100%;
+  height: 4px;
+  margin: 0.38rem 0;
+  background: color-mix(in srgb, var(--muted) 20%, transparent);
+  overflow: hidden;
+  border-radius: 2px;
+}
+.tt-bar i {
+  display: block;
+  height: 100%;
+}
+.tt-price {
+  background: color-mix(in srgb, var(--blue) 6%, transparent);
+  border-radius: 0.5rem;
+  margin-top: auto;
+  border-top: 0.45rem solid transparent;
+  background-clip: padding-box;
+  padding: 0.44rem 0.65rem;
+  font-size: 0.79rem;
+}
+.tt-price .tt-stat + .tt-stat {
+  margin-top: 0.16rem;
+}
+.tt-price .tt-stat strong b {
+  font-size: 0.94rem;
+}
+.tt-price .tt-stat:last-child:not(:first-child) {
+  color: var(--muted);
+}
+.tt .tt-roster summary {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.2rem 0.42rem;
+  min-height: 1.65rem;
+  width: fit-content;
+  max-width: 100%;
+  color: var(--blue);
+  font-size: 0.78rem;
+  margin-top: 0.28rem;
+}
+.tt .tt-roster summary span + span {
+  color: var(--subtle);
+  margin-left: 0.34rem;
+}
+.tt-roster[open] summary svg {
+  transform: rotate(180deg);
+}
+.tt-roster summary:hover span:first-of-type {
+  text-decoration: underline;
+}
+.tt-scroll {
+  margin-top: 0.28rem;
+  overflow: auto;
+  max-height: 19rem;
+  border-radius: 0.5rem;
+  border: 1px solid var(--tt-divider);
+}
+.tt-scroll:focus-visible {
+  outline: 2px solid var(--blue);
+}
+.tt-scroll table {
+  width: 100%;
+  font-size: 0.78rem;
+  font-variant-numeric: tabular-nums;
+  min-width: 0;
+  border-spacing: 0;
+  border-collapse: separate;
+}
+.tt-scroll th,
+.tt-scroll td {
+  text-align: left;
+  padding: 0.43rem 0.62rem;
+  font: inherit;
+  height: auto;
+  border-bottom: 0;
+  min-width: 0;
+  line-height: 1.5;
+  white-space: normal;
+  vertical-align: middle;
+}
+.tt-scroll th[scope="col"] {
+  color: var(--muted);
+  font-size: 0.75rem;
+  border-bottom: 1px solid var(--tt-divider);
+  background: var(--surface);
+  position: sticky;
+  top: 0;
+  z-index: 1;
+}
+.tt-scroll th[scope="row"] span {
+  color: var(--muted);
+  margin-left: 0.5rem;
+  white-space: nowrap;
+}
+.tt-scroll tbody tr + tr > * {
+  border-top: 1px solid var(--tt-divider);
+}
+.tt-scroll tbody tr:hover {
+  background: color-mix(in srgb, var(--blue) 6%, transparent);
+}
+.tt-scroll td b {
+  margin-left: 0.25rem;
+  white-space: nowrap;
+}
+@container (max-width:38rem) {
+  .tt-scroll table,
+  .tt-scroll tbody {
+    display: block;
+  }
+  .tt-scroll thead {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    clip-path: inset(50%);
+    overflow: hidden;
+  }
+  .tt-scroll tbody tr {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    padding: 0.28rem 0.42rem;
+    gap: 0.26rem;
+  }
+  .tt-scroll th[scope="row"] {
+    grid-column: 1/-1;
+    background: none;
+  }
+  .tt-scroll tbody tr + tr > * {
+    border-top: 0;
+  }
+  .tt-scroll tbody tr + tr {
+    border-top: 1px solid var(--tt-divider);
+  }
+  .tt-scroll th,
+  .tt-scroll td {
+    padding: 0.15rem;
+    overflow-wrap: anywhere;
+  }
+  .tt-scroll td::before {
+    content: attr(data-stamp);
+    display: block;
+    color: var(--muted);
+    font-size: 0.72rem;
+  }
+}
 .tt-reopened {
   margin-top: 0.45rem;
   padding-left: 0.62rem;
@@ -141,6 +315,7 @@
   row-gap: 0.65rem;
   padding: 0.14rem 0;
 }
+.tt-episode + .tt-episode,
 .tt-row + .tt-row {
   margin-top: 0.72rem;
   padding-top: 0.78rem;

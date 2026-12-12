@@ -109,6 +109,42 @@ def _snapshot(base):
             f'SELECT * FROM {table} WHERE trade_date=?{column} AND snapshot_id IS NOT NULL', args).fetchone()
 
 
+def _classified_page(page, classifications):
+    """Project only verified relationships on this page, never a current directory."""
+    for item in page["items"]:
+        source = classifications.get(item["instrument_id"]) or {}
+        tags = []
+        for key, kind, limit in (("industries", "industry", 1), ("topics", "concept", 2)):
+            seen = set()
+            for tag in source.get(key) or ():
+                if not isinstance(tag, dict) or tag.get("kind") != kind or tag.get("source") != "fuyao":
+                    continue
+                date, name = tag.get("members_observed_date"), tag.get("name")
+                if (not membership._day(date) or date > page["date"] or not isinstance(name, str)
+                        or not name.strip() or name.strip() in seen):
+                    continue
+                seen.add(name.strip())
+                tags.append({"name": name.strip(), "kind": kind, "member_date": date, "source": "fuyao"})
+                if len(seen) == limit:
+                    break
+        item["themes"] = tags
+    return page
+
+
+def _market_tags(items, reference, end):
+    """Use the same compact rules as the saved ladder, after paging and SHA checks."""
+    if not items:
+        return
+    catalog, _, _, _ = intraday._catalog(reference)
+    codes = intraday._planned_board_codes(catalog)
+    members = intraday._memberships(reference, {code: catalog[code] for code in codes}, end)
+    sectors = [{"instrument_id": code, **catalog[code]} for code in members]
+    intraday.attach_feedback_themes(items, sectors, members)
+    for item in items:
+        for tag in item["themes"]:
+            tag["source"] = "fuyao"
+
+
 def _auction(base, row):
     from app.services.auction_integrity import validate_snapshot
     from app.services.auction_topic_summary import build_topic_summary
@@ -128,12 +164,13 @@ def _auction(base, row):
                    amount_field='auction_amount',
                    valid=quotes[symbol].get('state') == 'observed' and number(quotes[symbol].get('auction_pct')) is not None)
             for symbol in group['instrument_ids']]
-    return _page(base, rows, complete=group.get('members_complete') is True,
+    page = _page(base, rows, complete=group.get('members_complete') is True,
                  observed=group['members_observed_date'], basis=AUCTION_BASIS, limited=True)
+    return _classified_page(page, summary.get('stock_classifications', {}))
 
 
 def _noon(base, row):
-    from app.services.noon_sector_views import sector_member_rows
+    from app.services.noon_sector_views import close_classifications, sector_member_rows
 
     raw = row['payload_json'].encode()
     if len(raw) > 8 * 1024 * 1024 or sha256(raw).hexdigest() != row['content_sha256']:
@@ -157,8 +194,21 @@ def _noon(base, row):
         state = {'limit_up': 'sealed', 'limit_break': 'broken'}.get(next(iter(events))) if len(events) == 1 else None
         items.append(_stock(item['instrument_id'], item, valid=item['quote_available'], state=state,
                             height=heights.get(item['instrument_id']) if state == 'sealed' else None))
-    return _page(base, items, complete=sector['members_complete'],
+    page = _page(base, items, complete=sector['members_complete'],
                  observed=sector['membership_as_of'], basis=sector['membership_basis'])
+    symbols = [item['instrument_id'] for item in page['items']]
+    if 'stock_classifications' in payload:
+        classifications = membership.frozen_stock_classifications(payload, symbols)
+        stored = payload.get('stock_classifications')
+        missing = [symbol for symbol in symbols if isinstance(stored, dict) and symbol not in stored]
+        # A frozen classification may cover just the overview. For additional
+        # symbols, only the same noon file's checked member lists are eligible.
+        classifications.update(close_classifications(payload, missing))
+    elif 'sector_memberships' in payload:
+        classifications = close_classifications(payload, symbols)
+    else:
+        classifications = membership.build_member_limit_context(payload)['stock_classifications']
+    return _classified_page(page, classifications)
 
 
 def _topic_members(generation, expected_end, code, *, observed=None, reference_sha=None):
@@ -292,7 +342,9 @@ def _close(base):
     rows = [_stock(symbol, quotes.get(symbol), name=names.get(symbol), price_field='close',
                    state='sealed' if symbol in sealed else 'broken' if symbol in broken else None,
                    height=sealed.get(symbol)) for symbol in symbols]
-    return _page(base, rows, complete=complete, observed=observed, basis=CLOSE_BASIS)
+    page = _page(base, rows, complete=complete, observed=observed, basis=CLOSE_BASIS)
+    _market_tags(page['items'], reference, day)
+    return page
 
 
 def _member_provenance(snapshot):
@@ -391,7 +443,9 @@ def _live(base, row):
                 generation, end, base['topic_code'], sector['kind'], observed, symbols)
     try:
         reference = market.reference()
-        if market.status().get('data_end') == end:
+        status = market.status()
+        if status.get('data_end') == end and status.get('snapshot_id') == generation:
+            _market_tags(result['items'], reference, end)
             attach_intraday_references(snapshot, result['items'], reference.get('master', {}), reference.get('calendar', ()))
     except (OSError, ValueError, KeyError, TypeError):
         pass

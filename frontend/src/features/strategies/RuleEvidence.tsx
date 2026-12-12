@@ -495,7 +495,9 @@ export function BollEvidence({ value }: { value: Row }) {
 export default function RuleEvidence({
   value,
   children,
+  expanded = false,
 }: {
+  expanded?: boolean;
   value: any;
   children?: ReactNode;
 }) {
@@ -503,7 +505,7 @@ export default function RuleEvidence({
   const lows = higherLowsChecks(value);
   const bolls = bollChecks(value);
   return (
-    <details className="historical-check-evidence">
+    <details className="historical-check-evidence" open={expanded}>
       <summary>
         {events.length
           ? "查看事件依据"

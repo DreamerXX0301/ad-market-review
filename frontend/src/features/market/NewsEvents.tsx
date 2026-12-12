@@ -1,3 +1,5 @@
+import DeskNews from "../desk/DeskNews";
+import { inDesk } from "../desk/navigation";
 import { useMemo, useState } from "react";
 import {
   ArrowDownRight,
@@ -19,7 +21,7 @@ import {
 import { useHistoricalPrefetch } from "./useHistoricalPrefetch";
 import "./NewsEvents.css";
 
-const eventStatuses = {
+export const eventStatuses = {
   confirmed: { label: "已确认", tone: "good" },
   tentative: { label: "暂定", tone: "warn" },
   postponed: { label: "延期", tone: "warn" },
@@ -37,7 +39,9 @@ type Message = Source & {
   symbols?: { symbol: string; name?: string; basis: string }[];
   event_id?: string | null;
 };
-type Stage = {
+export type Stage = {
+  stage: "auction" | "noon" | "after_close";
+  cutoff_at?: string | null;
   status:
     "pending" | "missing" | "expired" | "complete" | "partial" | "unavailable";
   captured_at: string | null;
@@ -47,8 +51,12 @@ type Stage = {
   reason?: string | null;
   items: Message[];
 };
-type NewsView = { date: string; retention_days: number; stages: Stage[] };
-type TimelineEntry = {
+export type NewsView = {
+  date: string;
+  retention_days: number;
+  stages: Stage[];
+};
+export type TimelineEntry = {
   key: string;
   item: Message;
   category: ReturnType<typeof classifyNews>;
@@ -57,7 +65,7 @@ type TimelineEntry = {
   closedMarket: boolean;
 };
 type NewsFilterKey = (typeof newsFilters)[number]["key"];
-type CalendarEvent = Source & {
+export type CalendarEvent = Source & {
   id: string;
   title: string;
   event_date: string;
@@ -67,7 +75,8 @@ type CalendarEvent = Source & {
   published_at?: string | null;
   published_date?: string | null;
 };
-type CalendarView = {
+export type CalendarView = {
+  days: 7 | 30;
   date: string;
   end_date: string;
   status: "available" | "unavailable";
@@ -86,7 +95,7 @@ const chinaTime = new Intl.DateTimeFormat("zh-CN", {
   hourCycle: "h23",
 });
 
-function timeLabel(value: string, date?: string) {
+export function timeLabel(value: string, date?: string) {
   const timestamp = new Date(value);
   if (!Number.isFinite(timestamp.getTime())) return "时间未核验";
   const parts = Object.fromEntries(
@@ -97,7 +106,7 @@ function timeLabel(value: string, date?: string) {
   return day === date ? clock : `${day} ${clock}`;
 }
 
-function SourceLink({ source }: { source: Source }) {
+export function SourceLink({ source }: { source: Source }) {
   if (!/^https:\/\/[^\s/]+/i.test(source.url)) return null;
   return (
     <a
@@ -180,7 +189,7 @@ export default function NewsEvents({
   const [newsFilter, setNewsFilter] = useState<NewsFilterKey | "all">("all");
   const [importantOnly, setImportantOnly] = useState(false);
   const [selectedMessageKey, setSelectedMessageKey] = useState<string>();
-  const [days, setDays] = useState<7 | 30>(30);
+  const [days, setDays] = useState<7 | 30>(inDesk() ? 7 : 30);
   const [eventId, setEventId] = useState<string>();
   const newsPath = `/market/news-events?date=${date}`;
   const news = useApi<NewsView>(newsPath);
@@ -200,7 +209,7 @@ export default function NewsEvents({
     primarySettled,
   );
   const calendar = useApi<CalendarView>(
-    tab === "calendar"
+    tab === "calendar" || inDesk()
       ? `/market/news-events/calendar?date=${date}&days=${days}`
       : null,
   );
@@ -305,6 +314,22 @@ export default function NewsEvents({
     </ul>
   );
 
+  if (inDesk())
+    return (
+      <DeskNews
+        date={date}
+        onStock={onStock}
+        days={days}
+        setDays={setDays}
+        news={news}
+        timeline={timeline}
+        featured={featured}
+        calendar={calendar}
+        labels={eventStatuses}
+        stamp={timeLabel}
+        SourceLink={SourceLink}
+      />
+    );
   return (
     <div className="news-events">
       <header className="news-events-toolbar">

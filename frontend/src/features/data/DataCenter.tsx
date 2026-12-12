@@ -1,3 +1,5 @@
+import { inDesk } from "../desk/navigation";
+import DeskData from "../desk/DeskDataCenter";
 import WorkspaceTaskSummary from "../../components/WorkspaceTaskSummary";
 import { incrementSourceRetryView } from "../../components/incrementProgress";
 import { useEffect, useRef, useState } from "react";
@@ -15,29 +17,19 @@ import {
   RefreshCw,
   X,
 } from "lucide-react";
-import {
-  api,
-  list,
-  post,
-  requestKey,
-  useApi,
-  usePageActive,
-} from "../../lib/api";
+import { list, post, requestKey, useApi, usePageActive } from "../../lib/api";
 import type { Row } from "../../lib/api";
 import {
   dateTime,
   duration,
   integer,
-  label,
   num,
   statusText,
   textValue,
 } from "../../lib/format";
 import {
   Badge,
-  Empty,
   ErrorBox,
-  Loading,
   Panel,
   Spinner,
   Stat,
@@ -50,6 +42,7 @@ import {
 import {
   dataTaskTitle,
   dataNoonTaskControls,
+  taskCommands,
   sectorChartsTaskProgress,
   sectorChartsStatusView,
   sectorChartsInitializationView,
@@ -83,7 +76,7 @@ const publishedStatuses = [
   "no_change",
   "partial",
 ];
-function taskChainState(task?: Row | null) {
+export function taskChainState(task?: Row | null) {
   let state: "none" | "pending" | "queued" | "blocked" = "none";
   let nextTaskId: string | null = null,
     reason: string | null = null;
@@ -110,7 +103,7 @@ function taskChainState(task?: Row | null) {
   }
   return { state, nextTaskId, reason };
 }
-function TaskProgress({
+export function JobControls({
   task,
   noonHref,
   onAction,
@@ -130,12 +123,124 @@ function TaskProgress({
     task,
     sectorInitialization,
   );
+  const noonControls = dataNoonTaskControls(task);
+  const commands = taskCommands(task);
+  return (
+    <>
+      {onAction && (
+        <div className="button-group">
+          {activeStatuses.includes(task.status) && commands.cancel && (
+            <>
+              {commands.pause && (
+                <button
+                  className="btn small"
+                  onClick={() => onAction(task.task_id || task.job_id, "pause")}
+                >
+                  <Pause size={13} />
+                  暂停
+                </button>
+              )}
+              <button
+                className="btn small"
+                onClick={() => onAction(task.task_id || task.job_id, "cancel")}
+              >
+                <X size={13} />
+                取消
+              </button>
+            </>
+          )}
+          {task.status === "paused" &&
+            commands.resume &&
+            noonControls.canResumeHere &&
+            !blockedSectorInitialization && (
+              <button
+                className="btn small"
+                disabled={
+                  blockedInitialization ||
+                  (sectorInitialTask && !sectorInitial.known)
+                }
+                title={
+                  blockedInitialization
+                    ? "主行情已发布，请使用增量或补充任务"
+                    : sectorInitialTask && !sectorInitial.known
+                      ? sectorInitial.reason
+                      : undefined
+                }
+                onClick={() => onAction(task.task_id || task.job_id, "resume")}
+              >
+                <Play size={13} />
+                继续原任务
+              </button>
+            )}
+          {["failed", "partial", "cancelled"].includes(task.status) &&
+            commands.retry &&
+            noonControls.canRetry &&
+            task.display_status !== "succeeded" &&
+            !blockedSectorInitialization && (
+              <button
+                className="btn small"
+                disabled={
+                  blockedInitialization ||
+                  (sectorInitialTask && !sectorInitial.canInitialize)
+                }
+                title={
+                  blockedInitialization
+                    ? "主行情已发布，请使用增量或补充任务"
+                    : sectorInitialTask && !sectorInitial.canInitialize
+                      ? sectorInitial.reason
+                      : undefined
+                }
+                onClick={() => onAction(task.task_id || task.job_id, "retry")}
+              >
+                <RefreshCw size={13} />
+                创建重试任务
+              </button>
+            )}
+          {noonControls.noon && (
+            <a className="btn small" href={noonHref}>
+              查看午评状态
+            </a>
+          )}
+        </div>
+      )}
+      {blockedInitialization &&
+        ["failed", "partial", "cancelled", "paused"].includes(task.status) && (
+          <p className="data-task-published-note">
+            主行情已发布，此初始化任务不能重复运行；后续缺口请使用增量、题材刷新或盘面补充。
+          </p>
+        )}
+      {blockedSectorInitialization && (
+        <p className="data-task-published-note">
+          板块K线已初始化，此整库任务不再重复运行；部分历史边界缺口保留说明，之后通过盘后增量追加尾部报价。
+        </p>
+      )}
+      {commands.notice && (
+        <p className="data-task-published-note">{commands.notice}</p>
+      )}
+      {noonControls.notice && (
+        <p className="data-task-published-note">{noonControls.notice}</p>
+      )}
+    </>
+  );
+}
+function TaskProgress({
+  task,
+  noonHref,
+  onAction,
+  initialization,
+  sectorInitialization,
+}: {
+  task: Row;
+  noonHref: string;
+  onAction?: (id: string, action: string) => void;
+  initialization?: Row;
+  sectorInitialization?: Row;
+}) {
   let progress = Number(task.progress ?? task.progress_pct ?? 0);
   progress = Math.min(100, Math.max(0, progress));
   const logs = task.logs || task.events || [];
   const sectors = sectorChartsTaskProgress(task);
   const sourceRetry = incrementSourceRetryView(task);
-  const noonControls = dataNoonTaskControls(task);
   return (
     <div className="task-progress">
       <div className="task-progress-head">
@@ -282,104 +387,14 @@ function TaskProgress({
             <>接受记录 {integer(task.row_count ?? task.accepted_rows)}</>
           )}
         </span>
-        {onAction && (
-          <div className="button-group">
-            {activeStatuses.includes(task.status) &&
-              task.interactive_stop_allowed !== false &&
-              task.kind !== "increment" &&
-              !["auction_snapshot", "noon_snapshot"].includes(
-                task.operation || task.parameters?.operation,
-              ) && (
-                <>
-                  <button
-                    className="btn small"
-                    onClick={() =>
-                      onAction(task.task_id || task.job_id, "pause")
-                    }
-                  >
-                    <Pause size={13} />
-                    暂停
-                  </button>
-                  <button
-                    className="btn small"
-                    onClick={() =>
-                      onAction(task.task_id || task.job_id, "cancel")
-                    }
-                  >
-                    <X size={13} />
-                    取消
-                  </button>
-                </>
-              )}
-            {task.status === "paused" &&
-              noonControls.canResumeHere &&
-              !blockedSectorInitialization && (
-                <button
-                  className="btn small"
-                  disabled={
-                    blockedInitialization ||
-                    (sectorInitialTask && !sectorInitial.known)
-                  }
-                  title={
-                    blockedInitialization
-                      ? "主行情已发布，请使用增量或补充任务"
-                      : sectorInitialTask && !sectorInitial.known
-                        ? sectorInitial.reason
-                        : undefined
-                  }
-                  onClick={() =>
-                    onAction(task.task_id || task.job_id, "resume")
-                  }
-                >
-                  <Play size={13} />
-                  继续原任务
-                </button>
-              )}
-            {["failed", "partial", "cancelled"].includes(task.status) &&
-              noonControls.canRetry &&
-              task.display_status !== "succeeded" &&
-              !blockedSectorInitialization && (
-                <button
-                  className="btn small"
-                  disabled={
-                    blockedInitialization ||
-                    (sectorInitialTask && !sectorInitial.canInitialize)
-                  }
-                  title={
-                    blockedInitialization
-                      ? "主行情已发布，请使用增量或补充任务"
-                      : sectorInitialTask && !sectorInitial.canInitialize
-                        ? sectorInitial.reason
-                        : undefined
-                  }
-                  onClick={() => onAction(task.task_id || task.job_id, "retry")}
-                >
-                  <RefreshCw size={13} />
-                  创建重试任务
-                </button>
-              )}
-            {noonControls.noon && (
-              <a className="btn small" href={noonHref}>
-                查看午评状态
-              </a>
-            )}
-          </div>
-        )}
+        <JobControls
+          task={task}
+          onAction={onAction}
+          noonHref={noonHref}
+          initialization={initialization}
+          sectorInitialization={sectorInitialization}
+        />
       </div>
-      {blockedInitialization &&
-        ["failed", "partial", "cancelled", "paused"].includes(task.status) && (
-          <p className="data-task-published-note">
-            主行情已发布，此初始化任务不能重复运行；后续缺口请使用增量、题材刷新或盘面补充。
-          </p>
-        )}
-      {blockedSectorInitialization && (
-        <p className="data-task-published-note">
-          板块K线已初始化，此整库任务不再重复运行；部分历史边界缺口保留说明，之后通过盘后增量追加尾部报价。
-        </p>
-      )}
-      {noonControls.notice && (
-        <p className="data-task-published-note">{noonControls.notice}</p>
-      )}
     </div>
   );
 }
@@ -402,7 +417,7 @@ function DataWarnings({ items }: { items: unknown }) {
     </details>
   );
 }
-function linkedTaskId() {
+export function linkedTaskId() {
   if (typeof location === "undefined" || !location.hash.startsWith("#data?"))
     return "";
   const id =
@@ -410,7 +425,7 @@ function linkedTaskId() {
   return /^job_[a-zA-Z0-9_-]{1,180}$/.test(id) ? id : "";
 }
 
-export default function DataCenter({
+export function useDataCenter({
   initialTaskId,
   noonHref,
 }: {
@@ -662,6 +677,7 @@ export default function DataCenter({
       history.reload();
       result.reload();
       toast("同步任务已创建，可查看实际阶段与批次进度");
+      return r.task_id || r.job_id;
     } catch (e: any) {
       setError(e.message);
       if (e.status >= 400 && e.status < 500) {
@@ -678,6 +694,10 @@ export default function DataCenter({
     }
   }
   async function taskAction(id: string, action: string) {
+    if (submission.current.active) return;
+    submission.current.active = true;
+    setBusy(action);
+    setError("");
     try {
       const actingTask =
         task.data?.task_id === id || task.data?.job_id === id
@@ -717,6 +737,9 @@ export default function DataCenter({
       );
     } catch (e: any) {
       setError(e.message);
+    } finally {
+      submission.current.active = false;
+      setBusy("");
     }
   }
   const running =
@@ -775,6 +798,115 @@ export default function DataCenter({
     const timer = setInterval(syncWindow.reload, 60_000);
     return () => clearInterval(timer);
   }, [active, syncWindow.reload]);
+  return {
+    initialTaskId,
+    noonHref,
+    result,
+    history,
+    active,
+    selectedId,
+    setSelectedId,
+    followChain,
+    setFollowChain,
+    busy,
+    error,
+    setError,
+    showAllJobs,
+    setShowAllJobs,
+    storageExpanded,
+    setStorageExpanded,
+    afterClose,
+    setAfterClose,
+    task,
+    syncWindow,
+    data,
+    summary,
+    storageSnapshot,
+    inventory,
+    verifiedInventory,
+    storage,
+    recent,
+    chain,
+    selectedActive,
+    activeHistory,
+    pendingHistoryChain,
+    waitingForChild,
+    displayedHistory,
+    start,
+    taskAction,
+    running,
+    syncConfiguration,
+    needsSource,
+    initialization,
+    initializationWindow,
+    incrementWindow,
+    incrementComplete,
+    lastIncrement,
+    supplementComplete,
+    supplementCoverage,
+    sectorStatus,
+    sectorInitialization,
+    latestSectorId,
+    liveSectorJob,
+    sectorActive,
+    sectorIncrement,
+    sectorCounts,
+    sectorTotal,
+  };
+}
+export type DataCenterModel = ReturnType<typeof useDataCenter>;
+export default function DataCenter(props: Parameters<typeof useDataCenter>[0]) {
+  const model = useDataCenter(props);
+  if (inDesk()) return <DeskData model={model} />;
+  const {
+    noonHref,
+    result,
+    history,
+    active,
+    setSelectedId,
+    followChain,
+    setFollowChain,
+    busy,
+    error,
+    showAllJobs,
+    setShowAllJobs,
+    storageExpanded,
+    setStorageExpanded,
+    afterClose,
+    setAfterClose,
+    task,
+    data,
+    summary,
+    inventory,
+    verifiedInventory,
+    storage,
+    recent,
+    chain,
+    activeHistory,
+    pendingHistoryChain,
+    waitingForChild,
+    displayedHistory,
+    start,
+    taskAction,
+    running,
+    syncConfiguration,
+    needsSource,
+    initialization,
+    initializationWindow,
+    incrementWindow,
+    incrementComplete,
+    lastIncrement,
+    supplementComplete,
+    supplementCoverage,
+    sectorStatus,
+    sectorInitialization,
+    latestSectorId,
+    liveSectorJob,
+    sectorActive,
+    sectorIncrement,
+    sectorCounts,
+    sectorTotal,
+  } = model;
   return (
     <IntradayPageNavigation
       className="data-center"

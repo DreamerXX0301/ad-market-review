@@ -11,6 +11,7 @@ export type StockNavigationItem = {
 export type StockNavigation = {
   source:
     "strategy" | "tracking" | "watchlist" | "market" | "members" | "zodiac";
+  entry?: "profile" | "chart";
   scopeKey: string;
   label: string;
   asOf?: string;
@@ -26,7 +27,7 @@ export type StockSelection = {
   initialChartTool?: StockChartTool;
 };
 
-export type StockChartTool = "annotations" | "automatic-alerts";
+export type StockChartTool = "annotations" | "automatic-alerts" | "profile";
 
 type NavigationRow = {
   instrument_id?: unknown;
@@ -84,7 +85,7 @@ export function trackingEntryEvidence(
 }
 
 export function createStockNavigation(
-  orderedRows: NavigationRow[],
+  orderedRows: readonly NavigationRow[],
   scope: Omit<StockNavigation, "source" | "items"> & {
     source?: StockNavigation["source"];
   },
@@ -192,10 +193,22 @@ export function stepStockSelection(
 ): StockSelection {
   const position = stockNavigationPosition(current.navigation, current.id);
   const id = direction === -1 ? position?.previousId : position?.nextId;
-  if (!id) return current;
+  return id ? selectStockNavigationItem(current, id) : current;
+}
+
+export function selectStockNavigationItem(
+  current: StockSelection,
+  id: string,
+): StockSelection {
+  const target = stockNavigationPosition(current.navigation, id)?.current.id;
+  if (!target || current.id.toUpperCase() === target) return current;
   // Build a new security selection: round-specific event baselines and other
   // data belonging to the previous stock must never follow it to the next one.
-  return { id, asOf: current.navigation?.asOf, navigation: current.navigation };
+  return {
+    id: target,
+    asOf: current.navigation?.asOf,
+    navigation: current.navigation,
+  };
 }
 
 export function stockPayloadMatches(

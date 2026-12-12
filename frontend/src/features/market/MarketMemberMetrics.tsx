@@ -3,7 +3,7 @@ import { Badge } from "../../components/UI";
 import { integer } from "../../lib/format";
 import {
   HistoryReturnCell,
-  YearLimitCountCell,
+  LimitCountCell,
 } from "../topics/MemberHistoryCells";
 
 const count = (value: unknown): value is number =>
@@ -58,10 +58,19 @@ export function MemberReturnCell({
   );
 }
 
-export function MemberYearLimitCell({ row }: { row: Row }) {
+export function MemberLimitCell({
+  row,
+  recent = false,
+}: {
+  row: Row;
+  recent?: boolean;
+}) {
   return (
     <div className="market-member-history">
-      <YearLimitCountCell row={row} />
+      <LimitCountCell
+        row={row}
+        field={recent ? "limit_up_30d" : "limit_up_ytd"}
+      />
     </div>
   );
 }

@@ -34,12 +34,14 @@ export const Warnings=()=>null;`),
   "./MarketDataCoverage": encode(
     "export default function Coverage(){return null;}",
   ),
+  "../desk/Prototype":encode("export function Seg(){return null}"),
+  "../desk/DeskMembers":encode("export default function DeskMembers(){return null}"),
   "../watchlist/WatchlistButton": encode(
     "export default function Watch(){return null;}",
   ),
   "./MarketTable": tableProbe,
   "./MarketMemberMetrics": encode(
-    "export const MemberBoardCell=()=>null,MemberReturnCell=()=>null,MemberYearLimitCell=()=>null,MemberRecentLimitCell=()=>null;",
+    "export const MemberBoardCell=()=>null,MemberReturnCell=()=>null,MemberLimitCell=()=>null,MemberRecentLimitCell=()=>null;",
   ),
 };
 const modules = new Map();

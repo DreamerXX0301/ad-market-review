@@ -37,10 +37,12 @@ export function researchEvidencePage(
     pageSize?: number;
   } = {},
 ) {
-  const matches = makeFuzzyMatcher(options.query || "");
+  const text = options.query?.trim() || "";
+  const number = /^(?:[#＃]|证据\s*|编号\s*)\s*(\d+)$/.exec(text);
+  const matches = makeFuzzyMatcher(text);
   const filtered = evidence
     .map((item, index) => ({ item, index }))
-    .filter(({ item }) => {
+    .filter(({ item, index }) => {
       const dated =
         typeof item.published_at_ms === "number" &&
         Number.isFinite(item.published_at_ms) &&
@@ -53,7 +55,14 @@ export function researchEvidencePage(
         return false;
       if (options.dateState === "dated" && !dated) return false;
       if (options.dateState === "undated" && dated) return false;
-      return matches(item.title, item.source, item.report_period, item.kind);
+      if (number) return index + 1 === Number(number[1]);
+      return matches(
+        item.title,
+        item.source,
+        item.report_period,
+        item.kind,
+        item.evidence_id,
+      );
     });
   const pageSize = Math.max(1, Math.floor(options.pageSize || 8));
   const pages = Math.max(1, Math.ceil(filtered.length / pageSize));

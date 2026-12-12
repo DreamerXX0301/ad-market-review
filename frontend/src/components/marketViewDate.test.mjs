@@ -127,6 +127,7 @@ const replacements = {
   react: encode(
     "export const {memo,useState,useEffect,useCallback,useMemo}=globalThis.__dateHooks;",
   ),
+  "./features/desk/DeskSession": encode("export default 'desk-session';"),
   "./components/MarketDatePicker": encode(
     "export const ChartMarketDatesContext={Provider:'chart-market-dates'};",
   ),

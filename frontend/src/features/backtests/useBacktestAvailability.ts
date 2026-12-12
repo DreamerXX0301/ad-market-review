@@ -21,17 +21,21 @@ export default function useBacktestAvailability({
   ready,
   dataVersion,
   active = true,
+  exitMa = 0,
 }: {
   strategy?: Row;
   ready: boolean;
   dataVersion?: string;
   active?: boolean;
+  exitMa?: number;
 }) {
   const identity =
     ready && strategy?.strategy_id
       ? `${strategy.strategy_id}:${strategy.version || ""}`
       : "";
-  const scope = identity ? JSON.stringify([identity, dataVersion || ""]) : "";
+  const scope = identity
+    ? JSON.stringify([identity, dataVersion || "", exitMa])
+    : "";
   const currentScope = useRef(scope);
   currentScope.current = scope;
   const successfulIdentity = useRef("");
@@ -59,7 +63,10 @@ export default function useBacktestAvailability({
       !request.signal.aborted && currentScope.current === scope;
     api<Row>("/backtests/availability", {
       method: "POST",
-      body: JSON.stringify({ strategy_id: strategy!.strategy_id }),
+      body: JSON.stringify({
+        strategy_id: strategy!.strategy_id,
+        ...(exitMa ? { exit_ma: exitMa } : {}),
+      }),
       signal: request.signal,
     })
       .then((data) => {
@@ -85,7 +92,7 @@ export default function useBacktestAvailability({
         if (current()) setPending("");
       });
     return () => request.abort();
-  }, [scope, identity, active]);
+  }, [scope, identity, active, exitMa]);
   const availability =
     scope && response?.scope === scope ? response.data : null;
   const error = scope && problem?.scope === scope ? problem.message : "";

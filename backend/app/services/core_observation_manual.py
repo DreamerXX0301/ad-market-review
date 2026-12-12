@@ -16,6 +16,10 @@ CAPACITY = BATCH_SIZE
 GROUP_CAPACITY = 100
 INTERVAL_MINUTES = 5
 SAMPLE_VERSION = 'core-observation-manual-5m-v1'
+MINUTE_VERSION = 'core-observation-manual-1m-v1'
+SAMPLE_VERSIONS = (SAMPLE_VERSION, MINUTE_VERSION)
+HOT_CAPACITY = 12
+DAY_STOP = '来源认证、权限或限流拒绝，今日核心观察停止请求'
 AUCTION_VERSION = 'core-observation-manual-auction-v1'
 
 
@@ -54,6 +58,19 @@ def config(connection, *, before_ms=None):
                      'sampling_revision': 0, 'auction_revision': 0})
 
 
+def policy(connection, revision):
+    # 首次安装、旧授权、停用及恢复副本没有新政策。不得沿用上次的一分钟或自动范围。
+    row = connection.execute('''SELECT interval_minutes,include_hot FROM core_manual_sampling_policy
+        WHERE sampling_revision=?''', (revision,)).fetchone()
+    return {'interval_minutes': row[0], 'include_hot': bool(row[1])} if row else {
+        'interval_minutes': INTERVAL_MINUTES, 'include_hot': False}
+
+
+def stopped(connection, day):
+    return connection.execute('''SELECT 1 FROM core_observation_sample_batch WHERE trade_date=?
+        AND sampling_version IN (?,?) AND reason=? LIMIT 1''', (day, *SAMPLE_VERSIONS, DAY_STOP)).fetchone() is not None
+
+
 def switch(connection, key):
     settings = config(connection)
     return {'enabled': settings[key + '_enabled'], 'revision': settings[key + '_revision']}
@@ -80,8 +97,8 @@ def read_pool():
         current = pool(connection)
         head = monitor._head(connection)
         sampled = connection.execute('''SELECT max(trade_date) FROM core_observation_sample_batch
-            WHERE trade_date<=? AND sampling_version=? AND status IN ('succeeded','partial')''',
-            (today, SAMPLE_VERSION)).fetchone()[0]
+            WHERE trade_date<=? AND sampling_version IN (?,?) AND status IN ('succeeded','partial')''',
+            (today, *SAMPLE_VERSIONS)).fetchone()[0]
         auction = connection.execute('''SELECT scope.trade_date FROM core_manual_auction_scope scope
             JOIN market_auction_snapshot snapshot USING(trade_date,job_id)
             WHERE scope.trade_date<? ORDER BY scope.trade_date DESC LIMIT 1''', (today,)).fetchone()
@@ -221,10 +238,14 @@ def _settings_view(connection, settings, at):
     mode = 'independent'
     if global_config['mode'] == 'daily':
         mode = 'legacy' if _legacy_configuration(global_config) else 'shared'
+    plan = policy(connection, settings['sampling_revision'])
+
     def readiness(feature):
         if not settings[feature + '_enabled']:
             return 'disabled', '此项采集尚未授权'
-        if not count:
+        if feature == 'sampling' and stopped(connection, day):
+            return 'source_blocked', DAY_STOP
+        if not count and not (feature == 'sampling' and plan['include_hot']):
             return 'empty_pool', '手动池为空，不请求股票'
         allowed, reason = monitor._preconditions(connection, at)
         if not allowed:
@@ -243,13 +264,16 @@ def _settings_view(connection, settings, at):
                 return 'waiting_config', '全局竞价保留了旧配置，请在自动采集计划中核对每日竞价设置'
             if mode == 'shared':
                 return 'shared_scope', '全局竞价原范围优先，手动股只使用已覆盖和剩余名额'
+        if feature == 'sampling' and plan['include_hot']:
+            return 'ready', f'手动池 {count} 只优先，其余名额用于今日热点，有可核验样本后再请求'
         return 'ready', f'已授权在原有效窗口核验 {count} 只手动股'
 
     sampling_state, sampling_reason = readiness('sampling')
     auction_state, auction_reason = readiness('auction')
     selection_state, selection_reason = (sampling_state, sampling_reason) if settings['sampling_enabled'] else (auction_state, auction_reason)
     return {key: settings[key] for key in ('revision', 'sampling_enabled', 'auction_enabled')} | {
-        'interval_minutes': INTERVAL_MINUTES, 'capacity': CAPACITY, 'pool_count': count,
+        **plan, 'capacity': CAPACITY, 'pool_count': count, 'hot_capacity': HOT_CAPACITY,
+        'max_quote_requests_per_day': 240 // plan['interval_minutes'],
         'selection_state': selection_state, 'selection_reason': selection_reason,
         'sampling_state': sampling_state, 'sampling_reason': sampling_reason,
         'auction_state': auction_state, 'auction_reason': auction_reason,
@@ -265,23 +289,36 @@ def read_settings():
 
 def save_settings(payload):
     keys = set(payload) - {'revision'}
-    if not keys or not keys <= {'sampling_enabled', 'auction_enabled'} or any(type(payload[key]) is not bool for key in keys):
+    switches = {'sampling_enabled', 'auction_enabled'}
+    options = {'interval_minutes', 'include_hot'}
+    if (not keys & switches or keys - switches - options
+            or any(type(payload[key]) is not bool for key in keys - {'interval_minutes'})):
         raise HTTPException(422, '至少显式提交一个布尔采集开关')
+    if keys & options and (payload.get('sampling_enabled') is not True or not options <= keys
+            or type(payload['interval_minutes']) is not int or payload['interval_minutes'] not in (1, 5)):
+        raise HTTPException(422, '设置采样范围须同时确认开启、1 或 5 分钟间隔及是否纳入当日热点')
     _require_revision(payload, keys)
     with connect() as connection:
         connection.execute('BEGIN IMMEDIATE')
         require_business_unlocked(connection)
         old = config(connection)
         _compare_revision(old['revision'], payload['revision'])
-        changed = {key: payload[key] for key in keys if old[key] != payload[key]}
-        if changed:
+        changed = {key: payload[key] for key in keys & switches if old[key] != payload[key]}
+        custom = {key: payload[key] for key in keys & options}
+        plan_changed = bool(custom and policy(connection, old['sampling_revision']) != custom)
+        if changed or plan_changed:
             revision = old['revision'] + 1
             settings = {**old, **changed, 'recorded_at_ms': timestamp(), 'revision': revision}
             for key in changed:
                 settings[key.replace('_enabled', '_revision')] = revision
+            if plan_changed:
+                settings['sampling_revision'] = revision
             connection.execute('''INSERT INTO core_manual_settings_revision(revision,recorded_at_ms,sampling_enabled,
                 auction_enabled,sampling_revision,auction_revision) VALUES(:revision,:recorded_at_ms,:sampling_enabled,
                 :auction_enabled,:sampling_revision,:auction_revision)''', settings)
+            if custom and settings['sampling_revision'] == revision:
+                connection.execute('''INSERT INTO core_manual_sampling_policy(sampling_revision,interval_minutes,include_hot)
+                    VALUES(?,?,?)''', (revision, custom['interval_minutes'], custom['include_hot']))
             if changed.get('auction_enabled') is False:
                 from app.services.core_observation_manual_auction import stop_pending
                 stop_pending(connection)

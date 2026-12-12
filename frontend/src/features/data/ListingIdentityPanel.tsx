@@ -11,13 +11,13 @@ import {
   listingEvidenceLines,
 } from "./dataPresentation";
 
-const identityLabels: Record<string, string> = {
+export const identityLabels: Record<string, string> = {
   pending: "待上市",
   listed: "已上市",
   quoted_unknown_date: "已有报价 · 日期待核验",
   unknown: "身份待核验",
 };
-const evidenceLabels: Record<string, string> = {
+export const evidenceLabels: Record<string, string> = {
   source_list_date: "来源上市日期",
   manual_user_confirmation: "人工核验确认",
   quote_presence: "本代实际报价",
@@ -147,7 +147,7 @@ export function ListingIdentityRows({
   );
 }
 
-export default function ListingIdentityPanel({
+export function useListingIdentity({
   onSaved,
   onVerify,
   verifying = false,
@@ -222,6 +222,57 @@ export default function ListingIdentityPanel({
       setBusy(false);
     }
   };
+  return {
+    onSaved,
+    onVerify,
+    verifying,
+    disabled,
+    result,
+    editing,
+    setEditing,
+    codes,
+    setCodes,
+    status,
+    setStatus,
+    reason,
+    setReason,
+    evidence,
+    setEvidence,
+    busy,
+    error,
+    saved,
+    identities,
+    open,
+    submit,
+  };
+}
+export type ListingModel = ReturnType<typeof useListingIdentity>;
+export default function ListingIdentityPanel(
+  props: Parameters<typeof useListingIdentity>[0],
+) {
+  const model = useListingIdentity(props);
+  const {
+    onVerify,
+    verifying,
+    disabled,
+    result,
+    editing,
+    setEditing,
+    codes,
+    setCodes,
+    status,
+    setStatus,
+    reason,
+    setReason,
+    evidence,
+    setEvidence,
+    busy,
+    error,
+    saved,
+    identities,
+    open,
+    submit,
+  } = model;
   return (
     <div className="coverage-listing-panel">
       <div className="coverage-section-heading">

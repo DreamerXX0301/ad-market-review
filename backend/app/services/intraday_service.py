@@ -116,9 +116,40 @@ def _automation_config(connection):
     return value
 
 
+def _calendar_receipt(connection):
+    # This is evidence already saved by tick_automatic. A UI read never checks
+    # the remote calendar, updates it, or enables a job.
+    from .automatic_tasks import _json
+
+    today = now_china().date().isoformat()
+    base = {'today': today, 'state': 'unknown'}
+    try:
+        record = _json(connection, AUTOMATION_CALENDAR_KEY, {})
+        if not record or record.get('source_id') != 'fuyao':
+            return base
+        day = day_value(record['date'])
+        if day > today:
+            return base
+        result = {**base, 'date': day, 'source_id': 'fuyao'}
+        if day != today:
+            return {**result, 'state': 'previous'}
+        if record['state'] in ('checking', 'failed'):
+            return {**result, 'state': record['state']}
+        days = record.get('days')
+        if (record['state'] != 'ready' or not re.fullmatch('[a-f0-9]{64}', record.get('source_sha256', ''))
+                or not isinstance(days, list) or not days or days != sorted(set(days))
+                or not all(day_value(value) for value in days)):
+            return result
+        if days[0] <= day <= days[-1]:
+            result['state'] = 'trading' if day in days else 'non_trading'
+        return result
+    except (ValueError, TypeError, KeyError, AttributeError, HTTPException):
+        return base
+
+
 def read_automation():
     with connect() as connection:
-        return {**_automation_config(connection), 'slots': SLOTS}
+        return {**_automation_config(connection), 'slots': SLOTS, 'calendar_receipt': _calendar_receipt(connection)}
 
 
 def configure_automation(payload):
@@ -136,7 +167,8 @@ def configure_automation(payload):
             connection.execute('''INSERT INTO platform_setting(key,value_json,updated_at_ms) VALUES(?,?,?)
                 ON CONFLICT(key) DO UPDATE SET value_json=excluded.value_json,updated_at_ms=excluded.updated_at_ms''',
                 (AUTOMATION_KEY, dumps(current), int(now_china().timestamp() * 1000)))
-    return {**current, 'slots': SLOTS}
+        receipt = _calendar_receipt(connection)
+    return {**current, 'slots': SLOTS, 'calendar_receipt': receipt}
 
 
 def decode_snapshot(row, *, read_context=None):
@@ -511,17 +543,25 @@ def _planned_board_codes(catalog):
 
 def _prior_closing_cohort(market, calendar, day, *, include_broken=False):
     """Read only exact previous-session events from a verified local publication."""
+    prior = max((value for value in calendar if value < day), default=None)
+    try:
+        generation = market.status().get('snapshot_id') if prior else None
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        generation = None
+    return read_prior_cohort(generation, prior, include_broken=include_broken)
+
+
+def read_prior_cohort(generation, prior, *, include_broken):
+    """Reopen only the named immutable input, including for retained slot detail."""
     from app.services.noon_context import _event_cohorts
     from app.services.noon_prior_events import GENERATION, _prices, _reference
 
-    prior = max((value for value in calendar if value < day), default=None)
     result = {'date': prior, 'complete': False, 'items': []}
     if include_broken:
         result['broken'] = dict(result)
     if not prior:
         return result
     try:
-        generation = market.status().get('snapshot_id')
         if not isinstance(generation, str) or not GENERATION.fullmatch(generation):
             return result
         root = published_dir().resolve()

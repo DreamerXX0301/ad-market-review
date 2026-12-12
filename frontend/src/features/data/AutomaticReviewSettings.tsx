@@ -38,7 +38,7 @@ const PLANS = [
   },
 ] as const;
 
-export default function AutomaticReviewSettings({
+export function useAutomaticSettings({
   onSelectTask,
   onAfterCloseSaved,
 }: {
@@ -155,6 +155,56 @@ export default function AutomaticReviewSettings({
       if (mounted.current) setPending(false);
     }
   };
+  return {
+    onSelectTask,
+    active,
+    result,
+    saved,
+    value,
+    stale,
+    unavailable,
+    dirty,
+    auctionToggleAvailable,
+    validation,
+    change,
+    reload,
+    save,
+    setDraft,
+    setError,
+    setNotice,
+    pending,
+    error,
+    notice,
+    needsReload,
+  };
+}
+export type AutomaticModel = ReturnType<typeof useAutomaticSettings>;
+export default function AutomaticReviewSettings(
+  props: Parameters<typeof useAutomaticSettings>[0],
+) {
+  const model = useAutomaticSettings(props);
+  const {
+    onSelectTask,
+    active,
+    result,
+    saved,
+    value,
+    stale,
+    unavailable,
+    dirty,
+    auctionToggleAvailable,
+    validation,
+    change,
+    reload,
+    save,
+    setDraft,
+    setError,
+    setNotice,
+    pending,
+    error,
+    notice,
+    needsReload,
+  } = model;
   const checked = (kind: "noon" | "after_close") => {
     const item = saved?.last_checks?.[kind];
     if (!item || typeof item !== "object")

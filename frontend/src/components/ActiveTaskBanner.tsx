@@ -26,8 +26,10 @@ function readDismissed(): Set<string> {
 }
 export default function ActiveTaskBanner({
   onNavigate,
+  onTask,
 }: {
   onNavigate: (route: string) => void;
+  onTask?: (id: string) => void;
 }) {
   const activity = useTaskActivity();
   const [dismissed, setDismissed] = useState(readDismissed);
@@ -118,7 +120,9 @@ export default function ActiveTaskBanner({
             </div>
             <button
               className="active-task-details"
-              onClick={() => onNavigate("data")}
+              onClick={() =>
+                onTask && task.job_id ? onTask(task.job_id) : onNavigate("data")
+              }
               aria-label={`查看${view.title}任务记录`}
             >
               <span>任务记录</span>

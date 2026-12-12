@@ -1,0 +1,104 @@
+:root[data-layout="desk"] .ui-bt .ui-field .date-picker,
+:root[data-layout="desk"] .ui-bt .ui-field button {
+  width: 100%;
+  justify-content: space-between;
+  min-height: 40px;
+}
+:root[data-layout="desk"] .ui-bt .stack,
+:root[data-layout="desk"] .ui-bt-account {
+  min-width: 0;
+}
+:root[data-layout="desk"] .ui-view .ui-bt-json {
+  max-width: 100%;
+  overflow: auto;
+  max-height: 380px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  padding: 14px;
+  background: var(--soft);
+  color: var(--text);
+  border-radius: 9px;
+  font-size: var(--meta);
+  line-height: 1.7;
+}
+:root[data-layout="desk"] .ui-bt-history .ui-bt-entry {
+  border: 1px solid var(--line);
+  padding: 12px;
+  display: grid;
+  gap: 8px;
+  border-radius: 11px;
+  font-size: var(--label);
+  overflow-wrap: anywhere;
+}
+:root[data-layout="desk"] .ui-bt-history .ui-bt-entry.on {
+  border-color: var(--gold);
+  background: var(--soft);
+}
+:root[data-layout="desk"] .ui-bt progress {
+  width: 100%;
+  height: 9px;
+  accent-color: var(--gold);
+}
+:root[data-layout="desk"] .ui-bt-account {
+  padding-bottom: var(--inset);
+}
+:root[data-layout="desk"] .ui-sheet > .stack > .ui-bt-account > .padx {
+  padding-inline: 0;
+}
+:root[data-layout="desk"] .ui-bt .equity-curve-toolbar {
+  flex-wrap: wrap;
+}
+:root[data-layout="desk"] .ui-bt :is(aside, .leadgrid > *),
+:root[data-layout="desk"] .ui-bt-account .tablebox {
+  min-width: 0;
+  max-width: 100%;
+}
+:root[data-layout="desk"] .ui-bt .type-metrics,
+:root[data-layout="desk"] .ui-sheet .type-metrics {
+  overflow-wrap: anywhere;
+}
+:root[data-layout="desk"] .ui-view .ui-field .date-picker .date-picker-trigger {
+  border: 1px solid var(--line);
+  background: var(--sub);
+  min-height: 42px;
+  border-radius: 9px;
+  padding: 9px 11px;
+  color: var(--text);
+  font-size: var(--ui-font);
+}
+:root[data-layout="desk"]
+  .ui-view
+  .ui-field
+  .date-picker
+  .date-picker-trigger
+  svg:first-child {
+  order: 1;
+  color: var(--dim);
+}
+:root[data-layout="desk"]
+  .ui-view
+  .ui-field
+  .date-picker
+  .date-picker-trigger
+  svg:last-child {
+  display: none;
+}
+:root[data-layout="desk"] .ui-bt .type-metrics {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 147px), 1fr));
+}
+:root[data-layout="desk"] .ui-bt-history .ui-bt-entry button:disabled {
+  cursor: not-allowed;
+  opacity: 0.6;
+}
+
+:root[data-layout="desk"] .ui-bt .equity-curve-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 10px 16px;
+  justify-content: space-between;
+  margin-bottom: 14px;
+}
+:root[data-layout="desk"] .ui-bt .equity-curve-toolbar small {
+  color: var(--dim);
+}

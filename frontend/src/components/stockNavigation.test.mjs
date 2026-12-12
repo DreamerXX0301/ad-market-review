@@ -19,6 +19,7 @@ const {
   stockNavigationPosition,
   stockSelectionForOpen,
   stepStockSelection,
+  selectStockNavigationItem,
   stockPayloadMatches,
   trackingEventBaseline,
   stockChartDates,
@@ -74,6 +75,13 @@ assert.equal(next.id, ordered[15].instrument_id);
 assert.equal(next.asOf, "2026-10-16");
 assert.equal(stockNavigationPosition(next.navigation, next.id).position, 16);
 assert.equal(stepStockSelection(next, -1).id, selected.id);
+const jump = selectStockNavigationItem(
+  { ...selected, initialChartTool: "annotations" },
+  ordered.at(-1).instrument_id.toLowerCase(),
+);
+assert.deepEqual(jump, { id: ordered.at(-1).instrument_id, asOf: navigation.asOf, navigation });
+assert.equal(selectStockNavigationItem(selected, selected.id), selected);
+assert.equal(selectStockNavigationItem(selected, "NOT-IN-LIST"), selected);
 
 const first = stockSelectionForOpen(ordered[0].instrument_id, navigation);
 const last = stockSelectionForOpen(ordered.at(-1).instrument_id, navigation);

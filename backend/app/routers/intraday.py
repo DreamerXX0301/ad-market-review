@@ -12,10 +12,11 @@ router = APIRouter(prefix='/api/v1/market/intraday', tags=['intraday'])
 
 @router.get('')
 @with_historical_cache
-def view(date: str | None = None, view: Literal['full', 'timeline'] = 'full'):
-    result = (intraday_read_views.read_timeline(date) if view == 'timeline'
-              else intraday_read_views.read_full(date))
-    # Both readers produce JSON primitives from verified stored projections.
+def view(date: str | None = None, view: Literal['full', 'timeline', 'frames'] = 'full'):
+    reader = {'full': intraday_read_views.read_full, 'timeline': intraday_read_views.read_timeline,
+              'frames': intraday_read_views.read_frames}[view]
+    result = reader(date)
+    # These readers produce JSON primitives from verified stored projections.
     # Avoid FastAPI recursively copying the large tree before encoding it again.
     return JSONResponse(content=result)
 
@@ -38,10 +39,11 @@ def direction_limit_history(date: str, slot: str = Query(min_length=1, max_lengt
 @router.get('/mainline')
 def mainline(date: str, slot: str | None = Query(None, max_length=30),
              snapshot_id: str | None = Query(None, max_length=128),
-             view: str = Query('archive', pattern='^(archive|tracking)$')):
+             view: str = Query('archive', pattern='^(archive|tracking)$'),
+             risk_scope: Literal['summary', 'all'] = 'summary'):
     from app.services.intraday_mainline import read
 
-    return read(date, slot, snapshot_id, tracking=view == 'tracking')
+    return read(date, slot, snapshot_id, tracking=view == 'tracking', full_risks=risk_scope == 'all')
 
 
 @router.get('/mainline/review')
@@ -50,6 +52,13 @@ def mainline_review(date: str, snapshot_id: str = Query(min_length=1, max_length
     from app.services.mainline_review import read
 
     return JSONResponse(content=read(date, snapshot_id))
+
+
+@router.get('/mainline/theme-windows')
+def theme_windows(date: str | None = None):
+    from app.services.review_theme_windows import read
+
+    return JSONResponse(content=read(date))
 
 
 @router.get('/mainline/theme-history')
@@ -89,10 +98,19 @@ def mainline_day_events(date: str, slot: str = Query(max_length=30),
 def mainline_direction(date: str, slot: str = Query(max_length=30),
                        snapshot_id: str = Query(max_length=128), topic: str = Query(max_length=96),
                        round_id: str | None = Query(None, max_length=32),
-                       page: int = Query(1, ge=1, le=1000), event_page: int = Query(1, ge=1, le=1000)):
+                       page: int = Query(1, ge=1, le=1000), event_page: int = Query(1, ge=1, le=1000),
+                       q: str = Query('', max_length=80),
+                       member_filter: Literal['all', 'core', 'independent', 'board'] = 'all',
+                       sort_by: Literal['native', 'name', 'change_pct', 'amount', 'same_slot_ratio', 'role',
+                                        'first_at', 'last_at', 'board', 'independent', 'affiliations',
+                                        'other_count'] = 'native',
+                       sort_direction: Literal['asc', 'desc'] | None = None,
+                       event_filter: Literal['all', 'stage', 'person', 'risk'] = 'all'):
     from app.services.intraday_mainline import read_direction
 
-    return read_direction(date, slot, snapshot_id, topic, round_id, page, event_page)
+    return read_direction(date, slot, snapshot_id, topic, round_id, page, event_page,
+                          q=q.strip(), member_filter=member_filter, sort_by=sort_by,
+                          sort_direction=sort_direction, event_filter=event_filter)
 
 
 @router.post('/jobs')

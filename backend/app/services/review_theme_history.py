@@ -7,7 +7,7 @@ from fastapi import HTTPException
 from app.services import intraday_mainline as archive, intraday_mainline_sources as sources
 from app.services import intraday_service as intraday, review_stocks, review_theme_history_sources
 from app.services import review_theme_map as mapping, review_themes as themes
-from app.services import review_theme_roles, review_theme_transition
+from app.services import review_theme_payoff, review_theme_renewal, review_theme_roles, review_theme_transition
 from app.services.review_theme_session import Session, issue as _issue
 
 VERSION = 'theme-history-v1'
@@ -228,7 +228,38 @@ def _followups(snapshots, selected, items):
     return sorted(rows, key=lambda r: r['transition']['events'][0]['date'], reverse=True)
 
 
-def project(snapshots, selected, keys, *, conn=None, now=None):
+def _enrich(conn, now, selected, chains, items, extra):
+    if not chains:
+        return
+    try:
+        tapes, quotes = review_theme_roles.evidence(conn, chains, selected, now)
+    except review_theme_history_sources.UNVERIFIED:
+        tapes, quotes = None, {}
+    try:
+        earlier = review_theme_payoff.earlier_order(conn, chains, now)
+    except review_theme_history_sources.UNVERIFIED:
+        earlier = None
+    for i, (item, chain) in enumerate(zip([*items, *extra], chains, strict=True)):
+        comparable = item['days'][-1]['promoted'] is not None
+        if i < len(items) and tapes is not None:
+            try:
+                item['linkage'] = review_theme_roles.build(chain, comparable, tapes, quotes)
+            except review_theme_history_sources.UNVERIFIED:
+                pass
+        try:
+            if value := review_theme_payoff.build(chain, comparable, tapes or {}, quotes, earlier):
+                item['payoff'] = value
+        except review_theme_history_sources.UNVERIFIED:
+            pass
+        try:
+            tape = (tapes or {}).get(chain[-1].snapshot.point['date'])
+            if renewal := review_theme_renewal.build(chain, tape):
+                item['renewal'] = renewal
+        except review_theme_history_sources.UNVERIFIED:
+            pass
+
+
+def project(snapshots, selected, keys, *, conn=None, now=None, followups=None):
     yesterday = []
     if len(snapshots) > 1:
         past = themes.project(snapshots[-2], snapshots[-3] if len(snapshots) > 2 else None)
@@ -242,17 +273,11 @@ def project(snapshots, selected, keys, *, conn=None, now=None):
         items.append(_history(chain, selected, key in yesterday))
         if transition := review_theme_transition.transition(chain):
             items[-1]['transition'] = transition
-    if conn is not None and items:
-        try:
-            tapes, quotes = review_theme_roles.evidence(conn, chains, selected, now or intraday.now_china())
-        except review_theme_history_sources.UNVERIFIED:
-            return items
-        for item, chain in zip(items, chains, strict=True):
-            comparable = item['days'][-1]['promoted'] is not None
-            try:
-                item['linkage'] = review_theme_roles.build(chain, comparable, tapes, quotes)
-            except review_theme_history_sources.UNVERIFIED:
-                continue
+    if followups is not None:
+        followups.extend(_followups(snapshots, selected, items))
+        chains.extend([Session(s, row['key']) for s in snapshots] for row in followups)
+    if conn is not None:
+        _enrich(conn, now or intraday.now_china(), selected, chains, items, followups or [])
     return items
 
 
@@ -267,14 +292,34 @@ def read(day, slot, snapshot_id, keys, *, connection=None, now=None):
             conn.execute('BEGIN')
             snapshots, selected, gap = review_theme_history_sources.load(conn, day, slot, snapshot_id, now=now)
             if snapshots:
-                items = project(snapshots, selected, keys, conn=conn, now=now)
+                extra = []
+                items = project(snapshots, selected, keys, conn=conn, now=now, followups=extra)
         if snapshots:
             result = dict(**base, points=[s.point for s in snapshots], items=items, reason=gap,
                           state='partial' if gap else 'available' if items else 'empty')
-            if extra := _followups(snapshots, selected, items):
+            if extra:
                 result['followups'] = extra
             if (items or extra) and (pair := review_theme_transition.comparison(snapshots)):
                 result['comparison'] = pair
+            if _fits(result):
+                return result
+            events = [e for item in [*extra, *items] for e in item.get('transition', {}).get('events', [])
+                      if 'drawdown' in e]
+            for event in events:
+                event['drawdown'].pop('members', None)
+                for check in event['checks']:
+                    check['repair'].pop('prices', None)
+            if events and _fits(result):
+                return result
+            for event in events:
+                event.pop('drawdown')
+                for check in event['checks']:
+                    check.pop('repair')
+            for optional in ('renewal', 'payoff'):
+                if _fits(result):
+                    return result
+                for item in [*extra, *items]:
+                    item.pop(optional, None)
             if extra and not _fits(result):
                 result.pop('followups')
             for optional in ('transition', 'linkage'):

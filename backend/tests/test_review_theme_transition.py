@@ -335,3 +335,226 @@ def test_delayed_reseal_does_not_restore_a_broken_streak():
     first, second = event(a, b, c, d)['checks']
     assert not first['recovery']['examples'] and second['recovery']['first'] == 1
     assert not second['high'] and not second['peers']
+
+
+def price_path(*, live=False):
+    """A high and two lower names lose on B. One ties its old close on C and slips on D."""
+    rows = [
+        snap(0, {A: 4, B: 2, C: 1}, {D: 4, E: 1}),
+        snap(1, {F: 1}, {D: 5}),
+        snap(2, {F: 2, G: 1}, {D: 6}),
+        snap(2, {G: 2, H: 1}, {D: 7}, live=live),
+    ]
+    for i, row in enumerate(rows):
+        row.point = point(DAYS[i], row.point['slot'])
+    for code, series in {
+        A: [20.0, 19.0, 20.0, 19.8],
+        B: [12.0, 11.0, 11.5, 12.1],
+        C: [30.0, 27.0, 26.0, 27.0],
+        D: [15.0, 16.5, 18.15, 19.97],
+        E: [10.0, 10.0, 9.0, 9.5],
+    }.items():
+        for i, (s, p) in enumerate(zip(rows, series, strict=True)):
+            prior = series[i - 1] if i else p
+            s.quotes[code] = dict(
+                latest_price=p,
+                prev_close=prior,
+                currency='CNY',
+                price_basis='none',
+                instrument_id=code,
+                change_pct=round((p / prior - 1) * 100, 6),
+                amount=123,
+            )
+    return rows
+
+
+def test_original_losers_are_frozen_before_a_bounce_and_a_late_recovery():
+    a, b, c, d = price_path()
+    node = event(a, b, c, d, i=-1)
+    assert node['kind'] == 'split'
+    assert node['drawdown'] == dict(
+        base_date=a.point['date'],
+        valid=5,
+        down=3,
+        high_valid=2,
+        high_down=1,
+        members=[
+            dict(**history.Session(a, KEY).stock(code), base_price=base, price=price)
+            for code, base, price in [(A, 20.0, 19.0), (B, 12.0, 11.0), (C, 30.0, 27.0)]
+        ],
+    )
+    first, second = node['checks']
+    assert first['repair'] == dict(
+        valid=3, back=1, up_below=1, held=None, lost=None, prices={A: 20.0, B: 11.5, C: 26.0}, other=1
+    )
+    assert second['repair'] == dict(
+        valid=3, back=1, up_below=1, held=0, lost=1, prices={A: 19.8, B: 12.1, C: 27.0}, other=1
+    )
+    # Only D survived from B. G's new second board cannot inflate the B cohort.
+    assert second['peers'] == 0 and second['high'] == 1
+    assert {**node, 'checks': []} == event(a, b)
+    assert {**node, 'checks': [first]} == event(a, b, c, i=-1)
+
+
+def test_price_repair_is_independent_of_board_attribution_and_can_be_provisional():
+    a, b, c, d = price_path(live=True)
+    c.groups[KEY].missing = 1
+    node = event(a, b, c, d, i=-1)
+    first, last = node['checks']
+    assert first['state'] == 'unknown' and first['repair']['back'] == 1 and first['repair']['other'] is None
+    assert last['state'] == 'pending' and 'recovery' not in last and 'high' not in last
+    assert last['repair']['held'] == 0 and last['repair']['lost'] == 1 and last['repair']['other'] is None
+    b.point = point(b.point['date'], '1030')
+    origin = event(a, b)
+    assert origin['drawdown'] == node['drawdown'] and origin['checks'] == []
+
+
+@pytest.mark.parametrize(
+    ('field', 'value'),
+    [
+        ('price_basis', 'forward'),
+        ('currency', 'USD'),
+        ('prev_close', 18.0),
+        ('prev_close', None),
+        ('instrument_id', B),
+        ('change_pct', float('nan')),
+        ('change_pct', 0),
+        ('date', '2025-01-01'),
+        ('latest_price', 0),
+        ('close', 19.0),
+        ('latest_price', True),
+    ],
+)
+def test_incomparable_prices_never_rejoin_even_with_a_later_quote(field, value):
+    a, b, c, d = price_path()
+    c.quotes[A][field] = value
+    node = event(a, b, c, d, i=-1)
+    assert node['drawdown']['down'] == 3 and node['drawdown']['members'][0]['instrument_id'] == A
+    first, second = [z['repair'] for z in node['checks']]
+    assert first['valid'] == second['valid'] == 2 and first['back'] == 0 and second['back'] == 1
+    assert first['prices'][A] is second['prices'][A] is None
+    assert second['lost'] == 0 and second['held'] == 0
+
+
+def test_sample_is_selected_at_the_break_and_unavailable_quotes_are_not_losses():
+    a, b, c, d = price_path()
+    del b.quotes[B]['prev_close']
+    del d.quotes[A]
+    node = event(a, b, c, d, i=-1)
+    assert node['drawdown']['valid'] == 4 and node['drawdown']['down'] == 2
+    last = node['checks'][1]['repair']
+    assert last['valid'] == 1 and last['held'] == last['lost'] == 0
+    assert last['prices'][A] is None
+    for code in (A, C):
+        b.quotes[code]['latest_price'] = b.quotes[code]['prev_close']
+        b.quotes[code]['change_pct'] = 0
+    no_losses = event(a, b, c, d, i=-1)
+    assert no_losses['drawdown']['down'] == 0 and no_losses['drawdown']['members'] == []
+    assert no_losses['checks'][0]['repair']['valid'] == 0
+
+
+def test_single_cent_short_is_not_a_full_recovery_even_if_percentage_rounds_to_zero():
+    a, b, c, _ = price_path()
+    for s, p, q in ((a, 400.0, 400.0), (b, 398.0, 400.0), (c, 399.99, 398.0)):
+        s.quotes[A].update(latest_price=p, prev_close=q, change_pct=(p / q - 1) * 100)
+    node = event(a, b, c, i=-1)
+    assert node['checks'][0]['repair']['back'] == 0
+    assert node['checks'][0]['repair']['up_below'] == 2
+
+
+def test_no_extra_analytics_when_every_price_is_unknown():
+    a, b, c, d = price_path()
+    for q in a.quotes.values():
+        q.pop('latest_price', None)
+    node = event(a, b, c, d, i=-1)
+    assert 'drawdown' not in node and all('repair' not in c for c in node['checks'])
+
+
+def test_oversize_discards_price_extension_before_any_old_feature(monkeypatch):
+    rows = price_path()
+
+    @contextmanager
+    def local():
+        conn = sqlite3.connect(':memory:', isolation_level=None)
+        try:
+            conn.executescript(
+                'PRAGMA foreign_keys=ON; PRAGMA recursive_triggers=ON; PRAGMA busy_timeout=5000;'
+            )
+            yield conn
+        finally:
+            conn.close()
+
+    monkeypatch.setattr(
+        history.review_theme_history_sources, 'load', lambda *args, **kwargs: (rows, None, None)
+    )
+    monkeypatch.setattr(history.review_theme_roles, 'evidence', lambda *args: ({}, {}))
+
+    def read():
+        return history.read(
+            rows[-1].point['date'], 'close', rows[-1].point['snapshot_id'], [KEY], connection=local
+        )
+
+    result = read()
+    full = result['items'][0]
+    node = full['transition']['events'][-1]
+    assert 'drawdown' in node and 'repair' in node['checks'][0] and full['renewal'] and full['payoff']
+    monkeypatch.setattr(
+        history,
+        '_fits',
+        lambda obj: all(
+            'members' not in e.get('drawdown', {}) for e in obj['items'][0]['transition']['events']
+        ),
+    )
+    summary = read()['items'][0]['transition']['events'][-1]
+    assert summary['drawdown']['down'] == 3 and 'members' not in summary['drawdown']
+    assert summary['checks'][0]['repair']['back'] == 1 and 'prices' not in summary['checks'][0]['repair']
+    monkeypatch.setattr(
+        history,
+        '_fits',
+        lambda obj: all(
+            'drawdown' not in e and all('repair' not in c for c in e['checks'])
+            for e in obj['items'][0]['transition']['events']
+        ),
+    )
+    thin = read()['items'][0]
+    for value in full['transition']['events']:
+        value.pop('drawdown', None)
+        for check in value['checks']:
+            check.pop('repair', None)
+    assert full == thin
+
+
+def test_no_true_zero_when_break_reference_is_unavailable():
+    a, b, c, _ = price_path()
+    for code in (A, B, C, D, E):
+        b.quotes[code].pop('prev_close')
+    node = event(a, b, c, i=-1)
+    assert node['drawdown']['valid'] == node['drawdown']['high_valid'] == 0
+    assert node['drawdown']['members'] == []
+    assert node['checks'][0]['repair']['valid'] == 0
+    assert node['checks'][0]['repair']['other'] == 1
+
+
+@pytest.mark.parametrize('size', [64, 65])
+def test_large_break_keeps_all_counts_and_never_truncates_a_roster(size):
+    codes = [f'{i + 1000:06d}.SZ' for i in range(size)]
+    a = snap(0, {k: 3 for k in codes}, {})
+    b, c = snap(1, {}, {}), snap(2, {}, {})
+    for code in codes:
+        for shot, p, prev in ((a, 10, 9), (b, 9, 10), (c, 10, 9)):
+            shot.quotes[code] = dict(
+                instrument_id=code,
+                price_basis='none',
+                currency='CNY',
+                latest_price=p,
+                prev_close=prev,
+                change_pct=(p / prev - 1) * 100,
+                amount=123,
+            )
+    node = event(a, b, c)
+    assert node['drawdown']['down'] == node['checks'][0]['repair']['back'] == size
+    if size == 64:
+        assert [m['instrument_id'] for m in node['drawdown']['members']] == codes
+        assert set(node['checks'][0]['repair']['prices']) == set(codes)
+    else:
+        assert 'members' not in node['drawdown'] and 'prices' not in node['checks'][0]['repair']

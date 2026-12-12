@@ -1,3 +1,6 @@
+import DeskAI from "../desk/DeskAI";
+import type { AILaunchContext } from "./aiNavigation";
+import type { Questions } from "../desk/aiQuestions";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import {
   History,
@@ -58,6 +61,7 @@ const newsDraftLabels = {
 };
 
 export interface AIWorkspaceProps {
+  desk?: Questions;
   kind: AIKind;
   reportId?: string;
   instrumentId?: string;
@@ -72,13 +76,14 @@ export interface AIWorkspaceProps {
   pageLaunchId?: string;
 }
 
-export default function AIWorkspace({
-  kind,
-  reportId,
-  instrumentId,
-  asOf,
-  marketScope,
-  newsContext,
+function useAIWorkspace({
+  desk,
+  kind: launchKind,
+  reportId: launchReportId,
+  instrumentId: launchInstrumentId,
+  asOf: launchAsOf,
+  marketScope: launchScope,
+  newsContext: launchNews,
   initialQuestion,
   onConfigure,
   onBusyChange,
@@ -87,6 +92,18 @@ export default function AIWorkspace({
   pageLaunchId,
 }: AIWorkspaceProps) {
   const active = usePageActive();
+  // A model switch in an older conversation must not regain unrelated page
+  // anchors from the launch that originally opened the chat hub.
+  const [rebased, rebase] = useState<AILaunchContext>();
+  const { kind, reportId, instrumentId, asOf, marketScope, newsContext } =
+    rebased ?? {
+      kind: launchKind,
+      reportId: launchReportId,
+      instrumentId: launchInstrumentId,
+      asOf: launchAsOf,
+      marketScope: launchScope,
+      newsContext: launchNews,
+    };
   const providers = useApi<{ items: AIProvider[]; usage?: { day: string } }>(
     "/ai/providers",
   );
@@ -417,6 +434,13 @@ export default function AIWorkspace({
     }
   }
   function newSession(keepDraft = false) {
+    if (desk && session && keepDraft)
+      rebase({
+        kind: session.kind,
+        instrumentId: session.instrument_id,
+        asOf: session.as_of,
+        reportId: session.report_id,
+      });
     viewGeneration.current += 1;
     resetReading();
     setHistoryOpen(false);
@@ -695,7 +719,7 @@ export default function AIWorkspace({
   }, [active, lastKey, scrollRequest, live.text, follow.schedule]);
   useLayoutEffect(() => {
     const input = inputRef.current;
-    if (!input) return;
+    if (!input || desk) return;
     const resize = () => {
       input.style.height = "0px";
       input.style.height = `${Math.min(144, Math.max(42, input.scrollHeight))}px`;
@@ -729,6 +753,206 @@ export default function AIWorkspace({
             "从竞价到午间，市场发生了什么变化？",
             "当前哪些方向值得继续观察？",
           ];
+  function openHistory(item: AISession) {
+    if (item.session_id === sessionId) {
+      setHistoryOpen(false);
+      return;
+    }
+    viewGeneration.current += 1;
+    resetReading();
+    setScrollRequest((value) => value + 1);
+    setProviderId(item.provider_id);
+    setSessionId(item.session_id);
+    setTaskId("");
+    setText("");
+    setMarketScopeDraft(undefined);
+    setNewsDraft(undefined);
+    clearAttachments();
+    setError("");
+    setBusyDraft(false);
+    setDeleting(null);
+    setOptimistic(null);
+    setStopping(false);
+    setHistoryOpen(false);
+  }
+  async function removeHistory() {
+    if (!deleting) return;
+    if (historyBusy || deletePending.current) return;
+    deletePending.current = true;
+    setDeleteError("");
+    const generation = viewGeneration.current;
+    setHistoryBusy(true);
+    try {
+      await aiWrite(`/sessions/${deleting.session_id}`, undefined, "DELETE");
+      if (isCurrentView(generation)) {
+        if (deleting.session_id === sessionId) newSession(true);
+        setDeleting(null);
+      }
+      reloadHistory();
+    } catch (e: any) {
+      if (isCurrentView(generation)) {
+        setDeleteError(e.message);
+        if (e.reason === "session_busy") detail.reload();
+      }
+    } finally {
+      deletePending.current = false;
+      if (mounted.current) setHistoryBusy(false);
+    }
+  }
+  return {
+    rebased,
+    kind,
+    asOf,
+    reportId,
+    instrumentId,
+    onConfigure,
+    allHistory,
+    active,
+    providers,
+    provider,
+    providerId,
+    setProviderId,
+    sessionId,
+    session,
+    detail,
+    historyOpen,
+    setHistoryOpen,
+    historyKind,
+    setHistoryKind,
+    history,
+    historyRows,
+    setHistoryRows,
+    reloadHistory,
+    setCursor,
+    keepSession,
+    deleting,
+    setDeleting,
+    deleteError,
+    setDeleteError,
+    deletePending,
+    historyBusy,
+    submitting,
+    newSession,
+    openHistory,
+    removeHistory,
+    messagesRef,
+    rememberReading,
+    follow,
+    displayed,
+    suggest,
+    suggestions,
+    optimistic,
+    pending,
+    task,
+    live,
+    terminal,
+    stopping,
+    stop,
+    send,
+    allowed,
+    modelGuide,
+    modelPlaceholder,
+    matches,
+    taskError,
+    error,
+    busyDraft,
+    text,
+    setText,
+    inputRef,
+    attachments,
+    setAttachments,
+    attachmentProblem,
+    attachmentError,
+    setAttachmentError,
+    readingFiles,
+    fileRef,
+    addFiles,
+    budgetDay,
+    reviewOpening,
+    offerForecast,
+    reviewForecast,
+    setReviewForecast,
+    newsDraft,
+    marketScopeDraft,
+  };
+}
+export type AIWorkspaceModel = ReturnType<typeof useAIWorkspace>;
+export default function AIWorkspace(props: AIWorkspaceProps) {
+  const model = useAIWorkspace(props);
+  if (props.desk) return <DeskAI model={model} questions={props.desk} />;
+  const {
+    kind,
+    asOf,
+    instrumentId,
+    onConfigure,
+    allHistory,
+    providers,
+    provider,
+    providerId,
+    setProviderId,
+    sessionId,
+    session,
+    detail,
+    historyOpen,
+    setHistoryOpen,
+    historyKind,
+    setHistoryKind,
+    history,
+    historyRows,
+    setHistoryRows,
+    reloadHistory,
+    setCursor,
+    keepSession,
+    deleting,
+    setDeleting,
+    deleteError,
+    setDeleteError,
+    deletePending,
+    historyBusy,
+    submitting,
+    newSession,
+    openHistory,
+    removeHistory,
+    messagesRef,
+    rememberReading,
+    follow,
+    displayed,
+    suggest,
+    suggestions,
+    optimistic,
+    pending,
+    task,
+    live,
+    terminal,
+    stopping,
+    stop,
+    send,
+    allowed,
+    modelGuide,
+    modelPlaceholder,
+    matches,
+    taskError,
+    error,
+    busyDraft,
+    text,
+    setText,
+    inputRef,
+    attachments,
+    setAttachments,
+    attachmentProblem,
+    attachmentError,
+    setAttachmentError,
+    readingFiles,
+    fileRef,
+    addFiles,
+    budgetDay,
+    reviewOpening,
+    offerForecast,
+    reviewForecast,
+    setReviewForecast,
+    newsDraft,
+    marketScopeDraft,
+  } = model;
   return (
     <div className="ai-workspace ai-chat-workspace">
       <aside
@@ -813,28 +1037,7 @@ export default function AIWorkspace({
                 <button
                   className="ai-history-open"
                   disabled={submitting}
-                  onClick={() => {
-                    if (item.session_id === sessionId) {
-                      setHistoryOpen(false);
-                      return;
-                    }
-                    viewGeneration.current += 1;
-                    resetReading();
-                    setScrollRequest((value) => value + 1);
-                    setProviderId(item.provider_id);
-                    setSessionId(item.session_id);
-                    setTaskId("");
-                    setText("");
-                    setMarketScopeDraft(undefined);
-                    setNewsDraft(undefined);
-                    clearAttachments();
-                    setError("");
-                    setBusyDraft(false);
-                    setDeleting(null);
-                    setOptimistic(null);
-                    setStopping(false);
-                    setHistoryOpen(false);
-                  }}
+                  onClick={() => openHistory(item)}
                 >
                   <strong>{chatSessionTitle(item)}</strong>
                   <time>{dateTime(item.updated_at_ms)}</time>
@@ -1278,33 +1481,7 @@ export default function AIWorkspace({
             <button
               className="btn danger"
               disabled={historyBusy}
-              onClick={async () => {
-                if (historyBusy || deletePending.current) return;
-                deletePending.current = true;
-                setDeleteError("");
-                const generation = viewGeneration.current;
-                setHistoryBusy(true);
-                try {
-                  await aiWrite(
-                    `/sessions/${deleting.session_id}`,
-                    undefined,
-                    "DELETE",
-                  );
-                  if (isCurrentView(generation)) {
-                    if (deleting.session_id === sessionId) newSession(true);
-                    setDeleting(null);
-                  }
-                  reloadHistory();
-                } catch (e: any) {
-                  if (isCurrentView(generation)) {
-                    setDeleteError(e.message);
-                    if (e.reason === "session_busy") detail.reload();
-                  }
-                } finally {
-                  deletePending.current = false;
-                  if (mounted.current) setHistoryBusy(false);
-                }
-              }}
+              onClick={removeHistory}
             >
               <Trash2 size={13} />
               {historyBusy ? "正在删除…" : "删除对话"}

@@ -1,3 +1,4 @@
+import BollConditionEditor from "../strategies/BollConditionEditor";
 import type { Row } from "../../lib/api";
 import { Plus, Trash2 } from "lucide-react";
 import {
@@ -179,7 +180,14 @@ export default function SectorRuleBuilder({
           ))}
         </select>
       </label>
-      {lookback ? (
+      {spec?.field === "boll_signal" ? (
+        <BollConditionEditor
+          label="板块 BOLL"
+          period={selectedPeriod}
+          value={value.value}
+          onChange={(config) => onChange({ ...value, value: config })}
+        />
+      ) : lookback ? (
         <label>
           回看交易日
           <input

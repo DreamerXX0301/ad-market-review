@@ -270,7 +270,7 @@ def test_wide_qualification_tags_cannot_claim_independent_evidence_and_single_st
     industry = next(row for row in overview['items'] if row['topic']['name'] == '半导体设备')
     assert industry['observation']['independent'] == [A, B] and industry['observation']['overlap_with'] is None
     catalog = mainline._member_catalog(observed['topics'])
-    assert {topic['name'] for topic in mainline._affiliations(catalog, {A})[A]} == {
+    assert {topic['name'] for topic in mainline._affiliations(catalog, {A}, day=DAYS[1])[A]} == {
         '融资融券', ' 深股通 ', ' MsCi概念 ', '半导体设备'}
 
 
@@ -328,7 +328,7 @@ def test_bound_reader_turns_replay_retries_into_one_record_and_never_writes(monk
         assert conn.execute('SELECT count(*) FROM intraday_mainline_participants').fetchone()[0] == 1
 
 
-def test_direction_sorts_frozen_member_changes_before_paging(isolated_mainline):
+def test_direction_sorts_frozen_member_changes_before_paging(isolated_mainline, monkeypatch):
     original = frame(DAYS[0], '1400')['point']
     selected = frame(DAYS[1], '1430')['point']
     state, observation = new_round()
@@ -351,6 +351,9 @@ def test_direction_sorts_frozen_member_changes_before_paging(isolated_mainline):
     participants['002004.SZ'] = {**participants[A], 'instrument_id': '002004.SZ',
                                  'name': '002004.SZ'}
     del participants['002004.SZ']['change_pct']
+    participants[A].update(name='西安饮食', amount=101.5, same_slot_ratio=3.2, independent=True)
+    participants[B].update(name='东方示例', amount=0, same_slot_ratio=4.0)
+    state['core'] = [A]
     stored = json.loads(mainline.dumps(participants))
     blob, sha = mainline._pack_blob(participants)
     direction = {
@@ -385,6 +388,132 @@ def test_direction_sorts_frozen_member_changes_before_paging(isolated_mainline):
             assert detail['members'] == [
                 {**stored[code], 'affiliations': []} for code in expected[(page - 1) * 30:page * 30]
             ]
+
+
+    args = selected['date'], selected['slot'], selected['snapshot_id'], key, round_id, 1, 1
+
+    def codes(**kwargs):
+        result = mainline.read_direction(*args, **kwargs)
+        assert result['member_total'] == len(expected)
+        assert all(result[k] == v for k, v in kwargs.items())
+        return [s['instrument_id'] for s in result['members']]
+
+    assert codes(q='XAYS') == codes(q='xianyins') == codes(q='饮食') == codes(q=A.lower()) == [A]
+    assert codes(q='示例', member_filter='core') == []
+    assert codes(member_filter='core') == codes(member_filter='independent') == [A]
+    assert codes(sort_by='amount')[:2] == [A, B]
+    assert codes(sort_by='same_slot_ratio')[:2] == [B, A]
+    assert codes(sort_by='name')[:3] == sorted(code for code in expected if code not in (A, B))[:3]
+    assert codes(sort_by='change_pct') == expected[:30]
+    assert codes(sort_by='change_pct', sort_direction='asc')[:3] == [A, '002001.SZ', E]
+    assert codes(sort_by='amount', sort_direction='asc')[:2] == [B, A]
+    assert codes(sort_by='same_slot_ratio', sort_direction='asc')[:2] == [C, E]
+    assert codes(sort_by='name', sort_direction='desc')[0] == A
+    assert codes(sort_by='role', sort_direction='desc')[0] == A
+    assert A not in codes(sort_by='role', sort_direction='asc')
+    assert codes(sort_by='independent', sort_direction='asc')[0] == A
+    for field in ('first_at', 'last_at'):
+        assert codes(sort_by=field, sort_direction='desc')[0] == B
+        assert codes(sort_by=field, sort_direction='asc')[0] == A
+    for order in ('asc', 'desc'):
+        pages = [mainline.read_direction(*args[:5], page, 1, sort_by='change_pct', sort_direction=order)
+                 for page in range(1, 4)]
+        merged = [stock for page in pages for stock in page['members']]
+        assert len(merged) == len(expected) == len({s['instrument_id'] for s in merged})
+        assert [s['instrument_id'] for s in merged[-3:]] == expected[-3:]
+        values = [s['change_pct'] for s in merged[:-3]]
+        assert values == sorted(values, reverse=order == 'desc')
+        assert all(page['sort_direction'] == order for page in pages)
+
+    # A representative stays classified even if a search hides it from the current page.
+    catalog = mainline._member_catalog(sources.topic_index([
+        {'source': 'fuyao', 'kind': 'industry', 'name': '本轮行业', 'topic_code': '881001.TI',
+         'observed_date': DAYS[0], 'instrument_ids': [A], 'members_complete': True}
+    ], DAYS[1]))
+    payload, catalog_sha = mainline._pack(catalog, mainline.MAX_MEMBERSHIP)
+    with isolated_mainline() as conn:
+        conn.execute('INSERT INTO intraday_mainline_membership VALUES (?,?)', (catalog_sha, payload))
+        body = {'point': selected, 'membership_catalog': catalog_sha}
+        conn.execute('UPDATE intraday_mainline_frame SET payload_json=?,content_sha256=? WHERE source_id=?',
+                     (*mainline._pack(body, mainline.MAX_FRAME), selected['snapshot_id']))
+    for order in ('native', 'affiliations'):
+        detail = mainline.read_direction(*args, q='东方', sort_by=order)
+        assert [m['instrument_id'] for m in detail['members']] == [B]
+        assert detail['members'][0]['affiliations'] == []
+        assert [t['name'] for t in detail['direction']['representatives'][0]['affiliations']] == ['本轮行业']
+
+    def boards(conn, at, cutoff, cache):
+        assert cutoff == selected
+        if at == direction['representatives'][0]['last_at']:
+            return {}, {}
+        assert at in (original, selected)
+        if at == original:
+            return {A: {'change_pct': -3.2}}, {A: 2}
+        return {B: {'change_pct': 0}}, {B: 1}
+
+    monkeypatch.setattr(mainline, '_point_boards', boards)
+    assert codes(member_filter='board') == [A]
+    assert codes(sort_by='board', sort_direction='asc')[0] == A
+    assert codes(sort_by='board', sort_direction='desc')[0] == A
+    assert codes(q='示例', member_filter='board') == []
+    selected_board = mainline.read_direction(*args, member_filter='board')
+    assert selected_board['member_count'] == 1
+    assert selected_board['members'][0]['board'] == {'state': 'sealed', 'count': 2}
+
+
+def test_last_response_cannot_borrow_later_or_alternate_board_at_a_matching_clock():
+    cutoff = frame(DAYS[1], '1000')['point']
+    later = dict(cutoff, slot='1030', snapshot_id='later')
+    alternate = dict(cutoff, snapshot_id='another')
+    tomorrow = dict(cutoff, date=DAYS[2])
+    # Even a bad archive clock must not make a later frame eligible.
+    for point in (later, alternate, tomorrow):
+        key = (point['date'], point['slot'], point['snapshot_id'])
+        cached = {key: (point, ({A: {'change_pct': 10}}, {A: 4}))}
+        assert mainline._point_boards(None, point, cutoff, cached) == ({}, {})
+
+
+def test_round_sort_uses_frozen_industry_then_concept_and_nulls_last():
+    entries = [{'instrument_id': code, 'first_at': {'available_at': '2026-10-10T10:00:00+08:00'}}
+               for code in (A, B, C, D)]
+    fields = [('concept', '甲方向', [A, B, C]), ('industry', '造纸', [C]), ('industry', '白酒', [B])]
+    catalog = mainline._member_catalog(sources.topic_index([
+        {'source': 'fuyao', 'kind': kind, 'name': name, 'topic_code': str(i),
+         'observed_date': DAYS[0], 'instrument_ids': symbols, 'members_complete': True}
+        for i, (kind, name, symbols) in enumerate(fields)], DAYS[1]))
+    links = mainline._affiliations(catalog, {A, B, C, D}, day=DAYS[1])
+    assert [t['name'] for t in links[B]] == ['白酒', '甲方向']
+    assert all(not rows for rows in mainline._affiliations(catalog, {A, B, C}, day='2026-09-30').values())
+
+    def order(field, direction):
+        return [s['instrument_id'] for s in mainline._ordered_members(
+            entries, field, direction, [], links, 'fuyao:concept:0')]
+
+    assert order('affiliations', 'asc') == [B, A, C, D]
+    assert order('affiliations', 'desc') == [C, A, B, D]
+    assert order('other_count', 'desc') == [B, C, A, D]
+    assert order('other_count', 'asc') == [A, B, C, D]
+    for item, number in zip(entries, (None, 1, 5, None), strict=True):
+        item['board'] = {'state': 'sealed', 'count': number}
+    assert order('board', 'desc') == [C, B, A, D]
+    assert order('board', 'asc') == [B, C, A, D]
+
+
+def test_direction_event_filters_keep_whole_time_groups(monkeypatch):
+    monkeypatch.setattr(mainline, '_unpack_direction', lambda row: row)
+    rows = [{'events': [{'type': 'confirmed'}]}, *[
+        {'events': [{'type': 'leader_risk', 'instrument_id': A, 'n': n},
+                    {'type': 'late_join', 'instrument_id': B, 'n': n},
+                    {'type': 'divergence', 'n': n}]} for n in range(8)]]
+    risk, total = mainline._event_page(rows, 'risk', 0, 6)
+    assert total == 8 and len(risk) == 12
+    assert [r['n'] for r in risk] == [n for n in range(6) for _ in range(2)]
+    names, total = mainline._event_page(rows, 'person', 6, 6)
+    assert total == 8 and [r['n'] for r in names] == [6, 6, 7, 7]
+    assert all(r['instrument_id'] in (A, B) for r in names)
+    stages, total = mainline._event_page(rows, 'stage', 0, 6)
+    assert total == 9 and stages[0]['type'] == 'confirmed'
+    assert not any('instrument_id' in e for e in stages)
 
 
 def test_full_frame_replay_uses_original_sources_and_keeps_previous_rule_frames(monkeypatch, isolated_mainline):

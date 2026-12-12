@@ -4,6 +4,7 @@ import {
 } from "../../lib/indicatorVisibility";
 import {
   horizontalZoneCondition,
+  validateBollRule,
   historyRuleSummary,
 } from "../strategies/historicalRules";
 
@@ -110,6 +111,7 @@ export function validateSectorRule(
     return `${field.label}的周期不受支持`;
   if (!field.operators.includes(node.op))
     return `${field.label}的比较方式不受支持`;
+  if (field.field === "boll_signal") return validateBollRule(node);
   if (node.right_field != null) {
     const right = fields.find((item) => item.field === node.right_field);
     if (
@@ -169,7 +171,11 @@ export function sectorRuleText(
   if (sectorConditionHidden(value)) return HIDDEN_INDICATOR_CONDITION_TEXT;
   const spec = fields.find((field) => field.field === value.field);
   const period = value.period || spec?.fixed_period || defaultPeriod;
-  if (horizontalZoneCondition(value.field))
+  if (
+    horizontalZoneCondition(value.field) ||
+    value.field === "boll_signal" ||
+    value.field === "higher_lows"
+  )
     return historyRuleSummary({ ...value, period });
   if (value.field === "close_breakout_high")
     return `日K收盘价突破前${value.value ?? "N"}个交易日最高价`;

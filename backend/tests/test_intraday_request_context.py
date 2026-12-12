@@ -116,6 +116,13 @@ def test_timeline_keeps_all_rotation_rows_and_serves_only_bound_slot_detail(monk
     endpoint = '/api/v1/market/intraday'
     assert client.get(endpoint, params={'date': DAY}).json() == full
     view = client.get(endpoint, params={'date': DAY, 'view': 'timeline'}).json()
+    frames = client.get(endpoint, params={'date': DAY, 'view': 'frames'}).json()
+    assert set(frames) == {'date', 'view', 'snapshots', 'anchors'}
+    assert [v['slot'] for v in frames['anchors']] == ['noon']
+    assert [v['slot'] for v in frames['snapshots']] == [key for key in slots if key.isdigit()]
+    assert all(set(v) == {'date', 'slot', 'id', 'collected_end_at'}
+               for v in frames['snapshots'] + frames['anchors'])
+    assert not client.get(endpoint, params={'date': PRIOR, 'view': 'frames'}).json()['snapshots']
     assert view['initial_slot']['snapshot'] == rows[-1]
     assert view['initial_slot']['brief']['sections'] == ['close']
     assert 'briefs' not in view

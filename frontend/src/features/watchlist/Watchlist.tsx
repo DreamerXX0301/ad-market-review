@@ -33,7 +33,10 @@ import {
   watchlistPerformance,
 } from "./watchlistPresentation";
 import "./Watchlist.css";
+import { inDesk } from "../desk/navigation";
+import DeskWatch from "../desk/DeskWatch";
 import HotBrowseFilter, {
+  resetHotBrowse,
   HotBrowseBadge,
   useHotBrowseFilter,
 } from "../../components/HotBrowseFilter";
@@ -168,6 +171,33 @@ export default function Watchlist({
     view === "stocks",
   );
   const rows = hotFilter.rows;
+  if (inDesk())
+    return (
+      <DeskWatch
+        {...{
+          result,
+          onStock,
+          sectorsHref,
+          query,
+          setQuery,
+          source,
+          setSource,
+          hotFilter,
+          view,
+          setView,
+          alerts,
+          alertScope,
+          setAlertScope,
+          alertAsOf,
+          setAlertDate,
+          alertLimit,
+          setAlertLimit,
+          openAlertStock,
+          selectedAlert,
+          setSelectedAlert,
+        }}
+      />
+    );
   return (
     <div className="watchlist-page">
       <div className="watchlist-intro">
@@ -552,7 +582,7 @@ export default function Watchlist({
                   onClick={() => {
                     setQuery("");
                     setSource("all");
-                    hotFilter.setEnabled(false);
+                    resetHotBrowse(hotFilter);
                   }}
                 >
                   清空自选筛选

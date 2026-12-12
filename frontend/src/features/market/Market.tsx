@@ -1,3 +1,11 @@
+import DeskMood from "../desk/DeskMood";
+import DeskLadder from "../desk/DeskLadder";
+import DeskAbnormal from "../desk/DeskAbnormal";
+import DeskGainers from "../desk/DeskGainers";
+import { gainersBoardParam } from "../desk/gainerData";
+import DeskIndices from "../desk/DeskIndices";
+import DeskOverview from "../desk/DeskOverview";
+import { inDesk } from "../desk/navigation";
 import { StockEventBadges } from "./BoardTags";
 import AbnormalMonitor from "./AbnormalMonitor";
 import { useEffect, useState } from "react";
@@ -91,10 +99,7 @@ import {
   applyGainersFirstPageScope,
   sharedGainersFirstPage,
 } from "./gainersFirstPage";
-import {
-  RecentLimitCell,
-  YearLimitCountCell,
-} from "../topics/MemberHistoryCells";
+import { RecentLimitCell, LimitCountCell } from "../topics/MemberHistoryCells";
 const indexIds = ["000001.SH", "399001.SZ", "399006.SZ", "000688.SH"];
 const indexNames = ["上证指数", "深证成指", "创业板指", "科创50"];
 function StockEventChange({
@@ -291,15 +296,18 @@ export function MarketOverview({
   const chartDate =
     chartDateChoice?.parentDate === date ? chartDateChoice.value : date;
   useEffect(() => setChartDateChoice(null), [date]);
-  const path = date
-    ? `/market/${indicesOnly ? "indices" : "overview"}?date=${date}`
-    : null;
+  const deskMode = inDesk() && !indicesOnly;
+  const [detailsDate, setDetailsDate] = useState("");
+  const path =
+    date && (!deskMode || detailsDate === date)
+      ? `/market/${indicesOnly ? "indices" : "overview"}?date=${date}`
+      : null;
   const result = useApi<Row>(path);
   const data = result.data;
   const primarySettled =
     !result.loading && !result.error && data?.date === date;
   useHistoricalPrefetch(
-    primarySettled && date === bootstrap?.data_date,
+    primarySettled && !deskMode && date === bootstrap?.data_date,
     path,
     date,
     data?.snapshot_id,
@@ -313,6 +321,31 @@ export function MarketOverview({
     indices.find((x: Row) => x.instrument_id === selected)?.name ||
     indexNames[indexIds.indexOf(selected)] ||
     selected;
+  if (inDesk() && indicesOnly && date)
+    return (
+      <DeskIndices
+        key={date}
+        date={date}
+        dates={bootstrap?.market_dates || []}
+        result={result}
+        selected={selected}
+        onSelect={setSelected}
+      />
+    );
+  if (deskMode && date)
+    return (
+      <DeskOverview
+        key={date}
+        detailsRequested={!!path}
+        loadDetails={() => setDetailsDate(date)}
+        date={date}
+        bootstrap={bootstrap}
+        result={result}
+        selected={selected}
+        onSelect={setSelected}
+        onStock={onStock}
+      />
+    );
   if (!date || (result.loading && !data))
     return (
       <div className="page-stack">
@@ -461,7 +494,31 @@ export function MarketOverview({
           />
         </Panel>
       </div>
-      {!indicesOnly && data && (
+      {!indicesOnly && (
+        <OverviewDetails
+          data={data}
+          date={date}
+          emotionHref={emotionHref}
+          onStock={onStock}
+        />
+      )}
+    </IntradayPageNavigation>
+  );
+}
+function OverviewDetails({
+  data,
+  date,
+  emotionHref,
+  onStock,
+}: {
+  data: Row | null;
+  date: string;
+  emotionHref: string;
+  onStock: (id: string, navigation?: StockNavigation) => void;
+}) {
+  return (
+    <>
+      {data && (
         <div {...intradayReadingProps("prior")}>
           <LadderFeedbackOverview
             emotionHref={emotionHref}
@@ -474,7 +531,7 @@ export function MarketOverview({
           />
         </div>
       )}
-      {!indicesOnly && data?.broken_board_analysis && (
+      {data?.broken_board_analysis && (
         <div {...intradayReadingProps("broken")}>
           <BrokenBoardSummary
             emotionHref={emotionHref}
@@ -485,7 +542,7 @@ export function MarketOverview({
           />
         </div>
       )}
-      {!indicesOnly && (
+      {data && (
         <>
           <div {...intradayReadingProps("marketRanks")} className="two-col">
             <Panel title="成交额 TOP 10 · 个股" subtitle="当日成交最活跃的标的">
@@ -693,7 +750,7 @@ export function MarketOverview({
           </div>
         </>
       )}
-    </IntradayPageNavigation>
+    </>
   );
 }
 const pageDetails: Record<
@@ -798,6 +855,7 @@ export function MarketPage({
     [gainerPage, setGainerPage] = useState(1),
     [gainerTopN, setGainerTopN] = useState<number | null>(100),
     [gainerUnranked, setGainerUnranked] = useState(false),
+    [gainerBoard, setGainerBoard] = useState("all"),
     [gainerQuery, setGainerQuery] = useState(""),
     [columnSort, setColumnSort] = useState<MarketSort | null>(null),
     [memberTopic, setMemberTopic] = useState<Row | null>(null),
@@ -822,6 +880,7 @@ export function MarketPage({
   };
   const firstGainersPage =
     isGainers &&
+    gainerBoard === "all" &&
     sharedGainersFirstPage(
       gainerPage,
       gainerTopN,
@@ -835,7 +894,7 @@ export function MarketPage({
       : date && route === "sectors"
         ? sectorBoardReadPath(date)
         : date && route !== "abnormal"
-          ? `/market/${route}?date=${date}${!isGainers ? "&limit=1000" : ""}${isGainers ? "&page=" + gainerPage + "&page_size=25&query=" + encodeURIComponent(gainerQuery) + "&sort_by=" + gainerSort.key + "&sort_order=" + gainerSort.order + (gainerUnranked ? "&rank_state=unranked" : gainerTopN == null || gainerQuery ? "" : "&top_n=" + gainerTopN) + "&gainers_view=table" : ""}`
+          ? `/market/${route}?date=${date}${!isGainers ? "&limit=1000" : ""}${isGainers ? "&page=" + gainerPage + "&page_size=25&query=" + encodeURIComponent(gainerQuery) + "&sort_by=" + gainerSort.key + "&sort_order=" + gainerSort.order + (gainerUnranked ? "&rank_state=unranked" : gainerTopN == null || gainerQuery ? "" : "&top_n=" + gainerTopN) + "&gainers_view=table" + gainersBoardParam(gainerBoard) : ""}`
           : null;
   const result = useApi<Row>(path);
   const data: Row | null =
@@ -864,7 +923,7 @@ export function MarketPage({
   const conceptFlow = route === "flow" && kind === "concept";
   const tableData = conceptFlow ? sectorResult.data : data;
   const tableLoading = conceptFlow ? sectorResult.loading : result.loading;
-  const { fundFlowAvailable, hasFundFlow, hasFundTrend } = flowDisplayState(
+  const { fundFlowAvailable, hasFundFlow } = flowDisplayState(
     data,
     route,
     kind,
@@ -1032,12 +1091,84 @@ export function MarketPage({
           ].includes(k)),
     )
     .slice(0, 6);
+  if (isGainers && inDesk())
+    return (
+      <DeskGainers
+        key={date}
+        date={date}
+        latestDate={latestDate}
+        onStock={onStock}
+        data={data}
+        error={result.error}
+        loading={result.loading || filter.trim() !== gainerQuery}
+        reload={result.reload}
+        filter={filter}
+        search={setFilter}
+        scope={
+          gainerUnranked
+            ? "none"
+            : gainerTopN === null
+              ? "all"
+              : String(gainerTopN)
+        }
+        setScope={(value) => {
+          setGainerUnranked(value === "none");
+          if (value !== "none")
+            setGainerTopN(value === "all" ? null : Number(value));
+          setGainerPage(1);
+        }}
+        board={gainerBoard}
+        setBoard={(v) => {
+          setGainerPage(1);
+          setGainerBoard(v);
+        }}
+        setPage={setGainerPage}
+        sort={gainerSort}
+        setSort={(v) => {
+          setColumnSort(v);
+          setGainerPage(1);
+        }}
+        reset={() => {
+          setFilter("");
+          setGainerQuery("");
+          setGainerPage(1);
+          setGainerBoard("all");
+          setGainerTopN(100);
+          setGainerUnranked(false);
+          setColumnSort(null);
+        }}
+      />
+    );
+  if (route === "abnormal" && inDesk())
+    return (
+      <DeskAbnormal
+        date={date}
+        latestDate={latestDate}
+        prefetchDates={prefetchDates}
+        onStock={onStock}
+      />
+    );
   if (route === "abnormal")
     return (
       <AbnormalMonitor
         date={date}
         latestDate={latestDate}
         prefetchDates={prefetchDates}
+        onStock={onStock}
+      />
+    );
+  if (route === "ladder" && inDesk())
+    return (
+      <DeskLadder
+        key={date}
+        date={date}
+        latestDate={latestDate}
+        view={ladderView}
+        setView={onLadderView}
+        data={data}
+        loading={result.loading}
+        error={result.error}
+        onReload={result.reload}
         onStock={onStock}
       />
     );
@@ -1052,6 +1183,18 @@ export function MarketPage({
         loading={result.loading}
         error={result.error}
         onReload={result.reload}
+        onStock={onStock}
+      />
+    );
+  if (route === "emotion" && inDesk())
+    return (
+      <DeskMood
+        key={date}
+        date={date}
+        data={data}
+        error={result.error}
+        loading={result.loading}
+        reload={result.reload}
         onStock={onStock}
       />
     );
@@ -1869,7 +2012,7 @@ export function MarketPage({
                   ...(key === "limit_up_ytd"
                     ? {
                         render: (_value: any, row: Row) => (
-                          <YearLimitCountCell row={row} />
+                          <LimitCountCell row={row} />
                         ),
                       }
                     : {}),

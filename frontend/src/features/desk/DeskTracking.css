@@ -1,0 +1,264 @@
+:root[data-layout="desk"] .ui-track .ui-track-bar {
+  gap: 13px;
+}
+:root[data-layout="desk"] .ui-track .tablebox {
+  max-width: 100%;
+  overflow: auto;
+  overscroll-behavior-inline: contain;
+}
+:root[data-layout="desk"] .ui-track :is(.ui-group-box, .ui-group-box > table) {
+  min-width: 0;
+}
+:root[data-layout="desk"]
+  .ui-track
+  .ui-group-box
+  > table
+  > tbody
+  > tr:not(.ui-track-nested) {
+  cursor: pointer;
+}
+:root[data-layout="desk"] .ui-track .ui-group-box > table > tbody > .expanded {
+  background: var(--sub);
+}
+:root[data-layout="desk"] .ui-track .ui-track-nested > td {
+  padding: 14px;
+  white-space: normal;
+  text-align: left;
+  background: var(--sub);
+  max-width: 1px;
+}
+:root[data-layout="desk"] .ui-track .ui-track-nested .tablebox {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+}
+:root[data-layout="desk"] .ui-track :is(.ui-link-count, .ui-rank-order) {
+  color: var(--blue);
+  font-size: var(--label);
+}
+:root[data-layout="desk"] .ui-track .ui-rank-order {
+  white-space: normal;
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+:root[data-layout="desk"] .ui-track .s-name {
+  display: grid;
+  justify-items: start;
+  text-align: left;
+  white-space: normal;
+  min-width: 74px;
+  max-width: 175px;
+  overflow-wrap: anywhere;
+}
+:root[data-layout="desk"] .ui-track button.s-name:hover {
+  color: var(--blue);
+}
+:root[data-layout="desk"] .ui-track .code {
+  font-size: var(--meta);
+  color: var(--dim);
+}
+:root[data-layout="desk"] .ui-track .ui-track-actions {
+  flex-wrap: nowrap;
+}
+:root[data-layout="desk"] .ui-track .ui-track-actions .watchlist-button {
+  min-width: 30px;
+}
+:root[data-layout="desk"] .ui-track :is(.ui-strategy-tag, .ui-track-excerpt) {
+  display: block;
+  max-width: 185px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  overflow: hidden;
+  text-align: left;
+}
+:root[data-layout="desk"] .ui-track .ui-track-excerpt {
+  max-width: 240px;
+}
+:root[data-layout="desk"] .ui-track .sheetfold .inside {
+  display: grid;
+  gap: 13px;
+  min-width: 0;
+}
+:root[data-layout="desk"]
+  .ui-track
+  :is(.material-json, .report-chunk, .vlist, .inside) {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+:root[data-layout="desk"] .ui-track .material-json {
+  max-height: 360px;
+  overflow: auto;
+  white-space: pre-wrap;
+  font-size: 12px;
+}
+:root[data-layout="desk"] .ui-track .ui-fields {
+  grid-template-columns: repeat(auto-fit, minmax(min(180px, 100%), 1fr));
+}
+:root[data-layout="desk"] .ui-track aside .btn.wide {
+  display: flex;
+  justify-content: center;
+  gap: 8px;
+  align-items: center;
+}
+:root[data-layout="desk"] .ui-view.ui-track-options {
+  display: flex;
+  gap: 16px;
+  flex-direction: column;
+  font-size: var(--label);
+}
+:root[data-layout="desk"] .ui-view.ui-track-options > * {
+  flex-shrink: 0;
+}
+:root[data-layout="desk"]
+  .ui-track-options
+  label:is(.narrow-field, :has(> input:not([type="checkbox"]))) {
+  display: grid;
+  gap: 8px;
+}
+:root[data-layout="desk"]
+  .ui-track-options
+  :is(.form-help, .form-note, .muted, .sub, small) {
+  color: var(--dim);
+  line-height: 1.7;
+}
+:root[data-layout="desk"]
+  .ui-track-options
+  :is(.form-section-title, .button-group, .visual-group-heading) {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 7px;
+  align-items: center;
+}
+:root[data-layout="desk"] .ui-track-options :is(.check-label, .checkbox-label) {
+  white-space: normal;
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+:root[data-layout="desk"]
+  .ui-track-options
+  .form-grid
+  > label:is(.check-label, .checkbox-label) {
+  display: flex;
+}
+:root[data-layout="desk"] .ui-view.ui-track-actions.dfoot {
+  margin: 0;
+  padding: 14px 20px;
+  border-top: 1px solid var(--line);
+  display: flex;
+  justify-content: flex-end;
+  gap: 10px;
+  background: var(--surface);
+}
+@media (max-width: 720px) {
+  :root[data-layout="desk"] .ui-track .ui-track-bar .searchline {
+    flex: 1;
+    min-width: 130px;
+  }
+  :root[data-layout="desk"]
+    .ui-track
+    :is(.ui-track-bar, .ui-track-bar > .spread > .wrap) {
+    max-width: 100%;
+    min-width: 0;
+  }
+  :root[data-layout="desk"] .ui-track .ui-track-nested > td > .stack {
+    width: calc(100vw - 70px);
+    position: sticky;
+    left: 12px;
+  }
+  :root[data-layout="desk"] .ui-track .ui-track-nested > td {
+    max-width: initial;
+  }
+  :root[data-layout="desk"] .ui-track-options .btn {
+    white-space: normal;
+  }
+}
+:root[data-layout="desk"] .ui-track .ui-table-wide {
+  grid-template-columns: minmax(0, 1fr);
+}
+:root[data-layout="desk"] .ui-track .ui-table-wide > aside {
+  grid-template-columns: repeat(auto-fit, minmax(min(350px, 100%), 1fr));
+}
+@media (max-width: 920px) {
+  :root[data-layout="desk"] .ui-track .ui-table-toggle {
+    display: none;
+  }
+}
+
+:root[data-layout="desk"]
+  .ui-track
+  .ui-group-box
+  > table
+  > thead
+  th:first-child
+  .desk-sort-head {
+  padding-left: 39px;
+}
+:root[data-layout="desk"]
+  .ui-track
+  .ui-group-box
+  > table
+  > tbody
+  > tr
+  > td:first-child
+  > .row {
+  gap: 7px;
+}
+:root[data-layout="desk"]
+  .ui-track
+  .ui-group-box
+  > table
+  > tbody
+  > tr
+  > td:first-child
+  > .row
+  > .icon {
+  min-width: 32px;
+  width: 32px;
+  flex: none;
+}
+:root[data-layout="desk"]
+  .ui-track
+  .ui-group-box
+  > table
+  > tbody
+  > tr
+  > td:first-child
+  .s-name {
+  padding-inline: 0;
+}
+:root[data-layout="desk"]
+  .ui-track
+  .ui-group-box
+  > table
+  > tbody
+  > tr
+  > td:first-child
+  .s-name
+  > b {
+  white-space: nowrap;
+}
+:root[data-layout="desk"] .ui-track .ui-group-box > table > thead th,
+:root[data-layout="desk"]
+  .ui-track
+  .ui-group-box
+  > table
+  > tbody
+  > tr:not(.ui-track-nested)
+  > td {
+  padding-inline: 10px;
+}
+:root[data-layout="desk"] .ui-track .ui-group-box > table > thead th:last-child,
+:root[data-layout="desk"]
+  .ui-track
+  .ui-group-box
+  > table
+  > tbody
+  > tr:not(.ui-track-nested)
+  > td:last-child {
+  padding-right: 16px;
+}
+:root[data-layout="desk"] .ui-track .ui-kv.left {
+  align-items: flex-start;
+  text-align: left;
+}

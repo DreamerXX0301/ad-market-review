@@ -303,6 +303,7 @@ const numericFields = new Set([
   "turnover_rate",
   "volume_ratio",
   "board_count",
+  "limit_up_30d",
   "limit_up_ytd",
   "limit_up_count",
   "observed_count",
@@ -326,6 +327,9 @@ const numericFields = new Set([
   "_sector_touch_sort",
   "_sector_broken_up_sort",
   "drawdown_from_high_pct",
+  "daily",
+  "gain",
+  "quote",
 ]);
 
 function textForSort(value: unknown): string | null {
@@ -498,6 +502,8 @@ export const marketExplanations: Record<string, string> = {
     "观察日及其之前已留存行业资金记录所覆盖的不同交易日数。跨交易日历史不是全天盘中资金轮动时序。",
   change_30d_pct:
     "以观察日T和T-30的精确市场交易日收盘端点计算涨幅。区间有已核验公司行动时采用本地事件前复权价格；中间缺报价另列提示。未知端点不使用最近31条报价替代。",
+  limit_up_30d:
+    "截至所选日最近 30 个市场交易日逐日核验收盘涨停。覆盖不足时仅显示已确认下界，排序时放在末尾。",
   limit_up_ytd:
     "按年初至观察日逐日已核验来源涨停池计数。完整覆盖时显示精确次数；未完整时只展示已确认下界。排序只比较精确次数，下界与未知项均置于末尾。",
   change_pct:

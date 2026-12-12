@@ -269,13 +269,35 @@ button.review-theme-link:hover {
   color: var(--subtle);
   font-weight: 500;
 }
+.review-theme-link > .review-theme-choice {
+  color: var(--text);
+  gap: 0.75rem;
+  flex-wrap: wrap;
+}
 .review-theme-link > .review-theme-more {
   margin-left: auto;
-  font-size: 0.8rem;
+  background: color-mix(in srgb, var(--blue) 12%, transparent);
+  border-radius: 6px;
+  padding: 0.25rem 0.48rem;
+  font-size: 0.84rem;
+  white-space: nowrap;
+}
+button.review-theme-link:is(:hover, :focus-visible) .review-theme-more {
+  background: color-mix(in srgb, var(--blue) 20%, transparent);
 }
 @container (max-width:46rem) {
   .review-theme-link > .review-theme-note {
     order: 2;
     flex-basis: 100%;
+  }
+}
+@container (max-width: 32rem) {
+  .review-theme-link > .review-theme-choice {
+    order: 1;
+    flex-basis: 100%;
+  }
+  .review-theme-link > .review-theme-more {
+    font-size: 0.8rem;
+    padding-inline: 0.3rem;
   }
 }

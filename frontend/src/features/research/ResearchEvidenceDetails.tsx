@@ -9,7 +9,7 @@ import {
   Wallet,
 } from "lucide-react";
 import type { Row } from "../../lib/api";
-import { amount, dateTime, num, percent, textValue } from "../../lib/format";
+import { amount, dateTime, num, percent } from "../../lib/format";
 import { Badge, Panel, Table } from "../../components/UI";
 import { CandleChart } from "../../components/DeferredCharts";
 import CopyStockCode from "../../components/CopyStockCode";
@@ -108,12 +108,18 @@ export default function ResearchEvidenceDetails({
   report,
   onMaterial,
   legacyDetails,
+  chapter,
+  onChapter,
 }: {
   report: Row;
   onMaterial: (row: Row) => void;
   legacyDetails: ReactNode;
+  chapter?: string;
+  onChapter?: (name: string) => void;
 }) {
-  const [active, setActive] = useState("overview");
+  const [own, setOwn] = useState("overview");
+  const active = chapter ?? own,
+    setActive = onChapter ?? setOwn;
   const [query, setQuery] = useState("");
   const [kind, setKind] = useState("all");
   const [dateState, setDateState] = useState("all");
@@ -188,52 +194,56 @@ export default function ResearchEvidenceDetails({
   }
   return (
     <div className="research-reader research-evidence-report" ref={readerRef}>
-      <PageScrollEdges
-        label="个股调研"
-        sections={sections.map(([id, label]) => ({ id, label }))}
-        activeId={active}
-        onNavigate={selectSection}
-      />
-      <nav className="research-reader-nav" aria-label="个股调研章节">
-        <span className="research-reader-nav-title">报告目录</span>
-        <div role="tablist" aria-label="调研内容">
-          {sections.map(([id, label], index) => (
-            <button
-              type="button"
-              key={id}
-              role="tab"
-              id={"research-tab-" + id}
-              aria-controls={"research-v2-" + id}
-              aria-selected={active === id}
-              tabIndex={active === id ? 0 : -1}
-              onClick={() => selectSection(id)}
-              onKeyDown={(event) => {
-                const next =
-                  event.key === "Home"
-                    ? 0
-                    : event.key === "End"
-                      ? sections.length - 1
-                      : ["ArrowRight", "ArrowDown"].includes(event.key)
-                        ? (index + 1) % sections.length
-                        : ["ArrowLeft", "ArrowUp"].includes(event.key)
-                          ? (index + sections.length - 1) % sections.length
-                          : null;
-                if (next === null) return;
-                event.preventDefault();
-                selectSection(sections[next][0]);
-                document
-                  .getElementById("research-tab-" + sections[next][0])
-                  ?.focus();
-              }}
-            >
-              <span>{String(index + 1).padStart(2, "0")}</span>
-              {label}
-              {id === "evidence" && <small>{evidence.length}</small>}
-            </button>
-          ))}
-        </div>
-        <p>先看总览，按需查阅材料</p>
-      </nav>
+      {!onChapter && (
+        <>
+          <PageScrollEdges
+            label="个股调研"
+            sections={sections.map(([id, label]) => ({ id, label }))}
+            activeId={active}
+            onNavigate={selectSection}
+          />
+          <nav className="research-reader-nav" aria-label="个股调研章节">
+            <span className="research-reader-nav-title">报告目录</span>
+            <div role="tablist" aria-label="调研内容">
+              {sections.map(([id, label], index) => (
+                <button
+                  type="button"
+                  key={id}
+                  role="tab"
+                  id={"research-tab-" + id}
+                  aria-controls={"research-v2-" + id}
+                  aria-selected={active === id}
+                  tabIndex={active === id ? 0 : -1}
+                  onClick={() => selectSection(id)}
+                  onKeyDown={(event) => {
+                    const next =
+                      event.key === "Home"
+                        ? 0
+                        : event.key === "End"
+                          ? sections.length - 1
+                          : ["ArrowRight", "ArrowDown"].includes(event.key)
+                            ? (index + 1) % sections.length
+                            : ["ArrowLeft", "ArrowUp"].includes(event.key)
+                              ? (index + sections.length - 1) % sections.length
+                              : null;
+                    if (next === null) return;
+                    event.preventDefault();
+                    selectSection(sections[next][0]);
+                    document
+                      .getElementById("research-tab-" + sections[next][0])
+                      ?.focus();
+                  }}
+                >
+                  <span>{String(index + 1).padStart(2, "0")}</span>
+                  {label}
+                  {id === "evidence" && <small>{evidence.length}</small>}
+                </button>
+              ))}
+            </div>
+            <p>先看总览，按需查阅材料</p>
+          </nav>
+        </>
+      )}
       <div className="research-reader-main">
         <Block
           active={active}
@@ -841,7 +851,7 @@ export default function ResearchEvidenceDetails({
               <input
                 type="search"
                 value={query}
-                placeholder="标题、来源、报告期"
+                placeholder="标题、来源、报告期或 #编号"
                 onChange={(event) => {
                   setQuery(event.target.value);
                   setPage(0);

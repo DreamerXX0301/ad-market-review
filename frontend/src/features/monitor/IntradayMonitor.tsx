@@ -1,3 +1,5 @@
+import DeskMonitor from "../desk/DeskMonitor";
+import { inDesk } from "../desk/navigation";
 import { monitorRouteParams, monitorHash } from "./monitorRoute";
 import { makeFuzzyMatcher } from "../../lib/fuzzySearch";
 import { useEffect, useMemo, useRef, useState } from "react";
@@ -713,6 +715,15 @@ function initialMonitorView() {
     typeof window === "undefined"
       ? null
       : monitorRouteParams(window.location.hash).get("view");
+  if (typeof window !== "undefined" && inDesk()) {
+    const params = monitorRouteParams(window.location.hash);
+    if (
+      value === "pressure" &&
+      !["date", "type", "stock"].some((key) => params.has(key))
+    )
+      return "pressure" as const;
+    if (params.size === 0) return "auto" as const;
+  }
   return monitorViews.find(([key]) => key === value)?.[0] ?? "events";
 }
 
@@ -732,7 +743,7 @@ function initialEventDate() {
   return validDay(date) ? date : "";
 }
 
-export default function IntradayMonitor({
+function useMonitorWorkspace({
   ordinaryVisit = 0,
   onStock,
   onSector,
@@ -756,6 +767,19 @@ export default function IntradayMonitor({
     validDay(data?.default_event_date) && data.default_event_date <= day
       ? data.default_event_date
       : day;
+  // A fresh menu visit can open the current watch. Explicit event, bell
+  // and retained history links keep their original targets and filters.
+  useEffect(() => {
+    if (active && data && view === "auto")
+      setView(
+        data.settings?.enabled === true &&
+          data.in_trading_session === true &&
+          day &&
+          defaultEventsDay === day
+          ? "pressure"
+          : "events",
+      );
+  }, [active, data, view, day, defaultEventsDay]);
   const [eventDate, setEventDate] = useState(initialEventDate);
   const selectedEventDate = eventDate && eventDate <= day ? eventDate : "";
   const eventsDay =
@@ -785,6 +809,7 @@ export default function IntradayMonitor({
   );
   const [boardObservation, setBoardObservation] = useState("all");
   const [stockState, setStockState] = useState("default");
+  const [poolOrigin, setPoolOrigin] = useState("all");
   const [stockSetup, setStockSetup] = useState("all");
   const [lastStockRead, setLastStockRead] = useState<Row | null>(null);
   const stockSearch = useRef<HTMLInputElement>(null);
@@ -831,6 +856,7 @@ export default function IntradayMonitor({
       setEventType(validDay(date) || !type ? "all" : monitorEventFilter(type));
       setDetail(null);
       setEventOrigin("all");
+      setPoolOrigin("all");
       setSetupStage("all");
       setFilters({ ...emptyFilters });
       setQuery(instrumentId?.split(".")[0] ?? "");
@@ -988,12 +1014,22 @@ export default function IntradayMonitor({
     setupStage === "all" || row.setup_stage === setupStage;
   const visibleEvents = scopedEvents.filter(matchesSetup);
   const visibleUnreadCount = readableMonitorEvents(visibleEvents).length;
+  const poolRows = useMemo(
+    () =>
+      poolOrigin === "all"
+        ? stocks
+        : stocks.filter(
+            (row) =>
+              Array.isArray(row.origins) && row.origins.includes(poolOrigin),
+          ),
+    [stocks, poolOrigin],
+  );
   const matchingStocks = useMemo(
     () =>
       needsStocks && (view !== "stocks" || stocksReady)
-        ? filterMonitorRows(stocks, query, filters, chartAsOf)
+        ? filterMonitorRows(poolRows, query, filters, chartAsOf)
         : [],
-    [view, needsStocks, stocksReady, stocks, query, filters, chartAsOf],
+    [view, needsStocks, stocksReady, poolRows, query, filters, chartAsOf],
   );
   const stockStateCounts: Record<string, number> = {};
   if (view === "stocks") {
@@ -1114,7 +1150,7 @@ export default function IntradayMonitor({
       );
     } else if (needsStocks && (view !== "stocks" || stocksReady)) {
       rows = filterMonitorRows(
-        stocks,
+        poolRows,
         query,
         { ...topicChoiceFilters, topicScope: [] },
         chartAsOf,
@@ -1159,7 +1195,7 @@ export default function IntradayMonitor({
     view,
     needsStocks,
     allEvents,
-    stocks,
+    poolRows,
     chartAsOf,
     query,
     phase,
@@ -1201,7 +1237,7 @@ export default function IntradayMonitor({
     if (needsEvents) events.reload();
     if (view === "boards" && day) boards.reload();
   };
-  const change = (key: string, value: boolean) => {
+  const change = (key: string, value: boolean | string[]) => {
     if (!draft) return;
     setDraft({ ...draft, [key]: value });
     setDirty(true);
@@ -1428,6 +1464,7 @@ export default function IntradayMonitor({
     setEventType("all");
     setEventOrigin("all");
     setStockState("default");
+    setPoolOrigin("all");
     setStockSetup("all");
     setSetupStage("all");
     if (view === "stocks") stockSearch.current?.focus();
@@ -1464,6 +1501,241 @@ export default function IntradayMonitor({
         : "在采集设置中选择范围并开启后，将在盘中采样。";
   const stockRefreshing = overview.loading && stocksReady;
   const showingLastStockRead = stocksReady && !!stockReadError;
+
+  return {
+    active,
+    poolOrigin,
+    setPoolOrigin,
+    view,
+    setView,
+    overview,
+    data,
+    day,
+    defaultEventsDay,
+    selectedEventDate,
+    eventsDay,
+    historicalEvents,
+    eventType,
+    setEventType,
+    eventOrigin,
+    setEventOrigin,
+    events,
+    boardMode,
+    setBoardMode,
+    boards,
+    boardObservation,
+    setBoardObservation,
+    stockState,
+    setStockState,
+    stockSetup,
+    setStockSetup,
+    stockSearch,
+    stockCoverageTitle,
+    setupStage,
+    setSetupStage,
+    query,
+    setQuery,
+    phase,
+    setPhase,
+    readFilter,
+    setReadFilter,
+    eventDisplay,
+    setEventDisplay,
+    rowJump,
+    setRowJump,
+    filterChoices,
+    setFilters,
+    filters,
+    draft,
+    setDraft,
+    dirty,
+    setDirty,
+    busy,
+    error,
+    setError,
+    notice,
+    setNotice,
+    detail,
+    setDetail,
+    settings,
+    workerOffline,
+    settingsChanged,
+    eventScopeMatches,
+    eventsComplete,
+    eventsReady,
+    allEvents,
+    stockDay,
+    stockDateMismatch,
+    stockData,
+    stockReadError,
+    stocksReady,
+    stocks,
+    chartAsOf,
+    matchingEvents,
+    scopedEvents,
+    visibleEvents,
+    visibleUnreadCount,
+    matchingStocks,
+    stockStateCounts,
+    pendingOnly,
+    pickedStockState,
+    scopedStocks,
+    hasStockSetups,
+    pickedStockSetup,
+    pausedStockSetup,
+    visibleStocks,
+    stockNotice,
+    showStockTable,
+    boardSnapshot,
+    closingBoards,
+    boardRows,
+    matchingBoardObservations,
+    visibleBoardObservations,
+    filterIssue,
+    topicSuggestions,
+    openStock,
+    refresh,
+    change,
+    saveSettings,
+    markRead,
+    batch,
+    hasClosingSample,
+    metadataColumns,
+    eventMetadataColumns,
+    factsColumn,
+    openHeatTopic,
+    editStockQuery,
+    resetFilters,
+    selectEventDate,
+    resetFilterAction,
+    dayHasEvents,
+    emptyEventTitle,
+    emptyEventDescription,
+    stockRefreshing,
+    showingLastStockRead,
+    onSector,
+    eventOriginLabels,
+    originLabels,
+    boardLabels,
+    metricLabels,
+    monitorTime,
+    currentMonitorTopics,
+    detailLabels,
+    DetailContent,
+  };
+}
+export type MonitorWorkspace = ReturnType<typeof useMonitorWorkspace>;
+export default function IntradayMonitor(
+  props: Parameters<typeof useMonitorWorkspace>[0],
+) {
+  const workspace = useMonitorWorkspace(props);
+  if (inDesk()) return <DeskMonitor model={workspace} />;
+  const {
+    active,
+    view,
+    setView,
+    overview,
+    data,
+    day,
+    selectedEventDate,
+    eventsDay,
+    historicalEvents,
+    eventType,
+    setEventType,
+    eventOrigin,
+    setEventOrigin,
+    events,
+    boardMode,
+    setBoardMode,
+    boards,
+    boardObservation,
+    setBoardObservation,
+    stockState,
+    setStockState,
+    setStockSetup,
+    stockSearch,
+    stockCoverageTitle,
+    setupStage,
+    setSetupStage,
+    query,
+    phase,
+    setPhase,
+    readFilter,
+    setReadFilter,
+    eventDisplay,
+    setEventDisplay,
+    rowJump,
+    setRowJump,
+    filterChoices,
+    setFilters,
+    filters,
+    draft,
+    setDraft,
+    dirty,
+    setDirty,
+    busy,
+    error,
+    setError,
+    notice,
+    setNotice,
+    detail,
+    setDetail,
+    workerOffline,
+    settingsChanged,
+    eventScopeMatches,
+    eventsComplete,
+    eventsReady,
+    allEvents,
+    stockDay,
+    stockDateMismatch,
+    stockData,
+    stockReadError,
+    stocksReady,
+    stocks,
+    chartAsOf,
+    matchingEvents,
+    scopedEvents,
+    visibleEvents,
+    visibleUnreadCount,
+    matchingStocks,
+    stockStateCounts,
+    pendingOnly,
+    pickedStockState,
+    scopedStocks,
+    hasStockSetups,
+    pickedStockSetup,
+    pausedStockSetup,
+    visibleStocks,
+    stockNotice,
+    showStockTable,
+    boardSnapshot,
+    closingBoards,
+    matchingBoardObservations,
+    visibleBoardObservations,
+    filterIssue,
+    topicSuggestions,
+    openStock,
+    refresh,
+    change,
+    saveSettings,
+    markRead,
+    batch,
+    hasClosingSample,
+    metadataColumns,
+    eventMetadataColumns,
+    factsColumn,
+    openHeatTopic,
+    editStockQuery,
+    resetFilters,
+    selectEventDate,
+    resetFilterAction,
+    dayHasEvents,
+    emptyEventTitle,
+    emptyEventDescription,
+    stockRefreshing,
+    showingLastStockRead,
+    onSector,
+  } = workspace;
   return (
     <div className="page-stack intraday-monitor-page">
       <div className="intraday-monitor-intro">
@@ -2248,7 +2520,7 @@ export default function IntradayMonitor({
                       )}
                       <p>
                         全池名单已加载 {num(stocks.length, 0)} /{" "}
-                        {num(stockData.counts.stocks, 0)}{" "}
+                        {num(stockData?.counts.stocks, 0)}{" "}
                         只（板型、搜索和指标筛选前）。
                       </p>
                     </>

@@ -186,7 +186,7 @@ function EntryRoute({ route }: { route: Row }) {
   );
 }
 
-function CandidateReplay({
+export function CandidateReplay({
   tracking,
   date,
 }: {

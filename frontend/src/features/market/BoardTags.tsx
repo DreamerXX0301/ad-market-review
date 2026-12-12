@@ -72,6 +72,31 @@ export default function BoardTags({
 }
 
 /** Compact dated markers for list rows with an existing quote cell. */
+const stockEventOptions: BoardTagOptions = {
+  height: false,
+  boardText: false,
+  volume: false,
+  typeCodes: [
+    "broken_board",
+    "broken_pool_source",
+    "rebound_board",
+    "earth_to_sky",
+  ],
+};
+
+export function stockEventKey(
+  row: Row,
+  date: string | null,
+  snapshotId: unknown,
+) {
+  if (!date || !row.quote_available || row.quote_date !== date) return null;
+  return (
+    boardTags(row, date, snapshotId, stockEventOptions)
+      .map((v) => v.label)
+      .join(" ") || null
+  );
+}
+
 export function StockEventBadges({
   row,
   date,
@@ -86,15 +111,7 @@ export function StockEventBadges({
       row={row}
       date={date}
       snapshotId={snapshotId}
-      height={false}
-      boardText={false}
-      volume={false}
-      typeCodes={[
-        "broken_board",
-        "broken_pool_source",
-        "rebound_board",
-        "earth_to_sky",
-      ]}
+      {...stockEventOptions}
     />
   );
 }

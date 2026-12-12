@@ -1,0 +1,647 @@
+/* The React cell action is a button even where the offline extract was read-only. */
+:root[data-layout="desk"] .ui-view {
+  min-width: 0;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+:root[data-layout="desk"] .ui-view :is(button, a.btn) {
+  line-height: 1.4;
+  box-shadow: none;
+  transform: none;
+}
+:root[data-layout="desk"] .ui-view a.btn {
+  display: inline-flex;
+  justify-content: center;
+  align-items: center;
+  gap: 6px;
+}
+:root[data-layout="desk"] .ui-view :is(td, th) {
+  text-align: right;
+  max-width: none;
+}
+:root[data-layout="desk"] .ui-view :is(td, th):first-child {
+  text-align: left;
+}
+:root[data-layout="desk"] .ui-view .tablebox .s-name {
+  align-items: flex-start;
+  gap: 1px;
+  justify-content: center;
+  text-align: left;
+  font-weight: 520;
+}
+:root[data-layout="desk"] .ui-view .tablebox button.s-name:enabled:hover {
+  color: var(--blue);
+}
+:root[data-layout="desk"] .ui-view .tablebox td > .num {
+  font-size: var(--ui-font);
+}
+:root[data-layout="desk"] .ui-view .ui-wrap {
+  white-space: normal;
+  min-width: 145px;
+  max-width: 360px;
+}
+:root[data-layout="desk"] .ui-view .card {
+  overflow: clip;
+}
+:root[data-layout="desk"] .ui-view .seg {
+  max-width: 100%;
+  overflow: auto;
+  scrollbar-width: none;
+}
+:root[data-layout="desk"] .ui-view :is(input, select) {
+  max-width: 100%;
+}
+:root[data-layout="desk"] .ui-view .searchline input {
+  min-width: 0;
+  box-shadow: none;
+  padding: 0;
+}
+:root[data-layout="desk"] .ui-view .searchline {
+  max-width: 100%;
+}
+:root[data-layout="desk"] .ui-view .searchline input:focus-visible {
+  outline: 0;
+}
+:root[data-layout="desk"] .ui-view :is(.pages, .table-more) {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+:root[data-layout="desk"] .ui-view .table-more {
+  padding: 9px var(--inset);
+  color: var(--dim);
+  font-size: var(--label);
+  justify-content: space-between;
+}
+:root[data-layout="desk"] .ui-view .tablebox .table-action {
+  text-align: left;
+  white-space: normal;
+}
+:root[data-layout="desk"] .ui-view .compact-details {
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 13px;
+}
+:root[data-layout="desk"] .ui-view .compact-details > summary {
+  cursor: pointer;
+  font-size: var(--label);
+}
+:root[data-layout="desk"] .ui-view .compact-details[open] > summary {
+  margin-bottom: 12px;
+}
+:root[data-layout="desk"] .desk-admin-foot {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 15px;
+  color: var(--muted);
+  font-size: 12px;
+}
+:root[data-layout="desk"] .desk-admin-foot button {
+  font-size: 12px;
+  color: var(--muted);
+}
+:root[data-layout="desk"] .desk-admin-foot :first-child {
+  margin-right: auto;
+}
+:root[data-layout="desk"] .desk-admin-foot button:hover {
+  color: var(--text);
+}
+:root[data-layout="desk"] .modal:has(.ui-view) > .modal-header {
+  background: var(--surface);
+}
+@media (max-width: 540px) {
+  :root[data-layout="desk"] .ui-view .toolbar {
+    gap: 8px;
+  }
+  :root[data-layout="desk"] .ui-view .toolbar .searchline {
+    flex-grow: 1;
+  }
+  :root[data-layout="desk"] .ui-view .toolbar .searchline input {
+    width: 90px;
+  }
+  :root[data-layout="desk"] .ui-view .numtile > b {
+    font-size: 17px;
+  }
+}
+:root[data-layout="desk"]
+  .ui-view
+  .tablebox
+  tbody
+  tr:not(:hover, :is(.selected))
+  td {
+  background: var(--surface);
+}
+:root[data-layout="desk"] .ui-view .tablebox .num:is(.up, .dn) {
+  font-weight: 620;
+}
+:root[data-layout="desk"] .ui-view .pill {
+  border: 1px solid var(--line);
+  background: var(--surface);
+  padding: 6px 12px;
+  border-radius: 24px;
+  font-size: var(--label);
+}
+:root[data-layout="desk"] .ui-view .pill.on {
+  color: var(--onpop);
+  border-color: var(--pop);
+  background: var(--pop);
+}
+:root[data-layout="desk"] .ui-view:has(> .desk-admin-foot) {
+  margin-top: var(--gap);
+}
+:root[data-layout="desk"] .ui-view .desk-admin-foot button {
+  min-height: 32px;
+  color: var(--dim);
+}
+:root[data-layout="desk"] .ui-view .desk-admin-foot button:first-child {
+  margin-right: auto;
+}
+:root[data-layout="desk"] .ui-view .tablebox table {
+  min-width: 0;
+  table-layout: auto;
+}
+:root[data-layout="desk"] .ui-view .tablebox th {
+  white-space: nowrap;
+  text-overflow: clip;
+  overflow: visible;
+}
+:root[data-layout="desk"] .ui-view .tablebox td {
+  white-space: nowrap;
+}
+:root[data-layout="desk"] .ui-view .tablebox .ui-wrap {
+  white-space: normal;
+}
+
+:root[data-layout="desk"] .ui-view .content-title {
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  margin: 5px 0 16px;
+  gap: 14px;
+}
+:root[data-layout="desk"] .ui-view .content-title p {
+  margin-top: 5px;
+}
+:root[data-layout="desk"] .ui-view .content-title h1 {
+  display: flex;
+  align-items: baseline;
+  gap: 12px;
+}
+:root[data-layout="desk"] .ui-view .content-title .sub {
+  max-width: 780px;
+}
+@media (max-width: 600px) {
+  :root[data-layout="desk"] .ui-view .content-title h1 {
+    font-size: 21px;
+  }
+  :root[data-layout="desk"] .ui-view .content-title .wrap {
+    gap: 6px;
+  }
+}
+
+:root[data-layout="desk"] .ui-view .sheetfold > summary {
+  list-style: none;
+  cursor: pointer;
+  user-select: none;
+}
+:root[data-layout="desk"]
+  .ui-view
+  .sheetfold
+  > summary::-webkit-details-marker {
+  display: none;
+}
+:root[data-layout="desk"] .ui-view .sheetfold > summary > .row svg {
+  transform: rotate(90deg);
+  flex-shrink: 0;
+}
+:root[data-layout="desk"] .ui-view .sheetfold[open] > summary > .row svg {
+  transform: rotate(270deg);
+}
+:root[data-layout="desk"] .ui-view .sheetfold > .inside {
+  min-width: 0;
+  max-width: 100%;
+}
+:root[data-layout="desk"] .ui-view .sheetfold .table-pinned {
+  border: 0;
+}
+:root[data-layout="desk"] .ui-view .ui-actions {
+  position: sticky;
+  bottom: -1px;
+  z-index: 5;
+  box-shadow: 0 22px 0 1px var(--surface);
+  background: var(--surface);
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 9px;
+  flex-wrap: wrap;
+  border-top: 1px solid var(--line);
+  padding: 14px 0 0;
+  margin-top: 16px;
+}
+:root[data-layout="desk"] .ui-view .ui-actions .btn {
+  font-size: var(--label);
+}
+:root[data-layout="desk"] .ui-view .dialognav {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex-wrap: wrap;
+  margin-bottom: 15px;
+}
+:root[data-layout="desk"] .ui-view .sheetfold .context-list li + li {
+  margin-top: 8px;
+}
+:root[data-layout="desk"] .ui-view .sheetfold .context-list {
+  overflow-wrap: anywhere;
+}
+:root[data-layout="desk"] .ui-view .sheetfold .inside > p {
+  padding: 10px var(--inset);
+}
+@media (max-width: 600px) {
+  :root[data-layout="desk"] .ui-view .dialognav {
+    gap: 6px;
+  }
+  :root[data-layout="desk"] .ui-view .ui-actions {
+    gap: 6px;
+  }
+  :root[data-layout="desk"] .ui-view .dialognav .pill {
+    font-size: 12px;
+    padding: 6px 9px;
+  }
+  :root[data-layout="desk"] .ui-view .ui-actions .btn {
+    padding-inline: 9px;
+  }
+}
+
+:root[data-layout="desk"] .ui-view .intraday-brief-value {
+  white-space: nowrap;
+  font-weight: 640;
+  font-variant-numeric: tabular-nums;
+}
+:root[data-layout="desk"] .ui-view .intraday-brief-value.up {
+  color: var(--up);
+}
+:root[data-layout="desk"] .ui-view .intraday-brief-value.down {
+  color: var(--dn);
+}
+:root[data-layout="desk"]
+  .ui-view
+  .intraday-brief-value.intraday-brief-warning {
+  color: var(--alert);
+}
+:root[data-layout="desk"] .ui-view .desk-evidence-link {
+  color: var(--blue);
+  font-size: inherit;
+  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+  gap: 1px;
+  min-height: 0;
+}
+:root[data-layout="desk"] .ui-view .dialognav .pill.on {
+  background: var(--pop);
+  color: var(--onpop);
+  border-color: var(--pop);
+}
+:root[data-layout="desk"] .modal:has(.ui-view) > .modal-body,
+.ui-view.modal-body {
+  background: var(--surface);
+}
+:root[data-layout="desk"] .modal:has(.ui-view) .modal-header {
+  border-bottom-color: var(--border-soft);
+}
+:root[data-layout="desk"] .ui-view .ui-actions {
+  background: var(--surface);
+}
+
+:root[data-layout="desk"] .modal:has(.ui-view) .modal-title {
+  background: var(--surface);
+  border-bottom: 1px solid var(--border-soft);
+}
+:root[data-layout="desk"] .modal .ui-view {
+  background: var(--surface);
+}
+:root[data-layout="desk"] .modal .ui-view:has(> .ui-actions):not(.modal-body) {
+  position: sticky;
+  bottom: -1px;
+  z-index: 5;
+}
+:root[data-layout="desk"] .modal .ui-actions {
+  margin-bottom: 0;
+  padding-bottom: 5px;
+}
+:root[data-layout="desk"] .ui-view [hidden] {
+  display: none !important;
+}
+:root[data-layout="desk"] .ui-view dl.dl {
+  display: grid;
+  grid-template-columns: minmax(100px, auto) minmax(0, 1fr);
+  gap: 10px 16px;
+  align-items: baseline;
+  font-size: var(--label);
+  margin: 0;
+}
+:root[data-layout="desk"] .ui-view dl.dl > dt {
+  color: var(--dim);
+  min-width: 0;
+}
+:root[data-layout="desk"] .ui-view dl.dl > dd {
+  min-width: 0;
+  text-align: right;
+  margin: 0;
+  color: var(--ink);
+}
+:root[data-layout="desk"] .ui-view .ec-archive > .ec-evidence,
+:root[data-layout="desk"] .ui-view .sheetfold .ec-evidence {
+  padding: var(--inset);
+}
+:root[data-layout="desk"] .ui-view .sheetfold .ec-evidence + .ec-evidence {
+  border-top: 1px solid var(--thin);
+}
+:root[data-layout="desk"] .ui-view .sheetfold > .inside > p {
+  margin: 0;
+}
+
+/* Anchor actions to the scrollport edge, including the modal body's padding. */
+:root[data-layout="desk"] .modal-body:has(> .ui-actions) {
+  padding-bottom: 0;
+  scroll-padding-bottom: 88px;
+}
+:root[data-layout="desk"] .modal-body > .ui-actions {
+  flex: none;
+  bottom: 0;
+  padding: 14px 0;
+}
+:root[data-layout="desk"] .modal-body > .ui-actions::after {
+  content: "";
+  background: var(--surface);
+  position: absolute;
+  inset: 0 -24px;
+  z-index: -1;
+}
+/* The backdrop of a sticky footer must end at the actual dialog gutter. */
+:root[data-layout="desk"]
+  .modal
+  > .modal-body:is([data-ui-page="replay"], [data-ui-page="quote-check"])
+  > .ui-actions::after {
+  inset-inline: -16px;
+}
+:root[data-layout="desk"] .modal-body.ui-view > .stack {
+  flex-shrink: 0;
+}
+:root[data-layout="desk"] .ui-view.stack > .content-title {
+  margin-bottom: 2px;
+}
+
+/* Topic and sector members also open directly without visiting Market first. */
+:root[data-layout="desk"]
+  .ui-view
+  :is(.market-member-history .topic-history-cell, .market-member-recent) {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 3px;
+  line-height: 1.35;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+:root[data-layout="desk"]
+  .ui-view
+  :is(.market-member-history, .market-member-recent)
+  small {
+  color: var(--dim);
+  font-size: var(--meta);
+}
+:root[data-layout="desk"]
+  .ui-view
+  .market-member-recent
+  small.market-member-warning {
+  color: var(--alert);
+}
+
+/* List dialogs keep enough room for the security, its classifications and prices.
+   Confirmation, settings, side sheets and chart dialogs have their own geometry. */
+:root[data-layout="desk"]
+  .modal:is(
+    :has(> .desk-wide-list),
+    .wide:has(> .modal-body .tablebox th:nth-child(5)),
+    .wide:has(> .modal-body .time-stock-table)
+  ):not(
+    :has(
+      > :is(
+        .desk-profile,
+        .ui-side,
+        .desk-chart-full,
+        .desk-direction-proof,
+        .ui-history-rule
+      )
+    )
+  ) {
+  width: min(1480px, 94vw);
+  max-width: 100%;
+  max-height: min(95dvh, calc(100dvh - 24px));
+}
+:root[data-layout="desk"] .modal > .desk-wide-list {
+  gap: 12px;
+  padding: 16px 22px 0;
+}
+:root[data-layout="desk"] .ui-view .desk-auction-feedback {
+  gap: 12px;
+}
+:root[data-layout="desk"] .ui-view .desk-auction-feedback > .toolbar {
+  padding: 0;
+  gap: 10px;
+}
+:root[data-layout="desk"] .ui-view .desk-auction-feedback > .wrap {
+  gap: 6px;
+}
+:root[data-layout="desk"] .ui-view .desk-auction-feedback .pill {
+  padding-block: 5px;
+  min-height: 30px;
+}
+:root[data-layout="desk"] .ui-view .event-state {
+  font-weight: 550;
+}
+:root[data-layout="desk"] .ui-view .event-state.broken {
+  color: var(--sun-ink);
+}
+:root[data-layout="desk"] .ui-view .tablebox :is(th, td).industry-col {
+  text-align: left;
+}
+:root[data-layout="desk"] .ui-view .tablebox .industry-col {
+  width: clamp(232px, 23vw, 380px);
+  min-width: clamp(198px, 19vw, 246px);
+}
+:root[data-layout="desk"] .ui-view .tablebox :is(td, th):has(> .related-tags) {
+  text-align: left;
+}
+:root[data-layout="desk"] .ui-view .tablebox td > .related-tags {
+  display: flex;
+  min-width: 0;
+  max-width: clamp(232px, 23vw, 380px);
+  margin: 0;
+}
+:root[data-layout="desk"]
+  .ui-view
+  .tablebox
+  td
+  > .related-tags
+  .related-toggle {
+  flex-wrap: wrap;
+  max-width: 100%;
+}
+:root[data-layout="desk"]
+  .ui-view
+  .tablebox
+  td
+  > .related-tags
+  .related-toggle
+  [data-relation] {
+  white-space: normal;
+  overflow: visible;
+  text-overflow: clip;
+  flex: 0 0 auto;
+  overflow-wrap: anywhere;
+  max-width: 100%;
+}
+:root[data-layout="desk"] .ui-view .tablebox td > .related-tags .related-more {
+  flex: none;
+  white-space: nowrap;
+}
+:root[data-layout="desk"]
+  .ui-view
+  .tablebox
+  td
+  > .related-tags
+  .related-detail {
+  width: 100%;
+  max-height: 17rem;
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+@media (max-width: 760px) {
+  :root[data-layout="desk"] .modal > .desk-wide-list {
+    padding: 12px 14px 0;
+  }
+  :root[data-layout="desk"] .ui-view .tablebox:has(.industry-col) :is(td, th) {
+    padding-inline: 8px;
+  }
+  :root[data-layout="desk"] .ui-view .tablebox td > .related-tags {
+    max-width: 206px;
+  }
+  :root[data-layout="desk"] .ui-view .tablebox .industry-col {
+    width: 208px;
+  }
+}
+
+/* Native select text is centered by the browser. A fixed-height control must
+   not inherit the prototype's vertical padding on top of that fixed height. */
+:root[data-layout="desk"] select:not([multiple]):is(:not([size]), [size="1"]),
+:root[data-layout="desk"]
+  .ui-view
+  select:not([multiple]):is(:not([size]), [size="1"]) {
+  padding-block: 0;
+  min-height: max(30px, 2.15em);
+  line-height: normal;
+  box-sizing: border-box;
+}
+:root[data-layout="desk"]
+  .ui-view
+  :is(
+    input[type="text"],
+    input[type="number"],
+    input[type="search"],
+    input:not([type])
+  ):not([role="switch"]) {
+  padding-block: 0;
+  line-height: 1.35;
+  box-sizing: border-box;
+}
+:root[data-layout="desk"] .ui-view .profile-basis select {
+  font-size: 13px;
+  min-height: 30px;
+  height: 32px;
+  padding-inline: 9px 6px;
+  max-width: 100%;
+  color: var(--text);
+}
+/* Keep the period controls intact when the chart is nested in a profile or replay. */
+:root[data-layout="desk"] .ui-view .desk-seg button[aria-pressed] {
+  height: 28px;
+  padding: 0 10px;
+  min-width: 42px;
+  font-size: 12px;
+  font-weight: 550;
+  border-radius: 6px;
+  color: var(--muted);
+}
+:root[data-layout="desk"] .ui-view .desk-seg button[aria-pressed="true"] {
+  color: var(--text);
+  background: var(--surface);
+  font-weight: 650;
+  box-shadow:
+    0 1px 4px #17191e20,
+    0 0 0 1px var(--border-soft);
+}
+:root[data-layout="desk"]
+  .ui-view
+  .desk-seg
+  button[aria-pressed="false"]:hover {
+  background: var(--surface3);
+  color: var(--text);
+}
+@media (max-width: 500px) {
+  :root[data-layout="desk"] .ui-view .desk-seg button[aria-pressed] {
+    min-width: 35px;
+    padding-inline: 6px;
+  }
+}
+
+/* Use the same alignment on a column's header, sortable label and values. */
+:root[data-layout="desk"] .ui-view .tablebox table :is(th, td).cell-left {
+  text-align: left;
+}
+:root[data-layout="desk"] .ui-view .tablebox table :is(th, td).cell-right {
+  text-align: right;
+}
+:root[data-layout="desk"] .ui-view .tablebox table :is(th, td).cell-center {
+  text-align: center;
+}
+:root[data-layout="desk"] .ui-view .tablebox .cell-center > .elastic {
+  justify-content: center;
+}
+:root[data-layout="desk"] .ui-view .tablebox .cell-left > :is(.elastic, .wrap) {
+  justify-content: flex-start;
+}
+:root[data-layout="desk"]
+  .ui-view
+  .tablebox
+  th:is(.cell-left, .cell-right, .cell-center)
+  button {
+  padding-inline: 0;
+}
+:root[data-layout="desk"]
+  .ui-view
+  .tablebox
+  table
+  :is(th, td).cell-center:last-child {
+  padding-inline: var(--inset);
+}
+
+:root[data-layout="desk"] .ui-view .ui-quote-filter {
+  gap: 12px;
+}
+:root[data-layout="desk"] .ui-view .ui-quote-filter .searchline {
+  width: min(100%, 245px);
+}
+:root[data-layout="desk"] .ui-view .ui-issue-totals {
+  font-size: var(--label);
+  gap: 8px;
+}
+@media (max-width: 680px) {
+  :root[data-layout="desk"] .ui-view .ui-quote-filter .searchline {
+    width: 100%;
+  }
+}

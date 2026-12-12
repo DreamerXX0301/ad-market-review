@@ -5,6 +5,8 @@ export type ChartLineLabel = {
   price: number;
   color: string;
   detail: string;
+  label?: string;
+  distancePct?: number | null;
   enabled: boolean;
   shortLabel?: string;
 };
@@ -119,6 +121,7 @@ export function readableChartWindow<
   period: "D" | "W" | "M",
   bars: Array<{ date?: string }>,
   plotWidth: number,
+  preferredWidth?: number,
 ) {
   const first = Math.max(
     0,
@@ -134,7 +137,10 @@ export function readableChartWindow<
       visibleBars: Math.max(0, bars.length - first),
       widthAdapted: false,
     };
-  const minimum = period === "D" ? 7 : period === "W" ? 8 : 10;
+  const minimum = Math.max(
+    preferredWidth ?? 0,
+    period === "D" ? 7 : period === "W" ? 8 : 10,
+  );
   const count = Math.max(8, Math.floor(plotWidth / minimum));
   const start = Math.max(first, bars.length - count);
   return {

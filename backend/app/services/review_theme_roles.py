@@ -1,5 +1,6 @@
 """Observations within one frozen theme. Never writes or promotes an archived role."""
 from app.services import review_stocks, review_theme_order as timing, review_themes
+from app.services import review_theme_renewal
 from app.services.noon_analysis import number
 
 
@@ -200,13 +201,14 @@ def evidence(conn, chains, selected, now):
     """Read a single tape per date across all themes. Never fan out per stock."""
     tapes, names = {}, {}
     for chain in chains:
+        for base in chain[-4:-1]:
+            names.update({k: base.stocks[k]['name'] for k in base.ids})
         for i, session in enumerate(reversed(chain[-2:])):
             day = session.snapshot.point['date']
             if i:
-                names.update({k: session.stocks[k]['name'] for k in session.ids if session.height(k) >= 3})
                 if len(session.tops) != 1 or len(session.ids) < 3:
                     continue
-            if day not in tapes and timing.eligible(session):
+            if day not in tapes and (timing.eligible(session) or (not i and review_theme_renewal.needs_order(chain))):
                 tapes[day] = timing.read(conn, session.snapshot, now)
     quotes = {}
     if names:

@@ -8,17 +8,22 @@ from __future__ import annotations
 
 import math
 
-from app.core import connect, get_market
+from app.core import connect, digest, get_market
 from app.domain.universe import BOARDS, identity_flags
 from app.services import topics
 from app.services.market_supplement import load_supplement
-from app.services.search_matching import list_identity_match
-from app.services.stock_board_presentation import decorate_board_collections
+from app.services.search_matching import list_identity_match, phonetic_keys
+from app.services.stock_board_presentation import VERSION as BOARD_VERSION, decorate_board_collections
 from app.services.supplement_access import supplement_reader
 from app.services.topic_member_metrics import member_metrics
 from app.services.workspace_common import code_info, current, fail, obj, rows
 
-SORT_FIELDS = {'change_pct', 'amount', 'turnover_rate', 'close', 'name', 'code', 'return_ytd_pct', 'change_30d_pct', 'limit_up_ytd', 'last_limit_up_date', 'sessions_since_limit_up'}
+SORT_FIELDS = {'change_pct', 'amount', 'turnover_rate', 'close', 'name', 'code', 'return_ytd_pct', 'change_30d_pct', 'limit_up_30d', 'limit_up_ytd', 'last_limit_up_date', 'sessions_since_limit_up',
+               'matched_topics', 'watchlist', 'board_label', 'industries', 'topics', 'events'}
+
+# Keep these compact event types aligned with StockEventBadges. Height,
+# feedback and volume are shown separately, so cannot affect this rank.
+EVENT_TYPES = {'broken_board', 'broken_pool_source', 'rebound_board', 'earth_to_sky'}
 
 
 def _boards(values):
@@ -55,14 +60,17 @@ def _head(connection):
     return obj(row[0], {}).get('market_snapshot_id') if row else None
 
 
-def _read_state(connection, day, catalog):
+def _read_state(connection, day, catalog, only=None):
     definitions = rows(connection, '''SELECT t.*,r.name,r.description,r.aliases_json,r.archived,r.revision,r.effective_business_date FROM topic t JOIN topic_revision r ON r.topic_id=t.topic_id AND r.revision=(SELECT max(revision) FROM topic_revision WHERE topic_id=t.topic_id)''')
     overrides = rows(connection, 'SELECT *,rowid AS _order FROM topic_override WHERE effective_business_date<=? ORDER BY effective_business_date,recorded_at_ms,rowid', (day,))
     grouped = {}
     for override in overrides: grouped.setdefault(override['topic_id'], []).append(override)
     result = {}
     for definition in definitions:
-        key = definition['topic_id']; meta = catalog.get(definition.get('provider_topic_key'), {})
+        key = definition['topic_id']
+        if only is not None and key not in only:
+            continue
+        meta = catalog.get(definition.get('provider_topic_key'), {})
         provider = topics._provider_members(definition, catalog)
         preloaded = grouped.get(key, [])
         members, _ = topics._members(connection, definition, day, catalog, overrides=preloaded, provider=provider)
@@ -106,8 +114,64 @@ def _guard(connection, day, head):
         fail('业务日或行情发布已变化，请重新加载后操作。', 409)
 
 
+def _decorate_members(members, quotes, duplicates, market, day, snapshot, supplement, master):
+    quoted_members = [quotes[item['instrument_id']] for item in members
+                      if item['quote_available'] and item['instrument_id'] not in duplicates
+                      and item['close'] is not None and item['close'] > 0]
+    if snapshot and quoted_members and callable(getattr(market, 'history_for_instruments', None)):
+        reference = {**market.reference(), '_supplement': supplement}
+        decorated = decorate_board_collections(market, {'snapshot_id': snapshot}, day, reference,
+                                               {'members': quoted_members}, master=master)
+        board_views = {row['instrument_id']: row['board_presentation'] for row in decorated['members']
+                       if 'board_presentation' in row}
+        for item in members:
+            if item['instrument_id'] in board_views:
+                item['board_presentation'] = board_views[item['instrument_id']]
+
+
+def _event_labels(item, day, snapshot):
+    view = item.get('board_presentation')
+    if (not snapshot or item.get('quote_date') != day or not item.get('quote_available')
+            or not isinstance(view, dict) or view.get('version') != BOARD_VERSION
+            or view.get('date') != day or view.get('snapshot_id') != snapshot
+            or view.get('instrument_id') != item['instrument_id']):
+        return []
+    return [tag['label'] for tag in view.get('types') or []
+            if tag.get('code') in EVENT_TYPES and tag.get('state') == 'confirmed'
+            and tag.get('source_date') == day and tag.get('label')]
+
+
+def _label_key(label):
+    # Use the same bounded phonetic index as topic search. A full name
+    # disambiguates homophones without changing a row's displayed tags.
+    return phonetic_keys(label)[0], label.casefold()
+
+
+def _member_sort_key(item, field, watched, day, snapshot):
+    if field == 'watchlist':
+        return item['instrument_id'] in watched
+    if field == 'board_label':
+        return _label_key(item[field]) if item['board'] != 'unknown' else None
+    if field in ('matched_topics', 'industries', 'topics', 'events'):
+        if field == 'matched_topics':
+            names = [topic['name'] for topic in item[field]]
+        elif field == 'events':
+            names = _event_labels(item, day, snapshot)
+        else:
+            names = item[field]
+        return tuple(_label_key(name) for name in names if name and name.strip()) or None
+    value = item.get(field)
+    if isinstance(value, str):
+        return value.casefold() if value.strip() else None
+    return value
+
+
 @supplement_reader
-def list_members(topic_ids, match='any', query='', sort_by='change_pct', sort_order='desc', *, boards=None):
+def list_members(topic_ids, match='any', query='', sort_by='change_pct', sort_order='desc', *, boards=None,
+                 limit=None, offset=0):
+    if (limit is not None and (type(limit) is not int or not 1 <= limit <= 100)
+            or type(offset) is not int or offset < 0 or (limit is None and offset)):
+        fail('成员分页需要1至100条及非负偏移')
     selected = _ids(topic_ids, 'topic_ids', 20)
     selected_boards = _boards(boards)
     if match not in ('any', 'all'): fail('match仅支持any/all')
@@ -119,6 +183,8 @@ def list_members(topic_ids, match='any', query='', sort_by='change_pct', sort_or
         _guard(connection, day, head)
         state = _read_state(connection, day, catalog)
         chosen = _select(state, selected)
+        watched = ({r[0] for r in connection.execute('SELECT instrument_id FROM watchlist_item')}
+                   if sort_by == 'watchlist' else set())
     observed = [item['members'] for item in chosen]
     candidates = set.union(*observed) if match == 'any' else set.intersection(*observed)
     board_by_id = {ident: _board(master.get(ident), day) for ident in candidates}
@@ -177,21 +243,23 @@ def list_members(topic_ids, match='any', query='', sort_by='change_pct', sort_or
                 continue
         output.append(item)
     output = output or suggestions
-    quoted_members = [quotes[item['instrument_id']] for item in output
-                      if item['quote_available'] and item['instrument_id'] not in duplicates
-                      and item['close'] is not None and item['close'] > 0]
-    if snapshot and quoted_members and callable(getattr(market, 'history_for_instruments', None)):
-        reference = {**market.reference(), '_supplement': supplement}
-        decorated = decorate_board_collections(market, {'snapshot_id': snapshot}, day, reference,
-                                               {'members': quoted_members}, master=master)
-        board_views = {row['instrument_id']: row['board_presentation'] for row in decorated['members']
-                       if 'board_presentation' in row}
-        for item in output:
-            if item['instrument_id'] in board_views:
-                item['board_presentation'] = board_views[item['instrument_id']]
-    present = [item for item in output if item.get(sort_by) is not None]
-    missing = [item for item in output if item.get(sort_by) is None]
-    present.sort(key=lambda item: item[sort_by].casefold() if isinstance(item[sort_by], str) else item[sort_by], reverse=sort_order == 'desc')
+    # Build dated event proofs for the full filtered population only when
+    # ranking this column. Other sorts still use one page-sized evidence batch.
+    if sort_by == 'events':
+        _decorate_members(output, quotes, duplicates, market, day, snapshot, supplement, master)
+    present, missing = [], []
+    for item in output:
+        key = _member_sort_key(item, sort_by, watched, day, snapshot)
+        if key is None:
+            missing.append(item)
+        else:
+            present.append((key, item))
+    # Stable ties retain the original instrument-ID order in either direction.
+    present.sort(key=lambda pair: pair[0], reverse=sort_order == 'desc')
+    ordered = [item for _, item in present] + missing
+    page = ordered if limit is None else ordered[offset:offset+limit]
+    if sort_by != 'events':
+        _decorate_members(page, quotes, duplicates, market, day, snapshot, supplement, master)
     complete = all(item['public']['members_complete'] for item in chosen)
     warnings = ['分类归属为当前研究成员，不代表历史题材或行业归属。']
     if not complete: warnings.append('所选分类尚未完整同步，只返回已知正成员；未出现的股票不能判为不属于该分类。')
@@ -199,11 +267,19 @@ def list_members(topic_ids, match='any', query='', sort_by='change_pct', sort_or
     absent = sum(not item['quote_available'] for item in output)
     if absent: warnings.append(f'{absent}只股票缺少业务日报价，行情字段保留未知并排序在末尾。')
     with connect() as connection: _guard(connection, day, head)
-    metric_coverage={'total':len(output),'return_ytd_complete':sum(item.get('return_ytd_pct') is not None for item in output),'change_30d_complete':sum(item.get('change_30d_pct') is not None for item in output),'limit_up_ytd_complete':sum(item.get('limit_up_ytd') is not None for item in output),'last_limit_up_complete':sum(item.get('last_limit_up_complete') is True for item in output),'price_scope':'本地公司行动事件连续价格；不是含分红到账账户收益','last_limit_scope':'仅已留存、逐原价核验的收盘涨停池；无记录不代表从未涨停'}
-    return {'items': present + missing, 'total': len(output), 'business_date': day, 'quote_date': day, 'selected_topics': [item['public'] for item in chosen], 'match': match, 'boards': selected_boards, 'members_complete': complete, 'warnings': warnings, 'sort_by': sort_by, 'sort_order': sort_order, 'snapshot_id': snapshot, 'metric_coverage':metric_coverage}
+    metric_coverage={'total':len(output),'return_ytd_complete':sum(item.get('return_ytd_pct') is not None for item in output),'change_30d_complete':sum(item.get('change_30d_pct') is not None for item in output),'limit_up_30d_complete':sum(it.get('limit_up_30d') is not None for it in output),'limit_up_ytd_complete':sum(item.get('limit_up_ytd') is not None for item in output),'last_limit_up_complete':sum(item.get('last_limit_up_complete') is True for item in output),'price_scope':'本地公司行动事件连续价格；不是含分红到账账户收益','last_limit_scope':'仅已留存、逐原价核验的收盘涨停池；无记录不代表从未涨停'}
+    navigation = {}
+    if limit is not None:
+        navigation = {
+            'limit': limit, 'offset': offset, 'has_more': offset + len(page) < len(ordered),
+            'ordered_ids': [r['instrument_id'] for r in ordered],
+            'selection_head': [{k: r[k] for k in ('instrument_id', 'code', 'name')}
+                               for r in ordered[:100]],
+        }
+    return {**navigation, 'items': page, 'total': len(output), 'business_date': day, 'quote_date': day, 'selected_topics': [item['public'] for item in chosen], 'match': match, 'boards': selected_boards, 'members_complete': complete, 'warnings': warnings, 'sort_by': sort_by, 'sort_order': sort_order, 'snapshot_id': snapshot, 'metric_coverage':metric_coverage}
 
 
-def associate(payload):
+def associate(payload, *, preview=False):
     if not isinstance(payload, dict): fail('关联参数必须是对象')
     selected = _ids(payload.get('topic_ids'), 'topic_ids', 20)
     securities = [ident.upper() for ident in _ids(payload.get('instrument_ids'), 'instrument_ids', 100)]
@@ -216,10 +292,22 @@ def associate(payload):
     if invalid: fail('股票不存在于当前证券范围：' + '、'.join(invalid))
     added = []; unchanged = []
     with connect() as connection:
-        connection.execute('BEGIN IMMEDIATE')
+        connection.execute('BEGIN' if preview else 'BEGIN IMMEDIATE')
         _guard(connection, day, head)
-        state = _read_state(connection, day, catalog)
+        state = _read_state(connection, day, catalog, set(selected))
         chosen = _select(state, selected, writable=True)
+        # Bind the preview to the exact pairs, revision, effective membership and day.
+        # A concurrent edit cannot change the confirmed delta inside this transaction.
+        revision = digest([day, head, securities, [
+            (item['public']['topic_id'], item['public']['revision'],
+             [ident in item['members'] for ident in securities]) for item in chosen]])
+        if preview:
+            count = sum(ident not in item['members'] for item in chosen for ident in securities)
+            return {'business_date': day, 'revision': revision, 'added_count': count,
+                    'unchanged_count': len(chosen) * len(securities) - count,
+                    'instrument_count': len(securities), 'topic_count': len(chosen)}
+        if 'expected_revision' in payload and payload['expected_revision'] != revision:
+            fail('当前业务日、目标分类或成员已变化，请重新核对追加范围。', 409)
         for item in chosen:
             key = item['public']['topic_id']
             for ident in securities:

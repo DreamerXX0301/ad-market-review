@@ -1,12 +1,9 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
-import { createRequire } from "node:module";
-import { pathToFileURL } from "node:url";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { build } from "vite";
 
-const require = createRequire(import.meta.url);
 const entry = new URL(import.meta.url).pathname;
 const result = await build({
   configFile: false,
@@ -47,6 +44,9 @@ const result = await build({
           'export {default as Stock} from "/src/features/market/ReviewStock.tsx"',
           'export {default, ReviewContent} from "/src/features/market/MainlineReview.tsx"',
           'export {heightChange, nextCheck} from "/src/features/market/themeRoleData.ts"',
+          'export {boundPayoff, flags} from "/src/features/market/themePayoffData.ts"',
+          'export {default as Renewal} from "/src/features/market/ReviewThemeRenewal.tsx"',
+          'export {readThemeTarget, setLinkedTheme} from "/src/features/market/reviewNavigation.ts"',
           ...[
             "Focus",
             "Ledger",
@@ -69,7 +69,7 @@ const code = result.output
   .code.replace(
     /from "([^".][^"]*)"/g,
     (_, id) =>
-      `from ${JSON.stringify(pathToFileURL(require.resolve(id)).href)}`,
+      `from ${JSON.stringify(import.meta.resolve(id))}`,
   );
 const modules = await import(
   "data:text/javascript;base64," + Buffer.from(code).toString("base64")
@@ -97,6 +97,218 @@ const data = {
 };
 const show = (changes) =>
   render(modules.ReviewContent, { ...scope, data: { ...data, ...changes } });
+{
+  const points = ["03", "04", "05", "06", "09"].map((day) => ({
+    ...data.point,
+    date: "2026-11-" + day,
+    snapshot_id: "fixture-" + day,
+    available_at: "2026-11-" + day + "T17:15:00+08:00",
+  }));
+  const [{ date: since }, { date: prior_date }, { date: b }, { date: c }, end] =
+    points;
+  const rows = [3, 2, 1].map((height) => ({
+    instrument_id: "fixture-" + height,
+    name: "合成" + height,
+    height,
+    branch: "甲",
+    change_pct: 10,
+  }));
+  const step = { original: 0, high: 0, fresh: 1, restart: 0, pending: 0 };
+  const steps = [
+    { ...step, date: b, fresh: 2 },
+    { ...step, date: c, second: null, first: 1, uncertain: 0 },
+    { ...step, date: end.date, second: 1, first: 1, uncertain: 0 },
+  ];
+  const lane = {
+    branch: "甲",
+    old_high: false,
+    promoted: 1,
+    second: 1,
+    first: 1,
+    examples: rows,
+    order: { slot: "1030", before: 0, together: 1, after: 0 },
+  };
+  const event = {
+    date: b,
+    prior_date,
+    since,
+    start_feedback: {
+      high: { valid: 1, down: 0, deep: 0 },
+      all: { valid: 3, down: 1, deep: 1 },
+      single_pct: 2.5,
+    },
+    steps,
+    branches: 1,
+    lanes: [lane],
+    originals: [],
+    restarts: [],
+    unresolved: [],
+  };
+  const renewal = { key: "group", point: end, events: [event] };
+  const days = [
+    {},
+    { highest: 3, top_count: 1, sealed: 3 },
+    { sealed: 2, first: 2, promoted: 0 },
+    { sealed: 2, first: 1, second: 1, high: 0, promoted: 1 },
+    { sealed: 3, first: 1, second: 1, high: 1, promoted: 2 },
+  ].map((d) => ({ partial: false, ...d }));
+  const panel = (payload, at = points) =>
+    render(modules.Renewal, {
+      item: { key: "group", renewal: payload, days },
+      points: at,
+    });
+  const showEvent = (parts) =>
+    panel({ ...renewal, events: [{ ...event, ...parts }] });
+  assert.match(
+    panel(renewal),
+    /新老接力.*甲 · 同支梯队齐备.*首板.*二板.*三板.*看接力/,
+  );
+  assert.doesNotMatch(panel(renewal), /龙头候选|晋级率|合成3/);
+  const originals = [
+    { ...rows[0], instrument_id: "old", height: 4, start_height: 1 },
+  ];
+  function checkOriginal(sample) {
+    return render(modules.Renewal, {
+      points,
+      item: {
+        key: "group",
+        days: days.map((day, i) =>
+          i < 2
+            ? day
+            : {
+                ...day,
+                sealed: day.sealed + 1,
+                promoted: day.promoted + 1,
+                second: i === 2 ? 1 : day.second,
+                high: i > 2 ? day.high + 1 : 0,
+              },
+        ),
+        renewal: {
+          ...renewal,
+          events: [
+            {
+              ...event,
+              steps: steps.map((s) => ({ ...s, original: 1 })),
+              originals: [sample],
+            },
+          ],
+        },
+      },
+    });
+  }
+  assert.match(checkOriginal(originals[0]), /新老接力/);
+  for (const change of [
+    { start_height: 2 },
+    { start_height: 3, height: 6 },
+    { height: 3 },
+    { instrument_id: rows[0].instrument_id },
+  ]) {
+    assert.equal(checkOriginal({ ...originals[0], ...change }), "");
+  }
+  const split = [
+    { ...lane, second: 0, first: 0, examples: [rows[0]], order: null },
+    {
+      ...lane,
+      promoted: 0,
+      branch: "乙",
+      examples: rows.slice(1).map((s) => ({ ...s, branch: "乙" })),
+      order: null,
+    },
+  ];
+  assert.match(showEvent({ branches: 2, lanes: split }), /三层分属不同分支/);
+  const gap = {
+    date: b,
+    prior_date,
+    since,
+    start_feedback: event.start_feedback,
+    steps: [steps[0], { date: c, reason: "归因不全" }],
+    stock_only: { total: 2, held: 1, pending: 0, examples: [rows[0]] },
+  };
+  assert.match(panel({ ...renewal, events: [gap] }), /仅核原股 · 分支待核/);
+  const live = { ...end, slot: "1030" };
+  const intraday = [...points.slice(0, -1), live];
+  assert.match(panel({ ...renewal, point: live }, intraday), /盘中暂封/);
+  assert.equal(
+    panel(
+      {
+        ...renewal,
+        point: live,
+        events: [
+          {
+            ...event,
+            lanes: [
+              { ...lane, order: { ...lane.order, after: 1, together: 0 } },
+            ],
+          },
+        ],
+      },
+      intraday,
+    ),
+    "",
+  );
+  for (const payload of [
+    undefined,
+    { ...renewal, key: "wrong" },
+    { ...renewal, events: [event, event] },
+    { ...renewal, events: [null] },
+    {
+      ...renewal,
+      events: [{ ...gap, stock_only: { ...gap.stock_only, pending: 2 } }],
+    },
+    ...["date", "slot", "snapshot_id", "available_at"].map((k) => ({
+      ...renewal,
+      point: { ...end, [k]: "wrong" },
+    })),
+  ])
+    assert.equal(panel(payload), "");
+  for (const patch of [
+    { prior_date: b },
+    { originals: [{ ...rows[0], start_height: 1 }] },
+    { start_feedback: undefined },
+    { start_feedback: { ...event.start_feedback, single_pct: -3 } },
+    {
+      start_feedback: {
+        ...event.start_feedback,
+        all: { valid: 2, down: 2, deep: 0 },
+      },
+    },
+    { since: null },
+    { steps: steps.slice(0, 2) },
+    { steps: [steps[0], { ...steps[1], restart: 1 }, steps[2]] },
+    { steps: [steps[0], steps[1], { ...steps[2], high: 1 }] },
+    { steps: [steps[0], steps[1], { ...steps[2], uncertain: 1 }] },
+    { lanes: [{ ...lane, first: 2 }] },
+    { lanes: [{ ...lane, order: { ...lane.order, after: 1 } }] },
+    {
+      lanes: [
+        { ...lane, examples: [rows[0], rows[1], { ...rows[2], branch: "乙" }] },
+      ],
+    },
+    {
+      lanes: [
+        {
+          ...lane,
+          examples: [rows[0], rows[1], { ...rows[2], change_pct: NaN }],
+        },
+      ],
+    },
+    {
+      lanes: [
+        {
+          ...lane,
+          examples: [
+            rows[0],
+            rows[1],
+            { ...rows[2], instrument_id: rows[0].instrument_id },
+          ],
+        },
+      ],
+    },
+    { steps: gap.steps, stock_only: gap.stock_only },
+  ])
+    assert.equal(showEvent(patch), "");
+}
+
 const closed = render(modules.default, scope);
 assert.match(closed, /aria-expanded="false"/);
 assert.doesNotMatch(closed, /正在核对|昨日判断复核/);
@@ -249,6 +461,7 @@ const automatic = frame(data);
   const tab = (input, point = t) =>
     render(modules.Themes, { data: input, point });
   assert.match(show({ themes }), /题材与分支.*合成主题.*分支对照/);
+  assert.match(show({ themes }), /review-theme-link.*跨日演变/);
   const out = tab(themes);
   const down = tab({
     ...themes,
@@ -378,6 +591,165 @@ const automatic = frame(data);
   assert.deepEqual(url.searchParams.getAll("key"), ["group", "alt"]);
   for (const key of ["date", "slot", "snapshot_id"])
     assert.equal(url.searchParams.get(key), t[key]);
+  {
+    const base = "#intraday?date=" + t.date + "&slot=close&chapter=themes";
+    window.location.hash = base + "&theme=outside";
+    const linkedView = show({ themes });
+    assert.match(linkedView, /昨日落榜样例 · 跨日演变/);
+    assert.doesNotMatch(linkedView, /合成主题 · 跨日演变/);
+    window.location.hash = base + "&theme=unverified";
+    const missing = show({ themes });
+    assert.match(missing, /未找到链接指定的题材/);
+    assert.doesNotMatch(missing, /合成主题 · 跨日演变/);
+    assert.ok(!globalThis.__reviewPaths.at(-1).includes("unverified"));
+    window.location.hash = "#intraday";
+    const score = {
+      total: 1,
+      valid: 1,
+      up: 0,
+      down: 1,
+      failed: 1,
+      resealed: 0,
+      deep: 1,
+      limit_down: 1,
+      board_unknown: 0,
+      median_pct: -10,
+    };
+    const current = {
+      all: score,
+      advanced: null,
+      high: {
+        ...score,
+        outside: { total: 0, valid: 0, median_pct: null },
+        examples: [],
+      },
+      first: null,
+      middle: null,
+      later: null,
+    };
+    const payoff = {
+      key: pathItem.key,
+      point: t,
+      prior_date: prev.date,
+      current,
+      lag: null,
+    };
+    const withPayoff = (payload) => {
+      globalThis.__reviewHistory = {
+        ...history,
+        items: [{ ...pathItem, payoff: payload }],
+      };
+      return tab(themes);
+    };
+    assert.match(withPayoff(payoff), /盈亏反馈.*-10.00%.*跌停/);
+    const origin = { ...historyDay, highest: 3, sealed: 4, first: 2, high: 1 };
+    const turn = {
+      ...score,
+      date: "2026-11-04",
+      held: 2,
+      source: { ...stock, height: 2, branch: "旧支", previous_pct: -5.1 },
+      examples: [
+        {
+          ...stock,
+          instrument_id: "000125.SZ",
+          height: 1,
+          branch: "旧支",
+          start_pct: 1,
+          previous_pct: -6,
+          quote: { state: "limit_down", board_count: null, change_pct: -10 },
+        },
+      ],
+    };
+    const carry = (row) =>
+      modules.boundPayoff(
+        {
+          ...pathItem,
+          days: [origin, historyDay, ...pathItem.days],
+          payoff: { ...payoff, carry: row },
+        },
+        [
+          { ...prev, date: turn.date },
+          { ...prev, date: "2026-11-05" },
+          ...history.points,
+        ],
+      );
+    assert.ok(carry(turn));
+    const oldMiddle = {
+      ...score,
+      total: 2,
+      valid: 2,
+      down: 2,
+      failed: 2,
+      original: 3,
+      examples: [{ ...turn.examples[0], height: 2 }],
+    };
+    const middleFollow = (middle) =>
+      modules.boundPayoff(
+        {
+          ...pathItem,
+          days: [{ ...origin, first: 0, second: 3 }, ...pathItem.days],
+          payoff: {
+            ...payoff,
+            lag: {
+              date: turn.date,
+              first: null,
+              later: null,
+              later_total: null,
+              middle,
+            },
+          },
+        },
+        [{ ...prev, date: turn.date }, ...history.points],
+      );
+    assert.ok(middleFollow(oldMiddle));
+    assert.equal(middleFollow({ ...oldMiddle, original: 2 }), null);
+    assert.equal(
+      middleFollow({
+        ...oldMiddle,
+        examples: [{ ...oldMiddle.examples[0], previous_pct: 1 }],
+      }),
+      null,
+    );
+    for (const patch of [
+      { date: t.date },
+      { source: { ...turn.source, previous_pct: -4 } },
+      { held: 0 },
+      { examples: [{ ...turn.examples[0], start_pct: -1 }] },
+      { examples: [{ ...turn.examples[0], previous_pct: 0 }] },
+    ])
+      assert.equal(carry({ ...turn, ...patch }), null);
+    for (const broken of [
+      { ...payoff, key: "other" },
+      { ...payoff, prior_date: t.date },
+      { ...payoff, point: { ...t, snapshot_id: "other" } },
+      { ...payoff, point: { ...t, available_at: prev.available_at } },
+      { ...payoff, point: { ...t, slot: "0935" } },
+      { ...payoff, current: { ...current, all: { ...score, down: 2 } } },
+      { ...payoff, current: { ...current, advanced: 1 } },
+      { ...payoff, current: { ...current, first: current.high } },
+      { ...payoff, current: { ...current, later: score } },
+      {
+        ...payoff,
+        current: { ...current, high: { ...current.high, examples: [null] } },
+      },
+      { ...payoff, lag: { date: t.date } },
+      { ...payoff, current: {} },
+    ]) {
+      const safe = withPayoff(broken);
+      assert.match(safe, /合成主题 · 跨日演变/);
+      assert.doesNotMatch(safe, /盈亏反馈/);
+    }
+    const risk = (failed, valid = 4) =>
+      modules.flags({
+        ...current,
+        advanced: 1,
+        middle: { total: 4, valid, failed },
+        first: { total: 4, valid, down: failed },
+      });
+    assert.ok(risk(2).dropped && !risk(2).firstDown && risk(3).firstDown);
+    assert.ok(!risk(1).dropped && !risk(3, 3).dropped && !risk(3, 3).firstDown);
+    globalThis.__reviewHistory = history;
+  }
   {
     const high = { ...stock, branch: "甲", height: 4 };
     const other = { ...high, instrument_id: "000124.SZ", height: 2 };
@@ -785,6 +1157,16 @@ const automatic = frame(data);
     tab({ ...themes, state: "empty", items: [] }),
     /昨日落榜样例.*跨日演变/,
   );
+  assert.match(
+    tab({
+      ...themes,
+      state: "unknown",
+      reason: "本档归因待核",
+      previous: null,
+      items: [],
+    }),
+    /本档归因待核.*仅复核历史入选题材.*昨日落榜样例.*跨日演变/,
+  );
   globalThis.__reviewHistory = undefined;
   frame(data);
 }
@@ -799,6 +1181,40 @@ assert.equal(
 );
 assert.equal(globalThis.__reviewPaths.length, 1, "收盘复盘不预读原榜");
 const linked = "#intraday?date=" + scope.date + "&slot=";
+{
+  const old = window.history;
+  window.history = {
+    state: {},
+    replaceState: (_state, _title, hash) => (window.location.hash = hash),
+  };
+  window.location.hash = "#intraday?date=" + scope.date;
+  modules.setLinkedTheme(scope.date, "1030", true, "chain:compute");
+  assert.equal(
+    window.location.hash,
+    linked + "1030&chapter=themes&theme=chain%3Acompute",
+  );
+  modules.setLinkedTheme(scope.date, "1030", false);
+  assert.equal(window.location.hash, linked + "1030");
+  window.location.hash =
+    linked + "1030&chapter=themes&theme=chain%3Acompute&panel=renewal";
+  modules.setLinkedTheme(scope.date, "1030", true, "group");
+  assert.equal(
+    window.location.hash,
+    linked + "1030&chapter=themes&theme=group",
+  );
+  for (const hash of [
+    "#intraday",
+    linked + "1030&event=found",
+    linked + "close",
+    "#noon?date=" + scope.date,
+  ]) {
+    window.location.hash = hash;
+    modules.setLinkedTheme(scope.date, "1030", true);
+    assert.equal(window.location.hash, hash);
+  }
+  window.location.hash = "#intraday";
+  window.history = old;
+}
 for (const slot of [
   "0935",
   "0945",
@@ -812,6 +1228,48 @@ for (const slot of [
   "close",
 ]) {
   assert.equal(modules.readObservationSlot(scope.date, linked + slot), slot);
+  const themed = linked + slot + "&chapter=themes&theme=chain%3Acompute";
+  assert.deepEqual(modules.readThemeTarget(scope.date, slot, themed), {
+    key: "chain:compute",
+  });
+  assert.equal(
+    modules.readThemeTarget(scope.date, slot, themed + "&panel=transition")
+      .panel,
+    "transition",
+  );
+  assert.equal(
+    modules.readThemeTarget(scope.date, slot, themed + "&panel=renewal").panel,
+    "renewal",
+  );
+  for (const invalid of [
+    themed + "&panel=renewal&panel=renewal",
+    themed + "&panel=transition&panel=renewal",
+    linked + slot + "&chapter=themes&panel=transition",
+    themed + "&panel=other",
+    linked + slot + "&chapter=themes&panel=renewal",
+  ]) {
+    assert.equal(
+      modules.readThemeTarget(scope.date, slot, invalid).panel,
+      undefined,
+    );
+  }
+  for (const bad of [
+    "&chapter=themes",
+    "&theme=extra",
+    "&slot=close",
+    "&topic=legacy",
+    "&date=" + scope.date,
+  ]) {
+    assert.equal(modules.readThemeTarget(scope.date, slot, themed + bad), null);
+  }
+  assert.equal(
+    modules.readThemeTarget(
+      scope.date,
+      slot,
+      linked + slot + "&chapter=themes&theme=",
+    ),
+    null,
+  );
   const page = frame(data, slot, {
     focus: { state: "empty", reason: "本档观察样本" },
     slot_stocks: {},

@@ -200,6 +200,32 @@ def test_agent_and_overview_distinguish_height_from_leadership():
     for text in (prompt, ai_full_market_review.PROMPT):
         assert '去重后新增分支' in text and '不能为凑梯队扩大名单' in text
         assert '分档首次可见不等于首封' in text and '固定昨日后排' in text and '再起' in text
+        assert all(term in text for term in ('固定昨收封板名单', '含落榜股', '并列最高同层', '首板不等于后排',
+                                              '题材外同层对照', '未封仍涨', '未封且跌', '已核跌停', '交易收益',
+                                              '连续两日下跌', '不能据此预测退潮', '不能假设已读页面',
+                                              '次日全体首板', '隔日再封', '跨支不能拼梯队',
+                                              '三板不能直接定龙头', '单股晋级率', '分歧日下跌组',
+                                              '上涨未收复', '守住与再失', '最高层之外有无晋级'))
         assert all(term in text for term in ('并列分化', '同支换高', '跨支换高', '追平不算突破', '卡位', '穿越',
                                               '固定分歧日名单', '断板后同支再封从首板重计', '双向扣重', '两个相邻收盘', '回流', '不判新周期'))
     assert '不含本方向完整连板高度和封板家数' in ai_full_market_review.PROMPT
+
+
+def test_focus_and_rotation_read_each_prior_direction_once_per_request(client, monkeypatch):
+    calls = []
+    load_rows = review.tracking._rows
+
+    def counted(conn, frame, **kwargs):
+        calls.append((frame['trade_date'], frame['slot'], bool(kwargs.get('events_only'))))
+        return load_rows(conn, frame, **kwargs)
+
+    monkeypatch.setattr(review.tracking, '_rows', counted)
+    monkeypatch.setattr(review.tracking, '_adjacent_frame',
+                        lambda *_: pytest.fail('close review does not display the adjacent slot comparison'))
+    for _ in range(2):
+        calls.clear()
+        value = client.get(PATH, params=PARAMS).json()
+        assert value['focus']['primary'] and not value['rotation'].get('unverified')
+        assert calls.count((DAYS[0], 'close', False)) == 1
+        assert len(calls) == len(set(calls))
+        assert all(slot == 'close' or events_only for _, slot, events_only in calls)

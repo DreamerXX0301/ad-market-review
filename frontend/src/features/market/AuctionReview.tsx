@@ -1,3 +1,6 @@
+import DeskAuction from "../desk/DeskAuction";
+import { inDesk } from "../desk/navigation";
+import type { StockNavigation } from "../../components/stockNavigation";
 import { useEffect, useRef, useState } from "react";
 import {
   ArrowDown,
@@ -169,7 +172,7 @@ export default function AuctionReview({
   prefetchDates?: string[];
   onDate: (day: string) => void;
   onDatesChanged?: () => void;
-  onStock?: (id: string) => void;
+  onStock?: (id: string, navigation?: StockNavigation) => void;
   chartDate?: string;
 }) {
   const path = `/market/auction${date ? `?date=${encodeURIComponent(date)}` : ""}`;
@@ -219,7 +222,7 @@ export default function AuctionReview({
     reload: closeResult.reload,
   });
   const topicResult = useApi<Row>(
-    payload && selected
+    !inDesk() && payload && selected
       ? `/market/auction/topic-summary?date=${encodeURIComponent(selected)}`
       : null,
   );
@@ -457,6 +460,185 @@ export default function AuctionReview({
       />
     </div>
   );
+  const status = (
+    <>
+      {" "}
+      {result.error && (
+        <ErrorBox message={result.error} retry={result.reload} />
+      )}
+      {submitError && <ErrorBox message={submitError} retry={result.reload} />}
+      {result.loading && !view && <Loading />}
+    </>
+  );
+  const noData = (
+    <>
+      {" "}
+      {!payload && preparation && (
+        <Panel
+          title="采集前准备 · 最近已发布日"
+          subtitle={
+            view?.preparation?.notice ||
+            "严格前一交易日待采集时核验；当前材料尚未冻结。"
+          }
+          actions={<Badge tone="warn">尚未冻结</Badge>}
+        >
+          <div className="auction-panel-body">
+            <div className="auction-preparation-head">
+              <span>
+                材料日期{" "}
+                <b>
+                  {preparation.previous?.date ||
+                    view?.preparation?.date ||
+                    "未知"}
+                </b>
+              </span>
+              <span>
+                实际记录{" "}
+                {preparation.retained
+                  ? noonClock(preparation.previous?.recorded_at_ms)
+                  : "未留存"}
+              </span>
+            </div>
+            {preparation.retained ? (
+              <>
+                <ul className="auction-lines">
+                  {preparation.lines.map((line, index) => (
+                    <li key={index}>{line}</li>
+                  ))}
+                </ul>
+                {preparation.items.length > 0 && (
+                  <div className="auction-preparation-list">
+                    {preparation.items.map((row) => (
+                      <article key={row.instrument_id}>
+                        {identity(row)}
+                        {row.mainline && <strong>{row.mainline}</strong>}
+                        {noonRows(row.notes).length ? (
+                          <div className="auction-original-notes">
+                            {noonRows(row.notes).map((note, index) => (
+                              <p key={index}>
+                                <b>{note.label}</b>
+                                {note.text}
+                              </p>
+                            ))}
+                          </div>
+                        ) : (
+                          <p className="auction-muted">
+                            已留存关注，暂无逐股判断原文。
+                          </p>
+                        )}
+                        <small>竞价尚未采集，终态留存后再逐项对照。</small>
+                      </article>
+                    ))}
+                  </div>
+                )}
+              </>
+            ) : (
+              <p className="auction-muted">
+                最近已发布日尚未留存可核验的复盘判断或逐股主线。可以先整理自选；本次不会替你补写昨日判断。
+              </p>
+            )}
+            <p className="auction-reading-note">
+              这份准备会随着本地保存的复盘变化。采集时由工作进程核实严格前一交易日，并冻结实际引用版本。
+            </p>
+          </div>
+        </Panel>
+      )}
+      {view?.task && !payload && state !== "purged" && (
+        <Panel
+          title="本日采集任务"
+          actions={
+            <div className="button-group">
+              {auctionCanAct(view, selected, "pause") && (
+                <button
+                  className="btn"
+                  disabled={busy}
+                  onClick={() => changeTask("pause")}
+                >
+                  暂停
+                </button>
+              )}
+              {auctionCanAct(view, selected, "cancel") && (
+                <button
+                  className="btn"
+                  disabled={busy}
+                  onClick={() => changeTask("cancel")}
+                >
+                  取消
+                </button>
+              )}
+            </div>
+          }
+        >
+          <div className="auction-panel-body">
+            <p>
+              {view.task.error_summary ||
+                view.task.message ||
+                view.task.phase ||
+                auctionStates[state]}
+            </p>
+            <small className="auction-muted">
+              {taskId} · 过窗不补造；暂停或取消后不会自动继续。
+            </small>
+          </div>
+        </Panel>
+      )}
+      {view && !payload && !["queued", "running"].includes(state) && (
+        <Panel>
+          <Empty
+            title={
+              state === "purged"
+                ? "竞价已按保留规则清理"
+                : state === "not_collected"
+                  ? control.label
+                  : auctionStates[state]
+            }
+            description={
+              state === "purged"
+                ? "该日竞价正文及内嵌原件已到期清理，只保留日任务台账和清理回执；不重新采集或补造历史竞价。"
+                : state === "not_collected"
+                  ? control.reason
+                  : "当前没有可用的竞价正文。仅来源暂未就绪时允许窗口内有限自动重试；显式暂停、取消或最终失败不自动继续。"
+            }
+            action={
+              recentDate && (
+                <a className="btn" href={`#auction?date=${recentDate}`}>
+                  查看最近留存竞价 {recentDate}
+                </a>
+              )
+            }
+          />
+        </Panel>
+      )}
+    </>
+  );
+  const automaticControls = (
+    <AuctionAutomation
+      value={automaticResult.data}
+      loading={automaticResult.loading}
+      error={automaticResult.error}
+      reload={automaticResult.reload}
+    />
+  );
+  if (inDesk())
+    return (
+      <DeskAuction
+        key={selected + "|" + (view?.snapshot?.snapshot_id || "")}
+        date={selected}
+        view={view}
+        payload={payload}
+        rows={sourceRows}
+        status={status}
+        noData={noData}
+        active={active}
+        automation={automaticControls}
+        onDate={onDate}
+        reason={control.reason}
+        reload={result.reload}
+        busy={result.loading}
+        onStock={onStock}
+        chartDate={chartDate}
+      />
+    );
   return (
     <AuctionPageNavigation sections={AUCTION_PAGE_SECTIONS}>
       <div className="auction-review page-stack">
@@ -514,149 +696,8 @@ export default function AuctionReview({
         {view?.retention?.notice && (
           <p className="auction-retention-note">{view.retention.notice}</p>
         )}
-        {result.error && (
-          <ErrorBox message={result.error} retry={result.reload} />
-        )}
-        {submitError && (
-          <ErrorBox message={submitError} retry={result.reload} />
-        )}
-        {result.loading && !view && <Loading />}
-        {!payload && preparation && (
-          <Panel
-            title="采集前准备 · 最近已发布日"
-            subtitle={
-              view?.preparation?.notice ||
-              "严格前一交易日待采集时核验；当前材料尚未冻结。"
-            }
-            actions={<Badge tone="warn">尚未冻结</Badge>}
-          >
-            <div className="auction-panel-body">
-              <div className="auction-preparation-head">
-                <span>
-                  材料日期{" "}
-                  <b>
-                    {preparation.previous?.date ||
-                      view?.preparation?.date ||
-                      "未知"}
-                  </b>
-                </span>
-                <span>
-                  实际记录{" "}
-                  {preparation.retained
-                    ? noonClock(preparation.previous?.recorded_at_ms)
-                    : "未留存"}
-                </span>
-              </div>
-              {preparation.retained ? (
-                <>
-                  <ul className="auction-lines">
-                    {preparation.lines.map((line, index) => (
-                      <li key={index}>{line}</li>
-                    ))}
-                  </ul>
-                  {preparation.items.length > 0 && (
-                    <div className="auction-preparation-list">
-                      {preparation.items.map((row) => (
-                        <article key={row.instrument_id}>
-                          {identity(row)}
-                          {row.mainline && <strong>{row.mainline}</strong>}
-                          {noonRows(row.notes).length ? (
-                            <div className="auction-original-notes">
-                              {noonRows(row.notes).map((note, index) => (
-                                <p key={index}>
-                                  <b>{note.label}</b>
-                                  {note.text}
-                                </p>
-                              ))}
-                            </div>
-                          ) : (
-                            <p className="auction-muted">
-                              已留存关注，暂无逐股判断原文。
-                            </p>
-                          )}
-                          <small>竞价尚未采集，终态留存后再逐项对照。</small>
-                        </article>
-                      ))}
-                    </div>
-                  )}
-                </>
-              ) : (
-                <p className="auction-muted">
-                  最近已发布日尚未留存可核验的复盘判断或逐股主线。可以先整理自选；本次不会替你补写昨日判断。
-                </p>
-              )}
-              <p className="auction-reading-note">
-                这份准备会随着本地保存的复盘变化。采集时由工作进程核实严格前一交易日，并冻结实际引用版本。
-              </p>
-            </div>
-          </Panel>
-        )}
-        {view?.task && !payload && state !== "purged" && (
-          <Panel
-            title="本日采集任务"
-            actions={
-              <div className="button-group">
-                {auctionCanAct(view, selected, "pause") && (
-                  <button
-                    className="btn"
-                    disabled={busy}
-                    onClick={() => changeTask("pause")}
-                  >
-                    暂停
-                  </button>
-                )}
-                {auctionCanAct(view, selected, "cancel") && (
-                  <button
-                    className="btn"
-                    disabled={busy}
-                    onClick={() => changeTask("cancel")}
-                  >
-                    取消
-                  </button>
-                )}
-              </div>
-            }
-          >
-            <div className="auction-panel-body">
-              <p>
-                {view.task.error_summary ||
-                  view.task.message ||
-                  view.task.phase ||
-                  auctionStates[state]}
-              </p>
-              <small className="auction-muted">
-                {taskId} · 过窗不补造；暂停或取消后不会自动继续。
-              </small>
-            </div>
-          </Panel>
-        )}
-        {view && !payload && !["queued", "running"].includes(state) && (
-          <Panel>
-            <Empty
-              title={
-                state === "purged"
-                  ? "竞价已按保留规则清理"
-                  : state === "not_collected"
-                    ? control.label
-                    : auctionStates[state]
-              }
-              description={
-                state === "purged"
-                  ? "该日竞价正文及内嵌原件已到期清理，只保留日任务台账和清理回执；不重新采集或补造历史竞价。"
-                  : state === "not_collected"
-                    ? control.reason
-                    : "当前没有可用的竞价正文。仅来源暂未就绪时允许窗口内有限自动重试；显式暂停、取消或最终失败不自动继续。"
-              }
-              action={
-                recentDate && (
-                  <a className="btn" href={`#auction?date=${recentDate}`}>
-                    查看最近留存竞价 {recentDate}
-                  </a>
-                )
-              }
-            />
-          </Panel>
-        )}
+        {status}
+        {noData}
         {payload && (
           <>
             <div className="auction-metrics">
@@ -1490,12 +1531,7 @@ export default function AuctionReview({
           </>
         )}
         <section id="auction-automation" tabIndex={-1}>
-          <AuctionAutomation
-            value={automaticResult.data}
-            loading={automaticResult.loading}
-            error={automaticResult.error}
-            reload={automaticResult.reload}
-          />
+          {automaticControls}
         </section>
         <details className="auction-method">
           <summary>怎么看竞价结果</summary>

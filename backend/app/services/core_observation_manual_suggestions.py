@@ -1,5 +1,6 @@
 """Candidate groups from archived, dated V2 direction evidence."""
 from datetime import datetime
+from math import isfinite
 import re
 
 from fastapi import HTTPException
@@ -27,6 +28,13 @@ def _visible(point, now):
         return False
 
 
+def _candidate_member_key(stock):
+    """候选组固定按当档涨幅、首次可见时间和代码取样，独立于复盘名单的显示排序。"""
+    change = stock.get('change_pct')
+    known = type(change) is int or (isinstance(change, float) and isfinite(change))
+    return (not known, -change if known else 0, stock['first_at']['available_at'], stock['instrument_id'])
+
+
 def _candidate(connection, frame, point, catalog, row):
     item = mainline._unpack_direction(row)
     kind = mainline._early_event(item)
@@ -42,7 +50,7 @@ def _candidate(connection, frame, point, catalog, row):
     codes = set(observed['independent']).intersection(topic_members['members'])
     ranked = sorted((p for key, p in participants.items() if key in codes
         and manual.STOCK_CODE.fullmatch(key) and p.get('instrument_id') == key
-        and p.get('last_at') == point), key=mainline._member_order)
+        and p.get('last_at') == point), key=_candidate_member_key)
     members = [{key: p[key] for key in ('instrument_id', 'name')} | {'change_pct': p.get('change_pct')}
         for p in ranked[:MAX_MEMBERS]]
     if len(members) < 2:
@@ -55,7 +63,7 @@ def _candidate(connection, frame, point, catalog, row):
             'members': members}
 
 
-def _suggestions(connection, day, now, *, wanted=None, excluded_topics=(), excluded_names=()):
+def _suggestions(connection, day, now, *, wanted=None, excluded_topics=(), excluded_names=(), frozen_head=None):
     frames = connection.execute('''SELECT * FROM intraday_mainline_frame
         WHERE version=? AND trade_date=? ORDER BY ordinal''', (mainline.VERSION, day)).fetchall()
     if not frames:
@@ -66,6 +74,12 @@ def _suggestions(connection, day, now, *, wanted=None, excluded_topics=(), exclu
             body, point = mainline._frame_point(frame)
             if body.get('state') != 'available' or not _visible(point, now):
                 continue
+            if frozen_head is not None:
+                source = body.get('source') or {}
+                if (frame['recorded_at_ms'] > manual.timestamp(now)
+                        or source.get('membership_generation') != frozen_head['market_snapshot_id']
+                        or source.get('previous_date') != frozen_head['business_date']):
+                    continue
             identity = body.get('membership_catalog')
             if identity not in catalogs:
                 record = connection.execute('SELECT * FROM intraday_mainline_membership WHERE content_sha256=?',
@@ -96,7 +110,9 @@ def _suggestions(connection, day, now, *, wanted=None, excluded_topics=(), exclu
             continue
         candidates[row['topic_key']] = candidate
     result, covered = [], set()
-    for _, item in sorted(candidates.values(), key=lambda record: record[0]):
+    # 自动入池取最早可核的题材，后来的热度不能把原组挤掉。
+    order = (lambda row: (row[1]['available_at'], row[0])) if frozen_head else (lambda row: row[0])
+    for _, item in sorted(candidates.values(), key=order):
         symbols = {p['instrument_id'] for p in item['members']}
         if len(symbols & covered) / len(symbols) >= .60 and len(symbols - covered) < 2:
             continue

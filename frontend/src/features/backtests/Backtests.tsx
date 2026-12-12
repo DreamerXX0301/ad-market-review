@@ -1,8 +1,9 @@
+import { inDesk } from "../desk/navigation";
+import DeskBacktest from "../desk/DeskBacktest";
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ChevronRight,
   FlaskConical,
-  History,
   Play,
   RefreshCw,
   Settings2,
@@ -12,7 +13,6 @@ import {
 import { api, list, post, useApi, usePageActive } from "../../lib/api";
 import type { Row } from "../../lib/api";
 import {
-  amount,
   dateTime,
   integer,
   num,
@@ -400,7 +400,7 @@ const CompletedBacktestReport = memo(function CompletedBacktestReport({
   );
 });
 
-export default function Backtests({
+function useBacktests({
   onStock,
   initialStrategyId,
   marketDates = [],
@@ -474,12 +474,17 @@ export default function Backtests({
     canRun,
   } = useBacktestAvailability({
     strategy: chosenStrategy,
+    exitMa: config.exit_ma ?? 0,
     ready: strategiesReady,
     dataVersion,
     active,
   });
+  const [view, setView] = useState<"form" | "report" | "bin">("form");
+  const [ledger, setLedger] = useState(false);
   const report = useApi<Row>(
-    selectedId && !deletedHistory ? `/backtests/${selectedId}` : null,
+    selectedId && !deletedHistory && (!inDesk() || view === "report" || ledger)
+      ? `/backtests/${selectedId}`
+      : null,
   );
   const toast = useToast();
   useEffect(() => {
@@ -493,7 +498,7 @@ export default function Backtests({
   }, [strategyRows, strategiesReady, strategyId]);
   useEffect(
     () => setError(""),
-    [strategyId, chosenStrategy?.version, dataVersion],
+    [strategyId, chosenStrategy?.version, dataVersion, config, start, end],
   );
   useEffect(() => {
     if (deletedHistory) return;
@@ -552,7 +557,8 @@ export default function Backtests({
   useEffect(() => {
     if (
       active &&
-      r?.status === "completed" &&
+      r &&
+      !["queued", "pending", "running"].includes(r.status) &&
       listedStatus &&
       listedStatus !== r.status
     )
@@ -625,13 +631,228 @@ export default function Backtests({
       setHistoryOffset(0);
       setSelectedId(res.backtest_id);
       history.reload();
-      toast("已提交回测，后台正在计算真实行情");
+      toast("已提交回测，等待后台计算");
+      return res.backtest_id as string;
     } catch (e: any) {
       setError(e.message);
     } finally {
       setBusy(false);
     }
   }
+  return {
+    onStock,
+    marketDates,
+    deletedHistory,
+    historyOffset,
+    setHistoryOffset,
+    historyGeneration,
+    setHistoryGeneration,
+    deleteTarget,
+    setDeleteTarget,
+    purgeTarget,
+    setPurgeTarget,
+    historyMutation,
+    historyActionError,
+    setHistoryActionError,
+    strategies,
+    history,
+    historyRows,
+    strategyId,
+    setStrategyId,
+    config,
+    setConfig,
+    advanced,
+    setAdvanced,
+    selectedId,
+    setSelectedId,
+    busy,
+    error,
+    tab,
+    setTab,
+    setTrade,
+    openTrade,
+    strategyOptions,
+    strategyNames,
+    chosenStrategy,
+    strategiesReady,
+    availability,
+    checking,
+    availabilityError,
+    start,
+    setStart,
+    end,
+    setEnd,
+    canRun,
+    report,
+    r,
+    trade,
+    recycleBacktest,
+    changeHistoryView,
+    run,
+    view,
+    setView,
+    ledger,
+    setLedger,
+    defaults: defaultConfig,
+  };
+}
+export type BacktestModel = ReturnType<typeof useBacktests>;
+export default function Backtests(props: Parameters<typeof useBacktests>[0]) {
+  const model = useBacktests(props);
+  const {
+    onStock,
+    marketDates,
+    deletedHistory,
+    historyOffset,
+    setHistoryOffset,
+    historyGeneration,
+    setHistoryGeneration,
+    deleteTarget,
+    setDeleteTarget,
+    purgeTarget,
+    setPurgeTarget,
+    historyMutation,
+    historyActionError,
+    setHistoryActionError,
+    strategies,
+    history,
+    historyRows,
+    strategyId,
+    setStrategyId,
+    config,
+    setConfig,
+    advanced,
+    setAdvanced,
+    selectedId,
+    setSelectedId,
+    busy,
+    error,
+    tab,
+    setTab,
+    setTrade,
+    openTrade,
+    strategyOptions,
+    strategyNames,
+    chosenStrategy,
+    strategiesReady,
+    availability,
+    checking,
+    availabilityError,
+    start,
+    setStart,
+    end,
+    setEnd,
+    canRun,
+    report,
+    r,
+    trade,
+    recycleBacktest,
+    changeHistoryView,
+    run,
+  } = model;
+  const dialogs = (
+    <>
+      {" "}
+      {deleteTarget && (
+        <RecycleConfirm
+          kind="backtest"
+          item={deleteTarget}
+          busy={!!historyMutation}
+          error={historyActionError}
+          onClose={() => setDeleteTarget(null)}
+          onConfirm={() => recycleBacktest(deleteTarget)}
+        />
+      )}
+      {purgeTarget && (
+        <PermanentDeleteDialog
+          key={purgeTarget.purgeId || purgeTarget.id}
+          target={purgeTarget}
+          onStock={onStock}
+          onChanged={() => {
+            setHistoryGeneration((current) => current + 1);
+            setSelectedId((current) =>
+              current === purgeTarget.id ? "" : current,
+            );
+            setTrade((current) =>
+              current?.backtestId === purgeTarget.id ? null : current,
+            );
+          }}
+          onClose={() => {
+            setPurgeTarget(null);
+            setHistoryGeneration((current) => current + 1);
+          }}
+        />
+      )}
+      {trade && (
+        <Modal
+          title={`逐笔交易 · ${trade.name || trade.code}`}
+          wide
+          onClose={() => setTrade(null)}
+        >
+          <div className="modal-body">
+            <div className="stats-grid">
+              <Stat label="买入日" value={trade.entry_date} />
+              <Stat label="卖出日" value={trade.exit_date} />
+              <Stat
+                label="净盈亏"
+                value={
+                  <span className={tone(trade.net_pnl)}>
+                    {num(trade.net_pnl)}
+                  </span>
+                }
+              />
+              <Stat label="收益率" value={percent(trade.return_pct)} />
+            </div>
+            <div className="detail-list">
+              {Object.entries(trade)
+                .filter(
+                  ([key]) => key !== "exit_checks" && key !== "entry_checks",
+                )
+                .map(([key, value]) => (
+                  <p key={key}>
+                    <span>
+                      {(
+                        {
+                          entry_price: "买入价格",
+                          exit_price: "卖出价格",
+                          quantity: "成交数量",
+                          exit_reason: "离场原因",
+                          total_fees: "交易费用",
+                          instrument_id: "标的代码",
+                          entry_date: "买入日",
+                          exit_date: "卖出日",
+                        } as Row
+                      )[key] || key}
+                    </span>
+                    <b>{textValue(value)}</b>
+                  </p>
+                ))}
+            </div>
+            {trade.entry_checks && (
+              <Panel title="买入触发依据" subtitle="信号日收盘的冻结条件值">
+                <p className="prose">{summarizeChecks(trade.entry_checks)}</p>
+              </Panel>
+            )}
+            {trade.exit_checks && (
+              <Panel title="卖出触发依据" subtitle="信号日收盘的冻结条件值">
+                <p className="prose">{summarizeChecks(trade.exit_checks)}</p>
+              </Panel>
+            )}
+            <Warning>
+              信号日与成交日分开；不能用当日收盘生成信号后回填当日开盘成交。
+            </Warning>
+          </div>
+        </Modal>
+      )}
+    </>
+  );
+  if (inDesk())
+    return (
+      <>
+        <DeskBacktest model={model} />
+        {dialogs}
+      </>
+    );
   return (
     <div className="page-stack">
       <div className="section-intro">
@@ -661,7 +882,12 @@ export default function Backtests({
               <option value="">请选择已有策略</option>
               {strategyOptions.map((s) => (
                 <option key={s.strategy_id} value={s.strategy_id}>
-                  {s.name} · V{s.version} · {s.period === "W" ? "周线" : "日线"}
+                  {s.name} · V{s.version} ·{" "}
+                  {s.period === "W"
+                    ? "周线"
+                    : s.period === "M"
+                      ? "月线"
+                      : "日线"}
                 </option>
               ))}
             </select>
@@ -1086,97 +1312,7 @@ export default function Backtests({
           )}
         </Panel>
       </div>
-      {deleteTarget && (
-        <RecycleConfirm
-          kind="backtest"
-          item={deleteTarget}
-          busy={!!historyMutation}
-          error={historyActionError}
-          onClose={() => setDeleteTarget(null)}
-          onConfirm={() => recycleBacktest(deleteTarget)}
-        />
-      )}
-      {purgeTarget && (
-        <PermanentDeleteDialog
-          key={purgeTarget.purgeId || purgeTarget.id}
-          target={purgeTarget}
-          onStock={onStock}
-          onChanged={() => {
-            setHistoryGeneration((current) => current + 1);
-            setSelectedId((current) =>
-              current === purgeTarget.id ? "" : current,
-            );
-            setTrade((current) =>
-              current?.backtestId === purgeTarget.id ? null : current,
-            );
-          }}
-          onClose={() => {
-            setPurgeTarget(null);
-            setHistoryGeneration((current) => current + 1);
-          }}
-        />
-      )}
-      {trade && (
-        <Modal
-          title={`逐笔交易 · ${trade.name || trade.code}`}
-          wide
-          onClose={() => setTrade(null)}
-        >
-          <div className="modal-body">
-            <div className="stats-grid">
-              <Stat label="买入日" value={trade.entry_date} />
-              <Stat label="卖出日" value={trade.exit_date} />
-              <Stat
-                label="净盈亏"
-                value={
-                  <span className={tone(trade.net_pnl)}>
-                    {num(trade.net_pnl)}
-                  </span>
-                }
-              />
-              <Stat label="收益率" value={percent(trade.return_pct)} />
-            </div>
-            <div className="detail-list">
-              {Object.entries(trade)
-                .filter(
-                  ([key]) => key !== "exit_checks" && key !== "entry_checks",
-                )
-                .map(([key, value]) => (
-                  <p key={key}>
-                    <span>
-                      {(
-                        {
-                          entry_price: "买入价格",
-                          exit_price: "卖出价格",
-                          quantity: "成交数量",
-                          exit_reason: "离场原因",
-                          total_fees: "交易费用",
-                          instrument_id: "标的代码",
-                          entry_date: "买入日",
-                          exit_date: "卖出日",
-                        } as Row
-                      )[key] || key}
-                    </span>
-                    <b>{textValue(value)}</b>
-                  </p>
-                ))}
-            </div>
-            {trade.entry_checks && (
-              <Panel title="买入触发依据" subtitle="信号日收盘的冻结条件值">
-                <p className="prose">{summarizeChecks(trade.entry_checks)}</p>
-              </Panel>
-            )}
-            {trade.exit_checks && (
-              <Panel title="卖出触发依据" subtitle="信号日收盘的冻结条件值">
-                <p className="prose">{summarizeChecks(trade.exit_checks)}</p>
-              </Panel>
-            )}
-            <Warning>
-              信号日与成交日分开；不能用当日收盘生成信号后回填当日开盘成交。
-            </Warning>
-          </div>
-        </Modal>
-      )}
+      {dialogs}
     </div>
   );
 }

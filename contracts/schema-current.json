@@ -1,7 +1,7 @@
 {
   "source": "repository migrations applied to disposable in-memory SQLite",
   "runtime_initialization": "python -m app.cli migrate",
-  "migration_version": 59,
+  "migration_version": 60,
   "migrations": [
     {
       "name": "001_initial.sql",
@@ -234,15 +234,19 @@
     {
       "name": "059_workbench_read_indexes.sql",
       "sha256": "e4bbe9b6b2f5549a2a5b62dff10e8bacdb7d538d5849324a9e8632f9879a2604"
+    },
+    {
+      "name": "060_core_observation_cadence.sql",
+      "sha256": "84c43c7eb629574d008cbbc713c4e4daa4cf0ef5be03540d8742a4d0060abc43"
     }
   ],
   "counts": {
-    "table": 121,
-    "index": 81,
+    "table": 123,
+    "index": 82,
     "view": 1,
-    "trigger": 189
+    "trigger": 193
   },
-  "schema_sha256": "f8b9bd44ff6719c2cacd0a0de2c599ab142dcf2eaa644adcc53e7da76170eafe",
+  "schema_sha256": "fea8e1e5c1f19b81ad592e70e6b773115ad2ee79dacdd81b3d130d65e56a633d",
   "tables": {
     "_schema_migration": {
       "columns": [
@@ -2145,6 +2149,74 @@
         "core_manual_auction_scope_immutable_update"
       ]
     },
+    "core_manual_hot_snapshot": {
+      "columns": [
+        {
+          "cid": 0,
+          "name": "roster_id",
+          "type": "TEXT",
+          "notnull": 1,
+          "dflt_value": null,
+          "pk": 1
+        },
+        {
+          "cid": 1,
+          "name": "trade_date",
+          "type": "TEXT",
+          "notnull": 1,
+          "dflt_value": null,
+          "pk": 0
+        },
+        {
+          "cid": 2,
+          "name": "sampling_revision",
+          "type": "INTEGER",
+          "notnull": 1,
+          "dflt_value": null,
+          "pk": 0
+        },
+        {
+          "cid": 3,
+          "name": "input_sha256",
+          "type": "TEXT",
+          "notnull": 1,
+          "dflt_value": null,
+          "pk": 0
+        },
+        {
+          "cid": 4,
+          "name": "recorded_at_ms",
+          "type": "INTEGER",
+          "notnull": 1,
+          "dflt_value": null,
+          "pk": 0
+        },
+        {
+          "cid": 5,
+          "name": "payload_json",
+          "type": "TEXT",
+          "notnull": 1,
+          "dflt_value": null,
+          "pk": 0
+        }
+      ],
+      "foreign_keys": [
+        {
+          "id": 0,
+          "seq": 0,
+          "table": "core_manual_sampling_policy",
+          "from": "sampling_revision",
+          "to": "sampling_revision",
+          "on_update": "NO ACTION",
+          "on_delete": "NO ACTION",
+          "match": "NONE"
+        }
+      ],
+      "triggers": [
+        "core_manual_hot_immutable_delete",
+        "core_manual_hot_immutable_update"
+      ]
+    },
     "core_manual_pool_revision": {
       "columns": [
         {
@@ -2176,6 +2248,50 @@
       "triggers": [
         "core_manual_pool_immutable_delete",
         "core_manual_pool_immutable_update"
+      ]
+    },
+    "core_manual_sampling_policy": {
+      "columns": [
+        {
+          "cid": 0,
+          "name": "sampling_revision",
+          "type": "INTEGER",
+          "notnull": 0,
+          "dflt_value": null,
+          "pk": 1
+        },
+        {
+          "cid": 1,
+          "name": "interval_minutes",
+          "type": "INTEGER",
+          "notnull": 1,
+          "dflt_value": null,
+          "pk": 0
+        },
+        {
+          "cid": 2,
+          "name": "include_hot",
+          "type": "INTEGER",
+          "notnull": 1,
+          "dflt_value": null,
+          "pk": 0
+        }
+      ],
+      "foreign_keys": [
+        {
+          "id": 0,
+          "seq": 0,
+          "table": "core_manual_settings_revision",
+          "from": "sampling_revision",
+          "to": "revision",
+          "on_update": "NO ACTION",
+          "on_delete": "NO ACTION",
+          "match": "NONE"
+        }
+      ],
+      "triggers": [
+        "core_manual_policy_immutable_delete",
+        "core_manual_policy_immutable_update"
       ]
     },
     "core_manual_settings_revision": {

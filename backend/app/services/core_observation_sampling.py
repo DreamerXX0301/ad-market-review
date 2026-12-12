@@ -18,6 +18,7 @@ from app.core import connect, digest, dumps, new_id, now_ms
 from app.services import task_service as tasks
 from app.services import core_observation as domain
 from app.services import core_observation_manual as manual
+from app.services import core_observation_hot as hot
 from app.services import intraday_monitor as monitor
 from app.services.increment_access import require_business_unlocked
 from app.services.intraday_monitor_capture import collect_quotes
@@ -263,7 +264,10 @@ def claim_calendar_rejection(connection, job, *, at_ms):
             current = manual.calendar_config(connection)
             authorized = any(current[key] and params['config'][key] and current[key.replace('_enabled', '_revision')]
                 == params['config'][key.replace('_enabled', '_revision')] for key in ('sampling_enabled', 'auction_enabled'))
-            allowed_config = authorized and bool(manual.pool(connection)['items'])
+            auto = (current['sampling_enabled'] and params['config']['sampling_enabled']
+                and current['sampling_revision'] == params['config']['sampling_revision']
+                and manual.policy(connection, current['sampling_revision'])['include_hot'])
+            allowed_config = authorized and (auto or bool(manual.pool(connection)['items']))
         else:
             allowed_config = _calendar_config_matches(connection, _config(connection), params['config'])
             if automatic:
@@ -391,7 +395,10 @@ def _tick_calendar_automatic(observed, *, manual_mode=False):
         connection.execute('BEGIN IMMEDIATE')
         if manual_mode:
             config = manual.calendar_config(connection)
-            if not (config['sampling_enabled'] or config['auction_enabled']) or not manual.pool(connection)['items']:
+            if not (config['sampling_enabled'] or config['auction_enabled']):
+                return None
+            if not (manual.pool(connection)['items'] or config['sampling_enabled']
+                    and manual.policy(connection, config['sampling_revision'])['include_hot']):
                 return None
         else:
             config = _config(connection)
@@ -546,7 +553,7 @@ def evaluate_sample(quote, previous=None, *, trade_date, slot_key, scheduled_at_
     stamp, received, own = (quote.get(k) for k in ('source_time_ms', 'received_at_ms', 'quote_time_ms'))
     reason = None
     if (quote.get('valid') is not True or quote.get('trade_date') != trade_date or quote.get('price_basis') != 'none'
-            or not isinstance(quote.get('instrument_id'), str) or not (manual.STOCK_CODE if version == manual.SAMPLE_VERSION else monitor.SYMBOL).fullmatch(quote['instrument_id'])
+            or not isinstance(quote.get('instrument_id'), str) or not (manual.STOCK_CODE if version in manual.SAMPLE_VERSIONS else monitor.SYMBOL).fullmatch(quote['instrument_id'])
             or not isinstance(source, str) or not source
             or type(quote.get('latest_price')) not in (int, float) or not math.isfinite(quote['latest_price']) or quote['latest_price'] <= 0):
         reason = 'invalid_quote'
@@ -594,10 +601,36 @@ def tick_automatic(*, at=None, monotonic=None, manual_mode=False):
 
 def register_due_sample(observed, *, manual_mode):
     """Freeze only the current quote slot, using the already verified day calendar."""
-    slot = slot_at(observed, creation=True, manual_mode=manual_mode)
+    slot = slot_at(observed, creation=True)
     if not slot:
         return None
     day = observed.date().isoformat()
+    version, roster = VERSION, None
+    if manual_mode:
+        # 本地收盘原件和题材按需读取，写事务只复核原授权、代际、时限和当档唯一性。
+        with connect() as connection:
+            prepared = manual.switch(connection, 'sampling')
+            if not prepared['enabled']:
+                return None
+            plan = manual.policy(connection, prepared['revision'])
+            version = manual.MINUTE_VERSION if plan['interval_minutes'] == 1 else manual.SAMPLE_VERSION
+            if version == manual.SAMPLE_VERSION and slot['key'] not in MANUAL_POSITIONS:
+                return None
+            if manual.stopped(connection, day) or connection.execute(
+                    'SELECT 1 FROM core_observation_sample_batch WHERE trade_date=? AND slot_key=?',
+                    (day, slot['key'])).fetchone():
+                return None
+            if plan['include_hot']:
+                if connection.execute("SELECT 1 FROM job WHERE status IN ('queued','running') LIMIT 1").fetchone():
+                    return None
+                require_business_unlocked(connection)
+                try:
+                    basis, _ = _market_preflight(connection, observed)
+                    roster = hot.prepare(connection, day, observed, basis, prepared['revision'])
+                except ValueError:
+                    return None
+                if roster is None:
+                    return None
     with connect() as connection:
         connection.execute('BEGIN IMMEDIATE')
         config = manual.switch(connection, 'sampling') if manual_mode else _config(connection)
@@ -609,7 +642,15 @@ def register_due_sample(observed, *, manual_mode):
         try:
             if manual_mode:
                 head, calendar = _market_preflight(connection, observed)
-                frozen = manual.pool(connection)
+                if (prepared != config or manual.stopped(connection, day)
+                        or roster and roster['head'] != head):
+                    return None
+                frozen = hot.merge(manual.pool(connection), roster)
+                if roster:
+                    actual = _local(now_china())
+                    if actual < observed or slot_at(actual, creation=True) != slot:
+                        return None
+                    hot.freeze(connection, roster, at=actual, observed=observed)
                 members = frozen['items']
                 if not members:
                     return None
@@ -618,10 +659,9 @@ def register_due_sample(observed, *, manual_mode):
         except ValueError:
             return None
         current = _local(now_china())
-        if slot_at(current, creation=True, manual_mode=manual_mode) != slot:
+        if slot_at(current, creation=True, manual_mode=version == manual.SAMPLE_VERSION) != slot:
             return None
         batch_id, job_id = new_id('core-sample'), new_id('job')
-        version = manual.SAMPLE_VERSION if manual_mode else VERSION
         params = {'operation': OPERATION, 'version': version, 'batch_id': batch_id, 'date': day,
             'slot_key': slot['key'], 'scheduled_at_ms': int(slot['scheduled_at'].timestamp() * 1000),
             'deadline_at_ms': int(slot['deadline_at'].timestamp() * 1000), 'config': config, 'head': head,
@@ -629,6 +669,8 @@ def register_due_sample(observed, *, manual_mode):
             'source_signature': _source_signature(connection)}
         if manual_mode:
             position = calendar['days'].index(day)
+            if roster:
+                params['hot_roster_id'] = roster['roster_id']
             params.update(groups=frozen['groups'], pool_revision=frozen['revision'],
                 prior_days=calendar['days'][max(0, position - 6):position],
                 support=manual.freeze_support(connection, members, timestamp=int(current.timestamp() * 1000)))
@@ -642,7 +684,7 @@ def register_due_sample(observed, *, manual_mode):
         connection.execute('''INSERT INTO core_observation_sample_batch(batch_id,job_id,trade_date,slot_key,
             scheduled_at_ms,deadline_at_ms,config_revision,requested_count,status,sampling_version) VALUES(?,?,?,?,?,?,?,?,'queued',?)''',
             (batch_id, job_id, day, slot['key'], params['scheduled_at_ms'], params['deadline_at_ms'], config['revision'], len(members), version))
-        tasks.append_event(connection, job_id, 'queued', '已冻结本档手动股票及分组' if manual_mode else '核心一分钟验证已冻结；仅验证采样，不生成交易信号')
+        tasks.append_event(connection, job_id, 'queued', '已冻结本档核心观察股票及分组' if manual_mode else '核心一分钟验证已冻结；仅验证采样，不生成交易信号')
     return job_id
 
 
@@ -653,12 +695,14 @@ def _guard(connection, job, params, *, window=True):
     if leased['parameters_hash'] != digest(params):
         raise ValueError('核心采样任务冻结参数不一致')
     require_business_unlocked(connection)
-    manual_mode = params['version'] == manual.SAMPLE_VERSION
+    manual_mode = params['version'] in manual.SAMPLE_VERSIONS
     config = manual.switch(connection, 'sampling') if manual_mode else _config(connection)
     if config != params['config'] or not config['enabled'] or monitor._head(connection) != params['head']:
         raise ValueError('核心验证配置或已发布代际已变化，本轮不发布旧结果')
     if 'source_signature' in params and params['source_signature'] != _source_signature(connection):
         raise ValueError('核心采样来源授权已变化，本轮不发布旧结果')
+    if manual_mode and manual.stopped(connection, params['date']):
+        raise ValueError(manual.DAY_STOP)
     if not manual_mode and _members(connection, config, params['date']) != params['members']:
         raise ValueError('核心候选研究修订已变化，本轮不发布旧结果')
     calendar = _calendar(connection, params['date'])
@@ -681,7 +725,7 @@ def claim_rejection(connection, job, *, at_ms):
     try:
         params = json.loads(job['parameters_json'])
         if (job['kind'] != 'source_check' or job['requested_by'] != 'automatic'
-                or params.get('operation') != OPERATION or params.get('version') not in (VERSION, manual.SAMPLE_VERSION)
+                or params.get('operation') != OPERATION or params.get('version') not in (VERSION, *manual.SAMPLE_VERSIONS)
                 or job['parameters_hash'] != digest(params)):
             return '核心采样缺少唯一worker登记授权或原冻结参数不一致'
         batch = connection.execute('SELECT * FROM core_observation_sample_batch WHERE job_id=?', (job['job_id'],)).fetchone()
@@ -694,8 +738,8 @@ def claim_rejection(connection, job, *, at_ms):
         if not params['scheduled_at_ms'] <= at_ms < params['deadline_at_ms']:
             return '核心分钟窗口已错过，不恢复旧档或追赶补采'
         observed = datetime.fromtimestamp(at_ms / 1000, CHINA)
-        manual_mode = params['version'] == manual.SAMPLE_VERSION
-        slot = slot_at(observed, manual_mode=manual_mode)
+        manual_mode = params['version'] in manual.SAMPLE_VERSIONS
+        slot = slot_at(observed, manual_mode=params['version'] == manual.SAMPLE_VERSION)
         if not slot or slot['key'] != params['slot_key'] or observed.date().isoformat() != params['date']:
             return '核心采样不是原合法分钟'
         config = manual.switch(connection, 'sampling') if manual_mode else _config(connection)
@@ -705,7 +749,10 @@ def claim_rejection(connection, job, *, at_ms):
             head, calendar = _market_preflight(connection, observed)
             saved = connection.execute('SELECT payload_json FROM core_manual_pool_revision WHERE revision=?',
                 (params['pool_revision'],)).fetchone()
-            frozen = json.loads(saved[0]) if saved else {}
+            if not saved and params['pool_revision'] != 0 or manual.stopped(connection, params['date']):
+                return '手动快照缺失或当日来源已拒绝'
+            original = json.loads(saved[0]) if saved else {'items': [], 'groups': []}
+            frozen = hot.merge(original, hot.checked(connection, params))
             members = frozen.get('items')
             if frozen.get('groups') != params['groups'] or params['plan_signature'] != digest(params['members']):
                 return '分组或手动采样冻结证据无效'
@@ -722,10 +769,10 @@ def claim_rejection(connection, job, *, at_ms):
 
 def execute_capture(job):
     params = json.loads(job['parameters_json'])
-    if params.get('operation') != OPERATION or params.get('version') not in (VERSION, manual.SAMPLE_VERSION):
+    if params.get('operation') != OPERATION or params.get('version') not in (VERSION, *manual.SAMPLE_VERSIONS):
         raise ValueError('不支持的核心采样冻结版本')
     batch_id = params['batch_id']
-    manual_mode = params['version'] == manual.SAMPLE_VERSION
+    manual_mode = params['version'] in manual.SAMPLE_VERSIONS
     try:
         with connect() as connection:
             batch = connection.execute('SELECT * FROM core_observation_sample_batch WHERE batch_id=? AND job_id=?', (batch_id, job['job_id'])).fetchone()
@@ -768,7 +815,7 @@ def execute_capture(job):
                 states.append((symbol, quote, state))
         valid = sum(state['valid'] for _, _, state in states)
         status = 'succeeded' if valid == len(states) else 'partial'
-        result['pilot'] = {'acceptance': (dict(interval_seconds=300, max_stocks=manual.CAPACITY, max_quote_requests_per_slot=1)
+        result['pilot'] = {'acceptance': (dict(interval_seconds=60 if params['version'] == manual.MINUTE_VERSION else 300, max_stocks=manual.CAPACITY, max_quote_requests_per_slot=1)
             if manual_mode else acceptance()), 'valid_count': valid,
             'schedule_lag_ms': round((datetime.fromisoformat(result['collected_start_at']).timestamp() * 1000) - params['scheduled_at_ms']),
             'provider_elapsed_ms': provider_elapsed_ms, 'persistence_elapsed_ms': None}
@@ -782,9 +829,12 @@ def execute_capture(job):
                     source_time_ms,received_at_ms,quote_time_ms,quote_json,state_json,observed_at_ms)
                     VALUES(?,?,?,?,?,?,?,?,?)''',
                     (new_id('core-quote'), batch_id, symbol, quote.get('source_time_ms'), quote.get('received_at_ms'), quote.get('quote_time_ms'), dumps(quote), dumps(state), now_ms()))
+            reason = None if valid == len(states) else '部分分钟样本无效或过期，未做连续确认'
+            if manual_mode and (result.get('stopped_reason') or '').startswith('来源认证、权限或限流拒绝'):
+                reason = manual.DAY_STOP
             connection.execute('''UPDATE core_observation_sample_batch SET status=?,capture_json=?,completed_at_ms=?,reason=? WHERE batch_id=?''',
-                (status, dumps(result), now_ms(), None if valid == len(states) else '部分分钟样本无效或过期，未做连续确认', batch_id))
-        label = '手动池五分钟采样' if manual_mode else '核心验证采样'
+                (status, dumps(result), now_ms(), reason, batch_id))
+        label = '核心观察采样' if manual_mode else '核心验证采样'
         tasks.finish(job['job_id'], status, f'{label}已保存：{valid}/{len(states)}只', lease_owner=job.get('lease_owner'))
     except (tasks.TaskPaused, tasks.TaskCancelled):
         raise

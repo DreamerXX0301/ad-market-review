@@ -13,7 +13,24 @@ export type Recovery = {
   missing: number;
   examples: (Member & { break_pct: number | null })[];
 };
-export type Follow = { recovery?: Recovery } & (
+export type Drawdown = {
+  base_date: string;
+  valid: number;
+  down: number;
+  high_valid: number;
+  high_down: number;
+  members?: (Member & { base_price: number; price: number })[];
+};
+export type Repair = {
+  valid: number;
+  back: number;
+  up_below: number;
+  held: number | null;
+  lost: number | null;
+  prices?: Record<string, number | null>;
+  other: number | null;
+};
+export type Follow = { recovery?: Recovery; repair?: Repair } & (
   | Unsettled
   | {
       date: string;
@@ -39,6 +56,7 @@ export type Divergence = {
   held: number | null;
   prior: Member | null;
   reason?: string;
+  drawdown?: Drawdown;
   checks: Follow[];
 };
 export type Transition = { key: string; point: Point; events: Divergence[] };
@@ -295,6 +313,154 @@ export function boundTransition(item: HistoryItem, points: Points) {
     data.events.every((e) => validEvent(e, item, points))
     ? data
     : null;
+}
+
+// Prices are an independent optional extension. Bad quotes must not hide a verified transition.
+function validOrigin(
+  d: Drawdown,
+  before: HistoryItem["days"][number],
+  held: number,
+) {
+  if (
+    ![d.valid, d.down, d.high_valid, d.high_down].every(count) ||
+    d.valid > before.sealed ||
+    d.high_valid > before.top_count ||
+    d.high_valid > d.valid ||
+    d.valid - d.high_valid > before.sealed - before.top_count ||
+    d.high_down > d.high_valid ||
+    d.high_down > before.top_count - held ||
+    d.high_down > d.down ||
+    d.down - d.high_down > d.valid - d.high_valid
+  )
+    return false;
+  const xs = d.members;
+  if (xs === undefined) return true;
+  return (
+    Array.isArray(xs) &&
+    xs.length === d.down &&
+    xs.length <= 64 &&
+    xs.every((x, index) => {
+      if (
+        !member(x) ||
+        x.height > before.highest ||
+        (index > 0 && x.height > xs[index - 1].height) ||
+        !Number.isFinite(x.price) ||
+        x.price <= 0 ||
+        !Number.isFinite(x.base_price) ||
+        x.price >= x.base_price
+      )
+        return false;
+      const leader = before.leaders.find(
+        (a) => a.instrument_id === x.instrument_id,
+      );
+      if (leader)
+        return (
+          x.height === before.highest &&
+          leader.name === x.name &&
+          leader.branch === x.branch
+        );
+      return (
+        x.height < before.highest || before.top_count > before.leaders.length
+      );
+    }) &&
+    new Set(xs.map((x) => x.instrument_id)).size === xs.length &&
+    xs.filter((x) => x.height === before.highest).length === d.high_down
+  );
+}
+
+// Only bind a full list whose individual price paths explain every aggregate.
+function reconciles(d: Drawdown, r: Repair, prior?: Repair) {
+  if (!d.members) return r.prices === undefined;
+  const values = r.prices;
+  if (
+    !values ||
+    typeof values !== "object" ||
+    Array.isArray(values) ||
+    Object.keys(values).length !== d.down
+  )
+    return false;
+  let valid = 0,
+    back = 0,
+    held = 0,
+    lost = 0,
+    below = 0;
+  for (const x of d.members) {
+    const id = x.instrument_id,
+      price = values[id];
+    if (!Object.hasOwn(values, id)) return false;
+    if (price === null) continue;
+    const prev = prior ? prior.prices?.[id] : x.price;
+    if (!prev || !Number.isFinite(price) || price <= 0) return false;
+    valid++;
+    if (price >= x.base_price) {
+      back++;
+      if (prev >= x.base_price) held++;
+    } else {
+      if (price > prev) below++;
+      if (prev >= x.base_price) lost++;
+    }
+  }
+  return (
+    valid === r.valid &&
+    back === r.back &&
+    below === r.up_below &&
+    (!prior || (held === r.held && lost === r.lost))
+  );
+}
+
+export function boundDrawdown(
+  e: Divergence,
+  item: HistoryItem,
+  points: Points,
+) {
+  const d = e.drawdown;
+  const i = points.findIndex((p) => p.date === e.date);
+  if (
+    !d ||
+    e.held === null ||
+    !points[i - 1] ||
+    d.base_date !== points[i - 1].date ||
+    !validOrigin(d, item.days[i - 1], e.held)
+  )
+    return null;
+  let prior: Repair | undefined;
+  for (const [j, check] of e.checks.entries()) {
+    const r = check.repair,
+      day = item.days[i + j + 1];
+    const total = prior?.valid ?? d.down;
+    if (
+      !r ||
+      ![r.valid, r.back, r.up_below].every(count) ||
+      r.valid > total ||
+      r.back + r.up_below > r.valid
+    )
+      return null;
+    if (
+      r.other !== null &&
+      (!count(r.other) ||
+        day.partial ||
+        day.promoted === null ||
+        r.other !== day.promoted - (day.highest >= 2 ? day.top_count : 0))
+    )
+      return null;
+    if (prior) {
+      if (
+        r.held === null ||
+        r.lost === null ||
+        !count(r.held) ||
+        !count(r.lost) ||
+        r.held > r.back ||
+        r.lost > r.valid - r.back - r.up_below ||
+        r.held + r.lost > prior.back ||
+        prior.back - r.held - r.lost > total - r.valid ||
+        r.back - r.held > total - prior.back
+      )
+        return null;
+    } else if (r.held !== null || r.lost !== null) return null;
+    if (!reconciles(d, r, prior)) return null;
+    prior = r;
+  }
+  return d;
 }
 
 function validPair(e: Pair, history: History) {

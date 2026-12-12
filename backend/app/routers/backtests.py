@@ -14,7 +14,7 @@ def call(function,*args):
 
 @router.post('/availability')
 def availability(payload:dict=Body(...)):
-    return call(store.get_availability,payload.get('strategy_id'))
+    return call(store.get_availability,payload.get('strategy_id'),payload.get('exit_ma',0))
 
 
 @router.get('')

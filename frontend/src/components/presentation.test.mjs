@@ -872,7 +872,7 @@ const chainFunction = dataCenterAst.statements.find(
 );
 assert.ok(chainFunction);
 const chainCode = ts.transpileModule(
-  "export " + chainFunction.getText(dataCenterAst),
+  chainFunction.getText(dataCenterAst),
   {
     compilerOptions: {
       module: ts.ModuleKind.ES2022,

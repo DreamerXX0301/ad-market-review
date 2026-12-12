@@ -1,3 +1,5 @@
+import DeskTopics from "../desk/DeskTopics";
+import { inDesk } from "../desk/navigation";
 import { useMemo, useRef, useState } from "react";
 import { ChartCandlestick, Plus, RefreshCw, Users, X } from "lucide-react";
 import {
@@ -36,13 +38,11 @@ import {
 } from "./topicMarketPresentation";
 import "./Topics.css";
 
-export default function Topics({
-  onStock,
-  onNavigate,
-}: {
+type TopicsProps = {
   onStock: (id: string, navigation?: StockNavigation) => void;
   onNavigate?: (route: string, context?: Row) => void;
-}) {
+};
+function useTopics({ onStock, onNavigate }: TopicsProps) {
   const [selectedIds, setSelectedIds] = useState<string[]>([]),
     [editor, setEditor] = useState<Row | null | undefined>(),
     [busy, setBusy] = useState(""),
@@ -272,6 +272,144 @@ export default function Topics({
       setError(failure.message);
     }
   }
+  return {
+    selectedIds,
+    setSelectedIds,
+    editor,
+    setEditor,
+    busy,
+    error,
+    history,
+    setHistory,
+    refreshVersion,
+    view,
+    setDateChoice,
+    boardView,
+    setBoardView,
+    tabs,
+    workspaceActive,
+    memberHeading,
+    result,
+    bootstrap,
+    catalog,
+    marketDates,
+    latestDate,
+    observationDate,
+    rangeStart,
+    dayPath,
+    day,
+    replacingDay,
+    marketPath,
+    market,
+    fullRows,
+    marketError,
+    visibleDay,
+    marketRows,
+    detail,
+    singleId,
+    singleTopic,
+    singleCode,
+    reload,
+    toggle,
+    openMembers,
+    returnToDirectory,
+    openBoardTopic,
+    reloadMarket,
+    init,
+    syncLibrary,
+    membership,
+    archive,
+    loadHistory,
+    onStock,
+    setError,
+  };
+}
+export type TopicsModel = ReturnType<typeof useTopics>;
+export default function Topics(props: TopicsProps) {
+  const model = useTopics(props);
+  const {
+    selectedIds,
+    setSelectedIds,
+    editor,
+    setEditor,
+    busy,
+    error,
+    history,
+    setHistory,
+    refreshVersion,
+    view,
+    setDateChoice,
+    boardView,
+    setBoardView,
+    tabs,
+    workspaceActive,
+    memberHeading,
+    result,
+    bootstrap,
+    catalog,
+    marketDates,
+    latestDate,
+    observationDate,
+    rangeStart,
+    dayPath,
+    day,
+    replacingDay,
+    marketPath,
+    market,
+    fullRows,
+    marketError,
+    visibleDay,
+    marketRows,
+    detail,
+    singleId,
+    singleTopic,
+    singleCode,
+    reload,
+    toggle,
+    openMembers,
+    returnToDirectory,
+    openBoardTopic,
+    reloadMarket,
+    init,
+    syncLibrary,
+    membership,
+    archive,
+    loadHistory,
+    onStock,
+  } = model;
+  const boardDialogs = (
+    <>
+      {boardView?.kind === "chart" && boardView.date === observationDate && (
+        <SectorChartDialog
+          key={boardView.date + boardView.topicCode}
+          topic={{ ...boardView, proxy: false, notice: "同花顺板块指数" }}
+          date={boardView.date}
+          onClose={() => setBoardView(null)}
+        />
+      )}
+      {boardView?.kind === "members" && boardView.date === observationDate && (
+        <TopicMembersDialog
+          key={boardView.date + boardView.topicCode}
+          topic={{
+            name: boardView.name,
+            topic_code: boardView.topicCode,
+            topic_id: "fuyao-" + boardView.topicCode,
+            kind: boardView.type,
+          }}
+          date={boardView.date}
+          onStock={onStock}
+          onClose={() => setBoardView(null)}
+        />
+      )}
+    </>
+  );
+  if (inDesk())
+    return (
+      <>
+        <DeskTopics model={model} />
+        {boardDialogs}
+      </>
+    );
   return (
     <div className="page-stack topics-workspace">
       <div className="section-intro">
@@ -474,28 +612,7 @@ export default function Topics({
           </div>
         </ApiPageActivity.Provider>
       </div>
-      {boardView?.kind === "chart" && boardView.date === observationDate && (
-        <SectorChartDialog
-          key={boardView.date + boardView.topicCode}
-          topic={{ ...boardView, proxy: false, notice: "同花顺板块指数" }}
-          date={boardView.date}
-          onClose={() => setBoardView(null)}
-        />
-      )}
-      {boardView?.kind === "members" && boardView.date === observationDate && (
-        <TopicMembersDialog
-          key={boardView.date + boardView.topicCode}
-          topic={{
-            name: boardView.name,
-            topic_code: boardView.topicCode,
-            topic_id: "fuyao-" + boardView.topicCode,
-            kind: boardView.type,
-          }}
-          date={boardView.date}
-          onStock={onStock}
-          onClose={() => setBoardView(null)}
-        />
-      )}
+      {boardDialogs}
       {editor !== undefined && (
         <TopicEditor
           topic={editor || undefined}

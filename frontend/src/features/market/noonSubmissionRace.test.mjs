@@ -30,7 +30,7 @@ const output = await build({
       if(id.endsWith("/NoonReview.tsx")) return code+`\nexport {readNoonRun,releaseNoonRun,reconcileNoonRun} from ${JSON.stringify(path.join(root,"src/components/noonRunLock.ts"))};`;
     },
   }],
-  build: { write:false, ssr:new URL("./NoonReview.tsx",import.meta.url).pathname, minify:false },
+  build: { rolldownOptions: { output: { codeSplitting: false } }, write:false, ssr:new URL("./NoonReview.tsx",import.meta.url).pathname, minify:false },
 });
 const encode=value=>"data:text/javascript;base64,"+Buffer.from(value).toString("base64");
 const jsxProbe=encode(`import * as real from ${JSON.stringify(import.meta.resolve("react/jsx-runtime"))};

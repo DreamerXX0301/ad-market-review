@@ -125,3 +125,28 @@ def test_nonranked_live_members_need_original_quote_and_verified_original_member
     assert members._live(base, {})['state'] == 'unknown'
     snapshot['comparison_input']['sectors'] = []
     assert '唯一' in members._live(base, {})['unavailable_reason']
+
+
+def test_frozen_member_tags_have_consistent_ownership_and_never_use_future_lists():
+    from app.services.intraday_members import _market_tags, _classified_page
+    symbol = '600001.SH'
+    code = '881002.TI'
+    row = {'topic_code': code, 'kind': 'industry', 'source': 'fuyao', 'name': '原行业',
+           'observed_date': PRIOR, 'instrument_ids': [symbol]}
+    reference = {'industry_catalog': [{'thscode': code, 'name': row['name']}], 'topics': [row]}
+    unchanged = deepcopy(reference)
+    expected = {'name': row['name'], 'member_date': PRIOR, 'kind': 'industry', 'source': 'fuyao'}
+    visible = [{'instrument_id': symbol}, {'instrument_id': '600002.SH'}]
+    _market_tags(visible, reference, PRIOR)
+    assert visible[0]['themes'] == [expected] and not visible[1]['themes']
+    assert reference == unchanged
+    for topics in ([dict(row, observed_date=DAY)], [row, row], [dict(row, source='other')]):
+        _market_tags(visible, {**reference, 'topics': topics}, PRIOR)
+        assert not visible[0]['themes']
+    tag = {**row, 'members_observed_date': PRIOR}
+    page = {'items': visible, 'date': DAY}
+    _classified_page(page, {symbol: {'industries': [
+        dict(tag, members_observed_date='2026-11-31'), dict(tag, members_observed_date='2026-11-06'),
+        dict(tag, source='other'), tag, tag], 'topics': [dict(tag, kind='concept', name='题材')]}})
+    assert visible[0]['themes'] == [expected, {**expected, 'kind': 'concept', 'name': '题材'}]
+    assert not visible[1]['themes']

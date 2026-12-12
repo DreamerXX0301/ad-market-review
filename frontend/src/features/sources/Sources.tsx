@@ -1,3 +1,10 @@
+import { inDesk } from "../desk/navigation";
+import {
+  DeskSources,
+  DeskSourceForm,
+  DeskMarketSources,
+} from "../desk/DeskSources";
+import { sourceSetup } from "./sourcePresentation";
 import { lazy, Suspense, useEffect, useId, useRef, useState } from "react";
 import {
   Check,
@@ -12,7 +19,7 @@ import {
   Database,
   Layers3,
 } from "lucide-react";
-import { list, post, useApi } from "../../lib/api";
+import { list, post, useApi, usePageActive } from "../../lib/api";
 import type { Row } from "../../lib/api";
 import { dateTime } from "../../lib/format";
 import {
@@ -32,7 +39,6 @@ import {
   Modal,
   Panel,
   Spinner,
-  Status,
   Table,
   useToast,
   Warnings,
@@ -68,27 +74,7 @@ const capLabels: Row = {
   ladder: "连板梯队",
   abnormal: "异动监管",
 };
-function sourceSetup(source: Row) {
-  const id = source.source_id || source.id;
-  return {
-    requiresKey: source.requires_key ?? id !== "tickflow-public",
-    label:
-      id === "fuyao"
-        ? "注册免费 · 需 Key"
-        : id === "tickflow-public"
-          ? "免费 · 免 Key"
-          : "账号 Key · 按实际权限",
-    note:
-      id === "fuyao"
-        ? "配置完成后可逐项验证数据能力。"
-        : id === "tickflow-public"
-          ? "可直接验证日 K 和指数查询。"
-          : id === "tickflow"
-            ? "填写现有账号的 Key，权限以实际验证结果为准。"
-            : source.configuration_note,
-  };
-}
-function SourceEditor({
+function useSourceEditor({
   source,
   blockedReason,
   onClose,
@@ -115,7 +101,12 @@ function SourceEditor({
     onClose();
   }
   async function save() {
-    if (saving.current || blockedReason) return;
+    if (
+      saving.current ||
+      blockedReason ||
+      (inDesk() && import.meta.env.VITE_DESK_PREVIEW === "1")
+    )
+      return;
     saving.current = true;
     setBusy(true);
     setError("");
@@ -137,6 +128,49 @@ function SourceEditor({
       setBusy(false);
     }
   }
+  return {
+    source,
+    blockedReason,
+    key,
+    setKey,
+    show,
+    setShow,
+    active,
+    setActive,
+    enabled,
+    setEnabled,
+    busy,
+    error,
+    setup,
+    keyId,
+    save,
+    close,
+  };
+}
+export type SourceForm = ReturnType<typeof useSourceEditor>;
+function SourceEditor(
+  props: Parameters<typeof useSourceEditor>[0] & { onGrid?: () => void },
+) {
+  const model = useSourceEditor(props);
+  if (inDesk()) return <DeskSourceForm model={model} onGrid={props.onGrid} />;
+  const {
+    source,
+    blockedReason,
+    key,
+    setKey,
+    show,
+    setShow,
+    active,
+    setActive,
+    enabled,
+    setEnabled,
+    busy,
+    error,
+    setup,
+    keyId,
+    save,
+    close,
+  } = model;
   return (
     <Modal title={`配置 ${source.name}`} onClose={close} closeDisabled={busy}>
       <div className="modal-body settings-dialog-body source-editor">
@@ -232,7 +266,9 @@ function SourceEditor({
     </Modal>
   );
 }
-function MarketSources() {
+function useMarketSources() {
+  const [matrix, viewMatrix] = useState("");
+  const active = usePageActive();
   const result = useApi<Row>("/sources");
   const [editing, setEditing] = useState<Row | null>(null),
     [busy, setBusy] = useState(""),
@@ -240,6 +276,13 @@ function MarketSources() {
     [probe, setProbe] = useState<Row | null>(null),
     [refreshRequested, setRefreshRequested] = useState(false);
   const toast = useToast();
+  useEffect(() => {
+    if (!active && inDesk()) {
+      setEditing(null);
+      viewMatrix("");
+      setProbe(null);
+    }
+  }, [active]);
   const statusId = useId();
   const refreshReason =
     refreshRequested || result.loading
@@ -255,7 +298,12 @@ function MarketSources() {
     result.reload();
   }
   async function verify(source: Row) {
-    if (refreshReason || busy) return;
+    if (
+      refreshReason ||
+      busy ||
+      (inDesk() && import.meta.env.VITE_DESK_PREVIEW === "1")
+    )
+      return;
     const id = source.source_id || source.id;
     setBusy(id);
     setError("");
@@ -285,6 +333,70 @@ function MarketSources() {
       ));
   const supplement = result.data?.public_supplement;
   const coverage = supplementCoverageView(supplement);
+  return {
+    result,
+    editing,
+    setEditing,
+    busy,
+    error,
+    probe,
+    statusId,
+    refreshReason,
+    reload,
+    verify,
+    sources,
+    editingChanged,
+    supplement,
+    coverage,
+    matrix,
+    viewMatrix,
+    setProbe,
+  };
+}
+export type SourceModel = ReturnType<typeof useMarketSources>;
+function MarketSources() {
+  const model = useMarketSources();
+  const {
+    result,
+    editing,
+    setEditing,
+    busy,
+    error,
+    probe,
+    statusId,
+    refreshReason,
+    reload,
+    verify,
+    sources,
+    editingChanged,
+    supplement,
+    coverage,
+    viewMatrix,
+    setProbe,
+  } = model;
+  const editor = (
+    <>
+      {editing && (
+        <SourceEditor
+          source={editing}
+          onGrid={() => viewMatrix(editing.source_id || editing.id)}
+          blockedReason={
+            refreshReason ||
+            (editingChanged ? "此来源配置已更新，请关闭并重新打开设置。" : "")
+          }
+          onClose={() => setEditing(null)}
+          onSaved={reload}
+        />
+      )}
+    </>
+  );
+  if (inDesk())
+    return (
+      <>
+        <DeskMarketSources model={model} />
+        {editor}
+      </>
+    );
   return (
     <div className="page-stack sources-page">
       <div className="sources-heading">
@@ -697,17 +809,7 @@ function MarketSources() {
           )}
         </Panel>
       )}
-      {editing && (
-        <SourceEditor
-          source={editing}
-          blockedReason={
-            refreshReason ||
-            (editingChanged ? "此来源配置已更新，请关闭并重新打开设置。" : "")
-          }
-          onClose={() => setEditing(null)}
-          onSaved={reload}
-        />
-      )}
+      {editor}
     </div>
   );
 }
@@ -715,12 +817,28 @@ function MarketSources() {
 const AIProviderSettings = lazy(() => import("../ai/AIProviderSettings"));
 export default function Sources({
   initialTab = "market",
+  entry,
 }: {
+  entry?: object;
   initialTab?: "market" | "ai";
 }) {
   const [tab, setTab] = useState(initialTab);
   const tabs = useTabList(tab, setTab);
-  useEffect(() => setTab(initialTab), [initialTab]);
+  useEffect(() => {
+    setTab(initialTab);
+  }, [initialTab, entry]);
+  if (inDesk())
+    return (
+      <DeskSources tab={tab} change={setTab}>
+        {tab === "market" ? (
+          <MarketSources />
+        ) : (
+          <Suspense fallback={<Loading />}>
+            <AIProviderSettings />
+          </Suspense>
+        )}
+      </DeskSources>
+    );
   return (
     <div className="sources-workspace page-stack">
       <div

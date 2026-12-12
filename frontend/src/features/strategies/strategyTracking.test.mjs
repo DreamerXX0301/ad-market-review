@@ -32,7 +32,7 @@ const ast = ts.createSourceFile(
 );
 const page = ast.statements.find(
   (node) =>
-    ts.isFunctionDeclaration(node) && node.name?.text === "StockStrategies",
+    ts.isFunctionDeclaration(node) && node.name?.text === "useStockStrategies",
 );
 function handler(name, scope) {
   const declaration = page.body.statements.find(
@@ -158,7 +158,7 @@ function visit(node) {
   }
   ts.forEachChild(node, visit);
 }
-visit(page);
+visit(ast.statements.find(node=>ts.isFunctionDeclaration(node)&&node.name?.text==="StockStrategies"));
 assert.ok(joinButton);
 const disabled = (scope) =>
   new Function("scope", `with(scope){return ${joinButton.getText(ast)};}`)(

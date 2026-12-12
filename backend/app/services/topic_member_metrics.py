@@ -299,6 +299,31 @@ def _history_start(calendar, sources, baseline, thirty, month):
 
 
 
+def thirty_limit_counts(daily, calendar, day, *, missing_reason=None):
+    """Count T-29 through T exactly once, independently of the YTD window.
+
+    The caller supplies the verified, date-keyed raw-price evidence. A missing
+    session remains unknown, even if every available event was negative.
+    """
+    window = calendar[-30:] if calendar and calendar[-1] == day else []
+    states = [daily.get(point, {}).get("state") for point in window]
+    observed = sum(state is True for state in states)
+    covered = sum(state is not None for state in states)
+    complete = covered == 30
+    return {
+        "limit_up_30d": observed if complete else None,
+        "limit_up_30d_observed": observed,
+        "limit_up_30d_complete": complete,
+        "limit_up_30d_reason": None if complete else (
+            missing_reason or "近30交易日的日历、原始收盘或涨跌停来源覆盖不足；已确认次数仅为下界"
+        ),
+        "limit_up_30d_coverage": {
+            "start": window[0] if window else None, "end": day, "expected_days": 30,
+            "retained_days": len(window), "covered_days": covered, "complete": complete,
+        },
+    }
+
+
 def _limit_values(symbol, daily, calendar, day, annual):
     yearly=annual.get('instrument_coverage',{}).get(symbol)
     if yearly is None:
@@ -401,6 +426,7 @@ def _batch(market, day, symbols, master, quotes, supplement, calendar, sources, 
             mtd_reason='无法证明上月最后交易日；不使用本月首条报价或最近30个交易日替代本月基准'
             mtd_coverage['reason']=mtd_reason
         result[symbol]={'return_ytd_pct':ytd,'return_ytd_reason':ytd_reason,'return_ytd_coverage':ytd_coverage,'change_30d_pct':change,'change_30d_reason':change_reason,'change_30d_coverage':change_coverage,**_limit_values(symbol,daily,calendar,day,annual)}
+        result[symbol].update(thirty_limit_counts(daily[symbol], calendar, day))
         result[symbol].update(return_mtd_pct=mtd,return_mtd_reason=mtd_reason,return_mtd_coverage=mtd_coverage)
         suspension = suspensions.get(day, {}).get(symbol)
         if suspension and day not in duplicates and not any(
@@ -440,7 +466,7 @@ def member_metrics(market, day, symbols, master, quotes, supplement, *, suppleme
     thirty=calendar[calendar.index(day)-30] if day in calendar and calendar.index(day)>=30 else None
     if not calendar or day not in calendar or not callable(getattr(market,'history_for_instruments',None)):
         reason='当前行情对象没有可用的限定证券批量历史或完整业务日日历；不逐股扫描全市场替代'
-        return {symbol:{'return_ytd_pct':None,'return_ytd_reason':reason,'return_ytd_coverage':{'complete':False,'start':baseline,'end':day,'price_basis':None,'missing_sessions':None,'baseline_proof':None,'reason':reason},'return_mtd_pct':None,'return_mtd_reason':reason,'return_mtd_coverage':{'complete':False,'start':month,'end':day,'price_basis':None,'missing_sessions':None,'baseline_proof':month_proof,'reason':reason},'change_30d_pct':None,'change_30d_reason':reason,'change_30d_coverage':{'complete':False,'start':thirty,'end':day,'price_basis':None,'missing_sessions':None,'baseline_proof':None,'reason':reason},'limit_up_ytd':None,'limit_up_ytd_observed':0,'limit_up_ytd_reason':reason,'limit_up_ytd_coverage':{'complete':False,'covered_days':0,'expected_days':sum(observed[:4]==day[:4] for observed in calendar),'observed_days':0,'state':'partial','basis':reason,'scope':'仅已留存来源池'},'last_limit_up_date':None,'sessions_since_limit_up':None,'last_limit_up_complete':False,'last_limit_up_reason':reason,'last_limit_up_coverage':{'complete':False,'state':'no_confirmed_event','since':calendar[0] if calendar else None,'until':day,'covered_days':0,'expected_days':len(calendar),'unknown_days':len(calendar)}} for symbol in symbols}
+        return {symbol:{**thirty_limit_counts({}, calendar, day, missing_reason=reason), 'return_ytd_pct':None,'return_ytd_reason':reason,'return_ytd_coverage':{'complete':False,'start':baseline,'end':day,'price_basis':None,'missing_sessions':None,'baseline_proof':None,'reason':reason},'return_mtd_pct':None,'return_mtd_reason':reason,'return_mtd_coverage':{'complete':False,'start':month,'end':day,'price_basis':None,'missing_sessions':None,'baseline_proof':month_proof,'reason':reason},'change_30d_pct':None,'change_30d_reason':reason,'change_30d_coverage':{'complete':False,'start':thirty,'end':day,'price_basis':None,'missing_sessions':None,'baseline_proof':None,'reason':reason},'limit_up_ytd':None,'limit_up_ytd_observed':0,'limit_up_ytd_reason':reason,'limit_up_ytd_coverage':{'complete':False,'covered_days':0,'expected_days':sum(observed[:4]==day[:4] for observed in calendar),'observed_days':0,'state':'partial','basis':reason,'scope':'仅已留存来源池'},'last_limit_up_date':None,'sessions_since_limit_up':None,'last_limit_up_complete':False,'last_limit_up_reason':reason,'last_limit_up_coverage':{'complete':False,'state':'no_confirmed_event','since':calendar[0] if calendar else None,'until':day,'covered_days':0,'expected_days':len(calendar),'unknown_days':len(calendar)}} for symbol in symbols}
     reference=market.reference() if hasattr(market,'reference') else {}
     sources=_sources(reference,supplement,calendar)
     suspensions = {point: records for point in dict.fromkeys((baseline, thirty, day))

@@ -1,0 +1,809 @@
+/* Use the same workspace width across tabs and both height views. */
+:root[data-layout="desk"]
+  .modal.wide:has(
+    > .modal-body.desk-review-detail :is(.ml-close, .ml-learning, .ml-height)
+  ),
+:root[data-layout="desk"]
+  .modal.wide:has(> .modal-body .ui-view .seal-board.ml-height) {
+  width: min(1480px, 94vw);
+  max-width: 100%;
+  max-height: min(95dvh, calc(100dvh - 24px));
+}
+:root[data-layout="desk"] .ui-view .ml-close {
+  gap: 13px;
+  min-width: 0;
+  container: close-view/inline-size;
+}
+.ml-close > *,
+.ml-evidence > *,
+.ml-clue,
+.ml-groups {
+  min-width: 0;
+}
+.desk-focus .desk-directions {
+  grid-template-rows: repeat(2, minmax(min-content, 1fr));
+}
+.desk-focus .desk-direction .desk-title {
+  row-gap: 1px;
+}
+.desk-focus .desk-direction .ml-signal {
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+  color: var(--subtle);
+  font-size: 12px;
+}
+.ml-signal span,
+.ml-alert {
+  color: var(--sun-ink);
+}
+.ml-source,
+.ml-toolbar,
+.ml-basics,
+.ml-card-foot,
+.ml-evidence-head,
+.ml-recheck,
+.ml-clue-top,
+.ml-tools,
+.ml-reps,
+.ml-caution,
+.ml-clue-pair,
+.ml-clue-top > div {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 7px 12px;
+  justify-content: space-between;
+  min-width: 0;
+}
+.ml-source,
+.ml-card-foot,
+.ml-recheck,
+.ml-evidence-head p,
+.ml-caution,
+.ml-reps > span:first-child,
+.ml-clue-pair small {
+  font-size: 13px;
+  line-height: 1.55;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+.ml-toolbar + .ml-source {
+  margin-top: -4px;
+}
+.ml-source > div:first-child {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 12px;
+  white-space: nowrap;
+}
+.ml-toolbar .wrap {
+  gap: 7px;
+}
+.ml-pair {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px;
+}
+.ml-watch {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+  border: 1px solid var(--border-soft);
+  background: var(--surface);
+  padding: 15px 18px 12px;
+  border-radius: 14px;
+  position: relative;
+  --watch-ink: var(--blue);
+  --watch-tint: var(--blue-bg);
+}
+.ml-watch.primary {
+  --watch-ink: var(--sun-ink);
+  --watch-tint: var(--sun-soft);
+}
+.ml-watch.selected {
+  border-color: color-mix(in srgb, var(--watch-ink) 68%, var(--border-soft));
+  background: color-mix(in srgb, var(--watch-tint) 27%, var(--surface));
+}
+.ml-watch.vacant {
+  justify-content: center;
+  align-items: center;
+  min-height: 92px;
+  border-style: dashed;
+}
+:root[data-layout="desk"] .ui-view .ml-watch .ml-pick {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  width: 100%;
+  border: 0;
+  border-radius: 0;
+  background: none;
+  color: var(--text);
+  font-size: 15px;
+  box-shadow: none;
+  padding: 0;
+  min-height: 0;
+  height: auto;
+  text-align: left;
+  white-space: normal;
+}
+.ml-pick::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: 14px;
+  cursor: pointer;
+}
+.ml-watch:has(.ml-pick:hover) {
+  border-color: var(--watch-ink);
+}
+.ml-watch .link {
+  position: relative;
+}
+.ml-pick strong {
+  font-size: 21px;
+  letter-spacing: -0.03em;
+  font-weight: 650;
+  overflow-wrap: anywhere;
+  line-height: 1.35;
+}
+.ml-side,
+.ml-phase {
+  color: var(--watch-ink);
+  font-weight: 580;
+}
+.ml-phase,
+.ml-kind {
+  padding: 3px 8px;
+  font-size: 12px;
+  line-height: 1.5;
+  background: var(--watch-tint);
+  border-radius: 6px;
+}
+.ml-basics {
+  gap: 3px 10px;
+  align-items: baseline;
+  font-size: 14px;
+}
+.ml-basics b {
+  font-weight: 570;
+}
+.ml-basics strong {
+  font-size: 19px;
+  font-variant-numeric: tabular-nums;
+  font-weight: 650;
+}
+.ml-watch p,
+.ml-intro p,
+.ml-clue p {
+  font-size: 14px;
+  line-height: 1.6;
+  color: var(--subtle);
+  margin: 0;
+}
+.ml-reps,
+.ml-caution,
+.ml-tools,
+.ml-clue-pair,
+.ml-clue-top > div {
+  justify-content: flex-start;
+}
+.ml-reps {
+  gap: 5px 10px;
+  font-size: 14px;
+}
+.ml-caution {
+  gap: 5px;
+  min-height: 22px;
+}
+.ml-caution.flagged,
+.ml-kind.weaken,
+:root[data-layout="desk"] .ui-view .ml-caution.flagged .link {
+  color: var(--sun-ink);
+}
+.ml-card-foot {
+  margin-top: auto;
+  border-top: 1px solid var(--border-soft);
+  padding-top: 9px;
+}
+.ml-evidence {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 10px;
+  margin-top: 3px;
+}
+.ml-evidence-head h3,
+.ml-intro h2 {
+  font-size: 17px;
+  line-height: 1.5;
+  font-weight: 630;
+}
+.ml-evidence-head p,
+.ml-intro p {
+  margin: 3px 0 0;
+}
+.ml-recheck b {
+  font-weight: 580;
+  color: var(--text);
+}
+.ml-recheck > div,
+.ml-proof
+  :where(
+    h4,
+    .ml-basis,
+    .ml-samples,
+    .ml-proof-risk,
+    .ml-assignments li div,
+    .ml-not-picked li
+  ) {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px 10px;
+}
+.ml-recheck b,
+.ml-proof time,
+.ml-samples > span,
+.ml-breadth b {
+  white-space: nowrap;
+}
+.ml-proof {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 16px;
+  color: var(--muted);
+  font-size: 13px;
+  line-height: 1.6;
+  padding: 16px;
+  font-variant-numeric: tabular-nums;
+  background: var(--surface);
+}
+.ml-proof :is(h4, strong, b) {
+  font-weight: 600;
+  color: var(--text);
+}
+:root[data-layout="desk"] .ui-view .ml-proof h4 {
+  margin: 0 0 6px;
+  font-size: 15px;
+}
+.ml-proof h4 svg {
+  color: var(--subtle);
+}
+.ml-proof h4 span {
+  font-size: 12px;
+  font-weight: 450;
+  color: var(--muted);
+}
+.ml-proof :is(ol, ul) {
+  padding: 0;
+  margin: 0;
+  list-style: none;
+}
+.ml-proof .ml-basis {
+  background: var(--sub);
+  border-radius: 8px;
+  padding: 10px 14px;
+  column-gap: 20px;
+}
+.ml-proof .ml-basis strong {
+  font-size: 14px;
+}
+.ml-proof .ml-samples {
+  column-gap: 12px;
+}
+.ml-breadth {
+  margin-left: auto;
+}
+.ml-proof-body {
+  display: grid;
+  grid-template-columns: minmax(270px, 37%) minmax(0, 1fr);
+  gap: 24px;
+}
+.ml-progress {
+  border-right: 1px solid var(--border-soft);
+  padding-right: 16px;
+}
+.ml-progress li {
+  position: relative;
+  display: grid;
+  grid-template-columns: 7.2em minmax(0, 1fr);
+  align-items: baseline;
+  gap: 10px;
+  padding: 5px 0 5px 20px;
+  color: var(--text);
+}
+.ml-progress li:not(:last-child)::before {
+  content: "";
+  position: absolute;
+  left: 5px;
+  top: calc(5px + 0.8em);
+  height: 100%;
+  border-left: 1px solid var(--line);
+}
+.ml-progress li::after {
+  content: "";
+  position: absolute;
+  left: 2px;
+  top: calc(2px + 0.8em);
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--subtle);
+}
+.ml-progress li:last-child::after {
+  background: var(--blue);
+}
+.ml-progress time {
+  color: var(--muted);
+}
+.ml-round-id {
+  font-size: 12px;
+  margin-top: 8px;
+}
+.ml-round-id code {
+  font-size: inherit;
+  user-select: all;
+}
+.ml-assignments {
+  container: close-roles / inline-size;
+}
+.ml-assignments li {
+  display: grid;
+  grid-template-columns: 7.2em minmax(7em, 25%) minmax(0, 1fr);
+  align-items: center;
+  gap: 4px 12px;
+  padding: 7px 0;
+}
+.ml-assignments li + li {
+  border-top: 1px solid var(--border-soft);
+}
+.ml-assignments .ml-tracker {
+  background: var(--blue-bg);
+  color: var(--blue);
+  padding: 1px 7px;
+  font-size: 12px;
+  border-radius: 5px;
+}
+.ml-proof .ml-proof-risk {
+  margin-top: 8px;
+  border-radius: 7px;
+  padding: 8px 12px;
+  background: var(--sun-soft);
+  color: var(--text);
+}
+.ml-proof .ml-proof-risk strong {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--sun-ink);
+}
+.ml-proof-risk > span:last-child {
+  margin-left: auto;
+}
+.ml-not-picked {
+  padding-top: 12px;
+  border-top: 1px solid var(--border-soft);
+}
+.ml-not-picked ul {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 355px), 1fr));
+  gap: 6px 18px;
+}
+.ml-proof .ml-not-picked li {
+  column-gap: 12px;
+}
+@container close-view (max-width:1050px) {
+  .ml-breadth {
+    margin-left: 0;
+  }
+}
+@container close-roles (max-width:445px) {
+  .ml-assignments li {
+    grid-template-columns: 7.2em minmax(0, 1fr);
+  }
+  .ml-assignments li div {
+    grid-column: 2;
+  }
+}
+@container close-view (max-width:780px) {
+  .ml-proof {
+    padding: 12px;
+    gap: 12px;
+  }
+  .ml-proof-body {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 12px;
+  }
+  .ml-progress {
+    border: 0;
+    border-bottom: 1px solid var(--border-soft);
+    padding: 0 0 12px;
+  }
+  .ml-proof .ml-basis {
+    display: grid;
+    padding: 10px 12px;
+  }
+  .ml-proof-risk > span:last-child {
+    margin-left: 0;
+  }
+}
+@container close-view (max-width:465px) {
+  .ml-recheck > div {
+    gap: 3px 7px;
+  }
+  .ml-proof h4 span {
+    width: 100%;
+  }
+  .ml-proof .ml-samples {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 2px;
+  }
+  .ml-samples svg {
+    display: none;
+  }
+  .ml-samples > span,
+  .ml-breadth {
+    display: flex;
+    justify-content: space-between;
+    gap: 4px;
+    flex-wrap: wrap;
+  }
+  .ml-proof .ml-not-picked li {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+    gap: 2px 7px;
+  }
+  .ml-not-picked li > span:last-child:nth-child(5) {
+    grid-column: 1/-1;
+  }
+  .ml-not-picked li + li {
+    padding-top: 7px;
+    border-top: 1px solid var(--border-soft);
+  }
+  .ml-assignments li div {
+    grid-column: 1/-1;
+  }
+}
+.ml-tools {
+  gap: 7px;
+  border-top: 1px solid var(--border-soft);
+  padding-top: 12px;
+}
+.ml-intro {
+  display: grid;
+  gap: 3px;
+}
+.ml-clues {
+  display: grid;
+  gap: 10px;
+  grid-template-columns: minmax(0, 1fr);
+}
+.ml-clue {
+  display: grid;
+  gap: 7px;
+  border-radius: 12px;
+  padding: 14px 16px;
+  border: 1px solid var(--border-soft);
+}
+.ml-kind {
+  color: var(--blue);
+  background: var(--blue-bg);
+}
+.ml-kind.weaken {
+  background: var(--sun-soft);
+}
+.ml-kind.switch {
+  background: var(--surface2);
+  color: var(--text);
+}
+.ml-clue-pair {
+  font-size: 14px;
+  gap: 5px 9px;
+}
+.ml-clue-pair svg {
+  color: var(--muted);
+}
+.ml-clue .ml-counter,
+.ml-lines small {
+  color: var(--muted);
+  font-size: 13px;
+  line-height: 1.5;
+}
+.ml-counter b {
+  font-weight: 520;
+  color: var(--text);
+  margin-right: 5px;
+}
+.ml-met {
+  color: var(--blue);
+}
+.ml-lines {
+  display: grid;
+  gap: 4px;
+  white-space: normal;
+}
+:root[data-layout="desk"] .ui-view .tablebox.ml-ledger table {
+  min-width: 875px;
+}
+:root[data-layout="desk"]
+  .ui-view
+  .tablebox.ml-ledger
+  td:is(:nth-child(2), :nth-child(6)) {
+  max-width: 224px;
+  white-space: normal;
+  line-height: 1.6;
+}
+:root[data-layout="desk"] .ui-view .tablebox.ml-roles table {
+  min-width: 860px;
+}
+:root[data-layout="desk"] .ui-view .tablebox.ml-members > table {
+  min-width: 1270px;
+}
+:root[data-layout="desk"]
+  .ui-view
+  .tablebox.ml-members
+  > table
+  > tbody
+  > tr
+  > td:nth-child(3) {
+  max-width: 250px;
+  min-width: 168px;
+  white-space: normal;
+  line-height: 1.55;
+}
+.ml-members > table > tbody > tr > td > details:not(.ml-frozen) summary {
+  font-size: 12px;
+  color: var(--blue);
+  cursor: pointer;
+}
+.ml-members td small.tag {
+  margin-inline-start: 5px;
+}
+.ml-members td .sub {
+  margin-block: 5px;
+  line-height: 1.55;
+}
+:root[data-layout="desk"] .ui-view .tablebox.ml-affiliations > table {
+  min-width: 675px;
+}
+/* ReplayLink mounts the dialog next to its trigger. Release only its sticky
+   cell so the table header, pinned names and footer cannot cover the chart. */
+:root[data-layout="desk"]
+  .ui-view[data-ui-page="round"]
+  .table-pinned
+  td:first-child:has(> .ml-round-name > .modal-backdrop) {
+  position: static;
+  z-index: auto;
+}
+.ml-round-name > .modal-backdrop {
+  white-space: normal;
+}
+:root[data-layout="desk"]
+  .ml-round-name
+  .modal
+  > .modal-body[data-ui-page="replay"]
+  > .ui-actions::after {
+  inset-inline: -16px;
+}
+:root[data-layout="desk"]
+  .ui-view
+  .tablebox.ml-affiliations
+  :is(th, td).industry-col {
+  width: 50%;
+}
+:root[data-layout="desk"] .ui-view .tablebox.ml-affiliations td > .ml-frozen {
+  max-width: none;
+}
+.ml-frozen > summary {
+  list-style: none;
+}
+.ml-frozen > summary::-webkit-details-marker {
+  display: none;
+}
+:root[data-layout="desk"] .ml-frozen[open] .related-detail {
+  max-height: 16rem;
+  overflow: auto;
+  overscroll-behavior: contain;
+  width: 100%;
+}
+.ml-groups {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 10px;
+}
+.ml-height .seal-grid {
+  grid-template-columns: repeat(auto-fill, minmax(min(292px, 100%), 1fr));
+}
+/* All tiers keep the same column tracks, including a lone high board. */
+.ml-height .seal-grid article:only-child {
+  display: flex;
+  align-items: stretch;
+  gap: 8px;
+}
+.ml-height .seal-grid article:only-child > .seal-line {
+  display: flex;
+}
+.ml-height .seal-level-toggle small {
+  font-size: 12px;
+  color: var(--muted);
+}
+.ml-height .seal-prices {
+  align-items: center;
+}
+.ml-height .seal-extra,
+.ml-track {
+  white-space: normal;
+  line-height: 1.5;
+}
+.ml-height .seal-members > .footnote {
+  padding: 8px 12px;
+}
+:root[data-layout="desk"] .ui-view .ml-height .tablebox.ml-tiers table {
+  table-layout: fixed;
+  width: 100%;
+  min-width: 1030px;
+}
+:root[data-layout="desk"] .ui-view .ml-height .ml-tiers :is(th, td) {
+  padding-inline: 10px;
+}
+:root[data-layout="desk"]
+  .ui-view
+  .ml-height
+  .ml-tiers
+  :is(th, td):first-child {
+  width: 16%;
+}
+:root[data-layout="desk"]
+  .ui-view
+  .ml-height
+  .ml-tiers
+  :is(th, td).industry-col {
+  width: 28%;
+}
+:root[data-layout="desk"]
+  .ui-view
+  .ml-height
+  .ml-tiers
+  :is(th, td):nth-child(3) {
+  width: 9%;
+}
+:root[data-layout="desk"]
+  .ui-view
+  .ml-height
+  .ml-tiers
+  :is(th, td):nth-child(4) {
+  width: 12%;
+}
+:root[data-layout="desk"]
+  .ui-view
+  .ml-height
+  .ml-tiers
+  :is(th, td):is(:nth-child(5), :nth-child(6)) {
+  width: 10%;
+}
+:root[data-layout="desk"] .ui-view .ml-height .ml-tiers .ml-frozen {
+  max-width: 100%;
+  width: 100%;
+}
+@container close-view (max-width:780px) {
+  .ml-pair {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 9px;
+  }
+  .ml-watch {
+    gap: 6px;
+    padding: 12px;
+  }
+  .ml-source,
+  .ml-recheck,
+  .ml-card-foot,
+  .ml-watch p {
+    font-size: 12px;
+  }
+  .ml-pick strong {
+    font-size: 18px;
+  }
+  .ml-basics strong {
+    font-size: 16px;
+  }
+  .ml-basics,
+  .ml-reps {
+    font-size: 13px;
+  }
+}
+@container close-view (max-width:465px) {
+  .ml-toolbar,
+  .ml-toolbar > .wrap,
+  .ml-toolbar > .seg {
+    width: 100%;
+  }
+  .ml-toolbar .wrap,
+  .ml-evidence-head .wrap {
+    display: flex;
+    gap: 5px;
+    flex-wrap: wrap;
+  }
+  :root[data-layout="desk"] .ui-view .ml-toolbar :is(.seg button, .wrap button),
+  :root[data-layout="desk"] .ui-view .ml-evidence-head .btn {
+    padding-inline: 6px;
+    font-size: 12px;
+    flex: 1;
+  }
+  .ml-clue {
+    padding: 11px 12px;
+  }
+}
+:root[data-layout="desk"]
+  .modal.wide:has(> .modal-body.ui-view[data-ui-page="round"]) {
+  width: min(1480px, 94vw);
+  max-width: 100%;
+  max-height: min(95dvh, calc(100dvh - 24px));
+}
+:root[data-layout="desk"]
+  .modal
+  > .modal-body.ui-view[data-ui-page="round"]
+  > .ui-actions::after {
+  inset-inline: -16px;
+}
+:root[data-layout="desk"]
+  .ui-view
+  :is(.ml-round-filters, .ml-risk-filters)
+  .searchline {
+  min-width: min(220px, 100%);
+}
+@media (max-width: 700px) {
+  :root[data-layout="desk"]
+    .ui-view
+    :is(.ml-round-filters, .ml-risk-filters)
+    .searchline {
+    flex: 1 0 100%;
+  }
+  :root[data-layout="desk"] .ui-view .ml-round-filters {
+    gap: 6px;
+  }
+  :root[data-layout="desk"] .ui-view .ml-round-filters select {
+    flex: 1 1 105px;
+    min-width: 0;
+  }
+  :root[data-layout="desk"]
+    .ui-view[data-ui-page="round"]
+    > .stack
+    > .metric-band {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+  :root[data-layout="desk"]
+    .ui-view[data-ui-page="round"]
+    > .stack
+    > .metric-band
+    .numtile {
+    padding: 8px;
+    white-space: normal;
+  }
+  :root[data-layout="desk"]
+    .ui-view[data-ui-page="round"]
+    > .stack
+    > .metric-band
+    small {
+    white-space: normal;
+    font-size: 12px;
+  }
+}
+.ml-round-loading {
+  min-height: 38vh;
+}
+:root[data-layout="desk"] .ui-view .tablebox.ml-risk-list table {
+  min-width: 965px;
+}
+:root[data-layout="desk"]
+  .ui-view
+  .tablebox.ml-risk-list
+  :is(th, td):nth-child(6) {
+  min-width: 243px;
+}
+:root[data-layout="desk"] .ui-view .tablebox.ml-risk-list td > .ml-frozen {
+  max-width: min(355px, 100%);
+}

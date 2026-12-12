@@ -62,7 +62,10 @@ def _selected_default(value, samples):
     )
 
 
-def _slot_detail(value, snapshot):
+def _slot_detail(value, snapshot, read_context):
+    from app.services.intraday_ladder_view import expanded_ladder
+
+    snapshot = expanded_ladder(snapshot, read_context)
     source = next((brief for brief in value['briefs'] if brief['slot'] == snapshot['slot']), None)
     return {'date': value['date'], 'slot': snapshot['slot'], 'snapshot_id': snapshot['id'],
             'snapshot': snapshot, 'brief': source}
@@ -89,6 +92,20 @@ def _prepare_brief(value, slot, read_context):
         attach_sections(value['date'], briefs, value['anchors'], value['snapshots'], read_context=read_context)
 
 
+def read_frames(day):
+    """Replay switcher needs identities only, never an unrelated initial detail."""
+    value, _ = _read_components(day, include_sections=False)
+    result = {'date': value['date'], 'view': 'frames'}
+    for kind in ('snapshots', 'anchors'):
+        result[kind] = [
+            {key: row[key] for key in ('date', 'slot', 'id', 'collected_end_at')}
+            for row in value[kind] if row.get('date') == value['date']
+            and (kind == 'snapshots' or row.get('slot') == 'noon')
+            and all(row.get(key) for key in ('slot', 'id', 'collected_end_at'))
+        ]
+    return result
+
+
 def read_timeline(day):
     value, read_context = _read_components(day, include_sections=False)
     samples = _sample_map(value)
@@ -101,7 +118,7 @@ def read_timeline(day):
         'rotation_columns': ROTATION_COLUMNS,
         'snapshots': [_header(row) for row in value['snapshots']],
         'anchors': [_header(row) for row in value['anchors']],
-        'initial_slot': _slot_detail(value, samples[selected]) if selected is not None else None,
+        'initial_slot': _slot_detail(value, samples[selected], read_context) if selected is not None else None,
     }
 
 
@@ -111,4 +128,4 @@ def read_slot(day, slot, snapshot_id):
     if not snapshot or snapshot['id'] != snapshot_id or (snapshot.get('date') or snapshot.get('trade_date')) != day:
         raise HTTPException(409, '所选时段快照已失效或来源已变化，请刷新盘中时间线')
     _prepare_brief(value, slot, read_context)
-    return _slot_detail(value, snapshot)
+    return _slot_detail(value, snapshot, read_context)

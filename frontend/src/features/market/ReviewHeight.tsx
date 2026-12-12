@@ -16,6 +16,7 @@ type Point = {
   date: string;
   slot: string;
   snapshot_id: string;
+  observed_at?: string | null;
   available_at?: string | null;
 };
 type Stock = {
@@ -133,10 +134,21 @@ type Group = {
   sealed_count: number | null;
   unknown_count: number | null;
   levels: Level[];
+  unranked?: Stock[];
 };
 type Direction = Group & { broader?: Group | null };
+export type FrozenTopic = {
+  key: string;
+  kind: string;
+  code: string;
+  name: string;
+  source: string;
+  membership_date: string;
+  historical_membership: boolean;
+};
 export type ReviewHeightData = {
   point: Point;
+  frozen_topics?: (FrozenTopic & { symbols: string[] })[];
   market: Group;
   primary: Direction | null;
   challenger: Direction | null;
@@ -149,6 +161,7 @@ export function boundHeight(data: ReviewHeightData | undefined, point: Point) {
     at.date === point.date &&
     at.slot === point.slot &&
     at.snapshot_id === point.snapshot_id &&
+    (!point.observed_at || at.observed_at === point.observed_at) &&
     at.available_at === point.available_at
     ? data
     : undefined;
@@ -400,8 +413,7 @@ function HeightPanel({
               {broader &&
                 "相关行业的冻结名单包含本方向全部成员，两个范围有重叠。"}
               {intraday && "盘中封板仍可能打开。"}
-              每层最多展示 3
-              只。首封先后只对照本方向仍封板的成员，同分钟不分先后。
+              明细按本档可核名单列示。首封先后只对照本方向仍封板的成员，同分钟不分先后。
               三板时重点复核同高度竞争、低位接力和分歧。先封不能证明带动。
             </p>
           </>

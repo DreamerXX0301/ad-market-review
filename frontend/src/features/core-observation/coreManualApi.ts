@@ -10,7 +10,32 @@ export const manualDayPath = (
 ) =>
   `${base}/manual-${resource}?${new URLSearchParams(cutoff ? { date, cutoff } : { date })}`;
 
-export type ManualGroup = { id: string; name: string };
+export type ManualGroup = { id: string; name: string; automatic?: boolean };
+export type HotTopic = {
+  name: string;
+  kind: "industry" | "concept";
+  membership_date: string;
+  source: string;
+  code: string;
+};
+export type HotEvidence = {
+  first_slot: string;
+  origins: {
+    name: string;
+    kind: "close" | "topic";
+    reason: string;
+    date: string;
+    source_id: string;
+    source_sha256: string;
+    available_at: string;
+    observed_at?: string;
+    topic_id?: string;
+    round_id?: string;
+    member: { height?: number; event?: string; change_pct?: number | null };
+  }[];
+  topics?: HotTopic[];
+  total?: number;
+};
 export type ManualMember = {
   instrument_id: string;
   name: string;
@@ -28,7 +53,11 @@ export type ManualSettings = {
   revision: number;
   sampling_enabled: boolean;
   auction_enabled: boolean;
-  interval_minutes: 5;
+  interval_minutes: 1 | 5;
+  include_hot?: boolean;
+  sampling_state?: string;
+  max_quote_requests_per_day?: number;
+  hot_capacity?: number;
   capacity: number;
   selection_state?: string | null;
   selection_reason?: string | null;
@@ -128,6 +157,8 @@ export type ManualObservedLevels = {
 };
 export type ReadingTone = "positive" | "negative" | "info" | "unknown";
 type ManualPathPoint = {
+  step_pct?: number | null;
+  previous_slot?: string | null;
   slot: string;
   price: number;
   label: string;
@@ -144,6 +175,8 @@ type ManualSessionReading = {
   path_parts?: { text: string; tone?: ReadingTone }[];
 };
 export type ManualQuote = ManualMember & {
+  related?: { topics: HotTopic[]; total: number };
+  source_id?: string | null;
   sampled_at?: string | null;
   change_pct?: number | null;
   price?: number | null;
@@ -158,12 +191,14 @@ export type ManualQuote = ManualMember & {
         direction: "rising" | "falling" | "flat" | "unknown";
         tone?: ReadingTone;
         previous_slot?: string | null;
+        step_pct?: number | null;
         label?: string;
         detail?: string;
       })
     | null;
 };
 export type ManualItem = ManualQuote & {
+  hot?: HotEvidence | null;
   session_reading?: ManualSessionReading;
   first_positive_slot?: string | null;
   first_positive_state?: string | null;
@@ -209,6 +244,7 @@ export type ManualItem = ManualQuote & {
           source_id: string;
           batch_id?: string;
         }[];
+        from_high_pct?: number | null;
         high?: number | null;
         low?: number | null;
         open_to_close_pct?: number | null;
@@ -246,6 +282,8 @@ type ManualLevel = {
   frozen_at_ms?: number;
 };
 export type ManualSlot = {
+  interval_minutes?: 1 | 5;
+  compact?: boolean;
   slot: string;
   status: string;
   reason?: string | null;
@@ -257,6 +295,9 @@ export type ManualSlot = {
 export type ManualGroupSummary = {
   id: string | null;
   name: string;
+  comparable_stocks?: number;
+  comparison_slot?: string | null;
+  first_positive_slot?: string | null;
   leader_ids?: string[];
   follower_ids?: string[];
   max_gainer_ids?: string[];
@@ -279,6 +320,13 @@ export type ManualGroupSummary = {
   coverage?: ManualCoverage | null;
 };
 export type ManualSession = {
+  hot_scope?: {
+    count: number;
+    included: number;
+    recorded_at: string;
+    previous_date: string;
+    gaps: string[];
+  } | null;
   date: string;
   state: string;
   reason?: string | null;
@@ -290,6 +338,7 @@ export type ManualSession = {
     state: string;
     reason?: string | null;
     as_of?: string | null;
+    source_snapshot_id?: string | null;
     groups: ManualGroupSummary[];
   } | null;
   auction: {
@@ -318,10 +367,14 @@ export type ManualSuggestion = {
   topic_id: string;
   observed_at: string;
   available_at: string;
+  source_sha256?: string;
+  round_id?: string;
   source_id: string;
   stage: string;
   reason: string;
-  members: Pick<ManualMember, "instrument_id" | "name">[];
+  members: (Pick<ManualMember, "instrument_id" | "name"> & {
+    change_pct?: number | null;
+  })[];
 };
 export type ManualSuggestions = {
   date: string;
@@ -405,6 +458,8 @@ export function manualStatus(state?: string | null) {
           future: "未来日期",
           empty_pool: "观察池为空",
           missed: "缺档",
+          source_blocked: "来源拒绝，今日已停",
+          waiting_hot: "等待热点",
           queued: "排队中",
           succeeded: "已留档",
           skipped: "已跳过",
@@ -435,7 +490,16 @@ export function latestManualSlot(slots: ManualSlot[] = []) {
     );
 }
 
-/** Each five-minute row owns its frozen group, which can differ from the day's final affiliation. */
+export function sessionCadence(slots: ManualSlot[] = []) {
+  const intervals = new Set(slots.map((entry) => entry.interval_minutes ?? 5));
+  return intervals.size > 1
+    ? "分档留样"
+    : intervals.has(1)
+      ? "1 分钟"
+      : "5 分钟";
+}
+
+/** Each archived row owns its frozen group, which can differ from the day's final affiliation. */
 export function groupFirstPositive(
   session: ManualSession,
   group: ManualGroupSelection,

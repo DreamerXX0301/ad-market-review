@@ -325,7 +325,7 @@ def test_member_count_does_not_multiply_history_or_action_queries():
         assert market.history_requests[0]['end']==market.day
 
 
-@pytest.mark.parametrize('sort_by',['return_ytd_pct','change_30d_pct','limit_up_ytd','last_limit_up_date','sessions_since_limit_up'])
+@pytest.mark.parametrize('sort_by',['return_ytd_pct','change_30d_pct','limit_up_30d','limit_up_ytd','last_limit_up_date','sessions_since_limit_up'])
 @pytest.mark.parametrize('order',['asc','desc'])
 def test_member_metrics_sort_all_values_before_unknowns_and_never_sort_lower_bound_as_exact(memberships,monkeypatch,sort_by,order):
     from app.services import topic_members, topic_member_metrics
@@ -333,6 +333,7 @@ def test_member_metrics_sort_all_values_before_unknowns_and_never_sort_lower_bou
     def metrics(_market,_day,symbols,_master,_quotes,_supplement):
         return {symbol:{sort_by:('2026-01-05' if symbol==A else '2026-01-06') if sort_by=='last_limit_up_date' and symbol in (A,B)
                         else 1 if symbol==A else 2 if symbol==B else None,
+                        'limit_up_30d_observed':999 if symbol==C else 0,
                         'limit_up_ytd_observed':999 if symbol==C else 0} for symbol in symbols}
     monkeypatch.setattr(topic_member_metrics,'member_metrics',metrics)
     monkeypatch.setattr(topic_members,'member_metrics',metrics,raising=False)
@@ -465,3 +466,41 @@ def test_cache_does_not_retain_results_for_more_than_2048_candidates(cached_mark
     symbols=[f'{i:06d}.SH' for i in range(2049)]
     assert service._cache_key(market,source.day,symbols,{}, {}) is None
     assert not service._METRIC_CACHE
+
+
+def test_recent_close_limits_share_history_without_lookahead_or_double_counting():
+    market = MetricMarket()
+    index = market.days.index(market.day)
+    before, start = market.days[index-30:index-28]
+    supplement = complete_year(market, {when: [A] for when in (before, start, market.day)})
+    future = market.days[index+1]
+    supplement["annual_pools"][future] = source_pool(market, future, [A])
+    market.reference_data = {"pool_history": {start: {
+        "limitup": source_pool(market, start, [A])["items"],
+        "coverage": {"limitup": {"complete": True}},
+    }}}
+    rows = evaluate(market, symbols=[A, D], supplement=supplement)
+    assert market.calls["history_for_instruments"] == 1
+    assert rows[A]["limit_up_30d"] == rows[A]["limit_up_30d_observed"] == 2
+    assert rows[A]["limit_up_ytd"] == 3
+    assert rows[A]["limit_up_30d_coverage"] == {
+        "start": start, "end": market.day, "expected_days": 30,
+        "retained_days": 30, "covered_days": 30, "complete": True,
+    }
+    assert rows[D]["limit_up_30d"] == 0
+    del supplement["annual_pools"][market.days[index-1]]
+    rows = evaluate(market, symbols=[A, D], supplement=supplement)
+    for row in rows.values():
+        assert row["limit_up_30d"] is None and row["limit_up_30d_reason"]
+        assert row["limit_up_30d_coverage"]["covered_days"] == 29
+    assert rows[A]["limit_up_30d_observed"] == 2
+    assert rows[D]["limit_up_30d_observed"] == 0
+
+
+def test_recent_count_uses_market_dates_across_year_boundary_and_short_calendar():
+    from app.services.topic_member_metrics import thirty_limit_counts
+    calendar = metric_calendar()[:30]
+    states = {day: {"state": day in (calendar[0], calendar[-1])} for day in calendar}
+    assert thirty_limit_counts(states, calendar, calendar[-1])["limit_up_30d"] == 2
+    assert thirty_limit_counts(states, calendar[1:], calendar[-1])["limit_up_30d"] is None
+    assert thirty_limit_counts(states, calendar, calendar[-2])["limit_up_30d"] is None

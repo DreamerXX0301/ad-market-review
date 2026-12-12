@@ -11,6 +11,7 @@ from fastapi import HTTPException
 from app.core import connect, dumps, now_ms
 from app.services import intraday_mainline_rules as rules, intraday_mainline_sources as sources
 from app.services import intraday_service as intraday
+from app.services.search_matching import normalized, phonetic_keys
 
 VERSION = rules.VERSION
 PREVIOUS_VERSION = 'intraday-mainline-v1'
@@ -485,7 +486,7 @@ def _read_frame(conn, day, slot, snapshot_id):
     return row
 
 
-def read(day, slot=None, snapshot_id=None, *, tracking=False):
+def read(day, slot=None, snapshot_id=None, *, tracking=False, full_risks=False):
     day = intraday.day_value(day)
     base = {'version': VERSION, 'date': day, 'requested_slot': slot, 'requested_snapshot_id': snapshot_id}
     if slot is not None and snapshot_id is None:
@@ -509,7 +510,9 @@ def read(day, slot=None, snapshot_id=None, *, tracking=False):
                     for_themes = (slot in sources.SLOTS[:-1] and snapshot_id
                                   and value.get('coverage', {}).get('market_ok') is True)
                     catalog = membership_catalog(conn, value) if _covered(value) or for_themes else {}
-                    value.update(summarize(conn, row, value, catalog=catalog))
+                    # Only an explicitly bound intraday risk sheet needs all rows.
+                    expand = bool(full_risks and slot in sources.SLOTS[:-1] and snapshot_id)
+                    value.update(summarize(conn, row, value, catalog=catalog, full_risks=expand))
                     value['activity'] = read_bound(conn, row, value['point'])
                     if slot in sources.SLOTS[:-1] and snapshot_id:
                         from app.services import review_focus, review_stocks
@@ -581,7 +584,10 @@ def _frame_point(row):
 def _point_boards(conn, point, cutoff, cache):
     try:
         day, slot, identity = (point[field] for field in ('date', 'slot', 'snapshot_id'))
-        if (slot not in sources.SLOTS or not point['observed_at'] or not cutoff['available_at']
+        if (slot not in sources.SLOTS or cutoff['slot'] not in sources.SLOTS or not point['observed_at']
+                or (day, sources.SLOTS.index(slot)) > (cutoff['date'], sources.SLOTS.index(cutoff['slot']))
+                or (day == cutoff['date'] and slot == cutoff['slot'] and point != cutoff)
+                or not cutoff['available_at']
                 or sources.local_time(point['available_at']) > sources.local_time(cutoff['available_at'])):
             return {}, {}
         key = (day, slot, identity)
@@ -681,21 +687,99 @@ def read_day_events(day, slot, snapshot_id):
             'unavailable_slots': unavailable, 'items': ordered}
 
 
-def _affiliations(catalog, symbols):
+def _affiliations(catalog, symbols, *, day):
+    from app.services.review_height import frozen_topics
+
     result = {symbol: [] for symbol in symbols}
-    for item in catalog.values():
-        for symbol in symbols.intersection(item['members']):
-            result[symbol].append(item['topic'])
+    for entry in frozen_topics(catalog, symbols, day):
+        for symbol in entry['symbols']:
+            result[symbol].append(catalog[entry['key']]['topic'])
+    for topics in result.values():
+        topics.sort(key=lambda t: (t['kind'] != 'industry', t['code']))
     return result
 
 
-def _member_order(stock):
-    change = stock.get('change_pct')
-    known = type(change) is int or (isinstance(change, float) and isfinite(change))
-    return (not known, -change if known else 0, stock['first_at']['available_at'], stock['instrument_id'])
+def _select_members(entries, core, query, member_filter):
+    term = normalized(query)
+    if term:
+        entries = [stock for stock in entries if term in normalized(stock['instrument_id'])
+                   or term in normalized(stock['name'])
+                   or any(term in key for key in phonetic_keys(stock['name']))]
+    if member_filter == 'core':
+        entries = [stock for stock in entries if stock['instrument_id'] in core]
+    elif member_filter == 'independent':
+        entries = [stock for stock in entries if stock.get('independent') is True]
+    return list(entries)
 
 
-def read_direction(day, slot, snapshot_id, key, round_id, page, event_page):
+def _ordered_members(entries, field, direction, core, links, topic_key):
+    """Sort the filtered round before paging. Missing values stay last in either direction."""
+    def value(stock):
+        code = stock['instrument_id']
+        if field == 'name':
+            return phonetic_keys(stock['name'])[0] or None
+        if field in ('first_at', 'last_at'):
+            at = stock.get(field) or {}
+            if at.get('slot') in sources.SLOTS and at.get('date'):
+                return at['date'], sources.SLOTS.index(at['slot'])
+            return None
+        if field == 'role':
+            role = {'leader': 5, 'early': 4, 'capacity': 3, 'late': 2, 'follower': 1}.get(stock.get('role'))
+            return (code in core, role) if role else None
+        if field == 'independent':
+            flag = stock.get('independent')
+            return flag if type(flag) is bool else None
+        if field in ('affiliations', 'other_count'):
+            topics = links.get(code)
+            if not topics:
+                return None
+            if field == 'other_count':
+                return sum(t['key'] != topic_key for t in topics)
+            return tuple(phonetic_keys(t['name'])[0] for t in topics)
+        if field == 'board':
+            n = (stock.get('board') or {}).get('count')
+            return n if type(n) is int and n > 0 else None
+        n = stock.get('change_pct' if field == 'native' else field)
+        return n if type(n) in (int, float) and isfinite(n) else None
+
+    # Keep the archive tie-breaks invariant under reversal. This also prevents
+    # duplicate or skipped stocks at a page boundary with many equal values.
+    def tie(stock):
+        return ('' if field == 'name' else stock['first_at']['available_at'], stock['instrument_id'])
+
+    known, missing = [], []
+    for stock in sorted(entries, key=tie):
+        key = value(stock)
+        if key is None:
+            missing.append(stock)
+        else:
+            known.append((key, stock))
+    known.sort(key=lambda pair: pair[0], reverse=direction == 'desc')
+    return [stock for _, stock in known] + missing
+
+
+def _event_page(rows, event_filter, offset, limit):
+    # Each row represents one point. Drop empty groups before counting and paging.
+    risk = {'leader_risk', 'divergence', 'retreat', 'expired'}
+
+    def matches(event):
+        if event_filter == 'risk':
+            return event['type'] in risk
+        return bool(event.get('instrument_id')) == (event_filter == 'person')
+
+    events, count = [], 0
+    for row in rows:
+        group = [e for e in _unpack_direction(row)['events'] if matches(e)]
+        if not group:
+            continue
+        if offset <= count < offset + limit:
+            events.extend(group)
+        count += 1
+    return events, count
+
+
+def read_direction(day, slot, snapshot_id, key, round_id, page, event_page, *,
+                   q='', member_filter='all', sort_by='native', sort_direction=None, event_filter='all'):
     member_limit, event_limit = 30, 6
     with connect() as conn:
         conn.execute('BEGIN')
@@ -729,14 +813,19 @@ def read_direction(day, slot, snapshot_id, key, round_id, page, event_page):
             previous_stage = {'phase': prior['phase'], 'status': prior['status'], 'second_wave': prior['second_wave'],
                               'at': {'date': previous['trade_date'], 'slot': previous['slot'],
                                      'snapshot_id': previous['source_id'], 'available_at': previous['available_at']}}
-        marks = conn.execute(f'''SELECT * FROM intraday_mainline_direction
-            WHERE {where} AND round_id=? AND event_count>0 ORDER BY trade_date DESC,ordinal DESC
-            LIMIT ? OFFSET ?''', (*scope, selected, event_limit, (event_page - 1) * event_limit)).fetchall()
-        mark_count = conn.execute(f'''SELECT count(*) FROM intraday_mainline_direction
-            WHERE {where} AND round_id=? AND event_count>0''', (*scope, selected)).fetchone()[0]
+        mark_sql = f'''SELECT * FROM intraday_mainline_direction
+            WHERE {where} AND round_id=? AND event_count>0 ORDER BY trade_date DESC,ordinal DESC'''
+        event_offset = (event_page - 1) * event_limit
+        if event_filter == 'all':
+            marks = conn.execute(mark_sql + ' LIMIT ? OFFSET ?',
+                                 (*scope, selected, event_limit, event_offset)).fetchall()
+            mark_count = conn.execute(f'''SELECT count(*) FROM intraday_mainline_direction
+                WHERE {where} AND round_id=? AND event_count>0''', (*scope, selected)).fetchone()[0]
+        else:
+            marks = conn.execute(mark_sql, (*scope, selected)).fetchall()
         origin = conn.execute('''SELECT * FROM intraday_mainline_frame WHERE version=? AND trade_date=? AND ordinal=?''',
                               (VERSION, saved['trade_date'], saved['ordinal'])).fetchone()
-        proof = _unpack(origin, MAX_FRAME)
+        proof, evidence_point = _frame_point(origin)
         catalog_row = conn.execute('''SELECT * FROM intraday_mainline_membership WHERE content_sha256=?''',
                                    (proof.get('membership_catalog'),)).fetchone()
         item = _unpack_direction(saved)
@@ -758,11 +847,16 @@ def read_direction(day, slot, snapshot_id, key, round_id, page, event_page):
                 continuation = direction_continuation(conn, proof, item)
             except (OSError, ValueError, KeyError, TypeError):
                 pass  # The bound direction and its original events remain readable.
-    entries = sorted(participants.values(), key=_member_order)
-    members = entries[(page - 1) * member_limit:page * member_limit]
+    sort_direction = sort_direction or ('asc' if sort_by in ('name', 'affiliations') else 'desc')
+    core = state.get('core') or ()
+    entries = _select_members(participants.values(), core, q, member_filter)
     catalog = _unpack(catalog_row, MAX_MEMBERSHIP) or {}
-    links = _affiliations(catalog, {stock['instrument_id'] for stock in members})
-    events = [event for row in marks for event in _unpack_direction(row)['events']]
+    if event_filter == 'all':
+        events = [event for row in marks for event in _unpack_direction(row)['events']]
+    else:
+        events, mark_count = _event_page(marks, event_filter, event_offset, event_limit)
+    event_names = {code: participants[code]['name'] for e in events
+                   if (code := e.get('instrument_id')) in participants}
     cutoff = _frame_point(frame)[1]
     direction = _summary(_unpack_direction(current) if selected_current_round and current != saved else item)
     topic_sealed_count = None
@@ -776,18 +870,41 @@ def read_direction(day, slot, snapshot_id, key, round_id, page, event_page):
             from app.services import review_height
             board_structure = review_height.detail_structure(
                 conn, frame, cutoff, proof.get('source'), catalog, item, cache)
-        _attach_representative_boards(conn, [direction], cutoff, cache)
-        members = [_with_stock_board(conn, {**stock, 'affiliations': links[stock['instrument_id']]}, cutoff, cache)
-                   for stock in members]
+        _attach_representative_boards(conn, [direction], evidence_point, cache)
+        representatives = {s['instrument_id'] for s in direction['representatives']}
+        # Only board and classification sorts need their respective evidence
+        # across all matches. Other reads enrich just the requested page.
+        all_boards = member_filter == 'board' or sort_by == 'board'
+        if all_boards:
+            entries = [_with_stock_board(conn, stock, evidence_point, cache) for stock in entries]
+            if member_filter == 'board':
+                entries = [stock for stock in entries if stock.get('board')]
+        links = (_affiliations(catalog, representatives | {s['instrument_id'] for s in entries},
+                               day=evidence_point['date'])
+                 if sort_by in ('affiliations', 'other_count') else None)
+        entries = _ordered_members(entries, sort_by, sort_direction, core, links, key)
+        members = entries[(page - 1) * member_limit:page * member_limit]
+        if not all_boards:
+            members = [_with_stock_board(conn, stock, evidence_point, cache) for stock in members]
         if bound:
             _, sealed = _point_boards(conn, proof['point'], cutoff, cache)
             topic_sealed_count = len(sealed.keys() & set(roster['members'])) or None
+    if links is None:
+        links = _affiliations(catalog, representatives | {s['instrument_id'] for s in members},
+                              day=evidence_point['date'])
+    # The representative strip must not inherit the last page or filter the user visited.
+    direction['representatives'] = [
+        {**s, 'affiliations': topics} if (topics := links[s['instrument_id']]) else s
+        for s in direction['representatives']]
+    members = [{**stock, 'affiliations': links[stock['instrument_id']]} for stock in members]
     return {'point': cutoff, 'direction': direction, 'topic_sealed_count': topic_sealed_count,
             'board_structure': board_structure,
             'evidence_point': proof['point'], 'previous_stage': previous_stage,
             'rounds': [{'id': row['round_id'], 'last_date': row['last'].split(':')[0]} for row in rounds],
             'round': {name: value for name, value in state.items() if name not in ('members', 'growth_pending')},
             'source': proof.get('source'), 'coverage': proof.get('coverage'), 'continuation': continuation, 'page': page,
-            'member_count': len(entries), 'member_limit': member_limit,
-            'members': members,
+            'member_count': len(entries), 'member_limit': member_limit, 'member_total': len(participants),
+            'q': q, 'member_filter': member_filter, 'sort_by': sort_by, 'sort_direction': sort_direction,
+            'event_filter': event_filter,
+            'members': members, 'event_names': event_names,
             'events': events, 'event_page': event_page, 'event_slot_count': mark_count, 'event_slot_limit': event_limit}

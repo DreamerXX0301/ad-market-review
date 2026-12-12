@@ -131,7 +131,8 @@ def test_partial_unknown_complete_and_tied_levels():
     assert group['state'] == 'partial' and group['unknown_count'] == 1 and group['sealed_count'] == 6
     top = group['levels'][0]
     assert top['height'] == 2 and top['count'] == 4
-    assert [x['instrument_id'] for x in top['stocks']] == [E, D, B]
+    assert [x['instrument_id'] for x in top['stocks']] == [E, D, B, C]
+    assert [x['instrument_id'] for x in group['unranked']] == [F]
     assert top['stocks'][0]['change_pct'] is None and top['stocks'][0]['limit_time'] is None
     del data['quotes'][C]
     data['conflicts'] = [B]
@@ -141,6 +142,32 @@ def test_partial_unknown_complete_and_tied_levels():
     assert no_height['highest'] is None and not no_height['levels'] and no_height['unknown_count'] == 2
     assert render(market({}, 'unknown'))['sealed_count'] is None
     assert render(market({}))['sealed_count'] == 0
+
+
+def test_full_tiers_and_one_verified_frozen_catalog_at_each_clock():
+    symbols = [f'001{i:03}.SZ' for i in range(61)]
+    heights = dict(zip(symbols, [5] + [3] * 3 + [2] * 11 + [1] * 46, strict=True))
+    roster = catalog(symbols[:30], symbols[30:], symbols, [A, B], [C, D], [E, F])
+    keys = list(roster)
+    roster[keys[2]]['topic']['complete'] = False
+    roster[keys[4]]['topic']['membership_sha256'] = '0' * 64
+    roster[keys[5]]['topic']['membership_date'] = DAYS[2]
+    close = market(heights)
+    raw = deepcopy((close, roster))
+    later = height.build(None, None, point(DAY, 'close'), roster, {}, lambda: close, named=[A, C, E])
+    assert [(l['height'], l['count'], len(l['stocks'])) for l in later['market']['levels']] == [
+        (5, 1, 1), (3, 3, 3), (2, 11, 11), (1, 46, 46)]
+    assert {t['key']: t['symbols'] for t in later['frozen_topics']} == {
+        keys[0]: symbols[:30], keys[1]: symbols[30:], keys[3]: [A]}
+    early = {s: {'amount': 1., 'change_pct': 5.} for s in symbols[:15]}
+    pool = {s: {'first_seal_time': '14:30', 'limit_up_time': '13:58'} for s in early}
+    bound = height.build(None, None, point(DAY, '1400'), roster, {},
+                         lambda: (early, heights, {'limit_up': (pool, True)}))
+    assert bound['market']['sealed_count'] == 15
+    assert all(s['first_time'] is None and s['limit_time'] == '13:58' and s['change_pct'] == 5.
+               for l in bound['market']['levels'] for s in l['stocks'])
+    assert [t['symbols'] for t in bound['frozen_topics']] == [symbols[:15]]
+    assert raw == (close, roster)
 
 
 def test_slot_cutoff_and_no_price_generated_boards():

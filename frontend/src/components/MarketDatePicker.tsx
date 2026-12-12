@@ -16,6 +16,7 @@ export default function MarketDatePicker({
   fixed = false,
   scope = "market",
   dateCopy,
+  headline = false,
 }: {
   value: string;
   dates: string[];
@@ -24,6 +25,7 @@ export default function MarketDatePicker({
   latestDate?: string;
   fixed?: boolean;
   scope?: "market" | "chart";
+  headline?: boolean;
   dateCopy?: { label: string; title: string; help: string };
 }) {
   const retained = useMemo(() => retainedMarketDates(dates), [dates]);
@@ -52,6 +54,7 @@ export default function MarketDatePicker({
       </button>
       <DatePicker
         value={value}
+        displayValue={headline ? value.replaceAll("-", ".") : undefined}
         allowedDates={retained}
         onChange={onChange}
         compact

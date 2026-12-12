@@ -945,6 +945,8 @@ function LegacyResearchDetails({
 }
 
 export default function ResearchDetails(props: {
+  chapter?: string;
+  onChapter?: (name: string) => void;
   report: Row;
   onMaterial: (material: Row) => void;
 }) {

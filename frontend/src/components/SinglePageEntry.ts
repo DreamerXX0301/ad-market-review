@@ -45,6 +45,8 @@ export function useSinglePageEntry(
   enabled: boolean,
   ready: boolean,
   showToolsInitially = false,
+  chartFirst = false,
+  showProfile = false,
 ) {
   const [height, setHeight] = useState(620);
   const [activeSection, setActiveSection] = useState(1);
@@ -132,7 +134,17 @@ export function useSinglePageEntry(
       firstFrame = requestAnimationFrame(() => {
         secondFrame = requestAnimationFrame(() => {
           if (disposed || done || userMoved || !settled()) return;
-          if (!chart.closest("[data-document-scroll]"))
+          const profile = showProfile
+            ? scroller?.querySelector<HTMLDetailsElement>(
+                "details.drawer-heading",
+              )
+            : null;
+          if (profile) {
+            profile.open = true;
+            focusEntrySection(profile.querySelector("summary"), "auto");
+          } else if (chartFirst && scroller)
+            scroller.scrollTo({ top: 0, behavior: "instant" });
+          else if (!chart.closest("[data-document-scroll]"))
             focusEntrySection(
               showToolsInitially ? controls.current || anchor : anchor,
               "auto",
@@ -152,9 +164,19 @@ export function useSinglePageEntry(
       const viewportHeight =
         scroller?.clientHeight ??
         window.innerHeight - (header ? header.offsetHeight : 0);
+      const previewHeight = chartFirst
+        ? Math.max(
+            0,
+            anchor.getBoundingClientRect().top -
+              chart.getBoundingClientRect().top,
+          ) + 42
+        : 0;
       const next = Math.max(
         480,
-        Math.min(1400, Math.floor(viewportHeight - overhead - 12)),
+        Math.min(
+          1400,
+          Math.floor(viewportHeight - overhead - previewHeight - 12),
+        ),
       );
       setHeight((previous) => (previous === next ? previous : next));
       align();
@@ -199,7 +221,17 @@ export function useSinglePageEntry(
       scrollOwner.removeEventListener("scroll", trackScroll);
       window.removeEventListener("resize", measure);
     };
-  }, [root, controls, stage, notes, enabled, token, showToolsInitially]);
+  }, [
+    root,
+    controls,
+    stage,
+    notes,
+    enabled,
+    token,
+    showToolsInitially,
+    chartFirst,
+    showProfile,
+  ]);
   useEffect(() => {
     checkRef.current?.();
   }, [ready, height]);

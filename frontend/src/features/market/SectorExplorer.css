@@ -386,16 +386,16 @@
 }
 /* Only this route gets a viewport-height workspace. Other pages keep their scroll. */
 @media (min-width: 1101px) and (min-height: 640px) {
-  .app-layout[data-route="sectors"] > .app-main {
+  .app-layout[data-route="sectors"]:not(.desk-layout) > .app-main {
     display: flex;
     flex-direction: column;
     height: 100dvh;
     overflow: hidden;
   }
-  .app-layout[data-route="sectors"] .topbar {
+  .app-layout[data-route="sectors"]:not(.desk-layout) .topbar {
     flex-shrink: 0;
   }
-  .app-layout[data-route="sectors"] .page-container {
+  .app-layout[data-route="sectors"]:not(.desk-layout) .page-container {
     display: flex;
     flex-direction: column;
     flex: 1;
@@ -406,16 +406,19 @@
     padding-top: 12px;
     padding-bottom: 6px;
   }
-  .app-layout[data-route="sectors"] .page-container > :not(.workspace-page) {
+  .app-layout[data-route="sectors"]:not(.desk-layout)
+    .page-container
+    > :not(.workspace-page) {
     flex-shrink: 0;
   }
-  .app-layout[data-route="sectors"] .workspace-page:not([hidden]) {
+  .app-layout[data-route="sectors"]:not(.desk-layout)
+    .workspace-page:not([hidden]) {
     display: flex;
     flex: 1;
     min-height: 0;
     flex-direction: column;
   }
-  .app-layout[data-route="sectors"] .sector-explorer {
+  .app-layout[data-route="sectors"]:not(.desk-layout) .sector-explorer {
     flex: 1;
     min-height: 0;
     overflow: hidden;
@@ -469,7 +472,7 @@
     overflow: auto;
     overscroll-behavior: contain;
   }
-  .app-layout[data-route="sectors"] .workspace-footer {
+  .app-layout[data-route="sectors"]:not(.desk-layout) .workspace-footer {
     margin-top: 6px;
     padding: 4px 0 0;
     row-gap: 0;

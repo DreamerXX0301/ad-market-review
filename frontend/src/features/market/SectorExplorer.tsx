@@ -1,3 +1,7 @@
+import { inDesk } from "../desk/navigation";
+import DeskSectors from "../desk/DeskSectors";
+import { useCompleteMarketRows } from "../desk/DeskMarketsData";
+import { useSectorPeriodRows } from "../desk/sectorData";
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowDownToLine,
@@ -12,6 +16,7 @@ import {
 import {
   sectorActivityField,
   sectorActivitySessions,
+  sectorBoardReadPath,
   type Row,
 } from "../../lib/api";
 import { makeFuzzyMatcher, SEARCH_HINT } from "../../lib/fuzzySearch";
@@ -157,7 +162,7 @@ function BrokenCount({
   );
 }
 
-function SectorBrokenStructure({
+export function SectorBrokenStructure({
   evidence,
   date,
   scope,
@@ -353,8 +358,22 @@ export default function SectorExplorer({
   const detailRef = useRef<HTMLElement>(null);
   const rankingRef = useRef<HTMLDivElement>(null);
   // A date change must not attach the previous response to the new view date.
-  const current = data?.date === date ? data : null;
-  const rows: Row[] = Array.isArray(current?.items) ? current.items : [];
+  const complete = useCompleteMarketRows(
+    inDesk() ? sectorBoardReadPath(date) : null,
+    {
+      data: data?.date === date ? data : null,
+      loading,
+      error,
+      reload: onReload,
+    },
+  );
+  const current = complete.data;
+  const metrics = useSectorPeriodRows(
+    Array.isArray(current?.items) ? current.items : [],
+    date,
+    inDesk() ? current?.snapshot_id || "" : "",
+  );
+  const rows = metrics.rows;
   const groups = useMemo(() => sectorExplorerGroups(rows, kind), [rows, kind]);
   const group = groups.find((item) => item.key === groupKey) || groups[0];
   const effectiveGroup = group?.key || "";
@@ -485,6 +504,64 @@ export default function SectorExplorer({
       setChart({ ...rowTarget, topicCode: rowTarget.topicCode, date });
   }
 
+  if (inDesk())
+    return (
+      <>
+        <DeskSectors
+          key={scope}
+          date={date}
+          latestDate={latestDate}
+          current={current}
+          rows={rows}
+          kind={kind}
+          group={group}
+          groups={groups}
+          all={allGroupRows}
+          error={complete.error || metrics.error}
+          loading={complete.loading}
+          reload={() => {
+            onReload();
+            metrics.reload();
+          }}
+          onStock={onStock}
+          openChart={openRowChart}
+          preselect={selection?.scope === scope ? selection.id : undefined}
+          change={(next, g, choice) => {
+            selectKind(next);
+            setGroupKey(g);
+            setSelection(
+              choice
+                ? {
+                    scope: JSON.stringify([
+                      date,
+                      current?.snapshot_id,
+                      next,
+                      g,
+                    ]),
+                    id: choice,
+                  }
+                : null,
+            );
+          }}
+          broken={(r) => (
+            <SectorBrokenStructure
+              evidence={r._sector_broken}
+              date={date}
+              scope={scope + sectorExplorerId(r)}
+              onStock={onStock}
+            />
+          )}
+        />
+        {chart?.date === date && (
+          <SectorChartDialog
+            key={date + chart.topicCode}
+            topic={chart}
+            date={date}
+            onClose={() => setChart(null)}
+          />
+        )}
+      </>
+    );
   return (
     <div className="page-stack sector-explorer">
       <div className="sector-explorer-controls">

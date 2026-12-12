@@ -311,3 +311,65 @@ def test_membership_factory_uses_only_readonly_connection_not_api_initialization
     result = stock_memberships.current_memberships(market, ['600001.SH'], expected_day=market.entry,
                                                   include_unregistered_provider=True, connection_factory=readonly)
     assert calls == [1] and result['business_date'] == market.entry
+
+
+def test_gainers_board_filter_before_paging_preserves_ranks_and_distribution(rank_scope):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    for entry in rank_scope[:-1]:
+        rank = entry['rank']
+        entry.update(board='star' if rank % 2 == 0 else 'main',
+                     amount=None if rank == 20 else rank * 1000)
+    original = deepcopy(rank_scope)
+    app = FastAPI()
+    app.include_router(router)
+    client = TestClient(app)
+    route = '/api/v1/market/gainers'
+    params = dict(date=DAY, top_n=100, page_size=25, page=2, sort_by='amount',
+                  sort_order='desc', gainers_view='table')
+    base = client.get(route, params=params).json()
+    reply = client.get(route, params={**params, 'gainers_board': 'star'})
+    assert reply.status_code == 200
+    data = reply.json()
+    assert data['ranking_distribution'] == base['ranking_distribution']
+    assert data['summary']['rank_scope_total'] == 100
+    assert data['summary']['gainers_board'] == 'star'
+    assert data['summary']['board_scope_total'] == data['total'] == 50
+    assert data['pages'] == 2
+    assert [r['rank'] for r in data['items']] == [r for r in range(50, 0, -2) if r != 20] + [20]
+    assert all(r['board'] == 'star' for r in data['items'])
+    search = dict(date=DAY, query='股票1500', gainers_board='star')
+    assert client.get(route, params=search).json()['items'][0]['rank'] == 1500
+    assert client.get(route, params={**search, 'top_n': 100}).json()['items'] == []
+    unknown = client.get(route, params=dict(date=DAY, gainers_board='unknown', rank_state='unranked'))
+    assert [row['rank'] for row in unknown.json()['items']] == [None]
+    assert client.get(route, params=dict(gainers_board='invalid')).status_code == 422
+    assert client.get('/api/v1/market/ladder', params=dict(gainers_board='main')).status_code == 422
+    assert rank_scope == original
+
+
+@pytest.mark.parametrize('field', ['close', 'industries', 'topics', 'risk_labels', 'board_count', 'volume_ratio'])
+@pytest.mark.parametrize('direction,first,second', [('asc', 1, 1500), ('desc', 1500, 1)])
+def test_table_sort_covers_all_filtered_pages_and_preserves_top1000(monkeypatch, rank_scope, field, direction, first, second):
+    """The comparison row outside the summary sample must still be sortable."""
+    tags = [tag('early', 'A行业', ['000001.SH'], 'industry'), tag('late', 'Z行业', ['001500.SH'], 'industry'),
+            tag('early-t', 'A方向', ['000001.SH']), tag('late-t', 'Z方向', ['001500.SH']),
+            tag('unverified', 'ZZ日期不符', ['000002.SH'], 'industry', observed='2026-11-05')]
+    monkeypatch.setattr(service, 'panel', lambda day, **_: (
+        object(), {'snapshot_id': 'fixture', 'data_end': DAY}, day, {'topics': tags}, []))
+    rank_scope[0].update(close=8.5, board_count=1, volume_ratio=0, risk_labels=['A'])
+    rank_scope[1].update(board_count=0, volume_ratio=-1)
+    rank_scope[2].update(return_30d_observation_suspended=True, board_count=99, volume_ratio=99)
+    rank_scope[1499].update(close=100, board_count=10, volume_ratio=10, risk_labels=['Z'])
+    original = deepcopy(rank_scope)
+    options = dict(compact_gainers=True, sort_by=field, sort_order=direction, page_size=1, query='股票')
+    result = service.market_page('gainers', DAY, **options)
+    assert result['total'] == 1500 and result['items'][0]['rank'] == first
+    assert service.market_page('gainers', DAY, **options, page=2)['items'][0]['rank'] == second
+    assert service.market_page('gainers', DAY, **options, page=3)['items'][0]['rank'] == 2
+    distribution = result['ranking_distribution']
+    assert distribution['sample_count'] == 1000
+    assert [item['name'] for item in distribution['industries']['top']] == ['A行业']
+    assert [item['name'] for item in distribution['topics']['top']] == ['A方向']
+    assert rank_scope == original

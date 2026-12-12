@@ -84,6 +84,8 @@ let source = ts
   )
   .outputText.replace(/^import ["'][^"']+\.css["'];?$/gm, "");
 const modules = {
+  "../desk/DeskMonitor":encode("export default function DeskMonitor(){throw Error('unexpected desk view')}"),
+  "../desk/navigation":encode("export function inDesk(){return false}"),
   "../../lib/fuzzySearch":new URL("../../lib/fuzzySearch.ts",import.meta.url).href,
   react: hooks,
   "../../lib/api": api,

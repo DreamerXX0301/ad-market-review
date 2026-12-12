@@ -35,7 +35,7 @@ import {
   HistoryReturnCell,
   MemberMetricCoverage,
   RecentLimitCell,
-  YearLimitCountCell,
+  LimitCountCell,
 } from "./MemberHistoryCells";
 
 function MemberTags({ names = [] }: { names?: string[] }) {
@@ -439,6 +439,18 @@ export default function TopicBrowser({
                 ),
               },
               {
+                key: "limit_up_30d",
+                title: sortTitle(
+                  "limit_up_30d",
+                  "近 30 日涨停",
+                  "含观察日的最近 30 个交易日。只比较已完整核验次数，覆盖不足的股票置后。",
+                ),
+                align: "right",
+                render: (_, row) => (
+                  <LimitCountCell row={row} field="limit_up_30d" />
+                ),
+              },
+              {
                 key: "limit_up_ytd",
                 title: sortTitle(
                   "limit_up_ytd",
@@ -446,7 +458,7 @@ export default function TopicBrowser({
                   "只比较精确已核验次数；覆盖不足时显示已确认下界，不与精确值混排",
                 ),
                 align: "right",
-                render: (_, row) => <YearLimitCountCell row={row} />,
+                render: (_, row) => <LimitCountCell row={row} />,
               },
               {
                 key: "last_limit_up_date",

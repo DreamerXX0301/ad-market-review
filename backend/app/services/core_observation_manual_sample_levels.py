@@ -1,4 +1,4 @@
-"""Read only price references that already existed when the five-minute quote was sampled."""
+"""Read only price references that already existed when the intraday quote was sampled."""
 from datetime import datetime
 from hashlib import sha256
 

@@ -29,10 +29,50 @@ export function attachmentSize(size: number) {
 export function attachmentType(name: string) {
   return mediaTypes[name.split(".").pop()?.toLowerCase() || ""];
 }
+export function attachmentLimits(provider?: AIProvider) {
+  const c = provider?.capabilities;
+  return {
+    count: c?.max_files ?? 3,
+    one: c?.max_file_bytes ?? 5242880,
+    total: c?.max_total_bytes ?? 10485760,
+  };
+}
+export function attachmentLimitLabel(bytes: number) {
+  return bytes < 1048576
+    ? attachmentSize(bytes)
+    : Number((bytes / 1048576).toFixed(2)) + " MB";
+}
+function sizeIssue(items: { size: number }[], provider?: AIProvider) {
+  const limits = attachmentLimits(provider);
+  if (items.length > limits.count)
+    return "每次最多添加 " + limits.count + " 个附件。";
+  if (items.reduce((sum, item) => sum + item.size, 0) > limits.total)
+    return "这次附件合计不能超过 " + attachmentLimitLabel(limits.total) + "。";
+  if (items.some((item) => item.size > limits.one))
+    return "超过了单个附件 " + attachmentLimitLabel(limits.one) + " 的限制。";
+  return "";
+}
 export function attachmentIssue(
   items: AIDraftAttachment[],
   provider?: AIProvider,
 ): string {
+  const over = sizeIssue(items, provider);
+  if (over) return over;
+  const caps = provider?.capabilities;
+  if (
+    caps?.pdf === false &&
+    items.some((item) => item.input.media_type === "application/pdf")
+  )
+    return "当前模型不支持 PDF，请移除或切换模型。";
+  if (
+    caps?.text_files === false &&
+    items.some(
+      (item) =>
+        item.input.media_type !== "application/pdf" &&
+        !item.input.media_type.startsWith("image/"),
+    )
+  )
+    return "当前模型不支持文字附件，请移除或切换模型。";
   if (
     items.some((item) => item.input.media_type.startsWith("image/")) &&
     !provider?.capabilities?.images
@@ -46,23 +86,14 @@ export async function readAttachmentFiles(
   existing: AIDraftAttachment[],
   provider?: AIProvider,
 ): Promise<AIDraftAttachment[]> {
-  const caps = provider?.capabilities;
-  if (existing.length + files.length > (caps?.max_files || 3))
-    throw new Error("每次最多添加 3 个附件。");
-  if (
-    existing.reduce((sum, item) => sum + item.size, 0) +
-      files.reduce((sum, file) => sum + file.size, 0) >
-    (caps?.max_total_bytes || 10485760)
-  )
-    throw new Error("这次附件合计不能超过 10 MB。");
+  const over = sizeIssue([...existing, ...files], provider);
+  if (over) throw new Error(over);
   for (const file of files) {
     if (!attachmentType(file.name))
       throw new Error(
         `暂不支持 ${file.name}。请选择图片、PDF、文字文件或 DOCX。`,
       );
     if (!file.size) throw new Error(`${file.name} 是空文件。`);
-    if (file.size > (caps?.max_file_bytes || 5242880))
-      throw new Error(`${file.name} 超过了单个附件 5 MB 的限制。`);
   }
   return Promise.all(
     files.map(async (file) => {

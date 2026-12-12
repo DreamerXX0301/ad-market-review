@@ -1,0 +1,194 @@
+:root[data-layout="desk"]
+  .ui-center
+  :is(.ui-job-body, .ui-plan, .ui-twoways, .timejump, .ui-step, .ui-result) {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+:root[data-layout="desk"] .ui-center .timejump small {
+  color: var(--dim);
+  margin-left: 7px;
+}
+:root[data-layout="desk"] .ui-center .timejump {
+  color: var(--ink);
+  text-decoration: none;
+}
+:root[data-layout="desk"] .ui-center .ui-twoways {
+  display: grid;
+  gap: 5px;
+}
+:root[data-layout="desk"] .ui-center .ui-twoways > .tag {
+  justify-self: start;
+}
+:root[data-layout="desk"] .ui-center .ui-twoways small {
+  color: var(--dim);
+  font-size: var(--meta);
+}
+:root[data-layout="desk"] .ui-center .ui-result {
+  display: block;
+  min-width: 180px;
+  max-width: 390px;
+  white-space: normal;
+  line-height: 1.65;
+  text-align: start;
+  color: var(--dim);
+}
+:root[data-layout="desk"] .ui-center .ui-result strong {
+  color: var(--ink);
+}
+:root[data-layout="desk"] .ui-center .ui-plan {
+  align-content: start;
+  gap: 13px;
+}
+:root[data-layout="desk"] .ui-center .ui-plan p {
+  line-height: 1.65;
+}
+:root[data-layout="desk"] .ui-center .ui-step {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 8px 0;
+}
+:root[data-layout="desk"] .ui-center .ui-step h3 {
+  margin-bottom: 5px;
+}
+:root[data-layout="desk"] .ui-center .tag.good {
+  background: var(--dnBg);
+  color: var(--dn);
+}
+:root[data-layout="desk"] .ui-center .type-metrics {
+  grid-template-columns: minmax(0, 1fr);
+  gap: 17px;
+}
+:root[data-layout="desk"] .ui-center .type-metrics .ev-num {
+  font-size: var(--label);
+  font-weight: 500;
+  white-space: normal;
+  line-height: 1.65;
+}
+:root[data-layout="desk"] .ui-center .ui-job-body {
+  padding: 0 var(--inset) var(--inset);
+}
+:root[data-layout="desk"] .ui-center .ui-active-task {
+  scroll-margin-top: 92px;
+}
+:root[data-layout="desk"] .ui-center progress {
+  width: 100%;
+  height: 9px;
+  accent-color: var(--blue);
+}
+:root[data-layout="desk"] .ui-center .ui-job-logs {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  max-height: 380px;
+  overflow: auto;
+}
+:root[data-layout="desk"] .ui-center .ui-job-logs li {
+  padding: 10px 0;
+  border-bottom: 1px solid var(--thin);
+  font-size: var(--label);
+}
+:root[data-layout="desk"] .ui-center .ui-job-logs p {
+  white-space: pre-wrap;
+  line-height: 1.7;
+  color: var(--dim);
+  margin-top: 6px;
+}
+:root[data-layout="desk"] .ui-center .ui-job-controls {
+  border: 0;
+  padding: 0;
+  margin: 0;
+  min-width: 0;
+  display: grid;
+  gap: 10px;
+}
+:root[data-layout="desk"] .ui-center .link.chosen {
+  color: var(--blue);
+  font-weight: 650;
+}
+:root[data-layout="desk"] .ui-center .coverage-gap-stock-list {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+}
+:root[data-layout="desk"] .ui-center .coverage-gap-diagnosis {
+  margin: 0;
+}
+:root[data-layout="desk"] .ui-center .coverage-gap-stock .coverage-gap-dates {
+  flex-wrap: wrap;
+}
+:root[data-layout="desk"]
+  .ui-center
+  :is(
+    .coverage-gap-conclusion,
+    .coverage-gap-episode,
+    .coverage-gap-stock,
+    .coverage-source-check
+  ) {
+  overflow-wrap: anywhere;
+  min-width: 0;
+}
+@media (max-width: 680px) {
+  :root[data-layout="desk"] .ui-center .ui-job-body {
+    padding: 0 12px 12px;
+  }
+  :root[data-layout="desk"] .ui-center .ui-fields {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  :root[data-layout="desk"]
+    .ui-center
+    .ui-job-body
+    :is(.spread, .button-group) {
+    flex-wrap: wrap;
+  }
+  :root[data-layout="desk"] .ui-center .timejump small {
+    display: block;
+    margin: 4px 0 0;
+  }
+}
+
+:root[data-layout="desk"] .ui-center .ui-count {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-variant-numeric: tabular-nums;
+}
+:root[data-layout="desk"] .ui-center .ui-datasets .ui-result small {
+  display: block;
+  color: var(--dim);
+  font-size: var(--meta);
+}
+:root[data-layout="desk"] .ui-center .ui-time-reasons {
+  display: grid;
+  gap: 8px;
+  font-size: var(--label);
+}
+:root[data-layout="desk"] .ui-center .ui-time-reasons > div {
+  display: grid;
+  grid-template-columns: minmax(230px, 0.8fr) minmax(0, 1fr);
+  gap: 15px;
+  padding: 7px 0;
+  border-bottom: 1px solid var(--thin);
+  align-items: baseline;
+}
+:root[data-layout="desk"] .ui-center .ui-time-reasons small {
+  color: var(--dim);
+  font-size: var(--meta);
+  line-height: 1.6;
+}
+@media (max-width: 680px) {
+  :root[data-layout="desk"] .ui-center .ui-time-reasons > div {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 5px;
+  }
+  :root[data-layout="desk"] .ui-center .scale-legend > div {
+    flex-direction: column;
+    gap: 3px;
+  }
+  :root[data-layout="desk"] .ui-center .scale-legend > div:last-child {
+    align-items: flex-end;
+  }
+  :root[data-layout="desk"] .ui-center .scale-legend .neutral {
+    align-items: center;
+  }
+}

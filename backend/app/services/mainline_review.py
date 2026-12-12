@@ -65,7 +65,7 @@ def read(day, snapshot_id, *, connection=None, now=None, denied=None):
             if count != body['coverage']['tracked']:
                 raise ValueError('收盘方向数量不一致')
             catalog = tracking.membership_catalog(conn, body)
-            today = tracking.summarize(conn, frame, body, catalog=catalog)
+            today = tracking.summarize(conn, frame, body, catalog=catalog, compare_slots=False)
         except UNVERIFIED:
             return {**base, 'state': 'unknown', 'reason': '收盘原档、时点或方向身份未通过核验。'}
         # Rotation examples and stock feedback must use the same verified close.
@@ -74,10 +74,15 @@ def read(day, snapshot_id, *, connection=None, now=None, denied=None):
         def selected_close():
             return sources.read_frame_close(conn, frame, point, source)
 
+        @cache
+        def previous_ranking():
+            return tracking.prior_ranking(conn, body)
+
         panels = {}
+        inputs = {review_focus: (previous_ranking,), review_rotation: (selected_close, previous_ranking)}
         for key, module in PANELS.items():
-            args = (selected_close,) if module is review_rotation else ()
-            panels[key] = _panel(module, conn, frame, body, today, *args)
+            panels[key] = _panel(module, conn, frame, body, today, *inputs.get(module, ()))
+        previous_ranking.cache_clear()
         # AI reads get only their own opt-in aggregate via the dedicated overview path.
         extras = {}
         if denied is None:
@@ -86,7 +91,8 @@ def read(day, snapshot_id, *, connection=None, now=None, denied=None):
                 extras['close_stocks'] = review_stocks.build(conn, panels, selected_close)
             except UNVERIFIED:
                 extras['close_stocks'] = {}
-            extras['height'] = review_height.build(conn, frame, point, catalog, panels['focus'], selected_close)
+            extras['height'] = review_height.build(conn, frame, point, catalog, panels['focus'], selected_close,
+                                                   named=extras['close_stocks'])
             extras['themes'] = review_themes.build(conn, frame, body, catalog, selected_close)
     states = {panel['state'] for panel in panels.values()}
     state = 'available' if states <= {'available', 'empty'} else 'partial'

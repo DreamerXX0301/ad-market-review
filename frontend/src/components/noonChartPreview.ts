@@ -55,6 +55,8 @@ export function provisionalNoonBar(
       quote.prev_close == null)
   )
     return null;
+  if (chart.instrument?.kind === "stock" && quote.prev_close == null)
+    return null;
   if (quote.prev_close != null) {
     const decimals = chart.instrument?.kind === "index" ? 3 : 2;
     const factor = 10 ** decimals;

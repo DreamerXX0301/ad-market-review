@@ -1,0 +1,231 @@
+/* 06-stock. A stock card uses the same modal surface as other reading views. */
+:root[data-layout="desk"] .stock-drawer.desk-profile-host {
+  position: fixed;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  max-width: none;
+  max-height: none;
+  border: 0;
+  border-radius: 0;
+  padding: 0;
+  margin: 0;
+  display: block;
+  overflow: visible;
+  background: transparent;
+  box-shadow: none;
+  z-index: 1300;
+}
+:root[data-layout="desk"] .desk-profile-host .modal:has(> .desk-profile) {
+  width: min(960px, 96vw);
+  max-width: 96vw;
+  max-height: min(96dvh, 980px);
+  overflow: hidden;
+}
+:root[data-layout="desk"] .desk-profile-host .modal > .desk-profile {
+  padding: 22px;
+  overflow: auto;
+  overscroll-behavior: contain;
+  min-height: 0;
+}
+:root[data-layout="desk"] .desk-profile-host .modal > .desk-profile-foot {
+  display: flex;
+  flex: none;
+  align-items: center;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 10px;
+  padding: 14px 22px;
+  border-top: 1px solid var(--border-soft);
+}
+.desk-profile .stock-price,
+.desk-profile .stepstock {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.desk-profile .stock-price {
+  justify-content: space-between;
+  flex-wrap: wrap;
+}
+.desk-profile .stock-price h2.num {
+  font-size: 28px;
+  font-weight: 650;
+  line-height: 1.15;
+}
+.desk-profile .stock-price h2 small {
+  font-size: 0.6em;
+}
+.desk-profile .stepstock {
+  gap: 6px;
+}
+.desk-profile .metric-band .down,
+.desk-profile .stock-price .down {
+  color: var(--fall);
+}
+.desk-profile .profile-actions .watchlist-button:not(.selected) {
+  background: var(--accent);
+  color: #201906;
+  border-color: var(--accent);
+}
+.desk-profile .desk-chart.desk-box {
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
+  margin: 0;
+  border: 0;
+  box-shadow: none;
+  background: transparent;
+}
+.desk-profile .desk-chart .desk-cardhead,
+.desk-profile .desk-chart .desk-ohlc,
+.desk-profile .desk-chart .desk-chartfoot {
+  padding-inline: 6px;
+}
+.desk-profile .desk-chart .desk-cardhead code {
+  display: none;
+}
+.desk-profile .desk-chart .desk-plot {
+  max-width: 100%;
+}
+.desk-profile .stock-price .wrap {
+  align-items: center;
+}
+.desk-profile .vlist,
+.desk-profile .dl {
+  overflow-wrap: anywhere;
+}
+.desk-profile-part .stock-event-picker {
+  max-width: 100%;
+  flex-wrap: wrap;
+}
+.desk-profile-part .stock-event-picker select {
+  max-width: 100%;
+}
+.desk-profile-part .stock-current-topics {
+  width: 100%;
+  max-width: none;
+}
+.desk-profile-host .modal > .modal-body.desk-profile-part {
+  min-height: 110px;
+}
+@media (max-width: 720px) {
+  :root[data-layout="desk"] .desk-profile-host .modal > .desk-profile {
+    padding: 14px 12px;
+  }
+  :root[data-layout="desk"] .desk-profile-host .modal > .desk-profile-foot {
+    gap: 6px;
+    padding: 12px 10px calc(12px + env(safe-area-inset-bottom));
+  }
+  :root[data-layout="desk"] .desk-profile-foot .btn {
+    flex: auto;
+    padding-inline: 8px;
+    white-space: nowrap;
+  }
+  .desk-profile .stock-price h2.num {
+    font-size: 23px;
+  }
+  .desk-profile .stock-price {
+    gap: 10px;
+  }
+  .desk-profile .profile-actions {
+    width: 100%;
+  }
+  .desk-profile .stepstock {
+    margin-left: auto;
+  }
+  .desk-profile .stepstock .meta {
+    max-width: 58vw;
+    white-space: normal;
+  }
+  .desk-profile .desk-chart .desk-cardhead {
+    flex-wrap: wrap;
+  }
+  .desk-profile .desk-chart .desk-cardhead > .desk-tools {
+    gap: 3px;
+  }
+  .desk-profile .desk-chart .desk-tools {
+    max-width: 100%;
+  }
+}
+@media (max-width: 410px) {
+  :root[data-layout="desk"] .desk-profile-foot .btn svg {
+    display: none;
+  }
+}
+
+.desk-profile .profile-basis {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.desk-profile .profile-basis select {
+  font-size: 13px;
+  min-width: 0;
+  width: auto;
+  height: 30px;
+  padding-block: 0;
+  color: var(--text);
+}
+
+/* Keep the chart legend in the visible part of the stock reader. The
+   indicators stay on one baseline when only one has a second line. */
+:root[data-layout="desk"] .desk-profile-host .modal > .desk-profile > .stack {
+  gap: 10px;
+}
+:root[data-layout="desk"]
+  .desk-profile-host
+  .desk-profile
+  .metric-band.stats-inset {
+  margin: 0;
+}
+:root[data-layout="desk"]
+  .desk-profile-host
+  .desk-profile
+  .stats-inset
+  > .numtile {
+  padding: 8px 14px;
+  gap: 3px;
+  justify-content: flex-start;
+}
+:root[data-layout="desk"] .desk-profile .desk-chart .desk-cardhead {
+  padding-block: 5px;
+  min-height: 42px;
+}
+@media (min-width: 721px) {
+  :root[data-layout="desk"] .desk-profile-host .modal > .desk-profile {
+    padding-block: 11px;
+  }
+  :root[data-layout="desk"] .desk-profile-host .modal > .desk-profile-foot {
+    padding-block: 10px;
+  }
+}
+@media (min-width: 721px) and (max-height: 840px) {
+  :root[data-layout="desk"] .desk-profile-host .modal > .desk-profile > .stack {
+    gap: 7px;
+  }
+  :root[data-layout="desk"] .desk-profile-host .modal > .desk-profile {
+    padding-block: 8px;
+  }
+  :root[data-layout="desk"] .desk-profile-host .modal > .desk-profile-foot {
+    padding-block: 7px;
+  }
+  :root[data-layout="desk"]
+    .desk-profile-host
+    .desk-profile
+    .stats-inset
+    > .numtile {
+    padding-block: 6px;
+    gap: 1px;
+  }
+}
+@media (max-width: 720px) {
+  :root[data-layout="desk"]
+    .desk-profile-host
+    .desk-profile
+    .stats-inset
+    > .numtile {
+    padding: 7px 10px;
+    gap: 2px;
+  }
+}

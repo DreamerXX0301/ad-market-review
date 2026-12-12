@@ -23,6 +23,7 @@ chartSource = chartSource.slice(
 );
 const prelude = `import React, {useState,useEffect,useRef,useMemo} from ${JSON.stringify(import.meta.resolve("react"))};
 import {equityCurvePoints,equityCurveTooltip,validInitialCapital,curvePercent,curveAxisAmount} from ${JSON.stringify(helperUrl)};
+const inDesk=()=>false;
 let lastOption; export function options(){return lastOption;}
 const chartPalette=()=>({tooltip:"#192332",line:"#31425c",text:"#dde7fa"});
 const echarts={graphic:{LinearGradient:class{constructor(...args){}}}};

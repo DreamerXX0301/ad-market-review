@@ -1,14 +1,10 @@
+import { inDesk } from "../desk/navigation";
+import { DeskTrackingShell, DeskStockTracking } from "../desk/DeskTracking";
+import { useTrackingEventsQuery } from "../desk/trackData";
+import { makeFuzzyMatcher } from "../../lib/fuzzySearch";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { visibleIndicatorData } from "../../lib/indicatorVisibility";
-import {
-  Check,
-  Clock3,
-  Filter,
-  RefreshCw,
-  Settings2,
-  Trash2,
-  X,
-} from "lucide-react";
+import { Check, Filter, RefreshCw, Settings2, Trash2 } from "lucide-react";
 import { api, list, patch, post, requestKey, useApi } from "../../lib/api";
 import type { Row } from "../../lib/api";
 import {
@@ -21,9 +17,7 @@ import {
 } from "../../lib/format";
 import {
   Badge,
-  Empty,
   ErrorBox,
-  inferColumns,
   Loading,
   Modal,
   Panel,
@@ -56,6 +50,7 @@ import {
 import type { TrackingSubstate } from "./trackingStockGroups";
 import WatchlistButton from "../watchlist/WatchlistButton";
 import HotBrowseFilter, {
+  resetHotBrowse,
   HotBrowseBadge,
   useHotBrowseFilter,
 } from "../../components/HotBrowseFilter";
@@ -91,6 +86,29 @@ export default function Tracking({
       setTarget(initialTargetType === "sector" ? "sector" : "stock");
   }, [initialTargetType, initialStrategyId]);
   const targetTabs = useTabList(target, setTarget);
+  if (inDesk())
+    return (
+      <DeskTrackingShell
+        target={target}
+        change={setTarget}
+        stock={
+          <StockTracking
+            onStock={onStock}
+            initialStrategyId={
+              initialTargetType === "sector" ? undefined : initialStrategyId
+            }
+          />
+        }
+        sector={
+          <SectorTracking
+            onStock={onMemberStock}
+            initialStrategyId={
+              initialTargetType === "sector" ? initialStrategyId : undefined
+            }
+          />
+        }
+      />
+    );
   return (
     <div className="page-stack">
       <div
@@ -128,7 +146,6 @@ export default function Tracking({
   );
 }
 import {
-  matchesTrackingText,
   topicSortValue,
   trackingProgress,
   trackingProgressSortValue,
@@ -231,7 +248,7 @@ function PolicyEditor({
     [exits, setExits] = useState<Row[]>(initial.exits || []),
     [alertLogic, setAlertLogic] = useState(initial.alert_logic || "OR"),
     [exitLogic, setExitLogic] = useState(initial.exit_logic || "OR"),
-    [applyActive, setApplyActive] = useState(true),
+    [applyActive, setApplyActive] = useState(!inDesk()),
     [reason, setReason] = useState(""),
     [busy, setBusy] = useState(false),
     [error, setError] = useState("");
@@ -255,6 +272,14 @@ function PolicyEditor({
     );
   async function save() {
     if (saving.current) return;
+    if (
+      !Number.isInteger(Number(duration)) ||
+      Number(duration) < 1 ||
+      Number(duration) > 250
+    ) {
+      setError("跟踪期限须为 1 至 250 个市场交易日");
+      return;
+    }
     saving.current = true;
     setBusy(true);
     setError("");
@@ -321,7 +346,25 @@ function PolicyEditor({
       closeDisabled={busy}
       wide
     >
-      <div className="modal-body" inert={busy || undefined}>
+      <div
+        className={
+          inDesk()
+            ? "modal-body ui-view ui-sheet ui-rule-params ui-track-options"
+            : "modal-body"
+        }
+        inert={busy || undefined}
+      >
+        {inDesk() && (
+          <p className="sub">
+            {row.round_id
+              ? "本轮 · " +
+                row.entry_business_date +
+                " 入池 · " +
+                row.strategy_name +
+                " · 原始事件价与已留存提醒不变。"
+              : "策略默认 · 保存后用于新入池轮次。已单独设置的轮次会保留原规则。"}
+          </p>
+        )}
         <label className="narrow-field">
           跟踪期限 · 市场交易日
           <input
@@ -488,20 +531,32 @@ function PolicyEditor({
         )}
         {error && <ErrorBox message={error} />}
       </div>
-      <div className="modal-footer">
+      <div
+        className={
+          inDesk()
+            ? "dfoot ui-actions ui-view ui-track-actions"
+            : "modal-footer"
+        }
+      >
         <button className="btn" disabled={busy} onClick={onClose}>
           取消
         </button>
-        <button className="btn primary" disabled={busy} onClick={save}>
+        <button
+          className={inDesk() ? "btn gold" : "btn primary"}
+          disabled={busy}
+          onClick={save}
+        >
           {busy ? <Spinner /> : <Check size={14} />}保存政策
         </button>
       </div>
     </Modal>
   );
 }
-function StockTracking({
+function useStockTracking({
   onStock,
+  initialStrategyId,
 }: {
+  initialStrategyId?: string;
   onStock: (
     id: string,
     round: Row | null,
@@ -511,7 +566,8 @@ function StockTracking({
   const strategiesResult = useApi<Row>("/strategies"),
     fieldsResult = useApi<Row>("/strategy-fields"),
     topicsResult = useApi<Row>("/topics");
-  const [strategyId, setStrategyId] = useState(""),
+  const [strategyId, setStrategyId] = useState(initialStrategyId || ""),
+    [uncertain, setUncertain] = useState(false),
     [tab, setTab] = useState("active"),
     [substate, setSubstate] = useState<TrackingSubstate>("normal"),
     [listMode, setListMode] = useState<"stocks" | "rounds">("stocks"),
@@ -527,6 +583,10 @@ function StockTracking({
     [removeError, setRemoveError] = useState(""),
     [busy, setBusy] = useState(""),
     [error, setError] = useState("");
+  useEffect(() => {
+    if (initialStrategyId) setStrategyId(initialStrategyId);
+  }, [initialStrategyId]);
+  const eventPages = useTrackingEventsQuery(strategyId, "stock");
   const query = new URLSearchParams({
     view: "browse",
     status: tab === "active" ? "tracking" : "history",
@@ -536,7 +596,9 @@ function StockTracking({
   const result = useApi<Row>(roundPath);
   const eventsResult = useApi<Row>(
     tab === "alerts"
-      ? `/tracking-events?view=browse&limit=200${strategyId ? "&strategy_id=" + encodeURIComponent(strategyId) : ""}&event_type=alert`
+      ? inDesk()
+        ? eventPages.endpoint
+        : `/tracking-events?view=browse&limit=200${strategyId ? "&strategy_id=" + encodeURIComponent(strategyId) : ""}&event_type=alert`
       : null,
   );
   const browseResult = tab === "alerts" ? eventsResult : result;
@@ -574,10 +636,18 @@ function StockTracking({
   if (tab === "active")
     records = records.filter(
       (row) =>
-        (row.tracking_substate || "normal") === substate &&
-        (!triggered || substate !== "normal" || row.alerts?.length > 0),
+        (uncertain
+          ? !!row.level_unknown_reason
+          : (row.tracking_substate || "normal") === substate) &&
+        (!triggered ||
+          (!uncertain && substate !== "normal") ||
+          row.alerts?.length > 0),
     );
-  records = records.filter((row) => matchesTrackingText(row, stockQuery));
+  const matcher = makeFuzzyMatcher(stockQuery);
+  if (stockQuery.trim())
+    records = records.filter((row) =>
+      matcher(row.name, row.code, row.instrument_id, row.strategy_name),
+    );
   const checked = records.map((row) => ({
     ...row,
     _topic_filter_state: trackingTopicMatch(
@@ -617,13 +687,18 @@ function StockTracking({
     (tab === "active" && triggered),
   );
   function resetFilters() {
+    eventPages.clear();
+    if (inDesk()) {
+      setUncertain(false);
+      setSubstate("normal");
+    }
     setStrategyId("");
     setTriggered(false);
     setTopicIds([]);
     setTopicMatch("any");
     setStockQuery("");
     setIncludeUnknown(false);
-    hotFilter.setEnabled(false);
+    resetHotBrowse(hotFilter);
   }
   const resetFilterAction = hasFilters ? (
     <button type="button" className="btn small" onClick={resetFilters}>
@@ -751,7 +826,13 @@ function StockTracking({
         label: navigationStrategyId
           ? `跟踪池 · ${round.strategy_name || "当前策略"} · 当前匹配股票`
           : `跟踪池 · ${tab === "alerts" ? "触发列表" : tab === "history" ? "结束历史" : "跟踪中"} · 当前筛选 · 已去重股票`,
-        asOf: browseData?.business_date || undefined,
+        asOf:
+          inDesk() && tab === "alerts"
+            ? round.business_date
+            : browseData?.business_date || undefined,
+        ...(inDesk() && tab === "alerts"
+          ? { maxChartDate: round.business_date }
+          : {}),
       },
       {
         ...clickedRow,
@@ -761,6 +842,219 @@ function StockTracking({
     );
     onStock(id, round, navigation);
   };
+  const eventCondition = (row: Row) =>
+    row.evidence?.alerts
+      ? summarizeChecks(row.evidence.alerts, true)
+      : textValue(
+          row.condition ||
+            row.evidence?.condition ||
+            row.evidence?.reason ||
+            row.message,
+        );
+  return {
+    onStock,
+    strategiesResult,
+    fieldsResult,
+    topicsResult,
+    strategyId,
+    setStrategyId,
+    tab,
+    setTab,
+    substate,
+    setSubstate,
+    listMode,
+    setListMode,
+    triggered,
+    setTriggered,
+    topicIds,
+    setTopicIds,
+    topicMatch,
+    setTopicMatch,
+    stockQuery,
+    setStockQuery,
+    includeUnknown,
+    setIncludeUnknown,
+    policy,
+    setPolicy,
+    detail,
+    setDetail,
+    remove,
+    setRemove,
+    removeReason,
+    setRemoveReason,
+    removeError,
+    setRemoveError,
+    busy,
+    error,
+    setError,
+    result,
+    eventsResult,
+    browseResult,
+    browseData,
+    alertCount,
+    topics,
+    projection,
+    scopedRecords,
+    substateStats,
+    unknownCount,
+    hotFilter,
+    rows,
+    stockGroups,
+    hasFilters,
+    resetFilters,
+    resetFilterAction,
+    toast,
+    review,
+    openDetail,
+    closeRemove,
+    doRemove,
+    strategies,
+    silentEmpty,
+    openStockFromGroup,
+    openStockFromList,
+    eventCondition,
+    uncertain,
+    setUncertain,
+    eventPages,
+  };
+}
+export type StockTrackingModel = ReturnType<typeof useStockTracking>;
+function StockTracking(props: Parameters<typeof useStockTracking>[0]) {
+  const model = useStockTracking(props);
+  const {
+    strategiesResult,
+    fieldsResult,
+    topicsResult,
+    strategyId,
+    setStrategyId,
+    tab,
+    setTab,
+    substate,
+    setSubstate,
+    listMode,
+    setListMode,
+    triggered,
+    setTriggered,
+    topicIds,
+    setTopicIds,
+    topicMatch,
+    setTopicMatch,
+    stockQuery,
+    setStockQuery,
+    includeUnknown,
+    setIncludeUnknown,
+    policy,
+    setPolicy,
+    detail,
+    setDetail,
+    remove,
+    setRemove,
+    removeReason,
+    setRemoveReason,
+    removeError,
+    setRemoveError,
+    busy,
+    error,
+    setError,
+    result,
+    eventsResult,
+    browseResult,
+    browseData,
+    alertCount,
+    topics,
+    projection,
+    substateStats,
+    unknownCount,
+    hotFilter,
+    rows,
+    stockGroups,
+    hasFilters,
+    resetFilters,
+    resetFilterAction,
+    toast,
+    review,
+    openDetail,
+    closeRemove,
+    doRemove,
+    strategies,
+    silentEmpty,
+    openStockFromGroup,
+    openStockFromList,
+    eventCondition,
+  } = model;
+  const dialogs = (
+    <>
+      {policy && (
+        <PolicyEditor
+          row={policy}
+          strategies={strategies}
+          fields={list(fieldsResult.data)}
+          topics={list(topicsResult.data)}
+          onClose={() => setPolicy(null)}
+          onSaved={() => {
+            result.reload();
+            strategiesResult.reload();
+            eventsResult.reload();
+          }}
+        />
+      )}
+      {remove && (
+        <Modal
+          title="移出跟踪池"
+          onClose={closeRemove}
+          closeDisabled={busy === "remove"}
+        >
+          <div
+            className={
+              inDesk()
+                ? "modal-body ui-view ui-sheet ui-track-options"
+                : "modal-body"
+            }
+          >
+            <p>结束「{remove.name}」本轮跟踪，记录和历史事件会保留。</p>
+            <label>
+              移出原因
+              <input
+                value={removeReason}
+                readOnly={busy === "remove"}
+                onChange={(e) => setRemoveReason(e.target.value)}
+                placeholder="例如：暂不继续观察"
+              />
+            </label>
+            <Warning>
+              同时设置忽略，后续选股不会悄悄重新加入。可以在结束历史中解除。
+            </Warning>
+            {removeError && <ErrorBox message={removeError} />}
+          </div>
+          <div
+            className={
+              inDesk()
+                ? "dfoot ui-actions ui-view ui-track-actions"
+                : "modal-footer"
+            }
+          >
+            <button
+              className="btn"
+              disabled={busy === "remove"}
+              onClick={closeRemove}
+            >
+              取消
+            </button>
+            <button className="btn danger" disabled={!!busy} onClick={doRemove}>
+              {busy === "remove" ? "正在移出…" : "确认移出"}
+            </button>
+          </div>
+        </Modal>
+      )}
+    </>
+  );
+  if (inDesk())
+    return (
+      <>
+        <DeskStockTracking model={model} />
+        {dialogs}
+      </>
+    );
   const currentTopicCell = (value: unknown, row: Row) => (
     <div
       className="tracking-topic-cell"
@@ -805,15 +1099,6 @@ function StockTracking({
       )}
     </div>
   );
-  const eventCondition = (row: Row) =>
-    row.evidence?.alerts
-      ? summarizeChecks(row.evidence.alerts, true)
-      : textValue(
-          row.condition ||
-            row.evidence?.condition ||
-            row.evidence?.reason ||
-            row.message,
-        );
   const renderRoundTable = (roundRows: Row[], navigationRows?: Row[]) => (
     <Table
       key={tab}
@@ -1305,20 +1590,7 @@ function StockTracking({
         K
         线，点击行内其他普通区域展开或收起策略明细。汇总入口连续浏览当前筛选、排序后的股票，观察日固定为当前业务日；具体轮次入口保留该轮事件价线，并限定浏览该策略的当前匹配股票。跟踪结束只是记录状态变化，不代表真实卖出。
       </Warning>
-      {policy && (
-        <PolicyEditor
-          row={policy}
-          strategies={strategies}
-          fields={list(fieldsResult.data)}
-          topics={list(topicsResult.data)}
-          onClose={() => setPolicy(null)}
-          onSaved={() => {
-            result.reload();
-            strategiesResult.reload();
-            eventsResult.reload();
-          }}
-        />
-      )}
+      {dialogs}
       {detail && (
         <Modal
           title={`跟踪事件 · ${detail.name || detail.instrument_id}`}
@@ -1426,42 +1698,6 @@ function StockTracking({
               ]}
               pageSize={12}
             />
-          </div>
-        </Modal>
-      )}
-      {remove && (
-        <Modal
-          title="移出跟踪池"
-          onClose={closeRemove}
-          closeDisabled={busy === "remove"}
-        >
-          <div className="modal-body">
-            <p>结束「{remove.name}」本轮跟踪，记录和历史事件会保留。</p>
-            <label>
-              移出原因
-              <input
-                value={removeReason}
-                readOnly={busy === "remove"}
-                onChange={(e) => setRemoveReason(e.target.value)}
-                placeholder="例如：暂不继续观察"
-              />
-            </label>
-            <Warning>
-              同时设置忽略，后续选股不会悄悄重新加入。可以在结束历史中解除。
-            </Warning>
-            {removeError && <ErrorBox message={removeError} />}
-          </div>
-          <div className="modal-footer">
-            <button
-              className="btn"
-              disabled={busy === "remove"}
-              onClick={closeRemove}
-            >
-              取消
-            </button>
-            <button className="btn danger" disabled={!!busy} onClick={doRemove}>
-              {busy === "remove" ? "正在移出…" : "确认移出"}
-            </button>
           </div>
         </Modal>
       )}

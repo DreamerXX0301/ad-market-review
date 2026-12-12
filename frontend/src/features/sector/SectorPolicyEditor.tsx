@@ -1,3 +1,4 @@
+import { inDesk } from "../desk/navigation";
 import { useRef, useState } from "react";
 import type { Row } from "../../lib/api";
 import { patch } from "../../lib/api";
@@ -94,7 +95,14 @@ export default function SectorPolicyEditor({
       closeDisabled={busy}
       wide
     >
-      <div className="modal-body" inert={busy || undefined}>
+      <div
+        className={
+          inDesk()
+            ? "modal-body ui-view ui-sheet ui-rule-params ui-track-options"
+            : "modal-body"
+        }
+        inert={busy || undefined}
+      >
         <div className="form-grid">
           <label>
             跟踪期限 · 交易日
@@ -154,12 +162,18 @@ export default function SectorPolicyEditor({
         </Warning>
         {error && <ErrorBox message={error} />}
       </div>
-      <div className="modal-footer">
+      <div
+        className={
+          inDesk()
+            ? "dfoot ui-actions ui-view ui-track-actions"
+            : "modal-footer"
+        }
+      >
         <button className="btn" disabled={busy} onClick={onClose}>
           取消
         </button>
         <button
-          className="btn primary"
+          className={inDesk() ? "btn gold" : "btn primary"}
           disabled={busy || !fields.length}
           onClick={save}
         >

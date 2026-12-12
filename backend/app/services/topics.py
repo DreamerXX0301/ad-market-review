@@ -154,14 +154,21 @@ def create_topic(payload):
         return topic_view(c,_topic(c,tid),True,catalog=catalog,known_master=master)
 
 def update_topic(topic_id,payload):
+    from .topic_members import _head,_guard
+    with connect() as c:day=current(c);head=_head(c)
+    master=identities(day);catalog=_catalog_map()
     with connect() as c:
         c.execute("BEGIN IMMEDIATE")
-        old=_topic(c,topic_id);day=current(c);name=str(payload.get('name',old['name'])).strip()
+        _guard(c,day,head)
+        old=_topic(c,topic_id)
+        if 'expected_revision' in payload and payload['expected_revision']!=old['revision']:
+            fail('分类定义已变化，请重新读取后再编辑',409)
+        name=str(payload.get('name',old['name'])).strip()
         if not name or len(name)>100:fail('题材名称需要1至100字')
         aliases=payload.get('aliases',obj(old['aliases_json'],[]))
         if not isinstance(aliases,list) or any(not isinstance(x,str) for x in aliases):fail('aliases必须为字符串数组')
         insert(c,'topic_revision',dict(topic_id=topic_id,revision=old['revision']+1,name=name,description=str(payload.get('description',old['description']))[:2000],aliases_json=js(aliases),archived=int(bool(payload.get('archived',old['archived']))),effective_business_date=day,recorded_at_ms=now_ms()))
-        return topic_view(c,_topic(c,topic_id),True)
+        return topic_view(c,_topic(c,topic_id),True,catalog=catalog,known_master=master,day=day)
 
 def _add_member(c,topic_id,ident,action,reason,day,known_ids=None):
     if action not in ('include','exclude','reset_to_provider'):fail('不支持的题材成员操作')

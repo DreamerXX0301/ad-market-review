@@ -1,14 +1,9 @@
-import { useRef, useState } from "react";
-import {
-  ArrowRight,
-  GitBranch,
-  History,
-  Info,
-  TriangleAlert,
-} from "lucide-react";
+import { useLayoutEffect, useRef, useState } from "react";
+import { ArrowRight, GitBranch, History, TriangleAlert } from "lucide-react";
 import ReviewStock, { type StockProps } from "./ReviewStock";
 import ReviewThemeHistory, { PastThemes } from "./ReviewThemeHistory";
 import { useThemeHistory } from "./themeHistoryData";
+import { setLinkedTheme } from "./reviewNavigation";
 import "./ReviewThemes.css";
 
 type Point = {
@@ -380,9 +375,29 @@ function ThemeBody({
   );
 }
 
-function ThemePicker({ data, onStock }: Actions & { data: ThemeData }) {
-  const [chosen, setChosen] = useState(data.items[0]?.key);
+function ThemePicker({
+  data,
+  onStock,
+  initialTheme,
+}: Actions & { data: ThemeData; initialTheme?: string }) {
+  const [chosen, choose] = useState(initialTheme ?? data.items[0]?.key);
   const surface = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const current = surface.current?.querySelector<HTMLElement>(
+      '.theme-picker button[aria-pressed="true"]',
+    );
+    const menu = current?.parentElement;
+    if (!current || !menu || menu.scrollWidth <= menu.clientWidth) return;
+    const button = current.getBoundingClientRect(),
+      bounds = menu.getBoundingClientRect();
+    if (button.left < bounds.left || button.right > bounds.right)
+      menu.scrollLeft +=
+        button.left - bounds.left - (menu.clientWidth - button.width) / 2;
+  }, [chosen]);
+  function setChosen(key: string) {
+    choose(key);
+    setLinkedTheme(data.point.date, data.point.slot, true, key);
+  }
   function selectComparison(key: string) {
     setChosen(key);
     // Switching unmounts the comparison trigger. Keep the selected theme visible on narrow screens.
@@ -402,32 +417,43 @@ function ThemePicker({ data, onStock }: Actions & { data: ThemeData }) {
     ) ?? [];
   const followups = result.history?.followups ?? [];
   const past = [...extra, ...followups];
-  const item = past.some((t) => t.key === chosen)
-    ? undefined
-    : (data.items.find((row) => row.key === chosen) ?? data.items[0]);
+  const item = data.items.find((row) => row.key === chosen);
   const selected =
-    item?.key ?? past.find((t) => t.key === chosen)?.key ?? past[0]?.key;
+    item?.key ??
+    past.find((t) => t.key === chosen)?.key ??
+    (!chosen ? past[0]?.key : undefined);
+  const unavailable = chosen && !selected && !result.loading;
   return (
     <div className="review-themes" ref={surface}>
-      {data.items.length > 0 && data.items.length + past.length > 1 && (
-        <div role="group" aria-label="切换题材" className="theme-picker">
-          {data.items.map((row) => (
-            <button
-              type="button"
-              key={row.key}
-              data-tone={row.tone}
-              onClick={() => setChosen(row.key)}
-              aria-pressed={row.key === selected}
-            >
-              {row.name}
-              <span>{row.status}</span>
-            </button>
-          ))}
-        </div>
-      )}
+      {data.items.length > 0 &&
+        (data.items.length + past.length > 1 || !item) && (
+          <div role="group" aria-label="切换题材" className="theme-picker">
+            {data.items.map((row) => (
+              <button
+                type="button"
+                key={row.key}
+                data-tone={row.tone}
+                onClick={() => setChosen(row.key)}
+                aria-pressed={row.key === selected}
+              >
+                {row.name}
+                <span>{row.status}</span>
+              </button>
+            ))}
+          </div>
+        )}
       {!data.items.length && (
         <p className="th-note">
           {data.reason || "本档暂未发现成组的题材响应。"}
+          {data.state === "unknown" &&
+            past.length > 0 &&
+            " 仅复核历史入选题材。"}
+        </p>
+      )}
+      {unavailable && (
+        <p className="th-note" role="status">
+          当前记录中未找到链接指定的题材。
+          {data.items.length + past.length > 0 && "可切换到已核题材。"}
         </p>
       )}
       <PastThemes items={extra} selected={selected} change={setChosen} />
@@ -454,26 +480,33 @@ export default function ReviewThemes({
   data,
   point,
   onStock,
+  initialTheme,
 }: Actions & {
   data?: ThemeData;
   point: Point;
+  initialTheme?: string;
 }) {
   const current = boundThemes(data, point);
   if (!current) return null;
-  if (current.state === "unknown") {
-    return (
-      <div className="review-panel-empty" role="status">
-        <Info size={18} aria-hidden />
-        {current.reason || "本档题材证据待核。"}
-      </div>
-    );
-  }
   return (
     <ThemePicker
-      key={[point.date, point.slot, point.snapshot_id, point.available_at].join(
-        "|",
-      )}
-      data={current}
+      key={[
+        point.date,
+        point.slot,
+        point.snapshot_id,
+        point.available_at,
+        initialTheme,
+      ].join("|")}
+      data={
+        current.state === "unknown"
+          ? {
+              ...current,
+              reason: current.reason || "本档题材证据待核。",
+              items: [],
+            }
+          : current
+      }
+      initialTheme={initialTheme}
       onStock={onStock}
     />
   );

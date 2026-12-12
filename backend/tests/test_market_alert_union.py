@@ -37,6 +37,7 @@ def test_list_union_sorts_before_truncating_without_mutating_manual(monkeypatch)
     assert result['items'][0]['source_kind'] == 'automatic_price_volume'
     assert result['total'] == 15 and result['today_total'] == 8 and result['history_total'] == 7
     assert result['rules_total'] == 6
+    assert result['enabled_rules'] == {'manual_line': 2, 'automatic_price_volume': 4}
     assert result['latest_check']['job_id'] == 'manual-check'
     assert result['latest_checks']['automatic_price_volume']['job_id'] == 'auto-check'
     assert calls == [(None, 1, 'all')]

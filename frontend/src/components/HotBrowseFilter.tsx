@@ -61,6 +61,14 @@ export function useHotBrowseFilter(
 
 type HotBrowseModel = ReturnType<typeof useHotBrowseFilter>;
 
+export function resetHotBrowse(model: HotBrowseModel) {
+  model.setEnabled(false);
+  model.setDraft({ ...defaultHotUniverse });
+  model.setApplied({ ...defaultHotUniverse });
+  model.setIncludeUnknown(false);
+  model.setMode("observed");
+}
+
 export default function HotBrowseFilter({
   model,
   onRefreshList,
@@ -87,16 +95,7 @@ export default function HotBrowseFilter({
           </small>
         </label>
         {model.enabled && (
-          <button
-            className="link"
-            onClick={() => {
-              model.setEnabled(false);
-              model.setDraft({ ...defaultHotUniverse });
-              model.setApplied({ ...defaultHotUniverse });
-              model.setIncludeUnknown(false);
-              model.setMode("observed");
-            }}
-          >
+          <button className="link" onClick={() => resetHotBrowse(model)}>
             <X size={12} />
             清空热点筛选
           </button>

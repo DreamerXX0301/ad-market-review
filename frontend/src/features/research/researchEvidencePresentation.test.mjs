@@ -563,3 +563,11 @@ assert.ok(
 console.log(
   "research v2 six sections, traceable evidence, unknown/source semantics, frozen chart handoff and v1 compatibility passed",
 );
+
+const sourcesForLookup = Array.from({length:18},(_,i)=>({evidence_id:"ref-"+(i+1),title:"记录",source:"测试",published_at_ms:i===10?1000:null}));
+for(const query of ["#11","证据 11","编号11","＃11","ref-11"]){
+ const selected=researchEvidencePage(sourcesForLookup,{query,page:4});
+ assert.equal(selected.total,1);
+ assert.equal(selected.rows[0].index,10);
+}
+assert.equal(researchEvidencePage(sourcesForLookup,{query:"#11",dateState:"undated"}).total,0);

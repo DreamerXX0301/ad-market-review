@@ -1,3 +1,5 @@
+import { inDesk } from "./features/desk/navigation";
+import DeskSession from "./features/desk/DeskSession";
 import {
   refreshTaskActivity,
   setTaskActivityReviewDate,
@@ -25,7 +27,10 @@ import { isCalendarDate } from "./components/marketDate";
 import { manualPoolPath } from "./features/core-observation/coreManualApi";
 import type { ManualPool } from "./features/core-observation/coreManualApi";
 import { ChartMarketDatesContext } from "./components/MarketDatePicker";
-import { intradayChartSelection } from "./components/intradayChartNavigation";
+import {
+  intradayChartSelection,
+  type IntradayReplayPoint,
+} from "./components/intradayChartNavigation";
 import {
   completedReviewDate,
   isIntradayReview,
@@ -43,6 +48,7 @@ import type { ChartEventBaseline, StockDrawerView } from "./components/Charts";
 import {
   stockSelectionForOpen,
   stepStockSelection,
+  selectStockNavigationItem,
   trackingEventBaseline,
 } from "./components/stockNavigation";
 import type {
@@ -58,6 +64,7 @@ const MarketOverview = lazyView(() =>
 const MarketPage = lazyView(() =>
   import("./features/market/Market").then((m) => ({ default: m.MarketPage })),
 );
+const DeskDragon = lazyView(() => import("./features/desk/DeskDragon"));
 const DragonTiger = lazyView(() => import("./features/market/DragonTiger"));
 const IntradayObservation = lazyView(
   () => import("./features/market/IntradayObservation"),
@@ -116,6 +123,7 @@ type SectorSelection = NonNullable<ReturnType<typeof globalSectorSelection>> & {
 type StockDetailSelection = StockSelection & {
   noonSnapshotId?: string;
   intradaySnapshotId?: string;
+  replayPoint?: IntradayReplayPoint;
   eventBaseline?: ChartEventBaseline;
   initialView?: StockDrawerView;
 };
@@ -148,10 +156,15 @@ function coreWorkspaceHash(day: string) {
   return day ? `#core-observation?date=${day}` : "#core-observation";
 }
 function readInitialTheme() {
+  const fallback =
+    typeof document !== "undefined" &&
+    document.documentElement?.dataset?.layout === "desk"
+      ? "light"
+      : "dark";
   try {
-    return localStorage.getItem("shixu-theme") || "dark";
+    return localStorage.getItem("shixu-theme") || fallback;
   } catch {
-    return "dark";
+    return fallback;
   }
 }
 function persistTheme(theme: string) {
@@ -648,7 +661,12 @@ export default function App() {
                 selection,
               );
               if (!chart) {
-                notify("该时点之前没有已发布收盘行情。", "error");
+                notify(
+                  selection?.retainObservation
+                    ? "缺少对应时点的快照或此前已发布的收盘行情。"
+                    : "该时点之前没有已发布收盘行情。",
+                  "error",
+                );
                 return;
               }
               setStock({
@@ -741,9 +759,10 @@ export default function App() {
             onStock={openStock}
           />
         );
-      case "dragon-tiger":
+      case "dragon-tiger": {
+        const Board = inDesk() ? DeskDragon : DragonTiger;
         return (
-          <DragonTiger
+          <Board
             date={date}
             latestDate={latestDate}
             prefetchDates={bootstrap.data?.market_dates}
@@ -751,6 +770,7 @@ export default function App() {
             onNavigate={navigate}
           />
         );
+      }
       case "topics":
         return <Topics onStock={openStock} onNavigate={navigate} />;
       case "strategy":
@@ -850,6 +870,7 @@ export default function App() {
       case "sources":
         return (
           <Sources
+            entry={context.sources}
             initialTab={context.sources?.tab === "ai" ? "ai" : "market"}
           />
         );
@@ -882,202 +903,236 @@ export default function App() {
     <ApiPageActivity.Provider value={!incrementBlocked}>
       <ChartMarketDatesContext.Provider value={dates}>
         <ToastContext.Provider value={notify}>
-          <AppShell
-            route={route}
-            marketHref={marketPageLink("market", pinnedDay)}
-            onNavigate={navigate}
-            date={date}
-            onDate={setDate}
-            onResetDate={resetDate}
-            today={today}
-            dateFixed={
-              dateChoice?.mode === "manual" ||
-              ((isIntradayReview(route) || route === "news-events") &&
-                dateChoice !== null)
-            }
-            datePublished={dates.includes(date)}
-            dates={shellDates}
-            dataDate={bootstrap.data?.data_date}
-            dataLoading={bootstrap.loading}
-            dataError={!!bootstrap.error}
+          <DeskSession
             theme={theme}
-            onTheme={() => setTheme((t) => (t === "dark" ? "light" : "dark"))}
-            onStock={openSearchedStock}
-            onSector={(row) => {
-              const next = globalSectorSelection(
-                row,
-                date,
-                latestDate,
-                marketRoutes.has(route),
-                today,
-              );
-              if (!next) {
-                notify("请先完成行情初始化，核验板块观察日期。", "error");
-                return;
-              }
-              setStock(null);
-              setSector(next);
+            dates={dates}
+            stockOpen={!!stock}
+            toggleTheme={() =>
+              setTheme((t) => (t === "dark" ? "light" : "dark"))
+            }
+            onChart={(id, day, nav) => {
+              if (dates.includes(day))
+                setStock(stockSelectionForOpen(id, nav, day));
             }}
+            onReplay={(id, selection) =>
+              setStock({
+                ...stockSelectionForOpen(id, undefined, selection.asOf),
+                ...selection,
+              })
+            }
+            closeChart={() => setStock(null)}
           >
-            <ReadonlyPreviewBanner
-              enabled={import.meta.env.VITE_READONLY_PREVIEW === "1"}
-            />
-            {bootstrap.data?.instance_label && (
-              <div className="readonly-preview-banner" role="status">
-                <strong>{bootstrap.data.instance_label}</strong>
-                <span>此环境可验证 AI 配置与会话，使用独立业务库。</span>
-              </div>
-            )}
-            {bootstrap.error && (
-              <ErrorBox
-                message={"本机 API 暂未就绪：" + bootstrap.error}
-                retry={bootstrap.reload}
+            <AppShell
+              route={route}
+              marketHref={marketPageLink("market", pinnedDay)}
+              onNavigate={navigate}
+              date={date}
+              onDate={setDate}
+              onResetDate={resetDate}
+              today={today}
+              dateFixed={
+                dateChoice?.mode === "manual" ||
+                ((isIntradayReview(route) || route === "news-events") &&
+                  dateChoice !== null)
+              }
+              datePublished={dates.includes(date)}
+              dates={shellDates}
+              dataDate={bootstrap.data?.data_date}
+              dataLoading={bootstrap.loading}
+              dataError={!!bootstrap.error}
+              version={bootstrap.data?.version}
+              instanceLabel={bootstrap.data?.instance_label}
+              theme={theme}
+              onTheme={() => setTheme((t) => (t === "dark" ? "light" : "dark"))}
+              onStock={openSearchedStock}
+              onSector={(row) => {
+                const next = globalSectorSelection(
+                  row,
+                  date,
+                  latestDate,
+                  marketRoutes.has(route),
+                  today,
+                );
+                if (!next) {
+                  notify("请先完成行情初始化，核验板块观察日期。", "error");
+                  return;
+                }
+                setStock(null);
+                setSector(next);
+              }}
+            >
+              <ReadonlyPreviewBanner
+                enabled={import.meta.env.VITE_READONLY_PREVIEW === "1"}
               />
-            )}{" "}
-            {visited.map((key) => (
-              <div className="workspace-page" key={key} hidden={key !== route}>
-                <ApiPageActivity.Provider
-                  value={key === route && visible && !incrementBlocked}
+              {bootstrap.data?.instance_label && (
+                <div className="readonly-preview-banner" role="status">
+                  <strong>{bootstrap.data.instance_label}</strong>
+                  <span>此环境可验证 AI 配置与会话，使用独立业务库。</span>
+                </div>
+              )}
+              {bootstrap.error && (
+                <ErrorBox
+                  message={"本机 API 暂未就绪：" + bootstrap.error}
+                  retry={bootstrap.reload}
+                />
+              )}{" "}
+              {visited.map((key) => (
+                <div
+                  className="workspace-page"
+                  key={key}
+                  hidden={key !== route}
                 >
-                  <MarketPrefetchContext.Provider
-                    value={key === route ? marketPrefetch : null}
+                  <ApiPageActivity.Provider
+                    value={key === route && visible && !incrementBlocked}
                   >
-                    <WorkspacePageVisibility.Provider value={key === route}>
-                      <RetainedPage active={key === route}>
-                        {page(key)}
-                      </RetainedPage>
-                    </WorkspacePageVisibility.Provider>
-                  </MarketPrefetchContext.Provider>
-                </ApiPageActivity.Provider>
-              </div>
-            ))}
-          </AppShell>
-          {sector &&
-            (sector.topic.noon_members_snapshot_id ? (
-              <NoonSectorDialog
-                key={`${sector.topic.noon_members_snapshot_id}:${sector.topic.topic_code}`}
-                topic={sector.topic}
-                snapshotId={sector.topic.noon_members_snapshot_id}
-                initialView={sector.view}
-                onClose={() => setSector(null)}
-                closeChartDate={noonSectorPublishedClose || undefined}
-                onStock={(id, asOf) => {
-                  setStock(
-                    noonSectorPublishedClose
-                      ? stockSelectionForOpen(
-                          id,
-                          undefined,
-                          noonSectorPublishedClose,
-                        )
-                      : {
-                          id,
-                          asOf,
-                          noonSnapshotId: sector.topic.noon_members_snapshot_id,
-                        },
-                  );
-                }}
-              />
-            ) : sector.view === "chart" ? (
-              <SectorChartDialog
-                topic={{
-                  topicCode: sector.topic.topic_code,
-                  name: sector.topic.name,
-                  proxy: false,
-                  notice:
+                    <MarketPrefetchContext.Provider
+                      value={key === route ? marketPrefetch : null}
+                    >
+                      <WorkspacePageVisibility.Provider value={key === route}>
+                        <RetainedPage active={key === route}>
+                          {page(key)}
+                        </RetainedPage>
+                      </WorkspacePageVisibility.Provider>
+                    </MarketPrefetchContext.Provider>
+                  </ApiPageActivity.Provider>
+                </div>
+              ))}
+            </AppShell>
+            {sector &&
+              (sector.topic.noon_members_snapshot_id ? (
+                <NoonSectorDialog
+                  key={`${sector.topic.noon_members_snapshot_id}:${sector.topic.topic_code}`}
+                  topic={sector.topic}
+                  snapshotId={sector.topic.noon_members_snapshot_id}
+                  initialView={sector.view}
+                  onClose={() => setSector(null)}
+                  closeChartDate={noonSectorPublishedClose || undefined}
+                  onStock={(id, asOf) => {
+                    setStock(
+                      noonSectorPublishedClose
+                        ? stockSelectionForOpen(
+                            id,
+                            undefined,
+                            noonSectorPublishedClose,
+                          )
+                        : {
+                            id,
+                            asOf,
+                            noonSnapshotId:
+                              sector.topic.noon_members_snapshot_id,
+                          },
+                    );
+                  }}
+                />
+              ) : sector.view === "chart" ? (
+                <SectorChartDialog
+                  topic={{
+                    topicCode: sector.topic.topic_code,
+                    name: sector.topic.name,
+                    proxy: false,
+                    notice:
+                      sector.topic.noon_scope_notice ||
+                      `当前目录中的${sector.topic.kind === "industry" ? "行业" : "概念"}板块；历史成分需单独核验`,
+                  }}
+                  date={sector.date}
+                  pendingCloseDay={sector.pendingCloseDay}
+                  onClose={() => setSector(null)}
+                  onMembers={(chartDate) =>
+                    setSector({ ...sector, date: chartDate, view: "members" })
+                  }
+                />
+              ) : (
+                <SectorMembersDialog
+                  topic={sector.topic}
+                  date={sector.date}
+                  businessDate={latestDate}
+                  publishedDates={dates.length ? dates : undefined}
+                  contextNotice={
                     sector.topic.noon_scope_notice ||
-                    `当前目录中的${sector.topic.kind === "industry" ? "行业" : "概念"}板块；历史成分需单独核验`,
-                }}
-                date={sector.date}
-                pendingCloseDay={sector.pendingCloseDay}
-                onClose={() => setSector(null)}
-                onMembers={(chartDate) =>
-                  setSector({ ...sector, date: chartDate, view: "members" })
-                }
-              />
-            ) : (
-              <SectorMembersDialog
-                topic={sector.topic}
-                date={sector.date}
-                businessDate={latestDate}
-                publishedDates={dates.length ? dates : undefined}
-                contextNotice={
-                  sector.topic.noon_scope_notice ||
-                  (sector.pendingCloseDay &&
-                  sector.pendingCloseDay !== sector.date
-                    ? `从 ${sector.pendingCloseDay} 的盘面打开。下方单独标明成员采集日和已发布行情日。`
-                    : undefined)
-                }
-                initialScope={
-                  !sector.topic.noon_snapshot_date && sector.date === latestDate
-                    ? "latest"
-                    : "historical"
-                }
-                onClose={() => setSector(null)}
-                onChart={(asOf) =>
-                  setSector({
-                    ...sector,
-                    date:
-                      sector.topic.noon_chart_as_of &&
-                      (asOf || sector.date) > sector.topic.noon_chart_as_of
-                        ? sector.topic.noon_chart_as_of
-                        : asOf || sector.date,
-                    view: "chart",
-                  })
-                }
-                onStock={(id, quoteDate, navigation) =>
-                  setStock(
-                    stockSelectionForOpen(
-                      id,
-                      navigation,
-                      sector.topic.noon_chart_as_of &&
-                        quoteDate > sector.topic.noon_chart_as_of
-                        ? sector.topic.noon_chart_as_of
-                        : quoteDate,
-                    ),
+                    (sector.pendingCloseDay &&
+                    sector.pendingCloseDay !== sector.date
+                      ? `从 ${sector.pendingCloseDay} 的盘面打开。下方单独标明成员采集日和已发布行情日。`
+                      : undefined)
+                  }
+                  initialScope={
+                    !sector.topic.noon_snapshot_date &&
+                    sector.date === latestDate
+                      ? "latest"
+                      : "historical"
+                  }
+                  onClose={() => setSector(null)}
+                  onChart={(asOf) =>
+                    setSector({
+                      ...sector,
+                      date:
+                        sector.topic.noon_chart_as_of &&
+                        (asOf || sector.date) > sector.topic.noon_chart_as_of
+                          ? sector.topic.noon_chart_as_of
+                          : asOf || sector.date,
+                      view: "chart",
+                    })
+                  }
+                  onStock={(id, quoteDate, navigation) =>
+                    setStock(
+                      stockSelectionForOpen(
+                        id,
+                        navigation,
+                        sector.topic.noon_chart_as_of &&
+                          quoteDate > sector.topic.noon_chart_as_of
+                          ? sector.topic.noon_chart_as_of
+                          : quoteDate,
+                      ),
+                    )
+                  }
+                />
+              ))}
+            {stock && (
+              <StockDrawer
+                id={stock.id}
+                asOf={stock.asOf}
+                latestMarketDate={latestDate}
+                noonSnapshotId={stock.noonSnapshotId}
+                intradaySnapshotId={stock.intradaySnapshotId}
+                replayPoint={stock.replayPoint}
+                eventBaseline={stock.eventBaseline}
+                navigation={stock.navigation}
+                initialChartTool={stock.initialChartTool}
+                initialView={stock.initialView}
+                onStep={(direction) =>
+                  setStock((current) =>
+                    current ? stepStockSelection(current, direction) : null,
                   )
                 }
+                onSelectFromGroup={(id) =>
+                  setStock((current) =>
+                    current ? selectStockNavigationItem(current, id) : null,
+                  )
+                }
+                onClose={() => setStock(null)}
+                onResearch={(id, name, view) => {
+                  const originHash = location.hash || "#market";
+                  setResearchEntry((last) => ({
+                    visit: (last?.visit ?? 0) + 1,
+                    instrumentId: id,
+                    name,
+                    label: stock.navigation?.label || routeTitles[route],
+                    observationDate:
+                      stock.navigation?.observationDate ||
+                      (marketRoutes.has(route) ? date : stock.navigation?.asOf),
+                    chartDate: view.date,
+                    route,
+                    hash: originHash,
+                    dateChoice,
+                    stock: { ...stock, initialView: view },
+                    sector,
+                  }));
+                  setSector(null);
+                  setStock(null);
+                  navigate("research");
+                }}
               />
-            ))}
-          {stock && (
-            <StockDrawer
-              id={stock.id}
-              asOf={stock.asOf}
-              latestMarketDate={latestDate}
-              noonSnapshotId={stock.noonSnapshotId}
-              intradaySnapshotId={stock.intradaySnapshotId}
-              eventBaseline={stock.eventBaseline}
-              navigation={stock.navigation}
-              initialChartTool={stock.initialChartTool}
-              initialView={stock.initialView}
-              onStep={(direction) =>
-                setStock((current) =>
-                  current ? stepStockSelection(current, direction) : null,
-                )
-              }
-              onClose={() => setStock(null)}
-              onResearch={(id, name, view) => {
-                const originHash = location.hash || "#market";
-                setResearchEntry((last) => ({
-                  visit: (last?.visit ?? 0) + 1,
-                  instrumentId: id,
-                  name,
-                  label: stock.navigation?.label || routeTitles[route],
-                  observationDate:
-                    stock.navigation?.observationDate ||
-                    (marketRoutes.has(route) ? date : stock.navigation?.asOf),
-                  chartDate: view.date,
-                  route,
-                  hash: originHash,
-                  dateChoice,
-                  stock: { ...stock, initialView: view },
-                  sector,
-                }));
-                setSector(null);
-                setStock(null);
-                navigate("research");
-              }}
-            />
-          )}
+            )}
+          </DeskSession>
           <IncrementProgressDialog
             onBlockedChange={setIncrementBlocked}
             onAuctionFinished={(task) => {

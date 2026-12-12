@@ -469,6 +469,16 @@ def test_automation_creates_only_during_eight_verified_windows(tmp_path, monkeyp
     automation = '/api/v1/market/intraday/automation'
     config = api.get(automation).json()
     assert config['enabled'] is False
+    assert config['calendar_receipt'] == {'today': DAY, 'state': 'unknown'}
+    for override, state in [({'date': PRIOR}, 'previous'), ({'state': 'checking'}, 'checking'),
+                            ({'state': 'failed'}, 'failed'), ({'days': [PRIOR]}, 'unknown'),
+                            ({'days': [PRIOR, '2026-10-29']}, 'non_trading'),
+                            ({'source_sha256': 'bad'}, 'unknown'), ({}, 'trading')]:
+        with core.connect() as connection:
+            automatic_tasks._save(connection, service.AUTOMATION_CALENDAR_KEY, {**receipt, **override})
+        proof = api.get(automation).json()['calendar_receipt']
+        assert proof['state'] == state and 'days' not in proof and 'source_sha256' not in proof
+    assert not requests
     assert [slot['start'] for slot in config['slots']] == [
         '09:35', '09:45', '10:00', '10:30', '11:00', '13:30', '14:00', '14:30',
     ]

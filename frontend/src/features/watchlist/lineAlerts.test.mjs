@@ -606,6 +606,8 @@ const hotBrowseURL = await compile("../../components/HotBrowseFilter.tsx", {
   ),
 });
 const watchURL = await compile("./Watchlist.tsx", {
+  "../desk/navigation":encoded("export function inDesk(){return false}"),
+  "../desk/DeskWatch":encoded("export default function DeskWatch(){throw Error('unexpected desk view')}"),
   "./lineAlertPresentation": helpersURL,
   "./lineAlertFiltering": filteringURL,
   "./lineAlertNotification": encoded(

@@ -1,16 +1,13 @@
 import assert from "node:assert/strict";
-import { createRequire } from "node:module";
-import { pathToFileURL } from "node:url";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { build } from "vite";
 
-const require = createRequire(import.meta.url);
 const result = await build({
   configFile: false,
   root: new URL("../../../", import.meta.url).pathname,
   logLevel: "silent",
-  build: {
+  build: { rolldownOptions: { output: { codeSplitting: false } },
     write: false,
     ssr: new URL("./IntradayObservation.tsx", import.meta.url).pathname,
     minify: false,
@@ -21,7 +18,7 @@ const entry = result.output.find(
 );
 const code = entry.code.replace(
   /from "([^".][^"]*)"/g,
-  (_, id) => `from ${JSON.stringify(pathToFileURL(require.resolve(id)).href)}`,
+  (_, id) => `from ${JSON.stringify(import.meta.resolve(id))}`,
 );
 const {
   BriefCard,

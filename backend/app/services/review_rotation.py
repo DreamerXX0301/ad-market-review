@@ -23,45 +23,6 @@ LABELS = {
 }
 
 
-def _close(frame, body):
-    point = body['point']
-    source = body['source']
-    binding = source['close']
-    day = point['date']
-    known = sources.local_time(point['available_at'])
-    return (frame['version'] == archive.VERSION and frame['ordinal'] == sources.SLOTS.index('close')
-            and frame['slot'] == point['slot'] == binding['slot'] == 'close'
-            and day == frame['trade_date'] == binding['date'] == known.date().isoformat()
-            and point['snapshot_id'] == frame['source_id'] == binding['snapshot_id']
-            and point['available_at'] == frame['available_at']
-            and sources.local_time(point['observed_at']) == sources.closing(day) <= known
-            and source['sql_sha256'] == frame['source_sha256']
-            and source['sha256'] == binding['content_sha256'] and shortlist._covered(body))
-
-
-def _previous(conn, body):
-    """Use the exact tracking ranking without computing yesterday's unrelated UI sections."""
-    row, _ = shortlist._previous_close(conn, body, body['point'])
-    if row is None:
-        return None
-    prior, point = archive._frame_point(row)
-    if not _close(row, prior):
-        return None
-    current = shortlist._rows(conn, row)
-    if prior['coverage'].get('tracked', len(current)) != len(current):
-        return None
-    history = shortlist._history(conn, row, prior, point, current, {})
-    old, signals = shortlist._previous_close(conn, prior, point)
-
-    @lru_cache(maxsize=archive.MAX_HISTORY)
-    def lookup(*identity):
-        return shortlist._bound_frame(conn, *identity)
-
-    selected = shortlist._tracking_rows(conn, current, history, old, signals, point, lookup)
-    keys = [entry['item']['topic']['key'] for entry in selected]
-    return row, prior, current, keys, history
-
-
 def _independent(item):
     return set(item['observation']['independent'])
 
@@ -395,17 +356,18 @@ def _result(state, reason, *, items=(), previous=None):
     return {'state': state, 'reason': reason, 'previous_date': previous, 'items': list(items)}
 
 
-def _project(conn, frame, body, tracking, selected_close):
-    if not frame or not body or not _close(frame, body):
+def _project(conn, frame, body, tracking, selected_close, previous_ranking):
+    if not frame or not body or not shortlist.verified_close(frame, body):
         return _result('unknown', '缺少指定日可核验的 V2 正式收盘量价。')
     point = body['point']
     notes = set()
     try:
-        prior = _previous(conn, body)
+        prior = previous_ranking() if previous_ranking else shortlist.prior_ranking(conn, body)
     except INVALID:
         prior = None
     if prior:
-        row, earlier, old_rows, old_keys, history = prior
+        row, earlier, old_rows, history = prior.frame, prior.body, prior.current, prior.history
+        old_keys = [entry['item']['topic']['key'] for entry in prior.selected]
     else:
         old_keys = []
         notes.add('严格前一交易日的同口径收盘原档待核，未作跨日判断。')
@@ -499,8 +461,8 @@ def _project(conn, frame, body, tracking, selected_close):
     return _result(state, reason, items=examples, previous=earlier['point']['date'] if prior else None)
 
 
-def build(conn, frame, body, tracking, selected_close=None) -> dict:
+def build(conn, frame, body, tracking, selected_close=None, previous_ranking=None) -> dict:
     try:
-        return _project(conn, frame, body, tracking, selected_close)
+        return _project(conn, frame, body, tracking, selected_close, previous_ranking)
     except INVALID:
         return _result('unknown', 'V2 原档身份、可知时点或来源证据无法核验。')

@@ -83,7 +83,10 @@ def run_round(client, monkeypatch, opt_in=True, answer=ANSWER, provider='openai'
         assert ai_full_market_review.PROMPT in system
         for term in ('先复核昨日', '最强反证', '可留空', '低位补涨', '滞后补跌', '否定条件', '待核',
                      '分档首次可见不等于首封', '固定昨日后排', '首板前三个交易日已封过的再起单列', '同支与跨支',
-                     '固定分歧日名单', '追平不算突破', '双向扣重', '两个相邻收盘', '不判新周期'):
+                     '固定分歧日名单', '追平不算突破', '双向扣重', '两个相邻收盘', '不判新周期',
+                     '固定昨收封板名单', '原股再封与同支晋级', '昨日未跌今转跌', '不能据此预测退潮',
+                     '同批晋二、晋三', '两日查重不能替代补涨核验', '只核到原股就不推断题材延续',
+                     '首见先后不能证明带动', '分歧日下跌组', '前收不可比就留空', '上涨未收复', '守住与再失'):
             assert term in system
         assert (forecast.PROMPT in system) == opt_in
         output = next(json.loads(row['output']) for row in payload if row.get('type') == 'function_call_output')

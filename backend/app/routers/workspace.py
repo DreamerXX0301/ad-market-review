@@ -9,8 +9,13 @@ from app.services import workspace_deletion, workspace_purge
 router=APIRouter(prefix='/api/v1',tags=['workspace'])
 
 @router.get('/topic-members')
-def topic_members_query(topic_ids:list[str]=Query(...,min_length=1,max_length=20),match:str='any',query:str='',sort_by:str='change_pct',sort_order:str='desc',boards:list[str]|None=Query(None,max_length=4)):
-    return membership_service.list_members(topic_ids,match,query,sort_by,sort_order,boards=boards)
+def topic_members_query(topic_ids:list[str]=Query(...,min_length=1,max_length=20),match:str='any',query:str='',sort_by:str='change_pct',sort_order:str='desc',boards:list[str]|None=Query(None,max_length=4),
+                        limit:int|None=Query(None,ge=1,le=100),offset:int=Query(0,ge=0)):
+    return membership_service.list_members(topic_ids,match,query,sort_by,sort_order,boards=boards,limit=limit,offset=offset)
+
+@router.post('/topic-members/association-preview')
+def topic_members_preview(payload:dict=Body(...)):
+    return membership_service.associate(payload,preview=True)
 
 @router.post('/topic-members/associate')
 def topic_members_associate(payload:dict=Body(...)):
@@ -47,7 +52,7 @@ def topics_initialize(payload:dict=Body(default={})):
 def topic_market_metrics(as_of: str | None = Query(None, min_length=10, max_length=10),
                          range_start: str | None = Query(None, min_length=10, max_length=10),
                          snapshot_id: str | None = Query(None, min_length=1, max_length=200),
-                         view: str = Query('full', pattern='^(day|full)$'),
+                         view: str = Query('full', pattern='^(day|7d|full)$'),
                          revision: str | None = Query(None, pattern='^[a-f0-9]{64}$')):
     from app.services.topic_market_metrics import read_topic_market_metrics
     return JSONResponse(read_topic_market_metrics(as_of, range_start, snapshot_id, view=view, revision=revision))
@@ -105,8 +110,8 @@ def tracking_remove(round_id:str,payload:dict=Body(default={})):return tracking.
 @router.delete('/strategies/{strategy_id}/ignores/{instrument_id}')
 def tracking_ignore_release(strategy_id:str,instrument_id:str):return tracking.release_ignore(strategy_id,instrument_id)
 @router.get('/tracking-events')
-def tracking_events(strategy_id:str|None=None,event_type:str|None=None,business_date:str|None=None,limit:int=Query(100,ge=1,le=1000),view:str=Query('full',pattern='^(full|browse)$')):
-    result=tracking.list_events(strategy_id,event_type,business_date,limit,view)
+def tracking_events(strategy_id:str|None=None,event_type:str|None=None,business_date:str|None=None,limit:int=Query(100,ge=1,le=1000),view:str=Query('full',pattern='^(full|browse)$'), offset:int=Query(0,ge=0,le=2147483647)):
+    result=tracking.list_events(strategy_id,event_type,business_date,limit,view,offset=offset)
     return JSONResponse(result) if view=='browse' else result
 
 @router.get('/sector-strategy-fields')
@@ -140,7 +145,7 @@ def sector_strategy_runs(strategy_id:str|None=None,limit:int=Query(50,ge=1,le=20
 def sector_strategy_run_get(run_id:str,decision:str|None=None,view:str=Query('full',pattern='^(full|browse)$')):
     return JSONResponse(sector_strategies.get_run(run_id,decision,view=view))
 @router.get('/sector-tracking-rounds')
-def sector_tracking_list(strategy_id:str|None=None,status:str='tracking',triggered_only:bool=False):return sector_tracking.list_tracking(strategy_id,status,triggered_only)
+def sector_tracking_list(strategy_id:str|None=None,status:str='tracking',triggered_only:bool=False,compact:bool=False):return JSONResponse(sector_tracking.list_tracking(strategy_id,status,triggered_only,compact=compact))
 @router.post('/sector-tracking-rounds')
 def sector_tracking_add(payload:dict=Body(...)):return sector_tracking.add_tracking(payload)
 @router.post('/sector-tracking-rounds/review')
@@ -156,7 +161,7 @@ def sector_tracking_members(round_id:str,as_of:str|None=None,membership_scope:st
 @router.get('/sectors/{topic_code}/members')
 def sector_members(topic_code:str,as_of:str|None=None,membership_scope:str='latest'):return sector_tracking.sector_members(topic_code,as_of,membership_scope)
 @router.get('/sector-tracking-events')
-def sector_tracking_events(strategy_id:str|None=None,event_type:str|None=None,business_date:str|None=None,limit:int=Query(100,ge=1,le=1000)):return sector_tracking.list_events(strategy_id,event_type,business_date,limit)
+def sector_tracking_events(strategy_id:str|None=None,event_type:str|None=None,business_date:str|None=None,limit:int=Query(100,ge=1,le=1000),offset:int=Query(0,ge=0,le=2147483647)):return sector_tracking.list_events(strategy_id,event_type,business_date,limit,offset=offset)
 
 
 @router.get('/strategies/{strategy_id}/purge-preview')

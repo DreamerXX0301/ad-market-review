@@ -1,0 +1,277 @@
+:root[data-layout="desk"] .modal:has(> .modal-body.desk-time-sheet) {
+  width: min(1560px, 96vw);
+  max-width: 100%;
+  max-height: min(95dvh, calc(100dvh - 24px));
+}
+:root[data-layout="desk"] .modal > .modal-body.desk-time-sheet {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  min-height: 0;
+  padding: 0;
+  gap: 0;
+}
+:root[data-layout="desk"] .modal > .desk-time-sheet > .dialognav {
+  display: flex;
+  flex: none;
+  overflow-x: auto;
+  flex-wrap: nowrap;
+  padding: 12px var(--inset);
+  gap: 6px;
+  scrollbar-width: thin;
+  border-bottom: 1px solid var(--border-soft);
+}
+:root[data-layout="desk"] .modal > .desk-time-sheet > .dialognav button {
+  flex: none;
+  white-space: nowrap;
+}
+:root[data-layout="desk"]
+  .modal
+  > .desk-time-sheet
+  > .stack[data-time-section] {
+  display: block;
+  overflow: auto;
+  overscroll-behavior: contain;
+  min-height: 0;
+  flex: 1 1 auto;
+  padding: 16px var(--inset);
+}
+:root[data-layout="desk"] .desk-time-sheet > .stack[data-time-section] > * + * {
+  margin-top: 14px;
+}
+:root[data-layout="desk"] .modal > .desk-time-sheet > .dfoot.ui-actions {
+  position: static;
+  margin: 0;
+  padding: 10px var(--inset);
+  flex: none;
+  border-top: 1px solid var(--border-soft);
+}
+:root[data-layout="desk"] .modal > .desk-time-sheet > .dfoot.ui-actions::after {
+  display: none;
+}
+.seal-board {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 12px;
+}
+.seal-board .seal-controls,
+.seal-controls > div,
+.seal-board .seal-line {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+:root[data-layout="desk"]
+  .ui-view
+  .seal-board
+  .seal-controls
+  button[aria-pressed="true"].btn {
+  background: var(--sun-soft);
+  color: var(--sun-ink);
+  border-color: transparent;
+}
+.seal-board .seal-level {
+  overflow: hidden;
+  border: 1px solid var(--border-soft);
+  border-radius: var(--radius, 12px);
+  background: var(--surface);
+}
+.seal-board .seal-level.cards {
+  display: grid;
+  grid-template-columns: 102px minmax(0, 1fr);
+}
+.seal-board .seal-members {
+  min-width: 0;
+  container-type: inline-size;
+}
+:root[data-layout="desk"] .ui-view .seal-level-toggle {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  white-space: nowrap;
+  width: 100%;
+  min-height: 40px;
+  padding: 8px 16px;
+  background: var(--surface-alt, var(--bg));
+  color: var(--text);
+  height: auto;
+  border: none;
+  border-radius: 0;
+  cursor: pointer;
+  text-align: left;
+  font-size: 14px;
+}
+.seal-board .seal-level-toggle > b {
+  font-size: 16px;
+}
+.seal-board .seal-level-toggle > span {
+  color: var(--muted);
+  font-size: 13px;
+}
+.seal-board .seal-level-toggle svg {
+  margin-left: auto;
+  color: var(--dim);
+}
+.seal-board .seal-level-toggle[aria-expanded="true"] svg {
+  transform: rotate(180deg);
+}
+:root[data-layout="desk"] .ui-view .seal-level-toggle:hover {
+  color: var(--sun-ink);
+  background: var(--sun-soft);
+}
+:root[data-layout="desk"] .ui-view .seal-level.cards .seal-level-toggle {
+  flex-direction: column;
+  gap: 7px;
+  align-items: flex-start;
+  padding: 18px;
+}
+.seal-board .seal-level.cards .seal-level-toggle svg {
+  margin-left: 0;
+}
+.seal-board .seal-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(290px, 100%), 1fr));
+  gap: 0;
+  background: var(--surface);
+}
+.seal-grid article {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+  padding: 12px 16px;
+  background: var(--surface);
+  box-shadow:
+    1px 0 var(--border-soft),
+    0 1px var(--border-soft);
+}
+/* Single-stock tiers use the middle of the row for tags instead of
+   stretching two tiny text blocks to opposite ends of the screen. */
+@container (min-width:640px) {
+  .seal-grid article:only-child {
+    display: grid;
+    grid-template-columns: minmax(140px, 1fr) minmax(195px, 2fr) minmax(
+        128px,
+        1fr
+      );
+    grid-template-rows: 1fr 1fr;
+    align-items: center;
+    column-gap: 16px;
+    row-gap: 4px;
+  }
+  .seal-grid article:only-child > .seal-line {
+    display: contents;
+  }
+  .seal-grid article:only-child > .seal-line > .s-name {
+    grid-area: 1/1;
+    justify-self: start;
+    text-align: left;
+  }
+  .seal-grid article:only-child > .seal-line > .seal-prices {
+    grid-area: 1/3;
+    justify-self: end;
+  }
+  .seal-grid article:only-child > :not(.seal-line) {
+    grid-area: 1/2/3/3;
+  }
+  .seal-grid article:only-child > .seal-extra > :first-child {
+    grid-area: 2/1;
+  }
+  .seal-grid article:only-child > .seal-extra > :last-child {
+    grid-area: 2/3;
+    justify-self: end;
+  }
+}
+.seal-grid article:hover {
+  background: var(--surface-alt, var(--bg));
+}
+:root[data-layout="desk"] .ui-view .seal-grid article .related-tags {
+  display: flex;
+  max-width: 100%;
+}
+:root[data-layout="desk"] .ui-view .seal-grid article .s-name {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  min-height: 0;
+}
+.seal-board .seal-prices,
+.seal-board .seal-extra {
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.seal-board .seal-prices {
+  display: flex;
+  gap: 8px;
+  font-size: 14px;
+}
+.seal-board .seal-extra {
+  font-size: 12px;
+  color: var(--muted);
+  margin-top: auto;
+}
+:root[data-layout="desk"] .ui-view .seal-board .tablebox.seal-table table {
+  table-layout: fixed;
+  min-width: 920px;
+  width: 100%;
+}
+.seal-table col:nth-child(1) {
+  width: 16%;
+}
+.seal-table col:nth-child(2) {
+  width: 32%;
+}
+.seal-table col:nth-child(3) {
+  width: 13%;
+}
+.seal-table col:nth-child(4) {
+  width: 12%;
+}
+.seal-table col:nth-child(5) {
+  width: 15%;
+}
+.seal-table col:nth-child(6) {
+  width: 12%;
+}
+:root[data-layout="desk"] .ui-view .seal-table :is(td, th) {
+  padding-inline: 11px;
+}
+:root[data-layout="desk"] .ui-view .seal-table :is(td, th):nth-child(-n + 2) {
+  text-align: left;
+}
+:root[data-layout="desk"] .ui-view .seal-table td > .related-tags {
+  width: 100%;
+  max-width: none;
+}
+@media (max-width: 760px) {
+  .seal-board .seal-level.cards {
+    display: block;
+  }
+  :root[data-layout="desk"] .ui-view .seal-level.cards .seal-level-toggle {
+    flex-direction: row;
+    align-items: center;
+    padding: 10px 14px;
+  }
+  .seal-board .seal-level.cards .seal-level-toggle svg {
+    margin-left: auto;
+  }
+  .seal-board .seal-controls > div[role="group"]:not(.seg) {
+    width: 100%;
+    justify-content: flex-start;
+    gap: 5px;
+  }
+  :root[data-layout="desk"] .ui-view .seal-board .seal-controls button.btn {
+    font-size: 12px;
+    padding-inline: 7px;
+  }
+  :root[data-layout="desk"] .modal > .desk-time-sheet > .dfoot.ui-actions {
+    gap: 6px;
+  }
+  :root[data-layout="desk"] .desk-time-sheet > .dfoot.ui-actions button.btn {
+    font-size: 12px;
+    padding-inline: 8px;
+  }
+}

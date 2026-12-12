@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState } from "react";
-import { ArrowLeft, BookOpen, FileText, Play, RefreshCw } from "lucide-react";
-import { api, list, post, useApi } from "../../lib/api";
+import { ArrowLeft, Play, RefreshCw } from "lucide-react";
+import DeskResearch from "../desk/DeskResearch";
+import { inDesk } from "../desk/navigation";
+import { api, list, post, useApi, usePageActive } from "../../lib/api";
 import type { Row } from "../../lib/api";
 import { dateTime, textValue, label } from "../../lib/format";
 import {
@@ -80,7 +82,7 @@ export type ResearchOrigin = {
   chartDate?: string;
 };
 
-export default function Research({
+function useResearch({
   origin,
   onReturn,
   onStock,
@@ -98,6 +100,7 @@ export default function Research({
     [taskId, setTaskId] = useState(""),
     [taskSnapshot, setTaskSnapshot] = useState<Row | null>(null),
     [material, setMaterial] = useState<Row | null>(null);
+  const visible = usePageActive();
   const history = useApi<Row>("/research/jobs");
   const task = useApi<Row>(taskId ? `/tasks/${taskId}` : null);
   const toast = useToast();
@@ -127,6 +130,7 @@ export default function Research({
     };
   }, []);
   useEffect(() => {
+    if (!visible) return;
     const binding = activeTask.current;
     if (
       !binding ||
@@ -153,7 +157,6 @@ export default function Research({
     }
     if (["completed", "succeeded", "partial"].includes(task.data.status)) {
       if (task.data.report_available === false) {
-        setReport(null);
         setError("研究记录暂不可用，请选择标的后手动运行研究");
       } else {
         const completed = task.data.result || task.data.report;
@@ -189,7 +192,7 @@ export default function Research({
           : "研究任务已取消，已发布行情保持原状",
       );
     }
-  }, [task.data, taskId, task.error, task.loading]);
+  }, [visible, task.data, taskId, task.error, task.loading]);
   async function run() {
     const symbol = selectedRef.current?.instrument_id;
     if (!symbol) return;
@@ -200,7 +203,7 @@ export default function Research({
     setMaterial(null);
     setBusy(true);
     setError("");
-    setReport(null);
+    // A failed refresh leaves the prior report readable.
     try {
       const r = await post("/research/jobs", {
         instrument_id: symbol,
@@ -236,29 +239,81 @@ export default function Research({
       }
     }
   }
-  async function load(id: string) {
+  async function load(id: string, expected?: { id: string; day: string }) {
     const requestGeneration = ++generation.current;
     activeTask.current = null;
     setTaskId("");
     setTaskSnapshot(null);
-    setReport(null);
     setMaterial(null);
     setError("");
     setBusy(true);
     try {
       const loaded = await api(`/research/jobs/${id}`);
       if (requestGeneration !== generation.current) return;
+      if (id !== loaded.report_id && id !== loaded.job_id)
+        throw new Error("报告与选中记录不一致，请刷新历史。");
+      if (
+        expected &&
+        (expected.id !== loaded.instrument?.instrument_id ||
+          expected.day !== loaded.data_cutoff)
+      )
+        throw new Error("研究报告的标的或日期与问题出处不符，已保留原选择。");
       setReport(loaded);
+      history.reload();
       if (loaded.instrument) {
         selectedRef.current = loaded.instrument;
         setSelected(loaded.instrument);
       }
+      return loaded as Row;
     } catch (e: any) {
       if (requestGeneration === generation.current) setError(e.message);
     } finally {
       if (requestGeneration === generation.current) setBusy(false);
     }
   }
+  return {
+    origin,
+    onReturn,
+    onStock,
+    selected,
+    setSelected,
+    report,
+    busy,
+    error,
+    taskId,
+    taskSnapshot,
+    material,
+    setMaterial,
+    history,
+    task,
+    selectInstrument,
+    run,
+    load,
+  };
+}
+export type ResearchModel = ReturnType<typeof useResearch>;
+export default function Research(props: Parameters<typeof useResearch>[0]) {
+  const m = useResearch(props);
+  if (inDesk()) return <DeskResearch model={m} />;
+  const {
+    origin,
+    onReturn,
+    onStock,
+    selected,
+    setSelected,
+    report,
+    busy,
+    error,
+    taskId,
+    taskSnapshot,
+    material,
+    setMaterial,
+    history,
+    task,
+    selectInstrument,
+    run,
+    load,
+  } = m;
   const marketPreview = selected && (
     <Panel
       title={selected.name + " · 日、周、月行情"}

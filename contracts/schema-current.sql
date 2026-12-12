@@ -60,6 +60,7 @@
 -- 057_review_ledger.sql sha256=2c2386a8d05f80515e6e969682b57399fc5e9d33701ac452d8d8ddcf6e18336c
 -- 058_review_ai_forecast.sql sha256=cb227dcce26c51603d79d2e3828fa1ef1997a63c2ac98c4ba58a69a8277d8708
 -- 059_workbench_read_indexes.sql sha256=e4bbe9b6b2f5549a2a5b62dff10e8bacdb7d538d5849324a9e8632f9879a2604
+-- 060_core_observation_cadence.sql sha256=84c43c7eb629574d008cbbc713c4e4daa4cf0ef5be03540d8742a4d0060abc43
 PRAGMA foreign_keys=ON;
 PRAGMA recursive_triggers=ON;
 BEGIN IMMEDIATE;
@@ -268,6 +269,16 @@ CREATE TABLE core_manual_auction_scope (
         AND length(CAST(scope_json AS BLOB))<=1048576)
 ) STRICT;
 
+CREATE TABLE core_manual_hot_snapshot (
+    roster_id TEXT PRIMARY KEY CHECK(length(roster_id)=64),
+    trade_date TEXT NOT NULL CHECK(date(trade_date,'+0 days') IS trade_date),
+    sampling_revision INTEGER NOT NULL REFERENCES core_manual_sampling_policy(sampling_revision),
+    input_sha256 TEXT NOT NULL CHECK(length(input_sha256)=64),
+    recorded_at_ms INTEGER NOT NULL CHECK(recorded_at_ms>0),
+    payload_json TEXT NOT NULL CHECK(json_valid(payload_json) AND length(CAST(payload_json AS BLOB))<=131072),
+    UNIQUE(trade_date,sampling_revision,input_sha256)
+) STRICT;
+
 CREATE TABLE core_manual_pool_revision (
     revision INTEGER PRIMARY KEY CHECK(revision>0),
     recorded_at_ms INTEGER NOT NULL CHECK(recorded_at_ms>0),
@@ -275,6 +286,12 @@ CREATE TABLE core_manual_pool_revision (
         AND json_type(payload_json,'$.items') IS 'array' AND json_array_length(payload_json,'$.items')<=100
         AND json_type(payload_json,'$.groups') IS 'array' AND json_array_length(payload_json,'$.groups')<=100
         AND length(CAST(payload_json AS BLOB))<=1048576)
+) STRICT;
+
+CREATE TABLE core_manual_sampling_policy (
+    sampling_revision INTEGER PRIMARY KEY REFERENCES core_manual_settings_revision(revision),
+    interval_minutes INTEGER NOT NULL CHECK(interval_minutes IN (1,5)),
+    include_hot INTEGER NOT NULL CHECK(include_hot IN (0,1))
 ) STRICT;
 
 CREATE TABLE core_manual_settings_revision (
@@ -424,14 +441,14 @@ CREATE TABLE core_observation_sample_batch (
     deadline_at_ms INTEGER NOT NULL CHECK(deadline_at_ms>scheduled_at_ms AND deadline_at_ms-scheduled_at_ms<=20000),
     config_revision INTEGER NOT NULL CHECK(config_revision>=1),
     requested_count INTEGER NOT NULL CHECK(requested_count BETWEEN 1 AND
-        CASE sampling_version WHEN 'core-observation-manual-5m-v1' THEN 100 ELSE 5 END),
+        CASE sampling_version WHEN 'core-observation-sampling-pilot-v1' THEN 5 ELSE 100 END),
     status TEXT NOT NULL CHECK(status IN ('queued','running','succeeded','partial','skipped','failed')),
     capture_json TEXT CHECK(capture_json IS NULL OR (json_valid(capture_json) AND length(CAST(capture_json AS BLOB))<=
-        CASE sampling_version WHEN 'core-observation-manual-5m-v1' THEN 1048576 ELSE 524288 END)),
+        CASE sampling_version WHEN 'core-observation-sampling-pilot-v1' THEN 524288 ELSE 1048576 END)),
     completed_at_ms INTEGER,
     reason TEXT,
     sampling_version TEXT NOT NULL DEFAULT 'core-observation-sampling-pilot-v1' CHECK(sampling_version IN (
-        'core-observation-sampling-pilot-v1','core-observation-manual-5m-v1')),
+        'core-observation-sampling-pilot-v1','core-observation-manual-5m-v1','core-observation-manual-1m-v1')),
     UNIQUE(trade_date,slot_key)
 ) STRICT;
 
@@ -1630,6 +1647,8 @@ CREATE INDEX core_auction_plan_generated ON core_observation_auction_plan(genera
 
 CREATE INDEX core_auction_plan_target ON core_observation_auction_plan(target_date,instrument_id,frozen_at_ms DESC);
 
+CREATE INDEX core_manual_hot_day ON core_manual_hot_snapshot(trade_date,recorded_at_ms);
+
 CREATE INDEX core_manual_pool_clock ON core_manual_pool_revision(recorded_at_ms DESC,revision DESC);
 
 CREATE INDEX core_manual_settings_clock ON core_manual_settings_revision(recorded_at_ms DESC,revision DESC);
@@ -1910,6 +1929,18 @@ BEGIN SELECT RAISE(ABORT,'manual auction scope must be retained'); END;
 
 CREATE TRIGGER core_manual_auction_scope_immutable_update BEFORE UPDATE ON core_manual_auction_scope
 BEGIN SELECT RAISE(ABORT,'manual auction scope is immutable'); END;
+
+CREATE TRIGGER core_manual_hot_immutable_delete BEFORE DELETE ON core_manual_hot_snapshot
+BEGIN SELECT RAISE(ABORT,'hot observation scope must be retained'); END;
+
+CREATE TRIGGER core_manual_hot_immutable_update BEFORE UPDATE ON core_manual_hot_snapshot
+BEGIN SELECT RAISE(ABORT,'hot observation scope is immutable'); END;
+
+CREATE TRIGGER core_manual_policy_immutable_delete BEFORE DELETE ON core_manual_sampling_policy
+BEGIN SELECT RAISE(ABORT,'sampling policy must be retained'); END;
+
+CREATE TRIGGER core_manual_policy_immutable_update BEFORE UPDATE ON core_manual_sampling_policy
+BEGIN SELECT RAISE(ABORT,'sampling policy is immutable'); END;
 
 CREATE TRIGGER core_manual_pool_immutable_delete BEFORE DELETE ON core_manual_pool_revision
 BEGIN SELECT RAISE(ABORT,'manual pool history must be retained'); END;

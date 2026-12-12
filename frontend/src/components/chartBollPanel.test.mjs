@@ -213,6 +213,9 @@ const formatterFactory = new Function(
   "limitTooltipHtml",
   "volumeMarkers",
   "divergences",
+  "showDivergences",
+  "showMacd",
+  "showKdj",
   transpile("return (" + formatters[0].getText(ast) + ");"),
 );
 const bar = {
@@ -252,6 +255,9 @@ const args = [
   () => "",
   null,
   null,
+  true,
+  true,
+  true,
 ];
 const params = [
   {
@@ -271,6 +277,13 @@ for (const text of [
   "距行情截止日 2026-10-09 · 0个交易日",
 ])
   assert.ok(html.includes(text), text);
+const turn={kind:"top",confirmedOn:bar.date,previous:{date:"2026-09-21",price:12,indicator:2},current:{date:bar.date,price:13,indicator:1}};
+const turns=new Map([[bar.date,[turn]]]);
+const tooltip=(enabled,macd,kdj)=>formatterFactory(...args.slice(0,-4),{macd:turns,kdj:turns},enabled,macd,kdj)(params);
+assert.match(tooltip(true,true,false),/MACD 顶背离/);
+assert.doesNotMatch(tooltip(true,true,false),/KDJ 顶背离/);
+assert.match(tooltip(true,false,true),/KDJ 顶背离/);
+assert.doesNotMatch(tooltip(false,true,true),/顶背离/);
 assert.ok(!html.includes("999") && !html.includes("WRONG_MARKER"));
 console.log(
   "BOLL independent OHLC pane, theme-aware three bands, readable dynamic layout and same-date tooltip passed",

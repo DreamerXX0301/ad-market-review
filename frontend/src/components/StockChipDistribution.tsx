@@ -87,9 +87,11 @@ export function parseStockChipCsv(
 function ChipViewer({
   instrumentId,
   date,
+  inline,
 }: {
   instrumentId: string;
   date: string;
+  inline?: boolean;
 }) {
   const [levels, setLevels] = useState<PriceLevel[]>([]);
   const [error, setError] = useState("");
@@ -106,7 +108,15 @@ function ChipViewer({
     setLoading(true);
     try {
       if (file.size > maxFileBytes) throw new Error("CSV 不能超过 1 MiB。");
-      const parsed = parseStockChipCsv(await file.text(), instrumentId, date);
+      let text: string;
+      try {
+        text = new TextDecoder("utf-8", { fatal: true }).decode(
+          await file.arrayBuffer(),
+        );
+      } catch {
+        throw new Error("文件无法读取，请选择 UTF-8 编码的 CSV。");
+      }
+      const parsed = parseStockChipCsv(text, instrumentId, date);
       if (current === request.current) setLevels(parsed);
     } catch (failure) {
       if (current === request.current)
@@ -117,9 +127,8 @@ function ChipViewer({
   }
 
   const peak = Math.max(0, ...levels.map(({ percent }) => percent));
-  return (
-    <details className="stock-chip-viewer">
-      <summary>筹码分布 · 本地 CSV</summary>
+  const content = (
+    <>
       <p>
         {instrumentId} · {date} · Tushare cyq_chips 估算持仓成本分布
       </p>
@@ -130,9 +139,19 @@ function ChipViewer({
       <p>文件仅在当前页面读取。价档使用来源价格，独立于 K 线复权坐标。</p>
       {loading && <p role="status">正在读取 CSV…</p>}
       {error && <p role="alert">{error}</p>}
+      {!loading && !error && !levels.length && (
+        <p>当前没有匹配该标的与行情日的筹码价档。</p>
+      )}
       {!!levels.length && (
         <>
           <p>来源价位 · {levels.length} 档 · 横条以最大单档占比为基准</p>
+          <button
+            type="button"
+            className="btn small"
+            onClick={() => setLevels([])}
+          >
+            清除价档
+          </button>
           <ul className="stock-chip-levels" aria-label="来源价位及筹码占比">
             {levels.map(({ price, percent }) => (
               <li key={price}>
@@ -146,6 +165,23 @@ function ChipViewer({
           </ul>
         </>
       )}
+      {inline && (
+        <details>
+          <summary>文件要求</summary>
+          <p>
+            须含 ts_code、trade_date、price、percent 四列。文件最大 1 MiB，最多
+            6000 行，单只股票同一日最多 500 个价档。
+          </p>
+        </details>
+      )}
+    </>
+  );
+  return inline ? (
+    <div className="desk-tool-stack stock-chip-viewer">{content}</div>
+  ) : (
+    <details className="stock-chip-viewer">
+      <summary>筹码分布 · 本地 CSV</summary>
+      {content}
     </details>
   );
 }
@@ -153,15 +189,18 @@ function ChipViewer({
 export default function StockChipDistribution({
   instrumentId,
   date,
+  inline,
 }: {
   instrumentId: string;
   date: string;
+  inline?: boolean;
 }) {
   return (
     <ChipViewer
       key={`${instrumentId}:${date}`}
       instrumentId={instrumentId}
       date={date}
+      inline={inline}
     />
   );
 }

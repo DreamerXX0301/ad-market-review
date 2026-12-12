@@ -245,14 +245,7 @@ def _thirty_limits(market, day, symbols, calendar, supplement, reference, guard)
         for observed in duplicates:
             closes[observed] = None
         daily = metrics._daily_states(symbol, closes, window, sources)
-        observed = sum(state['state'] is True for state in daily.values())
-        covered = sum(state['state'] is not None for state in daily.values())
-        complete = len(window) == 30 and covered == 30
-        reason = None if complete else '近30交易日的日历、原始收盘或涨跌停来源覆盖不足；已确认次数仅为下界'
-        result[symbol] = dict(limit_up_30d=observed if complete else None,
-            limit_up_30d_observed=observed, limit_up_30d_complete=complete, limit_up_30d_reason=reason,
-            limit_up_30d_coverage=dict(start=window[0], end=day, expected_days=30, retained_days=len(window),
-                                       covered_days=covered, complete=complete))
+        result[symbol] = metrics.thirty_limit_counts(daily, window, day)
     return result
 
 
@@ -293,14 +286,13 @@ def ensure_metadata(market, head, symbols, guard=lambda: None):
     previous = calendar[-2] if len(calendar) >= 2 else None
     histories = _histories(market, symbols, previous or day, day, guard)
     quotes = _quotes(histories, day)
-    statistics, master, view, reference = _member_statistics(market, day, symbols, quotes, supplement, fingerprint, guard)
-    thirty = _thirty_limits(market, day, symbols, calendar, supplement, reference, guard) if symbols else {}
+    statistics, master, view, _ = _member_statistics(market, day, symbols, quotes, supplement, fingerprint, guard)
     items = {}
     for symbol in symbols:
         value = statistics.get(symbol, {})
         own_quote = None if value.get('suspension') else quotes.get(symbol)
         change, reason = _daily_change(view, symbol, day, previous, calendar, histories.get(symbol, []), own_quote)
-        value = summary_fields({**value, **thirty[symbol], 'instrument_id': symbol, 'code': symbol[:6],
+        value = summary_fields({**value, 'instrument_id': symbol, 'code': symbol[:6],
             'name': master.get(symbol, {}).get('name') or symbol[:6], 'basis_date': day,
             'data_date': day, 'snapshot_id': selected['market_snapshot_id'], 'input_sha256': input_sha,
             'change_pct': change, 'change_pct_reason': reason,

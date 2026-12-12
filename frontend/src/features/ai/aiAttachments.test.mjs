@@ -28,3 +28,10 @@ assert.equal(attachmentIssue(items,{capabilities:{images:false}}),'');
 assert.equal(safeAttachmentUrl('/api/v1/ai/sessions/ai-session_abc/messages/m_123/attachments/a-1'),'/api/v1/ai/sessions/ai-session_abc/messages/m_123/attachments/a-1');
 for (const url of ['javascript:alert(1)','https://evil.test/a','//evil.test/a','/api/v1/ai/sessions/../messages/a/attachments/b','data:image/svg+xml;base64,x','/api/v1/ai/sessions/a/messages/b/attachments/c?evil=1']) assert.equal(safeAttachmentUrl(url),'');
 console.log('AI attachment selection, model compatibility and safe links passed');
+
+const strict={capabilities:{images:true,max_files:1,max_file_bytes:4,max_total_bytes:8}};
+assert.match(attachmentIssue(items,strict),/单个附件/);
+assert.match(attachmentIssue([...items,...items],strict),/最多添加 1 个/);
+assert.match(attachmentIssue(items,{capabilities:{text_files:false}}),/文字附件/);
+assert.match(attachmentIssue([{size:4,input:{media_type:"application\/pdf"}}],{capabilities:{pdf:false}}),/不支持 PDF/);
+await assert.rejects(readAttachmentFiles([txt],[],strict),/单个附件/);

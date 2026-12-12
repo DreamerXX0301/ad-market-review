@@ -72,7 +72,11 @@ assert.deepEqual(
     snapshotId: "intraday_original",
     retainObservation: true,
   }),
-  { asOf: day, intradaySnapshotId: "intraday_original" },
+  {
+    asOf: previous,
+    intradaySnapshotId: "intraday_original",
+    replayPoint: { date: day, time: "10:00" },
+  },
 );
 assert.deepEqual(
   intradayChartSelection(day, [previous, day], previous, {
@@ -82,4 +86,68 @@ assert.deepEqual(
   }),
   { asOf: day },
 );
-console.log("盘中图表按同日正式发布回看、跨日与临时快照隔离通过");
+for (const slot of [
+  "0935",
+  "0945",
+  "1000",
+  "1030",
+  "1100",
+  "noon",
+  "1330",
+  "1400",
+  "1430",
+]) {
+  const noon = slot === "noon";
+  const snapshotId = noon ? "noon_original" : "intraday_original";
+  const replay = {
+    slot,
+    snapshotId,
+    retainObservation: true,
+    closingDate: day,
+  };
+  const expected = {
+    asOf: previous,
+    replayPoint: {
+      date: day,
+      time: noon ? "午评" : slot.slice(0, 2) + ":" + slot.slice(2),
+    },
+    [noon ? "noonSnapshotId" : "intradaySnapshotId"]: snapshotId,
+  };
+  for (const days of [[previous], [previous, day, "2026-11-06"]]) {
+    assert.deepEqual(
+      intradayChartSelection(day, days, previous, replay),
+      expected,
+    );
+    assert.deepEqual(
+      intradayChartSelection(day, days, previous, {
+        ...replay,
+        closingDate: undefined,
+      }),
+      expected,
+    );
+    for (const invalid of [null, "2026-02-30", day, "2026-11-06"]) {
+      assert.equal(intradayChartSelection(day, days, invalid, replay), null);
+    }
+    for (const invalid of [
+      undefined,
+      "",
+      noon ? "intraday_wrong" : "noon_wrong",
+    ]) {
+      assert.equal(
+        intradayChartSelection(day, days, previous, {
+          ...replay,
+          snapshotId: invalid,
+        }),
+        null,
+      );
+    }
+  }
+}
+assert.deepEqual(
+  intradayChartSelection(day, [day], null, {
+    slot: "close",
+    retainObservation: true,
+  }),
+  { asOf: day },
+);
+console.log("普通行情按正式收盘打开，主线盘中回放严格隔离同日收盘，通过");

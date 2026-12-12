@@ -81,7 +81,7 @@ const output = await build({
         export const post=api; export function requestKey(){return 'fixture';}`;
     },
   }],
-  build: { write: false, ssr: new URL("./NoonReview.tsx", import.meta.url).pathname, minify: false },
+  build: { rolldownOptions: { output: { codeSplitting: false } }, write: false, ssr: new URL("./NoonReview.tsx", import.meta.url).pathname, minify: false },
 });
 const entry = output.output.find((item) => item.type === "chunk" && item.isEntry);
 const code = entry.code.replace(/from "([^".][^"]*)"/g,

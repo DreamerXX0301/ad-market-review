@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { CheckCircle2, FileSearch, Info, RefreshCw } from "lucide-react";
 import { post, requestKey, useApi } from "../../lib/api";
 import type { Row } from "../../lib/api";
@@ -27,7 +27,13 @@ export function corporateActionSummary(actions?: Row) {
     : actions.reason;
 }
 
-export function CorporateActionScope({ actions }: { actions?: Row }) {
+export function CorporateActionScope({
+  actions,
+  renderItems,
+}: {
+  actions?: Row;
+  renderItems?: (items: Row[]) => ReactNode;
+}) {
   if (!actions)
     return <p>先运行本地核验，即可分别查看当前窗口与来源全文件的字段情况。</p>;
   const items = [
@@ -50,37 +56,40 @@ export function CorporateActionScope({ actions }: { actions?: Row }) {
           : "本地字段已验"}
         。特殊负送转字段可能涉及缩股等行动，保持来源原值，不自动套用当前复权模型；这不等同于当前窗口记录损坏。
       </p>
-      {items.length > 0 && (
-        <div className="coverage-gap-list">
-          <table className="coverage-table">
-            <thead>
-              <tr>
-                <th>股票 / 日期</th>
-                <th>范围</th>
-                <th>核验说明</th>
-              </tr>
-            </thead>
-            <tbody>
-              {items.map((item: Row, index: number) => (
-                <tr key={`${item.instrument_id}:${item.date}:${index}`}>
-                  <td>
-                    <strong>{item.code || item.instrument_id}</strong>
-                    <small>{item.date || "日期待核验"}</small>
-                  </td>
-                  <td>
-                    {item.scope === "outside_window"
-                      ? "本窗口之外"
-                      : item.scope === "window"
-                        ? "当前窗口"
-                        : "日期范围待核验"}
-                  </td>
-                  <td>{item.reason}</td>
+      {items.length > 0 &&
+        (renderItems ? (
+          renderItems(items)
+        ) : (
+          <div className="coverage-gap-list">
+            <table className="coverage-table">
+              <thead>
+                <tr>
+                  <th>股票 / 日期</th>
+                  <th>范围</th>
+                  <th>核验说明</th>
                 </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-      )}
+              </thead>
+              <tbody>
+                {items.map((item: Row, index: number) => (
+                  <tr key={`${item.instrument_id}:${item.date}:${index}`}>
+                    <td>
+                      <strong>{item.code || item.instrument_id}</strong>
+                      <small>{item.date || "日期待核验"}</small>
+                    </td>
+                    <td>
+                      {item.scope === "outside_window"
+                        ? "本窗口之外"
+                        : item.scope === "window"
+                          ? "当前窗口"
+                          : "日期范围待核验"}
+                    </td>
+                    <td>{item.reason}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        ))}
       {actions.items_truncated && (
         <p className="muted">仅列出前20条；统计总数覆盖完整来源文件。</p>
       )}
@@ -91,7 +100,7 @@ export function CorporateActionScope({ actions }: { actions?: Row }) {
   );
 }
 
-export default function CoveragePanel({
+export function useDataCoverage({
   datasets,
   audit,
   loading,
@@ -99,7 +108,9 @@ export default function CoveragePanel({
   remoteConfigured,
   onReload,
   onTask,
+  summaryForEvidence = false,
 }: {
+  summaryForEvidence?: boolean;
   datasets: Row[];
   audit?: Row;
   loading: boolean;
@@ -111,7 +122,16 @@ export default function CoveragePanel({
   const [busy, setBusy] = useState(false),
     [error, setError] = useState("");
   const [opened, setOpened] = useState<Row | null>(null);
-  const details = useApi<Row>(opened ? "/data/coverage/check" : null);
+  // The status summary already carries the audit, repair plan and action
+  // evidence. Only quote diagnosis needs the full per-security episodes.
+  const fullRead =
+    !!opened &&
+    (!summaryForEvidence ||
+      ["quote_gaps", "analysis_bars", "daily_raw"].includes(opened.module));
+  const response = useApi<Row>(fullRead ? "/data/coverage/check" : null);
+  const details = fullRead
+    ? response
+    : { ...response, data: audit ?? null, loading: false, error: "" };
   const report = audit?.report,
     full = details.data?.report;
   const auditKey = `${audit?.plan_id}:${audit?.stale}:${audit?.report?.checked_at_ms}`;
@@ -119,14 +139,15 @@ export default function CoveragePanel({
   useEffect(() => {
     if (previousAudit.current !== auditKey) {
       previousAudit.current = auditKey;
-      if (opened) details.reload();
+      if (fullRead) details.reload();
     }
-  }, [auditKey, opened?.module, details.reload]);
+  }, [auditKey, fullRead, details.reload]);
   const isRepair = opened?.module === "repair";
   const currentPlan =
     !!full && details.data?.plan_id === audit?.plan_id && !details.data?.stale;
   const repair = full?.repair_plan;
   async function checkLocal() {
+    if (busy || disabled || !audit?.available) return;
     setBusy(true);
     setError("");
     try {
@@ -143,7 +164,8 @@ export default function CoveragePanel({
     }
   }
   async function startRepair() {
-    if (!currentPlan || !repair) return;
+    if (busy || disabled || !remoteConfigured || !currentPlan || !repair)
+      return;
     setBusy(true);
     setError("");
     try {
@@ -189,6 +211,60 @@ export default function CoveragePanel({
     if (module === "indicators") return "按日 / 周 / 月及各指标预热规则生成";
     return "比例仅表示本行注明范围，不证明完整历史全集";
   }
+  return {
+    datasets,
+    audit,
+    loading,
+    disabled,
+    remoteConfigured,
+    onReload,
+    onTask,
+    busy,
+    error,
+    opened,
+    setOpened,
+    details,
+    report,
+    full,
+    auditKey,
+    isRepair,
+    currentPlan,
+    repair,
+    checkLocal,
+    startRepair,
+    open,
+    localState,
+  };
+}
+export type CoverageModel = ReturnType<typeof useDataCoverage>;
+export default function CoveragePanel(
+  props: Parameters<typeof useDataCoverage>[0],
+) {
+  const model = useDataCoverage(props);
+  const {
+    datasets,
+    audit,
+    loading,
+    disabled,
+    remoteConfigured,
+    onReload,
+    onTask,
+    busy,
+    error,
+    opened,
+    setOpened,
+    details,
+    report,
+    full,
+    auditKey,
+    isRepair,
+    currentPlan,
+    repair,
+    checkLocal,
+    startRepair,
+    open,
+    localState,
+  } = model;
   return (
     <>
       <Panel

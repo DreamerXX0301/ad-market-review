@@ -39,9 +39,11 @@ def context(strategy_id):
     return MarketData(data_dir(),snapshot_id=generation),item,{r['module']:r['snapshot_id'] for r in snapshots},generation
 
 
-def get_availability(strategy_id):
+def get_availability(strategy_id,exit_ma=0):
+    # Use the same validation and daily warm-up as create_backtest, including weekly strategies.
+    checked=config_checked({'exit_ma':exit_ma})['exit_ma']
     market,strategy,_,_=context(strategy_id)
-    return availability(market,strategy)
+    return {**availability(market,strategy,checked),'exit_ma':checked,'min_sessions':10}
 
 
 def create_backtest(payload):
@@ -113,7 +115,7 @@ def _metadata(row):
             **({'signal_price_basis':'forward','execution_price_basis':'none','price_basis_contract':frozen.get('price_basis_contract')} if frozen.get('price_basis')=='forward' else {})}
 
 
-_READ_SELECT="""SELECT b.*,j.status job_status,j.lease_owner,j.lease_expires_at_ms,d.deleted_at_ms,sd.strategy_id strategy_deleted,(SELECT json_object('purge_id',p.purge_id,'status',p.status,'business_deleted',p.business_deleted) FROM workspace_purge p WHERE p.target_kind='backtest' AND p.target_id=b.backtest_id AND p.superseded_by IS NULL AND p.status IN ('queued','cleaning','failed') ORDER BY p.created_at_ms DESC,p.rowid DESC LIMIT 1) active_purge_json FROM backtest_run b JOIN job j ON j.job_id=b.job_id LEFT JOIN backtest_deletion d USING(backtest_id) LEFT JOIN strategy_deletion sd ON sd.strategy_id=b.strategy_id"""
+_READ_SELECT="""SELECT b.*,j.status job_status,j.phase task_phase,j.accepted_batches task_percent,j.lease_owner,j.lease_expires_at_ms,d.deleted_at_ms,sd.strategy_id strategy_deleted,(SELECT json_object('purge_id',p.purge_id,'status',p.status,'business_deleted',p.business_deleted) FROM workspace_purge p WHERE p.target_kind='backtest' AND p.target_id=b.backtest_id AND p.superseded_by IS NULL AND p.status IN ('queued','cleaning','failed') ORDER BY p.created_at_ms DESC,p.rowid DESC LIMIT 1) active_purge_json FROM backtest_run b JOIN job j ON j.job_id=b.job_id LEFT JOIN backtest_deletion d USING(backtest_id) LEFT JOIN strategy_deletion sd ON sd.strategy_id=b.strategy_id"""
 
 
 def list_backtests(deleted=False,limit=100,offset=0):
@@ -130,6 +132,11 @@ def get_backtest(backtest_id):
         row=c.execute(_READ_SELECT+' WHERE b.backtest_id=? AND d.backtest_id IS NULL',(backtest_id,)).fetchone()
         if not row:raise KeyError('回测不存在')
         row=dict(row);result=_metadata(row)
+        # The report keeps the exact accepted inputs, never the current strategy or market head.
+        result.update(task_phase=row['task_phase'],task_percent=row['task_percent'],
+                      range_acceptance=json.loads(row['range_acceptance_json']),
+                      warmup_contract=json.loads(row['warmup_contract_json']),
+                      strategy_snapshot=json.loads(row['strategy_snapshot_json']))
         if row['status']=='completed':
             artifact=c.execute("SELECT object_key,sha256 FROM snapshot_artifact WHERE snapshot_id=? AND role='report'",(row['result_snapshot_id'],)).fetchone()
         else:artifact=None

@@ -186,7 +186,7 @@ def _matches(row, term, topics):
             or any(identity_match(term, name) is not None for name in (row['name'], *topic_names)))
 
 
-def listing(year, *, status='tracking', query='', relation='', focused=False, board='', completeness='', sort='focused:desc,added_business_date:desc', offset=0, limit=50):
+def listing(year, *, status='tracking', query='', relation='', focused=False, board='', completeness='', sort='focused:desc,added_business_date:desc', offset=0, limit=50, compact=False):
     zodiac.year_info(year)
     if status not in ('tracking', 'ended'): fail('无效成员状态')
     if board and board not in {*BOARDS, 'unknown'}: fail('无效上市板块')
@@ -202,7 +202,16 @@ def listing(year, *, status='tracking', query='', relation='', focused=False, bo
         c.execute('BEGIN')
         head = zodiac._head(c)
         p = c.execute('SELECT revision FROM zodiac_pool WHERE observation_year=?', (year,)).fetchone()
-        saved = [zodiac.view(r) for r in rows(c, 'SELECT * FROM zodiac_pool_member WHERE observation_year=? AND status=? ORDER BY created_at_ms,member_id', (year, status))]
+        saved = []
+        for row in c.execute('SELECT * FROM zodiac_pool_member WHERE observation_year=? AND status=? ORDER BY created_at_ms,member_id', (year, status)):
+            member = zodiac.view(row)
+            if compact:
+                # Keep every input to entry-relative returns. Full source manifests belong to detail reads.
+                basis = member['entry_basis']
+                member['entry_basis'] = {k: basis[k] for k in (
+                    'date', 'price_basis', 'state', 'reason', 'method', 'captured_at_ms', 'quote_sha256'
+                ) if k in basis}
+            saved.append(member)
     day = head['business_date']
     total = len(saved) if day else 0
     candidates = [r for r in saved if (not relation or r['relation_type'] == relation) and (not focused or r['focused'])]

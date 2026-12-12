@@ -8,6 +8,7 @@ export default function StockCompactMetrics({
   detail,
   instrumentId,
   asOf,
+  priceOnly = false,
   isIndex = false,
   showDatedLabels = false,
 }: {
@@ -15,6 +16,7 @@ export default function StockCompactMetrics({
   detail: Record<string, any> | null;
   instrumentId: string;
   asOf?: string;
+  priceOnly?: boolean;
   isIndex?: boolean;
   showDatedLabels?: boolean;
 }) {
@@ -51,8 +53,10 @@ export default function StockCompactMetrics({
           ? suspended
             ? "—"
             : "待核验"
-          : `${num(close)} ${isIndex ? "点" : "元"}`,
-      tone: "",
+          : priceOnly
+            ? num(close)
+            : `${num(close)} ${isIndex ? "点" : "元"}`,
+      tone: priceOnly ? daily.tone : "",
       reason: suspended
         ? view.daily.reason
         : quote.stale
@@ -69,7 +73,7 @@ export default function StockCompactMetrics({
     },
     { label: "年内涨停", ...view.annual, tone: "muted" },
   ];
-  const displayed = isIndex ? items.slice(0, 2) : items;
+  const displayed = isIndex || priceOnly ? items.slice(0, 2) : items;
   return (
     <div className="entry-header-metrics" aria-label="观察日行情摘要">
       {displayed.map((item) => (

@@ -1,5 +1,6 @@
 """Bounded reading summary over immutable V2 evidence. Lifecycle stays with the worker."""
 from collections import defaultdict
+from typing import NamedTuple
 from functools import lru_cache
 
 from app.services import intraday_mainline as archive
@@ -208,6 +209,57 @@ def _tracking_rows(conn, current, history, prior, close_signals, point, frame_lo
     return ordered[:LIMIT]
 
 
+def verified_close(frame, body):
+    point = body['point']
+    source = body['source']
+    binding = source['close']
+    day = point['date']
+    known = sources.local_time(point['available_at'])
+    return (frame['version'] == archive.VERSION and frame['ordinal'] == sources.SLOTS.index('close')
+            and frame['slot'] == point['slot'] == binding['slot'] == 'close'
+            and day == frame['trade_date'] == binding['date'] == known.date().isoformat()
+            and point['snapshot_id'] == frame['source_id'] == binding['snapshot_id']
+            and point['available_at'] == frame['available_at']
+            and sources.local_time(point['observed_at']) == sources.closing(day) <= known
+            and source['sql_sha256'] == frame['source_sha256']
+            and source['sha256'] == binding['content_sha256'] and _covered(body))
+
+
+class PriorRanking(NamedTuple):
+    frame: object
+    body: dict
+    current: dict
+    selected: list
+    history: dict
+    signals: dict
+
+
+def prior_ranking(conn, body):
+    """Rebuild the preceding official close within the caller's read transaction.
+
+    Focus and rotation use the same ranking. Keep this value local to the
+    selected frame and never reuse it across connections or archive versions.
+    """
+    row, signals = _previous_close(conn, body, body['point'])
+    if row is None:
+        return None
+    prior, point = archive._frame_point(row)
+    if not verified_close(row, prior):
+        return None
+    current = _rows(conn, row)
+    if prior['coverage'].get('tracked', len(current)) != len(current):
+        return None
+    history = _history(conn, row, prior, point, current, {})
+    earlier, old_signals = _previous_close(conn, prior, point)
+
+    @lru_cache(maxsize=archive.MAX_HISTORY)
+    def lookup(*identity):
+        return _bound_frame(conn, *identity)
+
+    selected = _tracking_rows(conn, current, history, earlier, old_signals, point, lookup)
+    return PriorRanking(row, prior, current, selected, history, signals)
+
+
 def membership_catalog(conn, body):
     """One SHA-checked roster for the tracker and all UI projections of this frame."""
     row = conn.execute('''SELECT * FROM intraday_mainline_membership WHERE content_sha256=?''',
@@ -381,7 +433,7 @@ def _slot_comparison(conn, body, current, selected, previous_frame, cached, fram
     return {'state': 'available', 'point': earlier, 'rows': rows}
 
 
-def summarize(conn, frame, body, *, catalog=None):
+def summarize(conn, frame, body, *, catalog=None, full_risks=False, compare_slots=True):
     if not _covered(body):
         return {'items': [], 'risks': [], 'risk_count': 0, 'related_sources': []}
 
@@ -394,7 +446,7 @@ def summarize(conn, frame, body, *, catalog=None):
     cached = {}
     previous = None
     try:
-        adjacent = _adjacent_frame(conn, body)
+        adjacent = _adjacent_frame(conn, body) if compare_slots else None
         if adjacent:
             old_frame, old_body = adjacent
             old_rows = _rows(conn, old_frame)
@@ -408,7 +460,8 @@ def summarize(conn, frame, body, *, catalog=None):
     prior, signals = _previous_close(conn, body, point)
     selected = _tracking_rows(conn, current, history, prior, signals, point, frame_lookup)
     try:
-        comparison = _slot_comparison(conn, body, current, selected, previous, cached, frame_lookup)
+        comparison = (_slot_comparison(conn, body, current, selected, previous, cached, frame_lookup)
+                      if compare_slots else None)
     except (OSError, KeyError, TypeError, ValueError):
         comparison = {'state': 'unavailable', 'point': None, 'rows': []}
     rows, shown = [], set()
@@ -428,5 +481,5 @@ def summarize(conn, frame, body, *, catalog=None):
     selected_keys = {row['topic']['key'] for row in rows}
     related.sort(key=lambda pair: pair['primary']['topic']['key'] not in selected_keys)
     risks = _risks(current, history, point)
-    return {'items': rows, 'risks': risks[:RISK_LIMIT], 'risk_count': len(risks),
+    return {'items': rows, 'risks': risks if full_risks else risks[:RISK_LIMIT], 'risk_count': len(risks),
             'related_sources': related[:RELATED_LIMIT], 'comparison': comparison}

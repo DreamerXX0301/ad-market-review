@@ -1,3 +1,5 @@
+import DeskNoon from "../desk/DeskNoon";
+import { inDesk } from "../desk/navigation";
 import NoonStockChange from "./NoonStockChange";
 import MarketSuspensionBadge from "./MarketSuspensionBadge";
 import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
@@ -1170,11 +1172,12 @@ export default function NoonReview({
   onCloseSector?: (row: Row, view: "chart" | "members", date: string) => void;
 }) {
   const active = usePageActive();
+  const [closeEvidenceDay, setCloseEvidenceDay] = useState("");
   const [tab, setTab] = useState<"overview" | "previous" | "close">("overview");
   const tabs = useTabList(tab, setTab);
   // A close-tab date change reads only its small API until the original noon is opened.
   const noonReadDate = useRef(date);
-  if (tab !== "close") noonReadDate.current = date;
+  if (tab !== "close" || inDesk()) noonReadDate.current = date;
   const path = noonReadDate.current
     ? `/market/noon?date=${encodeURIComponent(noonReadDate.current)}&view=overview`
     : "/market/noon?view=overview";
@@ -1617,93 +1620,257 @@ export default function NoonReview({
       if (frame) cancelAnimationFrame(frame);
     };
   }, [active, selected, tab, snapshot.snapshot_id, boardFilter]);
-  return (
-    <div className="noon-workbench page-stack" ref={pageRef}>
-      <div className="noon-page-head">
-        <div>
-          <div className="noon-eyebrow">
-            <Sun size={15} />
-            手动午间观察
+  const noonAnalysis = payload && (
+    <NoonWorkbenchAnalysis
+      key={snapshot.snapshot_id}
+      workbench={snapshot.workbench}
+      snapshotId={snapshot.snapshot_id}
+      stockSuspensions={snapshot.stock_suspensions}
+      boardFilter={boardFilter}
+      onStock={onStock}
+      chartDate={chartDate}
+      onSector={
+        onSector
+          ? (row, view) =>
+              onSector(
+                {
+                  ...row,
+                  noon_members_snapshot_id: snapshot.snapshot_id,
+                },
+                view,
+              )
+          : undefined
+      }
+    />
+  );
+  const noonSamples = payload && (
+    <NoonStockSamples
+      key={`${selected}:${snapshot.snapshot_id}:${snapshot.content_sha256}`}
+      snapshot={snapshot}
+      enabled={active && (tab !== "close" || inDesk())}
+      refreshOverview={result.reload}
+      table={(stocks) => (
+        <QuoteTable
+          rows={stocks}
+          label="午间成交额前列股票"
+          context={quoteContext}
+          boardFilter={boardFilter}
+          defaultSort="amount"
+          onStock={onStock}
+          chartDate={chartDate}
+        />
+      )}
+    />
+  );
+  const noonPrevious = payload && (
+    <PreviousReview
+      previous={previous}
+      context={quoteContext}
+      boardFilter={boardFilter}
+      onStock={onStock}
+      chartDate={chartDate}
+    />
+  );
+  const noonSources = payload && (
+    <details id="noon-data-gaps" className="noon-source-details">
+      <summary>来源说明</summary>
+      <div className="noon-tab-stack">
+        <Warning>
+          实际采集区间不等于每条行情时刻。不同域分别采集，不能声称同一秒全市场快照；当前未接入分钟线、连续资金轮动与封单稳定性。
+        </Warning>
+        <Panel
+          title="本次覆盖范围"
+          subtitle="代码枚举、有效报价和精确时点分别核验，不能互相替代"
+        >
+          <div className="noon-coverage-cells">
+            <div>
+              <span>股票返回代码</span>
+              <strong>
+                {integer(noonNumber(summary.coverage?.stock_codes))} /{" "}
+                {integer(noonNumber(summary.coverage?.declared_stock_codes))}
+              </strong>
+            </div>
+            <div>
+              <span>股票有效最新价</span>
+              <strong>
+                {integer(noonNumber(summary.coverage?.priced_stocks))}
+              </strong>
+            </div>
+            <div>
+              <span>板块返回代码</span>
+              <strong>
+                {integer(noonNumber(summary.coverage?.sector_observed))} /{" "}
+                {integer(noonNumber(summary.coverage?.sector_requested))}
+              </strong>
+            </div>
+            <div>
+              <span>逐条行情时刻</span>
+              <strong>未提供</strong>
+            </div>
           </div>
-          <h2>午间快照</h2>
-          {view?.is_demo && (
-            <Badge tone="warn">
-              样式演示 · 昨日复盘与对照基准为模拟 ·{" "}
-              {noonRows(payload?.previous_review?.observations).length}
-              只演示关注
-            </Badge>
+          <p className="noon-footnote">
+            {summary.coverage?.enumeration_complete === true
+              ? "股票代码表分页枚举已完成。"
+              : "股票代码表完整枚举尚未通过。"}
+            {summary.coverage?.sector_complete === true
+              ? "板块目录代码均有返回。"
+              : "板块目录覆盖尚未完整。"}
+            有代码不等于有有效当日报价，也不证明同一秒快照。
+          </p>
+        </Panel>
+        <Panel
+          title="来源、时间与覆盖"
+          subtitle="每个数据域独立核验；请求时间与来源批次时间分别保留"
+        >
+          {!sources.length ? (
+            <p className="noon-unknown">来源明细未提供，请保留本次记录检查。</p>
+          ) : (
+            <div className="noon-table-wrap">
+              <table className="noon-table noon-sources-table">
+                <thead>
+                  <tr>
+                    <th>数据域 / 来源</th>
+                    <th>实际采集</th>
+                    <th>批次来源时间</th>
+                    <th>状态与缺口</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {sources.map((row, index) => (
+                    <tr key={row.name || row.domain || index}>
+                      <td>
+                        <span>{noonSourceCaption(row)}</span>
+                        <small>{row.source || "扶摇"}</small>
+                      </td>
+                      <td>
+                        {noonClock(
+                          row.started_at ||
+                            row.requested_at ||
+                            row.collected_start_at,
+                        )}
+                        <small>
+                          至{" "}
+                          {noonClock(
+                            row.finished_at ||
+                              row.received_at ||
+                              row.collected_end_at,
+                          )}
+                        </small>
+                      </td>
+                      <td>
+                        {noonClock(
+                          row.source_timestamp?.value_ms ??
+                            row.source_timestamp ??
+                            row.timestamp,
+                        )}
+                        <small>逐条行情时间未提供</small>
+                      </td>
+                      <td>
+                        {row.reason ||
+                          row.message ||
+                          SOURCE_STATES[row.state] ||
+                          "见原件证据"}
+                        {row.rows != null && (
+                          <small>返回 {integer(noonNumber(row.rows))} 条</small>
+                        )}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
           )}
-          <p>上午的市场事实，与上个交易日关注逐项对照。</p>
-        </div>
-        <div className="noon-head-actions" hidden={tab === "close"}>
-          {selected && (
-            <AIEntry kind="market" asOf={selected} marketStage="noon" />
-          )}
-          {view?.today && (
-            <button
-              className="btn"
-              disabled={selected === view.today}
-              onClick={() => onDate(view.today)}
-            >
-              <CalendarDays size={14} />
-              今天
-            </button>
-          )}
-          <button
-            className="btn"
-            disabled={result.loading}
-            onClick={result.reload}
-            aria-label="重新读取午评保存状态"
-          >
-            <RefreshCw size={14} />
-            读取状态
-          </button>
-          <button
-            className="btn primary"
-            disabled={control.disabled || result.loading}
-            onClick={capture}
-          >
-            <Sun size={15} />
-            {control.label}
-          </button>
-        </div>
-      </div>
-      <section className="noon-reading-status" aria-label="午评日期与状态">
-        <div className="noon-scope-strip">
-          <span>{selected || "正在读取观察日"}</span>
-          <Badge>每天只提交一次</Badge>
-          <span>
+          <details className="noon-details">
+            <summary>快照与来源证据身份</summary>
+            <p>快照 {snapshot.snapshot_id || "—"}</p>
+            <p>正文 SHA256 {snapshot.content_sha256 || "未提供"}</p>
+            {allSources.map((row, index) => (
+              <p key={index}>
+                {noonSourceCaption(row)} ·{" "}
+                {row.sha256 || row.content_sha256 || "来源SHA未提供"}
+              </p>
+            ))}
+          </details>
+        </Panel>
+        <Panel title="本次缺失说明">
+          <Lines
+            values={gaps}
+            empty="本次没有附加缺口说明；仍需遵守逐条时刻未提供等固定边界。"
+          />
+        </Panel>
+        <Panel title="保存与自动清理">
+          <p>
+            每天只允许提交一次。
             {retentionDays
-              ? `保留 ${retentionDays} 个自然日 · 到期随盘后增量自动清理`
-              : "到期随盘后增量自动清理"}
-          </span>
-        </div>
-        <p className="noon-control-reason">
-          {tab === "close"
-            ? "收盘回看复用已经发布的同日事实，不重新采集午评。"
-            : control.reason}
-        </p>
-      </section>
-      {tab !== "close" && result.error && (
-        <ErrorBox message={result.error} retry={result.reload} />
-      )}
-      {tab !== "close" && submitError && (
-        <ErrorBox message={submitError} retry={result.reload} />
-      )}
-      {tab !== "close" && result.loading && !view && <Loading />}
-      <div className="noon-tabs" {...tabs.listProps} aria-label="午评内容">
-        {(
-          [
-            ["overview", "午间总览"],
-            ["previous", "昨日复盘对照"],
-            ["close", "收盘回看"],
-          ] as const
-        ).map(([key, label]) => (
-          <button key={key} {...tabs.tabProps(key)}>
-            {label}
-          </button>
-        ))}
+              ? `按已核验盘后交易日保留 ${retentionDays} 个自然日，含该交易日。`
+              : "按已核验盘后交易日滚动留存。"}
+            过期午评由盘后增量安全收尾自动清理。
+          </p>
+          <p className="noon-footnote">
+            未运行增量或发布失败时暂留；永久小台账区分“未采集”和“已清理”，不会因删除正文而恢复当天名额。
+          </p>
+        </Panel>
       </div>
+    </details>
+  );
+  const noonClose = (
+    <Suspense fallback={<Loading />}>
+      <NoonCloseReview
+        date={selected}
+        onStock={onCloseStock}
+        onSector={onCloseSector}
+        noonStart={snapshot.collected_start_at}
+        noonEnd={snapshot.collected_end_at}
+      />
+    </Suspense>
+  );
+  const noonNote = !!snapshot.snapshot_id && (
+    <NoonNotes key={snapshot.snapshot_id} snapshotId={snapshot.snapshot_id} />
+  );
+  const noonBoards = (
+    <NoonBoardFilter
+      value={boardFilter}
+      onChange={setBoardFilter}
+      disabled={
+        pendingDay === selected ||
+        ["queued", "running"].includes(view?.state || "")
+      }
+    />
+  );
+  const noonActions = (
+    <div className="noon-head-actions" hidden={tab === "close"}>
+      {selected && <AIEntry kind="market" asOf={selected} marketStage="noon" />}
+      {view?.today && (
+        <button
+          className="btn"
+          disabled={selected === view.today}
+          onClick={() => onDate(view.today)}
+        >
+          <CalendarDays size={14} />
+          今天
+        </button>
+      )}
+      <button
+        className="btn"
+        disabled={result.loading}
+        onClick={result.reload}
+        aria-label="重新读取午评保存状态"
+      >
+        <RefreshCw size={14} />
+        读取状态
+      </button>
+      <button
+        className="btn primary"
+        disabled={control.disabled || result.loading}
+        onClick={capture}
+      >
+        <Sun size={15} />
+        {control.label}
+      </button>
+    </div>
+  );
+  const missingCapture = (
+    <>
       {view?.task && ["queued", "running", "paused"].includes(view.state) && (
         <section className="noon-task" aria-live="polite">
           <div>
@@ -1774,6 +1941,147 @@ export default function NoonReview({
               )}
           </div>
         ))}
+    </>
+  );
+  if (inDesk()) {
+    if (!payload)
+      return (
+        <div className="desk-pulse" data-ui-page="noon">
+          <div className="ui-view">
+            <div className="spread">
+              <h2>午评快照</h2>
+              <span className="tag">
+                {selected} · {noonStateText[view?.state] || "待核"}
+              </span>
+            </div>
+          </div>
+          <div className="noon-workbench">
+            <div className="noon-tab-stack">
+              {noonActions}
+              {result.error && (
+                <ErrorBox message={result.error} retry={result.reload} />
+              )}
+              {submitError && (
+                <ErrorBox message={submitError} retry={result.reload} />
+              )}
+              {result.loading && !view ? <Loading /> : missingCapture}
+              {control.reason && (
+                <p className="noon-footnote">{control.reason}</p>
+              )}
+              <details
+                key={selected}
+                onToggle={(e) =>
+                  setCloseEvidenceDay(e.currentTarget.open ? selected : "")
+                }
+              >
+                <summary>查看当日收盘核对</summary>
+                {closeEvidenceDay === selected && noonClose}
+              </details>
+            </div>
+          </div>
+        </div>
+      );
+    return (
+      <DeskNoon
+        key={selected + snapshot.snapshot_id}
+        date={selected}
+        today={view?.today || ""}
+        snapshot={snapshot}
+        payload={payload}
+        events={events}
+        gaps={gaps}
+        onStock={onStock}
+        chartDate={chartDate}
+        reload={result.reload}
+        error={result.error}
+        panels={{
+          previous: (
+            <>
+              {noonBoards}
+              {noonPrevious}
+            </>
+          ),
+          notes: noonNote,
+          close: noonClose,
+          samples: (
+            <>
+              {noonBoards}
+              {noonSamples}
+            </>
+          ),
+          more: (
+            <>
+              {noonBoards}
+              {noonAnalysis}
+            </>
+          ),
+          sources: (
+            <>
+              {noonActions}
+              {noonSources}
+            </>
+          ),
+        }}
+      />
+    );
+  }
+  return (
+    <div className="noon-workbench page-stack" ref={pageRef}>
+      <div className="noon-page-head">
+        <div>
+          <div className="noon-eyebrow">
+            <Sun size={15} />
+            手动午间观察
+          </div>
+          <h2>午间快照</h2>
+          {view?.is_demo && (
+            <Badge tone="warn">
+              样式演示 · 昨日复盘与对照基准为模拟 ·{" "}
+              {noonRows(payload?.previous_review?.observations).length}
+              只演示关注
+            </Badge>
+          )}
+          <p>上午的市场事实，与上个交易日关注逐项对照。</p>
+        </div>
+        {noonActions}
+      </div>
+      <section className="noon-reading-status" aria-label="午评日期与状态">
+        <div className="noon-scope-strip">
+          <span>{selected || "正在读取观察日"}</span>
+          <Badge>每天只提交一次</Badge>
+          <span>
+            {retentionDays
+              ? `保留 ${retentionDays} 个自然日 · 到期随盘后增量自动清理`
+              : "到期随盘后增量自动清理"}
+          </span>
+        </div>
+        <p className="noon-control-reason">
+          {tab === "close"
+            ? "收盘回看复用已经发布的同日事实，不重新采集午评。"
+            : control.reason}
+        </p>
+      </section>
+      {tab !== "close" && result.error && (
+        <ErrorBox message={result.error} retry={result.reload} />
+      )}
+      {tab !== "close" && submitError && (
+        <ErrorBox message={submitError} retry={result.reload} />
+      )}
+      {tab !== "close" && result.loading && !view && <Loading />}
+      <div className="noon-tabs" {...tabs.listProps} aria-label="午评内容">
+        {(
+          [
+            ["overview", "午间总览"],
+            ["previous", "昨日复盘对照"],
+            ["close", "收盘回看"],
+          ] as const
+        ).map(([key, label]) => (
+          <button key={key} {...tabs.tabProps(key)}>
+            {label}
+          </button>
+        ))}
+      </div>
+      {missingCapture}
       {payload && (
         <div id="noon-original-content" hidden={tab === "close"}>
           <div className="noon-capture-proof">
@@ -1789,14 +2097,7 @@ export default function NoonReview({
               {payload.quote_as_of == null ? "未提供" : "见来源明细"}
             </span>
           </div>
-          <NoonBoardFilter
-            value={boardFilter}
-            onChange={setBoardFilter}
-            disabled={
-              pendingDay === selected ||
-              ["queued", "running"].includes(view?.state || "")
-            }
-          />
+          {noonBoards}
           <div className="noon-reading-layout">
             <aside className="noon-reading-sidebar">
               <NoonReadGuide
@@ -2072,50 +2373,14 @@ export default function NoonReview({
                     </Panel>
                   </div>
                 </div>
-                <NoonWorkbenchAnalysis
-                  key={snapshot.snapshot_id}
-                  workbench={snapshot.workbench}
-                  snapshotId={snapshot.snapshot_id}
-                  stockSuspensions={snapshot.stock_suspensions}
-                  boardFilter={boardFilter}
-                  onStock={onStock}
-                  chartDate={chartDate}
-                  onSector={
-                    onSector
-                      ? (row, view) =>
-                          onSector(
-                            {
-                              ...row,
-                              noon_members_snapshot_id: snapshot.snapshot_id,
-                            },
-                            view,
-                          )
-                      : undefined
-                  }
-                />
+                {noonAnalysis}
                 <div className="noon-main-grid">
                   <div className="noon-column">
                     <Panel
                       title="成交额前列股票"
                       subtitle="午间已核验股票样本；最新价不写入日线收盘"
                     >
-                      <NoonStockSamples
-                        key={`${selected}:${snapshot.snapshot_id}:${snapshot.content_sha256}`}
-                        snapshot={snapshot}
-                        enabled={active && tab !== "close"}
-                        refreshOverview={result.reload}
-                        table={(stocks) => (
-                          <QuoteTable
-                            rows={stocks}
-                            label="午间成交额前列股票"
-                            context={quoteContext}
-                            boardFilter={boardFilter}
-                            defaultSort="amount"
-                            onStock={onStock}
-                            chartDate={chartDate}
-                          />
-                        )}
-                      />
+                      {noonSamples}
                       <p className="noon-footnote">
                         {chartDate
                           ? chartDate === date
@@ -2133,12 +2398,7 @@ export default function NoonReview({
                         查看来源与时间
                       </button>
                     </Panel>
-                    {snapshot.snapshot_id && (
-                      <NoonNotes
-                        key={snapshot.snapshot_id}
-                        snapshotId={snapshot.snapshot_id}
-                      />
-                    )}
+                    {noonNote}
                     <Panel
                       title="小时热榜"
                       subtitle="供应商关注度样本，不等于上涨因果"
@@ -2216,166 +2476,10 @@ export default function NoonReview({
               </div>
               <div {...tabs.panelProps("previous")}>
                 <section id="noon-review-history" tabIndex={-1}>
-                  <PreviousReview
-                    previous={previous}
-                    context={quoteContext}
-                    boardFilter={boardFilter}
-                    onStock={onStock}
-                    chartDate={chartDate}
-                  />
+                  {noonPrevious}
                 </section>
               </div>
-              <details id="noon-data-gaps" className="noon-source-details">
-                <summary>来源说明</summary>
-                <div className="noon-tab-stack">
-                  <Warning>
-                    实际采集区间不等于每条行情时刻。不同域分别采集，不能声称同一秒全市场快照；当前未接入分钟线、连续资金轮动与封单稳定性。
-                  </Warning>
-                  <Panel
-                    title="本次覆盖范围"
-                    subtitle="代码枚举、有效报价和精确时点分别核验，不能互相替代"
-                  >
-                    <div className="noon-coverage-cells">
-                      <div>
-                        <span>股票返回代码</span>
-                        <strong>
-                          {integer(noonNumber(summary.coverage?.stock_codes))} /{" "}
-                          {integer(
-                            noonNumber(summary.coverage?.declared_stock_codes),
-                          )}
-                        </strong>
-                      </div>
-                      <div>
-                        <span>股票有效最新价</span>
-                        <strong>
-                          {integer(noonNumber(summary.coverage?.priced_stocks))}
-                        </strong>
-                      </div>
-                      <div>
-                        <span>板块返回代码</span>
-                        <strong>
-                          {integer(
-                            noonNumber(summary.coverage?.sector_observed),
-                          )}{" "}
-                          /{" "}
-                          {integer(
-                            noonNumber(summary.coverage?.sector_requested),
-                          )}
-                        </strong>
-                      </div>
-                      <div>
-                        <span>逐条行情时刻</span>
-                        <strong>未提供</strong>
-                      </div>
-                    </div>
-                    <p className="noon-footnote">
-                      {summary.coverage?.enumeration_complete === true
-                        ? "股票代码表分页枚举已完成。"
-                        : "股票代码表完整枚举尚未通过。"}
-                      {summary.coverage?.sector_complete === true
-                        ? "板块目录代码均有返回。"
-                        : "板块目录覆盖尚未完整。"}
-                      有代码不等于有有效当日报价，也不证明同一秒快照。
-                    </p>
-                  </Panel>
-                  <Panel
-                    title="来源、时间与覆盖"
-                    subtitle="每个数据域独立核验；请求时间与来源批次时间分别保留"
-                  >
-                    {!sources.length ? (
-                      <p className="noon-unknown">
-                        来源明细未提供，请保留本次记录检查。
-                      </p>
-                    ) : (
-                      <div className="noon-table-wrap">
-                        <table className="noon-table noon-sources-table">
-                          <thead>
-                            <tr>
-                              <th>数据域 / 来源</th>
-                              <th>实际采集</th>
-                              <th>批次来源时间</th>
-                              <th>状态与缺口</th>
-                            </tr>
-                          </thead>
-                          <tbody>
-                            {sources.map((row, index) => (
-                              <tr key={row.name || row.domain || index}>
-                                <td>
-                                  <span>{noonSourceCaption(row)}</span>
-                                  <small>{row.source || "扶摇"}</small>
-                                </td>
-                                <td>
-                                  {noonClock(
-                                    row.started_at ||
-                                      row.requested_at ||
-                                      row.collected_start_at,
-                                  )}
-                                  <small>
-                                    至{" "}
-                                    {noonClock(
-                                      row.finished_at ||
-                                        row.received_at ||
-                                        row.collected_end_at,
-                                    )}
-                                  </small>
-                                </td>
-                                <td>
-                                  {noonClock(
-                                    row.source_timestamp?.value_ms ??
-                                      row.source_timestamp ??
-                                      row.timestamp,
-                                  )}
-                                  <small>逐条行情时间未提供</small>
-                                </td>
-                                <td>
-                                  {row.reason ||
-                                    row.message ||
-                                    SOURCE_STATES[row.state] ||
-                                    "见原件证据"}
-                                  {row.rows != null && (
-                                    <small>
-                                      返回 {integer(noonNumber(row.rows))} 条
-                                    </small>
-                                  )}
-                                </td>
-                              </tr>
-                            ))}
-                          </tbody>
-                        </table>
-                      </div>
-                    )}
-                    <details className="noon-details">
-                      <summary>快照与来源证据身份</summary>
-                      <p>快照 {snapshot.snapshot_id || "—"}</p>
-                      <p>正文 SHA256 {snapshot.content_sha256 || "未提供"}</p>
-                      {allSources.map((row, index) => (
-                        <p key={index}>
-                          {noonSourceCaption(row)} ·{" "}
-                          {row.sha256 || row.content_sha256 || "来源SHA未提供"}
-                        </p>
-                      ))}
-                    </details>
-                  </Panel>
-                  <Panel title="本次缺失说明">
-                    <Lines
-                      values={gaps}
-                      empty="本次没有附加缺口说明；仍需遵守逐条时刻未提供等固定边界。"
-                    />
-                  </Panel>
-                  <Panel title="保存与自动清理">
-                    <p>
-                      每天只允许提交一次。
-                      {retentionDays
-                        ? `按已核验盘后交易日保留 ${retentionDays} 个自然日，含该交易日。`
-                        : "按已核验盘后交易日滚动留存。"}
-                      过期午评由盘后增量安全收尾自动清理。
-                    </p>
-                    <p className="noon-footnote">
-                      未运行增量或发布失败时暂留；永久小台账区分“未采集”和“已清理”，不会因删除正文而恢复当天名额。
-                    </p>
-                  </Panel>
-                </div>
-              </details>
+              {noonSources}
               <div className="noon-snapshot-footer">
                 <CheckCircle2 size={14} />
                 <span>
@@ -2387,19 +2491,7 @@ export default function NoonReview({
           </div>
         </div>
       )}
-      <div {...tabs.panelProps("close")}>
-        {tab === "close" && (
-          <Suspense fallback={<Loading />}>
-            <NoonCloseReview
-              date={selected}
-              onStock={onCloseStock}
-              onSector={onCloseSector}
-              noonStart={snapshot.collected_start_at}
-              noonEnd={snapshot.collected_end_at}
-            />
-          </Suspense>
-        )}
-      </div>
+      <div {...tabs.panelProps("close")}>{tab === "close" && noonClose}</div>
       {!payload && tab !== "close" && recent.length > 0 && (
         <p className="noon-footnote">
           已有记录日期可从顶部盘面观察日期选择，清理后的日期仍保留状态回执。

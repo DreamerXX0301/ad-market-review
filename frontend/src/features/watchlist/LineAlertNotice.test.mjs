@@ -8,6 +8,7 @@ const encode = (source) =>
   "data:text/javascript;base64," + Buffer.from(source).toString("base64");
 const hooks = encode(`
   let cells=[], cursor=0, pending=[];
+  export function useContext(){return null;}
   export function reset(){
     for (const cell of cells) cell?.cleanup?.();
     cells=[]; pending=[];
@@ -64,6 +65,8 @@ async function load(file, dependencies = {}) {
 const { default: Notice } = await import(
   await load("./LineAlertNotice.tsx", {
     react: hooks,
+    "../desk/DeskSession": encode("export const DeskSessionContext={};export const OPEN_DESK_BELL='workbench-open-desk-bell';"),
+    "../desk/DeskBell": encode("export default function DeskBell(){throw Error('classic must use its own popover')}"),
     "../../lib/api": mockApi,
     "../../components/UI": encode(
       "export const useToast=()=>globalThis.__bell.toast;",

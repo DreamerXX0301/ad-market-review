@@ -194,3 +194,22 @@ def test_offline_storage_maintenance_cannot_be_requeued(isolated):
             tasks.change_task(task['job_id'],action)
         assert error.value.status_code==422
     assert tasks.list_tasks()['total']==1
+
+
+@pytest.mark.parametrize('operation,title', [
+    ('line_alert_check', '个股划线提醒核验'),
+    ('intraday_snapshot', '盘中快照采集'),
+    ('automatic_price_alert_check', '准备自动提醒参考位'),
+    ('core_observation_sample', '核心分钟采样验证'),
+])
+def test_workbench_detail_and_summary_share_title(isolated, operation, title):
+    if operation in tasks.CORE_OPERATIONS:
+        with pytest.raises(HTTPException) as exc:
+            tasks.create_task('source_check', {'operation': operation})
+        assert exc.value.status_code == 403
+        assert tasks._task_title('source_check', {'operation': operation}) == title
+        return
+    job = tasks.create_task('source_check', {'operation': operation, 'origin': 'configuration'})
+    detail = tasks.task_view(job['job_id'], view='workbench')
+    assert detail['title'] == title == tasks.list_tasks(summary=True)['items'][0]['title']
+    assert 'origin' not in detail['parameters']

@@ -1,0 +1,443 @@
+:root[data-layout="desk"] .ui-view .sort-btn {
+  display: inline-flex;
+  gap: 3px;
+  align-items: center;
+  font: inherit;
+  color: var(--dim);
+  padding: 0;
+  border: 0;
+  background: none;
+  white-space: nowrap;
+}
+:root[data-layout="desk"] .ui-view .sort-btn.on {
+  color: var(--ink);
+  font-weight: 610;
+}
+:root[data-layout="desk"]
+  .ui-view
+  .rank-list
+  tr:has(.pick-sector[aria-pressed="true"])
+  td {
+  background: var(--soft);
+  border-bottom-color: var(--softline);
+}
+:root[data-layout="desk"] .ui-view .rank-list .pick-sector {
+  display: flex;
+  align-items: center;
+}
+:root[data-layout="desk"] .ui-view .rank-list .link {
+  font-size: var(--label);
+}
+:root[data-layout="desk"] .ui-view .ui-stock {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+}
+:root[data-layout="desk"] .ui-view .ui-stock .s-name {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+:root[data-layout="desk"] .ui-view .ui-stock .s-name > b {
+  font-weight: 580;
+}
+:root[data-layout="desk"] .ui-view .ui-stock .s-name small {
+  font-size: 12px;
+  color: var(--dim);
+}
+:root[data-layout="desk"] .ui-view .ui-stock .tag {
+  margin-top: 1px;
+  font-size: 11px;
+}
+:root[data-layout="desk"] .ui-view .tablebox .watchlist-button.compact {
+  padding: 3px;
+  min-width: 30px;
+  min-height: 30px;
+  border: 0;
+  background: transparent;
+  color: var(--dim);
+}
+:root[data-layout="desk"]
+  .ui-view
+  .tablebox
+  .watchlist-button:is(.selected, :hover) {
+  color: var(--accentInk);
+}
+:root[data-layout="desk"] .ui-view .sector-detail {
+  min-width: 0;
+  scroll-margin-top: var(--desk-sticky, 88px);
+}
+:root[data-layout="desk"] .ui-view .sector-detail > .padx.wrap {
+  justify-content: flex-end;
+  margin-top: 10px;
+  align-items: center;
+}
+:root[data-layout="desk"] .ui-view .sector-detail > .detbar {
+  padding: 9px var(--inset) 5px;
+}
+:root[data-layout="desk"] .ui-view .sector-detail > details {
+  padding-bottom: 14px;
+  color: var(--dim);
+  font-size: 12px;
+}
+:root[data-layout="desk"] .ui-view .sector-detail > details summary {
+  cursor: pointer;
+}
+:root[data-layout="desk"] .ui-view .sector-detail .market-member-history {
+  width: auto;
+  min-width: 0;
+}
+:root[data-layout="desk"]
+  .ui-view
+  .sector-detail
+  .market-member-history
+  :is(small, span) {
+  font-size: inherit;
+}
+:root[data-layout="desk"] .ui-view .sector-preview {
+  margin: 12px var(--inset) 0;
+}
+:root[data-layout="desk"] .ui-view .ui-relative {
+  width: 100%;
+  cursor: crosshair;
+  touch-action: pan-y;
+}
+:root[data-layout="desk"] .ui-view .ui-relative text {
+  fill: var(--dim);
+  font-size: 12px;
+}
+:root[data-layout="desk"] .ui-view .dot {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+}
+:root[data-layout="desk"] .ui-view .sector-pickbox select {
+  width: 100%;
+  min-width: 0;
+}
+:root[data-layout="desk"] .ui-view .tabs {
+  overflow: auto;
+  scrollbar-width: none;
+}
+:root[data-layout="desk"] .ui-view .tabs button {
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+:root[data-layout="desk"] .sector-chart-dialog-body [data-desk-tool] {
+  gap: 0;
+  border: 1px solid var(--border);
+  padding: 0;
+  box-shadow: none;
+  position: relative;
+}
+@media (max-width: 720px) {
+  :root[data-layout="desk"] .ui-view .sector-directory-controls .searchline {
+    flex: 1;
+    min-width: min(170px, 100%);
+  }
+}
+@media (max-width: 600px) {
+  :root[data-layout="desk"] .ui-view .sector-detail .toolbar .controlrow {
+    flex-wrap: wrap;
+    max-width: 100%;
+    width: 100%;
+  }
+  :root[data-layout="desk"] .ui-view .sector-detail .controlrow .searchline {
+    min-width: 125px;
+    flex: 1;
+  }
+  :root[data-layout="desk"] .ui-view .sector-detail .toolbar {
+    align-items: stretch;
+    flex-direction: column;
+  }
+  :root[data-layout="desk"] .ui-view .sector-detail .toolbar > .row {
+    justify-content: space-between;
+  }
+  :root[data-layout="desk"] .ui-view .sector-detail > .padx.wrap {
+    justify-content: flex-start;
+  }
+  :root[data-layout="desk"] .ui-view .rank-list .pick-sector .row-rank {
+    display: none;
+  }
+  :root[data-layout="desk"] .ui-view .rank-list .pick-sector b {
+    white-space: normal;
+    min-width: 4em;
+  }
+  :root[data-layout="desk"] .ui-view .sector-preview {
+    margin: 8px 0;
+  }
+}
+
+@media (min-width: 1121px) {
+  :root[data-layout="desk"] .ui-view .sector-detail > .padx.wrap {
+    float: right;
+    margin-top: -38px;
+  }
+}
+
+:root[data-layout="desk"] .ui-view .sect-grid .rank-list .desk-sort-head {
+  gap: 2px;
+}
+:root[data-layout="desk"] .ui-view .sect-grid .rank-list .desk-sort-head svg {
+  width: 12px;
+}
+:root[data-layout="desk"] .ui-view .sect-grid .rank-list .compare-tick {
+  margin-left: auto;
+}
+:root[data-layout="desk"] .ui-view .sect-grid .rank-list .namecopy {
+  min-width: 4em;
+}
+
+/* 近七日、收盘涨停独立成列。保留名称、对比与成交额，窄屏仅在表内横向浏览。 */
+:root[data-layout="desk"] [data-ui-page="sectors"] .sect-grid {
+  grid-template-columns: minmax(527px, 1.08fr) minmax(0, 1.92fr);
+}
+:root[data-layout="desk"]
+  .ui-view
+  .sect-grid
+  .rank-list
+  .sector-featured
+  :is(th, td) {
+  padding-inline: 6px;
+}
+:root[data-layout="desk"]
+  .ui-view
+  .sect-grid
+  .rank-list
+  .sector-featured
+  :is(th, td):first-child {
+  width: auto;
+  padding-left: 12px;
+}
+:root[data-layout="desk"]
+  .ui-view
+  .sect-grid
+  .rank-list
+  .sector-featured
+  :is(th, td):last-child {
+  width: 46px;
+  padding-right: 12px;
+}
+:root[data-layout="desk"] .ui-view .sector-featured .pick-sector {
+  gap: 6px;
+}
+:root[data-layout="desk"] .ui-view .sector-featured .namecopy small {
+  white-space: nowrap;
+}
+:root[data-layout="desk"] .ui-view .sector-featured td .link {
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+:root[data-layout="desk"]
+  .ui-view
+  .sect-grid
+  .rank-list
+  .sector-featured
+  .compare-tick {
+  margin-inline: auto;
+}
+:root[data-layout="desk"]
+  .ui-view
+  .sect-grid
+  .rank-list
+  .sector-featured
+  th:last-child {
+  text-align: center;
+}
+:root[data-layout="desk"]
+  .ui-view
+  .sect-grid
+  .rank-list
+  .sector-featured
+  td:last-child {
+  text-align: center;
+}
+@media (max-width: 1500px) {
+  :root[data-layout="desk"] [data-ui-page="sectors"] .sect-grid {
+    grid-template-columns: minmax(498px, 1.08fr) minmax(0, 1.92fr);
+  }
+  :root[data-layout="desk"]
+    .ui-view
+    .sect-grid
+    .rank-list
+    .sector-featured
+    :is(th, td) {
+    padding-inline: 4px;
+    font-size: 12px;
+  }
+  :root[data-layout="desk"] .ui-view .sector-featured .pick-sector b {
+    font-size: 13px;
+  }
+  :root[data-layout="desk"]
+    .ui-view
+    .sect-grid
+    .rank-list
+    .sector-featured
+    td
+    .link {
+    font-size: 12px;
+  }
+  :root[data-layout="desk"] .ui-view .sector-detail .stats-inset > .numtile {
+    padding-inline: 10px;
+  }
+  :root[data-layout="desk"]
+    .ui-view
+    .sector-detail
+    .stats-inset
+    > .numtile
+    > b {
+    font-size: 17px;
+  }
+}
+@media (max-width: 1260px) {
+  :root[data-layout="desk"]
+    .ui-view
+    .sect-grid
+    .rank-list
+    .sector-featured
+    .row-rank {
+    display: none;
+  }
+  :root[data-layout="desk"] [data-ui-page="sectors"] .sect-grid {
+    grid-template-columns: 466px minmax(0, 1fr);
+  }
+}
+@media (max-width: 1160px) {
+  :root[data-layout="desk"] [data-ui-page="sectors"] .sect-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  :root[data-layout="desk"] .ui-view .sect-grid .rank-list .sector-featured {
+    max-height: 334px;
+  }
+  :root[data-layout="desk"]
+    .ui-view
+    .sect-grid
+    .rank-list
+    .sector-featured
+    .row-rank {
+    display: inline;
+  }
+}
+@media (max-width: 620px) {
+  :root[data-layout="desk"]
+    .ui-view
+    .sect-grid
+    .rank-list
+    .sector-featured
+    .row-rank {
+    display: none;
+  }
+  :root[data-layout="desk"]
+    .ui-view
+    .sect-grid
+    .rank-list
+    .sector-featured
+    :is(td, th):first-child {
+    padding-left: 8px;
+  }
+  :root[data-layout="desk"]
+    .ui-view
+    .sect-grid
+    .rank-list
+    .sector-featured
+    :is(td, th):last-child {
+    padding-right: 8px;
+  }
+  :root[data-layout="desk"]
+    .ui-view
+    .sect-grid
+    .rank-list
+    .sector-featured
+    .namecopy
+    small {
+    font-size: 11px;
+  }
+  :root[data-layout="desk"] .ui-view .sector-detail .stats-inset.metric-band {
+    grid-template-columns: repeat(6, minmax(0, 1fr));
+  }
+  :root[data-layout="desk"]
+    .ui-view
+    .sector-detail
+    .stats-inset.metric-band
+    > .numtile {
+    grid-column: span 2;
+    min-width: 0;
+    padding: 10px 7px;
+  }
+  :root[data-layout="desk"]
+    .ui-view
+    .sector-detail
+    .stats-inset.metric-band
+    > .numtile:nth-child(n + 4) {
+    grid-column: span 3;
+    border-top: 1px solid var(--thin);
+  }
+  :root[data-layout="desk"]
+    .ui-view
+    .sector-detail
+    .stats-inset.metric-band
+    > .numtile:nth-child(4) {
+    border-left: none;
+  }
+  :root[data-layout="desk"]
+    .ui-view
+    .sector-detail
+    .stats-inset.metric-band
+    > .numtile
+    > b {
+    font-size: 15px;
+  }
+}
+@media (min-width: 1161px) and (max-width: 1365px) {
+  :root[data-layout="desk"]
+    .ui-view
+    .sector-detail
+    .sector-constituents
+    table
+    :is(th, td) {
+    padding-inline: 6px;
+  }
+  :root[data-layout="desk"]
+    .ui-view
+    .sector-detail
+    .sector-constituents
+    table
+    :is(th, td):first-child {
+    padding-left: 10px;
+  }
+  :root[data-layout="desk"]
+    .ui-view
+    .sector-detail
+    .sector-constituents
+    table
+    :is(th, td).cell-center:last-child {
+    padding-inline: 7px;
+  }
+  :root[data-layout="desk"]
+    .ui-view
+    .sector-detail
+    .sector-constituents
+    .desk-sort-head {
+    gap: 2px;
+  }
+}
+@media (min-width: 1161px) and (max-width: 1200px) {
+  :root[data-layout="desk"]
+    .ui-view
+    .sector-detail
+    .sector-constituents
+    table
+    :is(th, td) {
+    padding-inline: 4px;
+    font-size: 12px;
+  }
+  :root[data-layout="desk"]
+    .ui-view
+    .sector-detail
+    .sector-constituents
+    table
+    .num {
+    font-size: 12px;
+  }
+}

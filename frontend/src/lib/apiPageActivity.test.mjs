@@ -639,6 +639,47 @@ for (const configPath of [
   await answer(requests.at(-1), { config: "after" });
   assert.equal(render().data.config, "after");
 }
+// A quick change and return can discard the old body before the second request completes.
+for (const base of ["/intraday-monitor/events?scope=day&date=", "/market/desk/summary?date="]) {
+  const first=base+"2026-12-11";
+  path=first;
+  render();
+  await answer(requests.at(-1),{date:"2026-12-11",revision:1});
+  path=base+"2026-12-10";
+  assert.equal(render().data,null);
+  const skipped=requests.at(-1),count=requests.length;
+  path=first;
+  assert.equal(render().data,null);
+  assert.equal(skipped.options.signal.aborted,true);
+  assert.equal(requests.length,count+1,"a cleared body cannot satisfy a quick return to "+first);
+  assert.equal(requests.at(-1).url,"/api/v1"+first);
+  await answer(requests.at(-1),{date:"2026-12-11",revision:2});
+  await answer(skipped,{date:"2026-12-10",revision:3});
+  assert.equal(render().data.revision,2);
+  assert.equal(render().loading,false);
+}
+// An unfinished close request must not suppress loading the earlier chart again.
+const earlierChart = "/instruments/000001.SZ/chart?period=D&as_of=2026-10-22";
+path = earlierChart;
+render();
+await answer(requests.at(-1), { as_of: "2026-10-22" });
+assert.equal(render().data.as_of, "2026-10-22");
+path = "/instruments/000001.SZ/chart?period=D&as_of=2026-10-23";
+assert.equal(render().data, null);
+const leavingClose = requests.at(-1);
+const beforeReturn = requests.length;
+path = earlierChart;
+render();
+assert.equal(requests.length, beforeReturn + 1, "returning to a cleared date must fetch it again");
+const resumed = requests.at(-1);
+assert.equal(resumed.url, "/api/v1" + earlierChart + "&encoding=columns-v1");
+assert.equal(leavingClose.options.signal.aborted, true);
+await answer(leavingClose, { as_of: "2026-10-23" });
+assert.equal(render().data, null);
+assert.equal(render().loading, true);
+await answer(resumed, { as_of: "2026-10-22" });
+assert.equal(render().data.as_of, "2026-10-22");
+assert.equal(render().loading, false);
 effects.forEach((effect) => effect?.cleanup?.());
 delete globalThis.__pageHooks;
 delete globalThis.window;

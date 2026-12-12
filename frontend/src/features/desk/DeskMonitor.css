@@ -1,0 +1,809 @@
+:root[data-layout="desk"] .ui-monitor .read-grid {
+  cursor: pointer;
+}
+:root[data-layout="desk"] .ui-monitor .read-grid .s-name:hover {
+  color: var(--blue);
+}
+:root[data-layout="desk"] .ui-monitor .read-grid .s-name b {
+  font-size: var(--ui-font, 14px);
+  font-weight: 600;
+  line-height: 1.4;
+}
+:root[data-layout="desk"] .ui-monitor .read-grid .s-name small {
+  color: var(--dim);
+  font-size: var(--meta);
+}
+:root[data-layout="desk"] .ui-monitor .read-card:hover {
+  background: var(--sub);
+}
+:root[data-layout="desk"] .ui-monitor .mon-boards {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 12px;
+}
+:root[data-layout="desk"] .ui-monitor .mon-boards button {
+  text-align: left;
+  border: 1px solid transparent;
+  white-space: normal;
+  align-content: space-between;
+}
+:root[data-layout="desk"] .ui-monitor .mon-boards button.active {
+  border-color: var(--accentInk);
+}
+:root[data-layout="desk"] .ui-monitor .mon-boards strong {
+  font-size: 22px;
+}
+:root[data-layout="desk"] .ui-monitor .mon-boards button:disabled {
+  opacity: 0.85;
+}
+:root[data-layout="desk"] .ui-monitor .mon-warn {
+  color: var(--accentInk);
+}
+:root[data-layout="desk"] .ui-monitor .mon-state.info {
+  color: var(--blue);
+}
+:root[data-layout="desk"] .ui-monitor .mon-state.good {
+  color: var(--dn);
+}
+:root[data-layout="desk"] .ui-monitor .ui-field .searchline {
+  width: 100%;
+}
+:root[data-layout="desk"] .ui-monitor .ui-field .searchline input {
+  padding: 0;
+  flex: 1;
+}
+:root[data-layout="desk"] .ui-monitor .ui-field .date-picker {
+  width: 100%;
+  min-width: 0;
+}
+:root[data-layout="desk"] .ui-monitor .ui-field .date-picker > button {
+  width: 100%;
+  border: 1px solid var(--line);
+  padding: 7px 10px;
+  border-radius: 8px;
+  min-height: 36px;
+  font-size: var(--ui-font);
+}
+:root[data-layout="desk"] .ui-monitor .ui-field .spread {
+  min-height: 20px;
+}
+:root[data-layout="desk"] .ui-monitor .ui-mon-records .clean-fields {
+  align-items: end;
+}
+:root[data-layout="desk"]
+  .ui-monitor
+  .ui-mon-records
+  .clean-fields
+  .ui-field
+  .spread
+  > .link {
+  min-height: 0;
+  padding-block: 0;
+}
+:root[data-layout="desk"] .ui-monitor .local-help {
+  color: var(--dim);
+  line-height: 1.6;
+  font-size: var(--label);
+}
+:root[data-layout="desk"] .ui-monitor .leadgrid {
+  align-items: start;
+}
+:root[data-layout="desk"] .ui-monitor .report-chunk .read-key .elastic {
+  justify-content: flex-end;
+}
+:root[data-layout="desk"] .ui-view .monitor-topic-search {
+  align-self: end;
+  min-width: 0;
+  width: 100%;
+  max-width: 100%;
+}
+:root[data-layout="desk"] .ui-view .ui-field .input {
+  min-height: 36px;
+  border-radius: 8px;
+  border: 1px solid var(--line);
+  padding: 6px 9px;
+  background: var(--surface);
+  color: var(--ink);
+  font-size: var(--ui-font);
+}
+@media (max-width: 720px) {
+  :root[data-layout="desk"] .ui-monitor .mon-boards {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 7px;
+  }
+  :root[data-layout="desk"] .ui-monitor .read-key {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  :root[data-layout="desk"] .ui-monitor .read-key .elastic {
+    justify-self: start;
+  }
+}
+
+/* The roster and same-slot comparison both need the full reading width. */
+:root[data-layout="desk"] .ui-monitor .mon-summary {
+  display: grid;
+  grid-template-columns: minmax(210px, 1fr) minmax(0, 3fr);
+  gap: var(--gap, 16px);
+}
+:root[data-layout="desk"] .ui-monitor .mon-summary .go-card {
+  align-self: start;
+}
+:root[data-layout="desk"] .ui-monitor .mon-watch .tablebox .industry-col {
+  width: clamp(180px, 16vw, 270px);
+}
+:root[data-layout="desk"] .ui-monitor .mon-watch .tablebox td > .related-tags {
+  max-width: clamp(180px, 16vw, 270px);
+}
+:root[data-layout="desk"]
+  .ui-monitor
+  .mon-watch
+  .tablebox
+  :is(td, th):nth-child(3) {
+  text-align: left;
+}
+:root[data-layout="desk"]
+  .ui-monitor
+  .mon-watch
+  .tablebox
+  :is(td, th):not(:first-child, :last-child) {
+  padding-inline: 10px;
+}
+:root[data-layout="desk"] .ui-monitor .mon-watch .tablebox td {
+  font-variant-numeric: tabular-nums;
+}
+:root[data-layout="desk"] .ui-monitor .mon-sector {
+  padding: 3px 0;
+  gap: 2px;
+  background: none;
+  border: 0;
+  cursor: pointer;
+  font-size: var(--label);
+  line-height: 1.5;
+}
+:root[data-layout="desk"] .ui-monitor .mon-sector > span {
+  display: block;
+  max-width: 12em;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  overflow: hidden;
+}
+:root[data-layout="desk"] .ui-monitor .mon-sector:hover > span {
+  color: var(--blue);
+}
+:root[data-layout="desk"] .ui-monitor .mon-watch .local-help {
+  display: block;
+  padding: 0 var(--inset) 12px;
+  line-height: 1.55;
+}
+:root[data-layout="desk"] .ui-monitor .mon-watch .cardhead {
+  flex-wrap: wrap;
+  gap: 12px;
+}
+:root[data-layout="desk"] .ui-monitor .mon-watch .searchline {
+  max-width: 100%;
+  width: 200px;
+}
+:root[data-layout="desk"] .ui-monitor .mon-watch .searchline input {
+  flex: 1;
+  width: 100%;
+  min-width: 0;
+  padding: 0;
+}
+:root[data-layout="desk"] .ui-monitor .read-card {
+  padding-block: 10px;
+  grid-template-columns: minmax(0, 1fr);
+}
+:root[data-layout="desk"] .ui-monitor .mon-record-head {
+  background: var(--sub);
+  padding: 9px var(--inset);
+  font-size: var(--label);
+  color: var(--dim);
+  cursor: default;
+}
+@media (max-width: 720px) {
+  :root[data-layout="desk"] .ui-monitor .mon-summary {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  :root[data-layout="desk"] .ui-monitor .mon-watch .searchline {
+    width: 100%;
+  }
+}
+
+:root[data-layout="desk"] .ui-monitor .mon-roster {
+  min-width: 0;
+  width: 100%;
+}
+:root[data-layout="desk"] .ui-monitor .mon-roster > * {
+  min-width: 0;
+  max-width: 100%;
+}
+:root[data-layout="desk"] .ui-monitor .read-grid .related-tags.tight {
+  width: 100%;
+  max-width: 100%;
+  margin-top: 0;
+}
+:root[data-layout="desk"] .ui-monitor .ui-field .searchline input {
+  border: 0;
+  min-width: 0;
+  background: none;
+  box-shadow: none;
+}
+@media (max-width: 760px) {
+  :root[data-layout="desk"] .ui-monitor .mon-watch .tablebox {
+    overflow: auto;
+  }
+  :root[data-layout="desk"] .ui-monitor .mon-watch .tablebox table,
+  :root[data-layout="desk"] .ui-monitor .mon-watch .tablebox tbody {
+    display: block;
+    min-width: 0;
+    width: 100%;
+  }
+  :root[data-layout="desk"] .ui-monitor .mon-watch .tablebox tbody tr {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 6px;
+    padding: 12px var(--inset);
+    border-top: 1px solid var(--thin);
+    align-items: center;
+  }
+  :root[data-layout="desk"]
+    .ui-monitor
+    .mon-watch
+    .tablebox
+    tbody
+    tr
+    td:nth-child(n) {
+    position: static;
+    padding: 0;
+    min-width: 0;
+    width: auto;
+    height: auto;
+    border: 0;
+    box-shadow: none;
+    white-space: nowrap;
+    text-align: left;
+    font-size: var(--label);
+  }
+  :root[data-layout="desk"]
+    .ui-monitor
+    .mon-watch
+    .tablebox
+    tbody
+    td:nth-child(1) {
+    grid-column: 1/3;
+    grid-row: 1;
+  }
+  :root[data-layout="desk"]
+    .ui-monitor
+    .mon-watch
+    .tablebox
+    tbody
+    td:nth-child(2) {
+    grid-column: 1/5;
+    grid-row: 2;
+  }
+  :root[data-layout="desk"]
+    .ui-monitor
+    .mon-watch
+    .tablebox
+    tbody
+    td:nth-child(3) {
+    grid-column: 1/5;
+    grid-row: 4;
+  }
+  :root[data-layout="desk"]
+    .ui-monitor
+    .mon-watch
+    .tablebox
+    tbody
+    td:nth-child(8) {
+    grid-column: 3/5;
+    grid-row: 5;
+  }
+  :root[data-layout="desk"]
+    .ui-monitor
+    .mon-watch
+    .tablebox
+    tbody
+    td:nth-child(9) {
+    grid-column: 3/5;
+    grid-row: 1;
+    justify-self: end;
+  }
+  :root[data-layout="desk"]
+    .ui-monitor
+    .mon-watch
+    .tablebox
+    tbody
+    td:nth-child(10) {
+    grid-column: 1/3;
+    grid-row: 5;
+  }
+  :root[data-layout="desk"]
+    .ui-monitor
+    .mon-watch
+    .tablebox
+    tbody
+    td:nth-child(4)::before {
+    content: "采样价";
+  }
+  :root[data-layout="desk"]
+    .ui-monitor
+    .mon-watch
+    .tablebox
+    tbody
+    td:nth-child(5)::before {
+    content: "本档涨幅";
+  }
+  :root[data-layout="desk"]
+    .ui-monitor
+    .mon-watch
+    .tablebox
+    tbody
+    td:nth-child(6)::before {
+    content: "压力上沿";
+  }
+  :root[data-layout="desk"]
+    .ui-monitor
+    .mon-watch
+    .tablebox
+    tbody
+    td:nth-child(7)::before {
+    content: "距上沿";
+  }
+  :root[data-layout="desk"]
+    .ui-monitor
+    .mon-watch
+    .tablebox
+    tbody
+    td:nth-child(8)::before {
+    content: "距日高 ";
+    display: inline;
+  }
+  :root[data-layout="desk"] .ui-monitor .mon-watch .tablebox tbody td::before {
+    display: block;
+    color: var(--dim);
+    font-size: var(--meta);
+    line-height: 1.5;
+  }
+  :root[data-layout="desk"]
+    .ui-monitor
+    .mon-watch
+    .tablebox
+    td
+    > .related-tags {
+    max-width: 100%;
+  }
+  :root[data-layout="desk"] .ui-monitor .mon-sector {
+    flex-direction: row;
+    align-items: center !important;
+    column-gap: 7px;
+  }
+  :root[data-layout="desk"] .ui-monitor .mon-sector > span {
+    max-width: 8em;
+  }
+  :root[data-layout="desk"]
+    .ui-monitor
+    .mon-watch
+    .mon-filters
+    .elastic[aria-label] {
+    flex-wrap: nowrap;
+    overflow: auto;
+    max-width: 100%;
+  }
+  :root[data-layout="desk"]
+    .ui-monitor
+    .mon-watch
+    .mon-filters
+    .elastic[aria-label]
+    button {
+    white-space: nowrap;
+    flex: none;
+  }
+}
+
+:root[data-layout="desk"] .ui-monitor .mon-filter-toggle {
+  display: none;
+}
+@media (max-width: 760px) {
+  :root[data-layout="desk"]
+    .ui-monitor
+    .mon-watch
+    .tablebox
+    tbody
+    tr
+    td:nth-child(n) {
+    background: none;
+  }
+  :root[data-layout="desk"]
+    .ui-monitor
+    .mon-watch
+    .mon-filters
+    .elastic[aria-label] {
+    flex-wrap: wrap;
+    gap: 5px;
+  }
+  :root[data-layout="desk"]
+    .ui-monitor
+    .mon-watch
+    .mon-filters
+    .elastic[aria-label]
+    button,
+  :root[data-layout="desk"] .ui-monitor .mon-sections button {
+    font-size: 12px;
+    padding-inline: 9px;
+    min-height: 32px;
+  }
+  :root[data-layout="desk"] .ui-monitor .mon-sections {
+    gap: 5px;
+  }
+  :root[data-layout="desk"] .ui-monitor .mon-sections .elastic {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 6px;
+    width: 100%;
+  }
+  :root[data-layout="desk"] .ui-monitor .content-title {
+    margin-block: 10px;
+    flex-direction: row;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+  }
+  :root[data-layout="desk"] .ui-monitor .content-title .sub {
+    margin: 2px 0;
+  }
+  :root[data-layout="desk"] .ui-monitor .mon-caption-detail,
+  :root[data-layout="desk"]
+    .ui-monitor
+    .mon-watch
+    .mon-filter-fields:not(.shown),
+  :root[data-layout="desk"] .ui-monitor .mon-watch .mon-note-short {
+    display: none;
+  }
+  :root[data-layout="desk"] .ui-monitor .mon-filter-toggle {
+    display: inline-flex;
+  }
+  :root[data-layout="desk"] .ui-monitor .mon-watch .cardhead {
+    gap: 8px;
+    padding-block: 10px;
+  }
+  :root[data-layout="desk"] .ui-monitor .mon-watch .cardhead .row {
+    gap: 6px;
+  }
+  :root[data-layout="desk"] .ui-monitor .mon-watch .cardhead .elastic {
+    gap: 6px;
+  }
+  :root[data-layout="desk"]
+    .ui-monitor
+    .mon-watch
+    .cardhead
+    :is(.btn, .select) {
+    padding: 5px 7px;
+    font-size: 12px;
+  }
+}
+
+/* Keep sortable data and expanded evidence in the same accessible table.
+   The full-width row lets a long sector name wrap instead of clipping to one character. */
+:root[data-layout="desk"] .ui-monitor .mon-records-table,
+:root[data-layout="desk"] .ui-monitor .mon-records-table > thead,
+:root[data-layout="desk"] .ui-monitor .mon-expanded {
+  display: block;
+  width: 100%;
+  min-width: 0;
+}
+:root[data-layout="desk"] .ui-monitor .mon-records-table > .read-card {
+  display: grid;
+  align-items: center;
+}
+:root[data-layout="desk"] .ui-monitor .mon-records-table .read-grid {
+  display: grid;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  grid-template-columns:
+    minmax(86px, 0.9fr) minmax(182px, 2.35fr) minmax(146px, 1.9fr)
+    minmax(61px, 0.68fr) minmax(61px, 0.68fr) minmax(77px, 0.85fr) minmax(
+      77px,
+      0.85fr
+    )
+    minmax(77px, 0.8fr) minmax(77px, 0.8fr) 92px;
+}
+:root[data-layout="desk"] .ui-monitor .mon-records-table .read-grid > th,
+:root[data-layout="desk"] .ui-monitor .mon-records-table .read-grid > td,
+:root[data-layout="desk"] .ui-monitor .mon-records-table .mon-expanded > td {
+  position: static;
+  min-width: 0;
+  width: 100%;
+  height: auto;
+  padding: 0;
+  background: none;
+  text-align: left;
+  border: 0;
+  box-shadow: none;
+  white-space: normal;
+}
+:root[data-layout="desk"] .ui-monitor .mon-records-table .mon-expanded > td {
+  display: block;
+}
+:root[data-layout="desk"] .ui-monitor .mon-records-table .read-grid > th {
+  font-size: var(--label);
+  font-weight: 550;
+  color: var(--dim);
+}
+:root[data-layout="desk"]
+  .ui-monitor
+  .mon-records-table
+  .read-grid
+  > th[aria-sort]:nth-child(n + 4) {
+  text-align: right;
+  justify-content: flex-end;
+}
+:root[data-layout="desk"]
+  .ui-monitor
+  .mon-records-table
+  .read-grid
+  > th:last-child {
+  text-align: center;
+}
+:root[data-layout="desk"]
+  .ui-monitor
+  .mon-records-table
+  .read-grid
+  > .mon-number {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  justify-content: center;
+  gap: 2px;
+  font-variant-numeric: tabular-nums;
+  font-size: var(--ui-font);
+  line-height: 1.4;
+  white-space: nowrap;
+}
+:root[data-layout="desk"]
+  .ui-monitor
+  .mon-records-table
+  .read-grid
+  > .mon-first,
+:root[data-layout="desk"]
+  .ui-monitor
+  .mon-records-table
+  .read-grid
+  > .mon-received {
+  font-size: var(--label);
+}
+:root[data-layout="desk"] .ui-monitor .mon-number > small {
+  display: none;
+}
+:root[data-layout="desk"]
+  .ui-monitor
+  .mon-records-table
+  .read-grid
+  > .mon-signals {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+:root[data-layout="desk"]
+  .ui-monitor
+  .mon-records-table
+  .read-grid
+  > .mon-expand
+  > .btn {
+  width: 100%;
+}
+:root[data-layout="desk"] .ui-monitor .mon-records-table .read-grid .tag {
+  white-space: normal;
+}
+:root[data-layout="desk"] .ui-monitor .mon-reading-note {
+  color: var(--dim);
+  font-size: var(--label);
+  padding: 0 var(--inset) 12px;
+  line-height: 1.6;
+}
+:root[data-layout="desk"] .ui-monitor .related-tags.tight .related-toggle {
+  flex-wrap: wrap;
+  min-width: 0;
+  max-width: 100%;
+}
+:root[data-layout="desk"]
+  .ui-monitor
+  .related-tags.tight
+  .related-toggle
+  [data-relation] {
+  max-width: 100%;
+  white-space: normal;
+  word-break: normal;
+  overflow-wrap: anywhere;
+  overflow: visible;
+  line-height: 1.35;
+  text-overflow: clip;
+}
+:root[data-layout="desk"] .ui-monitor .read-grid .related-more {
+  white-space: nowrap;
+}
+:root[data-layout="desk"]
+  .ui-monitor
+  .mon-records-table
+  .read-grid
+  .related-detail {
+  width: 100%;
+  max-height: 16rem;
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+:root[data-layout="desk"]
+  .ui-monitor
+  .ui-field
+  .searchline
+  input[type="search"]:is(:focus, :focus-visible) {
+  outline: none;
+  box-shadow: none;
+  border: 0;
+}
+:root[data-layout="desk"]
+  .ui-monitor
+  .mon-records-table
+  .mon-expand.individual {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 32px;
+  gap: 4px;
+}
+:root[data-layout="desk"] .ui-monitor .mon-expand.individual .btn {
+  justify-content: center;
+  padding-inline: 4px;
+}
+:root[data-layout="desk"] .ui-monitor .mon-expand.individual .btn span {
+  display: none;
+}
+@media (max-width: 760px) {
+  :root[data-layout="desk"]
+    .ui-monitor
+    .mon-records-table
+    .mon-expand.individual {
+    grid-template-columns: 1fr 1fr;
+  }
+  :root[data-layout="desk"] .ui-monitor .mon-expand.individual .btn span {
+    display: inline;
+  }
+}
+@media (max-width: 1140px) {
+  :root[data-layout="desk"] .ui-monitor .mon-records-table .mon-record-head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 4px 16px;
+  }
+  :root[data-layout="desk"]
+    .ui-monitor
+    .mon-records-table
+    .mon-record-head
+    > th {
+    display: none;
+  }
+  :root[data-layout="desk"]
+    .ui-monitor
+    .mon-records-table
+    .mon-record-head
+    > th[aria-sort] {
+    display: block;
+    width: auto;
+  }
+  :root[data-layout="desk"]
+    .ui-monitor
+    .mon-records-table
+    .read-card
+    .read-grid {
+    grid-template-columns: repeat(6, minmax(0, 1fr));
+    gap: 8px;
+    grid-template-areas: "name tags tags signals signals expand" "trigger price change move first received";
+  }
+  :root[data-layout="desk"]
+    .ui-monitor
+    .mon-records-table
+    .read-grid
+    > .mon-number {
+    align-items: flex-start;
+  }
+  :root[data-layout="desk"] .ui-monitor .mon-number > small {
+    display: inline;
+    color: var(--dim);
+    font-size: var(--meta);
+  }
+  :root[data-layout="desk"] .ui-monitor .mon-name {
+    grid-area: name;
+  }
+  :root[data-layout="desk"] .ui-monitor .mon-related {
+    grid-area: tags;
+  }
+  :root[data-layout="desk"] .ui-monitor .mon-signals {
+    grid-area: signals;
+  }
+  :root[data-layout="desk"] .ui-monitor .mon-trigger {
+    grid-area: trigger;
+  }
+  :root[data-layout="desk"] .ui-monitor .mon-price {
+    grid-area: price;
+  }
+  :root[data-layout="desk"] .ui-monitor .mon-change {
+    grid-area: change;
+  }
+  :root[data-layout="desk"] .ui-monitor .mon-move {
+    grid-area: move;
+  }
+  :root[data-layout="desk"] .ui-monitor .mon-first {
+    grid-area: first;
+  }
+  :root[data-layout="desk"] .ui-monitor .mon-received {
+    grid-area: received;
+  }
+  :root[data-layout="desk"] .ui-monitor .mon-expand {
+    grid-area: expand;
+  }
+}
+@media (max-width: 760px) {
+  :root[data-layout="desk"]
+    .ui-monitor
+    .mon-records-table
+    .read-card
+    .read-grid {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 8px 5px;
+    grid-template-areas:
+      "name tags tags tags" "signals signals signals signals"
+      "trigger price change move" "first first received received" "expand expand expand expand";
+  }
+  :root[data-layout="desk"]
+    .ui-monitor
+    .mon-records-table
+    .read-grid
+    > .mon-number {
+    font-size: 13px;
+  }
+  :root[data-layout="desk"]
+    .ui-monitor
+    .mon-records-table
+    .read-grid
+    > :is(.mon-first, .mon-received) {
+    flex-flow: row wrap;
+    justify-content: flex-start;
+    align-items: center;
+    gap: 4px;
+  }
+  :root[data-layout="desk"] .ui-monitor .mon-watch .tablebox thead,
+  :root[data-layout="desk"] .ui-monitor .mon-watch .tablebox thead tr {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px 12px;
+    width: 100%;
+  }
+  :root[data-layout="desk"] .ui-monitor .mon-watch .tablebox thead {
+    padding: 5px var(--inset);
+    background: var(--sub);
+  }
+  :root[data-layout="desk"]
+    .ui-monitor
+    .mon-watch
+    .tablebox
+    thead
+    th:nth-child(n) {
+    display: none;
+  }
+  :root[data-layout="desk"]
+    .ui-monitor
+    .mon-watch
+    .tablebox
+    thead
+    th:nth-child(n)[aria-sort] {
+    display: block;
+    position: static;
+    width: auto;
+    padding: 0;
+    min-height: 0;
+    height: auto;
+    border: 0;
+    background: none;
+  }
+}

@@ -1,0 +1,35 @@
+:root[data-layout="desk"] th button.desk-sort-head {
+  display: inline-flex;
+  gap: 4px;
+  justify-content: inherit;
+  vertical-align: middle;
+  align-items: center;
+  position: relative;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  line-height: 1.25;
+  padding: 4px 0;
+  min-height: 26px;
+  white-space: nowrap;
+  border: 0;
+  cursor: pointer;
+  box-shadow: none;
+}
+:root[data-layout="desk"] th .desk-sort-head svg {
+  flex: none;
+  opacity: 0.6;
+}
+:root[data-layout="desk"]
+  th:is([aria-sort="ascending"], [aria-sort="descending"])
+  .desk-sort-head,
+:root[data-layout="desk"] th button.desk-sort-head:hover {
+  color: var(--sun-ink);
+}
+:root[data-layout="desk"]
+  th:is([aria-sort="ascending"], [aria-sort="descending"])
+  .desk-sort-head
+  svg {
+  opacity: 1;
+  stroke-width: 2.6;
+}

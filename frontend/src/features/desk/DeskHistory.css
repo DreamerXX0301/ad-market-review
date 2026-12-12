@@ -1,0 +1,43 @@
+:root[data-layout="desk"] .modal.wide:has(.desk-review-detail) {
+  width: min(1120px, 96vw);
+}
+:root[data-layout="desk"] .modal:has(.desk-review-detail) .modal-title {
+  background: var(--surface);
+}
+:root[data-layout="desk"] .ui-view[data-ui-page="evolution"] .ev-options .pill {
+  min-height: 34px;
+}
+:root[data-layout="desk"] .ui-view .ev-fold {
+  scroll-margin-top: 10px;
+}
+:root[data-layout="desk"] .ui-view .ev-fold summary {
+  flex-wrap: wrap;
+  gap: 4px 12px;
+}
+:root[data-layout="desk"] .ui-view .ev-options {
+  scroll-margin-top: 14px;
+}
+:root[data-layout="desk"] .ui-view .ev-mix b {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  flex-wrap: wrap;
+}
+:root[data-layout="desk"] .ui-view .ev-pair .ev-summary .ev-inline {
+  margin-top: auto;
+}
+:root[data-layout="desk"] .ui-view .ev-day {
+  min-width: 0;
+}
+:root[data-layout="desk"] .ui-view .ev-pair .ev-summary {
+  min-width: 0;
+}
+:root[data-layout="desk"] .ui-view [hidden] {
+  display: none !important;
+}
+@media (max-width: 700px) {
+  :root[data-layout="desk"] .modal.wide:has(.desk-review-detail) {
+    width: 100%;
+    max-height: 96dvh;
+  }
+}

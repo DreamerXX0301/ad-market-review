@@ -811,6 +811,32 @@ assert.match(
 );
 const noonTooltip = option.tooltip.formatter([{ axisValue: "2026-10-23" }]);
 assert.match(noonTooltip, /午间涨跌幅 <strong style="color:#f00">4%/);
+const intradayHtml = renderToStaticMarkup(
+  jsx(Chart, {
+    instrumentId: "000001.SZ",
+    instrumentKind: "stock",
+    asOf: "2026-10-22",
+    noonPreview: {
+      ...noonPreview,
+      slot_label: "早盘跟踪",
+      snapshot_id: "intraday_original",
+    },
+  }),
+);
+assert.match(intradayHtml, /盘中未收盘/);
+assert.match(intradayHtml, /盘中涨跌幅/);
+assert.match(intradayHtml, /临时柱不计指标/);
+assert.doesNotMatch(intradayHtml, /午间涨跌幅|BOLL预热依据待核验/);
+assert.match(intradayHtml, /1 根盘中临时柱/);
+assert.doesNotMatch(intradayHtml, /1 根午间临时柱/);
+assert.match(
+  option.tooltip.formatter([{ axisValue: "2026-10-23" }]),
+  /盘中价 <strong>10.4<\/strong>/,
+);
+assert.equal(
+  option.series.find((row) => row.name === "BOLL K线").data.length,
+  chartData.bars.length,
+);
 const { provisionalNoonBar } = await helper("./noonChartPreview.ts");
 assert.equal(provisionalNoonBar(noonPreview, chartData, "W"), null);
 assert.equal(
@@ -838,6 +864,11 @@ assert.equal(
   null,
 );
 
+assert.equal(
+  provisionalNoonBar({ ...noonPreview, quote: { ...noonPreview.quote, prev_close: null } },chartData,"D"),
+  null,
+  "an unadjusted stock preview still needs a verified previous close",
+);
 const anchoredNoonChart = {
   ...chartData,
   price_basis: "forward_event_affine",

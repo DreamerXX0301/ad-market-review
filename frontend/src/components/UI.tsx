@@ -280,6 +280,16 @@ export function Modal({
             ].find((node) => node.dataset.modalLayer === currentId) ?? null)
           : null;
         const drawer = document.querySelector<HTMLElement>(".stock-drawer");
+        // A directory link or a newly opened page may have set a deliberate
+        // focus target while this layer was closing. Leave that focus intact.
+        if (
+          !current &&
+          !drawer &&
+          document.activeElement !== document.body &&
+          document.activeElement !== opener &&
+          canRestoreModalFocus(document.activeElement as HTMLElement | null)
+        )
+          return;
         if (
           opener !== document.body &&
           canRestoreModalFocus(opener, current || drawer)

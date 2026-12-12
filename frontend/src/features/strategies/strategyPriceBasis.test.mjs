@@ -164,7 +164,10 @@ const editor = ast.statements.find(
   (node) =>
     ts.isFunctionDeclaration(node) && node.name?.text === "StrategyEditor",
 );
-const editorCode = compile(editor.getText(ast), "Editor.tsx")
+const controller = ast.statements.find(
+  node => ts.isFunctionDeclaration(node) && node.name?.text === "useStrategyForm",
+);
+const editorCode = compile(controller.getText(ast)+"\n"+editor.getText(ast), "Editor.tsx")
   .replace(/^import .+;\n/gm, "")
   .replace(/export \{\};?\n?/g, "");
 const find = (node, predicate) => {

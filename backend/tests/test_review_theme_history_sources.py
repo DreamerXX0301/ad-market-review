@@ -170,3 +170,33 @@ def test_intraday_uses_original_capture_and_never_same_day_close(conn, frames, m
     else:
         assert reads == DAYS[1:5][::-1] and gap is None
         assert [s.point['slot'] for s in shots] == ['close'] * 4 + [slot]
+
+
+@pytest.mark.parametrize('fault', ('none', 'identity', 'future', 'missing-day'))
+def test_window_menu_uses_only_eligible_selected_day(conn, frames, fault):
+    from contextlib import nullcontext
+    from app.services import review_theme_windows as windows
+
+    selected = DAYS[5]
+    if fault == 'identity':
+        _update(conn, selected, lambda body: body['point'].update(snapshot_id='unexpected'))
+    if fault == 'future':
+        conn.execute('UPDATE intraday_mainline_frame SET recorded_at_ms=? WHERE trade_date=?',
+                     (int(NOW.timestamp() * 1000) + 1, selected))
+    if fault == 'missing-day':
+        selected = '2026-11-15'
+    statements = []
+    conn.set_trace_callback(statements.append)
+    result = windows.read(selected, connection=lambda: nullcontext(conn), now=NOW)
+    assert result['date'] == selected and result['version'] == 'theme-windows-v1'
+    assert result['dates'][0]['date'] == DAYS[-1]
+    if fault in ('future', 'missing-day'):
+        assert result['items'] == []
+        assert selected not in {v['date'] for v in result['dates']}
+    else:
+        item, = result['items']
+        assert item['date'] == selected and item['slot'] == 'close'
+        assert item['mode'] == ('unknown' if fault == 'identity' else 'current')
+        assert (item['count'] is not None) == (fault == 'none')
+    assert DAYS[-1] not in frames[1]
+    assert not any('INSERT ' in q or 'UPDATE ' in q or 'DELETE ' in q for q in statements)

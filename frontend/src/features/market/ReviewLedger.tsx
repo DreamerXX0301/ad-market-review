@@ -20,6 +20,8 @@ type LedgerItem = {
   judgment: string;
   counter: string;
   outcome: "met" | "not_met" | "unknown" | "pending";
+  next_date?: string | null;
+  next_replay?: boolean | null;
   reason: string | null;
   shown_next: boolean | null;
   original_count: number;

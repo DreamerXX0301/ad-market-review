@@ -79,12 +79,28 @@ const referenceDisk = browserStorage([
 const referenceStore = createChartPreferenceStore(referenceDisk.storage);
 referenceStore.update({ indexShowPriceVolumeLines: true });
 const reloadedReferences = createChartPreferenceStore(referenceDisk.storage);
-assert.equal(reloadedReferences.getSnapshot().preferences.indexShowPriceVolumeLines, true);
-assert.equal(reloadedReferences.getSnapshot().preferences.stockShowPriceVolumeLines, false);
-assert.deepEqual(reloadedReferences.getSnapshot().preferences.stockMas, [5, 10]);
-assert.equal(normalizeChartPreferences({version: 4, indexShowPriceVolumeLines: "true"}).indexShowPriceVolumeLines, false);
+assert.equal(
+  reloadedReferences.getSnapshot().preferences.indexShowPriceVolumeLines,
+  true,
+);
+assert.equal(
+  reloadedReferences.getSnapshot().preferences.stockShowPriceVolumeLines,
+  false,
+);
+assert.deepEqual(
+  reloadedReferences.getSnapshot().preferences.stockMas,
+  [5, 10],
+);
+assert.equal(
+  normalizeChartPreferences({ version: 4, indexShowPriceVolumeLines: "true" })
+    .indexShowPriceVolumeLines,
+  false,
+);
 referenceStore.reset();
-assert.equal(referenceStore.getSnapshot().preferences.indexShowPriceVolumeLines, false);
+assert.equal(
+  referenceStore.getSnapshot().preferences.indexShowPriceVolumeLines,
+  false,
+);
 
 const oldValues = {
   stockMas: [],
@@ -401,3 +417,59 @@ try {
 console.log(
   "chart preferences v4: v1/v2/v3 migration, preserved false and wave modes, independent panels/BOLL, empty selection, subscriptions, reload, old-key events and restricted storage passed",
 );
+
+// A default price basis is view-dependent. Unrelated changes must not
+// turn it into a stored opt-out from local forward adjustment.
+{
+  const disk = browserStorage();
+  const store = createChartPreferenceStore(disk.storage);
+  assert.equal(store.getSnapshot().hasStockPriceBasis, false);
+  assert.equal(store.getSnapshot().preferences.stockPriceBasis, "none");
+  store.update({ stockMas: [5, 20] });
+  const reopened = createChartPreferenceStore(disk.storage);
+  assert.equal(reopened.getSnapshot().hasStockPriceBasis, false);
+  reopened.update({ stockPriceBasis: "none" });
+  assert.equal(reopened.getSnapshot().hasStockPriceBasis, true);
+  store.receiveStorage(disk.storage.getItem(CHART_PREFERENCES_KEY));
+  assert.equal(store.getSnapshot().hasStockPriceBasis, true);
+  assert.equal(store.getSnapshot().preferences.stockPriceBasis, "none");
+  store.receiveStorage(
+    JSON.stringify({ version: 3, stockPriceBasis: "forward" }),
+  );
+  assert.equal(store.getSnapshot().preferences.stockPriceBasis, "forward");
+  assert.equal(store.getSnapshot().hasStockPriceBasis, true);
+  store.reset();
+  assert.equal(store.getSnapshot().hasStockPriceBasis, false);
+  assert.equal(
+    createChartPreferenceStore(disk.storage).getSnapshot().hasStockPriceBasis,
+    false,
+  );
+}
+
+// An old snapshot can contain every default even if only BOLL was changed.
+// Preserve custom and explicit empty MA selections, independently per chart.
+{
+  const disk = browserStorage();
+  const store = createChartPreferenceStore(disk.storage);
+  const defaults = store.getSnapshot().preferences;
+  store.receiveStorage(JSON.stringify({...defaults, stockShowBoll:true}));
+  assert.equal(store.getSnapshot().hasStockMas,false);
+  assert.equal(store.getSnapshot().hasIndexMas,false);
+  store.update({indexMas:[],stockShowBoll:false});
+  const fromDisk=()=>createChartPreferenceStore(disk.storage).getSnapshot();
+  assert.equal(fromDisk().hasIndexMas,true);
+  assert.deepEqual(fromDisk().preferences.indexMas,[]);
+  assert.equal(fromDisk().hasStockMas,false);
+  store.update({stockMas:[...defaults.stockMas]});
+  assert.equal(fromDisk().hasStockMas,true);
+  assert.deepEqual(fromDisk().preferences.stockMas,defaults.stockMas);
+  store.reset();
+  assert.equal(fromDisk().hasStockMas,false);
+  assert.equal(fromDisk().hasIndexMas,false);
+  store.receiveStorage(JSON.stringify({version:4,indexMas:[5,60],stockMas:[]}));
+  assert.equal(store.getSnapshot().hasStockMas,true);
+  assert.equal(store.getSnapshot().hasIndexMas,true);
+  store.receiveStorage(JSON.stringify({version:4,indexMas:[2,1001],stockMas:"invalid"}));
+  assert.equal(store.getSnapshot().hasStockMas,false);
+  assert.equal(store.getSnapshot().hasIndexMas,false);
+}

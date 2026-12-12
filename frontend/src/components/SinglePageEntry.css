@@ -393,6 +393,26 @@
   }
 }
 
+/* Keep the chart date controls clear of the stock code on narrow drawers. */
+@media (max-width: 560px) {
+  .stock-drawer .entry-page-bar {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-areas: "identity" "actions" "metrics";
+    row-gap: 6px;
+  }
+  .stock-drawer .entry-page-bar > .entry-header-identity {
+    flex-flow: row wrap;
+    align-items: center;
+    justify-content: space-between;
+  }
+  .stock-drawer .entry-page-bar > .entry-header-actions {
+    justify-content: space-between;
+  }
+  .stock-drawer .entry-header-navigation:not(:has(output, button:enabled)) {
+    display: none;
+  }
+}
+
 .entry-header-not-applicable {
   color: var(--muted);
   font-size: var(--workbench-type-caption, 10px);

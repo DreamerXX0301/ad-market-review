@@ -1,6 +1,6 @@
 # 独立核心观察
 
-## 手动股票池与五分钟观察
+## 手动股票池、当日热点与分档观察
 
 前缀 `/api/v1/core-observation`。日期默认上海服务日期。手动池只接收本地证券主表可核验的 A 股，兼容沪深北证券 ID。同一股票可以跨组，报价只请求一次。池内最多 100 只、最多 100 个分组。组名去掉首尾空白后 1—80 字，不区分大小写去重。股票删除只影响随后冻结，组删除只解除归属。空组、未分组、超限与缺档分别保留。
 
@@ -12,8 +12,11 @@
 | `DELETE /manual-pool/{instrument_id}?revision=` | 删除活跃池成员 |
 | `POST /manual-groups`、`PATCH /manual-groups/{id}` | `{revision,name}` |
 | `DELETE /manual-groups/{id}?revision=` | 解除归属并保留仍在池内的股票 |
-| `GET /manual-settings`、`PUT /manual-settings` | PUT `{revision,sampling_enabled?,auction_enabled?}`，至少提交一个布尔项。返回 `{revision,sampling_enabled,auction_enabled,interval_minutes:5,capacity,pool_count,selection_state,selection_reason,sampling_state,sampling_reason,auction_state,auction_reason,auction_scope}` |
-| `GET /manual-session?date=` | `{date,state,reason,as_of,groups,items,slots,summary,auction}` |
+| `GET /manual-settings`、`PUT /manual-settings` | PUT `{revision,sampling_enabled?,auction_enabled?,interval_minutes?,include_hot?}`，至少提交一个布尔项。返回 `{revision,sampling_enabled,auction_enabled,interval_minutes,include_hot,hot_capacity,max_quote_requests_per_day,capacity,pool_count,selection_state,selection_reason,sampling_state,sampling_reason,auction_state,auction_reason,auction_scope}` |
+| `GET /manual-session?date=` | `{date,state,reason,as_of,groups,items,slots,summary,auction,hot_scope}` |
+| `GET /manual-session?date=&compact=true` | 最近有效档保留完整内容，其他有记录的档标记 `compact=true`，仅保留原股票、分组、价格和涨幅。逐股、竞价和完整档附原归属 `related` |
+| `GET /manual-session?date=&slot=HH:MM` | 只返回对应完整档 `{date,slot}`，不存在时 `slot=null` |
+| `GET /manual-session-revision?date=` | `{date,settings_revision,version}`，轻量核对名单、终态回执、竞价、缺档时间和发布版本变化 |
 | `GET /manual-suggestions?date=&cutoff=` | `{date,cutoff,state,reason,items}`，可选截止时点为所选日北京时间 `HH:MM`，仅显示当时已可知的证据。建议附 `id,name,topic_id,round_id,source_id,source_sha256,observed_at,available_at,stage,reason,members` |
 | `POST /manual-suggestions/adopt` | `{date,cutoff?,suggestion_id,name,instrument_ids,revision}`，按同一可知截止核对原建议后在同一短事务建组并只加所选股票 |
 
@@ -23,18 +26,28 @@
 
 候选组列表保持接口顺序，题材名称仅筛选当前响应。截止时点由服务端核验，前端仅展示日期和截止时点与当前选择相符的响应。成员复核显示该建议返回的名单与可知时刻，来源原始理由按需展开。历史建议的采纳沿用复核时的日期、截止时点和建议 ID，写入当前观察池。
 
-- 唯一 worker 检查当日交易日历、行情依据、来源和空池。已有任务和竞价计划优先；队列空闲且日历已就绪时，先登记到点的五分钟采样，再按原窗口登记新的盘中快照和十分钟监控。上午 09:30—11:25、下午 13:00—14:55 每五分钟一档，午休断开，共 48 档。档首 15 秒内登记、20 秒内验收，每档最多一次报价请求。错过、忙碌、停牌、被拒、来源缺报均留可辨认缺口。每档按登记时冻结姓名、归属、设置、日历、已发布代际和来源。配置变更、租约变化及迟到不得发布无效结果。改组对下一次冻结生效。日历准备有当日窗口及一次有界来源预算。
+### 采样授权与热点范围
+
+- 只有同时提交 `sampling_enabled=true`、整数 `interval_minutes=1|5` 和布尔 `include_hot` 才能选择新频率或自动热点。残缺、类型错误的组合返回 422。旧授权、新安装及停用后再用旧格式开启均按 5 分钟、仅手动池处理。竞价单独保存，保留现有盘中策略。恢复副本中的新授权默认关闭。旧研究模式的 410 和五股任务冻结规则不变。
+- 迁移 060 保留旧批次与原样本。新分钟档版本为 `core-observation-manual-1m-v1`，采样授权按修订绑定。唯一 worker 在登记与执行时核对授权、日期、窗口、冻结池及热点快照摘要，设置改动只影响后续档位。单个时间点只允许一档，原任务不会改频、扩池或追补历史。
+- `include_hot=true` 时先读交易日开盘前可核验的上一交易日收盘、对应代际的成员目录和当时已经留存的 V2 盘中主线。前日连板按板高、成交额降序和代码取前 6 只，盘中多股独立响应按可知时刻及候选规则去重，至多 3 组、每组最多 2 只。原证据变更才更新当日热点快照。最多 12 只候选，手动股优先，同股合并，合计不超过 100 只。没有候选时只留缺口，绝不以当天收盘或最新成员回填。自动热点不写入手动池、不改变竞价范围。
+- `hot_scope={count,included,gaps,recorded_at,previous_date}` 说明最近快照的候选与实际纳入数量。单股 `hot={first_slot,origins,topics,total}` 留下首次纳入、来源、摘要及归属。紧凑回放和原档详情的 `related={topics,total}` 从各档当时已知的代际核验，最多返回 10 项，完整数量另记。池内涨幅差以百分点计，只比较同一有效档、同源代码及成员日期或同一主线证据与轮次的个股。
+- 完整交易日按间隔最多 48 或 240 个批量报价请求。剩余额度未知，来源明确返回认证、权限或限流拒绝时当日后续报价停止。1 分钟是留样间隔，主线仍按独立的盘中快照更新。前台分钟模式每 4 秒只核对版本，变更后重读，检查失败退回 30 秒间隔。网页刷新不会触发报价。
+
+### 档位与报价
+
+- 唯一 worker 检查当日交易日历、行情依据、来源和空池。已有任务和竞价计划优先；队列空闲且日历已就绪时，先登记到点的采样，再按原窗口登记新的盘中快照和十分钟监控。上午 09:30—11:25、下午 13:00—14:55 每 5 分钟一档，共 48 档。已授权的 1 分钟档为 09:30—11:29 和 13:00—14:59，共 240 档。午休断开。档首 15 秒内登记、20 秒内验收，每档最多一次报价请求。错过、忙碌、停牌、被拒、来源缺报均留可辨认缺口。每档按登记时冻结姓名、归属、设置、日历、已发布代际和来源。配置变更、租约变化及迟到不得发布无效结果。改组对下一次冻结生效。日历准备有当日窗口及一次有界来源预算。
 - 竞价在 09:25 前冻结股票、分组和授权，新自动任务使用 09:26—09:30 前终态窗口。已冻结任务沿用各自窗口。全局已有授权时优先维护原名单，手动池只共享已在名单内的报价和剩余容量，满额显示范围缺口。一日共用永久竞价日账，原任务范围保持冻结。单独核心任务不取短线基准或发现。
-- `slots[].status` 可为 `pending/disabled/empty_pool/calendar_unknown/closed/missed/queued/running/succeeded/partial/skipped/failed`。每档 `{slot,status,reason,observed_at,groups,items,coverage}`。覆盖的 `expected/observed/missing` 按股票数计，无法证明应采范围时为 null。逐股来源没有证券时间时，`clock_quality=batch_time_only` 和 `sampled_at` 保留批次时点。
+- `slots[].status` 可为 `pending/disabled/empty_pool/waiting_hot/source_blocked/calendar_unknown/closed/missed/queued/running/succeeded/partial/skipped/failed`。每档 `{slot,interval_minutes,status,reason,observed_at,groups,items,coverage}`。覆盖的 `expected/observed/missing` 按股票数计，无法证明应采范围时为 null。逐股来源没有证券时间时，`clock_quality=batch_time_only` 和 `sampled_at` 保留批次时点。
 - `slots[].items[].observation` 包含 `direction/previous_slot/support/resistance/within_levels/oscillation_start_slot`。相邻方向须同一盘中交易时段、连续档、同来源且前收一致。越过参照须相邻档使用同一未复权手动画线及其修订。区间震荡须连续三个可比档、同一组有序冻结线、三点均在区间内且方向反转。价位状态附 `price/annotation_id/evidence_slot/evidence_price/evidence_basis`，缺判断依据保留待核。
-- `items[]` 记录 `instrument_id,name,group_ids,sampled_at,clock_quality,price,change_pct,first_positive_slot,first_positive_state,auction,close,pullback,support,resistance,intraday_board,prior_movement,suspension`。首次正涨幅是留样报价相对来源前收大于零。同档并列，前档不连续、跨午休或基准变化时只记首见。未知数值返回 null。盘中板况附 `state,source_id,observed_at,board_count`，只取已核封板、炸板、回封或跌停。只有同一证券、报价时刻和价格能对账时，最近报价的 `quote_board` 或五分钟单股的 `intraday_board` 才贴在留档涨幅旁。独立盘口证据按原时点显示，正式收盘使用自身板池。板高缺证保留 null。
+- `items[]` 记录 `instrument_id,name,group_ids,sampled_at,clock_quality,price,change_pct,first_positive_slot,first_positive_state,auction,close,pullback,support,resistance,intraday_board,prior_movement,suspension`。首次正涨幅是留样报价相对来源前收大于零。同档并列，前档不连续、跨午休或基准变化时只记首见。未知数值返回 null。盘中板况附 `state,source_id,observed_at,board_count`，只取已核封板、炸板、回封或跌停。只有同一证券、报价时刻和价格能对账时，最近报价的 `quote_board` 或分档单股的 `intraday_board` 才贴在留档涨幅旁。独立盘口证据按原时点显示，正式收盘使用自身板池。板高缺证保留 null。
 - `items[].close_observation` 在同日正式收盘可核验时返回 `state=official`、`open/high/low/open_to_close_pct`、冻结价位对照和 `within_levels/range_held`。价位判断复核同源、同参照和前收。盘中触价或越价用可比样本作为依据，或用开盘前已存在的同一画线与正式日高/日低对照。两条开盘前冻结线均可比、且正式日高日低均未越界时才标记 `range_held`。正式收盘不可用时，`state=pending` 并附末次有效留样。
 - `summary.state` 为 `intraday/pending_close/closed/unavailable`。每组列出 `leader_ids,follower_ids,unknown_ids,change_min,change_max,change_basis,max_gainer_ids,max_pullback_ids,max_pullback_pct,max_pullback_basis,coverage,stage`。组内覆盖按已到期证券×档计，附 `expected_slots/observed_slots/missing_slots/close_observed`。同一期组间可跨组观察，先后表示在相应档位观察到上涨。回落的 `peak_price/peak_slot/end_price/end_slot/change_pct/basis` 使用最高已留样价格与正式收盘或末次留样。组最大回落取同口径可比成员的最小值，负值代表回落，零代表可核验的未回落，未知为 null，负值同幅并列。从 15:00 起等待已核同日正式发布，等待期间仍显示盘中口径。支撑和压力只使用采前冻结的同日未复权用户画线并注明参照时点。近 3/5 日依据首档冻结之前已发布的来源代际、连续市场日、真实收盘、未复权和公司行动核验。组的调整、扩散、加速和退潮从同来源同轮次有据阶段读取，缺证显示待核。阶段的 `as_of/source_id/source_sha256` 标识最近核验档。核验到同日原变化档时另返回 `milestone_at/milestone_source_id/milestone_source_sha256`。
 - 每档 `observation` 附 `label/detail/strength/step_pct/vs_open_pct`。相邻档须通过同源、同前收和连续性检查。与之前至少两档、最多五档比较得到 `reference={basis:prior_samples,from_slot,to_slot,low,high,state}`，其中 `state` 为 `above/below/inside`。缺报价、跨午休或批次重新起算时截断。采样高低点只代表已观察到的价格范围。突破压力或跌破支撑另需采前已冻结的同一条价位线。
-- 五分钟 `observation.tone` 对应本档最终结论。走强、突破或收复用 `positive`，走弱、跌破或受压回落用 `negative`，持平、震荡或仅触及价位用 `info`。本段首档及缺少报价时用 `unknown`。当档涨跌幅单独以昨收为基准。最近档 `session_reading.latest.tone` 与重点档 `points[].tone` 沿用各自原档判断。重点档另列 `sample_roles[]`（采样最高、最低）和 `verdict_label`（本档结论），`label` 保留含采样标记的完整描述。
+- 分档 `observation.tone` 对应本档最终结论。走强、突破或收复用 `positive`，走弱、跌破或受压回落用 `negative`，持平、震荡或仅触及价位用 `info`。本段首档及缺少报价时用 `unknown`。当档涨跌幅单独以昨收为基准。最近档 `session_reading.latest.tone` 与重点档 `points[].tone` 沿用各自原档判断。重点档另列 `sample_roles[]`（采样最高、最低）和 `verdict_label`（本档结论），`label` 保留含采样标记的完整描述。
 - 盘后 `close_observation.label_parts[]` 为带 `text/tone` 的结论片段，分别标记开盘相对昨收、收盘相对开盘及已核板况等事实；低开高收等混合走势按各自基准显示。原 `label` 继续提供完整结论。当日竞价与收盘可比时，`auction_to_close.verdict` 为完整说明中的竞价到收盘结论，方向由 `change_pp` 表示。
-- 五分钟走势的 `session_reading.path_parts[]` 按原文顺序返回 `{text,tone?}`，拼接后即为 `path_summary`。首末可比报价的涨跌、持平按两端实值标记。从采样低点至高点或反向的回升、回落仅在两者之间每一档连续可比时标记方向。缺档两侧分别观察到的高低点、来源变化和单档记录保留普通文字。
-- 每股 `session_reading` 返回最近有效档 `latest`、同来源同前收采样范围 `sample_high/sample_low`、`path_summary`、覆盖 `coverage={expected,observed,segments}`，以及最多六个带时间、价格和依据的 `points`。收盘判读 `close_observation.label/detail/close_position_pct/from_high_pct` 描述正式收盘在同日日线区间的位置、相对日高回落和已核板况，同价日无区间百分位。与五分钟留样对比需同源且前收一致。组内涨幅比较使用同日正式收盘或同一最近采样档，返回 `comparison_slot/comparable_stocks`。这些投影复用当日已读记录。
+- 分档走势的 `session_reading.path_parts[]` 按原文顺序返回 `{text,tone?}`，拼接后即为 `path_summary`。首末可比报价的涨跌、持平按两端实值标记。从采样低点至高点或反向的回升、回落仅在两者之间每一档连续可比时标记方向。缺档两侧分别观察到的高低点、来源变化和单档记录保留普通文字。
+- 每股 `session_reading` 返回最近有效档 `latest`、同来源同前收采样范围 `sample_high/sample_low`、`path_summary`、覆盖 `coverage={expected,observed,segments}`，以及最多六个带时间、价格和依据的 `points`。收盘判读 `close_observation.label/detail/close_position_pct/from_high_pct` 描述正式收盘在同日日线区间的位置、相对日高回落和已核板况，同价日无区间百分位。与分档留样对比需同源且前收一致。组内涨幅比较使用同日正式收盘或同一最近采样档，返回 `comparison_slot/comparable_stocks`。这些投影复用当日已读记录。
 - 盘后 `items[].close_observation.level_references` 将自动水平区、可重现的风险边界及突破参考与正式日高低收逐项对照。`basis=automatic` 绑定当日已完成的十分钟终档、冻结名单与配置、手动池相同已发布代际，重核入参 SHA，再按原算法重算前 130 个交易日以内的原价行情及公司行动；仅采纳回算值和保存依据一致的参照，已失效、无法复核的历史风险锚不参与。`basis=previous_session` 使用原代际严格前日高低，分别补充缺少的支撑侧或压力侧参照。前收不可比、价格单位或复权依据不同时不作对照。每条含 `kind/label/lower/upper/state/detail/basis_date/source_id`，自动参照另含 `batch_id`。`level_reference_note` 优先列出价格进入、跨过或收在区间内的一项。日线对照不推断触达时间。全部用同日已有留档，单次批量读取证券集合，缓存命中继续验证命名行情对象 SHA。
 - `manual-settings.auction_scope` 展示当前模式 `shared/independent/legacy` 和容量。`last_frozen` 只取最近一份具有实际名单的原任务，核验任务参数 SHA、原手动池授权和纳入/遗漏名单；列出日期、模式、原全局占用、追加手动股前空位、原手动池入围及遗漏代码。范围未经核验时为空，当前设置和过去冻结分别展示。下一日名单以对应任务实际冻结为准。
 - 正式收盘与同股同日已入围的有效竞价可核验时，`items[].close_observation.auction_to_close` 返回 `auction_snapshot_id/close_generation/previous_close/auction_price/close_price/auction_pct/close_pct/change_pp/detail`。同源人民币未复权价格以分对齐，竞价价需等于正式开盘，终态前收需等于已核公司行动后的正式可比前收。两个涨幅和百分点差用同一前收原价计算，`change_pp=(close_price-auction_price)/previous_close×100`。只有竞价留档时也可对照已发布的正式收盘，5分钟覆盖仍按原档计。无法核对的成员省略此字段。

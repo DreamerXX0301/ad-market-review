@@ -61,6 +61,57 @@ def sector_chart_create(payload:dict=Body(...)):
     market,_,day=market_service.context(payload.get('date'))
     return json_clean(create_chart_job(market,payload.get('topic_code'),day,payload.get('request_key')))
 
+@router.get('/market/desk')
+def market_desk(date: str, instrument_id: str = '000001.SH', period: str = Query('D', pattern='^(D|W|M)$')):
+    from app.services.market_desk import read
+    return JSONResponse(read(date, instrument_id, period), headers={'Cache-Control': 'no-store'})
+
+
+@router.get('/market/desk/summary')
+def market_desk_summary(date: str, explain: bool = False):
+    from app.services.market_desk import summary
+    return JSONResponse(summary(date, explain=explain), headers={'Cache-Control': 'no-store'})
+
+
+@router.get('/market/desk/stock-topics')
+def market_desk_stock_topics(date: str, symbols: str = Query(min_length=9, max_length=999)):
+    from app.services.market_desk import stock_topics
+    return stock_topics(date, symbols)
+
+
+@router.get('/market/desk/coverage')
+def market_desk_coverage(date: str):
+    from app.services.desk_coverage import read
+    return JSONResponse(read(date), headers={'Cache-Control': 'no-store'})
+
+
+@router.get('/market/desk/sectors')
+def market_desk_sectors(date: str, members: bool = False):
+    from app.services.market_desk import sectors
+    return JSONResponse(sectors(date, members=members), headers={'Cache-Control': 'no-store'})
+
+
+@router.get('/market/desk/research')
+def desk_research_choices(date: str, query: str = Query('', max_length=512)):
+    from app.services.market_desk import research_choices
+    return JSONResponse(research_choices(date, query), headers={'Cache-Control': 'no-store'})
+
+
+@router.get('/market/desk/instrument-chart')
+def desk_instrument_chart(date: str, instrument_id: str = Query(..., pattern=r'^\d{6}\.(SH|SZ|BJ)$'),
+                          period: str = Query('D', pattern='^(D|W|M)$'),
+                          price_basis: str = Query('none', pattern='^(none|forward)$')):
+    from app.services.market_desk import instrument_window
+    return JSONResponse(instrument_window(date, instrument_id, period, price_basis), headers={'Cache-Control': 'no-store'})
+
+
+@router.get('/market/desk/sector-chart')
+def desk_sector_chart(date: str, topic_code: str = Query(..., pattern=r'^\d{6}\.(TI|SH|SZ)$'),
+                      period: str = Query('D', pattern='^(D|W|M)$'), window: int = 250):
+    from app.services.market_desk import sector_window
+    return JSONResponse(sector_window(date, topic_code, period, window), headers={'Cache-Control': 'no-store'})
+
+
 @router.get('/market/indices')
 @with_historical_cache
 def index_overview(date:str|None=None):
@@ -94,7 +145,8 @@ def ladder_topic_adjustment_save(payload:dict=Body(...)):
 @with_historical_cache
 def market_page(kind:str,date:str|None=None,limit:int=Query(100,ge=1,le=1000),query:str='',page:int=Query(1,ge=1),page_size:int|None=Query(None,ge=1,le=200),sort_by:str|None=None,sort_order:str=Query('desc',pattern='^(asc|desc)$'),top_n:int|None=Query(None,ge=100,le=1000),monitor_scope:str=Query('historical',pattern='^(historical|latest)$'),rank_state:str=Query('all',pattern='^(all|unranked)$'),summary_only:bool=False,
                 sector_activity_sessions:Annotated[int|None,Query(description='仅板块排行榜，支持7或10个交易日；默认7')]=None,
-                gainers_view:Annotated[str,Query(pattern='^(full|table)$')]='full'):
+                gainers_view:Annotated[str,Query(pattern='^(full|table)$')]='full',
+                gainers_board:Annotated[str,Query(pattern='^(all|main|chinext|star|beijing|unknown)$')]='all'):
     if rank_state!='all' and kind!='gainers':raise HTTPException(422,'未排名范围仅适用于近30日涨幅榜')
     if monitor_scope!='historical' and kind!='abnormal':raise HTTPException(422,'最新监控名单范围仅适用于监管页')
     if summary_only and kind!='emotion':raise HTTPException(422,'首屏摘要范围仅适用于市场情绪')
@@ -105,6 +157,10 @@ def market_page(kind:str,date:str|None=None,limit:int=Query(100,ge=1,le=1000),qu
     options = {'summary_only': True} if summary_only else {}
     if sector_activity_sessions is not None:
         options['sector_activity_sessions'] = sector_activity_sessions
+    if gainers_board != 'all':
+        if kind != 'gainers':
+            raise HTTPException(422, '上市板块筛选仅适用于近30日涨幅榜')
+        options['gainers_board'] = gainers_board
     if kind == 'gainers' and query.strip():
         options['fuzzy_query'] = True
     if gainers_view == 'table':

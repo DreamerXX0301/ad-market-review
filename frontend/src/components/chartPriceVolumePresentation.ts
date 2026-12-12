@@ -296,6 +296,16 @@ export function priceVolumeLineLabels(
         : view.supportScope === "recent_20"
           ? "近20日结构支撑"
           : label;
+    const displayLabel =
+      key === "stop"
+        ? view.profile === "short_week_v1"
+          ? "短线风险线"
+          : "结构失效参考"
+        : key === "support"
+          ? supportTitle
+          : ["held", "retest"].includes(level.state)
+            ? "原突破参考"
+            : label;
     return [
       {
         id: `price-volume:${key}`,
@@ -308,7 +318,9 @@ export function priceVolumeLineLabels(
           key === "stop" && view.profile === "short_week_v1"
             ? "短险"
             : shortLabel,
-        detail: `${key === "stop" ? (view.profile === "short_week_v1" ? "短线风险线" : "结构失效参考") : key === "support" ? supportTitle : key === "breakout" && ["held", "retest"].includes(level.state) ? "原突破参考" : label} ${level.price} ${view.unit} · ${view.referenceDate} 完整${view.cycle}K · ${level.source === "short_risk_boundary" ? `风险公式基准 ${level.formedAt}，不代表确认支撑` : `拐点 ${level.formedAt} · 确认 ${level.confirmedOn}`}${key === "support" && view.supportDistanceState === "far" ? " · 距离较远，不能替代短线风险线" : ""}`,
+        label: displayLabel,
+        distancePct: level.distancePct,
+        detail: `${displayLabel} ${level.price} ${view.unit} · ${view.referenceDate} 完整${view.cycle}K · ${level.source === "short_risk_boundary" ? `风险公式基准 ${level.formedAt}，不代表确认支撑` : `拐点 ${level.formedAt} · 确认 ${level.confirmedOn}`}${key === "support" && view.supportDistanceState === "far" ? " · 距离较远，不能替代短线风险线" : ""}`,
       },
     ];
   });

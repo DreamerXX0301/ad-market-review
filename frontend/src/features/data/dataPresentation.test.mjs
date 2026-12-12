@@ -20,7 +20,7 @@ const {
   initializationWindowView,
   dataTaskTitle,
   dataNoonTaskControls,
-  sectorChartsTaskProgress,
+  sectorChartsTaskProgress,taskCommands,
   sectorChartsStatusView,
   sectorChartsInitializationView,
   sectorChartsTaskBlocked,
@@ -656,3 +656,18 @@ assert.equal(
   }).known,
   false,
 );
+
+for(const operation of ["auction_snapshot","noon_snapshot","intraday_monitor","intraday_snapshot","core_observation_sample","core_observation_calendar"]){
+ const commands=taskCommands({operation,kind:"source_check"});
+ assert.equal(commands.pause,false);
+ assert.equal(commands.resume,false);
+ assert.equal(commands.retry,false);
+ assert.equal(commands.cancel,!["auction_snapshot","noon_snapshot"].includes(operation));
+}
+for(const kind of ["selection","tracking_review","backtest"])assert.equal(taskCommands({kind}).retry,false);
+for(const operation of ["strategy_batch_tracking","strategy_batch_item","local_storage_conversion"]){
+ const controls=taskCommands({parameters:{operation},kind:"source_check"});
+ for(const action of ["pause","cancel","resume","retry"])assert.equal(controls[action],false);
+}
+assert.equal(taskCommands({kind:"source_check",interactive_stop_allowed:false}).cancel,false);
+assert.equal(taskCommands({kind:"source_check",parameters:{operation:"line_alert_check"}}).retry,true);

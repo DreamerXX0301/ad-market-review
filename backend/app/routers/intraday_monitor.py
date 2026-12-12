@@ -20,6 +20,14 @@ def revision():
     return service.read_revision()
 
 
+@router.get('/pressure')
+def pressure(date: str | None = None):
+    from fastapi.responses import JSONResponse
+    from app.services.intraday_monitor_pressure import read_pressure
+
+    return JSONResponse(read_pressure(date), headers={'Cache-Control': 'no-store'})
+
+
 @router.get('/board-observations')
 def board_observations(date: str | None = None, mode: str = 'auto'):
     from app.services.intraday_board_changes import read_monitor_boards

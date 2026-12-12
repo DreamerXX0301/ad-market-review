@@ -1,0 +1,113 @@
+:root[data-layout="desk"] .ui-study .ui-study-detail {
+  min-width: 0;
+  scroll-margin-top: calc(var(--top) + 10px);
+}
+:root[data-layout="desk"]
+  .ui-study
+  :is(.ui-origin, .ui-study-run, .ui-study-limits) {
+  padding: 14px var(--inset);
+  gap: 9px 18px;
+  font-size: var(--label);
+  color: var(--dim);
+}
+:root[data-layout="desk"] .ui-study .ui-study-run {
+  border-top: 1px solid var(--line);
+}
+:root[data-layout="desk"] .ui-study .ui-study-limits b {
+  color: var(--text);
+}
+:root[data-layout="desk"] .ui-study .ui-study-limits span {
+  font-weight: 570;
+}
+:root[data-layout="desk"] .ui-study .metric-band {
+  margin-inline: var(--inset);
+}
+:root[data-layout="desk"] .ui-study .content-title .date-picker-trigger {
+  border: 1px solid var(--line);
+  background: var(--card);
+  border-radius: 8px;
+  width: 36px;
+  height: 36px;
+  padding: 7px;
+  justify-content: center;
+}
+:root[data-layout="desk"]
+  .ui-study
+  .content-title
+  .date-picker-trigger
+  :is(span, svg:last-child) {
+  display: none;
+}
+:root[data-layout="desk"]
+  .ui-study-reader
+  .research-reader.research-evidence-report {
+  display: block;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+:root[data-layout="desk"]
+  .ui-study-reader
+  .research-reader
+  .research-section-anchor {
+  scroll-margin-top: 8px;
+}
+:root[data-layout="desk"] .ui-study-reader .research-section-body {
+  padding: 16px var(--inset);
+}
+:root[data-layout="desk"]
+  .ui-study-reader
+  .research-reader
+  .research-reader-nav {
+  position: static;
+}
+:root[data-layout="desk"] .ui-study-reader .ui-study-guide {
+  line-height: 1.9;
+  padding-inline-start: 1.45em;
+  color: var(--dim);
+  font-size: var(--ui-font);
+  display: grid;
+  gap: 6px;
+}
+:root[data-layout="desk"] .ui-study .ui-study-chart .desk-chart {
+  min-width: 0;
+  max-width: 100%;
+}
+:root[data-layout="desk"] .ui-study .content-title .seg {
+  flex-wrap: wrap;
+}
+:root[data-layout="desk"] .ui-study .study-pick {
+  width: 100%;
+}
+:root[data-layout="desk"] .ui-study .study-pick .s-name {
+  min-width: 0;
+}
+:root[data-layout="desk"] .ui-study .study-pick b {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 100%;
+}
+@media (max-width: 620px) {
+  :root[data-layout="desk"] .ui-study .content-title .seg {
+    flex: 1;
+    min-width: 0;
+  }
+  :root[data-layout="desk"] .ui-study .content-title .seg button {
+    font-size: 11px;
+    flex: 1 1 auto;
+    padding-inline: 5px;
+  }
+  :root[data-layout="desk"] .ui-study .content-title > .wrap {
+    gap: 6px;
+    max-width: 100%;
+  }
+  :root[data-layout="desk"] .ui-study .content-title .date-picker-trigger {
+    width: 32px;
+    height: 32px;
+  }
+  :root[data-layout="desk"] .ui-study .cardhead {
+    flex-wrap: wrap;
+  }
+  :root[data-layout="desk"] .ui-study-reader .research-reader .panel {
+    padding-inline: 8px;
+  }
+}

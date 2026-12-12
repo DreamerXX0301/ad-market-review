@@ -29,10 +29,10 @@ def test_market_metrics_route_resolves_by_source_and_keeps_local_ids(monkeypatch
     ])
     price_requests, event_requests = [], []
 
-    def index_metrics(_market, _status, calendar, day, start, identities, *, day_only=False):
-        price_requests.append((calendar, day, start, identities, day_only))
+    def index_metrics(_market, _status, calendar, day, start, identities, *, day_only=False, include_30d=True):
+        price_requests.append((calendar, day, start, identities, include_30d, day_only))
         return {'886001.TI': {'daily_return_pct': 1.25, 'range_return_pct': 1.25,
-                             'daily_return_pending': False}}
+                             'daily_return_pending': False, 'return_7d_pct': 7.25, 'return_30d_pct': 30.5}}
 
     def limit_metrics(_market, _status, days, identities):
         event_requests.append((days, identities))
@@ -75,8 +75,21 @@ def test_market_metrics_route_resolves_by_source_and_keeps_local_ids(monkeypatch
     assert price_requests[-1][2] is None and price_requests[-1][-1] is True
     assert event_requests[-1][0] == [tuesday]
     assert client.get(route, params={'view': 'day', 'range_start': monday}).status_code == 422
+    week = client.get(route, params={'as_of': tuesday, 'view': '7d', 'snapshot_id': generation}).json()
+    assert week['date'] == tuesday and week['revision'] == preview['revision']
+    concept = next(item for item in week['items'] if item['topic_id'] == 'local-concept')
+    assert concept['daily_limit_up_count'] == 0 and concept['return_7d_pct'] == 7.25
+    assert 'daily_return_pending' not in concept and 'return_30d_pct' not in concept
+    assert price_requests[-1][-2:] == (False, False)
+    assert event_requests[-1][0] == [tuesday]
+    assert client.get(route, params={'view': '7d', 'range_start': monday}).status_code == 422
+    assert client.get(route, params={'view': '7d', 'revision': 'a'*64}).status_code == 409
+    assert client.get(route, params={'view': '7d', 'snapshot_id': 'older'}).status_code == 409
+    assert client.get(route, params={'view': 'bad'}).status_code == 422
     matching = client.get(route, params={'as_of': tuesday, 'range_start': monday, 'revision': preview['revision']}).json()
     assert matching['revision'] == preview['revision'] and matching['range_expected_days'] == 2
+    assert price_requests[-1][-2:] == (True, False)
+    assert next(i for i in matching['items'] if i['topic_id'] == 'local-concept')['return_30d_pct'] == 30.5
     assert client.get(route, params={'revision': '0'*64}).status_code == 409
 
     def updated_limit_metrics(*args):

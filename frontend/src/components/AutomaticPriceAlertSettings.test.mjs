@@ -138,7 +138,7 @@ const modules = {
   react: encode(
     "export const {useState,useRef,useEffect}=globalThis.__automaticPriceHooks;",
   ),
-  "lucide-react": encode("export const BellRing='bell',Settings2='settings';"),
+  "lucide-react": encode("export const BellRing='bell',BellPlus='bell-plus';"),
   "../lib/api": encode(
     "export const {useApi,api,notifyReadChanges}=globalThis.__automaticPriceHooks;",
   ),
@@ -705,10 +705,15 @@ closeButton.props.onClick();
 closeButton.props.onClick();
 await tick();
 assert.deepEqual(
-  calls.filter((item) => item[1]?.method === "PUT").map(([, options]) => JSON.parse(options.body)),
+  calls
+    .filter((item) => item[1]?.method === "PUT")
+    .map(([, options]) => JSON.parse(options.body)),
   [{ ...quickDraft, enabled: false, max_risk_pct: 8, expected_revision: 6 }],
 );
-assert.deepEqual(calls.find((item) => item[0] === "toast"), ["toast", "已关闭自动量价提醒。"]);
+assert.deepEqual(
+  calls.find((item) => item[0] === "toast"),
+  ["toast", "已关闭自动量价提醒。"],
+);
 assert.equal(calls.filter((item) => item[0] === "close-editor").length, 1);
 
 reset();
@@ -718,8 +723,16 @@ response = resultData;
 button(tree, "关闭自动提醒").props.onClick();
 await tick();
 tree = render();
-assert.ok(flatten(tree).some((item) => item.type === "ErrorBox" && item.props.message.includes("开关状态未更新")));
-assert.equal(calls.some((item) => ["toast", "close-editor"].includes(item[0])), false);
+assert.ok(
+  flatten(tree).some(
+    (item) =>
+      item.type === "ErrorBox" && item.props.message.includes("开关状态未更新"),
+  ),
+);
+assert.equal(
+  calls.some((item) => ["toast", "close-editor"].includes(item[0])),
+  false,
+);
 
 console.log(
   "automatic price alert settings: one-click disable preserves saved preferences; save, reset, revision and late-response safety passed",

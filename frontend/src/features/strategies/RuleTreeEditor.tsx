@@ -447,7 +447,7 @@ function defaultLeaf(fields: Row[]): RuleNode {
     value: field.type === "boolean" ? true : (field.default ?? 3),
   };
 }
-function HistoryEventNode({
+export function HistoryEventNode({
   value,
   onChange,
   fields,

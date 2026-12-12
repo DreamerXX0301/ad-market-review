@@ -17,6 +17,7 @@ const {
   instrumentSearchRequest,
   searchResultView,
   globalSectorSelection,
+  clearRecentStocks,
   loadRecentStocks,
   rememberRecentStock,
 } = await import(
@@ -210,6 +211,10 @@ const bounded = loadRecentStocks(now + 16);
 assert.equal(bounded.length, 12);
 assert.equal(bounded[0].code, "600115");
 assert.equal(bounded.at(-1).code, "600104");
+storage.set("unrelated", "other value");
+assert.equal(clearRecentStocks(),true);
+assert.equal(storage.has(historyKey), false);
+assert.equal(storage.get("unrelated"),"other value");
 storage.set(historyKey, "{broken");
 assert.deepEqual(loadRecentStocks(now), []);
 assert.equal(storage.has(historyKey), false);
@@ -219,6 +224,8 @@ globalThis.localStorage.getItem = () => {
 globalThis.localStorage.setItem = globalThis.localStorage.getItem;
 assert.deepEqual(loadRecentStocks(now), []);
 assert.doesNotThrow(() => rememberRecentStock(stock, now));
+globalThis.localStorage.removeItem = globalThis.localStorage.getItem;
+assert.equal(clearRecentStocks(),false);
 delete globalThis.localStorage;
 console.log(
   "global search: type separation, independent dates and recent-stock expiration passed",

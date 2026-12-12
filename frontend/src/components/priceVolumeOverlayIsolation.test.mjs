@@ -59,7 +59,7 @@ const state = {
 let priceState = state,
   hiddenState = { scope: "manual-scope", ids: new Set([manual.id]) };
 const effects = [];
-const create = (lines) =>
+const create = (lines, desk = false) =>
   new Function(
     "allLineLabels",
     "setPriceVolumeVisibility",
@@ -69,6 +69,8 @@ const create = (lines) =>
     "annotations",
     "update",
     "setShowHistoricalEvents",
+    "deskTools",
+    "setDeskHorizontalLines",
     `${compile(actions)};return {toggleLine,togglePriceVolumeLines,toggleAllLines};`,
   )(
     lines,
@@ -83,6 +85,8 @@ const create = (lines) =>
     { setShow: (value) => effects.push(["manual", value]) },
     (value) => effects.push(["preferences", value]),
     (value) => effects.push(["historical", value]),
+    desk,
+    (ids, value) => effects.push(["desk-horizontal", ids, value]),
   );
 
 const mixed = create([...automatic, manual]);
@@ -152,6 +156,14 @@ assert.equal(hiddenState.ids.has(manual.id), false);
 const visibleAutomatic = structuredClone(priceState);
 mixed.toggleLine("not-a-line", true);
 assert.deepEqual(priceState, visibleAutomatic);
+
+const desk = create([...automatic, manual], true);
+effects.length = 0;
+desk.toggleLine(manual.id, true);
+assert.deepEqual(effects, [["desk-horizontal", [manual.id], true]]);
+desk.togglePriceVolumeLines(false);
+assert.deepEqual(effects, [["desk-horizontal", [manual.id], true]],
+  "the desk price-volume switch is separate from saved-line visibility");
 
 const scope = declarations.get("priceVolumeScope");
 assert.ok(scope?.initializer);

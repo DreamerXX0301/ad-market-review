@@ -1,3 +1,4 @@
+import { inDesk } from "../desk/navigation";
 import { useContext, useEffect, useRef, useState } from "react";
 import { RefreshCw } from "lucide-react";
 import { post, requestKey, useApi } from "../../lib/api";
@@ -137,19 +138,21 @@ export default function SectorChartDialog({
       onClose={onClose}
       actions={
         <>
-          <div className="segmented" role="group" aria-label="板块K线周期">
-            {(["D", "W", "M"] as const).map((value) => (
-              <button
-                type="button"
-                key={value}
-                className={value === period ? "active" : ""}
-                aria-pressed={value === period}
-                onClick={() => setPeriod(value)}
-              >
-                {value === "D" ? "日 K" : value === "W" ? "周 K" : "月 K"}
-              </button>
-            ))}
-          </div>
+          {!inDesk() && (
+            <div className="segmented" role="group" aria-label="板块K线周期">
+              {(["D", "W", "M"] as const).map((value) => (
+                <button
+                  type="button"
+                  key={value}
+                  className={value === period ? "active" : ""}
+                  aria-pressed={value === period}
+                  onClick={() => setPeriod(value)}
+                >
+                  {value === "D" ? "日 K" : value === "W" ? "周 K" : "月 K"}
+                </button>
+              ))}
+            </div>
+          )}
           <MarketDatePicker
             dates={dates}
             value={date}
@@ -183,6 +186,12 @@ export default function SectorChartDialog({
         <div className="sector-chart-context">
           <div>
             <span>{topic.topicCode}</span>
+            {inDesk() && !topic.proxy && (
+              <details className="studio-sector-source">
+                <summary>行情口径</summary>
+                <p>{topic.notice}。仅加载本板块，不加载全部板块。</p>
+              </details>
+            )}
             <span>同花顺板块指数 · 原始指数点位</span>
           </div>
           <button
@@ -201,9 +210,11 @@ export default function SectorChartDialog({
         {topic.proxy ? (
           <Warning>{topic.notice}</Warning>
         ) : (
-          <p className="muted sector-chart-scope">
-            {topic.notice}。仅加载本板块，不加载全部板块。
-          </p>
+          !inDesk() && (
+            <p className="muted sector-chart-scope">
+              {topic.notice}。仅加载本板块，不加载全部板块。
+            </p>
+          )
         )}
         {error && <ErrorBox message={error} />}
         {chart.error && <ErrorBox message={chart.error} retry={chart.reload} />}
@@ -281,6 +292,7 @@ export default function SectorChartDialog({
             initialChart={{ endpoint, data: chart.data! }}
             height={680}
             entryFocus
+            deskTools={inDesk()}
             controlledPeriod={period}
             onPeriodChange={setPeriod}
           />

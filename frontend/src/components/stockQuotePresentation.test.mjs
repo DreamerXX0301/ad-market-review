@@ -167,6 +167,7 @@ const StockCompactMetrics = new Function(
 const { stockChartDates, stockNavigationPosition } = await import(
   module(await readTs("./stockNavigation.ts"))
 );
+let response = null;
 let loaded = null,
   headerBoard = null,
   periodSelection = null,
@@ -181,7 +182,7 @@ const scopeValues = {
   ...React,
   // Provide saved chart and header-board state, then use defaults for controls.
   useState: (initial) => [
-    [loaded, headerBoard, periodSelection][stateIndex++] ?? initial,
+    [false, loaded, headerBoard, periodSelection][stateIndex++] ?? initial,
     () => {},
   ],
   useRef: (current) => ({ current }),
@@ -189,7 +190,7 @@ const scopeValues = {
   useContext: () => marketDates,
   useApi: (path) => {
     requests.push(path);
-    return { data: detail };
+    return { data: path?.startsWith("/market/") ? response : detail };
   },
   stockPayloadMatches: (payload, symbol, observed) =>
     payload?.instrument?.instrument_id === symbol &&
@@ -197,13 +198,25 @@ const scopeValues = {
   stockNavigationPosition,
   stockChartDates,
   useStockEventBaseline: () => ({}),
+  useChartPreferences: () => ({
+    preferences: { stockPriceBasis: "none" },
+    hasStockPriceBasis: false,
+    update() {},
+  }),
   StockHeaderQuote,
-  CandleChart: ({ controlledPeriod, asOf, initialPriceBasis, mobileChartPanels }) =>
+  CandleChart: ({
+    controlledPeriod,
+    asOf,
+    initialPriceBasis,
+    mobileChartPanels,
+    noonPreview,
+  }) =>
     jsx("div", {
       "data-test-chart-period": controlledPeriod,
       "data-core-mobile-panels": mobileChartPanels || undefined,
       "data-chart-cutoff": asOf,
       "data-price-basis": initialPriceBasis,
+      "data-snapshot-id": noonPreview?.snapshot_id,
     }),
   MarketDatePicker: ({ dates }) => jsx("output", { children: dates.join(",") }),
   StockEventBaseline: () => jsx("div", { children: "事件参照" }),
@@ -216,6 +229,7 @@ const scopeValues = {
   BoardTags,
   num,
   percent,
+  tone,
 };
 const scope = new Proxy(scopeValues, {
   has: () => true,
@@ -327,10 +341,15 @@ assert.match(currentHeader, /aria-pressed="true">日 K/);
 assert.match(currentHeader, /aria-pressed="false">周 K/);
 assert.match(currentHeader, /aria-pressed="false">月 K/);
 periodSelection = { id, value: "W" };
-assert.match(renderHeader({ row: boardRow, date: asOf }), /aria-pressed="true">周 K/);
+assert.match(
+  renderHeader({ row: boardRow, date: asOf }),
+  /aria-pressed="true">周 K/,
+);
 stateIndex = 0;
-assert.match(renderToStaticMarkup(jsx(Drawer, { id, asOf, onClose: () => {} })),
-  /data-test-chart-period="W"/);
+assert.match(
+  renderToStaticMarkup(jsx(Drawer, { id, asOf, onClose: () => {} })),
+  /data-test-chart-period="W"/,
+);
 periodSelection = null;
 assert.match(currentHeader, /今日涨幅/);
 assert.match(currentHeader, /近30交易日/);
@@ -457,9 +476,61 @@ const returned = renderToStaticMarkup(
     onClose() {},
   }),
 );
-assert.match(returned, /data-test-chart-period="W" data-chart-cutoff="2026-10-22"/);
+assert.match(
+  returned,
+  /data-test-chart-period="W" data-chart-cutoff="2026-10-22"/,
+);
 assert.match(returned, /上一只股票.*2 \/ 3.*下一只股票/);
-assert.deepEqual(requests.filter(Boolean), [`/instruments/${id}?as_of=2026-10-22`]);
+assert.deepEqual(requests.filter(Boolean), [
+  `/instruments/${id}?as_of=2026-10-22`,
+]);
+const { intradayChartSelection } = await import(
+  module(await readTs("./intradayChartNavigation.ts"))
+);
+marketDates = [asOf, "2026-10-26"];
+for (const slot of ["0945", "noon"]) {
+  const noon = slot === "noon",
+    day = "2026-10-26",
+    snapshotId = noon ? "noon_cut" : "intraday_cut";
+  const observed = intradayChartSelection(day, marketDates, asOf, {
+    slot,
+    snapshotId,
+    retainObservation: true,
+  });
+  const valid = {
+    snapshot_id: snapshotId,
+    trade_date: day,
+    quote: { instrument_id: id, latest_price: 15.35, change_pct: 1.8 },
+  };
+  for (const data of [
+    valid,
+    null,
+    { ...valid, trade_date: asOf },
+    { ...valid, snapshot_id: "stale" },
+    { ...valid, quote: { ...valid.quote, instrument_id: "000001.SZ" } },
+  ]) {
+    stateIndex = 0;
+    headerBoard = { row: boardRow, date: asOf };
+    response = data;
+    requests.length = 0;
+    const html = renderToStaticMarkup(
+      jsx(Drawer, { id, ...observed, onClose() {} }),
+    );
+    assert.match(html, /回放时点/);
+    assert.match(html, noon ? /10-26 午评/ : /10-26 09:45/);
+    assert.match(html, /正式行情截至 2026-10-23/);
+    assert.match(html, /data-chart-cutoff="2026-10-23"/);
+    assert.doesNotMatch(html, /地天板|5天3板|>首板</);
+    assert.equal(html.includes("15.35 元"), data === valid);
+    assert.equal(html.includes("data-snapshot-id="), data === valid);
+    assert.deepEqual(requests.filter(Boolean), [
+      `/instruments/${id}?as_of=${asOf}`,
+      noon
+        ? `/market/noon/${snapshotId}/stocks/${id}/quote`
+        : `/market/intraday/quotes/${snapshotId}/${id}`,
+    ]);
+  }
+}
 console.log(
   "stock header: fixed real daily detail, dated older quote, unknown guards, D/W/M and raw/forward chart independence passed",
 );

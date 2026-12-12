@@ -82,6 +82,66 @@ export function dataNoonTaskControls(task: DataRow) {
   };
 }
 
+/** Workbench buttons follow task_service.change_task and the job's protection
+ * flag. In particular a time-bounded capture must not offer a dead retry. */
+export function taskCommands(row: DataRow) {
+  const op = row.operation || row.parameters?.operation;
+  const noReplay = [
+    "auction_snapshot",
+    "noon_snapshot",
+    "intraday_snapshot",
+    "intraday_monitor",
+    "core_observation_sample",
+    "core_observation_calendar",
+  ].includes(op);
+  const child = ["strategy_batch_item", "strategy_batch_tracking"].includes(op);
+  const local = ["selection", "tracking_review"].includes(row.kind);
+  const purge = row.kind === "cleanup" && op === "workspace_purge";
+  const maintenance = op === "local_storage_conversion";
+  const canStop =
+    row.interactive_stop_allowed !== false &&
+    !child &&
+    !purge &&
+    !maintenance &&
+    row.kind !== "increment" &&
+    !["auction_snapshot", "noon_snapshot"].includes(op);
+  const mayResume = !local && !noReplay && !maintenance && !child && !purge;
+  const canRetry =
+    mayResume &&
+    op !== "strategy_batch" &&
+    [
+      "initialise",
+      "increment",
+      "topic_init",
+      "topic_refresh",
+      "research",
+      "source_check",
+    ].includes(row.kind);
+  return {
+    pause: canStop && mayResume,
+    cancel: canStop,
+    resume: mayResume,
+    retry: canRetry,
+    notice:
+      op === "auction_snapshot"
+        ? "竞价只在原窗口由自动计划按授权重试，不能手动复制或继续。"
+        : op === "intraday_monitor" || op === "intraday_snapshot"
+          ? "盘中每个时段只提交一次，未完成时请等待下一时段。"
+          : op === "core_observation_sample" ||
+              op === "core_observation_calendar"
+            ? "核心采样与日历准备不能手动重跑或继续。"
+            : local
+              ? "本地即时计算请回策略或跟踪页重新运行。"
+              : op === "strategy_batch" || child
+                ? "策略批次请在策略页核对，内部步骤不可单独重试。"
+                : maintenance
+                  ? "请使用离线维护工具核对存储。"
+                  : row.kind === "backtest"
+                    ? "重新回测需在回测页确认新的参数和范围。"
+                    : null,
+  };
+}
+
 const countOrUnknown = (value: unknown): number | null =>
   typeof value === "number" && Number.isSafeInteger(value) && value >= 0
     ? value
@@ -382,7 +442,7 @@ export function listingConfirmationDraft(
     ...new Set(
       text
         .toUpperCase()
-        .split(/[\s,，;；]+/)
+        .split(/[\s,，;；、]+/)
         .filter(Boolean),
     ),
   ];

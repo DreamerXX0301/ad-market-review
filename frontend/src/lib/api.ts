@@ -70,12 +70,12 @@ const scopePaths: Record<string, RegExp> = {
   market:
     /^\/(?:bootstrap|market|instruments|watchlist|tracking|sector-tracking|strategies|sector-strategies|topics|topic-members|topic-hotspots|hot-universe|zodiac|data\/status)/,
   auction: /^\/market\/(?:auction(?:[/?-]|$)|intraday\/auction-reference)/,
-  intraday: /^\/market\/intraday(?:[/?]|$)/,
+  intraday: /^\/market\/(?:intraday(?:[/?]|$)|desk(?:\?|$))/,
   noon: /^\/market\/(?:noon(?:[/?-]|$)|intraday(?:[/?]|$))/,
   news: /^\/market\/news-events(?:[/?-]|$)/,
   calendar: /^\/market\/(?:noon|auction)\/dates(?:\?|$)/,
   supplement:
-    /^\/(?:bootstrap|data\/status|topics\/market-metrics|market\/(?:overview|emotion|broken-boards|ladder|sectors|gainers|intraday|noon))(?:[/?-]|$)/,
+    /^\/(?:bootstrap|data\/status|topics\/market-metrics|market\/(?:overview|emotion|broken-boards|ladder|sectors|desk\/(?:sectors|summary)|gainers|intraday|noon))(?:[/?-]|$)/,
   suspensions: /^\/market\/(?:gainers|overview|auction|noon|intraday)(?:\?|$)/,
   historical_reference:
     /^\/(?:topics\/market-metrics|market\/(?:overview|emotion|ladder(?:\/nodes)?|sectors|topic-members|abnormal|gainers|intraday|noon))(?:\?|$)/,
@@ -83,7 +83,7 @@ const scopePaths: Record<string, RegExp> = {
   archive_controls: /^\/market\/(?:auction|noon|intraday)(?:\?|$)/,
   dragon_tiger: /^\/market\/dragon-tiger(?:[/?-]|$)/,
   sector_charts:
-    /^\/(?:market\/(?:sector-chart|sectors)|topics\/market-metrics|data\/status)(?:[/?]|$)/,
+    /^\/(?:market\/(?:sector-chart|desk\/sector-chart|sectors)|topics\/market-metrics|data\/status)(?:[/?]|$)/,
   news_calendar: /^\/market\/news-events\/calendar(?:\?|$)/,
   strategy:
     /^\/(?:strateg(?:ies|y-runs|y-batches)|sector-strateg(?:ies|y-runs))(?:[/?]|$)/,
@@ -172,12 +172,17 @@ function revisionCoversPath(path: string) {
   );
 }
 
-function isBacktestPreflight(path: string, method: string) {
-  return method === "POST" && path.split("?")[0] === "/backtests/availability";
+function isReadOnlyPost(path: string, method: string) {
+  return (
+    method === "POST" &&
+    ["/backtests/availability", "/topic-members/association-preview"].includes(
+      path.split("?")[0],
+    )
+  );
 }
 
 function savedMutationScope(path: string, method: string | undefined) {
-  if (!method || method === "GET" || isBacktestPreflight(path, method)) return;
+  if (!method || method === "GET" || isReadOnlyPost(path, method)) return;
   const endpoint = path.split("?")[0];
   if (/^\/core-observation(?:\/|$)/.test(endpoint)) return "core_observation";
   if (method === "POST" && endpoint === "/market/ladder/topic-adjustments")
@@ -317,8 +322,8 @@ function responseText(
   // Share only concurrent default GETs. Each consumer parses its own value;
   // no completed responses, policies or task states are cached here.
   const method = (options.method || "GET").toUpperCase();
-  // Availability is read-only, but each POST still has its own input body.
-  if (isBacktestPreflight(path, method)) return readResponse(path, options);
+  // Availability and association previews are read-only. Each POST has its own input body.
+  if (isReadOnlyPost(path, method)) return readResponse(path, options);
   if (method !== "GET") {
     clearHistoricalWarmReads();
     pendingReads.clear();
@@ -961,7 +966,13 @@ export function useApi<T = any>(path: string | null, deps: unknown[] = []) {
     background.current = false;
     setError("");
     setErrorStatus(undefined);
-    if (previousPath.current !== path) setData(null);
+    if (previousPath.current !== path) {
+      // A discarded response cannot satisfy a return to its URL if the in-flight
+      // replacement is cancelled before resolving (A → B → A).
+      lastRead.current = null;
+      resolvedPath.current = null;
+      setData(null);
+    }
     previousPath.current = path;
     readRetainedPage<T>(path, abort.signal)
       .then((value) => {

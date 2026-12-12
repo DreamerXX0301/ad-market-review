@@ -18,7 +18,9 @@ function captureTime(value: unknown) {
 export default function SentimentSnapshots({
   date,
   fingerprint,
+  captureLabel,
 }: {
+  captureLabel?: string;
   date?: string;
   fingerprint?: string;
 }) {
@@ -87,7 +89,7 @@ export default function SentimentSnapshots({
           onClick={() => void capture()}
         >
           <Save size={13} />
-          {busy ? "正在留存…" : "留存本次复盘"}
+          {busy ? "正在留存…" : captureLabel || "留存本次复盘"}
         </button>
       </div>
       {error && (

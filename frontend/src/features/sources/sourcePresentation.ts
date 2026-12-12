@@ -39,3 +39,24 @@ export function capabilityCounts(capabilities: Capability[]) {
     counts[capabilityState(capability)] += 1;
   return counts;
 }
+
+export function sourceSetup(source: Capability) {
+  const id = source.source_id || source.id;
+  return {
+    requiresKey: source.requires_key ?? id !== "tickflow-public",
+    label:
+      id === "fuyao"
+        ? "注册免费 · 需 Key"
+        : id === "tickflow-public"
+          ? "免费 · 免 Key"
+          : "账号 Key · 按实际权限",
+    note:
+      id === "fuyao"
+        ? "配置完成后可逐项验证数据能力。"
+        : id === "tickflow-public"
+          ? "可直接验证日 K 和指数查询。"
+          : id === "tickflow"
+            ? "填写现有账号的 Key，权限以实际验证结果为准。"
+            : source.configuration_note,
+  };
+}

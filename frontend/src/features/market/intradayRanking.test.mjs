@@ -21,6 +21,8 @@ const useApi=path=>globalThis.__rankingApi(path);
 const Panel=({title,subtitle,className,children})=>React.createElement('section',{className},title&&React.createElement('h2',null,title),subtitle&&React.createElement('p',null,subtitle),children);
 const Empty=({title})=>React.createElement('p',null,title),Loading=()=>React.createElement('p',null,'读取中'),ErrorBox=({message})=>React.createElement('p',null,message);
 const MarketSortHeader=({field,caption,onSort})=>React.createElement('button',{'data-sort':field,onClick:onSort},caption);
+const inDesk=()=>globalThis.__rankingDesk===true;
+const RelatedTags=({date,row})=>React.createElement('span',{'data-related':row.instrument_id,'data-date':date});
 const ThemeChips=()=>null,IntradayStockStateBadge=()=>null,HistoricalPriceDates=()=>null;
 const CopyStockCode=({instrumentId})=>React.createElement('code',null,instrumentId);
 const GitCompareArrows=()=>null,Filter=()=>null;
@@ -85,6 +87,11 @@ html=render();assert.equal(new URL(requests[0],"http://test.invalid").searchPara
 button("下一页").props.onClick();html=render();assert.match(html,/第 2 \/ 4 页/);
 nodes(tree).find(node=>node.type==="select").props.onChange({target:{value:"30"}});html=render();
 assert.equal(new URL(requests[0],"http://test.invalid").searchParams.get("limit"),"30");assert.equal(rowNames().length,30);assert.match(html,/第 1 \/ 2 页/);
+globalThis.__rankingDesk=true;
+html=render();
+assert.equal((html.match(/data-related=/g)||[]).length,30,"desk rows show the retained classification for each page member");
+assert.match(html,/data-date="2026-11-05"/);
+delete globalThis.__rankingDesk;
 frozen=true;html=render();assert.equal(rowNames().length,30,"unknown member coverage uses paginated retained samples rather than displaying every sample");
 
 const changesModule=await import(encode(moduleCode(["clock","evidenceCount","feedbackThemeGroups","filterFeedbackTheme","boardChangeKinds","boardChangeReason","boardChangeThemeDistribution","BoardChangeThemes","IntradayBoardChanges"],`const Ranking=props=>{globalThis.__changeRanking=props;return React.createElement('div',{'data-ranking':true},props.rows.map(row=>row.name).join(','));};`)));

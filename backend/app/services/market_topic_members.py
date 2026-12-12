@@ -139,6 +139,7 @@ def list_members(market, status, day, reference, rows, *, topic_id=None, source_
                 quote_coverage={'known': known, 'unknown': len(output) - known, 'total': len(output), 'complete': known == len(output) and invalid == 0})
     base['metric_coverage'] = {'total': len(output), 'return_ytd_complete': sum(row.get('return_ytd_pct') is not None for row in output),
                                'return_mtd_complete': sum(row.get('return_mtd_pct') is not None for row in output),
+                               'limit_up_30d_complete': sum(row.get('limit_up_30d') is not None for row in output),
                                'limit_up_ytd_complete': sum(row.get('limit_up_ytd') is not None for row in output),
                                'last_limit_up_complete': sum(row.get('last_limit_up_complete') is True for row in output),
                                'turnover_known': sum(row.get('turnover_rate') is not None for row in output),

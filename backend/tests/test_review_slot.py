@@ -93,6 +93,21 @@ def test_no_mainline_and_partial_are_different(isolated_mainline):
     assert gap['focus']['primary'] is None and not gap['slot_stocks']
 
 
+def test_explicit_risk_sheet_keeps_every_bound_row_without_changing_the_summary(isolated_mainline):
+    with isolated_mainline() as conn:
+        store(conn, 1, {f'topic-{i:02}': ['AB', 'AB', '', '', 'CD'] for i in range(35)}, slots=SLOTS)
+    at = point(DAY, '1000')
+    summary = read('1000')
+    full = archive.read(DAY, '1000', at['snapshot_id'], tracking=True, full_risks=True)
+    assert full['risk_count'] == len(full['risks']) == summary['risk_count'] == 35
+    assert summary['risks'] == full['risks'][:24]
+    assert full['point'] == summary['point'] == at
+    assert full['focus'] == summary['focus']
+    assert all(not row['event'] or row['event']['at']['available_at'] <= at['available_at'] for row in full['risks'])
+    assert read('0945')['risk_count'] == 0
+    assert archive.read(DAY, '1000', at['snapshot_id'], full_risks=True) == read('1000', tracking=False)
+
+
 def test_same_slot_feedback_and_cached_archival_badges(isolated_mainline, monkeypatch):
     with isolated_mainline() as conn:
         store(conn, 1, {'one': [[A, B]] * len(SLOTS), 'two': [[A, C]] * len(SLOTS),

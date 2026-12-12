@@ -9,7 +9,13 @@ export const topicMarketColumns = [
   { key: "range_limit_up_count", label: "区间涨停家数", unit: "家" },
 ] as const;
 
-export type TopicMarketColumn = (typeof topicMarketColumns)[number];
+export const topicMemberCount = {
+  key: "member_count",
+  label: "当前成分",
+  unit: "家",
+} as const;
+export type TopicMarketColumn =
+  (typeof topicMarketColumns)[number] | typeof topicMemberCount;
 export type TopicMarketField = TopicMarketColumn["key"];
 export type TopicMarketStage = "empty" | "day" | "full";
 export type TopicRangeDraft = Partial<
@@ -41,6 +47,7 @@ export function topicMarketFieldReady(
   stage: TopicMarketStage,
 ) {
   return (
+    field === "member_count" ||
     stage === "full" ||
     (stage === "day" &&
       (field === "daily_return_pct" || field === "daily_limit_up_count"))
@@ -80,7 +87,7 @@ export function topicPassesMarketRanges(
   row: Row | undefined,
   ranges: TopicRanges,
 ) {
-  return topicMarketColumns.every(({ key, unit }) => {
+  return [...topicMarketColumns, topicMemberCount].every(({ key, unit }) => {
     const range = ranges[key];
     if (!range) return true;
     const value = topicMarketValue(row?.[key], unit);
@@ -106,11 +113,11 @@ export function topicMarketRequest(
   date: string,
   snapshot: string,
   rangeStart: string,
-  options: { view?: "day"; revision?: string } = {},
+  options: { view?: "day" | "7d"; revision?: string } = {},
 ) {
   if (!date || !snapshot) return null;
   const params = new URLSearchParams({ as_of: date, snapshot_id: snapshot });
-  if (options.view === "day") params.set("view", "day");
+  if (options.view) params.set("view", options.view);
   else {
     if (rangeStart) params.set("range_start", rangeStart);
     if (options.revision) params.set("revision", options.revision);

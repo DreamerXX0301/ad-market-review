@@ -1,3 +1,5 @@
+export type IntradayReplayPoint = { date: string; time: string };
+
 type Selection = {
   slot: string;
   snapshotId?: string;
@@ -14,7 +16,7 @@ const validDay = (value: string) => {
   );
 };
 
-/** Tables retain the selected observation; charts prefer its published close. */
+/** 主线回放只叠加原档。普通表格仍优先打开观察日的正式收盘。 */
 export function intradayChartSelection(
   day: string,
   published: string[],
@@ -26,15 +28,29 @@ export function intradayChartSelection(
     published.includes(day) ||
     selection?.closingDate === day ||
     selection?.slot === "close";
-  if (closed && !selection?.retainObservation) return { asOf: day };
-  if (
-    !closed &&
-    (!previousClose || !validDay(previousClose) || previousClose >= day)
-  )
+  if (closed && (!selection?.retainObservation || selection.slot === "close"))
+    return { asOf: day };
+  if (!previousClose || !validDay(previousClose) || previousClose >= day)
     return null;
   const snapshot = selection?.snapshotId;
+  if (selection?.retainObservation) {
+    const noon = selection.slot === "noon";
+    if (!snapshot?.startsWith(noon ? "noon_" : "intraday_")) return null;
+    const time = noon
+      ? "午评"
+      : /^([01]\d|2[0-3])[0-5]\d$/.test(selection.slot)
+        ? selection.slot.slice(0, 2) + ":" + selection.slot.slice(2)
+        : "盘中";
+    return {
+      asOf: previousClose,
+      replayPoint: { date: day, time },
+      ...(noon
+        ? { noonSnapshotId: snapshot }
+        : { intradaySnapshotId: snapshot }),
+    };
+  }
   return {
-    asOf: closed ? day : previousClose!,
+    asOf: previousClose,
     ...(selection?.slot === "noon" && snapshot
       ? { noonSnapshotId: snapshot }
       : {}),

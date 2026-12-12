@@ -345,3 +345,11 @@ assert.deepEqual(visibleChecks[0], {
 assert.equal(visibleChecks[1].actual, 0);
 assert.equal(visibleChecks[2].actual, null);
 assert.equal(hiddenRule.value, 93.2, "the saved rule is preserved");
+
+const bollFields=[{field:"boll_signal",label:"BOLL",type:"boll_config",operators:["matches"],periods:["D","W","M"]}];
+const bollRule={field:"boll_signal",period:"W",op:"matches",value:{mode:"breakout_up",band_period:20,deviations:2,rank_window:125,squeeze_percentile:10,recent_squeeze_periods:5,require_squeeze:true,middle_direction:"any",slope_periods:5,require_expansion:false}};
+assert.equal(validateSectorRule({any:[bollRule]},bollFields),null);
+assert.ok(validateSectorRule({...bollRule,right_field:"close"},bollFields));
+assert.ok(validateSectorRule({...bollRule,value:{...bollRule.value,band_period:-2}},bollFields));
+assert.match(sectorRuleText(bollRule,bollFields),/完整周K/);
+assert.doesNotMatch(sectorRuleText(bollRule,bollFields),/object Object/);

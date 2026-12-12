@@ -104,3 +104,44 @@ def test_tab_counts_are_strategy_scoped_before_status_and_trigger_filters(ws):
     scoped = client.get('/api/v1/tracking-rounds?status=all&strategy_id='+first_strategy['strategy_id']).json()
     assert scoped['counts'] == {'active': 1, 'history': 0}
     assert scoped['items'][0]['round_id'] == first['round_id']
+
+def test_event_pages_keep_trigger_dates_filters_and_total(ws):
+    market, client = ws
+    strategy = make_strategy(client)
+    _, round_ = add_one(client, strategy)
+    advance(market, 76)
+    for index, day in enumerate([market.days[71], market.days[73], market.days[73]]):
+        seed_alert(round_, day, index)
+    params = {'event_type': 'alert', 'view': 'browse', 'strategy_id': strategy['strategy_id'], 'limit': 1}
+    path = '/api/v1/tracking-events'
+    for index in range(4):
+        page = client.get(path, params={**params, 'offset': index}).json()
+        assert page['total'] == 3
+        if index == 3:
+            assert not page['items']
+        else:
+            item, = page['items']
+            assert item['event_id'] == f'fixture-alert-{2-index}'
+            assert item['valuation_date'] == item['business_date'] == market.days[71 if index == 2 else 73]
+    page = client.get(path, params={**params, 'business_date': market.days[73], 'offset': 1}).json()
+    assert page['total'] == 2 and page['items'][0]['event_id'] == 'fixture-alert-1'
+    assert client.get(path, params={'offset': -1}).status_code == 422
+    assert client.get(path, params={'offset': 2**64}).status_code == 422
+
+
+def test_history_ignore_status_is_current_and_scoped_by_strategy(ws):
+    _, client = ws
+    pairs = []
+    for _ in range(2):
+        strategy = make_strategy(client)
+        _, row = add_one(client, strategy)
+        pairs.append((strategy['strategy_id'], row['instrument_id']))
+        assert client.post('/api/v1/tracking-rounds/'+row['round_id']+'/remove', json={}).status_code == 200
+
+    def live_state():
+        payload = client.get('/api/v1/tracking-rounds?status=history&view=browse').json()
+        return {(row['strategy_id'], row['instrument_id']): row['reentry_ignored'] for row in payload['items']}
+
+    assert live_state() == {key: True for key in pairs}
+    assert client.delete('/api/v1/strategies/{}/ignores/{}'.format(*pairs[0])).status_code == 200
+    assert live_state() == {pairs[0]: False, pairs[1]: True}

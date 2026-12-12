@@ -111,6 +111,54 @@ def _recovery(before, at, later):
                 examples=examples[:3])
 
 
+def _price(session, code, prior=None):
+    """Use the archived raw price. A changed reference close breaks the entire path."""
+    q = session.snapshot.quotes.get(code, {})
+    price = number(q.get('latest_price'), positive=True)
+    if (price is None or q.get('instrument_id') != code or q.get('currency') != 'CNY'
+            or q.get('price_basis') != 'none' or q.get('date', _date(session)) != _date(session)
+            or (session.close and q.get('close', price) != price)):
+        return None
+    if prior is not None:
+        pct = number(q.get('change_pct'))
+        if (number(q.get('prev_close'), positive=True) != prior or pct is None
+                or abs((price / prior - 1) * 100 - pct) > 0.0001):
+            return None
+    return price
+
+
+def _repair(event, before, at, later):
+    # Keep two distinct cohorts. B's surviving seals belong to _follow, A's losers to this audit.
+    base = {k: x for k in before.ids if (x := _price(before, k)) is not None}
+    prices = {k: x for k, ref in base.items() if (x := _price(at, k, ref)) is not None}
+    if not base:
+        return
+    down = {k: x for k, x in prices.items() if x < base[k]}
+    tops = set(before.tops)
+    origin = event['drawdown'] = dict(base_date=_date(before), valid=len(prices), down=len(down),
+                                      high_valid=len(tops & prices.keys()), high_down=len(tops & down.keys()))
+    # Freeze the whole list at the break. Never choose winners from a later date or show a partial roster.
+    if len(down) <= 64:
+        ordered = sorted(down, key=lambda k: (-before.height(k), down[k] / base[k], k))
+        origin['members'] = [dict(**before.stock(k), base_price=base[k], price=down[k]) for k in ordered]
+    prev, last, recovered = at, down, None
+    for check, now in zip(event['checks'], later, strict=True):
+        # A complete price path remains informative when the theme's attribution is missing.
+        values = {k: x for k, ref in last.items() if (x := _price(now, k, ref)) is not None}
+        back = {k for k, x in values.items() if x >= base[k]}
+        other = None
+        if not _problem(prev, now, prev.ids):
+            other = len((prev.ids & now.ids).difference(now.tops))
+        check['repair'] = dict(
+            valid=len(values), back=len(back), up_below=sum(last[k] < x < base[k] for k, x in values.items()),
+            held=len(recovered & back) if recovered is not None else None,
+            lost=len((recovered & values.keys()) - back) if recovered is not None else None,
+            other=other)
+        if 'members' in origin:
+            check['repair']['prices'] = {k: values.get(k) for k in ordered}
+        prev, last, recovered = now, values, back
+
+
 def transition(chain):
     events = []
     for i in range(len(chain)-1, max(0, len(chain)-4), -1):
@@ -118,6 +166,7 @@ def transition(chain):
         if event:
             if event['kind'] != 'unknown':
                 event['checks'] = list(_follow(chain[i], chain[i+1:]))
+                _repair(event, chain[i-1], chain[i], chain[i+1:])
                 for j, check in enumerate(event['checks'], i+1):
                     if recovery := _recovery(chain[i-1], chain[i], chain[i+1:j+1]):
                         check['recovery'] = recovery

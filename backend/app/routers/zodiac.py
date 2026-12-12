@@ -19,9 +19,9 @@ def pool(year: int):
 def members(year: int, status: str = 'tracking', query: str = Query('', max_length=200),
             relation: str = '', focused: bool = False, board: str = '', completeness: str = '',
             sort: str = Query('focused:desc,added_business_date:desc', max_length=200),
-            offset: int = Query(0, ge=0), limit: int = Query(50, ge=1, le=100)):
+            offset: int = Query(0, ge=0), limit: int = Query(50, ge=1, le=100), compact: bool = False):
     return zodiac_metrics.listing(year, status=status, query=query, relation=relation, focused=focused,
-                                  board=board, completeness=completeness, sort=sort, offset=offset, limit=limit)
+                                  board=board, completeness=completeness, sort=sort, offset=offset, limit=limit, compact=compact)
 
 
 @router.post('/zodiac-pools/{year}/preview')
