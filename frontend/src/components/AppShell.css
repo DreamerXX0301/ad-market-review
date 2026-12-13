@@ -47,7 +47,7 @@
 .topbar .topbar-controls > .instrument-search.compact,
 .topbar .topbar-controls > .current-business-date,
 .topbar .topbar-controls > .market-date-picker,
-.topbar .topbar-controls > .avatar,
+.topbar .topbar-controls > .author-contact-trigger,
 .topbar .topbar-controls > .mobile-search-toggle {
   box-sizing: border-box;
   height: var(--topbar-control-height);
@@ -121,7 +121,7 @@
   height: 30px;
   border-radius: 6px;
 }
-.topbar .topbar-controls > .avatar,
+.topbar .topbar-controls > .author-contact-trigger,
 .topbar .topbar-controls > .mobile-search-toggle {
   width: var(--topbar-control-height);
   min-width: var(--topbar-control-height);
@@ -130,11 +130,11 @@
   justify-content: center;
   flex: 0 0 auto;
 }
-.topbar .topbar-controls > .avatar {
+.topbar .topbar-controls > .author-contact-trigger {
   display: inline-flex;
-  font-weight: 600;
+  color: var(--text);
 }
-.topbar .topbar-controls > .avatar:hover,
+.topbar .topbar-controls > .author-contact-trigger:hover,
 .topbar .topbar-controls > .mobile-search-toggle:hover {
   border-color: var(--blue);
   color: var(--text);
@@ -181,9 +181,6 @@
     width: auto;
     min-width: 120px;
     max-width: none;
-  }
-  .topbar .topbar-controls > .avatar {
-    display: none;
   }
 }
 

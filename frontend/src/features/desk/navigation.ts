@@ -2,6 +2,7 @@ import {
   intradayReadingSections,
   type IntradayReadingKey,
 } from "../market/intradayReadingNavigation";
+import { hosted } from "../../lib/deployment";
 import { isCalendarDate } from "../../components/marketDate";
 import { marketPageLink } from "../../components/marketViewDate";
 
@@ -24,7 +25,7 @@ export const groups = [
   { name: "观察", ids: ["watchlist", "monitor", "core-observation", "zodiac"] },
   { name: "策略", ids: ["strategy", "tracking", "backtest"] },
   { name: "研究", ids: ["research", "topics", "ai"] },
-  { name: "数据", ids: ["data", "sources"] },
+  { name: "数据", ids: hosted ? ["data"] : ["data", "sources"] },
 ];
 
 export const pageHints: Record<string, string> = {
@@ -50,7 +51,7 @@ export const pageHints: Record<string, string> = {
   research: "研究报告与历史证据",
   topics: "题材目录、成员与交并集",
   ai: "会话、附件与行情复盘",
-  data: "覆盖缺口、任务与自动计划",
+  data: hosted ? "覆盖缺口与任务记录" : "覆盖缺口、任务与自动计划",
   sources: "来源能力、密钥与模型配置",
 };
 

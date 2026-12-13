@@ -1,3 +1,4 @@
+import { hosted } from "../../lib/deployment";
 import {
   useCallback,
   useEffect,
@@ -448,7 +449,9 @@ export default function DeskShell(props: Shell) {
       ? "只读验收预览"
       : import.meta.env.VITE_DESK_PREVIEW === "1"
         ? "独立联调副本"
-        : "本地个人工作台";
+        : hosted
+          ? "公开工作台"
+          : "本地个人工作台";
   const currentDate =
     dataDate || (dataLoading ? "读取中…" : dataError ? "读取失败" : "未初始化");
   const pageButton = (id: string) => {
@@ -540,7 +543,7 @@ export default function DeskShell(props: Shell) {
                 <button
                   type="button"
                   className="desk-icon desk-all"
-                  aria-label="全部 24 个入口"
+                  aria-label={`全部 ${entries.length} 个入口`}
                   title="全部入口"
                   onClick={() => setDialog("pages")}
                 >
@@ -555,6 +558,7 @@ export default function DeskShell(props: Shell) {
                 >
                   {theme === "dark" ? <Sun size={17} /> : <Moon size={17} />}
                 </button>
+                <AuthorContact iconClass="desk-icon desk-contact" />
                 <button
                   type="button"
                   className="desk-outline"
@@ -634,7 +638,9 @@ export default function DeskShell(props: Shell) {
                 <span>
                   {import.meta.env.VITE_DESK_PREVIEW === "1"
                     ? "独立联调 · 本机副本 · 采集与外发已关闭"
-                    : "本地工作台 · 已发布快照"}
+                    : hosted
+                      ? "公开工作台 · 已发布快照"
+                      : "本地工作台 · 已发布快照"}
                 </span>
                 <button type="button" onClick={openOutline}>
                   本页目录
@@ -892,7 +898,7 @@ export default function DeskShell(props: Shell) {
               <div className="desk-directory-foot">
                 <button className="btn" onClick={() => setDialog("pages")}>
                   <LayoutGrid size={16} />
-                  全部 24 个入口
+                  全部 {entries.length} 个入口
                 </button>
                 <button
                   className="btn"

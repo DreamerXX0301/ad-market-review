@@ -1,0 +1,12 @@
+# Optional overlay for an externally managed public site. API only.
+services:
+  api:
+    environment:
+      SHIXU_HOSTED: "1"
+    volumes:
+      - type: bind
+        source: ${SHIXU_AUTHOR_QR_FILE:?Set the absolute path to the privately provided author QR JPEG}
+        target: /app/frontend/dist/author-wechat.jpg
+        read_only: true
+        bind:
+          create_host_path: false

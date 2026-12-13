@@ -1,6 +1,8 @@
+import { hosted } from "../../lib/deployment";
 import { Sparkles } from "lucide-react";
 import { aiLaunchLocation, type AILaunchContext } from "../ai/aiNavigation";
-export const previewResearch = import.meta.env.VITE_DESK_PREVIEW === "1";
+export const previewResearch =
+  hosted || import.meta.env.VITE_DESK_PREVIEW === "1";
 export function StudyAsk({
   name,
   id,

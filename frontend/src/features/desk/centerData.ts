@@ -1,3 +1,4 @@
+import { hosted } from "../../lib/deployment";
 import type { Row } from "../../lib/api";
 import { makeFuzzyMatcher } from "../../lib/fuzzySearch";
 import {
@@ -29,9 +30,10 @@ export type DataPanel =
   | "datasets"
   | "details"
   | "repair";
-export const previewData = import.meta.env.VITE_DESK_PREVIEW === "1";
-export const previewHint =
-  "独立联调副本不启动采集服务。可核对设置与历史记录，任务、外部请求和配置写入已停用。";
+export const previewData = hosted || import.meta.env.VITE_DESK_PREVIEW === "1";
+export const previewHint = hosted
+  ? "公开站点仅供查阅数据覆盖和任务记录。采集与计划由站点管理。"
+  : "独立联调副本不启动采集服务。可核对设置与历史记录，任务、外部请求和配置写入已停用。";
 
 export function receiptTime(when: unknown) {
   if (

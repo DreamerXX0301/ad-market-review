@@ -1,3 +1,4 @@
+import { hosted } from "../../lib/deployment";
 import type { Row } from "../../lib/api";
 import { Activity, RefreshCw } from "lucide-react";
 import { statusText } from "../../lib/format";
@@ -169,16 +170,20 @@ export default function DeskCollection({
           )}
           {view?.reason && <p className="sub">{view.reason}</p>}
           <Note>
-            {preview
-              ? "独立联调环境仅供查看留档，采集和自动任务已关闭。"
-              : "只在指定交易日和有效窗口内手动采集当前时段。历史时段不能补造，自动采集由数据中心单独授权。"}
+            {hosted
+              ? "公开站点仅展示已采集的时段。"
+              : preview
+                ? "独立联调环境仅供查看留档，采集和自动任务已关闭。"
+                : "只在指定交易日和有效窗口内手动采集当前时段。历史时段不能补造，自动采集由数据中心单独授权。"}
           </Note>
         </div>
         <DialogFoot close={close} label="返回当档">
           <button
             className="btn"
             type="button"
-            disabled={preview || !view?.can_capture || busy || submitting}
+            disabled={
+              hosted || preview || !view?.can_capture || busy || submitting
+            }
             onClick={capture}
             title={view?.reason || undefined}
           >

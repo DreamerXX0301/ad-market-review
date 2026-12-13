@@ -1,3 +1,4 @@
+import { hosted } from "../../lib/deployment";
 import {
   useLayoutEffect,
   useState,
@@ -325,8 +326,10 @@ export function AIChecks({
           <Note>
             {sandboxAI
               ? "本机联调副本不调用外部模型。"
-              : m.modelGuide?.description ||
-                "提交会使用所选服务和模型，可能产生费用。"}
+              : hosted && m.modelGuide
+                ? "站点暂未启用可用模型。"
+                : m.modelGuide?.description ||
+                  "提交会使用所选服务和模型，可能产生费用。"}
             切换模型会开启新对话，保留输入，旧会话仍由原模型绑定。
           </Note>
           <Metrics
@@ -337,7 +340,9 @@ export function AIChecks({
             ]}
           />
           <p className="sub">
-            保存配置、验证模型、启用和清除凭据均在数据源与模型中操作。
+            {hosted
+              ? "模型接入由站点管理。"
+              : "保存配置、验证模型、启用和清除凭据均在数据源与模型中操作。"}
           </p>
         </>
       ) : (

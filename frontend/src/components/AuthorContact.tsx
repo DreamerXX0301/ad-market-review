@@ -1,4 +1,4 @@
-import { ChevronRight, MessageCircle } from "lucide-react";
+import { ChevronRight, MessageCircle, QrCode } from "lucide-react";
 import { useState } from "react";
 import { createPortal } from "react-dom";
 import { Modal } from "./UI";
@@ -39,19 +39,28 @@ function AuthorContactDialog({ onClose }: { onClose: () => void }) {
   );
 }
 
-export default function AuthorContact() {
+export default function AuthorContact({ iconClass }: { iconClass?: string }) {
   const [open, setOpen] = useState(false);
   return (
     <>
       <button
         type="button"
-        className="sidebar-contact"
+        className={iconClass || "sidebar-contact"}
+        aria-label="联系作者"
+        title={iconClass ? "联系作者 · 微信二维码" : undefined}
         aria-haspopup="dialog"
+        aria-expanded={open}
         onClick={() => setOpen(true)}
       >
-        <MessageCircle size={15} aria-hidden="true" />
-        联系作者
-        <ChevronRight size={12} aria-hidden="true" />
+        {iconClass ? (
+          <QrCode size={18} aria-hidden="true" />
+        ) : (
+          <>
+            <MessageCircle size={15} aria-hidden="true" />
+            联系作者
+            <ChevronRight size={12} aria-hidden="true" />
+          </>
+        )}
       </button>
       {open &&
         createPortal(

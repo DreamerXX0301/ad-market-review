@@ -1,3 +1,4 @@
+import { hosted } from "../../lib/deployment";
 import { inDesk } from "../desk/navigation";
 import DeskData from "../desk/DeskDataCenter";
 import WorkspaceTaskSummary from "../../components/WorkspaceTaskSummary";
@@ -127,7 +128,7 @@ export function JobControls({
   const commands = taskCommands(task);
   return (
     <>
-      {onAction && (
+      {!hosted && onAction && (
         <div className="button-group">
           {activeStatuses.includes(task.status) && commands.cancel && (
             <>
@@ -918,7 +919,11 @@ export default function DataCenter(props: Parameters<typeof useDataCenter>[0]) {
       <div className="data-center-heading">
         <div>
           <span>数据工作区</span>
-          <p>同步与任务设置，按阶段核验，保留每次运行记录。</p>
+          <p>
+            {hosted
+              ? "浏览站点已发布行情的数据覆盖与任务记录。"
+              : "同步与任务设置，按阶段核验，保留每次运行记录。"}
+          </p>
         </div>
       </div>
       {result.error && (
@@ -957,18 +962,20 @@ export default function DataCenter(props: Parameters<typeof useDataCenter>[0]) {
           inventory.reload();
         }}
       />
-      <div {...intradayReadingProps("automatic")}>
-        <AutomaticReviewSettings
-          onAfterCloseSaved={setAfterClose}
-          onSelectTask={(id) => {
-            setSelectedId(id);
-            setFollowChain(false);
-          }}
-        />
-      </div>
+      {!hosted && (
+        <div {...intradayReadingProps("automatic")}>
+          <AutomaticReviewSettings
+            onAfterCloseSaved={setAfterClose}
+            onSelectTask={(id) => {
+              setSelectedId(id);
+              setFollowChain(false);
+            }}
+          />
+        </div>
+      )}
       <DataWarnings items={data?.warnings} />
       {error && <ErrorBox message={error} />}
-      {syncConfiguration && (
+      {!hosted && syncConfiguration && (
         <div className="data-source-bar">
           <div className="data-source-label">
             <Database size={16} />
@@ -991,7 +998,11 @@ export default function DataCenter(props: Parameters<typeof useDataCenter>[0]) {
           </a>
         </div>
       )}
-      <div {...intradayReadingProps("syncActions")} className="data-operations">
+      <div
+        {...intradayReadingProps("syncActions")}
+        hidden={hosted}
+        className="data-operations"
+      >
         <section
           className={`data-operation data-operation-initial ${initialization.mainPublished ? "is-published" : ""}`}
         >
@@ -1361,7 +1372,7 @@ export default function DataCenter(props: Parameters<typeof useDataCenter>[0]) {
           datasets={data?.datasets || []}
           audit={data?.coverage_check}
           loading={result.loading}
-          disabled={!!busy || running}
+          disabled={hosted || !!busy || running}
           remoteConfigured={!needsSource}
           onReload={result.reload}
           onTask={(next) => {

@@ -1,3 +1,4 @@
+import { hosted } from "../../lib/deployment";
 import DeskNoon from "../desk/DeskNoon";
 import type { NoonMaterialActions } from "../desk/DeskNoonArchive";
 import { inDesk } from "../desk/navigation";
@@ -1876,7 +1877,7 @@ export default function NoonReview({
       </button>
       <button
         className="btn primary"
-        disabled={control.disabled || result.loading}
+        disabled={hosted || control.disabled || result.loading}
         onClick={capture}
       >
         <Sun size={15} />

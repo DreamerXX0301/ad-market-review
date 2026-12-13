@@ -1,3 +1,4 @@
+import { hosted } from "../../lib/deployment";
 import { ArrowRight, ChevronRight, Database, RefreshCw } from "lucide-react";
 import { ErrorBox, Loading, Warnings } from "../../components/UI";
 import type { Row } from "../../lib/api";
@@ -204,14 +205,16 @@ export function DeskCoverage({
               留档只统计已保存的时点。数量按各自范围核对，点击表头按比例排序。
             </div>
           </section>
-          <section className="card pad">
-            <Destination
-              icon={<Database size={18} />}
-              title="数据源与模型"
-              sub="了解来源能力、接入设置与验证边界。"
-              href="#sources"
-            />
-          </section>
+          {!hosted && (
+            <section className="card pad">
+              <Destination
+                icon={<Database size={18} />}
+                title="数据源与模型"
+                sub="了解来源能力、接入设置与验证边界。"
+                href="#sources"
+              />
+            </section>
+          )}
         </div>
         <section className="card" data-desk-section="交易时点">
           <Head title="交易时点">
@@ -383,11 +386,13 @@ export function ReceiptSheet({
         )
       ) : (
         <>
-          <Destination
-            title="先核对来源和日期"
-            sub="主行情起点不保证所有附加来源从当天就有记录。"
-            href="#sources"
-          />
+          {!hosted && (
+            <Destination
+              title="先核对来源和日期"
+              sub="主行情起点不保证所有附加来源从当天就有记录。"
+              href="#sources"
+            />
+          )}
           <Destination
             title="指数和成员分开"
             sub="指定日有指数报价时保留点位，成员数量和涨跌停家数缺档单列。"

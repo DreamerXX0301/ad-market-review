@@ -1,3 +1,4 @@
+import { hosted } from "../../lib/deployment";
 import { inDesk } from "../desk/navigation";
 import { useContext, useEffect, useRef, useState } from "react";
 import { RefreshCw } from "lucide-react";
@@ -307,10 +308,12 @@ export default function SectorChartDialog({
                 }
                 description={
                   chart.data?.unavailable_reason ||
-                  "手动加载近五年历史后，可查看日K、周K、月K及技术指标；实际范围以来源返回并核验的历史为准。"
+                  (hosted
+                    ? "公开站点仅展示已留存的板块历史。"
+                    : "手动加载近五年历史后，可查看日K、周K、月K及技术指标；实际范围以来源返回并核验的历史为准。")
                 }
               />
-              {!busy && !paused && (
+              {!hosted && !busy && !paused && (
                 <button
                   className="btn primary"
                   onClick={loadHistory}

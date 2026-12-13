@@ -1,3 +1,4 @@
+import { hosted } from "../../lib/deployment";
 import { useState, useEffect } from "react";
 import { Check, Database, PenLine, Plus, RefreshCw, X } from "lucide-react";
 import { ErrorBox, Loading, useToast } from "../../components/UI";
@@ -52,7 +53,7 @@ export function TopicOptions({
             <button
               type="button"
               className="btn gold"
-              disabled={busy || preview}
+              disabled={busy || preview || (hosted && action === "sync")}
               onClick={() => {
                 close();
                 void (action === "sync" ? m.syncLibrary() : m.init());
@@ -70,7 +71,7 @@ export function TopicOptions({
         sub="由本机任务仅补充尚未留存的分类与成员，保留已有手工关系。"
         action={() => set("sync")}
         end={action === "sync" ? <Check size={16} /> : undefined}
-        disabled={busy || preview}
+        disabled={busy || preview || hosted}
       />
       <Destination
         icon={<Database size={18} />}

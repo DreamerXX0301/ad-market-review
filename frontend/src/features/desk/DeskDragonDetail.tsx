@@ -1,3 +1,4 @@
+import { hosted } from "../../lib/deployment";
 import { useEffect, useRef, useState } from "react";
 import { ChartCandlestick, ChevronRight } from "lucide-react";
 import { marketPageLink } from "../../components/marketViewDate";
@@ -411,7 +412,7 @@ export function FlowRange({
 }: RangeProps) {
   const toast = useToast(),
     active = usePageActive();
-  const preview = import.meta.env.VITE_DESK_PREVIEW === "1";
+  const preview = hosted || import.meta.env.VITE_DESK_PREVIEW === "1";
   const coverage = data.coverage || {};
   const expected: string[] = Array.isArray(coverage.expected_dates)
     ? coverage.expected_dates
@@ -495,7 +496,7 @@ export function FlowRange({
             {latest !== date
               ? "历史日期不发起补齐，请先回到最新已发布日。"
               : coverage.reason || "仅手动补齐所选窗口内的未覆盖响应。"}
-            {preview ? " 联调副本只读留存记录，不执行采集任务。" : ""}
+            {preview ? " 当前仅可查阅留存记录。" : ""}
           </Note>
           {history.error && (
             <ErrorBox message={history.error} retry={history.reload} />

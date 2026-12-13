@@ -281,6 +281,12 @@
   background: var(--surface3);
   color: var(--text);
 }
+.desk-layout .desk-actions button.desk-contact {
+  color: var(--text);
+}
+.desk-layout .desk-actions button.desk-contact:is(:hover, :focus-visible) {
+  color: var(--blue);
+}
 .desk-layout .desk-actions .icon-btn.line-alert-notice-trigger {
   color: var(--subtle);
   background: var(--surface);

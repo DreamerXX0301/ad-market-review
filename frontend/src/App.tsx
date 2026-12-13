@@ -1,4 +1,5 @@
 import { inDesk } from "./features/desk/navigation";
+import { hosted } from "./lib/deployment";
 import DeskSession from "./features/desk/DeskSession";
 import {
   refreshTaskActivity,
@@ -148,6 +149,10 @@ const currentRoute = () => {
   if (upgraded !== location.hash)
     window.history.replaceState(window.history.state, "", upgraded);
   const hash = location.hash.slice(1).split("?")[0];
+  if (hosted && hash === "sources") {
+    history.replaceState(history.state, "", "#data");
+    return "data";
+  }
   if (hash === "flow") return "sectors";
   return routeTitles[hash] ? hash : "market";
 };
@@ -334,6 +339,7 @@ export default function App() {
   );
   const navigate = useCallback(
     (next: string, ctx?: Row) => {
+      if (hosted && next === "sources") next = "data";
       if (next === "flow") next = "sectors";
       if (next === "monitor") setMonitorVisit((visit) => visit + 1);
       if (next === "ai" && currentRoute() === "ai" && !ctx) return;
@@ -526,12 +532,18 @@ export default function App() {
           <Panel title={routeTitles[key] || "盘面研究"}>
             <Empty
               title="尚未初始化行情"
-              description="配置数据源后，在数据中心手动初始化。完成并发布行情后，这里会显示真实盘面；当前没有启动同步任务。"
+              description={
+                hosted
+                  ? "当前还没有已发布行情，可在数据中心查看覆盖情况。"
+                  : "配置数据源后，在数据中心手动初始化。完成并发布行情后，这里会显示真实盘面。"
+              }
               action={
                 <div className="button-group">
-                  <button className="btn" onClick={() => navigate("sources")}>
-                    配置数据源
-                  </button>
+                  {!hosted && (
+                    <button className="btn" onClick={() => navigate("sources")}>
+                      配置数据源
+                    </button>
+                  )}
                   <button
                     className="btn primary"
                     onClick={() => navigate("data")}
@@ -550,7 +562,7 @@ export default function App() {
               title="行情状态尚未确认"
               description={
                 state === "error"
-                  ? "请检查上方API连接错误后重试，数据源与数据中心仍可从导航访问。"
+                  ? "请检查上方 API 连接错误后重试，数据中心仍可从导航访问。"
                   : "数据服务尚未返回有效的行情日期，请重试读取状态。"
               }
               action={
@@ -875,7 +887,13 @@ export default function App() {
           />
         );
       case "ai":
-        return <AIHub onConfigure={() => navigate("sources", { tab: "ai" })} />;
+        return (
+          <AIHub
+            onConfigure={
+              hosted ? undefined : () => navigate("sources", { tab: "ai" })
+            }
+          />
+        );
       case "research":
         return (
           <Research

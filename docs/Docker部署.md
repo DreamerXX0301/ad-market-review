@@ -80,7 +80,17 @@ docker compose config
 
 0.1.9起支持 `SHIXU_SELECTION_CPU_WORKERS=0..4`，三份Compose入口向API及worker共同透传，缺省为4；0关闭纯计算子进程，资源较少时推荐0，1仍有进程传输开销。此配置不会自动识别容器资源限制，不改变唯一行情worker数量；非法值降为串行并给出配置警告。详见[选股CPU预算](部署与运维.md)。该能力从0.1.9开始提供；给旧镜像增加环境变量或复制新版Compose不会自动升级算法。
 
-如需在侧栏「联系作者」中展示微信二维码，可为 Compose 的 `api` 服务将作者提供的 JPG 文件只读挂载到 `/app/frontend/dist/author-wechat.jpg`。确保容器用户 10001 可读取文件，并从浏览器打开弹窗核对展示。图片由各实例单独管理。
+## 公开站点与联系作者
+
+v0.2.0 起可使用同一份正式构建。完整自建版默认开放数据源配置。公开站点将 `deploy/compose.hosted.yaml` 作为最后一份 Compose 文件，设置 `SHIXU_AUTHOR_QR_FILE` 指向服务器上单独保管的微信二维码 JPG 绝对路径。文件须存在，容器用户 10001 须可读。该配置只给 API 设置 `SHIXU_HOSTED=1`，并将图片只读挂载到 `/app/frontend/dist/author-wechat.jpg`。密钥、二维码和用户数据均不进入发行包或镜像。只需二维码的自建版可单独使用该文件挂载，省略公开站点开关。
+
+在已指定发行镜像摘要、端口与原实例配置的环境中先验证合并结果。实际切换沿用[独立升级流程](版本升级与回滚.md)，并在后续命令中保留两份配置。
+
+```bash
+docker compose -f deploy/compose.release.yaml -f deploy/compose.hosted.yaml config --quiet
+```
+
+非 Docker 部署仅为对外 API 设置同一开关，并将原图置于该版 `frontend/dist/author-wechat.jpg`。保留现有网关的管理接口限制，前端首页从该 API 提供，切换时刷新首页缓存。开关只限制公开请求，不改变内部 worker 和本机授权。上线前用隔离候选确认右上角「联系作者」能扫码，导航与搜索找不到数据源，`#sources?tab=ai` 回到数据中心，来源管理请求返回 403，正常行情与模型列表可读。详见[公开站点契约](../contracts/hosted-site.md)。
 
 ## 维护者发行流程
 

@@ -35,6 +35,7 @@ import MarketDatePicker from "./MarketDatePicker";
 import MarketDateNotice from "./MarketDateNotice";
 import ActiveTaskBanner from "./ActiveTaskBanner";
 import AuthorContact from "./AuthorContact";
+import { hosted } from "../lib/deployment";
 import "./Brand.css";
 import "./AppShell.css";
 import LineAlertNotice from "../features/watchlist/LineAlertNotice";
@@ -79,7 +80,7 @@ export const navigation = [
     label: "管理",
     items: [
       { id: "data", name: "数据中心", icon: Database },
-      { id: "sources", name: "数据源", icon: Settings2 },
+      ...(hosted ? [] : [{ id: "sources", name: "数据源", icon: Settings2 }]),
     ],
   },
 ];
@@ -339,7 +340,6 @@ export default function AppShell(props: AppShellProps) {
             本机数据服务
           </div>
           <p>盘后可自动或手动更新</p>
-          <AuthorContact />
           <button className="theme-toggle" onClick={onTheme}>
             {theme === "dark" ? <Sun size={15} /> : <Moon size={15} />}
             <span>{theme === "dark" ? "切换浅色" : "切换深色"}</span>
@@ -432,14 +432,7 @@ export default function AppShell(props: AppShellProps) {
               today={today}
               onNavigate={onNavigate}
             />
-            <button
-              type="button"
-              className="avatar"
-              title="本机个人研究空间"
-              aria-label="本机个人研究空间"
-            >
-              本
-            </button>
+            <AuthorContact iconClass="icon-btn author-contact-trigger" />
           </div>
         </header>
         {mobileSearchOpen && (

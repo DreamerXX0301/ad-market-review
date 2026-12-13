@@ -16,6 +16,7 @@ from app.services.supplement_access import SupplementWriteMiddleware
 from app.services.increment_access import IncrementWorkbenchMiddleware
 from app.services.ai_attachments import AIRequestSizeMiddleware
 from app.startup_warmup import warmup_read_dependencies
+from app.hosted import hosted_site, public_index, restricted
 
 @asynccontextmanager
 async def lifespan(app):
@@ -24,6 +25,7 @@ async def lifespan(app):
     yield
 
 app=FastAPI(title=f'{APP_NAME} · A股研究工作台',version=APP_VERSION,lifespan=lifespan)
+app.state.hosted = hosted_site()
 app.add_middleware(GZipMiddleware,minimum_size=1024,compresslevel=4)
 app.add_middleware(SupplementWriteMiddleware)
 app.add_middleware(IncrementWorkbenchMiddleware)
@@ -54,6 +56,8 @@ def health():return {'status':'ok','application':APP_ID,'app_name':APP_NAME,'ver
 
 @app.middleware('http')
 async def local_write_origin(request:Request,call_next):
+    if request.app.state.hosted and restricted(request.method, request.scope['path']):
+        return JSONResponse({'detail':'公开站点不开放数据源管理和采集操作'},403)
     origin=request.headers.get('origin')
     if origin and request.method not in ('GET','HEAD','OPTIONS'):
         parsed=urlparse(origin)
@@ -73,10 +77,13 @@ dist=PROJECT_ROOT/'frontend/dist'
 if (dist/'assets').is_dir():app.mount('/assets',StaticFiles(directory=dist/'assets'),name='assets')
 
 @app.get('/{path:path}',include_in_schema=False)
-def frontend(path:str):
+def frontend(path:str,request:Request):
     if path.startswith('api/'):
         return JSONResponse({'detail':'接口不存在'},404)
     candidate=(dist/path).resolve()
-    if candidate.is_relative_to(dist.resolve()) and candidate.is_file():return FileResponse(candidate)
-    if (dist/'index.html').is_file():return FileResponse(dist/'index.html')
+    index=dist/'index.html'
+    if candidate.is_relative_to(dist.resolve()) and candidate.is_file() and candidate!=index.resolve():
+        return FileResponse(candidate)
+    if index.is_file():
+        return public_index(index) if request.app.state.hosted else FileResponse(index, headers={'Cache-Control':'no-cache'})
     return JSONResponse({'detail':'前端尚未构建，请在frontend执行npm ci && npm run build'},503)

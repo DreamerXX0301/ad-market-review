@@ -1,3 +1,4 @@
+import { hosted } from "../../lib/deployment";
 import { useState } from "react";
 import { ListChecks, RefreshCw } from "lucide-react";
 import { ErrorBox, Loading } from "../../components/UI";
@@ -394,7 +395,7 @@ function Repair({ model: m }: Props) {
         <p key={t}>{t}</p>
       ))}
       {r.reason && <Note warm>{r.reason}</Note>}
-      {!m.remoteConfigured && (
+      {!hosted && !m.remoteConfigured && (
         <Destination
           title="配置并启用行情来源"
           sub="联网修补需要可用的来源。"

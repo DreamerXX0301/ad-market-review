@@ -1,0 +1,85 @@
+"""Public deployment policy, tested without a worker or external requests."""
+import pytest
+from fastapi.testclient import TestClient
+
+from app import main
+from app.hosted import hosted_site, restricted
+from test_platform import isolated
+
+
+def test_explicit_hosted_mode(monkeypatch):
+    monkeypatch.delenv("SHIXU_HOSTED", raising=False)
+    assert not hosted_site()
+    monkeypatch.setenv("SHIXU_HOSTED", "1")
+    assert hosted_site()
+    monkeypatch.setenv("SHIXU_HOSTED", "disabled")
+    with pytest.raises(RuntimeError):
+        hosted_site()
+
+
+@pytest.mark.parametrize("method,path", [
+    ("GET", "/api/v1/sources"),
+    ("HEAD", "/api/v1/%73ources"),
+    ("GET", "/api/v1//sources/?tab=ai"),
+    ("POST", "/api/v1/sources%2Ffuyao%2Fverify"),
+    ("POST", "/api/v1/sources/fuyao/configure"),
+    ("PUT", "/api/v1/ai/providers/openai"),
+    ("POST", "/api/v1/ai/providers/openai/verify"),
+    ("DELETE", "/api/v1/ai/providers/openai/credential"),
+    ("POST", "/api/v1/sync/tasks"),
+    ("POST", "/api/v1/sync/session/acknowledge"),
+    ("POST", "/api/v1/sync/session/control"),
+    ("POST", "/api/v1/sync/sector-charts"),
+    ("POST", "/api/v1/sync/topics"),
+    ("POST", "/api/v1/sync/market-supplement"),
+    ("POST", "/api/v1/research/jobs"),
+    ("POST", "/api/v1/data/quote-gap-source"),
+    ("PUT", "/api/v1/settings/automatic-tasks"),
+    ("PUT", "/api/v1/market/intraday/automation"),
+    ("POST", "/api/v1/market/auction/automation"),
+    ("PUT", "/api/v1/core-observation/auction/settings"),
+    ("PUT", "/api/v1/core-observation/manual-settings"),
+    ("PUT", "/api/v1/core-observation/sampling/settings"),
+    ("POST", "/api/v1/core-observation/sampling/prepare"),
+    ("PUT", "/api/v1/intraday-monitor/settings"),
+    *(("POST", f"/api/v1/market/{kind}/jobs") for kind in
+      ("noon", "auction", "intraday", "dragon-tiger", "sector-chart")),
+    *(("POST", f"/api/v1/tasks/demo/{action}") for action in ("retry", "resume", "pause", "cancel")),
+    *(("GET", f"/assets/{name}-Ab-0_X.{ext}") for name in
+      ("Sources", "DeskSources", "DeskProviders", "AIProviderSettings") for ext in ("js", "css")),
+])
+def test_public_denies_before_dispatch(monkeypatch, method, path):
+    monkeypatch.setattr(main.app.state, "hosted", True)
+    response = TestClient(main.app).request(method, path, headers={"Origin": "http://testserver"})
+    assert response.status_code == 403
+
+
+def test_policy_keeps_related_features():
+    for path in ("ai/providers", "research/jobs", "market/noon", "market/sector-chart",
+                 "bootstrap", "data/status", "tasks/job", "market/intraday/automation",
+                 "core-observation/manual-settings", "sync/session"):
+        assert not restricted("GET", "/api/v1/" + path)
+    for path in ("ai/sessions", "ai/tasks/demo/cancel", "ai/sessions/id/messages",
+                 "strategies/id/runs", "market/noon/id/notes", "core-observation/alerts/read"):
+        assert not restricted("POST", "/api/v1/" + path)
+    assert not restricted("GET", "/assets/index-ui123.js")
+    assert not restricted("GET", "/author-wechat.jpg")
+
+
+def test_contact_and_local_mode_are_independent(isolated, monkeypatch):
+    dist = isolated / "dist"
+    dist.mkdir()
+    (dist / "index.html").write_text('<!doctype html><html lang="zh-CN"></html>')
+    (dist / "author-wechat.jpg").write_bytes(b"test-only-image")
+    monkeypatch.setattr(main, "dist", dist)
+    client = TestClient(main.app)
+    for public in (True, False):
+        monkeypatch.setattr(main.app.state, "hosted", public)
+        for path in ["/", "/index.html", "/history"]:
+            response = client.get(path)
+            assert ('data-hosted="1"' in response.text) is public
+            assert response.headers["Cache-Control"] == ("no-store" if public else "no-cache")
+        assert client.get("/author-wechat.jpg").content == b"test-only-image"
+        assert client.get("/api/v1/sources").status_code == (403 if public else 200)
+        assert client.get("/api/v1/ai/providers").status_code == 200
+        assert client.get("/api/v1/bootstrap?scope=navigation").status_code == 200

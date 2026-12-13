@@ -1,3 +1,4 @@
+import { hosted } from "../../lib/deployment";
 import { RefreshCw } from "lucide-react";
 import { integer } from "../../lib/format";
 import { ErrorBox, Status } from "../../components/UI";
@@ -96,9 +97,11 @@ export function DeskSync({ model: m, tool, open, selectJob }: Props) {
             : source?.reason || "待读取"}
         </span>
         <div className="elastic">
-          <a className="btn small" href="#sources">
-            配置数据源
-          </a>
+          {!hosted && (
+            <a className="btn small" href="#sources">
+              配置数据源
+            </a>
+          )}
           <button
             className="btn small"
             type="button"
