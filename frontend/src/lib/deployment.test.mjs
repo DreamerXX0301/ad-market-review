@@ -35,3 +35,44 @@ test("公开部署保留数据中心和行情，只从导航中移除数据源",
   assert.deepEqual(await pages("1", false), publicPages);
   assert.deepEqual(await pages("", true), publicPages);
 });
+
+test("公开数据中心和 AI 对话不依赖被禁止访问的配置分包", async () => {
+  const root = fileURLToPath(new URL("../../", import.meta.url));
+  const result = await build({
+    root,
+    logLevel: "silent",
+    build: { write: false, minify: false },
+  });
+  const chunks = new Map(
+    result.output
+      .filter((item) => item.type === "chunk")
+      .map((item) => [item.fileName, item]),
+  );
+  const privateAsset =
+    /^assets\/(?:Sources|DeskSources|DeskProviders|AIProviderSettings)-/;
+  assert.ok(Array.from(chunks.keys()).some((name) => privateAsset.test(name)));
+  const seen = new Set();
+  function visit(name) {
+    if (seen.has(name)) return;
+    seen.add(name);
+    const chunk = chunks.get(name);
+    assert.ok(chunk, name);
+    assert.doesNotMatch(name, privateAsset);
+    for (const css of chunk.viteMetadata?.importedCss || [])
+      assert.doesNotMatch(css, privateAsset);
+    for (const module of Object.keys(chunk.modules)) {
+      assert.doesNotMatch(
+        module,
+        /\/(Sources|DeskSources|DeskProviders|AIProviderSettings)\.tsx$/,
+      );
+    }
+    chunk.imports.forEach(visit);
+  }
+  for (const module of ["DataCenter.tsx", "AIHub.tsx"]) {
+    const entry = Array.from(chunks.values()).find((item) =>
+      Object.keys(item.modules).some((id) => id.endsWith("/" + module)),
+    );
+    assert.ok(entry, module);
+    visit(entry.fileName);
+  }
+});

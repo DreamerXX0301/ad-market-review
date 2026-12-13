@@ -4,7 +4,7 @@ import { integer } from "../../lib/format";
 import { ErrorBox, Status } from "../../components/UI";
 import type { DataCenterModel } from "../data/DataCenter";
 import { previewData, type DataPanel } from "./centerData";
-import { SupplementDetails } from "./DeskSources";
+import { SupplementDetails } from "./SupplementDetails";
 import { Destination } from "./DeskControls";
 import { Fold, Metrics, Note } from "./Prototype";
 
