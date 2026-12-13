@@ -24,13 +24,14 @@ def summary(market=None, *, include_storage=True, status=None):
     return {'stock_count':status.get('symbols',0),'row_count':status.get('rows',0),'first_date':status.get('data_begin'),'last_date':status.get('data_end'),'storage_bytes':accounting['logical_bytes'] if accounting is not None else None,'storage_accounting':accounting,'storage_layout':status.get('storage_layout','legacy-single-file'),'retention':status.get('active_window'),'last_storage_write':status.get('storage_write')}
 
 
-def bootstrap(*, scope='full'):
+def bootstrap(*, scope='full', include_source_config=True):
     if scope not in ('full', 'navigation'):
         raise ValueError('启动信息范围不受支持')
     from .source_service import list_sources
     market=get_market(); status=market.status()
     quotes=(market.index_quotes() if hasattr(market,'index_quotes') else market.indices()) if status.get('ready') else []
-    return {'app_name':APP_NAME,'version':APP_VERSION,'instance_label':os.environ.get('SHIXU_INSTANCE_LABEL','')[:120],'data_date':business_date(),'market_snapshot_id':status.get('snapshot_id'),'market_dates':market.calendar(),'data_summary':summary(market, include_storage=scope == 'full'),'indices':quotes,'sources':list_sources(include_supplement=False)['items']}
+    sources = list_sources(include_supplement=False)['items'] if include_source_config else []
+    return {'app_name':APP_NAME,'version':APP_VERSION,'instance_label':os.environ.get('SHIXU_INSTANCE_LABEL','')[:120],'data_date':business_date(),'market_snapshot_id':status.get('snapshot_id'),'market_dates':market.calendar(),'data_summary':summary(market, include_storage=scope == 'full'),'indices':quotes,'sources':sources}
 
 
 def storage_status(expected_snapshot=None):
@@ -59,7 +60,17 @@ def _last_increment_scope(status):
             'event_dates_not_checked_count': len(unverified), 'event_dates_not_checked': unverified[:30]}
 
 
-def data_status(*, view='full'):
+def _sync_configuration(items):
+    current = next((s for s in items if s['active']), None)
+    ready = bool(current and current['sync_supported'] and current['configured'] and current['enabled'])
+    return {'ready': ready, 'source_id': current['source_id'] if current else None,
+            'name': current['name'] if current else None, 'tier': current['tier'] if current else None,
+            'requires_key': current['requires_key'] if current else False,
+            'configured': current['configured'] if current else False,
+            'reason': None if ready else '请先选择扶摇免费来源，配置Key并启用，再手动同步'}
+
+
+def data_status(*, view='full', include_source_config=True):
     from .sector_chart_batch_jobs import batch_status
     from .task_service import initialization_state, task_view
     from .sync_clock import sync_window
@@ -86,13 +97,17 @@ def data_status(*, view='full'):
         reason=(f"{identity_unknown}只证券上市日期未知，总缺口待核验；已确认缺口至少{r['unexplained_missing']}条" if identity_unknown and r['module']=='daily_raw' else f"{identity_unknown}只已收录证券的上市日期未知，历史身份完整度待核验" if identity_unknown and r['module']=='security_identity' else f"{r['unexplained_missing']}条预期记录待解释" if r['unexplained_missing'] else None)
         progress=dataset_progress(dict(r),reference,status.get('snapshot_id'),raw,local_report)
         datasets.append({'module':r['module'],'name':name,'description':description,'snapshot_id':r['snapshot_id'],'status':r['quality'],'row_count':r['observed_rows'],'first_date':r['data_begin'],'last_date':r['data_end'],'missing':None if identity_unknown else r['unexplained_missing'],'missing_confirmed_lower_bound':r['unexplained_missing'],'expected_rows':r['expected_rows'],'reason':reason,'coverage_progress':progress,**snapshot_quality_view(dict(r),progress)})
-    from .source_service import list_sources
-    sources=list_sources();current=next((s for s in sources['items'] if s['active']),None)
-    sync_ready=bool(current and current['sync_supported'] and current['configured'] and current['enabled'])
-    reason=None if sync_ready else '请先选择扶摇免费来源，配置Key并启用，再手动同步'
+    from .source_service import list_sources, supplement_status
+    if include_source_config:
+        sources = list_sources()
+        supplement = sources['public_supplement']
+        configuration = _sync_configuration(sources['items'])
+    else:
+        supplement = supplement_status()
+        configuration = {'ready': False, 'reason': '公开站点不提供手动同步'}
     window=initialization_window_status(market.reference() if status.get('ready') else None)
     from .automatic_tasks import enabled as automatic_enabled
     latest_task = (task_view(latest[0], view='workbench', log_limit=0) if compact
                    else task_view(latest[0])) if latest else None
     sector = batch_status(market, compact=True) if compact else batch_status(market)
-    return {'business_date':business_date(),'market_snapshot_id':status.get('snapshot_id'),'initialization':initialization,'initialization_window':window,'sync_window':sync_window(),'sync_operations':sync_completion_view(status.get('snapshot_id'),status.get('data_end')),'last_increment_scope':_last_increment_scope(status),'summary':summary(status=status, include_storage=not compact),'datasets':datasets,'coverage_check':audit,'latest_task':latest_task,'public_supplement':sources['public_supplement'],'sector_charts':sector,'warnings':status.get('warnings',[]),'automatic_schedule':automatic_enabled(),'sync_configuration':{'ready':sync_ready,'source_id':current['source_id'] if current else None,'name':current['name'] if current else None,'tier':current['tier'] if current else None,'requires_key':current['requires_key'] if current else False,'configured':current['configured'] if current else False,'reason':reason}}
+    return {'business_date':business_date(),'market_snapshot_id':status.get('snapshot_id'),'initialization':initialization,'initialization_window':window,'sync_window':sync_window(),'sync_operations':sync_completion_view(status.get('snapshot_id'),status.get('data_end')),'last_increment_scope':_last_increment_scope(status),'summary':summary(status=status, include_storage=not compact),'datasets':datasets,'coverage_check':audit,'latest_task':latest_task,'public_supplement':supplement,'sector_charts':sector,'warnings':status.get('warnings',[]),'automatic_schedule':automatic_enabled(),'sync_configuration':configuration}

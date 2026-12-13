@@ -83,3 +83,27 @@ def test_contact_and_local_mode_are_independent(isolated, monkeypatch):
         assert client.get("/api/v1/sources").status_code == (403 if public else 200)
         assert client.get("/api/v1/ai/providers").status_code == 200
         assert client.get("/api/v1/bootstrap?scope=navigation").status_code == 200
+
+
+@pytest.mark.parametrize("scope,view", [("full", "full"), ("navigation", "workbench")])
+def test_public_overviews_do_not_read_account_probes(isolated, monkeypatch, scope, view):
+    from app.services import source_service
+
+    client = TestClient(main.app)
+    bootstrap = f"/api/v1/bootstrap?scope={scope}"
+    status = f"/api/v1/data/status?view={view}"
+    monkeypatch.setattr(main.app.state, "hosted", False)
+    assert client.get(bootstrap).json()["sources"]
+    local = client.get(status).json()
+    assert "configured" in local["sync_configuration"]
+
+    def reject_account_read(**kwargs):
+        pytest.fail("公开概览不能读取账号能力核验记录")
+
+    monkeypatch.setattr(source_service, "list_sources", reject_account_read)
+    monkeypatch.setattr(main.app.state, "hosted", True)
+    assert client.get(bootstrap).json()["sources"] == []
+    public = client.get(status).json()
+    assert public["sync_configuration"] == {"ready": False, "reason": "公开站点不提供手动同步"}
+    assert public["public_supplement"] == local["public_supplement"]
+    assert public["datasets"] == local["datasets"]

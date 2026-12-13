@@ -1,7 +1,7 @@
 """Platform HTTP endpoints; all data and job behavior lives in services."""
 from typing import Annotated
 
-from fastapi import APIRouter,Body,HTTPException,Query
+from fastapi import APIRouter,Body,HTTPException,Query,Request
 from fastapi.responses import JSONResponse
 from app.core import APP_NAME,APP_ID,json_clean,connect
 from app.infrastructure.config import topic_adjustments_enabled
@@ -25,8 +25,9 @@ def quote_gap_source_check(payload:dict=Body(...)):
 def health(): return {'status':'ok','application':APP_ID,'app_name':APP_NAME}
 
 @router.get('/bootstrap')
-def bootstrap(scope:str=Query('full',pattern='^(full|navigation)$')):
-    return JSONResponse(json_clean(platform_service.bootstrap(scope=scope)))
+def bootstrap(request:Request,scope:str=Query('full',pattern='^(full|navigation)$')):
+    return JSONResponse(json_clean(platform_service.bootstrap(
+        scope=scope, include_source_config=not getattr(request.app.state, 'hosted', False))))
 
 @router.get('/overview')
 @with_historical_cache
@@ -239,9 +240,9 @@ def instrument_detail(instrument_id:str,as_of:str|None=None):
     return JSONResponse(json_clean({**identity,**market_service.stock(row,market.reference() if current else None),**memberships,**patterns,'instrument':identity,'data_date':day,'snapshot_id':status['snapshot_id'],'warnings':status.get('warnings',[])+([] if current else ['历史题材与监管标签未留存；当前归属单独列示，不使用当前分类回填历史'])}))
 
 @router.get('/data/status')
-def data_status(view:str=Query('full',pattern='^(full|workbench)$')):
-    return JSONResponse(json_clean(platform_service.data_status(view=view) if view=='workbench' else
-                                   platform_service.data_status()))
+def data_status(request:Request,view:str=Query('full',pattern='^(full|workbench)$')):
+    return JSONResponse(json_clean(platform_service.data_status(
+        view=view, include_source_config=not getattr(request.app.state, 'hosted', False))))
 
 @router.get('/data/storage')
 def data_storage(snapshot_id:str|None=Query(None,max_length=200)):
