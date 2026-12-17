@@ -5,6 +5,8 @@ from app.adapters.public_fund_budget import FUND_REQUEST_BUDGET_VERSION
 
 
 def create_sync_request(payload: dict):
+    if set(payload) - {'mode', 'window', 'request_key'}:
+        raise HTTPException(422, '同步只接受模式、窗口和请求标识，不能指定来源或授权付费采集')
     mode=payload.get('mode')
     if mode not in ('initialise','increment'):raise HTTPException(422,'请选择首次初始化或盘后增量')
     from app.core import connect
@@ -19,7 +21,10 @@ def create_sync_request(payload: dict):
         from app.services.sync_clock import require_new_increment
         try:require_new_increment()
         except ValueError as error:raise HTTPException(409,str(error)) from error
-    adapter=source_service.client()
+    try:
+        adapter=source_service.client()
+    except source_service.ProviderError as error:
+        raise HTTPException(422, str(error)) from None
     if adapter.source_id!='fuyao':raise HTTPException(422,'当前全市场同步已适配扶摇；TickFlow可用于指数和个股核验，请切换扶摇后初始化')
     if not adapter.key:raise HTTPException(422,'请先在数据源配置扶摇免费Key并验证连接')
     from app.services.history_window import resolve_initial_window

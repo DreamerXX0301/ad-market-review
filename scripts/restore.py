@@ -54,6 +54,23 @@ def disable_intraday_automation(connection, now):
     return disable_switch_automation(connection, now, 'intraday-automation-v1')
 
 
+def revoke_market_probe_authorizations(connection, now):
+    """Preserve local probe evidence and Key revisions, never a metered grant."""
+    if not connection.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='platform_setting'").fetchone():
+        return 0
+    rows = connection.execute("""SELECT key,value_json FROM platform_setting
+        WHERE key GLOB 'market-probe-authorization-v1:*'""").fetchall()
+    for key, raw in rows:
+        value = json.loads(raw)
+        if (not isinstance(value, dict) or type(value.get('authorized')) is not bool
+                or type(value.get('revision')) is not int or value['revision'] < 1):
+            raise ValueError('Invalid market probe authorization in backup')
+        value.update(authorized=False, revision=value['revision'] + 1)
+        connection.execute('UPDATE platform_setting SET value_json=?,updated_at_ms=? WHERE key=?',
+                           (json.dumps(value, separators=(',', ':')), now, key))
+    return len(rows)
+
+
 def disable_core_sampling(connection, now):
     """Revoke the minute capability, retain evidence, never resume old slots."""
     tables = {row[0] for row in connection.execute("SELECT name FROM sqlite_master WHERE type='table'")}
@@ -258,6 +275,7 @@ def perform_restore(bundle,target):
             c.execute("UPDATE sync_batch SET status='cancelled' WHERE status='running'")
             c.execute("DELETE FROM retention_pin WHERE owner_kind='request' OR (owner_kind='backup' AND owner_id=?)",(manifest['backup_id'],))
             automatic_review_disabled=disable_automatic_review(c,now)
+            market_probe_resets = revoke_market_probe_authorizations(c, now)
             intraday_automation_disabled=disable_intraday_automation(c,now)
             intraday_monitor_disabled=disable_intraday_monitor(c,now)
             core_sampling_disabled=disable_core_sampling(c,now)
@@ -297,6 +315,8 @@ def perform_restore(bundle,target):
         result={'backup_id':manifest['backup_id'],'restored_at_ms':now,'paused_jobs':interrupted,'request_leases_removed':True,'master_key_restored':False,'credentials_require_original_master_key_or_reconfiguration':bool(manifest.get('credential_ciphertexts')),'auction_automation_disabled':automation_disabled,'automatic_review_disabled':automatic_review_disabled,'ai_disabled':ai['disabled'],'ai_interrupted_tasks':ai['interrupted_tasks'],'ai_cancelled_tasks':ai['cancelled_tasks']}
         if intraday_automation_disabled:
             result['intraday_automation_disabled'] = True
+        if market_probe_resets:
+            result['market_probe_authorizations_reset'] = market_probe_resets
         if intraday_monitor_disabled is not None:
             result['intraday_monitor_disabled'] = True
             result['intraday_monitor_reset'] = intraday_monitor_disabled

@@ -296,8 +296,12 @@ def automation_set(strategy_id:str,payload:dict=Body(...)):return workspace_auto
 @router.post('/sources/{source_id}/configure')
 def configure(source_id:str,payload:dict=Body(...)):return source_service.configure(source_id,payload)
 
+@router.post('/sources/{source_id}/probe-authorization')
+def authorize_probe(source_id:str,payload:dict=Body(...)):
+    return source_service.authorize_probe(source_id,payload)
+
 @router.post('/sources/{source_id}/verify')
-def verify(source_id:str):return source_service.verify(source_id)
+def verify(source_id:str,payload:dict=Body(default={})):return source_service.verify(source_id,payload)
 
 @router.get('/tasks')
 def tasks(limit:int=Query(50,ge=1,le=200),summary:bool=False):return task_service.list_tasks(limit,summary=summary)
@@ -364,6 +368,8 @@ def research_list():return research_service.list_reports()
 def topic_sync(payload:dict=Body(default={})):
     from app.core import get_market
     from app.services.topic_catalog_additions import SCOPE
+    if set(payload) - {'scope', 'request_key'}:
+        raise HTTPException(422, '题材同步只接受同步范围和请求标识，不支持指定来源或费用授权')
     scope = payload.get('scope', 'current-full-catalog')
     if scope not in ('current-full-catalog', SCOPE):
         raise HTTPException(422, '题材同步范围不支持')
@@ -377,6 +383,9 @@ def topic_sync(payload:dict=Body(default={})):
 def market_supplement(payload:dict=Body(default={})):
     from app.core import get_market
     from app.services.limit_pool_scope import VERSION as pool_history_version
+    if set(payload) - {'year_history', 'sector_history', 'recent_days', 'coverage_plan_id',
+                       'revalidate_only', 'request_key', 'pool_history_version'}:
+        raise HTTPException(422, '盘面补充只接受补充范围、核验计划和请求标识，不支持指定来源或费用授权')
     status=get_market().status()
     if not status.get('ready'):raise HTTPException(422,'请先初始化行情，再补充盘面事件')
     revalidate_only=payload.get('revalidate_only',False)

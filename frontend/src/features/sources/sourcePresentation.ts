@@ -42,21 +42,85 @@ export function capabilityCounts(capabilities: Capability[]) {
 
 export function sourceSetup(source: Capability) {
   const id = source.source_id || source.id;
+  // Older responses only carried the identifier. Keep that display fallback
+  // separate from probeAccess, which always requires the server's classification.
+  const mode =
+    source.billing_mode ??
+    (id === "fuyao"
+      ? "registered_free"
+      : id === "tickflow-public"
+        ? "public_free"
+        : null);
   return {
-    requiresKey: source.requires_key ?? id !== "tickflow-public",
+    requiresKey: source.requires_key ?? mode !== "public_free",
     label:
-      id === "fuyao"
+      mode === "registered_free"
         ? "注册免费 · 需 Key"
-        : id === "tickflow-public"
+        : mode === "public_free"
           ? "免费 · 免 Key"
           : "账号 Key · 按实际权限",
     note:
-      id === "fuyao"
+      mode === "registered_free"
         ? "配置完成后可逐项验证数据能力。"
-        : id === "tickflow-public"
+        : mode === "public_free"
           ? "可直接验证日 K 和指数查询。"
-          : id === "tickflow"
-            ? "填写现有账号的 Key，权限以实际验证结果为准。"
-            : source.configuration_note,
+          : source.configuration_note,
+    selectionNote:
+      source.sync_supported === false
+        ? "验证无需设为当前来源。选为当前后，需切回支持同步的来源才能新建全市场同步。"
+        : "",
+  };
+}
+
+export type ProbeAuthorization = {
+  authorized: boolean;
+  revision: number;
+};
+
+export function probeAuthorization(value: unknown): ProbeAuthorization | null {
+  const v = value as Partial<ProbeAuthorization> | null;
+  return typeof v?.authorized === "boolean" &&
+    typeof v.revision === "number" &&
+    Number.isSafeInteger(v.revision) &&
+    v.revision >= 0 &&
+    (!v.authorized || v.revision > 0)
+    ? { authorized: v.authorized, revision: v.revision }
+    : null;
+}
+
+/** Only the server's billing classification and grant can open account probes. */
+export function probeAccess(source: Capability) {
+  const free = ["registered_free", "public_free"].includes(source.billing_mode);
+  const grant =
+    source.billing_mode === "account"
+      ? probeAuthorization(source.probe_authorization)
+      : null;
+  const setupReason =
+    source.enabled !== true
+      ? "请先启用来源。"
+      : source.requires_key !== false && source.configured !== true
+        ? "请先保存 Key。"
+        : "";
+  const reason =
+    !free && !grant
+      ? "未取得账号验证授权状态，暂不可验证。"
+      : setupReason ||
+        (!free && !grant?.authorized
+          ? "请先在「行情费用」中授权账号验证。"
+          : "");
+  return {
+    free,
+    grant,
+    setupReason,
+    reason,
+    verifyPayload: reason
+      ? null
+      : grant
+        ? { expected_revision: grant.revision }
+        : {},
+    changePayload:
+      grant && (grant.authorized || !setupReason)
+        ? { authorized: !grant.authorized, expected_revision: grant.revision }
+        : null,
   };
 }

@@ -14,6 +14,7 @@ from app.core import connect,data_dir,work_dir,ensure_ready,now_ms,set_setting
 from app.services import task_service as tasks
 from app.adapters.providers import ProviderError
 from app.adapters.providers import provider_connection_scope
+from app.adapters.source_catalog import require_collection_source
 
 logger=logging.getLogger('shixu.worker')
 IDLE_HEARTBEAT_SECONDS = 12
@@ -419,6 +420,7 @@ def dispatch(job):
             _workspace_after_data(job)
         return
     if state[0]=='paused':raise tasks.TaskPaused()
+    require_collection_source(job['kind'], _parameters(job))
     if not _authorize_chain(job):
         return
     identifier=job['job_id']

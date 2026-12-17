@@ -1,7 +1,6 @@
 """Source configuration and evidence-backed account capabilities."""
 from __future__ import annotations
 from app.services.supplement_access import supplement_reader
-import datetime as dt
 import json
 import re
 from uuid import uuid4
@@ -9,13 +8,74 @@ from fastapi import HTTPException
 from app.core import connect, dumps, new_id, now_ms
 from app.infrastructure.credentials import CredentialStore
 from app.adapters.providers import ProviderClient, ProviderError, provider_connection_scope
+from app.adapters.source_catalog import CAPABILITIES, CATALOG, account_probes, free_source, probe_plan
 
-CAPABILITIES = {"daily": "个股日K", "index": "指数日K", "adjustment": "复权与除权", "topics": "题材与行业", "realtime": "行情快照", "minutes": "分钟K", "level2": "五档盘口", "financial": "财务", "bulk": "全市场批量"}
-CATALOG = {
-    "fuyao": {"name": "扶摇", "tier": "注册免费", "billing_mode":"registered_free", "requires_key":True, "sync_supported":True, "configuration_note":"扶摇使用免费注册Key，没有付费套餐需要选择；每项能力仍以当前Key的真实探测结果为准。", "description": "免费注册Key；用于全市场盘后同步。日K、指数、题材等能力逐项验证。", "supported": {"daily", "index", "adjustment", "topics", "realtime", "financial", "bulk"}},
-    "tickflow-public": {"name": "TickFlow 公共历史", "tier": "免Key免费", "billing_mode":"public_free", "requires_key":False, "sync_supported":False, "configuration_note":"公共免费服务无需Key，直接验证日K与指数查询；本项目未接入它的全市场批量同步。", "description": "无需Key的日周历史查询，适合指数、个股与交叉核验。", "supported": {"daily", "index"}},
-    "tickflow": {"name": "TickFlow", "tier": "按账号实际权限", "billing_mode":"account", "requires_key":True, "sync_supported":False, "configuration_note":"免费与付费账号都只需填写自己的Key，不用在此选择套餐。界面逐项显示实际探测结果，不根据账号标签授予权限。", "description": "填写现有账号Key；免费或付费权限都以接口探测为准。", "supported": set(CAPABILITIES)},
-}
+_PROBE_AUTHORIZATION = 'market-probe-authorization-v1:'
+_MAX_REVISION = 2**53 - 1  # Serializable as a safe integer by both clients.
+
+
+def _valid_revision(value):
+    return type(value) is int and 0 <= value <= _MAX_REVISION
+
+
+def _authorization(saved, credential_revision):
+    # A missing setting includes upgrades. Neither an old tier nor an allowed
+    # capability probe is consent to consume a possibly metered account.
+    if not isinstance(saved, dict) or not _valid_revision(saved.get('revision')) or not saved['revision']:
+        return {'authorized': False, 'revision': 0}
+    authorized = (set(saved) == {'revision', 'authorized', 'credential_revision'}
+                  and saved.get('authorized') is True and isinstance(credential_revision, str)
+                  and saved.get('credential_revision') == credential_revision)
+    return {'authorized': authorized, 'revision': saved['revision']}
+
+
+def _read_authorization(connection, identifier, credential_revision):
+    row = connection.execute('SELECT value_json FROM platform_setting WHERE key=?',
+                             (_PROBE_AUTHORIZATION + identifier,)).fetchone()
+    return _authorization(json.loads(row[0]) if row else None, credential_revision)
+
+
+def _write_authorization(connection, identifier, authorized, expected_revision=None):
+    credential_revision = _credential_revision(connection, identifier)
+    if authorized and not isinstance(credential_revision, str):
+        raise HTTPException(409, '凭据版本无法核验，请重新配置来源')
+    current = _read_authorization(connection, identifier, credential_revision)
+    if expected_revision is not None and current['revision'] != expected_revision:
+        raise HTTPException(409, '账号验证授权已变化，请刷新后重试')
+    updated = {'authorized': authorized, 'revision': current['revision'] + 1}
+    connection.execute('''INSERT INTO platform_setting(key,value_json,updated_at_ms) VALUES(?,?,?)
+        ON CONFLICT(key) DO UPDATE SET value_json=excluded.value_json,updated_at_ms=excluded.updated_at_ms''',
+        (_PROBE_AUTHORIZATION + identifier, dumps({**updated, 'credential_revision': credential_revision}), now_ms()))
+    return updated
+
+
+def authorize_probe(identifier, payload):
+    if identifier not in CATALOG:
+        raise HTTPException(404, '数据源不存在')
+    if not account_probes(identifier):
+        raise HTTPException(422, '此来源没有可单独授权的账号验证，付费采集尚未接入')
+    if (set(payload) != {'authorized', 'expected_revision'} or type(payload['authorized']) is not bool
+            or not _valid_revision(payload['expected_revision'])):
+        raise HTTPException(422, '请提供账号验证授权布尔值和当前修订号')
+    with connect() as connection:
+        connection.execute('BEGIN IMMEDIATE')
+        if payload['authorized'] and not configured(connection, identifier):
+            raise HTTPException(422, '请先启用来源并保存 Key，再授权账号验证')
+        return _write_authorization(connection, identifier, payload['authorized'], payload['expected_revision'])
+
+
+def _require_authorization(connection, identifier, expected_revision):
+    current = _read_authorization(connection, identifier, _credential_revision(connection, identifier))
+    if not _valid_revision(expected_revision):
+        raise HTTPException(403, '此账号验证可能计费，请先单独授权手动验证')
+    if current['revision'] != expected_revision or not configured(connection, identifier):
+        raise HTTPException(409, '来源配置或账号验证授权已变化，请刷新后重试')
+    if not current['authorized']:
+        raise HTTPException(403, '此账号验证可能计费，请先单独授权手动验证')
+    # If a sync started mid-probe, management is locked. Do not spend quota
+    # while the user cannot reach the revocation control.
+    from app.services.sync_progress import require_unlocked
+    require_unlocked(connection)
 
 
 def _credential_name(identifier, profile):
@@ -37,13 +97,15 @@ def _profile(connection, identifier):
 
 def configured(connection, identifier):
     profile = _profile(connection, identifier)
-    return bool(profile and profile['enabled'] and (identifier == 'tickflow-public'
+    return bool(profile and profile['enabled'] and (not CATALOG[identifier]['requires_key']
                 or CredentialStore().exists(_credential_name(identifier, profile))))
 
 
 def stored_key(connection, identifier):
     """Read the exact stored credential without checking the source switch."""
-    if identifier == 'tickflow-public':
+    if not free_source(identifier):
+        raise ProviderError('此来源不支持在账号验证以外读取凭据', 403)
+    if not CATALOG[identifier]['requires_key']:
         return None
     profile = _profile(connection, identifier) if connection is not None else None
     return CredentialStore().get(_credential_name(identifier, profile))
@@ -83,7 +145,8 @@ def list_sources(*, include_supplement=True):
         connection.execute('BEGIN')
         profiles = {r["connection_id"]: dict(r) for r in connection.execute("SELECT * FROM provider_connection")}
         settings={row['key']:json.loads(row['value_json']) for row in connection.execute(
-            "SELECT key,value_json FROM platform_setting WHERE key='active_source' OR key LIKE 'source-credential-revision:%'")}
+            "SELECT key,value_json FROM platform_setting WHERE key='active_source' OR key LIKE 'source-credential-revision:%' OR key LIKE ?",
+            (_PROBE_AUTHORIZATION + '%',))}
         revisions={key.removeprefix('source-credential-revision:'):value for key,value in settings.items()
                    if key.startswith('source-credential-revision:')}
         latest = _latest_probes(connection, revisions)
@@ -91,21 +154,35 @@ def list_sources(*, include_supplement=True):
     result = []
     for identifier, meta in CATALOG.items():
         profile = profiles.get(identifier, {})
-        verified = [r for (source, _), r in latest.items() if source == identifier]
+        verified = [r for (source, _), r in latest.items() if source == identifier and r["capability"] in meta["supported"]]
         capabilities = []
         for key, name in CAPABILITIES.items():
             probe = latest.get((identifier, key))
             document = key in meta["supported"]
-            state = "available" if probe and probe["account_access"] == "allowed" else "locked" if probe and probe["account_access"] == "denied" else "unsupported" if not document else "unverified"
+            state = ("unsupported" if not document else "available" if probe and probe["account_access"] == "allowed"
+                     else "locked" if probe and probe["account_access"] == "denied" else "unverified")
             evidence=probe['_evidence'] if probe else {}
-            reason = evidence.get("reason") if probe else "适配器支持，等待此账号单项核验" if document else "本项目尚未适配此能力，不能由此判断供应商全部权限"
+            reason = ("本项目尚未适配此能力，不能由此判断供应商全部权限" if not document
+                      else evidence.get("reason") if probe else "适配器支持，等待此账号单项核验")
             capabilities.append({"key": key, "name": name, "status": state, "reason": reason, "checked_at":probe['probed_at_ms'] if probe else None, "account_access":probe['account_access'] if probe else None, "sample":evidence.get('sample')})
-        configured = identifier == "tickflow-public" or vault.exists(_credential_name(identifier, profile))
+        configured = not meta['requires_key'] or vault.exists(_credential_name(identifier, profile))
+        authorization = (_authorization(settings.get(_PROBE_AUTHORIZATION + identifier),
+                                        revisions.get(identifier, 'legacy')) if account_probes(identifier) else None)
         # Pricing labels describe the source, never user-declared permissions.
         # Legacy source-tier settings are preserved but no longer presented as
         # account facts, including incorrectly saved paid labels for Fuyao.
-        result.append({"source_id": identifier, "name": meta["name"], "tier": meta["tier"], "billing_mode":meta['billing_mode'], "requires_key":meta['requires_key'], "sync_supported":meta['sync_supported'], "configuration_note":meta['configuration_note'], "configured": configured, "enabled": bool(profile.get("enabled", True)), "status": "verified" if any(r["account_access"] == "allowed" for r in verified) else "unverified" if configured else "needs_key", "description": meta["description"], "capabilities": capabilities, "last_verified_at": max((r["probed_at_ms"] for r in verified), default=None), "active": active_source == identifier})
-    response = {"items": result, "total": len(result)}
+        result.append({
+            'source_id': identifier, 'name': meta['name'], 'tier': meta['tier'],
+            'billing_mode': meta['billing_mode'], 'probe_authorization': authorization,
+            'requires_key': meta['requires_key'], 'sync_supported': meta['sync_supported'],
+            'configuration_note': meta['configuration_note'], 'configured': configured,
+            'enabled': bool(profile.get('enabled', True)), 'active': active_source == identifier,
+            'status': ('verified' if any(r['account_access'] == 'allowed' for r in verified)
+                       else 'unverified' if configured else 'needs_key'),
+            'description': meta['description'], 'capabilities': capabilities,
+            'last_verified_at': max((r['probed_at_ms'] for r in verified), default=None),
+        })
+    response = {"items": result, "total": len(result), "paid_collection_supported": False}
     if include_supplement:
         response['public_supplement'] = supplement_status()
     return response
@@ -168,17 +245,21 @@ def _rolling_pool_coverage(doc, calendar, day):
 def configure(identifier, payload):
     if identifier not in CATALOG:
         raise HTTPException(404, "数据源不存在")
+    if set(payload) - {'enabled', 'active', 'api_key', 'tier'}:
+        raise HTTPException(422, '来源设置只接受启用、当前来源和 Key，不能在这里授权或切换付费采集')
     for field in ('enabled', 'active'):
         if field in payload and type(payload[field]) is not bool:
             raise HTTPException(422, f'{field} 须为布尔值')
     key = payload.get("api_key")
-    if identifier != "tickflow-public" and key is not None and not isinstance(key, str):
+    if key is not None and not isinstance(key, str):
         raise HTTPException(422, 'Key格式无效')
+    if 'tier' in payload and not isinstance(payload['tier'], str):
+        raise HTTPException(422, '旧版来源标签须为文本')
     store = CredentialStore()
     with store.source_write_lock(identifier):
         settings = {}
         credential_ref = None
-        if key and identifier != 'tickflow-public':
+        if key and CATALOG[identifier]['requires_key']:
             revision = identifier + '-' + uuid4().hex
             try:
                 credential_ref = store.save(revision, key, replace=False)
@@ -198,6 +279,8 @@ def configure(identifier, payload):
             connection.executemany('''INSERT INTO platform_setting(key,value_json,updated_at_ms) VALUES(?,?,?)
                 ON CONFLICT(key) DO UPDATE SET value_json=excluded.value_json,updated_at_ms=excluded.updated_at_ms''',
                 [(key, dumps(value), now_ms()) for key, value in settings.items()])
+            if account_probes(identifier) and (credential_ref or payload.get('enabled') is False):
+                _write_authorization(connection, identifier, False)
         # Legacy tier is accepted but cannot grant or label account capabilities.
         return next(r for r in list_sources(include_supplement=False)["items"] if r["source_id"] == identifier)
 
@@ -213,7 +296,19 @@ def _credential_revision(connection, identifier):
     return json.loads(row[0]) if row else 'legacy'
 
 
-def _session(identifier):
+class _AccountProbeClient(ProviderClient):
+    """Only this client can make metered probes, never a general job client."""
+    def __init__(self, identifier, key, expected_revision):
+        super().__init__(identifier, key)
+        self._expected_revision = expected_revision
+
+    def _probe_guard(self):
+        with connect() as connection:
+            connection.execute('BEGIN')
+            _require_authorization(connection, self.source_id, self._expected_revision)
+
+
+def _session(identifier, *, verifying=False, expected_revision=None):
     with connect() as connection:
         connection.execute('BEGIN')
         if not identifier:
@@ -224,43 +319,62 @@ def _session(identifier):
         profile = _profile(connection, identifier)
         if profile and not profile['enabled']:
             raise ProviderError('此数据源已停用，请先在配置中启用')
+        restricted = not free_source(identifier)
+        if restricted:
+            if not verifying or not account_probes(identifier):
+                raise ProviderError('此来源仅支持授权后手动验证，未接入付费采集。全市场同步请切换到免费同步来源', 403)
+            if not configured(connection, identifier):
+                raise HTTPException(422, '请先保存此数据源的Key，再验证实际权限')
+            _require_authorization(connection, identifier, expected_revision)
         revision = _credential_revision(connection, identifier)
         name = _credential_name(identifier, profile)
-    key = None if identifier == 'tickflow-public' else CredentialStore().get(name)
+    key = CredentialStore().get(name) if CATALOG[identifier]['requires_key'] else None
+    if restricted:
+        return _AccountProbeClient(identifier, key, expected_revision), revision
     return ProviderClient(identifier, key), revision
 
 
 @provider_connection_scope()
-def verify(identifier):
-    adapter, revision = _session(identifier)
+def verify(identifier, payload=None):
+    if identifier not in CATALOG:
+        raise HTTPException(404, '数据源不存在')
+    payload = {} if payload is None else payload
+    expected_revision = payload.get('expected_revision')
+    if payload and (set(payload) != {'expected_revision'} or not account_probes(identifier)
+                    or not _valid_revision(expected_revision)):
+        raise HTTPException(422, '验证只接受账号验证授权修订号，不能指定接口或付费能力')
+    adapter, revision = _session(identifier, verifying=True, expected_revision=expected_revision)
     if CATALOG[identifier]['requires_key'] and not adapter.key:
         raise HTTPException(422,'请先保存此数据源的Key，再验证实际权限')
-    end = int(dt.datetime.now(dt.timezone.utc).timestamp() * 1000)
-    tests = [
-        ("daily", "/api/a-share/prices/historical", {"thscode": "600519.SH", "interval": "1d", "start": end - 14 * 86400000, "end": end, "adjust": "none"}),
-        ("index", "/api/a-share-index/prices/historical", {"thscode": "000001.SH", "interval": "1d", "start": end - 14 * 86400000, "end": end}),
-        ('topics','/api/a-share-index/constituents/ths-stock-list',{'thscode':'881155.TI'}),
-        ('realtime','/api/a-share/prices/snapshot',{'thscodes':'600519.SH'}),
-        ('financial','/api/a-share/financials/income-statements',{'thscode':'600519.SH','period':'quarterly','limit':1}),
-        ('adjustment','/api/dump/market-dumps/adjustment-factors/download-url',{}),
-        ('bulk','/api/dump/market-dumps/daily-k-10d/download-url',{}),
-    ] if identifier == "fuyao" else [("daily", "/v1/klines", {"symbol": "600519.SH", "period": "1d", "count": 2, "adjust": "none"}), ("index", "/v1/klines", {"symbol": "000001.SH", "period": "1d", "count": 2, "adjust": "none"})]
-    for capability, path, params in tests:
+    restricted = not free_source(identifier)
+    for capability, path, params in probe_plan(identifier):
         allowed, reason, state = "allowed", "本次小样请求成功；不代表全市场历史完整", "partial"
         try:
-            payload = adapter.request(path, params)
-            data = payload["data"]
+            response = adapter.request(path, params)
+            data = response["data"]
             values = data.get("item", data.get("timestamp", data.get('presigned_url',[]))) if isinstance(data, dict) else data
-            if not values:
+            if not values or (restricted and not _valid_account_sample(data, values)):
                 raise ProviderError("请求成功但样本为空，覆盖尚未确认")
         except ProviderError as error:
             allowed = "denied" if error.status in (401, 403) or error.code in (2001, 2003) else "temporary_error"
             reason, state = str(error), "unknown"
+            if restricted:
+                reason = '账号拒绝访问此接口' if allowed == 'denied' else '未取得有效小样，权限与覆盖待核验'
         with connect() as connection:
             connection.execute('BEGIN IMMEDIATE')
             profile = _profile(connection, identifier)
             if not profile or not profile['enabled'] or _credential_revision(connection, identifier) != revision:
                 raise HTTPException(409, '数据源配置已变化，请重新验证')
+            if restricted:
+                _require_authorization(connection, identifier, expected_revision)
             sample='下载授权已验证，文件字段与完整性须经同步另验' if capability in ('adjustment','bulk') else '单一标的或成员样本，不代表全市场完整'
             connection.execute("INSERT INTO capability_probe(probe_id,connection_id,capability,document_support,account_access,coverage_state,probed_at_ms,schema_version,evidence_json) VALUES(?,?,?,?,?,?,?,?,?)", (new_id("probe"), identifier, capability, "supported", allowed, state, now_ms(), "provider-v1", dumps({"reason": reason, "endpoint": path, "sample": sample,'credential_revision':revision})))
     return next(r for r in list_sources(include_supplement=False)["items"] if r["source_id"] == identifier)
+
+
+def _valid_account_sample(data, values):
+    if not isinstance(values, list):
+        return False
+    if isinstance(data, dict) and 'timestamp' in data and 'item' not in data:
+        return all(type(value) is int and value > 0 for value in values)
+    return all(isinstance(row, dict) and row for row in values)
