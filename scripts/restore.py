@@ -56,16 +56,22 @@ def disable_intraday_automation(connection, now):
 
 def revoke_market_probe_authorizations(connection, now):
     """Preserve local probe evidence and Key revisions, never a metered grant."""
+    # Standalone restores cannot import the app. Mirror source_service's
+    # terminal revision, including backups written by an overflowing client.
+    terminal_revision = 2**53 - 1
     if not connection.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='platform_setting'").fetchone():
         return 0
     rows = connection.execute("""SELECT key,value_json FROM platform_setting
         WHERE key GLOB 'market-probe-authorization-v1:*'""").fetchall()
     for key, raw in rows:
         value = json.loads(raw)
-        if (not isinstance(value, dict) or type(value.get('authorized')) is not bool
-                or type(value.get('revision')) is not int or value['revision'] < 1):
+        if (not isinstance(value, dict) or set(value) != {'revision', 'authorized', 'credential_revision'}
+                or type(value['authorized']) is not bool
+                or (value['authorized'] and not isinstance(value['credential_revision'], str))
+                or type(value['revision']) is not int or value['revision'] < 1):
             raise ValueError('Invalid market probe authorization in backup')
-        value.update(authorized=False, revision=value['revision'] + 1)
+        revision = value['revision'] + 1 if value['revision'] < terminal_revision else terminal_revision
+        value.update(authorized=False, revision=revision)
         connection.execute('UPDATE platform_setting SET value_json=?,updated_at_ms=? WHERE key=?',
                            (json.dumps(value, separators=(',', ':')), now, key))
     return len(rows)

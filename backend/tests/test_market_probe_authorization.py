@@ -20,6 +20,9 @@ ROOT = '/api/v1/sources'
 AUTH = f'{ROOT}/{ACCOUNT}/probe-authorization'
 VERIFY = f'{ROOT}/{ACCOUNT}/verify'
 SECRET = 'fixture-account-key'
+GRANT_KEY = sources._PROBE_AUTHORIZATION + ACCOUNT
+MAX_SAFE = 2**53 - 1
+TERMINAL = {'authorized': False, 'revision': MAX_SAFE}
 
 
 @pytest.fixture
@@ -329,6 +332,140 @@ def test_standard_restore_revokes_grants_but_preserves_keys_selection_and_histor
     reopened = change(local, row['probe_authorization'], True)
     assert reopened['revision'] > granted['revision']
     assert counts() == (0, 2) and len(local.requests) == 2
+
+
+def seed_revision(revision, *, authorized=True):
+    configure()
+    saved = {**core.setting(GRANT_KEY), 'authorized': authorized, 'revision': revision}
+    core.set_setting(GRANT_KEY, saved)
+    return saved
+
+
+def assert_terminal(local):
+    before = core.setting(GRANT_KEY)
+    assert before['authorized'] is False and before['revision'] == MAX_SAFE
+    assert by_id(local.http.get(ROOT).json(), ACCOUNT)['probe_authorization'] == TERMINAL
+    for old in (0, 1, MAX_SAFE - 1, MAX_SAFE):
+        assert local.http.post(AUTH, json={'authorized': True, 'expected_revision': old}).status_code == 409
+        assert verify(local, {'revision': old}).status_code == 409
+    repeated = local.http.post(AUTH, json={'authorized': False, 'expected_revision': MAX_SAFE})
+    assert repeated.status_code == 200 and repeated.json() == TERMINAL
+    assert core.setting(GRANT_KEY) == before
+
+
+def test_revoke_legacy_maximum_does_not_recycle_revision_zero(local):
+    original = seed_revision(MAX_SAFE)
+    assert by_id(local.http.get(ROOT).json(), ACCOUNT)['probe_authorization'] == TERMINAL
+    assert verify(local, original).status_code == 409
+    assert core.setting(GRANT_KEY) == original
+    reply = local.http.post(AUTH, json={'authorized': False, 'expected_revision': MAX_SAFE})
+    stale = local.http.post(AUTH, json={'authorized': True, 'expected_revision': 0})
+    assert (reply.status_code, reply.json(), stale.status_code) == (200, TERMINAL, 409)
+    assert_terminal(local)
+    assert counts() == (0, 0) and not local.requests
+
+
+def test_last_usable_grant_can_be_revoked_before_publication(local):
+    saved = seed_revision(MAX_SAFE - 2, authorized=False)
+    granted = change(local, saved, True)
+    assert granted['revision'] == MAX_SAFE - 1
+
+    def revoke():
+        assert change(local, granted, False) == TERMINAL
+        return success()
+
+    local.replies.append(revoke)
+    assert verify(local, granted).status_code == 409
+    assert_terminal(local)
+    assert counts() == (0, 0) and len(local.requests) == 1
+
+
+def test_closed_penultimate_revision_cannot_grant_without_room_to_revoke(local):
+    saved = seed_revision(MAX_SAFE - 1, authorized=False)
+    assert local.http.post(AUTH, json={'authorized': True, 'expected_revision': MAX_SAFE - 1}).status_code == 409
+    assert core.setting(GRANT_KEY) == saved
+    assert change(local, saved, False) == TERMINAL
+    assert_terminal(local)
+    assert not local.requests
+
+
+def test_invalid_saved_values_are_never_treated_as_a_fresh_install(local):
+    saved = seed_revision(1)
+    invalid = [None, False, {}, {**saved, 'authorized': 1}, {**saved, 'extra': True},
+               {**saved, 'credential_revision': None}]
+    invalid.extend({**saved, 'revision': v} for v in (None, False, True, 0, -1, 1.0, '2', MAX_SAFE + 1, 10**30))
+    for value in invalid:
+        core.set_setting(GRANT_KEY, value)
+        assert by_id(sources.list_sources(include_supplement=False), ACCOUNT)['probe_authorization'] == TERMINAL
+        assert local.http.post(AUTH, json={'authorized': True, 'expected_revision': 0}).status_code == 409
+        assert verify(local, {'revision': MAX_SAFE}).status_code == 409
+        assert core.setting(GRANT_KEY) == value
+        closed = local.http.post(AUTH, json={'authorized': False, 'expected_revision': MAX_SAFE})
+        assert closed.status_code == 200 and closed.json() == TERMINAL
+        assert core.setting(GRANT_KEY)['revision'] == MAX_SAFE
+    assert not local.requests
+
+
+def test_revocation_requires_no_valid_credential_binding_and_rotation_does_not_replay_it(local):
+    saved = seed_revision(10)
+    core.set_setting('source-credential-revision:' + ACCOUNT, {'unknown': True})
+    closed = change(local, saved, False)
+    assert core.setting(GRANT_KEY)['credential_revision'] is None
+    assert by_id(local.http.get(ROOT).json(), ACCOUNT)['probe_authorization'] == closed
+    assert local.http.post(AUTH, json={'authorized': True, 'expected_revision': 11}).status_code == 409
+    assert configure(api_key='fixture-repair') == {'authorized': False, 'revision': 12}
+    assert local.http.post(AUTH, json={'authorized': True, 'expected_revision': 11}).status_code == 409
+    assert verify(local, saved).status_code == 409
+    assert not local.requests
+
+
+@pytest.mark.parametrize('revision', [MAX_SAFE - 1, MAX_SAFE, MAX_SAFE + 1])
+def test_rotation_and_disable_cannot_reset_exhausted_authorization(local, revision):
+    original = seed_revision(revision)
+    assert configure(api_key='fixture-rotation') == TERMINAL
+    assert core.setting(GRANT_KEY)['credential_revision'] != original['credential_revision']
+    for enabled in (False, True):
+        row = sources.configure(ACCOUNT, {'enabled': enabled, 'active': False})
+        assert row['probe_authorization'] == TERMINAL
+    assert_terminal(local)
+    assert not local.requests
+
+
+@pytest.mark.parametrize('revision', [MAX_SAFE - 1, MAX_SAFE, MAX_SAFE + 1])
+def test_standard_restore_closes_exhausted_grants_without_reusing_a_revision(local, tmp_path, monkeypatch, revision):
+    from test_market_storage_backup import module
+
+    original = seed_revision(revision, authorized=revision <= MAX_SAFE)
+    bundle, restored = tmp_path / 'bundle', tmp_path / 'restored'
+    module('backup').perform_backup(core.data_dir(), bundle)
+    restore = module('restore')
+    before = restore.verify_backup(bundle)
+    assert restore.perform_restore(bundle, restored)['market_probe_authorizations_reset'] == 1
+    assert restore.verify_backup(bundle) == before and core.setting(GRANT_KEY) == original
+    monkeypatch.setenv('SHIXU_DATA_DIR', str(restored))
+    core.ensure_ready()
+    assert_terminal(local)
+    assert not local.requests
+
+
+@pytest.mark.parametrize('damage', [
+    {'revision': True}, {'revision': -1}, {'revision': 0}, {'revision': '1'},
+    {'authorized': 1}, {'extra': True}, {'credential_revision': None},
+])
+def test_standard_restore_rejects_invalid_grant_without_leaving_a_copy(local, tmp_path, damage):
+    from test_market_storage_backup import module
+
+    original = {**seed_revision(1), **damage}
+    core.set_setting(GRANT_KEY, original)
+    bundle, target = tmp_path / 'bundle', tmp_path / 'rejected'
+    module('backup').perform_backup(core.data_dir(), bundle)
+    restore = module('restore')
+    before = restore.verify_backup(bundle)
+    with pytest.raises(ValueError, match='Invalid market probe authorization'):
+        restore.perform_restore(bundle, target)
+    assert not target.exists() and not list(tmp_path.glob('.shixu-restore-*'))
+    assert restore.verify_backup(bundle) == before and core.setting(GRANT_KEY) == original
+    assert not local.requests
 
 
 def test_unrecognized_authorizations_and_billing_modes_fail_closed(local, monkeypatch):

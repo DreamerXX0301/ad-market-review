@@ -83,7 +83,7 @@ export function probeAuthorization(value: unknown): ProbeAuthorization | null {
     typeof v.revision === "number" &&
     Number.isSafeInteger(v.revision) &&
     v.revision >= 0 &&
-    (!v.authorized || v.revision > 0)
+    (!v.authorized || (v.revision > 0 && v.revision < Number.MAX_SAFE_INTEGER))
     ? { authorized: v.authorized, revision: v.revision }
     : null;
 }
@@ -95,8 +95,13 @@ export function probeAccess(source: Capability) {
     source.billing_mode === "account"
       ? probeAuthorization(source.probe_authorization)
       : null;
-  const setupReason =
-    source.enabled !== true
+  // The last safe revision is reserved for revocation. An existing grant
+  // one step below it can still be closed, but a new grant would be unsafe.
+  const exhausted =
+    grant && !grant.authorized && grant.revision >= Number.MAX_SAFE_INTEGER - 1;
+  const setupReason = exhausted
+    ? "授权修订已用尽或无法核验，账号验证已关闭。免费来源仍可使用。"
+    : source.enabled !== true
       ? "请先启用来源。"
       : source.requires_key !== false && source.configured !== true
         ? "请先保存 Key。"
