@@ -3,6 +3,9 @@ import { createStockNavigation } from "../../components/stockNavigation";
 import { compactQuantity, num } from "../../lib/format";
 import {
   buildDailyMainlineDisplay,
+  directionOrigin,
+  placementLabel,
+  placementTime,
   type MainlineSourceItem,
 } from "../market/dailyMainlinePresentation";
 import {
@@ -15,6 +18,7 @@ import {
   Seg,
 } from "./Prototype";
 import { StockName } from "./DeskList";
+import LadderSamples from "./LadderSamples";
 import {
   heightText,
   ladderTags,
@@ -33,8 +37,11 @@ function SourceReason({ item }: { item: MainlineSourceItem }) {
   return (
     <div className="mainline-reason">
       {evidence.manual_override && (
-        <span className="tag amber">
-          手工归类 · {evidence.manual_override.name}
+        <span
+          className="tag amber"
+          title={placementTime(evidence.manual_override)}
+        >
+          {placementLabel(evidence.manual_override)}
         </span>
       )}
       {sourceReason
@@ -71,6 +78,7 @@ export default function DeskLadderMainlines({
   const [range, changeRange] = useState<MainlineScope>("primary");
   const [chosen, pick] = useState({ primary: "", related: "" });
   const [query, find] = useState("");
+  const [sampleKey, openSamples] = useState<string | null>(null);
   const [board, filter] = useState<MainlineLevel>("all");
   const details = useRef<HTMLElement>(null);
   const groups = useMemo(
@@ -78,6 +86,9 @@ export default function DeskLadderMainlines({
     [plan, range, query, data],
   );
   const active = groups.find((g) => g.key === chosen[range]) ?? groups[0];
+  const samples = sampleKey
+    ? mainlineGroups(plan, range, "").find((g) => g.key === sampleKey)
+    : undefined;
   const levels = mainlineLevels(active?.items ?? []);
   const selection = levels[board].length ? board : "all";
   const candidates = levels[selection];
@@ -170,14 +181,29 @@ export default function DeskLadderMainlines({
               sortBy={[(g) => g.name, (g) => g.items.length, (g) => g.high]}
               rowKey={(g) => g.key}
               cells={(g) => [
-                <button
-                  type="button"
-                  className="ladder-direction"
-                  aria-pressed={g === active}
-                  onClick={() => select(g.key)}
-                >
+                <div className="ladder-direction">
                   <span>
-                    {g.name}
+                    <button
+                      className="ladder-direction-name"
+                      type="button"
+                      aria-haspopup="dialog"
+                      aria-label={"查看" + g.name + " " + date + "归类涨停股"}
+                      onClick={() => openSamples(g.key)}
+                    >
+                      {g.name}
+                    </button>
+                    {groups.some(
+                      (other) => other.key !== g.key && other.name === g.name,
+                    ) && (
+                      <small>
+                        {" "}
+                        ·{" "}
+                        {directionOrigin(
+                          g.key,
+                          g.items[0].evidence.manual_override?.kind,
+                        )}
+                      </small>
+                    )}
                     {g.type === "重点" && (
                       <small className="mainline-key">重点</small>
                     )}
@@ -191,8 +217,18 @@ export default function DeskLadderMainlines({
                       {g.leaders.length > 2 && " 等"}
                     </small>
                   )}
+                </div>,
+                <button
+                  type="button"
+                  className="ladder-direction-filter"
+                  aria-pressed={g === active}
+                  aria-label={
+                    "筛选" + g.name + "涨停股 " + g.items.length + " 只"
+                  }
+                  onClick={() => select(g.key)}
+                >
+                  {g.items.length}
                 </button>,
-                g.items.length,
                 <span className={g.high && g.high > 1 ? "up" : ""}>
                   {g.high === 1 ? "首板" : g.high ? g.high + " 板" : "—"}
                 </span>,
@@ -210,9 +246,10 @@ export default function DeskLadderMainlines({
               reset={query ? () => search("") : undefined}
             />
             <div className="footnote">
+              点名称看完整涨停名单，点其余区域筛选。
               {range === "related"
-                ? "同一股票可关联多个方向，家数不累加。"
-                : "按当日来源原因归类，每股仅计一次。"}
+                ? "同股可关联多个方向，家数不累加。"
+                : "主归类每股仅计一次。"}
             </div>
           </section>
         </aside>
@@ -419,6 +456,24 @@ export default function DeskLadderMainlines({
           <p className="sub">{data.system_mainlines?.notice}</p>
         </div>
       </Fold>
+      {samples && (
+        <LadderSamples
+          date={date}
+          name={samples.name}
+          scope={JSON.stringify([date, data.snapshot_id, range, samples.key])}
+          rows={samples.items.map((item) => ({
+            ...item.stock,
+            board_count: item.height,
+            manual_override: item.evidence.manual_override,
+          }))}
+          related={range === "related"}
+          complete={
+            data.main_coverage?.complete === true && !plan.sourceGapCount
+          }
+          onStock={onStock}
+          close={() => openSamples(null)}
+        />
+      )}
     </>
   );
 }

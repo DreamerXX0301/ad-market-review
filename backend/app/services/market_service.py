@@ -270,7 +270,8 @@ def _sectors_from_panel(market, status, day, reference, indexed, *, evidence=Non
 
 @supplement_reader
 def market_page(kind, day=None, limit=100, *, query="", page=1, page_size=None, sort_by=None, sort_order="desc", top_n=None, monitor_scope='historical', rank_state='all', market=None, supplement_dates=None, gainers_lookup=None,
-                include_latest_classification_reference=False, summary_only=False, sector_activity_sessions=None, fuzzy_query=False, compact_gainers=False, gainers_board='all'):
+                include_latest_classification_reference=False, summary_only=False, sector_activity_sessions=None, fuzzy_query=False, compact_gainers=False, gainers_board='all',
+                display_placements=False):
     boards = ('main', 'chinext', 'star', 'beijing')
     if gainers_board != 'all' and (kind != 'gainers' or gainers_board not in (*boards, 'unknown') or gainers_lookup is not None):
         raise HTTPException(422, '上市板块筛选仅支持近30日涨幅榜列表')
@@ -358,7 +359,7 @@ def market_page(kind, day=None, limit=100, *, query="", page=1, page_size=None, 
             membership = resolve_reference('sectors', day, status, reference)
             dated_memberships[(day, status['snapshot_id'])] = membership
         base.update(read_ladder(market, status, day, reference, rows, events,
-                                evidence=evidence, membership=membership))
+                                evidence=evidence, membership=membership, display_placements=display_placements))
         base['topic_adjustments_enabled'] = topic_adjustments_enabled()
         base["high_position_feedback"]=[r for r in prior_ladder_feedback(market,reference,day,indexed,
                                                                          dated_memberships=dated_memberships)

@@ -1,12 +1,16 @@
 import { useState } from "react";
 import { ArrowRight, Pencil, RefreshCw } from "lucide-react";
-import { Empty, ErrorBox, Loading } from "../../components/UI";
+import { Empty, ErrorBox, Loading, Modal } from "../../components/UI";
 import {
   createStockNavigation,
   type StockNavigation,
 } from "../../components/stockNavigation";
 import type { Row } from "../../lib/api";
-import { buildDailyMainlineDisplay } from "./dailyMainlinePresentation";
+import {
+  buildDailyMainlineDisplay,
+  placementLabel,
+  placementTime,
+} from "./dailyMainlinePresentation";
 import type {
   MainlineDirection,
   MainlineSourceItem,
@@ -63,7 +67,12 @@ function SourceItem({
           <span className="daily-mainline-known-height">{item.height}板</span>
         )}
         {item.evidence.manual_override && (
-          <span className="muted">手工归类</span>
+          <span
+            className="muted"
+            title={placementTime(item.evidence.manual_override)}
+          >
+            {placementLabel(item.evidence.manual_override)}
+          </span>
         )}
         {onEdit && (
           <button
@@ -162,12 +171,16 @@ export default function DailyMainlines({
       directions.set(group.key, { ...group, focus: false, related: false });
   for (const group of plan.relatedGroups) {
     const primary = directions.get(group.key);
+    const relatedIds = new Set(
+      group.items.map((item) => item.stock.instrument_id),
+    );
     const manual =
-      primary?.items.filter((item) => item.evidence.manual_override) ?? [];
+      primary?.items.filter(
+        (item) =>
+          item.evidence.manual_override &&
+          !relatedIds.has(item.stock.instrument_id),
+      ) ?? [];
     if (primary) {
-      const relatedIds = new Set(
-        group.items.map((item) => item.stock.instrument_id),
-      );
       if (
         group.name !== primary.name ||
         group.count <= primary.count - manual.length ||
@@ -187,7 +200,7 @@ export default function DailyMainlines({
       ...group,
       items: [...group.items, ...manual],
       count: group.count + manual.length,
-      manualCount: manual.length,
+      manualCount: group.manualCount + manual.length,
       maxKnownHeight: maxHeight || null,
       focus: primary?.focus ?? false,
       related: true,
@@ -214,6 +227,15 @@ export default function DailyMainlines({
     search: string;
     key: string;
   } | null>(null);
+  const [sample, openSample] = useState<{
+    date: string;
+    snapshotId: unknown;
+    key: string;
+  } | null>(null);
+  const samples =
+    sample?.date === date && sample.snapshotId === snapshotId
+      ? directions.get(sample.key)
+      : null;
   const selected =
     (selection?.date === date && selection.search === search
       ? visibleDirections.find((group) => group.key === selection.key)
@@ -431,25 +453,40 @@ export default function DailyMainlines({
                       <span>待核验</span>
                     </div>
                     {visibleDirections.map((group) => (
-                      <button
+                      <div
                         key={group.key}
                         className={`daily-mainline-direction-row${selected?.key === group.key ? " is-selected" : ""}`}
-                        aria-pressed={selected?.key === group.key}
-                        onClick={() =>
-                          setSelection({ date, search, key: group.key })
-                        }
                       >
                         <span>
-                          <strong>{group.name}</strong>
-                          <small>
-                            {group.count} 只{group.focus ? " · 重点" : ""}
-                            {group.related ? " · 来源关联" : ""}
-                            {!!group.manualCount &&
-                              ` · 手工 ${group.manualCount} 只`}
-                            {search && group.visible.length !== group.count
-                              ? ` · 匹配 ${group.visible.length}`
-                              : ""}
-                          </small>
+                          <button
+                            type="button"
+                            className="daily-mainline-name"
+                            aria-haspopup="dialog"
+                            onClick={() =>
+                              openSample({ date, snapshotId, key: group.key })
+                            }
+                          >
+                            <strong>{group.name}</strong>
+                          </button>
+                          <button
+                            type="button"
+                            className="daily-mainline-filter"
+                            aria-pressed={selected?.key === group.key}
+                            aria-label={"筛选" + group.name + "涨停股"}
+                            onClick={() =>
+                              setSelection({ date, search, key: group.key })
+                            }
+                          >
+                            <small>
+                              {group.count} 只{group.focus ? " · 重点" : ""}
+                              {group.related ? " · 来源关联" : ""}
+                              {!!group.manualCount &&
+                                ` · 手工 ${group.manualCount} 只`}
+                              {search && group.visible.length !== group.count
+                                ? ` · 匹配 ${group.visible.length}`
+                                : ""}
+                            </small>
+                          </button>
                           <i
                             style={{
                               width: `${(100 * group.count) / maxDirectionCount}%`,
@@ -481,7 +518,7 @@ export default function DailyMainlines({
                               .length
                           }
                         </b>
-                      </button>
+                      </div>
                     ))}
                     <p className="daily-mainline-caption">
                       {plan.relatedGroups.length
@@ -642,6 +679,35 @@ export default function DailyMainlines({
             </>
           )}
         </>
+      )}
+      {samples && (
+        <Modal
+          title={samples.name + " · " + date + " 收盘涨停"}
+          onClose={() => openSample(null)}
+          escapeUnderStock
+        >
+          <div className="modal-body">
+            <p>
+              {samples.related ? "含次要标签" : "主归类"} · 已核 {samples.count}{" "}
+              只，仅为本地涨停样本，不能据此认定板块成分。
+            </p>
+            <ul className="daily-mainline-source-list">
+              {samples.items.map((value) => (
+                <SourceItem
+                  key={value.stock.instrument_id}
+                  item={value}
+                  date={date}
+                  snapshotId={snapshotId}
+                  onStock={openMembers(
+                    samples.key,
+                    samples.name,
+                    samples.items,
+                  )}
+                />
+              ))}
+            </ul>
+          </div>
+        </Modal>
       )}
       {adjustmentsEnabled && adjustment?.date === date && (
         <TopicAdjustmentDialog

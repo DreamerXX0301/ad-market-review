@@ -4,6 +4,10 @@ import { useRef, useState } from "react";
 import { ErrorBox, Loading, Modal, useToast } from "../../components/UI";
 import { post, useApi, type Row } from "../../lib/api";
 import { ladderSearch } from "../market/ladderPresentation";
+import {
+  placementLabel,
+  placementTime,
+} from "../market/dailyMainlinePresentation";
 import { DialogFoot, FindInput, Note, Seg } from "./Prototype";
 
 type Draft = { note: string; id: string; name: string };
@@ -54,13 +58,10 @@ function Editor({
   const key = current?.instrument_id;
   const prev = current?.override;
   const matching = ladderSearch(query, info.search_names);
-  const options = matching
-    .results(
-      info.topics.filter((t) => t.kind === kind),
-      (t, typo) =>
-        matching.label(t.name, typo) || matching.contains(t.topic_id),
-    )
-    .slice(0, 9);
+  const options = matching.results(
+    info.topics.filter((t) => t.kind === kind),
+    (t, typo) => matching.label(t.name, typo) || matching.contains(t.topic_id),
+  );
   const existing = info.topics.find(
     (r) => r.topic_id === target && r.kind === kind,
   );
@@ -150,11 +151,29 @@ function Editor({
         {current && (
           <>
             <Note>
-              {prev
-                ? "本次人工归类　" + prev.name
-                : "沿用当日来源　" +
-                  (current.automatic?.name || "未形成自动归类")}
-              。{current.reason || "来源未披露归类原因。"}
+              {current.effective_override ? (
+                <>
+                  <strong>{placementLabel(current.effective_override)}</strong>{" "}
+                  · {placementTime(current.effective_override)}
+                  {current.effective_override.inherited && (
+                    <>
+                      。要撤销沿用，请在{" "}
+                      {current.effective_override.source_date}{" "}
+                      撤销原记录。当天另存可覆盖。
+                    </>
+                  )}
+                  <br />
+                </>
+              ) : (
+                prev && (
+                  <>
+                    已存手工归类 · {prev.name}
+                    <br />
+                  </>
+                )
+              )}
+              来源归类 · {current.automatic?.name || "未形成自动归类"}　
+              {current.reason || "来源未披露归类原因。"}
             </Note>
             {current.in_scope === false ? (
               <Note warm>样本已撤出，只能恢复该日自动归类。</Note>
@@ -182,7 +201,7 @@ function Editor({
                   change={find}
                   placeholder="搜索行业或概念"
                 />
-                <div className="wrap">
+                <div className="wrap dayclass-options">
                   {options.map((r) => (
                     <button
                       className={"pill " + (target === r.topic_id ? "on" : "")}
@@ -195,6 +214,9 @@ function Editor({
                       }}
                     >
                       {r.name}
+                      {options.some(
+                        (t) => t.name === r.name && t.topic_id !== r.topic_id,
+                      ) && <small> · {r.topic_id}</small>}
                     </button>
                   ))}
                   {!options.length && (
@@ -235,8 +257,9 @@ function Editor({
                   />
                 </label>
                 <p className="sub">
-                  保存只修改 {date}{" "}
-                  这只股票的人工归类。原始原因保留，调整依据仅在本页暂存，刷新后清除。
+                  保存后从 {date}{" "}
+                  的收盘展示生效。仅紧邻的下一交易日确认连板时沿用，当日新归类优先。
+                  撤销当天归类后按前日连板证据或自动归类展示。只改展示，原始原因与冻结判断保留。调整依据仅在本页暂存，刷新后清除。
                 </p>
               </>
             )}
@@ -255,7 +278,7 @@ function Editor({
             disabled={locked}
             onClick={() => save(true)}
           >
-            恢复自动
+            撤销当天归类
           </button>
         )}
         <button

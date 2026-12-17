@@ -216,6 +216,8 @@ export function filterLadderRows(
       candidates,
       ({ row, topics }, typo) =>
         search.label(row.name, typo) ||
+        search.label(row.manual_override?.name, typo) ||
+        search.label(row.display_direction, typo) ||
         search.label(row.source_industry, typo) ||
         topics.some((value) => search.label(value.name, typo)) ||
         [row.code, row.instrument_id, row.reason].some(search.contains),

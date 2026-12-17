@@ -100,12 +100,13 @@ def classify(catalog, point, stocks, industries):
     shared = {}
     groups = {key: Group(name, '涨停原因', {label: set() for label in parts})
               for key, (name, parts) in CHAINS.items()}
+    classified = synthesis.classify_source_reasons({code: stock['reason'] for code, stock in stocks.items()})
     for code, stock in stocks.items():
         reason = stock['reason']
         if not synthesis.has_source_reason(reason):
             missing.add(code)
             continue
-        primary, directions = synthesis.classify_source_reason(reason)
+        primary, directions = classified[code]
         if primary and primary[0] == ROBOT:
             positive.add(code)
         explicit = {tag for _, _, _, labels in directions for tag in labels}

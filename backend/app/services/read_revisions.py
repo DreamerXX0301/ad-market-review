@@ -24,6 +24,11 @@ _ARCHIVES = {
         WHERE trade_date=:day ORDER BY stage''',
     'node_topics': '''SELECT instrument_id,revision FROM market_node_topic_override
         WHERE trade_date=:day ORDER BY instrument_id''',
+    # A change to the last edited session may affect the next session's display.
+    # The ladder itself always requires the actual immediately preceding trading day.
+    'prior_node_topics': '''SELECT trade_date,instrument_id,revision FROM market_node_topic_override
+        WHERE trade_date=(SELECT max(trade_date) FROM market_node_topic_override WHERE trade_date<:day)
+        ORDER BY instrument_id''',
 }
 
 

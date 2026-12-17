@@ -12,7 +12,7 @@ export default function ThemeSummary({
   open: () => void;
 }) {
   const current = boundThemes(data, point);
-  const top = current?.items[0];
+  const top = current?.display_items?.[0] ?? current?.items[0];
   if (!current) return null;
   return (
     <button type="button" className="review-theme-link" onClick={open}>

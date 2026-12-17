@@ -95,13 +95,17 @@
 
 ### 逐日题材调整
 
-`GET /market/ladder/topic-adjustments?date=YYYY-MM-DD` 返回所选日可核验的收盘涨停样本和可选题材。`stocks[]` 包含股票代码、名称、板高、来源原因、自动方向、`mainboard/in_scope` 和可空的 `override`。`topics[]` 每项含 `topic_id/name/kind`。仍留存但已离开当前核验范围的调整可恢复自动归类。
+`GET /market/ladder/topic-adjustments?date=YYYY-MM-DD` 返回所选日可核验的收盘涨停样本和可选题材。`stocks[]` 包含股票代码、名称、板高、来源原因、自动方向、`mainboard/in_scope` 和可空的 `override`、`effective_override`。前者仅为当天可编辑记录，后者为收盘证据核验后的实际展示归属。只有沿用时，当天 `override=null`，新建覆盖仍提交 `expected_revision=null`，不能用前日版本撤销当天记录。`topics[]` 每项含 `topic_id/name/kind`。仍留存但已离开当前核验范围的调整可恢复自动归类。
 
 `POST /market/ladder/topic-adjustments` 严格接收 `date/instrument_id/topic_id/name/kind/expected_revision`。选择已有项时提交真实 `topic_id`，`name/kind` 传空值。自定义项用 `topic_id=null` 和有效名称及类型 `concept|industry`。恢复时三项均为 `null`。新调整用 `expected_revision=null`，已有项的更新或恢复需提供该行当前 `revision`。版本冲突返回 409。成功返回 `date/instrument_id/override`，`override` 为 `topic_id/name/kind/revision` 或空值。
 
-匿名浏览实例设置 `SHIXU_TOPIC_ADJUSTMENTS_ENABLED=0` 后，编辑器的读取与保存入口返回 403。涨停梯队与节点回放返回 `topic_adjustments_enabled=false`，界面据此隐藏调整操作。
+匿名浏览实例设置 `SHIXU_TOPIC_ADJUSTMENTS_ENABLED=0` 后，编辑器的读取与保存入口返回 403。涨停梯队与节点回放返回 `topic_adjustments_enabled=false`，界面仅在明确启用时显示调整操作。此开关不隐藏已有标注。梯队、当日主线、节点回放及收盘复盘的 `display_items` 仍可见展示名单、原始原因、手工家数和归属。匿名 `manual_override` 仅含 `topic_id/name/kind/source_date/effective_date/inherited/read_only=true`，不返回行版本或实际录入时间。匿名与完整展示的缓存凭据分开。
 
-同一日期和股票只保存一项调整，当日主线和节点回放共用。节点回放只应用节点日调整，前日锚点保留原归因。受影响的节点日个股归因标明 `basis=manual`，保留 `automatic/manual_override` 和来源原因。题材行可附 `manual_count`，对应成分可附 `manual_override`，人工组允许单只股票。普通主板范围及板高核验继续使用原规则。两个页面的派生缓存和预读证据绑定对应交易日人工调整版本；`/tasks/activity` 在 `read_revisions.dates[date].node_topics` 提供小回执。调整只写独立业务表，不改变历史来源行情、全局题材成员或策略规则。
+`market_node_topic_override` 仍以交易日和证券为唯一键。人机界面的收盘梯队、节点回放和复盘台共用展示规则。
+
+- 所选日记录优先。只查所选日和严格前一交易日的记录。前日记录须同股、两日均有已核实收盘涨停、板高为正整数且今日恰好多一板，才沿用一日。断板、跳板、前日价格或板高缺失、未证实相邻日时不沿用。不生成次日记录。撤销当日记录后可重新沿用前日记录，撤销前日记录会停止其沿用。原始记录已离开核验范围时，只允许撤销。
+- 完整本地实例的人工展示项保留 `topic_id/name/kind/revision`，另给出 `source_date`（手工指定的交易日）、`recorded_at_ms`（该版本实际写入时间）、`effective_date`（本次展示日）和布尔 `inherited`。补录只从写入后影响相应日期的回看，不能据此声称原快照时已知。梯队的 `items/rebound_items/twenty_cm_items` 与主线组成员可附 `manual_override`。失败、待核样本不推算归类。节点回放的前日锚点保留原归因。受影响的节点日个股归因标明 `basis=manual`，保留 `automatic/manual_override` 和来源原因。题材行可附 `manual_count`，对应成分可附 `manual_override`，人工组允许单只股票。普通主板范围及板高核验继续使用原规则。派生缓存绑定本次候选记录。预读使用 `/tasks/activity` 的 `read_revisions.dates[date].node_topics` 和 `prior_node_topics`。后者仅反映最近较早一日的编辑版本，用于失效提示，不能代替交易日历。保存后刷新梯队、编辑器、节点和收盘复盘的当前及后续展示，不刷新更早的日期。
+- 仅在展示投影中应用沿用项。原标签与快照、历史成分、`topics/theme_counts`、前日锚点、策略及冻结评价保持原证据。受来源限制的节点读取及既有 AI 读取不引入沿用记录。
 
 ### 盘面浏览缓存与分层读取
 
@@ -127,19 +131,21 @@
 
 `GET /market/mainlines?date=&known_at_ms?` 与 `GET /market/mainlines/history?date=&instrument_id=&limit=&offset=` 读取独立的逐日手工主线审计；不改变 `ladder` 的行业、概念和原始来源原因。它们只读SQLite，date是合法ISO审计日期，即使当前行情目录已滚动也可读旧记录；无记录为空，不由当前概念补全。列表total是有修订的证券数，含撤销，不是涨停家数；这些接口仅保留既有手工数据的兼容读取，当前自动主线页面不消费该结果。写入、更正、撤销、来源转述/用户判断/待核验/冲突以及真实记录时间契约见[Workspace API：当日主线](workspace-api.md#当日主线归因手工证据-v01)。
 
-`GET /market/ladder?date=` 返回只读 `system_mainlines`，自动页面不读取手工审计。版本 `algorithm_version=source-reason-directions-v4`、`source_kind=local_source_synthesis`，包含 `state=candidate|unavailable/date/snapshot_id/groups/other_groups/related_groups/individual_cues/missing_reason/coverage/reason/notice`。只复用本次已读同日确认收盘涨停行、唯一有效原始收盘与正成交量、绑定收盘事件证据；日期、行情代际、证券身份、原价、冲突或重复不一致时拒绝纳入，不以池价代替缺失报价。收盘梯队缓存键包含算法版本。
+`GET /market/ladder?date=` 返回只读 `system_mainlines`，自动页面不读取手工审计。版本 `algorithm_version=source-reason-directions-v5`、`source_kind=local_source_synthesis`，包含 `state=candidate|unavailable/date/snapshot_id/groups/other_groups/related_groups/individual_cues/missing_reason/coverage/reason/notice`。只复用本次已读同日确认收盘涨停行、唯一有效原始收盘与正成交量、绑定收盘事件证据；日期、行情代际、证券身份、原价、冲突或重复不一致时拒绝纳入，不以池价代替缺失报价。收盘梯队缓存键包含算法版本。
 
 四个自动分区分别为重点方向`groups`、其他共同方向/事件组`other_groups`、未成组但有原文的`individual_cues`、真正空或占位原因的`missing_reason`。每只证券仅占一个分类位置，四个分区去重家数之和等于`coverage.confirmed_sample_count`。`coverage`保留`examined_row_count/eligible_reason_count/rejected_row_count/source_pool_complete/market_complete=false`，并分别给出`focus_count/other_count/individual_count/missing_reason_count`；拒绝行不伪造为缺原因证券，也不声称样本等于全市场。
 
 来源原因按半角/全角加号拆分、trim并按原文顺序去重。明确含机器人、具身智能的正向标签可归“机器人相关”；只有物理AI或否认、不涉及等反向描述不强归。剩余股票的主归类用首个明确来源标签。有限的冰雪、煤炭、短剧漫剧、航空航天、AI 应用、PCB、光伏、零售和业绩标签归入对应家族，明确写出的“字辈”归入各自字辈，其余保留原标签。例如印制电路板归 PCB，光伏 BIPV 归光伏，覆铜板原文独立保留。
 
-`related_groups` 是独立的来源关联，读取原文中各位置的明确标签。至少两只确认样本共享明确家族或同一原标签才展示，最多 24 组，优先保留明确家族、字辈及原文明确写出的“商业航天”。航材、卫星等已列标签可归“航空航天”，只有原文写明“商业航天”才能计入单独的商业航天关联。业绩、股权及通用所有制等背景词不生成重复标签关联。每组按证券去重，同一证券可跨组，同键关联须覆盖原组全部成员且增加至少一只。关联不计入四个主分区的统计。匹配标签、原始原因和日期照原值返回，归类不从公司名、当前目录或后续行情推断历史。
+同一批已核样本内，整条标签满足 `([A-Za-z][A-Za-z0-9]{2,29})拟IPO` 且另有区分大小写、标识完全相同的正向「标识概念」标签时，可按 `same-day-ipo-concept-v1` 归入对应概念。只采用该日证据，否认、冲突和含混叙述不作桥接。原文和实际命中词不改。同一证券同组多个标签合并为一项。没有对应标签时不猜测。手工选择保留原有身份，自定义概念仅可与同名且唯一的来源方向合并展示。行业、不同归档代码及同名异源成员表各自保留。
+
+`related_groups` 是独立的来源关联，读取原文中各位置的明确标签。至少两只确认样本、存在实际来源标签且有额外关联股才展示，最多 24 组，优先保留明确家族、字辈及原文明确写出的“商业航天”。航材、卫星等已列标签可归“航空航天”，只有原文写明“商业航天”才能计入单独的商业航天关联。业绩、股权及通用所有制等背景词不生成重复标签关联。每组按证券去重，同一证券可跨组，同键关联须覆盖原组全部成员且增加至少一只。关联不计入四个主分区的统计。同键手工成员在主归类和关联名单中均仅列一次，关联展示须对应相同的主归类键及手工版本。手工项不制造来源命中，`matched_tags=[]`。匹配标签、原始原因和日期照原值返回，归类不从公司名、当前目录或后续行情推断历史。
 
 方向至少3只才可进重点，按家数降序、已核验最高板高降序、有效首封时间及名称稳定排序，最多3组，不硬凑。其余至少2只的共同方向及事件组进入`other_groups`，事件不进入重点。单例、长叙述及标签保护上限进入`individual_cues`，不能把它们误称来源未提供原因；真正空或占位原因才进入`missing_reason`。原文保护界限不影响原价/收盘事件核验。
 
 组结构为`key/name/kind=direction|catalyst/grouping_rule/labels/count/max_known_height/high_stock_ids/members`。`labels`是组内实际命中的原文标签去重汇总，高度未知为null，高标不认证龙头。所有成员统一包含`instrument_id/source_reason/matched_tag/matched_tags/source/source_ref/closing_pool_refs`；`matched_tags`为此次规则实际命中的原文标签、按原文顺序去重，`matched_tag`为第一项或无命中时空值，不将族名冒充原文。`source_ref`绑定`date/snapshot_id/endpoint=/api/v1/market/ladder/field_path=items[instrument_id="…"].reason`；原因提供方缺据则`source=null`，不拿报价/封板详情来源代填。`closing_pool_refs`只保留收盘事件来源、路径及有据原始SHA，固定`purpose=closing_event_only`，不独立证明原因。
 
-前端验证同日同代、完整ID、原文/标签绑定、四个主分区去重及家数，再单独验证来源关联。方向表同键使用较完整的名单并明确标为来源关联，按实际展示家数降序，家数相同再按已核验最高板高排序。下方仅展示未出现在任何可见方向名单的独立来源线索。全局高标独立从全部同日确认样本的`board_presentation.height`核验。正文展示方向、样本和原始原因，技术定位和SHA保留在API。既有SQLite手工记录及兼容API独立保留，旧修订不参与自动页面分类。系统仅使用本地已留存材料，不创建任务或迁移。
+前端验证同日同代、完整ID、原文/标签绑定、四个主分区去重及家数，再单独验证来源关联。方向表同键使用较完整的名单并明确标为来源关联，按实际展示家数降序，家数相同再按已核验最高板高排序。下方仅展示未出现在任何可见方向名单的独立来源线索。全局高标独立从全部同日确认样本的`board_presentation.height`核验。正文展示方向、样本和原始原因，技术定位和SHA保留在API。既有SQLite手工记录及兼容API独立保留，旧修订不参与自动页面分类。点概念或行业名称时通过 `/market/topic-members` 读取所选日成员，绑定日期、行情代际、来源标识、类别和成员采集日。点归类名称只看本组可核涨停股，两种名单互不替代。系统仅使用本地已留存材料，不创建任务或迁移。
 
 `gainers` 的检索/排序对完整候选集合执行后再分页，null 升降序都最后；年内次数下界不参与精确次数排序。`flow` 的近若干日是跨日趋势，不是全天盘中资金时序，也不推断机构真实决策。
 

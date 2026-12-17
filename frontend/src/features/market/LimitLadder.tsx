@@ -26,6 +26,11 @@ import {
 import MarketDataCoverage from "./MarketDataCoverage";
 import TopicMembersDialog from "./TopicMembersDialog";
 import DailyMainlines from "./DailyMainlines";
+import {
+  placementLabel,
+  placementTime,
+  validManualOverride,
+} from "./dailyMainlinePresentation";
 import NodeReplay from "./NodeReplay";
 import { CurrencyCell } from "./MarketTable";
 import CopyStockCode from "../../components/CopyStockCode";
@@ -172,6 +177,18 @@ function LadderStockCard({
         />
       </div>
       <div className="ladder-stock-topics">
+        {!failed &&
+          validManualOverride(row.manual_override, observationDate) && (
+            <div className="ladder-attribution-row">
+              <span className="ladder-attribution-label">展示归属</span>
+              <span
+                className="ladder-source-reason"
+                title={placementTime(row.manual_override)}
+              >
+                {placementLabel(row.manual_override)}
+              </span>
+            </div>
+          )}
         <div className="ladder-attribution-row">
           <span className="ladder-attribution-label">行业</span>
           <div className="ladder-attribution-values">
@@ -397,6 +414,8 @@ export default function LimitLadder({
   const [query, setQuery] = useState("");
   const [selectedTopic, setSelectedTopic] = useState<LadderTopic | null>(null);
   const [memberTopic, setMemberTopic] = useState<Row | null>(null);
+  const members = (topic: Row) =>
+    setMemberTopic({ ...topic, date, ladder_snapshot_id: data?.snapshot_id });
   const [rawTopicsOpen, setRawTopicsOpen] = useState(false);
   const [sort, setSort] = useState<MarketSort>({
     key: "first_limit_time",
@@ -812,25 +831,38 @@ export default function LimitLadder({
                     </div>
                     <div className="ladder-concept-count-chips">
                       {visibleConcepts.slice(0, 20).map((group) => (
-                        <button
+                        <span
                           key={group.topic.key}
                           className={
                             selectedTopic?.key === group.topic.key
-                              ? "selected"
-                              : ""
+                              ? "ladder-concept-chip selected"
+                              : "ladder-concept-chip"
                           }
-                          aria-pressed={selectedTopic?.key === group.topic.key}
                           title={
                             group.theme.reason ||
                             "所选日已留存成员关联，不代表涨停主因"
                           }
-                          onClick={() => {
-                            onTopic(group.topic);
-                          }}
                         >
-                          <span>{group.topic.name}</span>
-                          <strong>{group.countLabel}</strong>
-                        </button>
+                          <button
+                            type="button"
+                            className="ladder-member-name"
+                            aria-haspopup="dialog"
+                            onClick={() => members(group.theme)}
+                          >
+                            {group.topic.name}
+                          </button>
+                          <button
+                            type="button"
+                            className="ladder-panel-filter"
+                            aria-label={"筛选" + group.topic.name + "涨停股"}
+                            aria-pressed={
+                              selectedTopic?.key === group.topic.key
+                            }
+                            onClick={() => onTopic(group.topic)}
+                          >
+                            <strong>{group.countLabel}</strong>
+                          </button>
+                        </span>
                       ))}
                     </div>
                   </nav>
@@ -845,9 +877,9 @@ export default function LimitLadder({
                         <header className="ladder-theme-rail">
                           {group.topic ? (
                             <button
-                              onClick={() => onTopic(group.topic!)}
-                              aria-pressed={
-                                selectedTopic?.key === group.topic.key
+                              aria-haspopup="dialog"
+                              onClick={() =>
+                                members(group.theme || group.topic!)
                               }
                             >
                               {group.topic.name}
@@ -866,10 +898,15 @@ export default function LimitLadder({
                               group.theme.member_lookup) && (
                               <button
                                 className="ladder-member-button"
-                                onClick={() => setMemberTopic(group.theme)}
+                                aria-pressed={
+                                  selectedTopic?.key === group.topic?.key
+                                }
+                                onClick={() =>
+                                  group.topic && onTopic(group.topic)
+                                }
                               >
                                 <Users size={11} />
-                                成分股
+                                筛选涨停
                               </button>
                             )}
                         </header>
@@ -896,7 +933,7 @@ export default function LimitLadder({
                 rows={main}
                 query={query}
                 searchNames={searchNames}
-                adjustmentsEnabled={data?.topic_adjustments_enabled !== false}
+                adjustmentsEnabled={data?.topic_adjustments_enabled === true}
                 onStock={onStock}
                 snapshotId={data?.snapshot_id}
                 systemFocus={data?.system_mainlines}
@@ -1002,20 +1039,31 @@ export default function LimitLadder({
                                 key={topic?.key || index}
                                 className={`ladder-theme-card ${topic?.key === selectedTopic?.key ? "active" : ""}`}
                               >
-                                <button
-                                  className="ladder-theme-select"
-                                  onClick={() => topic && onTopic(topic)}
-                                  aria-pressed={
-                                    topic?.key === selectedTopic?.key
-                                  }
-                                  title={
-                                    theme.reason ||
-                                    "当日可核验题材成员中的涨停家数"
-                                  }
-                                >
-                                  <span>{theme.name}</span>
-                                  <strong>{themeCountText(theme)}</strong>
-                                </button>
+                                <span className="ladder-theme-select">
+                                  <button
+                                    type="button"
+                                    className="ladder-member-name"
+                                    aria-haspopup="dialog"
+                                    onClick={() => members(theme)}
+                                  >
+                                    {theme.name}
+                                  </button>
+                                  <button
+                                    type="button"
+                                    className="ladder-panel-filter"
+                                    aria-label={"筛选" + theme.name + "涨停股"}
+                                    onClick={() => topic && onTopic(topic)}
+                                    aria-pressed={
+                                      topic?.key === selectedTopic?.key
+                                    }
+                                    title={
+                                      theme.reason ||
+                                      "当日可核验题材成员中的涨停家数"
+                                    }
+                                  >
+                                    <strong>{themeCountText(theme)}</strong>
+                                  </button>
+                                </span>
                                 <div>
                                   <span>
                                     首封 {theme.first_limit_time || "—"} · 末封{" "}
@@ -1028,7 +1076,8 @@ export default function LimitLadder({
                                   </span>
                                   {(theme.topic_id || theme.member_lookup) && (
                                     <button
-                                      onClick={() => setMemberTopic(theme)}
+                                      className="ladder-member-name"
+                                      onClick={() => members(theme)}
                                       aria-label={`查看${theme.name}的当日成员`}
                                     >
                                       <Users size={12} />
@@ -1057,15 +1106,16 @@ export default function LimitLadder({
           </details>
         </>
       )}
-      {memberTopic && (
-        <TopicMembersDialog
-          topic={memberTopic}
-          date={date}
-          latestDate={latestDate}
-          onClose={() => setMemberTopic(null)}
-          onStock={onStock}
-        />
-      )}
+      {memberTopic &&
+        memberTopic.date === date &&
+        memberTopic.ladder_snapshot_id === data?.snapshot_id && (
+          <TopicMembersDialog
+            topic={memberTopic}
+            date={date}
+            onClose={() => setMemberTopic(null)}
+            onStock={onStock}
+          />
+        )}
     </IntradayPageNavigation>
   );
 }

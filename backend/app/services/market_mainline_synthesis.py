@@ -11,7 +11,7 @@ from datetime import date as calendar_date
 import math
 import re
 
-ALGORITHM_VERSION = 'source-reason-directions-v4'
+ALGORITHM_VERSION = 'source-reason-directions-v5'
 MAX_GROUPS = 3
 MAX_RELATED_GROUPS = 24
 MIN_MEMBERS = 2
@@ -42,6 +42,8 @@ _DIRECTION_FAMILIES = (
 )
 _FAMILY_TAGS = {tag for _, _, tags, _ in _DIRECTION_FAMILIES for tag in tags}
 _WORD_FAMILY = re.compile(r'[“"「『]?([\u3400-\u9fff])[”"」』]?字辈')
+_IPO_TAG = re.compile(r'([A-Za-z][A-Za-z0-9]{2,29})拟IPO')
+_IPO_RULE = 'same-day-ipo-concept-v1'
 _BACKGROUND = re.compile(r'^(?:.{0,8}国资(?:控股|入主)?|国企(?:控股|改革)?|.{1,5}国企|央企|次新股|'
                          r'回购(?:注销)?|股权(?:转让|受让)|重组|三季报|半年报|三季度|年报|业绩|净利润|毛利率)')
 _NONPOSITIVE = re.compile(r'不涉及|未涉及|尚未|尚不|未曾|从未|不从事|未从事|未布局|不布局|'
@@ -60,6 +62,7 @@ _NONPOSITIVE = re.compile(r'不涉及|未涉及|尚未|尚不|未曾|从未|不�
                           r'AI(?:应用|设计|营销|航检|漫剧|短剧|动画短剧))', re.IGNORECASE)
 _NARRATIVE = re.compile(r'[，,、。；;：:！？!?]|公司|表示|回应|声称|收入|占比|主要从事|但尚|并未')
 NOTICE = ('仅按本地同日已确认收盘涨停样本的来源原因自动归类；机器人相关采用有限正向标签家族，'
+          '完整英文标识的拟IPO标签仅在同日另有同标识概念标签时合并。'
           '其他主归类按首个明确来源标签或有限家族归类，不使用目录或证券名称补原因。'
           '重点方向最多三个且不硬凑，其他方向、事件催化、个股线索与来源空缺分别保留。'
           '每股仅一个主归类；来源关联可查看同一股票的多条标签，不重复计入主归类总数。'
@@ -166,6 +169,48 @@ def classify_source_reason(reason):
     tags = _tags(reason)
     directions = list(_source_directions(tags))
     return _classification(tags, directions), directions
+
+
+def classify_source_reasons(reasons):
+    """Resolve literal event aliases within one verified cohort, never across dates."""
+    classified = {code: classify_source_reason(reason) for code, reason in reasons.items()}
+    concepts = {name for _, directions in classified.values() for key, name, _, _ in directions
+                if key.startswith('exact:') and name.endswith('概念')}
+    for code, (primary, directions) in classified.items():
+        aliases = {}
+        for key, name, _, _ in directions:
+            match = _IPO_TAG.fullmatch(name)
+            if not match or match[1] + '概念' not in concepts:
+                continue
+            if any(not _explicit_label(tag) and match[1] in tag for tag in _tags(reasons[code])):
+                continue
+            aliases[key] = match[1] + '概念'
+        if not aliases:
+            continue
+        merged = {}
+        for key, name, rule, tags in directions:
+            if key in aliases:
+                name = aliases[key]
+                key = 'exact:' + name
+                rule = _IPO_RULE
+            if key not in merged:
+                merged[key] = (key, name, rule, [])
+            merged[key][3].extend(tags)
+        if primary and primary[0] in aliases:
+            name = aliases[primary[0]]
+            primary = ('exact:' + name, name, 'direction', _IPO_RULE, primary[4])
+        classified[code] = primary, list(merged.values())
+    return classified
+
+
+def placement_key(placement, directions):
+    """Only a unique, identically named reason can absorb a custom concept."""
+    topic_id = placement['topic_id']
+    if topic_id.startswith('manual:') and placement['kind'] == 'concept':
+        matches = {key for key, name in directions if name == placement['name']}
+        if len(matches) == 1:
+            return next(iter(matches))
+    return topic_id.removeprefix('reason:')
 
 
 def _first_time(value):
@@ -317,20 +362,25 @@ def build_system_mainlines(rows, *, day, snapshot_id, coverage=None, quotes=None
     relations = defaultdict(list)
     relation_names = {}
     classifications = {}
+    automatic = classify_source_reasons({symbol: item['row'].get('reason') for symbol, item in eligible.items()})
+    directions = {(key, name) for _, matches in automatic.values() for key, name, *_ in matches}
+    directions.update(primary[:2] for primary, _ in automatic.values() if primary and primary[2] == 'direction')
     for symbol in sorted(eligible, key=order_member):
         item = eligible[symbol]
         reason = item['row'].get('reason')
         if override := overrides.get(symbol):
-            key = override['topic_id'].removeprefix('reason:')
+            key = placement_key(override, directions)
             classifications[symbol] = (key, override['name'], 'direction', 'manual-placement-v1', [])
             buckets[key].append(symbol)
+            relations[key].append((symbol, []))
             continue
         if not has_source_reason(reason):
             result['missing_reason'].append(member(symbol, []))
             continue
-        classification, source_directions = classify_source_reason(reason)
+        classification, source_directions = automatic[symbol]
         for key, name, rule, matches in source_directions:
-            relation_names[key] = (name, rule)
+            if key not in relation_names or rule == _IPO_RULE:
+                relation_names[key] = (name, rule)
             relations[key].append((symbol, matches))
         if classification is None:
             result['individual_cues'].append(member(symbol, []))
@@ -344,6 +394,8 @@ def build_system_mainlines(rows, *, day, snapshot_id, coverage=None, quotes=None
             result['individual_cues'].append(member(symbol, classifications[symbol][4]))
             continue
         key, name, kind, rule, _ = classifications[next((symbol for symbol in symbols if symbol not in overrides), symbols[0])]
+        if any(classifications[symbol][3] == _IPO_RULE for symbol in symbols):
+            rule = _IPO_RULE
         groups.append(make_group(key, name, kind, rule, [(symbol, classifications[symbol][4]) for symbol in symbols]))
 
     def order_group(group):
@@ -355,10 +407,9 @@ def build_system_mainlines(rows, *, day, snapshot_id, coverage=None, quotes=None
                         and group['count'] >= MIN_FOCUS_MEMBERS][:MAX_GROUPS]
     focus_keys = {group['key'] for group in result['groups']}
     result['other_groups'] = [group for group in groups if group['key'] not in focus_keys]
-    primary_ids = {group['key']: {item['instrument_id'] for item in group['members']
-                                  if item['instrument_id'] not in overrides} for group in groups}
+    primary_ids = {group['key']: {item['instrument_id'] for item in group['members']} for group in groups}
     related = [make_group(key, relation_names[key][0], 'direction', relation_names[key][1], matches)
-               for key, matches in relations.items() if len(matches) >= MIN_MEMBERS
+               for key, matches in relations.items() if len(matches) >= MIN_MEMBERS and key in relation_names
                and primary_ids.get(key, set()) < {symbol for symbol, _ in matches}]
     related.sort(key=lambda group: (group['key'].startswith('exact:') and group['key'] != 'exact:商业航天',
                                     order_group(group)))
@@ -374,7 +425,7 @@ def build_system_mainlines(rows, *, day, snapshot_id, coverage=None, quotes=None
                               rejected_row_count=len(source_rows) - len(eligible))
     if overrides:
         result['coverage']['manual_count'] = len(overrides)
-        result['notice'] += ' 人工归类仅作用于指定交易日的展示，保留来源原因原文。'
+        result['notice'] += ' 手工归类与连板沿用仅调整当前展示，保留来源原文，不改成分及已冻结的判断。'
     reasons = []
     if coverage.get('complete') is not True or coverage.get('source_pool_complete') is not True:
         reasons.append('来源池或逐股报价覆盖不完整，仅整理已返回且可核验的本地样本，不代表全市场')

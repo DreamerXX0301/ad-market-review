@@ -11,6 +11,7 @@ import {
   ladderFields,
   ladderHeads,
   orderLadder,
+  placementDirections,
 } from "./DeskLadderModel";
 import type { TableOrder } from "./tableOrder";
 import { ArrowDownUp, ArrowUpRight, Pencil, RefreshCw } from "lucide-react";
@@ -45,6 +46,7 @@ import {
   type LadderActions,
 } from "./DeskLadderEvidence";
 import DeskLadderMainlines from "./DeskLadderMainlines";
+import LadderSamples from "./LadderSamples";
 import DeskDayClass from "./DeskDayClass";
 import {
   Change,
@@ -118,7 +120,12 @@ export default function DeskLadder({
   const [events, showEvents] = useState(false),
     [stock, inspect] = useState<Row | null>(null);
   const [stockNavigation, setStockNavigation] = useState<StockNavigation>();
-  const [members, browse] = useState<Row | null>(null);
+  const [members, browse] = useState<{
+    key: string;
+    date: string;
+    snapshot: string;
+  } | null>(null);
+  const [directionKind, setDirectionKind] = useState("concept");
   const [header, sortHeader] = useState<TableOrder>();
   const listing = useRef<HTMLElement>(null);
   const [adjust, assign] = useState<string | null>(null),
@@ -143,7 +150,7 @@ export default function DeskLadder({
     : view === "height" || view === "theme" || isMainline
       ? null
       : view;
-  const main = useMemo(
+  const confirmed = useMemo(
     () =>
       current
         ? confirmedStocks(
@@ -155,21 +162,39 @@ export default function DeskLadder({
         : [],
     [current, date],
   );
+  const placements = useMemo(
+    () => (current ? placementDirections(confirmed, current, date) : []),
+    [confirmed, current, date],
+  );
+  const main = useMemo(() => {
+    const assigned = new Map(
+      placements.flatMap((d) =>
+        d.items.map((r) => [r.instrument_id, r] as const),
+      ),
+    );
+    return confirmed.map((r) => assigned.get(r.instrument_id) ?? r);
+  }, [placements, confirmed]);
   const directions = useMemo(
-    () =>
-      ladderDirections(
+    () => [
+      ...ladderDirections(
         main,
         list(current?.theme_counts),
         date,
         current?.snapshot_id,
       ),
-    [main, current, date],
+      ...placements,
+    ],
+    [main, current, date, placements],
   );
   const index = useMemo(
     () => new Map(directions.map((d) => [d.topic.key, d])),
     [directions],
   );
   const active = byTopic ? index.get(byTopic) : undefined;
+  const opened =
+    members?.date === date && members.snapshot === current?.snapshot_id
+      ? index.get(members.key)
+      : undefined;
   const watch = useWatchlistMembership(!!main.length);
   const fields = ladderFields(
     watch.loaded && !watch.error ? watch.ids : undefined,
@@ -253,6 +278,7 @@ export default function DeskLadder({
     if (panel || isMainline) close();
     inspect(null);
     reset();
+    if (t.kind) setDirectionKind(t.kind);
     filterTopic(t.key === byTopic && !stock ? null : t.key);
     // Keep one-click results in reach when choosing a chip at the bottom of a page.
     requestAnimationFrame(() => {
@@ -279,7 +305,8 @@ export default function DeskLadder({
       setStockNavigation(navigation);
     },
     directions: index,
-    members: browse,
+    members: (topic) =>
+      browse({ key: topic.key, date, snapshot: current.snapshot_id }),
     adjust: assign,
     select: pick,
     selectTag: pickTag,
@@ -291,12 +318,13 @@ export default function DeskLadder({
   const topIds = new Map<string, string>(
     overrides.map((r) => [r.instrument_id, r.manual_override.name]),
   );
-  for (const n of Object.values(notes)) topIds.set(n.id, n.name);
   const actions: Parameters<typeof Paths<Tab | "dayClass">>[0]["items"] = [
     ["theme", view === "theme" ? "精简关联" : "概念关联"],
     ["mainlines", isMainline ? "返回梯队" : "当日主线"],
     ...tabs.slice(2),
-    ["dayClass", "当日归类", <Pencil size={14} />],
+    ...(eligible
+      ? [["dayClass", "当日归类", <Pencil size={14} />] as const]
+      : []),
   ];
   return (
     <>
@@ -306,7 +334,7 @@ export default function DeskLadder({
           sub={
             isMainline
               ? "选择当日主线，看板高、封板时间与涨停记录原文。"
-              : "点行业或概念看关联个股和触板结果，点表头比较涨幅、价格和成交额。"
+              : "点方向名称看个股，点同一行其余区域筛选涨停。行业和概念按指定日成员归档展示。"
           }
         >
           <a className="link ink" href={marketPageLink("gainers", date)}>
@@ -362,7 +390,7 @@ export default function DeskLadder({
           />
           {eligible && !!topIds.size && (
             <div className="wrap">
-              <b>本次人工归类</b>
+              <b>手工归类与沿用</b>
               {Array.from(topIds, ([id, name]) => (
                 <button
                   key={id}
@@ -389,6 +417,11 @@ export default function DeskLadder({
             <div className="ladder-grid">
               <aside className="ladder-rail">
                 <LadderDirections
+                  kind={directionKind}
+                  changeKind={(kind) => {
+                    setDirectionKind(kind);
+                    if (byTopic) reset();
+                  }}
                   actions={a}
                   directions={directions}
                   active={active}
@@ -669,7 +702,13 @@ export default function DeskLadder({
           escapeUnderStock
         >
           <div className="modal-body ui-view">
-            <BoardEvidence row={stock} actions={a} />
+            <BoardEvidence
+              row={
+                main.find((r) => r.instrument_id === stock.instrument_id) ??
+                stock
+              }
+              actions={a}
+            />
             <DialogFoot
               label="个股详情"
               close={() =>
@@ -700,40 +739,42 @@ export default function DeskLadder({
           </div>
         </Modal>
       )}
-      {members && (
-        <TopicMembersDialog
-          date={date}
-          topic={members}
-          latestDate={latestDate}
-          onStock={onStock}
-          onClose={() => browse(null)}
-        />
-      )}
-      {adjust !== null &&
-        (eligible ? (
-          <DeskDayClass
+      {opened &&
+        (opened.topic.kind === "placement" ? (
+          <LadderSamples
+            name={opened.topic.name}
+            scope={opened.topic.key}
+            rows={opened.items}
             date={date}
-            initialStock={adjust}
-            close={() => assign(null)}
-            notes={notes}
-            saved={(id, draft) => {
-              remember((prev) => {
-                const next = { ...prev };
-                if (draft) next[id] = draft;
-                else delete next[id];
-                return next;
-              });
-              onReload();
-            }}
+            complete={complete}
+            onStock={onStock}
+            close={() => browse(null)}
           />
         ) : (
-          <Modal title="当日归类" onClose={() => assign(null)}>
-            <div className="modal-body ui-view">
-              <Note>此实例未启用手工归类。当日来源仍可在板型证据中核对。</Note>
-              <DialogFoot close={() => assign(null)} />
-            </div>
-          </Modal>
+          <TopicMembersDialog
+            date={date}
+            topic={{ ...opened.topic, ladder_snapshot_id: current.snapshot_id }}
+            onStock={onStock}
+            onClose={() => browse(null)}
+          />
         ))}
+      {eligible && adjust !== null && (
+        <DeskDayClass
+          date={date}
+          initialStock={adjust}
+          close={() => assign(null)}
+          notes={notes}
+          saved={(id, draft) => {
+            remember((prev) => {
+              const next = { ...prev };
+              if (draft) next[id] = draft;
+              else delete next[id];
+              return next;
+            });
+            onReload();
+          }}
+        />
+      )}
     </>
   );
 }

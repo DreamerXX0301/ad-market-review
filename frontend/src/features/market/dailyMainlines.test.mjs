@@ -42,6 +42,7 @@ const boardComponent = encode(
     .replace(/^import ["'][^"']+\.css["'];?$/gm, ""),
 );
 const ui = encode(`import {jsx} from ${JSON.stringify(runtime)};
+export const Modal=({children})=>jsx('div',{children});
 export const Empty=({title,description})=>jsx('div',{className:'test-empty',children:[title,description]});
 export const ErrorBox=({message,retry})=>jsx('div',{role:'alert',children:[message,retry?jsx('button',{onClick:retry,children:'重试'},'retry'):null]});
 export const Loading=()=>jsx('div',{role:'status',children:'加载中'});`);
@@ -607,6 +608,57 @@ assert.match(merged, /6 只 · 来源关联 · 手工 1 只/);
 assert.match(merged, /合成海洋王/);
 assert.match(merged, /合成线索戊/);
 assert.match(merged, /独立词戊/);
+
+// New replies include manual placements in the displayed related list.
+// Older replies above still require the explicit join by instrument.
+const inherited = structuredClone(mergeManual);
+inherited.algorithm_version = "source-reason-directions-v5";
+const carried = inherited.groups[0].members.at(-1);
+Object.assign(carried.manual_override, {
+  recorded_at_ms: Date.parse("2025-12-26T18:09:30+08:00"),
+  source_date: "2025-12-26",
+  effective_date: inherited.date,
+  inherited: true,
+});
+inherited.related_groups[0].members.push(structuredClone(carried));
+inherited.related_groups[0].count++;
+inherited.related_groups[0].manual_count = 1;
+const newHtml = render({ rows: relatedRows, systemFocus: inherited });
+const joined = elementByClass(newHtml, "daily-mainline-focus");
+assert.match(joined, /6 只 · 来源关联 · 手工 1 只/);
+assert.match(joined, /连板沿用 · 机器人相关/);
+assert.match(joined, /2025-12-26 18:09:30/);
+assert.equal((joined.match(/>合成线索戊<\/button>/g) || []).length, 1);
+const publicReply = structuredClone(inherited);
+for (const group of [publicReply.groups[0], publicReply.related_groups[0]]) {
+  const label = group.members.at(-1).manual_override;
+  delete label.revision;
+  delete label.recorded_at_ms;
+  label.read_only = true;
+}
+const publicMainline = () =>
+  render({
+    rows: relatedRows,
+    systemFocus: publicReply,
+    adjustmentsEnabled: false,
+  });
+assert.match(publicMainline(), /连板沿用 · 机器人相关/);
+assert.match(publicMainline(), /2025-12-26 归类/);
+assert.doesNotMatch(
+  publicMainline(),
+  /手工调整归类|topic-adjustment-edit|录入时间|18:09:30/,
+);
+publicReply.related_groups[0].members.at(-1).manual_override.topic_id =
+  "unrelated";
+assert.match(publicMainline(), /来源暂不可用/);
+const stale = structuredClone(inherited);
+stale.related_groups[0].members.at(-1).manual_override.revision = "other";
+assert.match(render({ rows: relatedRows, systemFocus: stale }), /来源暂不可用/);
+carried.manual_override.effective_date = "2040-01-01";
+assert.match(
+  render({ rows: relatedRows, systemFocus: inherited }),
+  /来源暂不可用/,
+);
 
 const emptyPayload = {
   ...systemFocus,

@@ -13,9 +13,9 @@ from app.services.market_ladder import (
     LADDER_VERSION, _events, complete_ladder_source, guard_ladder_up_state, ladder_action_dates, overlay_closing_events,
 )
 from app.services.market_mainline_synthesis import (
-    ALGORITHM_VERSION as MAINLINE_VERSION, MIN_MEMBERS, classify_source_reason, has_source_reason,
+    ALGORITHM_VERSION as MAINLINE_VERSION, MIN_MEMBERS, classify_source_reasons, has_source_reason, placement_key,
 )
-from app.services.market_node_topics import read_overrides
+from app.services.market_node_topics import effective_placements, read_display_candidates, read_overrides
 from app.services.market_outlook import NORMALIZED_NON_DIRECTION_LABELS, TOPIC_FILTER_VERSION
 from app.services.market_service import context, dated_events
 from app.services.market_supplement import load_supplement_with_fingerprint
@@ -111,7 +111,7 @@ def _archive_fallbacks(topics, candidates):
 def _attributions(day, heights, events, topics):
     source_reasons = {symbol: events[symbol].get('limit_up_reason') for symbol in heights
                       if has_source_reason(events[symbol].get('limit_up_reason'))}
-    classified = {symbol: classify_source_reason(reason) for symbol, reason in source_reasons.items()}
+    classified = classify_source_reasons(source_reasons)
     primary_counts = Counter(primary[0] for primary, _ in classified.values() if primary and primary[2] == 'direction')
     shared = {primary[0]: primary[1] for primary, _ in classified.values()
               if primary and primary[2] == 'direction' and primary_counts[primary[0]] >= MIN_MEMBERS}
@@ -156,6 +156,8 @@ def _attributions(day, heights, events, topics):
 def _manual_placements(day, details, groups, overrides):
     effective = dict(details)
     topics = dict(groups)
+    directions = {(topic['topic_id'].removeprefix('reason:'), topic['name']) for topic in groups.values()
+                  if topic['topic_id'].startswith('reason:')}
     for symbol, placement in overrides.items():
         if symbol not in details or not placement.get('topic_id'):
             continue
@@ -165,6 +167,10 @@ def _manual_placements(day, details, groups, overrides):
                              'manual_override': placement}
         topics[symbol] = {**{key: placement[key] for key in ('topic_id', 'name', 'kind')}, 'basis': 'manual',
                           'observed_date': day, 'members_complete': None}
+        if placement['topic_id'].startswith('manual:'):
+            key = placement_key(placement, directions)
+            if key != placement['topic_id']:
+                topics[symbol]['topic_id'] = 'reason:' + key
     return effective, topics
 
 
@@ -283,7 +289,8 @@ def read_nodes(day, cutoff=None, *, market=None, source_guard=None):
         histories = market.history_for_instruments(candidates, start=days[0], end=days[-1]) if candidates else {}
         source_guard([histories, [master[symbol] for symbol in candidates if symbol in master]])
     options = {'read_connection': market.business_read_connection} if hasattr(market, 'business_read_connection') else {}
-    overrides = read_overrides(day, **options)
+    overrides = (read_display_candidates(day, previous, **options) if source_guard is None
+                 else read_overrides(day, **options))
     source = snapshot_evidence(market, status, reference)
     evidence = ((source, REPLAY_VERSION, LADDER_VERSION, BOARD_VERSION, MAINLINE_VERSION, TOPIC_FILTER_VERSION,
                  cutoff, digest(topics), digest(overrides)) if source else None)
@@ -367,6 +374,7 @@ def _build_nodes(market, result, calendar, days, master, by_code, proof, events,
         return {**result, 'reason': '未找到能核验板高和普通主板涨跌幅制度的样本'}
     old_details, _ = _attributions(previous, old, events[previous], topics.get(previous, ()))
     automatic, auto_topics = _attributions(day, new, events[day], topics.get(day, ()))
+    overrides = effective_placements(overrides, day, previous, new, old)
     new_details, topic_groups = _manual_placements(day, automatic, auto_topics, overrides)
     result['attribution_candidates'] = [{
         'instrument_id': symbol, 'name': _dated_name(symbol, events[day][symbol]) or symbol,

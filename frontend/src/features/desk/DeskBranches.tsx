@@ -5,6 +5,10 @@ import { ArrowRight, ArrowUpRight, CalendarRange } from "lucide-react";
 import { Modal } from "../../components/UI";
 import { amount, integer, num } from "../../lib/format";
 import type { ThemeData } from "../market/ReviewThemes";
+import {
+  placementLabel,
+  placementTime,
+} from "../market/dailyMainlinePresentation";
 import { Change, Fold, Metrics, Note, DialogFoot } from "./Prototype";
 import { stageLabel } from "./navigation";
 
@@ -45,11 +49,32 @@ export default function DeskBranches({
   alternatives?: ReactNode;
 }) {
   const [detail, inspect] = useState<{ stock: Stock; branch?: Branch }>();
-  const r = data?.items.find((t) => t.key === selected) || data?.items[0];
+  const [source, showSource] = useState<string>();
+  const identity = JSON.stringify([
+    data?.point.date,
+    data?.point.slot,
+    data?.point.snapshot_id,
+  ]);
+  const adjusted = source !== identity && !!data?.display_items;
+  const items = adjusted ? data?.display_items : data?.items;
+  const r = items?.find((t) => t.key === selected) || items?.[0];
+  const mode = data?.display_items && (
+    <div className="spread">
+      <strong>{adjusted ? "归类后名单" : "来源归类"}</strong>
+      <button
+        type="button"
+        className="btn small"
+        onClick={() => showSource(adjusted ? identity : undefined)}
+      >
+        {adjusted ? "查看来源归类" : "查看归类后名单"}
+      </button>
+    </div>
+  );
   if (!data || data.state !== "available" || !r)
     return (
       <div className="ui-view">
         <div className="stack">
+          {mode}
           <Note warm>
             {data?.reason || "本档缺少匹配的题材证据，不改用其他时点。"}
           </Note>
@@ -99,6 +124,14 @@ export default function DeskBranches({
           {promo && (
             <span className="tag amber">{intraday ? "暂晋级" : "晋级"}</span>
           )}
+          {s.manual_override && (
+            <span
+              className="tag amber"
+              title={placementTime(s.manual_override)}
+            >
+              {s.manual_override.inherited ? "连板沿用" : "手工归类"}
+            </span>
+          )}
         </div>
         <span className="wrap">
           {b ? tall(s.height) : "原 " + tall(s.prior_height)}　
@@ -115,12 +148,18 @@ export default function DeskBranches({
             {point.date}　{stageLabel(point.slot)}
           </strong>
           <span className="meta">
-            可知于 {point.available_at?.slice(11, 19) || "待核"}　·　
+            原档可知于 {point.available_at?.slice(11, 19) || "待核"}　·　
             {replay ? "事后回放" : "原档留存"}
           </span>
         </div>
+        {mode}
+        {adjusted && (
+          <Note>
+            含事后录入或连板沿用的手工标签。只调整收盘展示，不改原档、成分或已冻结的判断。
+          </Note>
+        )}
         <div className="dialognav" role="group" aria-label="题材">
-          {data.items.map((v) => (
+          {items!.map((v) => (
             <button
               className={"pill" + (v.key === r.key ? " on" : "")}
               type="button"
@@ -129,6 +168,9 @@ export default function DeskBranches({
               onClick={() => change(v.key)}
             >
               {v.name}
+              {items!.some(
+                (other) => other.name === v.name && other.key !== v.key,
+              ) && " · " + v.basis}
             </button>
           ))}
         </div>
@@ -143,14 +185,16 @@ export default function DeskBranches({
                 : "暂无可比档"}
             </span>
           </div>
-          <button
-            type="button"
-            className="btn small gold"
-            onClick={() => history(r.key)}
-          >
-            <CalendarRange size={16} />
-            跨日演变
-          </button>
+          {!r.adjusted && (
+            <button
+              type="button"
+              className="btn small gold"
+              onClick={() => history(r.key)}
+            >
+              <CalendarRange size={16} />
+              跨日演变
+            </button>
+          )}
         </div>
         <p>{r.headline}</p>
         <Metrics
@@ -220,7 +264,9 @@ export default function DeskBranches({
               )}
               <hr className="divider" />
               {b.stocks.length ? (
-                b.stocks.map((s) => stockRow(s, b))
+                [...b.stocks, ...(b.more_stocks ?? [])].map((s) =>
+                  stockRow(s, b),
+                )
               ) : (
                 <span className="meta">
                   {b.sealed ? "代表股待核" : "暂无封板"}
@@ -240,8 +286,8 @@ export default function DeskBranches({
         )}
         <Fold
           key={r.key + "-why"}
-          title="统计范围与代表股涨停原因"
-          meta="原档证据"
+          title="统计范围与涨停原因"
+          meta={r.adjusted ? "归类日期与原档" : "原档证据"}
         >
           <div className="stack">
             {r.evidence.map((e, i) => (
@@ -250,11 +296,17 @@ export default function DeskBranches({
               </p>
             ))}
             {r.branches.flatMap((b) =>
-              b.stocks.map((s) => (
+              [...b.stocks, ...(b.more_stocks ?? [])].map((s) => (
                 <div key={b.key + s.instrument_id}>
                   <b>
                     {b.name} · {s.name}
                   </b>
+                  {s.manual_override && (
+                    <p className="sub">
+                      {placementLabel(s.manual_override)} ·{" "}
+                      {placementTime(s.manual_override)}
+                    </p>
+                  )}
                   <p className="sub">{s.reason || "本档原因待核"}</p>
                 </div>
               )),

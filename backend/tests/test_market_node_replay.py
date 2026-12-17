@@ -51,7 +51,7 @@ def market(monkeypatch):
 
     monkeypatch.setattr(market_node_replay, 'load_supplement_with_fingerprint', lambda *_args, **_kwargs: ({}, None))
     monkeypatch.setattr(market_node_replay, 'retained_topics_for_market_day', lambda _day: [])
-    monkeypatch.setattr(market_node_replay, 'read_overrides', lambda _day: {})
+    monkeypatch.setattr(market_node_replay, 'read_display_candidates', lambda _day, _previous: {})
     return SimpleNamespace(
         status=lambda: {'ready': True, 'data_end': DAYS[-1], 'snapshot_id': 'test-snapshot'},
         calendar=lambda: DAYS,
@@ -223,7 +223,7 @@ def test_manual_placement_preserves_source_and_refreshes_same_day_cache(market, 
     for event in _events(market, PREVIOUS):
         event['limit_up_reason'] = '机器人'
     overrides = {}
-    monkeypatch.setattr(market_node_replay, 'read_overrides', lambda day: overrides if day == NODE else {})
+    monkeypatch.setattr(market_node_replay, 'read_display_candidates', lambda day, _previous: overrides if day == NODE else {})
     read = market_node_replay.read_nodes.__wrapped__
     automatic = read(NODE, market=market)
     assert automatic['topic_ladders']['items'][0]['name'] == '机器人相关'

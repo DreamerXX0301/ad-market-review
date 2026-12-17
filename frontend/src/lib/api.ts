@@ -66,6 +66,8 @@ export type ReadChange = {
 
 const readChangeEvent = "workbench-read-changed";
 const revisionScopes = new Set<string>();
+const placementReads =
+  /^\/market\/(?:ladder(?:\/(?:nodes|topic-adjustments))?|intraday\/mainline\/review)(?:\?|$)/;
 const scopePaths: Record<string, RegExp> = {
   market:
     /^\/(?:bootstrap|market|instruments|watchlist|tracking|sector-tracking|strategies|sector-strategies|topics|topic-members|topic-hotspots|hot-universe|zodiac|data\/status)/,
@@ -79,7 +81,8 @@ const scopePaths: Record<string, RegExp> = {
   suspensions: /^\/market\/(?:gainers|overview|auction|noon|intraday)(?:\?|$)/,
   historical_reference:
     /^\/(?:topics\/market-metrics|market\/(?:overview|emotion|ladder(?:\/nodes)?|sectors|topic-members|abnormal|gainers|intraday|noon))(?:\?|$)/,
-  node_topics: /^\/market\/ladder(?:\/(?:nodes|topic-adjustments))?(?:\?|$)/,
+  node_topics: placementReads,
+  prior_node_topics: placementReads,
   archive_controls: /^\/market\/(?:auction|noon|intraday)(?:\?|$)/,
   dragon_tiger: /^\/market\/dragon-tiger(?:[/?-]|$)/,
   sector_charts:
@@ -108,6 +111,9 @@ function matchesReadChange(path: string, { scope, date }: ReadChange) {
   if (path.startsWith("/topics/market-metrics?")) return true;
   const query = new URLSearchParams(path.split("?")[1]);
   const readDate = query.get("date") || query.get("as_of");
+  // A local edit can affect the next session. Only the server knows which
+  // market days are adjacent, so also invalidate retained later views.
+  if (scope === "node_topics" && date && readDate) return readDate >= date;
   return !date || !readDate || readDate === date;
 }
 
@@ -141,7 +147,9 @@ export function notifyReadChanges(changes: ReadChange[]) {
     )
   )
     clearHistoricalWarmReads();
-  const nodeChanges = changes.filter(({ scope }) => scope === "node_topics");
+  const nodeChanges = changes.filter(
+    ({ scope }) => scope === "node_topics" || scope === "prior_node_topics",
+  );
   if (nodeChanges.length) {
     for (const reads of [historicalWarmReads, sameDayAttempts])
       for (const path of reads.keys())
@@ -544,7 +552,10 @@ function readMarketProof({ day, kind }: HistoricalTarget, receipt: Row) {
   const anchors =
     kind === "intraday" ? [dateRevisions?.auction, dateRevisions?.noon] : [];
   if (kind === "ladder" || kind === "ladder/nodes")
-    anchors.push(dateRevisions?.node_topics);
+    anchors.push(
+      dateRevisions?.node_topics,
+      dateRevisions?.prior_node_topics ?? null,
+    );
   if (anchors.some((value) => value !== null && typeof value !== "string"))
     return null;
   let clockBucket: number | null = null;

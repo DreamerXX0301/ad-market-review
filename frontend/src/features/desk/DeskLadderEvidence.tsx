@@ -32,6 +32,10 @@ import {
 import { StockName } from "./DeskList";
 import type { OpenStock } from "./DeskRanks";
 import { finite } from "./deskData";
+import {
+  placementLabel,
+  placementTime,
+} from "../market/dailyMainlinePresentation";
 
 export type LadderActions = {
   date: string;
@@ -143,6 +147,12 @@ export function BoardEvidence({
       </dl>
       <div className="ink-card">
         <h3>来源说明</h3>
+        {r.manual_override && (
+          <p>
+            {placementLabel(r.manual_override)} ·{" "}
+            {placementTime(r.manual_override)}
+          </p>
+        )}
         <p>{ladderLabels(r).reason || "来源未披露原因"}</p>
         <small>{a.date} · 仅为当天留存原文，不能据此确认上涨原因。</small>
       </div>

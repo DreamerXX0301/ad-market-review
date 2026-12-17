@@ -1,7 +1,7 @@
 """Editor for private dated assignments, bound to verified ladder samples."""
 from fastapi import HTTPException
 
-from app.services.market_mainline_synthesis import classify_source_reason, has_source_reason
+from app.services.market_mainline_synthesis import classify_source_reasons, has_source_reason
 from app.services.market_node_replay import read_nodes
 from app.services.market_node_topics import manual_topic, read_overrides, save_override
 from app.services.market_service import context, market_page
@@ -23,17 +23,27 @@ def _projection(day, ladder, node, overrides):
     stocks = {symbol: {**row, 'mainboard': True, 'in_scope': True} for symbol, row in mainboard.items()}
     topics = {row['topic_id']: _choice(row['topic_id'], row['name'], row['kind'])
               for row in node['topic_ladders']['items']}
-    for group in (*system['groups'], *system['other_groups']):
+    for group in (*system['groups'], *system['other_groups'], *system.get('related_groups', ())):
         key = group['key']
         if group['kind'] == 'direction' and group.get('manual_count', 0) < group['count']:
             topic = _choice('reason:' + key, group['name'])
             topics.setdefault(topic['topic_id'], topic)
+    automatic = classify_source_reasons({row['instrument_id']: row.get('reason') for row in ladder['items']
+                                        if row['instrument_id'] in eligible})
+    placements = {}
     for row in ladder['items']:
         symbol = row['instrument_id']
+        placement = row.get('manual_override')
+        revision = placement['revision'] if placement and not placement.get('inherited') else None
+        if symbol in eligible and overrides.get(symbol, {}).get('revision') != revision:
+            raise HTTPException(409, '读取时人工归类已变化，请刷新后重新调整')
+        if placement:
+            placements[symbol] = placement
+            topics.setdefault(placement['topic_id'], _choice(placement['topic_id'], placement['name'], placement['kind']))
         if symbol in stocks or symbol not in eligible:
             continue
         reason = row.get('reason')
-        primary, _ = classify_source_reason(reason)
+        primary, _ = automatic[symbol]
         facts = (row.get('board_presentation') or {}).get('height') or {}
         stocks[symbol] = {'instrument_id': symbol, 'name': row['name'], 'mainboard': False, 'in_scope': True,
                           'height': facts['value'] if facts.get('state') == 'confirmed' else None,
@@ -45,7 +55,8 @@ def _projection(day, ladder, node, overrides):
         stocks.setdefault(symbol, {'instrument_id': symbol, 'name': symbol, 'height': None, 'reason': None,
                                    'automatic': None, 'mainboard': False, 'in_scope': False})
     return {'date': day,
-            'stocks': [{**row, 'override': overrides.get(row['instrument_id'])}
+            'stocks': [{**row, 'override': overrides.get(row['instrument_id']),
+                        'effective_override': placements.get(row['instrument_id'])}
                        for row in sorted(stocks.values(), key=lambda row: (-(row['height'] or 0), row['instrument_id']))],
             'topics': sorted(topics.values(), key=lambda row: (row['name'], row['topic_id'])),
             'search_names': phonetic_index(row['name'] for row in (*stocks.values(), *topics.values()))}
@@ -57,7 +68,7 @@ def read_adjustments(day):
     if day is None:
         raise HTTPException(422, '请选择交易日')
     market, status, day = context(day)
-    ladder = market_page('ladder', day, market=market)
+    ladder = market_page('ladder', day, market=market, display_placements=True)
     node = read_nodes(day, market=market)
     if {ladder['snapshot_id'], node['snapshot_id'], market.status().get('snapshot_id')} != {status['snapshot_id']}:
         raise HTTPException(409, '行情代际已变化，请刷新后调整')

@@ -918,7 +918,7 @@
   color: var(--workbench-type-muted, var(--muted));
   font-size: var(--workbench-type-label, 11px);
 }
-.ladder-concept-count-chips button {
+.ladder-concept-count-chips .ladder-concept-chip {
   display: inline-flex;
   align-items: center;
   gap: 9px;
@@ -933,10 +933,30 @@
   color: #b9a0ff;
   white-space: nowrap;
 }
-.ladder-concept-count-chips button.selected {
+.ladder-concept-count-chips .ladder-concept-chip.selected {
   border-color: #b9a0ff;
   background: color-mix(in srgb, #b9a0ff 12%, var(--surface));
 }
 .ladder-theme-groups {
   scroll-margin-top: 16px;
+}
+.ladder-concept-count-chips .ladder-concept-chip,
+.ladder-theme-shortcuts .ladder-theme-card {
+  position: relative;
+}
+:is(.ladder-concept-chip, .ladder-theme-card) .ladder-member-name {
+  position: relative;
+  z-index: 1;
+  color: var(--blue);
+  overflow-wrap: anywhere;
+}
+:is(.ladder-concept-chip, .ladder-theme-card) .ladder-panel-filter::after {
+  position: absolute;
+  content: "";
+  inset: 0;
+  cursor: pointer;
+}
+:is(.ladder-concept-chip, .ladder-theme-card)
+  .ladder-panel-filter:focus-visible::after {
+  outline: 2px solid var(--blue);
 }
