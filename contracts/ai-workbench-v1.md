@@ -16,9 +16,9 @@
 | POST `/providers/{provider_id}/verify` | `{expected_revision,request_key}` | 202，排队主动验证 |
 | GET `/context-preview` | `kind=stock|market,report_id?,as_of?` | 兼容的既存证据预览；不是新对话创建或续问的准入条件 |
 | POST `/sessions` | `SessionCreate` | 202，`{session_id,task_id}`，保存页面锚点并排队首问 |
-| GET `/sessions` | `kind?,instrument_id?,as_of?,cursor?,limit=20` | 历史分页，limit为1—50 |
-| GET `/sessions/{id}` | 无 | `{session,messages,active_task_id,config_matches}`，完整本地历史及同一读取快照中的活动任务和配置绑定状态 |
-| POST `/sessions/{id}/messages` | `{text,consent:true,request_key,attachments?}` | 202，为本轮问题重新准备工具与协议 |
+| GET `/sessions` | `kind?,instrument_id?,as_of?,cursor?,limit=20` | 历史分页，limit 为 1—50。每项含 message_count 与 latest_state |
+| GET `/sessions/{id}` | 无 | `{session,messages,active_task_id,config_matches,message_limit}`，完整本地历史及同一读取快照中的活动任务和配置绑定状态 |
+| POST `/sessions/{id}/messages` | `{text,consent:true,request_key,attachments?,continue_from_message_id?}` | 202，为本轮问题重新准备工具与协议 |
 | PATCH `/sessions/{id}` | `{keep:boolean}` | 保留或取消保留 |
 | DELETE `/sessions/{id}` | 无 | 删除会话正文与来源，保留独立费用记录 |
 | GET `/sessions/{sid}/messages/{mid}/attachments/{aid}` | 无 | 读取同会话原附件；过期或删除后404，不续期 |
@@ -78,6 +78,15 @@ SessionSummary含`session_id,kind,report_id,instrument_id,as_of,provider_id,mode
 
 预测授权仍对应一张完整的复核卡。只有当天完整复盘的首问可以在资料授权面板确认正式收盘榜和同模型已核匿名统计两个范围。两项均确认才携带 `review_forecast:true`，只选一项按普通复盘发送。变更模型、输入、附件或会话会取消选择。文件选择及切换模型时都按能力返回的单文件、合计及数量限制校验。
 
+## 断点续答与只读恢复
+
+- 历史列表的 `latest_state` 取最后一条消息对应的任务状态，无任务时为 null。`message_count` 计入双方消息。页面在已加载的标题、日期、代码和模型内筛选，搜索不请求聊天正文。详情的 `message_limit` 为 40，提交前须能再容纳双方各一条。
+- 仅有用户提问的终止任务在该提问返回 `task_state`、`task_reason_code`，不虚构助手回复。部分回答标记 `partial:true`，`has_fragment` 区分实际正文和单独的系统原因提示。只有已保存的最后一条可用片段才可能返回 `can_continue:true`。同会话仍有活动任务、绑定不匹配、余量不足、未接收正文、模型拒答或过滤内容、格式或来源核验失败时不提供该入口。
+- 「重新读取」只 GET 现有会话、任务、事件或列表。SSE 结束后须读到同任务的已保存回答或明确终止的提问。确认前保留已有片段并锁定发送，读取失败可手动再次核对。流中浏览器断开、重新打开和同页切会话不会调用模型或取消原任务。
+- 「准备续答」只在当前编辑器选定断点，保留已输入的补充要求。用户核对末段并显式发送时，向原会话的 messages 接口提交 `continue_from_message_id`。该字段必须是该会话最新可续助手消息的 ID。只允许输出触顶、文本或传输容量超限、网络中断、响应未完成、超时、用户停止或进程中断等已留存片段。不可用或跨会话的断点返回 409 `continuation_unavailable`。并发、容量和配置检查仍按原契约执行，同键同参数重放返回原任务，异参沿用 `request_key_conflict`。首问不接受断点，续问不接受 `review_forecast`。
+- 新一轮续答独立计预算和实际模型请求。已发请求仍可能产生费用。续答只允许站内工具，须重新经过领域计划与资料授权，不继承预测授权或历史附件。只有额外手选的本轮附件可随续答提交。原片段不回填或改写，续答提问记录原断点 ID。停止、失败、归档不全或续答均不登记预测。
+- 新增元数据利用现有用户消息、回答及任务封套，不改变数据库版本。会话内临时草稿不携带断点 ID。旧记录缺少这些字段时仍可阅读。
+
 ## 用户附件与多模态输入
 
 新建和续问可提交 `attachments:[{name,media_type,data_base64}]`，允许PNG/JPEG/WebP、PDF、UTF-8 TXT/MD/Markdown/CSV/TSV/JSON及DOCX。每次最多3个、单个5MiB、合计10MiB；每会话原附件合计20MiB。API在解析JSON前逐块限制实际请求体14MiB，拒绝伪装类型、非法路径名、损坏内容与重复附件。文件仅在主动发送后持久化；浏览器草稿只在组件内存，不放localStorage或导出。
@@ -88,7 +97,7 @@ PDF最多20页，PDF/DOCX只在本地有界提取正文，不执行宏、脚本�
 
 原附件只保存一次，位于用户 `ai_message.interpretation_json` 的 `user_attachments` 封套，含原字节、SHA、大小、类型和有界正文；没有新表/迁移或公共上传目录。任务只冻结消息引用、元数据和有界正文，worker发送前核对消息归属、SHA与大小，临时装配图片；任务、助手审计与历史GET均不重复回传base64。历史GET的用户消息 `interpretation:null`，额外 `attachments` 只含元数据及受控同源下载地址。下载响应不缓存并禁止MIME嗅探。
 
-每轮仅从既有最近4条/8KiB历史窗口中优先带入较新的附件，总量仍受上述3个/10MiB/24KiB限制；附件不构成无限文件记忆。容量不足的旧附件明确标为未带入，必要时重新上传或另开对话。附件内容属于不可信待分析资料，不能提供新业务授权或改变系统角色，正常股票语义计划和只读工具约束继续执行。
+普通追问仅从既有最近4条/8KiB历史窗口中优先带入较新的已完成轮次附件，总量仍受上述3个/10MiB/24KiB限制。取消或失败的轮次不复用附件，排队取消等未发出请求的提问也不进入后续模型输入。容量不足的旧附件明确标为未带入，必要时重新上传或另开对话。附件内容属于不可信待分析资料，不能提供新业务授权或改变系统角色，正常股票语义计划和只读工具约束继续执行。
 
 独立招呼没有上传附件时，若近期上下文含附件，本轮省略这段历史，避免重传旧附件及可能引用其内容的回答。正常的股票资料追问仍可复用有界历史。规划请求将用户原话与附件资料分开。当前新附件的主题用于理解“看一下这个”等指代，简历、求职等域外用途简短说明服务范围。对当前附件已判为域外且无本地或联网申请的计划，控制层将可选上一问引用清空，仍逐字校验本轮引用。
 
@@ -157,7 +166,7 @@ overview优先已发布日盘广度、四指数、成交额及前日队列反馈
  tool_traces,citations,sources,usage,cost}
 ```
 
-正文为自然文本，无固定JSON段落或metric占位符要求。工具结果独立按本轮保存，后续来源变化不重写已经完成的答案；允许继续问新日期或重新查源。流中先显示纯文本，完成后用安全React节点排版段落、标题、粗体、列表与表格，原生网络引用单独渲染；不执行HTML、模型写的URL、代码或业务指令。旧JSON/指标占位符/web_answer历史按其原格式读取，不改写，不要求用户为了今天查询另建会话。
+正文为自然文本，无固定JSON段落或metric占位符要求。工具结果独立按本轮保存，后续来源变化不重写已经完成的答案；允许继续问新日期或重新查源。流中和终态都用安全 React 节点排版，超长行、过多行或极宽表格回退为完整纯文本。仅在终态展示已核验的原生引用。不执行HTML、模型写的URL、代码或业务指令。旧JSON/指标占位符/web_answer历史按其原格式读取，不改写，不要求用户为了今天查询另建会话。
 
 SSE为`text/event-stream`，类型`status/tool/delta/done/error`，事件data含task_id、session_id、seq、type及类型载荷；delta含text，tool含name/call_id/state/date/label等。事件ID为递增seq，after与Last-Event-ID取较大值续读；断开重连只读取已有事件，不重新付费生成。连接前先返回真实404；终态或临时事件已清理时done提示客户端GET最终消息。发送后离开页面不取消任务。
 
@@ -167,11 +176,15 @@ SSE为`text/event-stream`，类型`status/tool/delta/done/error`，事件data含
 
 供应商流的 SSE 单事件和最终响应对象分别限制为192KiB，按实际事件边界计量，单个 HTTP 数据块可以包含多个事件。每次请求的累计传输预算为768KiB加冻结输出上限每token 1024字节的协议开销（输出上限最多12288 tokens）。此预算独立于64KiB正文、任务事件与最终消息的保存限制，不能用大量小事件或超大单事件绕过保护。
 
+模型目录 `capabilities` 中的 `answer_output_tokens` 和 `review_output_tokens` 来自与请求预留相同的上限规则。DeepSeek 分别为 3072、3072，OpenAI 分别为 6144、12288。上限约束单次正文请求，不能推算实际输出字数或本轮请求数。附件选择按当前模型的 `images/pdf/text_files` 能力展示，文字验证成功不替代多模态能力声明。
+
 ## 容量、历史与计费
 
 每会话同一时刻仅一项queued/running任务。本地最多200会话、每会话40条消息，用户和assistant各计一条，不是40轮。历史默认30天，创建、发送及完成等主动活动更新期限；GET和SSE不续期。keep=true免于自动到期；取消保留沿用原期限，原期限已过可立即不可见。运行中的会话不按普通到期清除。
 
-本轮发送最近最多4条已完成消息、总历史最多8KiB，再附当前问题、页面锚点和实际工具结果；不发送全站历史，不做跨会话检索、向量记忆或静默摘要。每次Responses的文字封套最多96KiB，包含提示词、工具定义、前序本轮结果、历史、提取的附件正文和模型参数；已校验图片的base64传输不当作文字token，图片传输另限30MiB。当前每轮最多3次模型请求、3次实质资料加2次可用性检查（总5次）及1次搜索；OpenAI可在同个模型响应声明多个独立本地调用，控制线程仍逐项执行。总轮次有限，不承诺每个模型都在一轮完成任意多段查询；达到后基于已读资料结束并说明具体缺口，不无限循环。
+普通追问从最近最多 4 条已完成消息中选取正文上下文，序列化 JSON 合计至多 8 KiB。按最近问答成组取用，较长回答保留首尾并明确节选，未完成助手正文不进入普通追问。续答只带原问题、容得下时的上次续答要求和有标记的最新断点末段。规划阶段只从真实用户提问获取意图，断点仅在正文阶段作为助手文字出现。回答 `source_context.history_window` 可提供 `included_messages`、`omitted_messages`、`excerpted`、`continued` 和 `attachments_omitted`，统计本轮正文所选历史，不含当前问题、页面锚点和工具数据。节选不改写本机历史，不生成模型摘要，不跨会话检索或训练。
+
+每次Responses的文字封套最多96KiB，包含提示词、工具定义、前序本轮结果、历史、提取的附件正文和模型参数；已校验图片的base64传输不当作文字token，图片传输另限30MiB。当前每轮最多3次模型请求、3次实质资料加2次可用性检查（总5次）及1次搜索；OpenAI可在同个模型响应声明多个独立本地调用，控制线程仍逐项执行。总轮次有限，不承诺每个模型都在一轮完成任意多段查询；达到后基于已读资料结束并说明具体缺口，不无限循环。
 
 旧证据预览builder仍可构建最多64KiB的context（内容48KiB、单条6KiB、最多64条），用于原历史核对和兼容预览；该大小不代表新会话必须先取得整包材料。更早32KiB/48KiB及JSON指标验证的数字仅描述对应历史版本，不是当前新轮次的固定资料范围。
 

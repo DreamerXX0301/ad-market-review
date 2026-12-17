@@ -8,7 +8,7 @@ import {
 import { FileText, Paperclip, X } from "lucide-react";
 import type { AIWorkspaceModel as Model } from "../ai/AIWorkspace";
 import {
-  ATTACHMENT_ACCEPT,
+  attachmentAccept,
   attachmentLimits,
   attachmentSize,
   attachmentLimitLabel,
@@ -51,6 +51,7 @@ export function ModelSelect({ model: m }: { model: Model }) {
       title="切换模型后新开对话，保留当前输入"
       disabled={
         m.pending ||
+        !!m.continuationId ||
         m.readingFiles ||
         m.providers.loading ||
         !!m.providers.error ||
@@ -83,16 +84,20 @@ export function FileInput({
   model: Model;
   visible?: boolean;
 }) {
+  const accept = attachmentAccept(m.provider);
   return (
     <input
       type="file"
       ref={visible ? undefined : m.fileRef}
-      accept={ATTACHMENT_ACCEPT}
+      accept={accept}
       multiple
-      aria-label={visible ? "选择、拖入文件或粘贴图片" : "选择图片或文件"}
+      aria-label={
+        m.provider?.capabilities?.images ? "选择图片或文件" : "选择文字附件"
+      }
       hidden={!visible}
       disabled={
         m.pending ||
+        !accept ||
         m.readingFiles ||
         m.attachments.length >= attachmentLimits(m.provider).count
       }
@@ -258,6 +263,13 @@ export function AIChecks({
     loop: "回答过程与引用",
   }[kind];
   const config = m.provider?.limits;
+  const caps = m.provider?.capabilities;
+  const full =
+    m.marketScopeDraft === "full_review" ||
+    m.session?.context?.market_scope === "full_review";
+  const outputTokens = full
+    ? caps?.review_output_tokens
+    : caps?.answer_output_tokens;
   return (
     <Drawer
       title={title}
@@ -288,9 +300,17 @@ export function AIChecks({
           <Note>
             选择文件后只在本页内存中读取。点击发送才随问题提交并保存在本机对话内。草稿只保存文字和出处。
           </Note>
-          <label className="ui-field ui-drop" tabIndex={0}>
+          <ModelSelect model={m} />
+          <Note warm={!caps?.images}>
+            {!caps
+              ? "请选择模型以核对可用附件。"
+              : caps.images
+                ? "本应用允许当前模型接收 PNG、JPEG 和 WebP。模型文字测试不包含图片，识图结果需另行核对。"
+                : "本应用未对当前模型开放图片输入。可提取文字后提交，或手动切换支持图片的模型。"}
+          </Note>
+          <label className="ui-field ui-drop">
             <Paperclip size={19} />
-            选择、拖入文件或粘贴图片
+            {caps?.images ? "选择、拖入文件或粘贴图片" : "选择或拖入文字附件"}
             <FileInput model={m} visible />
           </label>
           <Files model={m} />
@@ -306,17 +326,18 @@ export function AIChecks({
               ["单个上限", attachmentLimitLabel(limits.one)],
             ]}
           />
-          <ModelSelect model={m} />
-          <p>
-            {m.provider?.capabilities?.images
-              ? "所选模型支持图片。"
-              : "当前模型尚无图片能力。"}
-            支持格式按所选模型核验。
-          </p>
-          <p className="sub">
-            PNG、JPEG、WebP、PDF、DOCX、纯文本、Markdown、CSV、TSV 和
-            JSON。PDF、DOCX 仅读正文，扫描页及图表请使用图片。
-          </p>
+          {caps && (
+            <p className="sub">
+              {caps.text_files &&
+                "支持纯文本、Markdown、CSV、TSV、JSON 和 DOCX。DOCX 仅读正文。"}
+              {caps.pdf &&
+                `PDF 仅读正文${caps.max_pdf_pages ? "，最多 " + caps.max_pdf_pages + " 页" : ""}，扫描页和图表无法提取。`}
+              {caps.max_text_bytes &&
+                `本轮提取文字合计最多 ${caps.max_text_bytes / 1024} KiB。`}
+              {caps.max_session_bytes &&
+                `每段对话附件合计最多 ${caps.max_session_bytes / 1048576} MiB。`}
+            </p>
+          )}
         </div>
       ) : kind === "scope" ? (
         consent
@@ -330,13 +351,19 @@ export function AIChecks({
                 ? "站点暂未启用可用模型。"
                 : m.modelGuide?.description ||
                   "提交会使用所选服务和模型，可能产生费用。"}
-            切换模型会开启新对话，保留输入，旧会话仍由原模型绑定。
+            {m.continuationId
+              ? "续答沿用本对话的模型，切换前请先取消续答。"
+              : "切换模型会开启新对话，保留输入，旧会话仍由原模型绑定。"}
           </Note>
           <Metrics
             rows={[
               ["每日预算", config ? config.daily_budget_usd + " 美元" : "—"],
               ["每日请求", config ? config.daily_request_limit + " 次" : "—"],
-              ["等待上限", config ? config.timeout_seconds + " 秒" : "—"],
+              ["常规等待", config ? config.timeout_seconds + " 秒" : "—"],
+              [
+                full ? "完整复盘正文上限" : "常规正文上限",
+                outputTokens ? outputTokens + " 令牌" : "—",
+              ],
             ]}
           />
           <p className="sub">
@@ -356,7 +383,18 @@ export function AIChecks({
               "生成与停止",
               "向上查看来源会暂停跟随。点击回到最新后继续跟随。停止会保留已收到的部分并标注未完成。",
             ],
-            ["断流与恢复", "重新连接只读取已有任务的输出，不会再提交问题。"],
+            [
+              "断流与恢复",
+              "重新读取只获取已有任务和本机记录。收到输出上限或中断提示后，可在最近片段末尾准备续答，确认发送才会开启可能计费的新一轮。",
+            ],
+            [
+              "长对话与节选",
+              "正文最多带入 4 条历史消息，文字窗口为 8 KiB。长回答可保留首尾节选，续答优先带入原问题和最新断点末段。完整记录仍可在本机阅读。",
+            ],
+            [
+              "复核与训练",
+              "经本次授权的完整复盘可记录预测，后续用正式收盘榜核验。近 60 个收盘日的匿名汇总需另行授权带入。上下文节选和案例复核都不会训练模型或修改权重。",
+            ],
             [
               "查看证据",
               "展开完整答复与引用，区分站内留档和外部网页，按来源日期核对。",

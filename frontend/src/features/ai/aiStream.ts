@@ -48,10 +48,11 @@ export function createSSEDecoder(onPacket: (packet: AIStreamPacket) => void) {
   return {
     push(chunk: string) {
       buffer += chunk;
-      if (buffer.length > 1024 * 1024)
-        throw new Error("暂时无法读取回答，请重新打开对话");
       while (true) {
         const boundary = /\r?\n\r?\n/.exec(buffer);
+        // One network read may contain many small replayed frames.
+        if ((boundary?.index ?? buffer.length) > 1024 * 1024)
+          throw new Error("暂时无法读取回答，请重新打开对话");
         if (!boundary) break;
         const frame = buffer.slice(0, boundary.index);
         buffer = buffer.slice(boundary.index + boundary[0].length);
@@ -113,8 +114,26 @@ export function applyStreamPacket(
     (id !== event.seq && !(type === "done" && event.seq === 0 && id === 1))
   )
     return previous;
-  if (previous.finished || (type !== "done" && event.seq <= previous.seq))
+  if (
+    previous.finished ||
+    event.seq < previous.seq ||
+    (type !== "done" && event.seq === previous.seq)
+  )
     return previous;
+  // Only the server's archive fallback may skip expired events. Otherwise
+  // reconnect from the last contiguous sequence, never after the gap.
+  if (
+    event.seq > previous.seq + 1 &&
+    !(type === "done" && event.final === true)
+  )
+    throw new Error("回答片段不连续，正在重新读取");
+  if (
+    type === "done" &&
+    !["completed", "cancelled", "failed", "interrupted_manual_retry"].includes(
+      event.state,
+    )
+  )
+    throw new Error("回答状态尚未确认");
   const next = {
     ...previous,
     seq: Math.max(previous.seq, event.seq),
@@ -206,7 +225,7 @@ export async function readTaskEvents(
       retryable: response.status >= 500,
     });
   const reader = response.body.getReader();
-  const decoder = new TextDecoder();
+  const decoder = new TextDecoder("utf-8", { fatal: true });
   let ended = false;
   const parser = createSSEDecoder((packet) => {
     if (ended || signal.aborted) return;
@@ -223,7 +242,11 @@ export async function readTaskEvents(
   try {
     while (!ended && !signal.aborted) {
       const { value, done } = await reader.read();
-      if (done) break;
+      if (done) {
+        parser.push(decoder.decode());
+        if (!ended && !signal.aborted) throw new Error("连接在回答结束前中断");
+        break;
+      }
       parser.push(decoder.decode(value, { stream: true }));
     }
   } finally {

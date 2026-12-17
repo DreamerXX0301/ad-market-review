@@ -18,11 +18,27 @@ export function useAIStream(
   const [snapshot, setSnapshot] = useState<AIStreamState>(() => emptyStream());
   const [retry, setRetry] = useState(0);
   const current = useRef<AIStreamState>(emptyStream());
+  // A switch aborts only the GET. Keep a few unfinished views in this
+  // mounted workspace so returning can resume at the exact byte-safe cursor.
+  const paused = useRef(new Map<string, AIStreamState>());
   const generation = useRef(0);
   const reconnect = useCallback(() => setRetry((value) => value + 1), []);
   useEffect(() => {
     if (current.current.key !== key) {
-      current.current = emptyStream(taskId, sessionId);
+      const previous = current.current;
+      if (
+        previous.key &&
+        !previous.finished &&
+        previous.seq &&
+        previous.sessionId !== sessionId
+      ) {
+        paused.current.set(previous.key, previous);
+        if (paused.current.size > 4)
+          paused.current.delete(paused.current.keys().next().value!);
+      }
+      current.current =
+        paused.current.get(key) ?? emptyStream(taskId, sessionId);
+      paused.current.delete(key);
       setSnapshot(current.current);
     }
     if (!key || !enabled || !active || current.current.finished) return;

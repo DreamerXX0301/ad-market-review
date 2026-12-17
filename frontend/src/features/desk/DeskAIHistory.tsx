@@ -1,16 +1,16 @@
-import { useState } from "react";
+import { useState, type RefObject } from "react";
 import {
   MessageSquareText,
   RefreshCw,
   Pin,
-  Plus,
+  Search,
   Trash2,
   X,
 } from "lucide-react";
 import { dateTime } from "../../lib/format";
 import { ErrorBox, Loading } from "../../components/UI";
 import type { AIWorkspaceModel as Model } from "../ai/AIWorkspace";
-import { chatSessionTitle } from "../ai/aiState";
+import { chatSessionTitle, failedTask, taskLabel } from "../ai/aiState";
 import { questionTitle, type Questions } from "./aiQuestions";
 import { Head, Seg } from "./Prototype";
 import { sandboxAI } from "./DeskAIChecks";
@@ -24,22 +24,46 @@ const groups = [
 export function QuestionsList({
   model: m,
   questions: q,
+  historyRef,
+  focusConversation,
 }: {
   model: Model;
   questions: Questions;
+  historyRef: RefObject<HTMLInputElement | null>;
+  focusConversation: () => void;
 }) {
   const [expand, show] = useState(false);
+  const [query, setQuery] = useState("");
+  const [unfinished, setUnfinished] = useState(false);
+  const needle = query.trim().toLowerCase();
+  const rows = m.historyRows.filter((item) => {
+    if (
+      unfinished &&
+      !failedTask(item.latest_state) &&
+      item.latest_state !== "cancelled"
+    )
+      return false;
+    return (
+      !needle ||
+      [
+        chatSessionTitle(item),
+        item.as_of,
+        item.instrument_id,
+        item.model,
+        item.provider_id,
+      ].some((value) => value?.toLowerCase().includes(needle))
+    );
+  });
   return (
     <section className="stack ui-question-list">
-      <section className="card">
-        <Head
-          title="本次草稿"
-          side={<span className="tag">{q.saved.length} 条</span>}
-        />
+      <details className="card ui-drafts">
+        <summary>
+          本页草稿 · {q.saved.length} 条 <small>刷新后清除</small>
+        </summary>
         <div className="padx pb vlist">
           {!q.saved.length ? (
             <p className="sub">
-              保存后可在这里重新打开问题。离开页面再返回时，未发送的输入也会保留。
+              存草稿后可在此重新打开文字与出处，不保留附件、续答断点或预测授权。
             </p>
           ) : (
             q.saved.map((v) => (
@@ -71,17 +95,8 @@ export function QuestionsList({
               </div>
             ))
           )}
-          <button
-            className="btn wide"
-            type="button"
-            disabled={m.submitting || m.readingFiles}
-            onClick={() => q.open()}
-          >
-            <Plus size={16} />
-            新问题
-          </button>
         </div>
-      </section>
+      </details>
       <section className="card">
         <Head title="历史对话">
           <button
@@ -107,6 +122,30 @@ export function QuestionsList({
               m.setHistoryRows([]);
             }}
           />
+          <label className="ui-history-search">
+            <Search size={15} aria-hidden="true" />
+            <input
+              type="search"
+              ref={historyRef}
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              placeholder="搜索已加载的对话"
+              aria-label="按标题、日期、代码或模型搜索已加载的对话"
+            />
+          </label>
+          <div className="spread ui-history-filter">
+            <small className="sub" role="status">
+              {rows.length} / {m.historyRows.length} 条
+            </small>
+            <button
+              type="button"
+              className="link"
+              aria-pressed={unfinished}
+              onClick={() => setUnfinished(!unfinished)}
+            >
+              {unfinished ? "显示全部状态" : "只看未完成"}
+            </button>
+          </div>
           {m.history.error && (
             <ErrorBox message={m.history.error} retry={m.reloadHistory} />
           )}
@@ -114,11 +153,18 @@ export function QuestionsList({
           {!m.history.loading && !m.history.error && !m.historyRows.length && (
             <p className="sub">还没有历史对话</p>
           )}
-          {m.historyRows.length > 0 && (
+          {!!m.historyRows.length && !rows.length && (
+            <p className="sub">已加载的对话中没有匹配项。</p>
+          )}
+          {rows.length > 0 && (
             <div className="ui-history-scroll" aria-label="本机对话记录">
-              {m.historyRows.map((item) => {
+              {rows.map((item) => {
                 const title = chatSessionTitle(item),
-                  current = m.sessionId === item.session_id;
+                  current = m.sessionId === item.session_id,
+                  checking = current && m.waitingForArchive;
+                const active =
+                  item.latest_state === "queued" ||
+                  item.latest_state === "running";
                 return (
                   <div
                     className={"ui-saved-question" + (current ? " on" : "")}
@@ -127,17 +173,52 @@ export function QuestionsList({
                     <button
                       type="button"
                       className="destination"
+                      title={title}
                       aria-current={current || undefined}
                       disabled={m.submitting || m.readingFiles}
                       onClick={() => {
-                        if (!current) q.guard(() => m.openHistory(item));
+                        if (current) focusConversation();
+                        else
+                          q.guard(() => {
+                            m.openHistory(item);
+                            focusConversation();
+                          });
                       }}
                     >
                       <span className="grow">
+                        <small className="ui-history-meta">
+                          {item.kind === "stock"
+                            ? item.instrument_id || "个股"
+                            : item.as_of || "复盘"}
+                          {item.latest_state && (
+                            <span
+                              className={
+                                checking || active
+                                  ? "is-active"
+                                  : item.latest_state !== "completed"
+                                    ? "is-incomplete"
+                                    : ""
+                              }
+                            >
+                              {checking
+                                ? "待核对"
+                                : item.latest_state ===
+                                    "interrupted_manual_retry"
+                                  ? "已中断"
+                                  : taskLabel(item.latest_state)}
+                            </span>
+                          )}
+                        </small>
                         <b>{title}</b>
                         <small>
-                          {item.kind === "stock" ? "个股" : "复盘"} ·{" "}
+                          {item.model}{" "}
+                          {item.message_count != null
+                            ? " · " + item.message_count + " 条"
+                            : ""}
+                        </small>
+                        <small>
                           {dateTime(item.updated_at_ms)}
+                          {item.keep ? " · 已保留" : ""}
                         </small>
                       </span>
                     </button>
@@ -155,7 +236,10 @@ export function QuestionsList({
                       type="button"
                       className="icon small"
                       disabled={
-                        m.historyBusy || (current && m.pending) || sandboxAI
+                        m.historyBusy ||
+                        active ||
+                        (current && m.pending) ||
+                        sandboxAI
                       }
                       aria-label={"删除 " + title + " 会话"}
                       title="删除对话"
@@ -178,7 +262,7 @@ export function QuestionsList({
               disabled={m.history.loading}
               onClick={() => m.setCursor(m.history.data!.next_cursor!)}
             >
-              更早的对话
+              加载更早的对话
             </button>
           )}
           <button

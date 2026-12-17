@@ -24,9 +24,18 @@ v5采用`ai-stock-scope-v4`语义任务计划。模型结合当前与最近真�
 
 每次provider请求发送前单独预留并记录`ai_request_receipt`，完整usage后先结算再核验下一次；父agent任务不再重复计入预算。第一阶段不预留搜索；规划后真正暴露hosted工具时才追加其保守内容费与工具费。已发送未知费用保留pending；中断不重发，人工新提问是新尝试。默认限额、Key保护、固定官方API/TLS/禁止重定向保持不变。
 
-跨API流式使用036的`ai_task_event(task_id,seq,kind,data_json,at_ms)`。只有AI控制线程写入事件，seq从1单调增加，kind为status/tool/delta/error/done；每100ms合并delta并有字节/事件上限。HTTP SSE传输允许协议帧开销，单次最终Responses对象仍最多192KiB，文本累计最多64KiB，逐轮保存封套最多256KiB。总截止沿用用户配置；仅部署显式`SHIXU_AI_AGENT_TIMEOUT_SECONDS=60|120`可覆盖agent总截止，不改用户配置默认。
+跨API流式使用036的`ai_task_event(task_id,seq,kind,data_json,at_ms)`。只有AI控制线程写入事件，seq从1单调增加，kind为status/tool/delta/error/done；流式正文按 250 ms 或约 1 KiB 合并，每个 delta 至多 1024 个字符。HTTP SSE传输允许协议帧开销，单次最终Responses对象仍最多192KiB，文本累计最多64KiB，逐轮保存封套最多256KiB。常规总截止沿用用户配置，部署显式`SHIXU_AI_AGENT_TIMEOUT_SECONDS=60|120`可覆盖一般轮次总截止。新建完整复盘轮次的总时限为 240 秒，连接与无数据等待仍受普通超时限制。
 
 只读`GET /ai/tasks/{id}/events?after=seq`支持Last-Event-ID、断线重读，不重新调用模型。终态事件过期也返回done与最终message_id；done补帧的seq可等于最后seq或为0。delta正文按Unicode文本存储，引用按最终原文码点对齐；流正文与最终正文不一致时失败并保存partial，不把来源绑到另一段文字。完成事件约15分钟后有界清理；删除或到期立即清stream正文，费用回执保留。
+
+### 生成结束与断点边界
+
+- 模型流按 UTF-8 字节组帧。需要显式 `response.completed` 及相符的 `status:completed`。裸 EOF、孤立的 `[DONE]`、失败事件、错误、未完成原因、未完成的消息或函数调用都不能证明成功。长度原因返回 `output_truncated`。若长度受限的终态正文明确包含所有已见增量作为前缀，保留多收到的末段并继续标记为片段。
+- 可见增量须与成功终态正文一致，包括终态意外为空的情况。无增量的有效终态可以补发正文。规划阶段的临时话术可丢弃，只执行完整核验后的工具计划。早于 v5 的冻结任务允许纯工具响应附带可见进度，仍需后续确认的正文才能完成整轮。
+- 每轮可见文字跨子请求合计最多 64 KiB。超过上限时保留已收到的完整 UTF-8 前缀，记 `stream_limit`。最终正文非空且与控制线程已写入的片段逐字一致才可成功。网络线程结束后控制线程再排空队列，避免末批文字漏存。若 256 KiB 审计封套放不下，保留 `ai_message.text` 和明确缺口，舍弃过大来源或冗余副本，标为未完成。首个失败原因保留，只有归档超限时记 `archive_limit`。两种情况下均以 `source_context.archive_reduced:true` 表明来源未完整保存。
+- 页面按会话、任务与连续序号接收。重复包丢弃，缺号从最后连续位置重读。仅归档补帧 `done.final:true` 可以跨过已清理序号。客户端不将传输结束视为正文已读全，最终以同任务会话消息为准。未确认时提供只读恢复，不自动重发。
+- 显式续答使用同一会话的最新未完成消息，详见[工作台契约](ai-workbench-v1.md#断点续答与只读恢复)。多次触顶按已存的相邻提问与断点关系追溯原问题，末段作为助手消息标记，不能用于授权。完整复盘或消息首问的续答经过领域计划后可重新核对原观察日资料。续答不启用网页搜索或预测复核卡，不累积旧片段，不沿用附件。模型仍可能截断、拒答或未能接上原句。
+- 成功、用户本次首问授权和有效同日预测资料都是登记预测的必要条件。失败、丢失片段、部分归档和恢复中断时，即使已有可解析的预测行也不登记。排队中停止的任务清除未发请求与预留，已发请求保留原回执与待核费用。
 
 最终消息新增`response_type:agent_answer,text,partial,source_context,tool_traces,citations,sources,interpretation:null`。source_context含page_anchor、执行request_time、提交submitted_request_time、tool_results、web；web的page_as_of与实际查询resolved日期分开，未明确请求日期为null。tool_traces记录本轮工具名/状态/日期/摘要，不在普通聊天展示内部执行清单，不把旧会话全库当本轮来源。原始final文本、实际used_context和提示词在该消息本地封套保存；不宣称全部数字已机器核验。取消/失败/进程中断保存已收到partial和已完成工具，未完成费用保持未知。
 

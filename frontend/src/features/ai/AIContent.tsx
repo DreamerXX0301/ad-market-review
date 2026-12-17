@@ -1,4 +1,7 @@
+import { useState } from "react";
+import { Copy, ListRestart, Text } from "lucide-react";
 import { dateTime } from "../../lib/format";
+import type { AIWorkspaceModel } from "./AIWorkspace";
 import {
   aiReason,
   aiSourceLabel,
@@ -14,6 +17,89 @@ import {
 import type { AIContext, AIItem, AIMessage } from "./aiTypes";
 import AIAnswerText from "./AIAnswerText";
 import { attachmentSize, safeAttachmentUrl } from "./aiAttachments";
+
+// An archived message has its own receipt and actions. Keep the cause
+// separate so an estimated charge is never also described as unknown.
+function breakReason(code?: string) {
+  if (code === "timeout") return "本次回答超时。";
+  if (code === "network_error") return "模型连接中断。";
+  if (code === "interrupted_manual_retry") return "本次调用已中断。";
+  if (code === "incomplete_response") return "未收到模型完整的结束确认。";
+  if (code === "invalid_response") return "模型返回的内容未通过完整性核对。";
+  return aiReason(code);
+}
+
+export function AIComposerNotice({ model: m }: { model: AIWorkspaceModel }) {
+  if (m.atCapacity && !m.continuationId)
+    return (
+      <div className="ai-composer-notice" role="status">
+        本对话最多保存 {m.messageLimit}{" "}
+        条双方消息，已放不下新一轮。请新建对话，按需带入原问题和断点。
+      </div>
+    );
+  if (!m.continuationId) return null;
+  return (
+    <div className="ai-composer-notice" role="status">
+      <div>
+        <strong>
+          {m.continuation ? "准备续答 · 尚未发送" : "断点已变化，请重新核对"}
+        </strong>
+        <button
+          type="button"
+          className="link"
+          disabled={m.submitting}
+          onClick={m.cancelContinuation}
+        >
+          取消续答
+        </button>
+      </div>
+      {m.continuation && (
+        <>
+          <q>{Array.from(m.continuation.text).slice(-72).join("")}</q>
+          发送续答会开启可能计费的新一轮，带入原问题和上次回答末段。仅查站内资料，不重发旧附件，也不沿用预测授权。
+        </>
+      )}
+    </div>
+  );
+}
+
+function AnswerActions({
+  message,
+  plain,
+  toggle,
+}: {
+  message: AIMessage;
+  plain: boolean;
+  toggle: () => void;
+}) {
+  const [copyStatus, setCopyStatus] = useState("");
+  async function copy() {
+    try {
+      await navigator.clipboard.writeText(message.text);
+      setCopyStatus("已复制");
+    } catch {
+      setCopyStatus("复制受限，请选中文字复制");
+    }
+  }
+  return (
+    <div className="ai-answer-actions">
+      <button
+        type="button"
+        className="link"
+        onClick={toggle}
+        aria-pressed={plain}
+      >
+        <Text size={14} aria-hidden="true" />
+        {plain ? "排版阅读" : "查看原文"}
+      </button>
+      <button type="button" className="link" onClick={copy}>
+        <Copy size={14} aria-hidden="true" />
+        {message.partial ? "复制片段" : "复制回答"}
+      </button>
+      <span role="status">{copyStatus}</span>
+    </div>
+  );
+}
 
 function CompactReferences({
   evidenceIds,
@@ -63,18 +149,37 @@ export function AIMessageView({
   message,
   context,
   onAsk,
+  onContinue,
+  originalQuestion,
   suggestionsDisabled = false,
 }: {
   message: AIMessage;
   context: AIContext;
   onAsk?: (question: string) => void;
+  onContinue?: (message: AIMessage) => void;
+  originalQuestion?: string;
   suggestionsDisabled?: boolean;
 }) {
+  const [plain, setPlain] = useState(false);
   const result = message.interpretation;
   const assistant = message.role === "assistant";
   const agent = assistant && message.response_type === "agent_answer";
   const webAnswer = assistant && message.response_type === "web_answer";
   const streaming = message.state === "streaming";
+  const confirming = message.state === "confirming";
+  const history = message.source_context?.history_window;
+  const orphan =
+    !assistant &&
+    (message.task_state === "cancelled" || failedTask(message.task_state));
+  const stopped =
+    message.state === "cancelled" || message.task_state === "cancelled";
+  const cost = message.cost;
+  const costNotice =
+    cost?.state === "not_sent"
+      ? "未发出模型请求。"
+      : cost?.state === "estimated" && cost.amount != null
+        ? "本轮估算费用 " + cost.amount + " 美元。"
+        : "本轮可能已计费，费用待核。";
   const incomplete =
     assistant &&
     !streaming &&
@@ -124,8 +229,13 @@ export function AIMessageView({
       data-message-id={message.message_id}
     >
       <div className="ai-message-heading">
-        <strong>{assistant ? "AI" : "你"}</strong>
+        <strong>{assistant ? "AI 助手" : "你"}</strong>
+        {message.continue_from_message_id && <span>续答请求</span>}
+        {assistant && history?.continued && <span>续答</span>}
         <time>{dateTime(message.created_at_ms)}</time>
+        {streaming && <span>正在回答</span>}
+        {confirming && <span>待回读核对</span>}
+        {message.state === "sending" && <span>发送中</span>}
       </div>
       {!assistant && !!message.attachments?.length && (
         <div className="ai-message-attachments" aria-label="消息附件">
@@ -165,22 +275,24 @@ export function AIMessageView({
           })}
         </div>
       )}
-      {incomplete && (
+      {incomplete && message.has_fragment !== false && (
         <div className="ai-incomplete-note" role="status">
-          <strong>
-            {message.state === "cancelled" ? "回答已停止" : "回答未完成"}
-          </strong>
-          {message.state !== "cancelled" && message.reason_code && (
-            <p>{aiReason(message.reason_code)}</p>
-          )}
-          <p>已生成的片段仅供核对。</p>
+          <strong>{stopped ? "回答已停止" : "回答未完成"}</strong>
+          <p>
+            {message.reason_code &&
+              !stopped &&
+              breakReason(message.reason_code)}
+            已生成的片段仅供核对。
+          </p>
         </div>
       )}
-      {streaming ? (
+      {incomplete && message.has_fragment === false ? null : streaming ? (
         <div className="ai-stream-text" aria-busy="true">
           <AIAnswerText text={message.text} />
           <span className="ai-stream-cursor" aria-label="正在回答" />
         </div>
+      ) : plain ? (
+        <pre className="ai-answer-plain">{message.text}</pre>
       ) : agent || webAnswer ? (
         <AIAnswerText message={message} />
       ) : modern ? (
@@ -229,7 +341,52 @@ export function AIMessageView({
           )}
         </p>
       )}
-      {assistant && !streaming && hasSources && (
+      {(incomplete || orphan) && (
+        <div className="ai-answer-break">
+          <div>
+            <strong>
+              {orphan || message.has_fragment === false
+                ? stopped
+                  ? "已停止，未生成回答"
+                  : "未收到回答"
+                : "回答在此结束，尚未完成"}
+            </strong>
+            <p>
+              {stopped
+                ? ""
+                : breakReason(message.reason_code || message.task_reason_code)}
+              {message.source_context?.archive_reduced &&
+                message.reason_code !== "archive_limit" &&
+                aiReason("archive_limit")}
+              {costNotice}不会自动重发。
+            </p>
+          </div>
+          {incomplete && message.can_continue && onContinue && (
+            <button
+              type="button"
+              className="btn small"
+              disabled={suggestionsDisabled}
+              onClick={() => onContinue(message)}
+            >
+              <ListRestart size={15} aria-hidden="true" />
+              准备续答
+            </button>
+          )}
+          {(orphan ||
+            (incomplete && originalQuestion && !message.can_continue)) &&
+            onAsk && (
+              <button
+                type="button"
+                className="link"
+                disabled={suggestionsDisabled}
+                onClick={() => onAsk(originalQuestion || message.text)}
+              >
+                重新编辑问题
+              </button>
+            )}
+        </div>
+      )}
+      {assistant && !streaming && !confirming && hasSources && (
         <details className="ai-answer-sources">
           <summary>来源</summary>
           <CompactReferences
@@ -274,6 +431,31 @@ export function AIMessageView({
           )}
         </details>
       )}
+      {assistant &&
+        history &&
+        (history.excerpted ||
+          history.omitted_messages > 0 ||
+          history.attachments_omitted) && (
+          <p className="ai-answer-context">
+            本轮带入 {history.included_messages} 条历史消息
+            {history.excerpted ? "，含节选" : ""}
+            {history.omitted_messages > 0
+              ? `，另有 ${history.omitted_messages} 条未带入`
+              : ""}
+            {history.attachments_omitted ? "，部分或全部旧附件未带入" : ""}。
+          </p>
+        )}
+      {(agent || webAnswer) &&
+        !streaming &&
+        !confirming &&
+        message.has_fragment !== false &&
+        message.text && (
+          <AnswerActions
+            message={message}
+            plain={plain}
+            toggle={() => setPlain(!plain)}
+          />
+        )}
       {modern && result!.follow_up_questions?.length > 0 && onAsk && (
         <div className="ai-suggestions" aria-label="建议继续问">
           {result!.follow_up_questions.map(

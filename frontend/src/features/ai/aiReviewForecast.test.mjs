@@ -48,6 +48,11 @@ const old = {
   ...models.items[0],
 };
 const history = { items: [old] };
+const messages = [];
+const conversation = { session: old, messages, config_matches: true };
+const other = { ...old, session_id: "other", title: "另一段测试对话" };
+const reads = [];
+let stream = {};
 const sent = [];
 const noop = () => {};
 let cursor, hooks, effects;
@@ -88,22 +93,27 @@ const { default: Workspace } = await compile("./AIWorkspace.tsx", {
           ? models
           : path.startsWith("/ai/sessions?")
             ? history
-            : { session: old, messages: [], config_matches: true };
-      return { data, reload: noop };
+            : path.endsWith("/other")
+              ? { session: other, messages: [], config_matches: true }
+              : conversation;
+      return { data, reload: () => reads.push(path) };
     },
   },
   "../../lib/format": { dateTime: () => "" },
   "./aiState": await compile("./aiState.ts"),
   "./aiAttachments": await compile("./aiAttachments.ts"),
   "./aiApi": {
-    useAITask: () => ({}),
+    useAITask: (id) => ({
+      pending: !!id && !stream.finished,
+      reload: () => reads.push("task:" + id),
+    }),
     aiWrite: async (path, body) => {
       sent.push({ path, body });
       return { task_id: "task", session_id: old.session_id };
     },
   },
-  "./aiTabSync": { subscribeAIChanges: noop },
-  "./useAIStream": { useAIStream: () => ({}) },
+  "./aiTabSync": { subscribeAIChanges: noop, publishAIChange: noop },
+  "./useAIStream": { useAIStream: (id) => (id ? stream : {}) },
   "./useAIChatFollow": {
     useAIChatFollow: () => ({ reset: noop, resume: noop }),
   },
@@ -194,6 +204,20 @@ render();
 assert.equal(box(), undefined);
 field("textarea").onChange({ target: { value: "追问" } });
 render();
+field("form").onSubmit({ preventDefault: noop });
+await new Promise(setImmediate);
+assert.equal(
+  sent.at(-1),
+  accepted,
+  "wait for the saved answer before another send",
+);
+messages.push({
+  role: "assistant",
+  task_id: "task",
+  state: "completed",
+  text: "测试回答",
+});
+render();
 const followUp = await submit();
 assert.equal(followUp.path, "/sessions/older/messages");
 assert.ok(!("review_forecast" in followUp.body));
@@ -210,4 +234,109 @@ render();
 assert.equal(box(), undefined);
 console.log(
   "完整复盘预测授权的初始状态、草稿隔离、模型切换、提交和追问检查通过",
+);
+
+// Drive the same controller the desk receives. Transport termination alone
+// cannot unlock another generation or overwrite a saved fragment.
+const deskProps = { kind: "market", allHistory: true, desk: {} };
+function desk() {
+  render(deskProps);
+  return elements[0].props.model;
+}
+const breakPoint = {
+  message_id: "break",
+  task_id: "partial",
+  role: "assistant",
+  state: "failed",
+  partial: true,
+  can_continue: true,
+  reason_code: "output_truncated",
+  text: "统计区间202",
+};
+messages.splice(
+  0,
+  messages.length,
+  {
+    message_id: "q",
+    task_id: "partial",
+    role: "user",
+    state: "completed",
+    text: "原问题",
+  },
+  breakPoint,
+);
+mount(deskProps);
+desk().openHistory(old);
+const before = sent.length;
+desk().prepareContinuation(breakPoint);
+assert.equal(desk().continuation, breakPoint);
+assert.match(desk().text, /补全断句/);
+desk().cancelContinuation();
+assert.equal(desk().text, "");
+desk().setText("保留已经写下的要求");
+desk().prepareContinuation(breakPoint);
+assert.equal(desk().text, "保留已经写下的要求");
+desk().cancelContinuation();
+assert.equal(desk().text, "保留已经写下的要求");
+desk().prepareContinuation(breakPoint);
+breakPoint.can_continue = false;
+assert.equal(desk().allowed, false);
+await desk().send();
+assert.equal(
+  sent.length,
+  before,
+  "stale continuation is never converted to a normal send",
+);
+breakPoint.can_continue = true;
+const ready = desk();
+await Promise.all([ready.send(), ready.send()]);
+assert.equal(sent.length, before + 1);
+assert.equal(sent.at(-1).body.continue_from_message_id, breakPoint.message_id);
+assert.ok(!("review_forecast" in sent.at(-1).body));
+stream = { finished: true, terminalState: "completed", text: "片段" };
+const waiting = desk();
+assert.equal(waiting.waitingForArchive, true);
+assert.equal(waiting.displayed.at(-1).state, "confirming");
+stream = {
+  finished: true,
+  terminalState: "failed",
+  terminalReason: "network_error",
+  text: "片段",
+};
+assert.equal(desk().displayed.at(-1).partial, true);
+assert.equal(desk().displayed.at(-1).reason_code, "network_error");
+const readCount = reads.length;
+waiting.reloadAnswer();
+assert.ok(reads.length > readCount);
+await waiting.send();
+assert.equal(sent.length, before + 1);
+desk().openHistory(other);
+assert.equal(desk().displayed.length, 0);
+assert.equal(desk().continuationId, "");
+messages.push(
+  {
+    message_id: "resume",
+    task_id: "task",
+    role: "user",
+    state: "completed",
+    text: "继续",
+  },
+  {
+    message_id: "done",
+    task_id: "task",
+    role: "assistant",
+    state: "completed",
+    text: "完整归档✅",
+  },
+);
+desk().openHistory(old);
+assert.equal(desk().displayed.at(-1).text, "完整归档✅");
+assert.equal(desk().pending, false);
+conversation.message_limit = messages.length;
+assert.equal(desk().atCapacity, true);
+desk().setText("已满");
+await desk().send();
+assert.equal(sent.length, before + 1);
+console.log(
+  "续答仅显式发送、断点失效、双击去重、待回读锁定、切换与会话容量检查通过",
 );

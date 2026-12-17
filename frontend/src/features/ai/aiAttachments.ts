@@ -2,6 +2,17 @@ import type { AIAttachmentInput, AIProvider } from "./aiTypes";
 
 export const ATTACHMENT_ACCEPT =
   ".png,.jpg,.jpeg,.webp,.pdf,.txt,.md,.markdown,.csv,.tsv,.json,.docx";
+export function attachmentAccept(provider?: AIProvider) {
+  const caps = provider?.capabilities;
+  return ATTACHMENT_ACCEPT.split(",")
+    .filter((extension) => {
+      if (extension === ".pdf") return caps?.pdf === true;
+      return attachmentType(extension)?.startsWith("image/")
+        ? caps?.images === true
+        : caps?.text_files === true;
+    })
+    .join(",");
+}
 const mediaTypes: Record<string, string> = {
   png: "image/png",
   jpg: "image/jpeg",
@@ -53,12 +64,13 @@ function sizeIssue(items: { size: number }[], provider?: AIProvider) {
   return "";
 }
 export function attachmentIssue(
-  items: AIDraftAttachment[],
+  items: { size: number; input: Pick<AIAttachmentInput, "media_type"> }[],
   provider?: AIProvider,
 ): string {
   const over = sizeIssue(items, provider);
   if (over) return over;
   const caps = provider?.capabilities;
+  if (!caps && items.length) return "尚未读取附件能力，请先选择模型。";
   if (
     caps?.pdf === false &&
     items.some((item) => item.input.media_type === "application/pdf")
@@ -77,7 +89,7 @@ export function attachmentIssue(
     items.some((item) => item.input.media_type.startsWith("image/")) &&
     !provider?.capabilities?.images
   )
-    return "当前模型不支持图片，请在下方切换支持看图的模型，或移除图片后发送。";
+    return "当前模型不支持图片，请选用文字资料或切换支持图片的模型。";
   return "";
 }
 // Draft bytes stay in component memory; persistence starts only with an explicit send.
@@ -86,15 +98,25 @@ export async function readAttachmentFiles(
   existing: AIDraftAttachment[],
   provider?: AIProvider,
 ): Promise<AIDraftAttachment[]> {
-  const over = sizeIssue([...existing, ...files], provider);
-  if (over) throw new Error(over);
   for (const file of files) {
     if (!attachmentType(file.name))
       throw new Error(
-        `暂不支持 ${file.name}。请选择图片、PDF、文字文件或 DOCX。`,
+        `暂不支持 ${file.name}。请在附件面板核对当前模型支持的格式。`,
       );
     if (!file.size) throw new Error(`${file.name} 是空文件。`);
   }
+  // Drag/drop and clipboard input bypass the file picker's accept list.
+  const issue = attachmentIssue(
+    [
+      ...existing,
+      ...files.map((file) => ({
+        size: file.size,
+        input: { media_type: attachmentType(file.name) },
+      })),
+    ],
+    provider,
+  );
+  if (issue) throw new Error(issue);
   return Promise.all(
     files.map(async (file) => {
       const data = await new Promise<string>((resolve, reject) => {

@@ -30,11 +30,11 @@ def error_code(status, body):
 
 
 def usage_of(body):
-    raw = body.get('usage') or {}
+    raw = body.get('usage') if isinstance(body.get('usage'), dict) else {}
     def token(value):
         return value if isinstance(value, int) and not isinstance(value, bool) and 0 <= value <= 10000000 else None
-    inp = raw.get('input_tokens_details') or {}
-    out = raw.get('output_tokens_details') or {}
+    inp = raw.get('input_tokens_details') if isinstance(raw.get('input_tokens_details'), dict) else {}
+    out = raw.get('output_tokens_details') if isinstance(raw.get('output_tokens_details'), dict) else {}
     return {'input_tokens': token(raw.get('input_tokens')), 'cached_tokens': token(inp.get('cached_tokens')),
             'cache_write_tokens': token(inp.get('cache_write_tokens', inp.get('cache_creation_tokens'))),
             'output_tokens': token(raw.get('output_tokens')), 'reasoning_tokens': token(out.get('reasoning_tokens'))}

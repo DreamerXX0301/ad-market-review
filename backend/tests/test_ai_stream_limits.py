@@ -207,3 +207,87 @@ def test_long_review_reaches_completed_task_history_usage_and_done(modern_agent_
         assert len(model_requests) == 2
     finally:
         runtime.shutdown()
+
+
+@pytest.mark.parametrize('event,changes,reason', [
+    ('response.failed', {}, 'incomplete_response'),
+    ('response.incomplete', {}, 'incomplete_response'),
+    ('response.cancelled', {}, 'incomplete_response'),
+    ('response.completed', {'output': []}, 'invalid_response'),
+    ('response.completed', {'output': [function()]}, 'invalid_response'),
+    ('response.completed', {'incomplete_details': {'reason': 'max_output_tokens'}}, 'output_truncated'),
+    ('response.completed', {'finish_reason': 'length'}, 'output_truncated'),
+    ('response.completed', {'finish_reason': 'content_filter'}, 'refusal'),
+    ('response.incomplete', {'incomplete_details': {'reason': 'content_filter'}}, 'refusal'),
+    ('response.completed', {'output': [{'type': 'message', 'content': [{'type': 'refusal'}]}]}, 'refusal'),
+    ('response.completed', {'finish_reason': 'tool_calls'}, 'incomplete_response'),
+    ('response.completed', {'output': [{**terminal('片段')['output'][0], 'finish_reason': 'length'}]},
+     'output_truncated'),
+    ('response.completed', {'error': {'code': 'server_error'}}, 'incomplete_response'),
+    ('response.completed', {'output': [{**terminal('片段')['output'][0], 'status': 'incomplete'}]},
+     'incomplete_response'),
+    ('response.completed', {'output': [{**terminal('片段')['output'][0],
+                                       'incomplete_details': {'reason': 'max_output_tokens'}}]},
+     'output_truncated'),
+    ('response.completed', {'output': [{'type': 'message', 'content': [
+        {'type': 'output_text', 'text': '片段', 'status': 'incomplete'}]}]}, 'incomplete_response'),
+])
+def test_terminal_must_confirm_streamed_text_and_success(event, changes, reason):
+    body = {**terminal('片段'), **changes}
+    bridge = Deltas()
+    with pytest.raises(ProviderError, match=reason) as caught:
+        stream([delta('片段'), frame(event, response=body)], bridge)
+    assert ''.join(bridge.parts) == '片段'
+    assert caught.value.usage['output_tokens'] == 2
+
+
+def test_inconsistent_sse_event_name_cannot_confirm_completion():
+    wire = frame('response.completed', response=terminal('片段'))
+    conflicting = wire.replace(b'event: response.completed', b'event: response.failed')
+    bridge = Deltas()
+    with pytest.raises(ProviderError, match='invalid_response'):
+        stream([delta('片段'), conflicting], bridge)
+    assert ''.join(bridge.parts) == '片段'
+
+
+def test_length_limited_terminal_can_extend_the_last_delta_but_cannot_finish():
+    fragment = '合成片段。统计区间202'
+    body = {**terminal(fragment), 'status': 'incomplete', 'incomplete_details': {'reason': 'max_output_tokens'}}
+    bridge = Deltas()
+    with pytest.raises(ProviderError, match='output_truncated'):
+        stream([delta(fragment[:-3]), frame('response.incomplete', response=body)], bridge)
+    assert ''.join(bridge.parts) == fragment
+
+
+@pytest.mark.parametrize('chunks', [
+    [delta('未写完🚩')],
+    [delta('未写完🚩'), b'data: [DONE]\n\n'],
+    [delta('未写完🚩'), b'data: {"type":"response.completed","response":'],
+    [delta('未写完🚩'), b'data: [DONE]\n\n', frame('response.completed', response=terminal('未写完🚩'))],
+])
+def test_eof_or_done_sentinel_does_not_certify_a_response(chunks):
+    bridge = Deltas()
+    with pytest.raises(ProviderError, match='incomplete_response'):
+        stream(chunks, bridge)
+    assert ''.join(bridge.parts) == '未写完🚩'
+
+
+@pytest.mark.parametrize('with_delta', [True, False])
+def test_single_oversized_delta_or_final_keeps_the_largest_valid_utf8_prefix(with_delta):
+    accepted = '测' * (ai_agent.MAX_TEXT_BYTES // 3)
+    answer = accepted + '🚩剩余文字'
+    bridge = Deltas()
+    chunks = [delta(answer)] if with_delta else []
+    chunks.append(frame('response.completed', response=terminal(answer)))
+    with pytest.raises(ProviderError, match='stream_limit'):
+        stream(chunks, bridge)
+    assert ''.join(bridge.parts) == accepted
+    assert all(len(part) <= 1024 for part in bridge.parts)
+
+
+def test_utf8_split_at_every_byte_and_crlf_heartbeat():
+    text = '跨分片的中文、🧭、換行\n完整结尾。'
+    wire = b': ping\n\n' + delta(text) + frame('response.completed', response=terminal(text))
+    bridge = Deltas()
+    _, answer = stream((bytes([byte]) for byte in wire.replace(b'\n', b'\r\n')), bridge)
+    assert answer == ''.join(bridge.parts) == text

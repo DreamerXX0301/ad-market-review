@@ -21,7 +21,7 @@ import {
 import { requestKey, useApi, usePageActive } from "../../lib/api";
 import { dateTime } from "../../lib/format";
 import { ErrorBox, Loading, Modal } from "../../components/UI";
-import { AIMessageView } from "./AIContent";
+import { AIComposerNotice, AIMessageView } from "./AIContent";
 import { aiWrite, useAITask } from "./aiApi";
 import { useAIStream } from "./useAIStream";
 import { publishAIChange, subscribeAIChanges } from "./aiTabSync";
@@ -29,7 +29,7 @@ import type { AIChange } from "./aiTabSync";
 import { useAIChatFollow } from "./useAIChatFollow";
 import { chatLocation, readChatLocation } from "./aiChatLocation";
 import {
-  ATTACHMENT_ACCEPT,
+  attachmentAccept,
   attachmentIssue,
   attachmentSize,
   readAttachmentFiles,
@@ -59,6 +59,9 @@ const newsDraftLabels = {
   news: "所选消息",
   event: "所选日历事件",
 };
+
+const continuationDraft =
+  "请从上次未写完的地方接着回答。先补全断句，再完成余下内容，注明资料日期和缺口。";
 
 export interface AIWorkspaceProps {
   desk?: Questions;
@@ -121,6 +124,7 @@ function useAIWorkspace({
       : "",
   );
   const [taskId, setTaskId] = useState("");
+  const [continuationId, setContinuationId] = useState("");
   const [text, setText] = useState(() =>
     sessionId ? "" : initialQuestion || "",
   );
@@ -167,6 +171,7 @@ function useAIWorkspace({
     messages: AIMessage[];
     active_task_id: string | null;
     config_matches: boolean;
+    message_limit?: number;
   }>(sessionId ? `/ai/sessions/${encodeURIComponent(sessionId)}` : null);
   const historyParams = new URLSearchParams({
     limit: "20",
@@ -180,18 +185,39 @@ function useAIWorkspace({
   const history = useApi<{ items: AISession[]; next_cursor?: string }>(
     `/ai/sessions?${historyParams}`,
   );
-  const task = useAITask(taskId);
-  const live = useAIStream(taskId, sessionId, task.pending);
+  const sessionMissing = detail.errorStatus === 404;
+  const stored = sessionMissing ? [] : detail.data?.messages || [];
+  const archived = taskId
+    ? stored.find(
+        (message) =>
+          message.task_id === taskId &&
+          (message.role === "assistant" || message.task_state),
+      )
+    : undefined;
+  const task = useAITask(archived ? "" : taskId);
+  const live = useAIStream(archived ? "" : taskId, sessionId, task.pending);
   const serverTask = detail.data?.active_task_id;
+  const terminal = archived
+    ? archived.task_state || archived.state
+    : terminalTask(task.data?.state)
+      ? task.data!.state
+      : live.finished
+        ? live.terminalState
+        : "";
+  const waitingForArchive = !!taskId && !!terminal && !archived;
   const pending =
     submitting ||
-    (task.pending && !live.finished) ||
+    (!!taskId && !archived) ||
     (!!serverTask && serverTask !== taskId);
   const provider = providers.data?.items.find(
     (item) => item.provider_id === providerId,
   );
-  const sessionMissing = detail.errorStatus === 404;
   const session = sessionMissing ? undefined : detail.data?.session;
+  const messageLimit = detail.data?.message_limit ?? 40;
+  const atCapacity = !!session && !pending && stored.length + 2 > messageLimit;
+  const last = stored.at(-1);
+  const continuation =
+    last?.can_continue && last.message_id === continuationId ? last : undefined;
   const completedTask = useRef("");
   const submitGuard = useRef(false);
   const mounted = useRef(true);
@@ -211,7 +237,9 @@ function useAIWorkspace({
   const scrolledMessage = useRef("");
   const scrolledSession = useRef("");
   const scrolledAnswerTask = useRef("");
-  const readingPositions = useRef(new Map<string, number>());
+  const readingPositions = useRef(
+    new Map<string, { top: number; following: boolean }>(),
+  );
   const resumeReading = useRef("");
   const partialClock = useRef({ taskId: "", at: 0 });
   if (partialClock.current.taskId !== taskId)
@@ -219,9 +247,20 @@ function useAIWorkspace({
   const binding = `${providerId}:${provider?.model || ""}:${provider?.config_revision || ""}:${sessionId}`;
   function rememberReading() {
     const box = messagesRef.current;
-    if (!sessionId || !box?.clientHeight) return;
+    // Clearing the previous children can fire a scroll while the selected
+    // conversation is still loading. It is not a new reading position.
+    if (
+      !sessionId ||
+      !box?.clientHeight ||
+      !box.childElementCount ||
+      resumeReading.current === sessionId
+    )
+      return;
     follow.capture();
-    readingPositions.current.set(sessionId, box.scrollTop);
+    readingPositions.current.set(sessionId, {
+      top: box.scrollTop,
+      following: follow.following.current,
+    });
     if (readingPositions.current.size > 100)
       readingPositions.current.delete(
         readingPositions.current.keys().next().value!,
@@ -359,34 +398,53 @@ function useAIWorkspace({
     const timer = setTimeout(providers.reload, 2000);
     return () => clearTimeout(timer);
   }, [active, verifying, providers.loading, providers.error, providers.reload]);
-  const terminal = terminalTask(task.data?.state)
-    ? task.data!.state
-    : live.finished
-      ? live.terminalState
-      : "";
+  function reloadAnswer() {
+    if (sessionId) detail.reload();
+    if (taskId && !archived) task.reload();
+    if (task.pending && !live.finished) live.reconnect();
+    reloadHistory();
+  }
+  const wasActive = useRef(active);
+  useEffect(() => {
+    const returned = !wasActive.current && active;
+    wasActive.current = active;
+    if (!active || !sessionId) return;
+    // Retained pages normally reuse their data briefly. A different tab or
+    // the worker can finish this conversation while it is hidden.
+    const refresh = () => {
+      if (document.visibilityState !== "hidden") detail.reload();
+    };
+    if (returned) refresh();
+    window.addEventListener("focus", refresh);
+    window.addEventListener("online", refresh);
+    return () => {
+      window.removeEventListener("focus", refresh);
+      window.removeEventListener("online", refresh);
+    };
+  }, [active, sessionId, detail.reload]);
   useEffect(() => {
     if (!taskId || !terminal || completedTask.current === taskId) return;
     completedTask.current = taskId;
     setStopping(false);
-    detail.reload();
+    if (!archived) detail.reload();
     reloadHistory();
     providers.reload();
     if (sessionId)
       publishAIChange({ scope: "session", id: sessionId, usageChanged: true });
-  }, [taskId, sessionId, terminal, detail.reload, providers.reload]);
+  }, [taskId, sessionId, terminal, archived, detail.reload, providers.reload]);
   useEffect(() => {
     if (
       !session ||
       submitting ||
       !serverTask ||
       serverTask === taskId ||
-      (task.pending && !live.finished)
+      (taskId && !archived)
     )
       return;
     setTaskId(serverTask);
     setStopping(false);
     setError("");
-  }, [session, submitting, serverTask, taskId, task.pending, live.finished]);
+  }, [session, submitting, serverTask, taskId, archived]);
   useEffect(() => {
     if (!sessionId || !sessionMissing) return;
     newSession(true);
@@ -405,6 +463,8 @@ function useAIWorkspace({
   }, [detail.data, optimistic]);
   function resetReading() {
     follow.reset();
+    followingTask.current = "";
+    completedTask.current = "";
     resumeReading.current = "";
     scrolledMessage.current = "";
     scrolledSession.current = "";
@@ -446,6 +506,8 @@ function useAIWorkspace({
     setHistoryOpen(false);
     setSessionId("");
     setTaskId("");
+    setContinuationId("");
+    if (continuationId && text === continuationDraft) setText("");
     setReviewForecast(false);
     if (!keepDraft) {
       setText("");
@@ -465,6 +527,8 @@ function useAIWorkspace({
   const allowed =
     canGenerate(provider) &&
     matches &&
+    !atCapacity &&
+    (!continuationId || !!continuation) &&
     !providers.loading &&
     !providers.error &&
     !detail.error;
@@ -480,6 +544,27 @@ function useAIWorkspace({
         ? "请选择模型"
         : "暂无已配置模型";
   const attachmentProblem = attachmentIssue(attachments, provider);
+  function prepareContinuation(message: AIMessage) {
+    if (
+      pending ||
+      !allowed ||
+      readingFiles ||
+      !message.can_continue ||
+      last?.message_id !== message.message_id ||
+      !session
+    )
+      return;
+    setContinuationId(message.message_id);
+    if (!text.trim()) setText(continuationDraft);
+    setError("");
+    inputRef.current?.focus();
+  }
+  function cancelContinuation() {
+    if (submitting) return;
+    setContinuationId("");
+    if (text === continuationDraft) setText("");
+    inputRef.current?.focus();
+  }
   async function send() {
     if (
       submitGuard.current ||
@@ -503,7 +588,14 @@ function useAIWorkspace({
       : {};
     follow.resume();
     const payload = sessionId
-      ? { text: question, consent: true, ...attachmentPayload }
+      ? {
+          text: question,
+          consent: true,
+          ...attachmentPayload,
+          ...(continuation
+            ? { continue_from_message_id: continuation.message_id }
+            : {}),
+        }
       : {
           kind,
           ...(reportId ? { report_id: reportId } : {}),
@@ -550,6 +642,7 @@ function useAIWorkspace({
       });
       setSessionId(response.session_id || sessionId);
       setTaskId(response.task_id);
+      setContinuationId("");
       setText("");
       setMarketScopeDraft(undefined);
       setNewsDraft(undefined);
@@ -565,7 +658,8 @@ function useAIWorkspace({
           detail.reload();
         } else {
           setError(e.message);
-          if (e.reason === "configuration_changed") detail.reload();
+          if (sessionId) detail.reload();
+          reloadHistory();
           providers.reload();
         }
       }
@@ -614,7 +708,6 @@ function useAIWorkspace({
       inputRef.current?.focus();
     }
   }
-  const stored = sessionMissing ? [] : detail.data?.messages || [];
   const displayed = [...stored];
   if (
     !sessionMissing &&
@@ -627,38 +720,61 @@ function useAIWorkspace({
     )
   )
     displayed.push(optimistic);
-  const finalReply = stored.some(
-    (message) => message.role === "assistant" && message.task_id === taskId,
-  );
   const terminalReason =
     (task.data?.task_id === taskId && task.data.reason_code) ||
     live.terminalReason ||
     (terminal === "interrupted_manual_retry" ? terminal : "");
   const taskError =
-    !finalReply && !live.text && failedTask(terminal)
+    !archived && !live.text && failedTask(terminal)
       ? (terminalReason && aiReason(terminalReason)) || "回答未完成。"
       : "";
-  if (!sessionMissing && live.text && !finalReply)
+  if (!sessionMissing && live.text && !archived)
     displayed.push({
       message_id: `live-${taskId}`,
       task_id: taskId,
       role: "assistant",
       text: live.text,
       response_type: "agent_answer",
+      partial: terminal === "cancelled" || failedTask(terminal),
       state:
         terminal === "cancelled" || failedTask(terminal)
           ? terminal
-          : "streaming",
+          : waitingForArchive
+            ? "confirming"
+            : "streaming",
       reason_code: terminalReason || undefined,
       created_at_ms: partialClock.current.at,
     });
   const latest = displayed.at(-1);
+  function messageActions(message: AIMessage, preview = false) {
+    const originalQuestion =
+      message === last &&
+      message.role === "assistant" &&
+      message.partial &&
+      !message.can_continue
+        ? stored.find(
+            (item) => item.role === "user" && item.task_id === message.task_id,
+          )?.text
+        : undefined;
+    return {
+      originalQuestion,
+      onAsk: suggest,
+      onContinue: preview ? undefined : prepareContinuation,
+      suggestionsDisabled:
+        pending ||
+        !allowed ||
+        readingFiles ||
+        !!continuationId ||
+        (!message.can_continue && !!text.trim()),
+    };
+  }
   const lastKey = `${sessionId}:${latest?.message_id || ""}`;
   useEffect(() => {
     if (!active || !pending || !taskId || followingTask.current === taskId)
       return;
     followingTask.current = taskId;
-    follow.resume();
+    if (readingPositions.current.get(sessionId)?.following !== false)
+      follow.resume();
   }, [active, pending, taskId, follow.resume]);
   useLayoutEffect(() => {
     if (!active) {
@@ -667,13 +783,29 @@ function useAIWorkspace({
     }
     if (resumeReading.current !== sessionId || !latest) return;
     const position = readingPositions.current.get(sessionId);
-    if (position == null || !messagesRef.current) return;
-    messagesRef.current.scrollTop = position;
+    if (
+      serverTask &&
+      position &&
+      !position.following &&
+      !live.text &&
+      !terminal &&
+      position.top >
+        (messagesRef.current?.scrollHeight ?? 0) -
+          (messagesRef.current?.clientHeight ?? 0)
+    )
+      return;
     resumeReading.current = "";
+    if (position == null || !messagesRef.current) return;
+    if (position.following) follow.resume();
+    else {
+      follow.reset();
+      messagesRef.current.scrollTop = position.top;
+      scrolledAnswerTask.current = latest.task_id || "";
+    }
     scrolledMessage.current = lastKey;
     scrolledSession.current = sessionId;
     follow.schedule();
-  }, [active, sessionId, lastKey]);
+  }, [active, sessionId, lastKey, serverTask, terminal, live.text]);
   useEffect(() => {
     if (!active || !latest) return;
     if (scrolledMessage.current === lastKey) {
@@ -758,12 +890,15 @@ function useAIWorkspace({
       setHistoryOpen(false);
       return;
     }
+    rememberReading();
     viewGeneration.current += 1;
     resetReading();
+    resumeReading.current = item.session_id;
     setScrollRequest((value) => value + 1);
     setProviderId(item.provider_id);
     setSessionId(item.session_id);
     setTaskId("");
+    setContinuationId("");
     setText("");
     setMarketScopeDraft(undefined);
     setNewsDraft(undefined);
@@ -839,10 +974,19 @@ function useAIWorkspace({
     rememberReading,
     follow,
     displayed,
+    messageActions,
     suggest,
     suggestions,
     optimistic,
     pending,
+    waitingForArchive,
+    reloadAnswer,
+    messageLimit,
+    atCapacity,
+    continuationId,
+    continuation,
+    prepareContinuation,
+    cancelContinuation,
     task,
     live,
     terminal,
@@ -1090,7 +1234,7 @@ export default function AIWorkspace(props: AIWorkspaceProps) {
         {providers.error && (
           <ErrorBox message={providers.error} retry={providers.reload} />
         )}
-        {detail.error && (
+        {detail.error && !model.waitingForArchive && (
           <ErrorBox message={detail.error} retry={detail.reload} />
         )}
         {sessionId && detail.loading && !detail.data && <Loading />}
@@ -1112,8 +1256,7 @@ export default function AIWorkspace(props: AIWorkspaceProps) {
                 key={message.message_id}
                 message={message}
                 context={message.source_context || session?.context || {}}
-                onAsk={suggest}
-                suggestionsDisabled={pending}
+                {...model.messageActions(message)}
               />
             ))}
             {!sessionId && !optimistic && (
@@ -1162,17 +1305,21 @@ export default function AIWorkspace(props: AIWorkspaceProps) {
           )}
         </div>
         <div className="ai-chat-status" role="status">
-          {stopping
-            ? "正在停止…"
-            : pending
-              ? live.error ||
-                (live.text && live.status === "正在回答…" ? "" : live.status)
-              : terminal === "cancelled"
-                ? "已停止，回答尚未完成"
-                : ""}
-          {pending && live.connection === "error" && (
-            <button className="link" type="button" onClick={live.reconnect}>
-              重新连接
+          {model.waitingForArchive
+            ? detail.error
+              ? "读取本机记录失败，暂未确认全文。"
+              : "正在核对已保存回答，暂未确认全文。"
+            : stopping
+              ? "正在停止…"
+              : pending
+                ? live.error ||
+                  (live.text && live.status === "正在回答…" ? "" : live.status)
+                : terminal === "cancelled"
+                  ? "已停止，回答尚未完成"
+                  : ""}
+          {pending && (model.waitingForArchive || live.error || task.error) && (
+            <button className="link" type="button" onClick={model.reloadAnswer}>
+              重新读取
             </button>
           )}
         </div>
@@ -1193,6 +1340,7 @@ export default function AIWorkspace(props: AIWorkspaceProps) {
             void send();
           }}
         >
+          <AIComposerNotice model={model} />
           {modelGuide && (
             <div className="ai-model-setup">
               <SlidersHorizontal size={19} aria-hidden="true" />
@@ -1260,10 +1408,14 @@ export default function AIWorkspace(props: AIWorkspaceProps) {
               ref={fileRef}
               type="file"
               className="ai-file-input"
-              accept={ATTACHMENT_ACCEPT}
+              accept={attachmentAccept(provider)}
               multiple
-              aria-label="选择图片或文件"
-              disabled={pending || readingFiles}
+              aria-label={
+                provider?.capabilities?.images
+                  ? "选择图片或文件"
+                  : "选择文字附件"
+              }
+              disabled={pending || readingFiles || !attachmentAccept(provider)}
               onChange={(event) => {
                 const files = Array.from(event.target.files || []);
                 event.target.value = "";
@@ -1273,9 +1425,22 @@ export default function AIWorkspace(props: AIWorkspaceProps) {
             <button
               type="button"
               className="ai-attach-button"
-              aria-label="添加图片或文件"
-              title="添加图片或文件，也可以拖入或粘贴图片"
-              disabled={pending || readingFiles || attachments.length >= 3}
+              aria-label={
+                provider?.capabilities?.images
+                  ? "添加图片或文件"
+                  : "添加文字附件"
+              }
+              title={
+                provider?.capabilities?.images
+                  ? "添加图片或文件，也可以拖入或粘贴图片"
+                  : "添加文字附件，PDF 和 DOCX 仅读正文"
+              }
+              disabled={
+                pending ||
+                readingFiles ||
+                !attachmentAccept(provider) ||
+                attachments.length >= 3
+              }
               onClick={() => fileRef.current?.click()}
             >
               <Paperclip size={20} aria-hidden="true" />
@@ -1333,7 +1498,7 @@ export default function AIWorkspace(props: AIWorkspaceProps) {
               <button
                 className="btn primary ai-send-button"
                 type="submit"
-                aria-label="发送"
+                aria-label={model.continuationId ? "发送续答" : "发送"}
                 disabled={
                   !allowed ||
                   readingFiles ||
@@ -1359,8 +1524,10 @@ export default function AIWorkspace(props: AIWorkspaceProps) {
           )}
           {!!attachments.length && !attachmentProblem && (
             <p className="ai-attachment-help">
-              发送后随对话保存在本机。PDF、DOCX
-              读取正文；扫描件和图表请上传图片。
+              发送后随对话保存在本机。PDF、DOCX 仅读正文。
+              {provider?.capabilities?.images
+                ? "扫描件和图表请上传图片。"
+                : "当前模型未开放图片输入。"}
             </p>
           )}
           <div className="ai-composer-footer">
@@ -1373,6 +1540,7 @@ export default function AIWorkspace(props: AIWorkspaceProps) {
                   value={providerId}
                   disabled={
                     pending ||
+                    !!model.continuationId ||
                     providers.loading ||
                     !!providers.error ||
                     !providers.data?.items.length
@@ -1433,11 +1601,13 @@ export default function AIWorkspace(props: AIWorkspaceProps) {
             </label>
           )}
           <p className="ai-egress-note">
-            {newsDraft
-              ? `随问题引用 ${asOf} 的${newsDraftLabels[newsDraft.kind]}。AI 回答可能计费。`
-              : marketScopeDraft
-                ? `随问题引用 ${asOf} 各盘面栏目的已留存资料。AI 回答可能计费。`
-                : "AI 可查询站内及网络资料，可能计费。"}
+            {model.continuationId
+              ? "续答仅查询站内资料，可能计费。"
+              : newsDraft
+                ? `随问题引用 ${asOf} 的${newsDraftLabels[newsDraft.kind]}。AI 回答可能计费。`
+                : marketScopeDraft
+                  ? `随问题引用 ${asOf} 各盘面栏目的已留存资料。AI 回答可能计费。`
+                  : "AI 可查询站内及网络资料，可能计费。"}
           </p>
           {!matches && !providers.loading && provider && (
             <p className="ai-chat-unavailable">
