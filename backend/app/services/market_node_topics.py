@@ -1,15 +1,17 @@
-"""Private, date-scoped user assignments shared by the two ladder views."""
+"""Private, date-scoped assignments. Only the human display may carry a placement."""
 import re
 
 from fastapi import HTTPException
 
 from app.core import connect, digest, new_id, now_ms
+from app.infrastructure.config import topic_adjustments_enabled
 from app.services.read_revisions import observation_day
 
 _SYMBOL = re.compile(r'[0-9]{6}\.(?:SH|SZ|BJ)')
 _REVISION = re.compile(r'[0-9a-f]{32}')
 _TOPIC_KINDS = ('industry', 'concept')
-_FIELDS = 'topic_id, topic_name AS name, topic_kind AS kind, revision'
+_LABEL_FIELDS = 'topic_id, topic_name AS name, topic_kind AS kind'
+_FIELDS = _LABEL_FIELDS + ', revision'
 
 
 def _day(value):
@@ -41,6 +43,47 @@ def read_overrides(day, *, read_connection=connect):
             f'SELECT instrument_id, {_FIELDS} FROM market_node_topic_override WHERE trade_date=? ORDER BY instrument_id',
             (day,))
         return {row['instrument_id']: {key: row[key] for key in ('topic_id', 'name', 'kind', 'revision')} for row in rows}
+
+
+def display_candidates(connection, day, previous):
+    """Read the two exact sessions in one snapshot. A direct assignment wins."""
+    day = _day(day)
+    if previous is not None and _day(previous) >= day:
+        raise ValueError('前一交易日须早于展示日期')
+    # Anonymous readers see the classification and its trading sessions, never
+    # the editor's CAS token or wall-clock activity. Redact before cache binding.
+    editable = topic_adjustments_enabled()
+    fields = _FIELDS + ', updated_at_ms' if editable else _LABEL_FIELDS
+    rows = connection.execute(
+        f'''SELECT instrument_id, trade_date, {fields} FROM market_node_topic_override
+            WHERE trade_date IN (?, ?) ORDER BY trade_date, instrument_id''', (previous, day))
+    return {row['instrument_id']: {
+        **{key: row[key] for key in ('topic_id', 'name', 'kind')},
+        'source_date': row['trade_date'], 'effective_date': day,
+        'inherited': row['trade_date'] != day,
+        **({'revision': row['revision'], 'recorded_at_ms': row['updated_at_ms']} if editable else {'read_only': True}),
+    } for row in rows}
+
+
+def read_display_candidates(day, previous, *, read_connection=connect):
+    with read_connection() as connection:
+        return display_candidates(connection, day, previous)
+
+
+def effective_placements(candidates, day, previous, current, prior):
+    """Only carry one session, with two confirmed seals and a strictly rising board count."""
+    placements = {}
+    for symbol, value in candidates.items():
+        if symbol not in current or value.get('effective_date', day) != day:
+            continue
+        origin = value.get('source_date', day)
+        if origin == day:
+            placements[symbol] = value
+        elif previous and origin == previous:
+            before, after = prior.get(symbol), current[symbol]
+            if type(before) is int and before > 0 and type(after) is int and after == before + 1:
+                placements[symbol] = value
+    return placements
 
 
 def save_override(day, symbol, topic, *, expected_revision):

@@ -1,9 +1,13 @@
 """Read-only, whole-pool branch comparisons for an explicitly selected V2 frame."""
-from dataclasses import dataclass
+from collections import defaultdict
+from dataclasses import dataclass, replace
+import sqlite3
 
 from app.services import intraday_mainline as archive, intraday_mainline_sources as sources
 from app.services import intraday_mainline_tracking as tracking
 from app.services import review_height, review_theme_map as mapping, review_theme_sources
+from app.services.market_mainline_synthesis import classify_source_reasons, placement_key
+from app.services.market_node_topics import display_candidates, effective_placements
 from app.services.noon_analysis import number
 
 LIMIT = 6
@@ -100,15 +104,16 @@ def _branch_rows(now, old, current, earlier):
         ids = current.get(name, set())
         prior = earlier.get(name, set()) if earlier is not None else None
         counts = [now.stocks[k]['height'] for k in ids]
-        samples = sorted(ids, key=lambda k: (-now.stocks[k]['height'], k))[:SAMPLES]
+        ordered = sorted(ids, key=lambda k: (-now.stocks[k]['height'], k))
+        stocks = [{**now.stocks[k], 'prior_height': old.stocks[k]['height']
+                   if prior is not None and k in prior else None} for k in ordered]
         rows.append({'key': name, 'name': name, 'sealed': len(ids), 'first': counts.count(1),
                      'second': counts.count(2), 'high': sum(x >= 3 for x in counts),
                      'prior': len(prior) if prior is not None else None,
                      'added': len(ids - prior) if prior is not None else None,
                      'kept': len(ids & prior) if prior is not None else None,
                      'lost': len(prior - ids) if prior is not None else None,
-                     'stocks': [{**now.stocks[k], 'prior_height': old.stocks[k]['height']
-                                 if prior is not None and k in prior else None} for k in samples]})
+                     'stocks': stocks[:SAMPLES], 'more_stocks': stocks[SAMPLES:]})
     return rows
 
 
@@ -322,6 +327,84 @@ def project(now, old):
     return chosen
 
 
+def _display_items(now, items, placements, industries):
+    """Recount the affected close lists only. Never derive movement or history from edits."""
+    classified = classify_source_reasons({code: stock['reason'] for code, stock in now.stocks.items()})
+    reasons = defaultdict(set)
+    directions = set()
+    for code, (primary, matches) in classified.items():
+        for key, name, *_ in matches:
+            directions.add((key, name))
+            reasons[key].add(code)
+        if primary and primary[2] == 'direction':
+            directions.add(primary[:2])
+            reasons[primary[0]].add(code)
+    targets = defaultdict(set)
+    labels = {}
+    for code, placement in placements.items():
+        key = placement_key(placement, directions)
+        # A predefined industry chain is not a stock directory. Only its own
+        # exact reason title can be attached to that chain in the display.
+        for chain, (title, _) in mapping.CHAINS.items():
+            if key == 'exact:' + title:
+                key = chain
+        targets[key].add(code)
+        labels[key] = placement
+    current = {row['key']: row for row in items}
+    adjusted = []
+    display = replace(now, stocks={k: {**stock, 'manual_override': placements[k]} if k in placements else stock
+                                   for k, stock in now.stocks.items()})
+    for key in dict.fromkeys([*sorted(targets), *current]):
+        group = now.groups.get(key)
+        moved = targets.get(key, set())
+        if not moved and (not group or not group.codes.intersection(placements)):
+            adjusted.append(current[key])
+            continue
+        # Start with full, pre-truncation branches. Never add to frozen member
+        # sets or count a stock twice when the label confirms its existing tag.
+        parts = defaultdict(set)
+        if group:
+            for branch, codes in group.branches.items():
+                parts[branch].update(codes - placements.keys())
+        else:
+            for code in reasons[key] - placements.keys():
+                parts[industries.get(code, '行业待核')].add(code)
+        for code in moved:
+            branch = next((name for name, codes in group.branches.items() if code in codes), None) if group else None
+            if not branch and (not group or group.basis == '共同原因'):
+                branch = industries.get(code, '行业待核')
+            parts[branch or '手工归类'].add(code)
+        parts = {name: codes for name, codes in parts.items() if codes}
+        if not parts:
+            continue
+        ids = set().union(*parts.values())
+        branches = _branch_rows(display, None, parts, None)
+        name = labels[key]['name'] if moved else group.name
+        basis = '展示归类'
+        if key.startswith('archive:'):
+            basis = '原档标识 ' + key.split(':', 2)[-1]
+        elif moved:
+            basis = '手工行业' if labels[key]['kind'] == 'industry' else '手工概念'
+        adjusted.append(dict(
+            key=key, name=name, basis=basis, status='归类后', tone='watch', adjusted=True,
+            manual_count=len(moved), sealed=len(ids), highest=max(now.stocks[k]['height'] for k in ids),
+            headline=f'归类后 {len(ids)} 只封板，其中手工指定或沿用 {len(moved)} 只。',
+            prior=None, branches=branches, dropped=[], turnover=None,
+            evidence=['封板和板高取自所选收盘原档。手工标签只改变展示归属，名单与来源原因保留原文。'],
+            caution='归类变化不用于判断轮动、晋级或成交占比。切回来源归类可复核原有对比。'))
+    return adjusted
+
+
+def _close_placements(conn, now, old):
+    # _baseline already verified the previous trading session, its binding,
+    # time of availability and catalogue. Missing proof cannot be bridged.
+    day = now.point['date']
+    previous = old.point['date'] if old else None
+    candidates = display_candidates(conn, day, previous)
+    return effective_placements(candidates, day, previous, {k: v['height'] for k, v in now.stocks.items()},
+                                {k: v['height'] for k, v in old.stocks.items()} if old else {})
+
+
 def _dropped_states(items, selected, close):
     # Reuse the price/limit validation of the other review panels, including pool conflicts.
     from app.services import review_stocks
@@ -344,7 +427,7 @@ def unavailable(point, reason='本档封板池、板高或原始来源不完整�
     return dict(point=point, previous=None, baseline_note=None, state='unknown', reason=reason, items=[])
 
 
-def build(conn, frame, body, catalog, selected):
+def build(conn, frame, body, catalog, selected, *, display_placements=False):
     point = body['point']
     try:
         if not _covered(body) or not catalog:
@@ -358,17 +441,26 @@ def build(conn, frame, body, catalog, selected):
             old = None
         items = project(now, old)
         _dropped_states(items, source, point['slot'] == 'close')
-        if not items and now.missing:
-            return unavailable(point, '当档封板原因不完整，未核到足够的同题材样本。')
+        extra = {}
         notes = []
+        if display_placements and point['slot'] == 'close':
+            try:
+                placements = _close_placements(conn, now, old)
+            except sqlite3.Error:
+                notes.append('手工归类未能读取，仅展示来源归类。')
+            else:
+                if placements:
+                    extra['display_items'] = _display_items(now, items, placements, industries)
+        if not items and not extra and now.missing:
+            return unavailable(point, '当档封板原因不完整，未核到足够的同题材样本。')
         if not old:
             notes.append('相邻档位缺失、封板不全或名单不同，只看本档。')
         if now.missing:
             notes.append(f'本档 {len(now.stocks)} 只封板中 {now.missing} 只缺归因，原因类题材仅列已核样本。')
         if not tracking._covered(body):
             notes.append('缺少可比量能，仅核对封板。')
-        return dict(point=point, previous=old.point if old else None, items=items,
-                    state='available' if items else 'empty',
+        return dict(point=point, previous=old.point if old else None, items=items, **extra,
+                    state='available' if items or extra else 'empty',
                     reason=None if items else '本档没有达到观察条件的共同题材。',
                     baseline_note=''.join(notes) or None)
     except PROOF:

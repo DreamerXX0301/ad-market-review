@@ -18,6 +18,7 @@ from app.services.chart_patterns import _quote, _regular_board_rate, attach_char
 from app.services.stock_board_presentation import build_board_presentation, down_state, pattern_fields, retained_proof, source_board_events, source_height_events
 from app.services.stock_limit_reference import upper_limit_at_rate
 from app.services.market_mainline_synthesis import ALGORITHM_VERSION as MAINLINE_VERSION, build_system_mainlines
+from app.services.market_node_topics import effective_placements
 from app.services.search_matching import phonetic_index
 
 LADDER_VERSION = 'closing-ladder-source-height-conflict-v4'
@@ -212,13 +213,21 @@ def _coverage(day, previous, before, states, reason):
             'complete': counts['unknown'] == 0, 'reason': reason}
 
 
-def read_ladder(market, status, day, reference, rows, current_events, *, evidence=None, membership=None):
-    from app.services.market_node_topics import read_overrides
+def read_ladder(market, status, day, reference, rows, current_events, *, evidence=None, membership=None,
+                display_placements=False):
+    from app.services.market_node_topics import read_display_candidates, read_overrides
+    from app.services.sentiment_context import valid_market_calendar
 
     options = {'read_connection': market.business_read_connection} if hasattr(market, 'business_read_connection') else {}
-    overrides = read_overrides(day, **options)
+    if display_placements:
+        calendar = market.calendar()
+        position = calendar.index(day) if valid_market_calendar(calendar, day) else 0
+        overrides = read_display_candidates(day, calendar[position - 1] if position else None, **options)
+    else:
+        overrides = read_overrides(day, **options)
     if evidence is None:
-        return build_ladder(market, status, day, reference, rows, current_events, overrides=overrides)
+        return build_ladder(market, status, day, reference, rows, current_events, overrides=overrides,
+                            membership=membership)
     from app.infrastructure.storage import digest
     from app.services.pane_read_cache import read_block
 
@@ -445,10 +454,29 @@ def build_ladder(market, status, day, reference, rows, current_events, *, includ
                      'source_pool_complete': bool(source_complete), 'complete': bool(source_complete and not unverified),
                      'scope': '逐股同日原始收盘与有效成交量核验的来源收盘涨停池；全部返回，不截前N',
                      'reason': None if source_complete and not unverified else '来源池或逐股原始报价仍有缺口，不代表全A完整涨停全集'}
+    if overrides:
+        def confirmed_height(row, key, target):
+            height = row['board_presentation'][key]
+            if height.get('state') == 'confirmed' and height.get('source_date') == target:
+                return height.get('value')
+            return None
+
+        overrides = effective_placements(
+            overrides, day, previous,
+            {row['instrument_id']: confirmed_height(row, 'height', day) for row in items},
+            {row['instrument_id']: confirmed_height(row, 'previous_height', previous)
+             for row in items if row['previous_limit_up_state'] is True})
     system_mainlines = build_system_mainlines(
         [{**row, 'kind': master.get(row['instrument_id'], {}).get('kind', 'unknown')} for row in items],
         day=day, snapshot_id=presentation_snapshot, coverage=main_coverage, overrides=overrides,
         quotes={symbol: values.get(day) for symbol, values in quotes.items()})
+    # Keep dated catalogue membership and its counts strictly separate from display labels.
+    placed = {member['instrument_id']: member['manual_override']
+              for group in (*system_mainlines['groups'], *system_mainlines['other_groups'])
+              for member in group['members'] if member.get('manual_override', {}).get('effective_date') == day}
+    for row in (*items, *rebounds, *twenties):
+        if row['instrument_id'] in placed:
+            row['manual_override'] = placed[row['instrument_id']]
     searchable_rows = (*items, *rebounds, *failed, *twenties)
     search_names = phonetic_index([
         *(row.get(key) for row in searchable_rows for key in ('name', 'source_industry')),

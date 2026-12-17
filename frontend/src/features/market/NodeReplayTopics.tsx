@@ -9,6 +9,7 @@ import type { LadderSearchNames } from "./ladderPresentation";
 import { intradayReadingProps } from "./intradayReadingNavigation";
 import TopicAdjustmentDialog from "./TopicAdjustmentDialog";
 import type { ManualTopicOverride } from "./TopicAdjustmentDialog";
+import { placementLabel, placementTime } from "./dailyMainlinePresentation";
 
 export type ReasonMatch = "primary" | "related" | null;
 type TopicStock = {
@@ -269,7 +270,7 @@ export default function NodeReplayTopics({
         </div>
       </header>
       <p className="node-replay-note">
-        沿用「当日主线」的涨停原因归类。主因未成组时，仅当原始原因明确提及一个已成组的次要方向，才按「原因关联」纳入。原因不可用时按来源行业或节点日留存成员补充。自动分组至少两只已核验样本。手工归类按当天设置生效。
+        沿用「当日主线」的涨停原因归类。主因未成组时，仅当原始原因明确提及一个已成组的次要方向，才按「原因关联」纳入。原因不可用时按来源行业或节点日留存成员补充。自动分组至少两只已核验样本。手工归类以当天设置优先，确认连板时可沿用前一交易日的记录。
       </p>
       {value?.reason && <p className="node-replay-note">{value.reason}</p>}
       <div className="node-replay-topic-controls">
@@ -469,7 +470,9 @@ export default function NodeReplayTopics({
                           selected.basis === "membership_fallback" ||
                           bucket.fallback_stock_ids?.includes(id);
                         const sourceLabel = stock?.manual_override
-                          ? "手工归类"
+                          ? placementLabel(stock.manual_override) +
+                            " · " +
+                            placementTime(stock.manual_override)
                           : fallback
                             ? selected.members_complete === null
                               ? "来源行业"

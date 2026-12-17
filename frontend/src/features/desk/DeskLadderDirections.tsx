@@ -3,6 +3,11 @@ import { ArrowRight, X } from "lucide-react";
 import { list, sectorBoardReadPath, useApi, type Row } from "../../lib/api";
 import { integer, num } from "../../lib/format";
 import { isStructuralLadderTopic } from "../market/ladderBoardPresentation";
+import {
+  directionOrigin,
+  placementLabel,
+  placementTime,
+} from "../market/dailyMainlinePresentation";
 import { ladderSearch, type LadderTopic } from "../market/ladderPresentation";
 import { topicMembersRequest } from "../market/marketPresentation";
 import { sectorBrokenBoard } from "../market/sectorExplorerPresentation";
@@ -14,6 +19,8 @@ import { heightText, type LadderActions } from "./DeskLadderEvidence";
 import { ladderLabels, type LadderDirection } from "./DeskLadderModel";
 
 type Picker = {
+  kind: string;
+  changeKind: (kind: string) => void;
   directions: LadderDirection[];
   expanded: boolean;
   toggle: () => void;
@@ -21,25 +28,33 @@ type Picker = {
   actions: LadderActions;
 };
 export function LadderDirections({
+  kind,
+  changeKind,
   directions,
   active,
   expanded,
   toggle,
   actions: a,
 }: Picker) {
-  const [kind, change] = useState("concept"),
-    [filter, find] = useState("");
+  const [filter, find] = useState("");
+  const placements = kind === "placement";
   const q = ladderSearch(filter, a.data.search_names);
   const available = directions.filter(
     ({ topic }) =>
       topic.kind === kind &&
-      (expanded || filter.trim() || !isStructuralLadderTopic(topic)),
+      (placements ||
+        expanded ||
+        filter.trim() ||
+        !isStructuralLadderTopic(topic)),
   );
   const items = q.results(
     available,
     ({ topic }, typo) =>
       q.label(topic.name, typo) || q.contains(topic.topic_id),
   );
+  const names = new Map<string, number>();
+  for (const { topic } of available)
+    names.set(topic.name, (names.get(topic.name) ?? 0) + 1);
   return (
     <section
       className={"card ladder-directions" + (expanded ? " expanded" : "")}
@@ -56,12 +71,13 @@ export function LadderDirections({
           label="关联范围"
           value={kind}
           onChange={(v) => {
-            change(v);
+            changeKind(v);
             find("");
           }}
           items={[
             ["concept", "概念"],
             ["industry", "行业"],
+            ["placement", "归类"],
           ]}
           micro
         />
@@ -70,7 +86,7 @@ export function LadderDirections({
         <FindInput
           value={filter}
           change={find}
-          label="搜索原始关联"
+          label={placements ? "搜索当日归类" : "搜索原始关联"}
           placeholder="名称、拼音或代码"
         />
       </div>
@@ -85,27 +101,60 @@ export function LadderDirections({
         rowKey={(r) => r.topic.key}
         cells={({ topic, theme, count, exact, high, heightExact }) => {
           const selected = active?.topic.key === topic.key;
-          const info =
-            "名单 " +
-            theme.membership_observed_date +
-            " · " +
-            integer(theme.member_count) +
-            " 只成员 · " +
-            (theme.reason || "选择后显示关联涨停与触板结果");
+          const duplicate = (names.get(topic.name) ?? 0) > 1;
+          const source = placements
+            ? directionOrigin(
+                topic.key.slice("placement:".length),
+                String(topic.placement_kind),
+              )
+            : topic.topic_id;
+          const info = placements
+            ? a.date + " · 收盘涨停主归类 · 手工 " + theme.manual_count + " 只"
+            : "名单 " +
+              theme.membership_observed_date +
+              " · " +
+              integer(theme.member_count) +
+              " 只成员 · " +
+              (theme.reason || "选择后显示关联涨停与触板结果");
           return [
+            <div className="ladder-direction">
+              <button
+                type="button"
+                className="ladder-direction-name"
+                title={info}
+                aria-haspopup="dialog"
+                aria-label={
+                  "查看" +
+                  topic.name +
+                  (duplicate ? " " + source : "") +
+                  " " +
+                  a.date +
+                  (placements ? "归类涨停股" : "成分股")
+                }
+                onClick={() => a.members(topic)}
+              >
+                {topic.name}
+              </button>
+              {duplicate && <small>{source}</small>}
+            </div>,
             <button
+              className="ladder-direction-filter"
               type="button"
-              className="ladder-direction"
               title={info}
+              aria-label={
+                "筛选" +
+                topic.name +
+                (duplicate ? " " + source : "") +
+                "涨停股 " +
+                count +
+                " 只"
+              }
               aria-pressed={selected}
               onClick={() => a.select(topic)}
             >
-              {topic.name}
-            </button>,
-            <span title={info}>
               {!exact && "≥"}
               {count}
-            </span>,
+            </button>,
             <span className={high && high > 1 ? "up" : ""}>
               {high
                 ? (!heightExact ? "≥" : "") +
@@ -118,8 +167,10 @@ export function LadderDirections({
         empty={
           filter ? undefined : (
             <Note>
-              {a.data.theme_coverage?.notice ||
-                "此日未留存可对应涨停名单的归属。"}
+              {placements
+                ? "当日没有已核验的成组方向或手工归类。"
+                : a.data.theme_coverage?.notice ||
+                  "此日未留存可对应涨停名单的归属。"}
             </Note>
           )
         }
@@ -134,6 +185,12 @@ export function LadderDirections({
         >
           {expanded ? "返回精简" : "全部方向"}
         </button>
+      </div>
+      <div className="footnote">
+        点名称看{placements ? "归类涨停股" : "指定日成分股"}，点其余区域筛选。
+        {placements
+          ? "只计主归类，含手工和连板沿用。"
+          : "成员按原档，手工标签见「归类」。"}
       </div>
     </section>
   );
@@ -156,6 +213,14 @@ export function LadderAttribution({
   return (
     <div className="ladder-labels">
       <div className="ladder-chips">
+        {row.manual_override && (
+          <span
+            className="tag amber"
+            title={placementTime(row.manual_override)}
+          >
+            {placementLabel(row.manual_override)}
+          </span>
+        )}
         {industry && !shown.some((t) => t.kind === "industry") && (
           <span className="tag amber" title="来源行业">
             {industry}
@@ -437,22 +502,31 @@ export function LadderFocus({
             {heightText(g.height)}　{g.items.length} 只
           </button>
         ))}
-        <span className="meta">
-          成员采集 {d.theme.membership_observed_date} ·{" "}
-          {integer(d.theme.member_count)} 只
-        </span>
-        {topicMembersRequest(d.topic, a.date) && (
+        {d.topic.kind === "placement" ? (
+          <span className="meta">
+            当日主归类 · 手工 {d.theme.manual_count} 只
+          </span>
+        ) : (
+          <span className="meta">
+            成员采集 {d.theme.membership_observed_date} ·{" "}
+            {integer(d.theme.member_count)} 只
+          </span>
+        )}
+        {(d.topic.kind === "placement" ||
+          topicMembersRequest(d.topic, a.date)) && (
           <button
             className="link"
             type="button"
             onClick={() => a.members(d.topic)}
           >
-            当日成分股
+            {d.topic.kind === "placement" ? "归类涨停股" : "当日成分股"}
             <ArrowRight size={13} />
           </button>
         )}
       </div>
-      <TouchResult actions={a} direction={d} />
+      {d.topic.kind !== "placement" && (
+        <TouchResult actions={a} direction={d} />
+      )}
     </div>
   );
 }

@@ -10,8 +10,8 @@ const runtime = import.meta.resolve("react/jsx-runtime");
 const observedRuntime =
   encode(`import {jsx as originalJsx,jsxs as originalJsxs} from ${JSON.stringify(runtime)};
 export {Fragment} from ${JSON.stringify(runtime)};
-export const stockButtons=[],conceptButtons=[],cutoffPickers=[];
-function observe(type,props){if(props.ariaLabel==='反馈截止日')cutoffPickers.push(props);if(type==='button'&&props.className==='ladder-stock-identity')stockButtons.push(props);if(type==='button'&&props.children?.[0]?.props?.children?.startsWith?.('合成数量测试'))conceptButtons.push(props);}
+export const stockButtons=[],conceptButtons=[],memberButtons=[],cutoffPickers=[];
+function observe(type,props){if(props.ariaLabel==='反馈截止日')cutoffPickers.push(props);if(type==='button'&&props.className==='ladder-stock-identity')stockButtons.push(props);if(type==='button'&&props.className==='ladder-panel-filter'&&props['aria-label']?.startsWith('筛选合成数量测试'))conceptButtons.push(props);if(type==='button'&&props.className==='ladder-member-name'&&props.children?.startsWith?.('合成数量测试'))memberButtons.push(props);}
 export function jsx(type,props,key){observe(type,props);return originalJsx(type,props,key);}
 export function jsxs(type,props,key){observe(type,props);return originalJsxs(type,props,key);}`);
 const ui = encode(`import {jsx} from ${JSON.stringify(runtime)};
@@ -850,8 +850,14 @@ console.log(
   "limit ladder: existing height/theme classifications and focus-only navigation, counts/uncertainty/sorting, dated board tags and source boundaries passed",
 );
 
-const { conceptButtons } = await import(observedRuntime);
+const { conceptButtons, memberButtons } = await import(observedRuntime);
 assert.ok(conceptButtons.length >= 20);
+assert.equal(memberButtons[0]["aria-haspopup"], "dialog");
+const beforeMember = changes.length;
+memberButtons[0].onClick();
+assert.equal(changes.length, beforeMember + 1);
+assert.equal(changes.at(-1).date, props.date);
+assert.equal(changes.at(-1).topic_id, manyConcepts[0].topic_id);
 const changeCount = changes.length;
 conceptButtons.at(-1).onClick();
 assert.equal(

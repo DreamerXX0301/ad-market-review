@@ -14,10 +14,23 @@ const bundle = await build({
     {
       name: "desk-mainline",
       enforce: "pre",
+      resolveId(id, from) {
+        // The watchlist store only provides a browser subscription.
+        if (
+          id === "../watchlist/watchlistStore" &&
+          from?.endsWith("/DeskLadder.tsx")
+        )
+          return "\0ladder-watchlist";
+      },
       load(id) {
+        if (id === "\0ladder-watchlist")
+          return "export function useWatchlistMembership(){return {loaded:false}}";
         if (id === entry)
           return [
             'export {default as Close} from "./DeskClose";',
+            'export {default as Branches} from "./DeskBranches";',
+            'export {default as Ladder} from "./DeskLadder";',
+            'export {boundThemes} from "../market/ReviewThemes";',
             'export {CycleHeight, heightGaps} from "./DeskHeight";',
             'export {People, roundMatches} from "./DeskRound";',
             'export {matchesRiskScope} from "./DeskEvidence";',
@@ -66,6 +79,117 @@ const stock = (i) => ({
   limit_time: "09:32",
 });
 const sample = [1, 2, 3, 4, 5].map(stock);
+{
+  const ladder = (enabled) =>
+    render(mod.Ladder, {
+      date: day,
+      view: "height",
+      data: {
+        date: day,
+        snapshot_id: "close",
+        pagination_mode: "all",
+        total: 0,
+        items: [],
+        topic_adjustments_enabled: enabled,
+      },
+    });
+  assert.match(ladder(true), /当日归类/);
+  for (const enabled of [false, undefined]) {
+    const markup = ladder(enabled);
+    assert.match(markup, /当日主线/);
+    assert.doesNotMatch(markup, /当日归类|调整归类/);
+  }
+}
+{
+  const label = {
+    topic_id: "manual:concept",
+    name: "同名样本",
+    kind: "concept",
+    source_date: prior,
+    effective_date: day,
+    inherited: true,
+    read_only: true,
+  };
+  const branch = {
+    key: "same",
+    name: "分支",
+    sealed: 4,
+    first: 3,
+    second: 1,
+    high: 0,
+    stocks: sample.slice(0, 3),
+    more_stocks: [{ ...stock(4), height: 2, manual_override: label }],
+  };
+  const item = {
+    name: label.name,
+    key: label.topic_id,
+    adjusted: true,
+    manual_count: 1,
+    sealed: 4,
+    basis: "手工概念",
+    dropped: [],
+    evidence: [],
+    branches: [branch],
+  };
+  const payload = {
+    state: "available",
+    point: close,
+    items: [],
+    display_items: [
+      item,
+      {
+        ...item,
+        key: "manual:industry",
+        basis: "手工行业",
+        sealed: 1,
+        branches: [
+          {
+            ...branch,
+            sealed: 1,
+            first: 0,
+            more_stocks: [],
+            stocks: [
+              {
+                ...stock(5),
+                manual_override: {
+                  ...label,
+                  topic_id: "manual:industry",
+                  kind: "industry",
+                },
+              },
+            ],
+          },
+        ],
+      },
+    ],
+  };
+  const markup = render(mod.Branches, {
+    data: mod.boundThemes(payload, close),
+  });
+  assert.match(markup, /归类后名单/);
+  assert.match(markup, /同名样本 · 手工概念/);
+  assert.match(markup, /同名样本 · 手工行业/);
+  assert.match(markup, /测试股4/);
+  assert.match(markup, /连板沿用/);
+  assert.doesNotMatch(markup, /测试股5|跨日演变|录入时间/);
+  for (const invalidate of [
+    (b) => (b.sealed = 3),
+    (b) => (b.more_stocks[0].instrument_id = b.stocks[0].instrument_id),
+    (b) => (b.more_stocks[0].manual_override.effective_date = prior),
+    (b) => (b.more_stocks[0].manual_override.revision = "private"),
+  ]) {
+    const bad = structuredClone(payload);
+    invalidate(bad.display_items[0].branches[0]);
+    const safe = mod.boundThemes(bad, close);
+    assert.equal(safe.display_items, undefined);
+    assert.deepEqual(safe.items, payload.items);
+  }
+  assert.equal(
+    mod.boundThemes({ ...payload, point: early }, early).display_items,
+    undefined,
+  );
+  assert.equal(mod.boundThemes(payload, early), undefined);
+}
 const topic = (kind, code, name) => ({
   name,
   kind,

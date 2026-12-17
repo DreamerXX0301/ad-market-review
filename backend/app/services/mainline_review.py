@@ -93,7 +93,7 @@ def read(day, snapshot_id, *, connection=None, now=None, denied=None):
                 extras['close_stocks'] = {}
             extras['height'] = review_height.build(conn, frame, point, catalog, panels['focus'], selected_close,
                                                    named=extras['close_stocks'])
-            extras['themes'] = review_themes.build(conn, frame, body, catalog, selected_close)
+            extras['themes'] = review_themes.build(conn, frame, body, catalog, selected_close, display_placements=True)
     states = {panel['state'] for panel in panels.values()}
     state = 'available' if states <= {'available', 'empty'} else 'partial'
     return {**base, 'point': point, 'frame_sha256': frame['content_sha256'],

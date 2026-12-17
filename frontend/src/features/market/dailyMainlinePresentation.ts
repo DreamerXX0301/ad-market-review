@@ -88,17 +88,84 @@ export type DailyMainlineDisplay = {
 };
 const object = (value: unknown): value is Row =>
   !!value && typeof value === "object" && !Array.isArray(value);
-function validManualOverride(value: unknown): value is ManualTopicOverride {
+export function validManualOverride(
+  value: unknown,
+  date: string,
+): value is ManualTopicOverride {
+  if (
+    !object(value) ||
+    typeof value.topic_id !== "string" ||
+    !value.topic_id.trim() ||
+    typeof value.name !== "string" ||
+    !value.name.trim() ||
+    (value.kind !== "concept" && value.kind !== "industry")
+  )
+    return false;
+  const dated =
+    value.effective_date === date &&
+    typeof value.source_date === "string" &&
+    day(value.source_date) &&
+    (value.inherited === true
+      ? value.source_date < date
+      : value.inherited === false && value.source_date === date);
+  if (value.read_only === true)
+    return (
+      dated &&
+      value.revision === undefined &&
+      value.recorded_at_ms === undefined
+    );
+  if (
+    value.read_only !== undefined ||
+    typeof value.revision !== "string" ||
+    !value.revision.trim()
+  )
+    return false;
   return (
-    object(value) &&
-    typeof value.topic_id === "string" &&
-    !!value.topic_id.trim() &&
-    typeof value.name === "string" &&
-    !!value.name.trim() &&
-    (value.kind === "concept" || value.kind === "industry") &&
-    typeof value.revision === "string" &&
-    !!value.revision.trim()
+    (value.effective_date === undefined &&
+      value.recorded_at_ms === undefined &&
+      value.source_date === undefined &&
+      value.inherited === undefined) ||
+    (dated &&
+      Number.isSafeInteger(value.recorded_at_ms) &&
+      value.recorded_at_ms > 0)
   );
+}
+
+export function placementLabel(value: ManualTopicOverride) {
+  return (value.inherited ? "连板沿用" : "手工归类") + " · " + value.name;
+}
+
+export function placementTime(value: ManualTopicOverride) {
+  if (value.read_only)
+    return (
+      value.source_date +
+      " 归类" +
+      (value.inherited ? " · " + value.effective_date + " 沿用" : " · 当日展示")
+    );
+  if (!value.recorded_at_ms || !value.source_date || !value.effective_date)
+    return "录入时间待核";
+  const stamp = new Date(value.recorded_at_ms + 8 * 3_600_000);
+  if (!Number.isFinite(stamp.getTime())) return "录入时间待核";
+  return (
+    stamp.toISOString().slice(0, 19).replace("T", " ") +
+    "（北京时间）" +
+    (stamp.toISOString().slice(0, 10) > value.source_date
+      ? "事后补录"
+      : "录入") +
+    " · " +
+    value.source_date +
+    " 归类" +
+    (value.inherited ? " · " + value.effective_date + " 沿用" : " · 当日展示")
+  );
+}
+
+export function directionOrigin(key: string, kind?: string) {
+  if (key.startsWith("archive:"))
+    return "原档 " + key.split(":").slice(2).join(":");
+  if (key.startsWith("source-industry:")) return "来源行业";
+  if (key.startsWith("manual:"))
+    return kind === "industry" ? "手工行业" : "手工概念";
+  return "来源方向";
 }
 const count = (value: unknown): value is number =>
   typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
@@ -246,6 +313,7 @@ export function buildDailyMainlineDisplay(
       "source-reason-directions-v2",
       "source-reason-directions-v3",
       "source-reason-directions-v4",
+      "source-reason-directions-v5",
     ].includes(system.algorithm_version) ||
     system.source_kind !== "local_source_synthesis" ||
     system.state !== "candidate" ||
@@ -261,7 +329,10 @@ export function buildDailyMainlineDisplay(
   )
     return empty;
   const seen = new Set<string>();
-  const manuallyPlaced = new Set<string>();
+  const manuallyPlaced = new Map<
+    string,
+    { key: string; placement: ManualTopicOverride }
+  >();
   const groupKeys = new Set<string>();
   const member = (
     value: unknown,
@@ -291,7 +362,7 @@ export function buildDailyMainlineDisplay(
     const manual = value.manual_override;
     if (
       manual != null &&
-      (!validManualOverride(manual) || category === "missing")
+      (!validManualOverride(manual, date) || category !== "group")
     )
       return null;
     const text = rawReason ?? "";
@@ -347,7 +418,6 @@ export function buildDailyMainlineDisplay(
         : [],
     };
     seenIds.add(value.instrument_id);
-    if (manual && seenIds === seen) manuallyPlaced.add(value.instrument_id);
     return {
       stock,
       sourceReason: text,
@@ -387,15 +457,29 @@ export function buildDailyMainlineDisplay(
     for (const entry of value.members) {
       const item = member(entry, "group", groupMembers);
       const manual = item?.evidence.manual_override;
+      const primary = item && manuallyPlaced.get(item.stock.instrument_id);
       if (
         !item ||
         (scope === "related" &&
-          (manual ||
-            manuallyPlaced.has(item.stock.instrument_id) ||
+          ((manual
+            ? system.algorithm_version !== "source-reason-directions-v5" ||
+              !primary ||
+              primary.key !== value.key ||
+              primary.placement.topic_id !== manual.topic_id ||
+              primary.placement.kind !== manual.kind ||
+              primary.placement.revision !== manual.revision ||
+              primary.placement.source_date !== manual.source_date ||
+              primary.placement.recorded_at_ms !== manual.recorded_at_ms
+            : !!primary) ||
             !seen.has(item.stock.instrument_id))) ||
         (manual && (value.kind !== "direction" || manual.name !== value.name))
       )
         return null;
+      if (manual && scope !== "related")
+        manuallyPlaced.set(item.stock.instrument_id, {
+          key: value.key,
+          placement: manual,
+        });
       items.push(item);
     }
     const manualCount = items.filter(

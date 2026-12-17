@@ -4,6 +4,12 @@ import ReviewStock, { type StockProps } from "./ReviewStock";
 import ReviewThemeHistory, { PastThemes } from "./ReviewThemeHistory";
 import { useThemeHistory } from "./themeHistoryData";
 import { setLinkedTheme } from "./reviewNavigation";
+import {
+  placementLabel,
+  placementTime,
+  validManualOverride,
+} from "./dailyMainlinePresentation";
+import type { ManualTopicOverride } from "./TopicAdjustmentDialog";
 import "./ReviewThemes.css";
 
 type Point = {
@@ -13,6 +19,7 @@ type Point = {
   available_at?: string | null;
 };
 type Stock = {
+  manual_override?: ManualTopicOverride;
   instrument_id: string;
   state?: "unknown" | "normal" | "limit_down";
   name: string;
@@ -35,8 +42,11 @@ type Branch = {
   kept: number | null;
   lost: number | null;
   stocks: Stock[];
+  more_stocks?: Stock[];
 };
 type Theme = {
+  adjusted?: boolean;
+  manual_count?: number;
   turnover?: (Amounts & { basis: string; members: number }) | null;
   key: string;
   name: string;
@@ -59,6 +69,7 @@ export type ThemeData = {
   previous: Point | null;
   baseline_note: string | null;
   items: Theme[];
+  display_items?: Theme[];
 };
 type Actions = Pick<StockProps, "onStock">;
 
@@ -80,6 +91,49 @@ function validStocks(rows: Stock[]) {
   );
 }
 
+function validTheme(item: Theme, date: string) {
+  if (
+    !Array.isArray(item?.branches) ||
+    !validStocks(item.dropped) ||
+    !Array.isArray(item.evidence) ||
+    !item.evidence.every((text) => typeof text === "string")
+  )
+    return false;
+  const seen = new Set<string>();
+  let manual = 0;
+  for (const branch of item.branches) {
+    if (!validStocks(branch?.stocks) || !validStocks(branch.more_stocks ?? []))
+      return false;
+    const stocks = [...branch.stocks, ...(branch.more_stocks ?? [])];
+    if (
+      (item.adjusted || branch.more_stocks) &&
+      stocks.length !== branch.sealed
+    )
+      return false;
+    for (const stock of stocks) {
+      if (seen.has(stock.instrument_id)) return false;
+      seen.add(stock.instrument_id);
+      if (stock.manual_override) {
+        if (
+          !item.adjusted ||
+          !validManualOverride(stock.manual_override, date) ||
+          stock.manual_override.effective_date !== date
+        )
+          return false;
+        manual++;
+      }
+    }
+  }
+  return (
+    !item.adjusted ||
+    (item.sealed === seen.size &&
+      item.manual_count === manual &&
+      item.prior == null &&
+      !item.turnover &&
+      item.dropped.length === 0)
+  );
+}
+
 export function boundThemes(data: ThemeData | undefined, point: Point) {
   const at = data?.point;
   if (
@@ -96,16 +150,21 @@ export function boundThemes(data: ThemeData | undefined, point: Point) {
         Date.parse(data.previous.available_at!) >
           Date.parse(at.available_at!))) ||
     !Array.isArray(data.items) ||
-    !data.items.every(
-      (item) =>
-        Array.isArray(item?.branches) &&
-        item.branches.every((branch) => validStocks(branch?.stocks)) &&
-        validStocks(item.dropped) &&
-        Array.isArray(item.evidence) &&
-        item.evidence.every((text) => typeof text === "string"),
-    )
+    !data.items.every((item) => !item?.adjusted && validTheme(item, point.date))
   )
     return undefined;
+  if (
+    data.display_items !== undefined &&
+    (point.slot !== "close" ||
+      !Array.isArray(data.display_items) ||
+      !data.display_items.length ||
+      !data.display_items.every((item) => validTheme(item, point.date)))
+  )
+    return {
+      ...data,
+      display_items: undefined,
+      baseline_note: "手工归类与本档证据不一致，仅展示来源归类。",
+    };
   return data;
 }
 
@@ -320,15 +379,17 @@ function ThemeBody({
               )}
             </div>
             <div className="theme-stocks">
-              {branch.stocks.map((stock) => (
-                <Example
-                  key={stock.instrument_id}
-                  stock={stock}
-                  intraday={intraday}
-                  compareClose={compareClose && branch.prior != null}
-                  onStock={onStock}
-                />
-              ))}
+              {[...branch.stocks, ...(branch.more_stocks ?? [])].map(
+                (stock) => (
+                  <Example
+                    key={stock.instrument_id}
+                    stock={stock}
+                    intraday={intraday}
+                    compareClose={compareClose && branch.prior != null}
+                    onStock={onStock}
+                  />
+                ),
+              )}
               {!branch.stocks.length &&
                 (branch.sealed ? "代表股待核" : "暂无封板")}
             </div>
@@ -359,14 +420,23 @@ function ThemeBody({
         </p>
         {intraday && <p>盘中暂封仍可能打开，收盘结果待核。</p>}
         {item.branches.flatMap((branch) =>
-          branch.stocks.map((stock) => (
+          [...branch.stocks, ...(branch.more_stocks ?? [])].map((stock) => (
             <div
               className="theme-reason"
               key={branch.key + "-" + stock.instrument_id}
             >
               <span>{branch.name}</span>
               <strong>{stock.name || stock.instrument_id}</strong>
-              <span>{stock.reason || "本档原因待核"}</span>
+              <span>
+                {stock.manual_override && (
+                  <>
+                    {placementLabel(stock.manual_override)} ·{" "}
+                    {placementTime(stock.manual_override)}
+                    <br />
+                  </>
+                )}
+                {stock.reason || "本档原因待核"}
+              </span>
             </div>
           )),
         )}
@@ -376,10 +446,13 @@ function ThemeBody({
 }
 
 function ThemePicker({
-  data,
+  data: source,
   onStock,
   initialTheme,
 }: Actions & { data: ThemeData; initialTheme?: string }) {
+  const [original, showOriginal] = useState(!!initialTheme);
+  const adjusted = !!source.display_items && !original;
+  const data = adjusted ? { ...source, items: source.display_items! } : source;
   const [chosen, choose] = useState(initialTheme ?? data.items[0]?.key);
   const surface = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
@@ -396,7 +469,7 @@ function ThemePicker({
   }, [chosen]);
   function setChosen(key: string) {
     choose(key);
-    setLinkedTheme(data.point.date, data.point.slot, true, key);
+    if (!adjusted) setLinkedTheme(data.point.date, data.point.slot, true, key);
   }
   function selectComparison(key: string) {
     setChosen(key);
@@ -410,13 +483,13 @@ function ThemePicker({
       surface.current?.scrollIntoView({ block: "start" });
     });
   }
-  const result = useThemeHistory(data);
+  const result = useThemeHistory(source);
   const extra =
     result.history?.items.filter(
       (t) => t.yesterday && !data.items.some((row) => row.key === t.key),
     ) ?? [];
   const followups = result.history?.followups ?? [];
-  const past = [...extra, ...followups];
+  const past = adjusted ? [] : [...extra, ...followups];
   const item = data.items.find((row) => row.key === chosen);
   const selected =
     item?.key ??
@@ -425,6 +498,28 @@ function ThemePicker({
   const unavailable = chosen && !selected && !result.loading;
   return (
     <div className="review-themes" ref={surface}>
+      {source.display_items && (
+        <>
+          <button
+            type="button"
+            className="link"
+            onClick={() => {
+              const next = adjusted ? source.items : source.display_items!;
+              choose(
+                next.find((item) => item.key === chosen)?.key ?? next[0]?.key,
+              );
+              showOriginal(adjusted);
+            }}
+          >
+            {adjusted ? "查看来源归类与跨日演变" : "查看手工归类后名单"}
+          </button>
+          {adjusted && (
+            <p className="th-note">
+              含事后录入或连板沿用的展示归类。展开统计范围可核对归类日期和原因原文。
+            </p>
+          )}
+        </>
+      )}
       {data.items.length > 0 &&
         (data.items.length + past.length > 1 || !item) && (
           <div role="group" aria-label="切换题材" className="theme-picker">
@@ -456,19 +551,23 @@ function ThemePicker({
           {data.items.length + past.length > 0 && "可切换到已核题材。"}
         </p>
       )}
-      <PastThemes items={extra} selected={selected} change={setChosen} />
-      <PastThemes
-        items={followups}
-        selected={selected}
-        change={setChosen}
-        followup
-      />
-      <ReviewThemeHistory
-        result={result}
-        selected={selected}
-        change={selectComparison}
-        onStock={onStock}
-      />
+      {!adjusted && (
+        <>
+          <PastThemes items={extra} selected={selected} change={setChosen} />
+          <PastThemes
+            items={followups}
+            selected={selected}
+            change={setChosen}
+            followup
+          />
+          <ReviewThemeHistory
+            result={result}
+            selected={selected}
+            change={selectComparison}
+            onStock={onStock}
+          />
+        </>
+      )}
       {item && (
         <ThemeBody key={item.key} data={data} item={item} onStock={onStock} />
       )}

@@ -11,12 +11,15 @@ import NodeReplayTopics, {
 } from "./NodeReplayTopics";
 import type { ReasonMatch, TopicLadders } from "./NodeReplayTopics";
 import { intradayReadingProps } from "./intradayReadingNavigation";
+import { placementTime } from "./dailyMainlinePresentation";
+import type { ManualTopicOverride } from "./TopicAdjustmentDialog";
 import "./NodeReplay.css";
 
 type Progress = "advanced" | "broken" | "unknown";
 type Attribution = {
   basis: "limit_up_reason" | "membership_fallback" | "manual" | "unknown";
   automatic?: Pick<Attribution, "labels"> | null;
+  manual_override?: ManualTopicOverride;
   labels: string[];
   reason: string | null;
   observed_date: string | null;
@@ -125,7 +128,9 @@ function AttributionCell({ attribution }: { attribution?: Attribution }) {
       : basis === "membership_fallback"
         ? "成员补充"
         : basis === "manual"
-          ? "手工归类"
+          ? attribution?.manual_override?.inherited
+            ? "连板沿用"
+            : "手工归类"
           : "归类待核验";
   const label = basis !== "unknown" ? attribution?.labels[0] : undefined;
   const observedDate =
@@ -135,6 +140,8 @@ function AttributionCell({ attribution }: { attribution?: Attribution }) {
       {label && <strong>{label}</strong>}
       <small className="node-replay-note">
         {source}
+        {attribution?.manual_override &&
+          " · " + placementTime(attribution.manual_override)}
         {observedDate && (
           <>
             {" "}
@@ -629,7 +636,7 @@ export default function NodeReplay({
           previousDate={replay.previous_date}
           date={replay.date}
           topicLadders={replay.topic_ladders}
-          adjustmentsEnabled={replay.topic_adjustments_enabled !== false}
+          adjustmentsEnabled={replay.topic_adjustments_enabled === true}
           onStock={onStock}
         />
       )}

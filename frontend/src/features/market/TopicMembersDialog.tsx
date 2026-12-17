@@ -93,7 +93,14 @@ export function TopicMembersContent({
         (!payload.quote_as_of || payload.quote_as_of === date)
         ? payload
         : null
-      : payload?.date === date
+      : payload?.date === date &&
+          (!topic.ladder_snapshot_id ||
+            (payload.snapshot_id === topic.ladder_snapshot_id &&
+              (payload.unavailable_reason ||
+                (payload.resolved_topic_id === topic.topic_id &&
+                  payload.topic?.kind === topic.kind &&
+                  payload.membership_observed_date ===
+                    topic.membership_observed_date))))
         ? payload
         : null;
   const quoteDate = memberQuoteDate(data, date, scope);

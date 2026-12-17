@@ -622,6 +622,20 @@ assert.equal(requests.length, beforeDatedRefresh + 2);
 assert.equal(requests.at(-1).url, "/api/v1" + path);
 await answer(requests.at(-1), { groups: ["updated"] });
 assert.deepEqual(render().data.groups, ["updated"]);
+for (const endpoint of ["ladder", "ladder/nodes", "ladder/topic-adjustments", "intraday/mainline/review"]) {
+  path = `/market/${endpoint}?date=${today}`;
+  render();
+  await answer(requests.at(-1), { tag: "before" });
+  for (const change of [{ scope: "node_topics", date: recentDay }, { scope: "prior_node_topics", date: today }]) {
+    const before = requests.length;
+    notifyReadChanges([change]);
+    render();
+    assert.equal(requests.length, before + 1, path);
+    assert.equal(requests.at(-1).url, "/api/v1" + path);
+    await answer(requests.at(-1), { tag: "updated" });
+    assert.equal(render().data.tag, "updated");
+  }
+}
 for (const configPath of [
   "/watchlist",
   "/watchlist/ids",

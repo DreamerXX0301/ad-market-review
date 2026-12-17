@@ -3,6 +3,7 @@ import { Empty, ErrorBox, Loading, Modal, useToast } from "../../components/UI";
 import CopyStockCode from "../../components/CopyStockCode";
 import { post, useApi } from "../../lib/api";
 import { ladderSearch } from "./ladderPresentation";
+import { placementLabel, placementTime } from "./dailyMainlinePresentation";
 import type { LadderSearchNames } from "./ladderPresentation";
 import "./TopicAdjustmentDialog.css";
 
@@ -12,7 +13,25 @@ export type AdjustmentTopic = {
   name: string;
   kind: keyof typeof topicKinds;
 };
-export type ManualTopicOverride = AdjustmentTopic & { revision: string };
+export type ManualTopicOverride = AdjustmentTopic &
+  (
+    | {
+        read_only?: never;
+        revision: string;
+        source_date?: string;
+        effective_date?: string;
+        recorded_at_ms?: number;
+        inherited?: boolean;
+      }
+    | {
+        read_only: true;
+        revision?: never;
+        recorded_at_ms?: never;
+        source_date: string;
+        effective_date: string;
+        inherited: boolean;
+      }
+  );
 type AdjustmentStock = {
   instrument_id: string;
   name: string;
@@ -21,7 +40,8 @@ type AdjustmentStock = {
   in_scope?: boolean;
   reason: string | null;
   automatic: AdjustmentTopic | null;
-  override: ManualTopicOverride | null;
+  override: (ManualTopicOverride & { revision: string }) | null;
+  effective_override?: ManualTopicOverride | null;
 };
 type EditorData = {
   date: string;
@@ -90,7 +110,17 @@ function AdjustmentFields({
         </div>
         <div>
           <dt>现有手工归类</dt>
-          <dd>{topicLabel(stock.override)}</dd>
+          <dd>
+            {stock.effective_override ? (
+              <>
+                {placementLabel(stock.effective_override)}
+                <br />
+                {placementTime(stock.effective_override)}
+              </>
+            ) : (
+              topicLabel(stock.override)
+            )}
+          </dd>
         </div>
         <div>
           <dt>原始涨停原因</dt>
@@ -126,6 +156,14 @@ function AdjustmentFields({
             {choices.map((topic) => (
               <option key={topic.topic_id} value={topic.topic_id}>
                 {topicLabel(topic)}
+                {choices.some(
+                  (t) =>
+                    t.topic_id !== topic.topic_id &&
+                    t.name === topic.name &&
+                    t.kind === topic.kind,
+                )
+                  ? " · " + topic.topic_id
+                  : ""}
               </option>
             ))}
             <option value="new">新建归类名称…</option>
@@ -165,7 +203,7 @@ function AdjustmentFields({
           disabled={disabled || !stock.override}
           onClick={() => onSave({ topic_id: null, kind: null, name: null })}
         >
-          恢复自动归类
+          撤销当天归类
         </button>
         <button
           type="button"
@@ -228,7 +266,7 @@ export default function TopicAdjustmentDialog({
         expected_revision: stock.override?.revision ?? null,
       });
       toast(
-        target.topic_id || target.name ? "已保存手工归类" : "已恢复自动归类",
+        target.topic_id || target.name ? "已保存手工归类" : "已撤销当天归类",
       );
       onClose();
     } catch (cause) {
@@ -258,7 +296,8 @@ export default function TopicAdjustmentDialog({
       <div className="modal-body topic-adjustment-body" aria-busy={saving}>
         <p className="topic-adjustment-caption">
           <time dateTime={date}>{date}</time> ·
-          保存后同步到「当日主线」和「节点回放」。
+          保存后在当日收盘梯队、节点和复盘展示，紧邻下一交易日确认连板可沿用。
+          当天新归类优先，撤销后再按连板证据或自动归类展示。沿用记录需到归类日撤销。
         </p>
         {error && <ErrorBox message={error} retry={reload} />}
         {loading && !current && <Loading />}

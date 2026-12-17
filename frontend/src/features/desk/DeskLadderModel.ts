@@ -2,6 +2,10 @@ import { isCalendarDate } from "../../components/marketDate";
 import type { Row } from "../../lib/api";
 import { previousBoardHeight } from "../market/boardPresentation";
 import {
+  buildDailyMainlineDisplay,
+  validManualOverride,
+} from "../market/dailyMainlinePresentation";
+import {
   ladderCardAttribution,
   ladderThemeGroups,
 } from "../market/ladderBoardPresentation";
@@ -70,6 +74,9 @@ export function confirmedStocks(
       };
       return {
         ...bound,
+        manual_override: validManualOverride(row.manual_override, day)
+          ? row.manual_override
+          : undefined,
         previous_board_count: previousBoardHeight(bound, day, snapshot),
       };
     });
@@ -116,6 +123,53 @@ export function ladderDirections(
   });
 }
 export type LadderDirection = ReturnType<typeof ladderDirections>[number];
+
+/** Primary close groups have no catalogue identity, even if their titles coincide. */
+export function placementDirections(
+  rows: Row[],
+  data: Row,
+  day: string,
+): LadderDirection[] {
+  const plan = buildDailyMainlineDisplay(
+    day,
+    rows,
+    data.system_mainlines,
+    data.snapshot_id,
+  );
+  if (!plan.available) return [];
+  return [...plan.groups, ...plan.otherGroups].flatMap((group) => {
+    if (group.kind !== "direction") return [];
+    const items = group.items.map((item): Row => ({
+      ...item.stock,
+      board_count: item.height,
+      manual_override: item.evidence.manual_override,
+      display_direction: group.name,
+    }));
+    const groups = groupLadderRows(items);
+    const exact = data.main_coverage?.complete === true;
+    const topicKind =
+      group.items.find((item) => item.evidence.manual_override)?.evidence
+        .manual_override?.kind ?? "concept";
+    return [
+      {
+        topic: {
+          key: "placement:" + group.key,
+          name: group.name,
+          kind: "placement",
+          placement_kind: topicKind,
+        },
+        theme: { manual_count: group.manualCount },
+        items,
+        groups,
+        count: items.length,
+        countLabel: items.length + " 只",
+        exact,
+        high: group.maxKnownHeight,
+        heightExact: exact && !groups.some((g) => g.height === null),
+      },
+    ];
+  });
+}
 
 /** Keep attribution verbatim. Matching terms only change the order of existing membership chips. */
 export function ladderLabels(row: Row, active?: LadderTopic) {
@@ -171,7 +225,7 @@ export const ladderFields = (watch?: ReadonlySet<string>): Accessor<Row>[] => [
   (r: Row) => r.amount,
   (r: Row) => {
     const labels = ladderLabels(r);
-    return labels.industry ?? labels.shown[0]?.name;
+    return r.manual_override?.name ?? labels.industry ?? labels.shown[0]?.name;
   },
   (r: Row) => (watch ? Number(watch.has(r.instrument_id)) : null),
 ];

@@ -1,4 +1,14 @@
 /* Keep the prototype's surface, spacing and colour tokens across both themes. */
+:root[data-layout="desk"] .ui-dayclass .dayclass-options {
+  max-height: min(25dvh, 244px);
+  overflow: auto;
+  padding: 3px;
+}
+:root[data-layout="desk"] .ui-dayclass .dayclass-options .pill {
+  white-space: normal;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
 :root[data-layout="desk"] .ui-ladder {
   .ladder-grid {
     display: grid;
@@ -93,7 +103,7 @@
   }
   .ladder-directions
     .tablebox
-    tr:has(.ladder-direction[aria-pressed="true"])
+    tr:has(.ladder-direction-filter[aria-pressed="true"])
     td {
     background: var(--soft);
     color: var(--accentInk);
@@ -101,7 +111,7 @@
   .ladder-directions .tablebox tbody tr {
     position: relative;
   }
-  .ladder-direction::after {
+  .ladder-direction-filter::after {
     content: "";
     position: absolute;
     inset: 0;
@@ -109,6 +119,8 @@
   }
   .ladder-direction {
     display: flex;
+    flex-wrap: wrap;
+    gap: 2px 6px;
     white-space: normal;
     align-items: center;
     text-align: left;
@@ -116,7 +128,20 @@
     overflow-wrap: anywhere;
     padding-block: 4px;
   }
-  .ladder-direction:hover {
+  .ladder-direction-name {
+    position: relative;
+    z-index: 1;
+    text-align: left;
+    white-space: normal;
+    overflow-wrap: anywhere;
+    color: var(--accentInk);
+  }
+  .ladder-direction-filter:focus-visible::after,
+  .ladder-direction-name:focus-visible {
+    outline: 2px solid var(--accentInk);
+    outline-offset: -2px;
+  }
+  .ladder-direction-name:hover {
     color: var(--accentInk);
     text-decoration: underline;
     text-underline-offset: 3px;

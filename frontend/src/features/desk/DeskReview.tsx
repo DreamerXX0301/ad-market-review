@@ -282,6 +282,7 @@ export function ThemeStrip({
   const themes = review?.point
     ? boundThemes(review.themes, review.point)
     : undefined;
+  const items = themes?.display_items ?? themes?.items;
   return (
     <div className="ui-view">
       <section className="ec-strip card" data-desk-section="题材与分支">
@@ -294,11 +295,13 @@ export function ThemeStrip({
           主线对照
         </button>
         <div className="ec-topic">
-          {themes?.items.length ? (
-            <small className="meta">收盘涨停</small>
+          {items?.length ? (
+            <small className="meta">
+              {themes?.display_items ? "归类后涨停" : "收盘涨停"}
+            </small>
           ) : null}
-          {themes?.items.length ? (
-            themes.items.map((t) => (
+          {items?.length ? (
+            items.map((t) => (
               <button
                 type="button"
                 className="ec-item"
@@ -314,7 +317,7 @@ export function ThemeStrip({
               查看缺口与其他档
             </button>
           )}
-          {!themes?.items.length && themes?.reason && (
+          {!items?.length && themes?.reason && (
             <small className="meta">{themes.reason}</small>
           )}
         </div>

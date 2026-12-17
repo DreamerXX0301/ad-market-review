@@ -162,6 +162,8 @@ def market_page(kind:str,date:str|None=None,limit:int=Query(100,ge=1,le=1000),qu
     # Services already return JSON-native read models. Avoid FastAPI recursively
     # copying every bar/evidence field again before JSON encoding large charts.
     options = {'summary_only': True} if summary_only else {}
+    if kind == 'ladder':
+        options['display_placements'] = True
     if sector_activity_sessions is not None:
         options['sector_activity_sessions'] = sector_activity_sessions
     if gainers_board != 'all':
