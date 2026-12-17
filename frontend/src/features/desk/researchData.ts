@@ -132,15 +132,14 @@ export function studyStats(data: Row | null, chart: StudyPlot | null) {
 }
 
 export const researchSections = [
-  ["job", "研究任务"],
-  ["overview", "1　调研总览"],
-  ["company", "2　公司与产业链"],
-  ["valuation", "3　财务与估值"],
-  ["news", "4　事件与风险"],
-  ["technical", "5　趋势与位置"],
-  ["evidence", "6　材料索引"],
-  ["past", "研究历史"],
+  ["overview", "调研总览"],
+  ["company", "公司与产业链"],
+  ["valuation", "财务与估值"],
+  ["news", "事件与风险"],
+  ["technical", "趋势与位置"],
+  ["evidence", "材料索引"],
 ] as const;
+
 export const researchFields: Record<string, [string, string][]> = {
   overview: [
     ["调研摘要", "每条判断应能定位编号、披露时间和原始字段。"],

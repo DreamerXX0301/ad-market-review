@@ -98,6 +98,12 @@ def desk_research_choices(date: str, query: str = Query('', max_length=512)):
     return JSONResponse(research_choices(date, query), headers={'Cache-Control': 'no-store'})
 
 
+@router.get('/market/desk/research-observation')
+def desk_research_observation(date: str = Query(..., min_length=10, max_length=10),
+                              instrument_id: str = Query(..., pattern=r'^\d{6}\.(SH|SZ|BJ)$')):
+    return JSONResponse(research_service.observation(date, instrument_id), headers={'Cache-Control': 'no-store'})
+
+
 @router.get('/market/desk/instrument-chart')
 def desk_instrument_chart(date: str, instrument_id: str = Query(..., pattern=r'^\d{6}\.(SH|SZ|BJ)$'),
                           period: str = Query('D', pattern='^(D|W|M)$'),

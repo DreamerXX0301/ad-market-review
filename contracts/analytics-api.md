@@ -445,6 +445,8 @@ match接受latest、earliest、any。any仅投影整体result=true时已冻结�
 
 `GET /market/desk/research?date=YYYY-MM-DD&query=...` 返回 `research-choices-v1`。无关键词时列该交易日股票成交额前 4 和四个已支持的大盘指数。有关键词时，复用仅含股票和指数的原标的搜索，最多 9 项，拼音、首字母和近似建议保留匹配类型。涨跌幅取所选日与相邻交易日的原价可比口径。来源缺口为未知，不能借用最近收盘。在研究页变更日期不修改盘面日期。
 
+`GET /market/desk/research-observation?date=YYYY-MM-DD&instrument_id=600000.SH` 返回 `research-observation-v1`。单只股票按指定日已发布未复权行情核对日线和已完成周月线，复用研究报告严格交易日算法。无须先运行研究，不读取报告、请求外部资料或创建任务。字段与错误边界见[研究页的独立行情观察](research-v2.md#研究页的独立行情观察)。
+
 `GET /market/desk/instrument-chart?date=YYYY-MM-DD&instrument_id=600410.SH&period=D` 仅接收已留存的股票、指数代码和 D/W/M。返回 `instrument-window-v1`，含行情代际、日期、标的、未复权价格、成交额（元）、周期、预热后最多 250 根实际 K 线和形成期试算。独立的 `quote` 只对应指定日，周月成交额不能代替当日金额。个股回报与涨停另从同标的、同日、同代际的个股摘要读取。历史阅读和行情查询不会创建研究任务或延长报告寿命。新任务仍只接受当前业务日的股票，报告的行情日期与查询材料时间分别标注。
 
 

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Play, RefreshCw } from "lucide-react";
 import { useApi, list, type Row } from "../../lib/api";
 import { dateTime, integer, num } from "../../lib/format";
@@ -13,6 +13,9 @@ import { Sheet } from "./DeskControls";
 import { StudyAsk, previewResearch } from "./StudyAsk";
 import type { StudyScope } from "./DeskResearch";
 import { researchFields, researchSections } from "./researchData";
+import { frozenObservation, frozenTechnical } from "./DeskResearchObservation";
+import DeskResearchOutlook from "./DeskResearchOutlook";
+import DeskResearchFinance, { checkedStatements } from "./DeskResearchFinance";
 
 export function ResearchReader({
   scope: s,
@@ -22,7 +25,10 @@ export function ResearchReader({
   chapter: string;
 }) {
   const { model: m, id, index, day, name, view, close, current, chart } = s;
-  const report = m.report;
+  const report =
+    id && m.report?.instrument?.instrument_id === id ? m.report : null;
+  const legacy = !!report && report.schema_version !== 2;
+  const reading = key !== "job" && key !== "past";
   const [runId, process] = useState("");
   const progress = useApi<Row>(
     key === "past" && runId
@@ -31,21 +37,22 @@ export function ResearchReader({
   );
   const hist = m.history;
   const tabs = useRef<HTMLDivElement>(null);
-  const selected = researchSections.find(([k]) => k === key);
+  const body = useRef<HTMLDivElement>(null);
   const load = async (row: Row) => {
-    const item = await m.load(row.report_id || row.job_id);
-    if (item) {
+    const item = await m.load(row.report_id || row.job_id, {
+      id: row.instrument_id,
+      day: row.data_cutoff,
+    });
+    if (item && body.current) {
       if (item.data_cutoff) s.chooseDay(item.data_cutoff);
       view("overview");
     }
   };
   useEffect(() => {
     if (document.activeElement?.id.startsWith("research-evidence-")) return;
-    const active = tabs.current?.querySelector<HTMLButtonElement>(
-      "[aria-selected=true]",
-    );
-    active?.scrollIntoView({ block: "nearest", inline: "nearest" });
-  }, [key]);
+    const container = body.current?.closest(".modal-body");
+    if (container) container.scrollTop = 0;
+  }, [key, report?.report_id]);
   const launch = () => {
     if (
       !id ||
@@ -66,9 +73,14 @@ export function ResearchReader({
           研究历史
         </button>
       )}
-      {key !== "job" && (
+      {!reading && report && (
+        <button type="button" className="btn" onClick={() => view("overview")}>
+          返回报告
+        </button>
+      )}
+      {key !== "job" && !index && (
         <button type="button" className="btn" onClick={() => view("job")}>
-          {report ? "补充研究" : "运行边界"}
+          {report ? "重新调研" : "运行说明"}
         </button>
       )}
       {key === "job" &&
@@ -90,65 +102,125 @@ export function ResearchReader({
             disabled={m.busy || previewResearch || !chart?.bars.length}
           >
             <Play size={15} />
-            {m.busy
-              ? "正在读取"
-              : m.error
-                ? "立即重试"
-                : report
-                  ? "确认重新调研"
-                  : "确认运行研究"}
+            {m.busy ? "正在读取" : report ? "确认重新调研" : "确认运行研究"}
           </button>
         ))}
     </>
   );
   return (
     <Sheet
-      title="从报告核对证据"
+      title={
+        key === "job"
+          ? "确认研究范围"
+          : key === "past"
+            ? "研究历史"
+            : report
+              ? (report.instrument?.name || name) +
+                " · " +
+                id +
+                (legacy ? " · 旧版研究" : " · 研究报告")
+              : "研究目录 · 尚未打开报告"
+      }
       classes="ui-study-reader"
       close={close}
       actions={actions}
     >
-      <div ref={tabs} className="elastic" role="tablist" aria-label="调研内容">
-        {researchSections.map(([k, label], i) => (
-          <button
-            type="button"
-            role="tab"
-            id={"research-tab-" + k}
-            aria-selected={key === k}
-            tabIndex={key === k ? 0 : -1}
-            key={k}
-            className={key === k ? "pill on" : "pill"}
-            onClick={() => view(k)}
-            onKeyDown={(e) => {
-              const total = researchSections.length;
-              const target =
-                e.key === "Home"
-                  ? 0
-                  : e.key === "End"
-                    ? total - 1
-                    : ["ArrowRight", "ArrowDown"].includes(e.key)
-                      ? (i + 1) % total
-                      : ["ArrowLeft", "ArrowUp"].includes(e.key)
-                        ? (i + total - 1) % total
-                        : -1;
-              if (target >= 0) {
-                e.preventDefault();
-                view(researchSections[target][0]);
-                tabs.current?.querySelectorAll("button")[target].focus();
-              }
-            }}
+      <div ref={body} className="study-reader-top">
+        {reading && report && (
+          <div className="study-report-info spread">
+            <div>
+              <p>
+                报告行情截至 <b>{report.data_cutoff || "待核验"}</b> · 材料查询{" "}
+                <b>{dateTime(report.research_as_of_ms)}</b>
+              </p>
+              <small>
+                保留至 {dateTime(report.cache?.expires_at_ms)} ·
+                材料按实际取得时间核对，不回填历史。
+              </small>
+              {report.data_cutoff !== day && (
+                <p className="study-caution">
+                  当前研究日 {day}，以下仅展示报告冻结内容。
+                </p>
+              )}
+            </div>
+            <div className="wrap">
+              {report.status === "partial" && !legacy && (
+                <button
+                  type="button"
+                  className="study-gap-link"
+                  onClick={() => view("evidence")}
+                >
+                  材料有缺口
+                  {report.gaps?.length
+                    ? " · " + report.gaps.length + " 项"
+                    : ""}
+                </button>
+              )}
+              {report.data_cutoff && (
+                <StudyAsk
+                  id={id}
+                  name={report.instrument.name || name}
+                  day={report.data_cutoff}
+                  index={false}
+                  reportId={report.report_id}
+                />
+              )}
+            </div>
+          </div>
+        )}
+        {reading && !legacy && (
+          <div
+            ref={tabs}
+            className="study-chapters"
+            role="tablist"
+            aria-label="调研内容"
           >
-            {label}
-          </button>
-        ))}
-      </div>
-      <div className="spread wrap">
-        <h3>{selected?.[1]}</h3>
-        {report && key !== "job" && key !== "past" && (
-          <span className="sub">
-            {report.instrument?.name} · 行情截止 {report.data_cutoff} · 材料查询{" "}
-            {dateTime(report.research_as_of_ms)}
-          </span>
+            {researchSections.map(([k, label], i) => (
+              <button
+                type="button"
+                role="tab"
+                id={"research-tab-" + k}
+                aria-controls={
+                  report
+                    ? "research-v2-" + k
+                    : key === k
+                      ? "study-unopened"
+                      : undefined
+                }
+                aria-selected={key === k}
+                tabIndex={key === k ? 0 : -1}
+                key={k}
+                onClick={() => {
+                  if (key === k)
+                    body.current?.closest(".modal-body")?.scrollTo(0, 0);
+                  else view(k);
+                }}
+                onKeyDown={(e) => {
+                  const total = researchSections.length;
+                  const target =
+                    e.key === "Home"
+                      ? 0
+                      : e.key === "End"
+                        ? total - 1
+                        : ["ArrowRight", "ArrowDown"].includes(e.key)
+                          ? (i + 1) % total
+                          : ["ArrowLeft", "ArrowUp"].includes(e.key)
+                            ? (i + total - 1) % total
+                            : -1;
+                  if (target >= 0) {
+                    e.preventDefault();
+                    view(researchSections[target][0]);
+                    tabs.current
+                      ?.querySelectorAll("button")
+                      [target].focus({ preventScroll: true });
+                  }
+                }}
+              >
+                <span>0{i + 1}</span>
+                {label}
+              </button>
+            ))}
+          </div>
         )}
       </div>
       {m.error && <ErrorBox message={m.error} />}
@@ -306,40 +378,19 @@ export function ResearchReader({
           </Fold>
         </>
       ) : report ? (
-        <>
-          {report.status === "partial" && (
-            <Note warm>
-              已留存 · 材料有缺口。请先核对来源覆盖和待核查问题。
-            </Note>
-          )}
-          <ResearchDetails
-            key={report.report_id}
-            report={report}
-            onMaterial={m.setMaterial}
-            chapter={key}
-            onChapter={view}
-          />
-          {key === "overview" && report.topics?.length > 0 && (
-            <Fold title="留存的题材线索">
-              <p>{report.topics.join("、")}</p>
-            </Fold>
-          )}
-          {key === "evidence" && <Materials scope={s} />}
-          {key === "technical" && (
-            <div className="wrap">
-              <button
-                type="button"
-                className="btn"
-                onClick={() => m.onStock(id, current)}
-              >
-                另看最新行情 {current}
-              </button>
-              <small className="sub">当前图表不会替换报告里的冻结行情。</small>
-            </div>
-          )}
-        </>
+        <ReportContent
+          key={report.report_id || report.job_id}
+          report={report}
+          scope={s}
+          chapter={key}
+        />
       ) : key === "technical" ? (
-        <>
+        <div
+          id="study-unopened"
+          className="stack"
+          role="tabpanel"
+          aria-labelledby="research-tab-technical"
+        >
           {!id ? (
             <Note>请先从个股研究页选择标的。</Note>
           ) : (
@@ -352,8 +403,9 @@ export function ResearchReader({
                   ["报价日", chart?.quote?.date],
                 ]}
               />
+              {s.outlook}
               <Note>
-                独立行情预览。尚未打开冻结报告，结构失效观察与技术评估待核验。
+                仅查看本地已发布行情。尚未打开报告，未读取财务和公告。
               </Note>
               <div className="wrap">
                 <button
@@ -374,9 +426,14 @@ export function ResearchReader({
               </div>
             </>
           )}
-        </>
+        </div>
       ) : (
-        <>
+        <div
+          id="study-unopened"
+          className="stack"
+          role="tabpanel"
+          aria-labelledby={"research-tab-" + key}
+        >
           {id && key === "overview" && (
             <Reading
               items={[
@@ -402,11 +459,106 @@ export function ResearchReader({
           >
             {key === "evidence" ? "查看调研总览" : "去材料索引"}
           </button>
-        </>
+        </div>
       )}
     </Sheet>
   );
 }
+
+function ReportContent({
+  report,
+  scope: s,
+  chapter,
+}: {
+  report: Row;
+  scope: StudyScope;
+  chapter: string;
+}) {
+  const { model: m } = s;
+  const legacy = report.schema_version !== 2;
+  const jump = (selector: string) => {
+    const target = document.querySelector<HTMLElement>(
+      ".ui-study-reader " + selector,
+    );
+    if (!target) return;
+    target.tabIndex = -1;
+    target.focus({ preventScroll: true });
+    target.scrollIntoView({ block: "start" });
+  };
+  const { observed, financials, display } = useMemo(() => {
+    const observed = frozenObservation(report);
+    const financials = checkedStatements(report);
+    // The overview and the detailed chapter must agree with the checked
+    // periods. Keep the original receipt intact, including its evidence IDs.
+    const display = legacy
+      ? report
+      : {
+          ...report,
+          financials: {
+            ...report.financials,
+            statements: financials.statements,
+          },
+          technical_assessment: frozenTechnical(report, observed),
+        };
+    return { observed, financials, display };
+  }, [report, legacy]);
+  return (
+    <>
+      {legacy && (
+        <Note>
+          原版报告按留存内容阅读，缺少的六章证据和周期判断不从现有行情补写。
+        </Note>
+      )}
+      {!legacy && chapter === "valuation" && (
+        <DeskResearchFinance
+          data={financials}
+          onMaterial={m.setMaterial}
+          onDetails={() => jump("#research-v2-valuation")}
+        />
+      )}
+      {!legacy &&
+        chapter === "technical" &&
+        (observed ? (
+          <DeskResearchOutlook
+            data={observed}
+            frozen
+            onChart={() =>
+              jump("#research-v2-technical .research-frozen-chart")
+            }
+          />
+        ) : (
+          <Note warm>
+            冻结标的、日期、价格口径或行情版本待核验，不使用本页行情补算。
+          </Note>
+        ))}
+      <ResearchDetails
+        report={display}
+        onMaterial={m.setMaterial}
+        chapter={chapter}
+        onChapter={s.view}
+      />
+      {chapter === "overview" && report.topics?.length > 0 && (
+        <Fold title="留存的题材线索">
+          <p>{report.topics.join("、")}</p>
+        </Fold>
+      )}
+      {(chapter === "evidence" || legacy) && <Materials scope={s} />}
+      {chapter === "technical" && (
+        <div className="wrap">
+          <button
+            type="button"
+            className="btn"
+            onClick={() => m.onStock(s.id, s.current)}
+          >
+            另看最新行情 {s.current}
+          </button>
+          <small className="sub">当前图表不会替换报告里的冻结行情。</small>
+        </div>
+      )}
+    </>
+  );
+}
+
 function Materials({ scope: s }: { scope: StudyScope }) {
   const { report: r, setMaterial } = s.model;
   if (!r) return null;
