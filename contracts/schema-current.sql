@@ -61,6 +61,7 @@
 -- 058_review_ai_forecast.sql sha256=cb227dcce26c51603d79d2e3828fa1ef1997a63c2ac98c4ba58a69a8277d8708
 -- 059_workbench_read_indexes.sql sha256=e4bbe9b6b2f5549a2a5b62dff10e8bacdb7d538d5849324a9e8632f9879a2604
 -- 060_core_observation_cadence.sql sha256=84c43c7eb629574d008cbbc713c4e4daa4cf0ef5be03540d8742a4d0060abc43
+-- 061_manual_pin_owner.sql sha256=63b38b116b763c908b51ccdc7f2e8e253d41c656a4648fe00a34a656c995b253
 PRAGMA foreign_keys=ON;
 PRAGMA recursive_triggers=ON;
 BEGIN IMMEDIATE;
@@ -1727,6 +1728,8 @@ CREATE INDEX listing_summary_lookup ON listing_status_summary(market_snapshot_id
 CREATE INDEX live_pins ON retention_pin(snapshot_id,expires_at_ms);
 
 CREATE INDEX mainline_by_date_known ON market_mainline_revision(trade_date,recorded_at_ms,instrument_id,revision);
+
+CREATE INDEX manual_pin_owner ON retention_pin(owner_id) WHERE owner_kind='manual';
 
 CREATE INDEX market_news_snapshot_cutoff ON market_news_snapshot(cutoff_at DESC);
 

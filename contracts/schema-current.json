@@ -1,7 +1,7 @@
 {
   "source": "repository migrations applied to disposable in-memory SQLite",
   "runtime_initialization": "python -m app.cli migrate",
-  "migration_version": 60,
+  "migration_version": 61,
   "migrations": [
     {
       "name": "001_initial.sql",
@@ -238,15 +238,19 @@
     {
       "name": "060_core_observation_cadence.sql",
       "sha256": "84c43c7eb629574d008cbbc713c4e4daa4cf0ef5be03540d8742a4d0060abc43"
+    },
+    {
+      "name": "061_manual_pin_owner.sql",
+      "sha256": "63b38b116b763c908b51ccdc7f2e8e253d41c656a4648fe00a34a656c995b253"
     }
   ],
   "counts": {
     "table": 123,
-    "index": 82,
+    "index": 83,
     "view": 1,
     "trigger": 193
   },
-  "schema_sha256": "fea8e1e5c1f19b81ad592e70e6b773115ad2ee79dacdd81b3d130d65e56a633d",
+  "schema_sha256": "91a9c2d5200341cb4c4e523df99d4175c11505b788599b565598be6fccaabf97",
   "tables": {
     "_schema_migration": {
       "columns": [
