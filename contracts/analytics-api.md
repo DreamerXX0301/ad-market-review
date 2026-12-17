@@ -50,6 +50,14 @@
 
 0.1.9的读取实现中，`GET /sources` 按当前凭据修订选取每项能力的最新本地核验记录，只解码被选中的证据；配置、修订和活动来源在同一SQLite读取快照中获取，凭据是否存在仍当次检查，不解密或返回Key，不缓存账号权限结论。`public_supplement` 保持原字段、日期与未知语义：只物化状态展示需要的当日池和资金字段及板块来源记录，但仍逐项验证完整补充索引的所有留存对象和嵌套引用。历史对象损坏仍使该状态未知，不能用裁剪读取掩盖来源缺口。`/bootstrap` 的来源列表不重复构建未使用的补充状态；容量统计继续遵循上述精确遍历口径。
 
+**行情费用与账号验证**（本地管理，路径前缀 `/api/v1`）
+
+- `GET /sources` 返回 `paid_collection_supported=false`。注册免费、免 Key 免费沿用原有范围。仅已适配固定小样且费用取决于账号的来源返回 `items[].probe_authorization={authorized,revision}`，其余为 `null`。修订号仅用于并发校验，不含密钥或密文引用。旧安装默认未授权，原有 `active/enabled/configured`、`billing_mode` 和逐项回执各自独立。
+- `POST /sources/{source_id}/probe-authorization` 只接受 `{"authorized":true,"expected_revision":0}` 形式的严格布尔值与非负整数，传 `false` 撤销。返回更新后的 `{authorized,revision}`。开启需来源已启用且已保存凭据。未注册来源返回 404，不支持此授权或参数无效返回 422，修订冲突返回 409。仅写本机 `platform_setting`，不改变当前来源、已冻结任务、历史证据或 AI 授权，不调用供应商。
+- `POST /sources/{source_id}/verify` 免费来源仍可空提交。账号来源须单独提交 `{"expected_revision":1}`，未授权返回 403，过期返回 409。每次点击仅允许服务端定义的个股、指数日 K 小样各一次，不能指定路径、增大范围或自动重发。等待后每次发送和证据写入均检查授权、凭据修订和增量锁。已发出的请求可能计费。保留此前已写入的回执，未适配的能力不能凭历史记录解锁。
+- 停用、更换 Key 或撤销使旧授权失效。标准恢复工具只在副本重置此授权并推进修订，存在相关设置时报告 `market_probe_authorizations_reset` 条数。修订号均须为非负安全整数，不接受布尔值或字符串。未知授权字段不生效，接口拒绝未定义字段。
+- `/configure` 接受 `api_key/enabled/active` 和兼容旧版的文本 `tier`，标签无授权效力。账号验证不能用于采集、同步、重试或恢复。新建 `/sync/tasks` 只接收 `mode/window/request_key`。该接口及 `/sync/topics`、`/sync/market-supplement` 均拒绝指定来源或费用开关。当前没有付费行情采集适配器，不接受切换到付费采集。公开站点在路由分发前禁止访问 `/sources` 及其子路径。
+
 统一检索支持名称/代码、全拼、拼音首字母及有界轻度错字建议。去空格后 query 最多 100 字，原始最多 512 字；按准确、前缀、包含、拼音/首字母、同音、近似名称排序，同层按类型平衡截取。名称和代码支持Unicode NFKC归一化；拼音不区分大小写，可含空格/分词连接符。拼音/首字母至少2字母；中文同音/错字至少3汉字，拼音错字至少5字母；近似仅允许一处插入、删除、替换或相邻交换，不模糊猜短首字母，不对数字代码纠错。
 
 返回 `items/total/matched_by_kind/scope/current_catalog/historical_membership`。股票/指数有 `instrument_id/kind/target_type`；板块另有 `topic_code/topic_id/sector_kind`，`target_type=sector`。各行附`match_type/match_label/is_suggestion`，同音或错字结果必须标示“可能想找”，保留原名称、代码、类型，由用户明确选择；不自动修改查询、标的身份或输入框。空白不读目录；搜索不读行情面板、不联网。只缓存至多20000个不可变名称的拼音变换，每次重新取当前证券及已核验板块目录；更名、删除、目录冲突立即影响结果。当前目录只说明身份，不证明历史目录或成员。个股/研究专用`/instruments`入口与类型范围保持原契约。

@@ -17,8 +17,10 @@ import { dateTime } from "../../lib/format";
 import {
   capabilityState,
   capabilityStateLabels,
+  probeAccess,
   sourceSetup,
 } from "../sources/sourcePresentation";
+import { MarketFees } from "../sources/MarketFees";
 import type { SourceModel, SourceForm } from "../sources/Sources";
 import { SupplementDetails } from "./SupplementDetails";
 import {
@@ -164,7 +166,7 @@ export function DeskSourceForm({
       <h3>{sourceRole(s)}</h3>
       <Note>
         {m.setup.note}
-        {s.sync_supported === false ? " 全市场盘后同步使用扶摇。" : ""}
+        {m.setup.selectionNote}
       </Note>
       {m.setup.requiresKey && (
         <Credential
@@ -187,7 +189,7 @@ export function DeskSourceForm({
         />
         启用来源
       </label>
-      {sourceId(s) !== "tickflow-public" && (
+      {m.setup.requiresKey && (
         <label className="ui-check">
           <input
             type="checkbox"
@@ -203,9 +205,7 @@ export function DeskSourceForm({
           当前已选择此来源。如需切换，请在另一个来源中设为当前。停用时不会自行切换。
         </p>
       )}
-      <p className="sub">
-        配置保存与能力验证分开。保存后可手动验证，打开页面不联网。
-      </p>
+      <p className="sub">保存配置和打开页面都不会自动验证或取数。</p>
       {onGrid && (
         <button
           type="button"
@@ -385,6 +385,7 @@ export function DeskMarketSources({ model: m }: { model: SourceModel }) {
           <ErrorBox message={result.error || m.error} retry={m.reload} />
         )}
         {!!sources.length && m.refreshReason && <Note>{m.refreshReason}</Note>}
+        <MarketFees model={m} />
         {result.loading && !result.data ? (
           <Loading />
         ) : sources.length ? (
@@ -392,6 +393,7 @@ export function DeskMarketSources({ model: m }: { model: SourceModel }) {
             {sources.map((r) => {
               const id = sourceId(r),
                 setup = sourceSetup(r),
+                access = probeAccess(r),
                 verified = matchedFeeds(r, "verified").length;
               return (
                 <section
@@ -462,18 +464,16 @@ export function DeskMarketSources({ model: m }: { model: SourceModel }) {
                     <button
                       type="button"
                       className="link"
-                      disabled={
-                        previewSources ||
-                        blocked ||
-                        !r.enabled ||
-                        (setup.requiresKey && !r.configured)
-                      }
+                      disabled={m.readOnly || blocked || !access.verifyPayload}
                       onClick={() => m.verify(r)}
                     >
                       <ShieldCheck size={14} />
                       {m.busy === id ? "验证中" : "验证能力"}
                     </button>
                   </div>
+                  {!m.refreshReason && !access.free && access.reason && (
+                    <p className="sub">{access.reason}</p>
+                  )}
                 </section>
               );
             })}
@@ -533,7 +533,7 @@ export function DeskMarketSources({ model: m }: { model: SourceModel }) {
           </div>
         </section>
         <p className="sub">
-          能力标签代表已接入项目，绿色为上次小样验证可用。完整状态与逐项说明见九项能力对照。
+          绿色仅表示上次小样通过。关闭授权会保留历史验证结果。逐项说明见九项能力对照。
           {previewSources && "本机联调未接入真实凭据，关闭保存和联网验证。"}
         </p>
       </div>

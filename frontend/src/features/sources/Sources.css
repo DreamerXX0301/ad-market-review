@@ -560,3 +560,101 @@
     overflow-wrap: anywhere;
   }
 }
+
+/* Shared only by the two market source layouts. */
+:is(.sources-page, .ui-sources) .source-market-fees {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px 20px;
+  min-width: 0;
+  padding: 14px 17px;
+  border-radius: var(--r, var(--radius));
+  border: 1px solid var(--border);
+  background: var(--surface);
+  font-size: var(--label, 13px);
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+.source-market-fees .source-market-fees-copy {
+  flex: 1 1 26rem;
+  min-width: 0;
+  display: grid;
+  gap: 4px;
+}
+.source-market-fees .source-market-fees-copy > div {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 10px;
+}
+.source-market-fees .source-market-fees-copy strong {
+  font-size: 15px;
+}
+.source-market-fees .source-market-fees-copy :is(p, span),
+.source-market-fees .source-market-fees-account small {
+  margin: 0;
+  font-size: var(--meta, 12px);
+  color: var(--muted);
+}
+.source-market-fees .source-market-fees-account {
+  display: grid;
+  width: min(100%, 19rem);
+  min-width: 0;
+  gap: 2px;
+}
+:is(.ui-sources, .sources-page) .source-market-fees button[role="switch"] {
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 8px;
+  padding: 4px 0;
+  min-width: 0;
+  min-height: 44px;
+  text-align: left;
+  border: 0;
+  color: var(--text);
+  background: none;
+  transition: none;
+  font-size: inherit;
+  white-space: normal;
+  cursor: pointer;
+}
+.source-market-fees button[role="switch"]:focus-visible {
+  outline: 2px solid var(--blue);
+  outline-offset: 3px;
+  border-radius: 4px;
+}
+.source-market-fees button[role="switch"]:disabled {
+  opacity: 0.65;
+  cursor: not-allowed;
+}
+.source-market-fees button[role="switch"] span:first-child {
+  font-weight: 600;
+  margin-right: auto;
+}
+.source-market-fees button[role="switch"] span + span {
+  white-space: nowrap;
+  font-size: var(--meta, 12px);
+}
+.source-market-fees button[role="switch"] i {
+  display: flex;
+  flex: 0 0 34px;
+  align-items: center;
+  box-sizing: border-box;
+  height: 20px;
+  padding: 3px;
+  background: var(--muted);
+  border-radius: 12px;
+}
+.source-market-fees button[role="switch"] i::before {
+  content: "";
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: var(--surface);
+}
+.source-market-fees button[role="switch"][aria-checked="true"] i {
+  justify-content: flex-end;
+  background: var(--blue);
+}

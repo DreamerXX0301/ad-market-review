@@ -4,7 +4,7 @@ import {
   DeskSourceForm,
   DeskMarketSources,
 } from "../desk/DeskSources";
-import { sourceSetup } from "./sourcePresentation";
+import { MarketFees } from "./MarketFees";
 import { lazy, Suspense, useEffect, useId, useRef, useState } from "react";
 import {
   Check,
@@ -26,7 +26,10 @@ import {
   capabilityCounts,
   capabilityState,
   capabilityStateLabels,
+  probeAccess,
+  probeAuthorization,
   sourceCapabilities,
+  sourceSetup,
 } from "./sourcePresentation";
 import "../../components/SettingsDialog.css";
 import "./Sources.css";
@@ -111,13 +114,16 @@ function useSourceEditor({
     setBusy(true);
     setError("");
     try {
-      await post(`/sources/${source.source_id || source.id}/configure`, {
-        enabled,
-        active,
-        ...(key.trim() ? { api_key: key.trim() } : {}),
-      });
+      const saved = await post(
+        `/sources/${source.source_id || source.id}/configure`,
+        {
+          enabled,
+          active,
+          ...(key.trim() ? { api_key: key.trim() } : {}),
+        },
+      );
       setKey("");
-      toast("配置已保存，可点击验证能力查看逐项结果");
+      toast("配置已保存。" + (probeAccess(saved).reason || "可手动验证能力。"));
       onSaved();
       onClose();
     } catch (e: any) {
@@ -244,7 +250,7 @@ function SourceEditor(
             )}
             <p>
               {setup.requiresKey && "Key 仅由本机后端加密保存。"}
-              {source.sync_supported === false && "全市场盘后同步使用扶摇。"}
+              {setup.selectionNote}
             </p>
           </div>
         )}
@@ -272,10 +278,13 @@ function useMarketSources() {
   const result = useApi<Row>("/sources");
   const [editing, setEditing] = useState<Row | null>(null),
     [busy, setBusy] = useState(""),
+    [changing, setChanging] = useState(""),
     [error, setError] = useState(""),
     [probe, setProbe] = useState<Row | null>(null),
     [refreshRequested, setRefreshRequested] = useState(false);
   const toast = useToast();
+  const savingAuthorization = useRef(false);
+  const verifying = useRef(false);
   useEffect(() => {
     if (!active && inDesk()) {
       setEditing(null);
@@ -284,8 +293,9 @@ function useMarketSources() {
     }
   }, [active]);
   const statusId = useId();
-  const refreshReason =
-    refreshRequested || result.loading
+  const refreshReason = changing
+    ? "正在保存账号验证授权。"
+    : refreshRequested || result.loading
       ? "正在刷新数据源配置，暂时只显示上次结果。"
       : result.error
         ? "刷新失败，暂时只显示上次结果。请重试后再配置或验证。"
@@ -297,24 +307,84 @@ function useMarketSources() {
     setRefreshRequested(true);
     result.reload();
   }
+  const readOnly = !active || import.meta.env.VITE_DESK_PREVIEW === "1";
+  function canChangeAuthorization(source: Row) {
+    const { changePayload } = probeAccess(source);
+    return (
+      !!changePayload &&
+      !readOnly &&
+      !refreshReason &&
+      !savingAuthorization.current &&
+      (!busy || !changePayload.authorized)
+    );
+  }
+  async function changeAuthorization(source: Row) {
+    const { changePayload } = probeAccess(source);
+    if (!changePayload || !canChangeAuthorization(source)) return;
+    const id = source.source_id || source.id;
+    savingAuthorization.current = true;
+    setChanging(id);
+    setError("");
+    setProbe(null);
+    try {
+      const saved = probeAuthorization(
+        await post(`/sources/${id}/probe-authorization`, changePayload),
+      );
+      if (
+        !saved ||
+        saved.authorized !== changePayload.authorized ||
+        saved.revision !== changePayload.expected_revision + 1
+      )
+        throw new Error("未能确认账号验证授权状态，请刷新核对。");
+      toast(
+        saved.authorized
+          ? "已允许手动验证，尚未请求行情。"
+          : "已关闭账号验证授权。",
+      );
+    } catch (e: any) {
+      setError(e.message);
+    } finally {
+      savingAuthorization.current = false;
+      setChanging("");
+      reload();
+    }
+  }
   async function verify(source: Row) {
+    const { verifyPayload } = probeAccess(source);
     if (
+      !verifyPayload ||
+      readOnly ||
       refreshReason ||
       busy ||
-      (inDesk() && import.meta.env.VITE_DESK_PREVIEW === "1")
+      savingAuthorization.current ||
+      verifying.current
     )
       return;
     const id = source.source_id || source.id;
+    verifying.current = true;
     setBusy(id);
     setError("");
+    setProbe(null);
     try {
-      const r = await post(`/sources/${id}/verify`);
+      const r = await post(`/sources/${id}/verify`, verifyPayload);
+      if (
+        r?.source_id !== id ||
+        !Array.isArray(r.capabilities) ||
+        ("expected_revision" in verifyPayload &&
+          (!probeAuthorization(r.probe_authorization)?.authorized ||
+            r.probe_authorization.revision !== verifyPayload.expected_revision))
+      ) {
+        reload();
+        throw new Error("未能核实本次验证结果，请刷新查看记录。");
+      }
       setProbe({ ...r, source_name: source.name });
       reload();
       toast("能力验证完成，请查看逐项结果");
     } catch (e: any) {
       setError(e.message);
+      if (e.status === 409 || e.status === 403) reload();
     } finally {
+      verifying.current = false;
       setBusy("");
     }
   }
@@ -338,6 +408,10 @@ function useMarketSources() {
     editing,
     setEditing,
     busy,
+    changing,
+    canChangeAuthorization,
+    changeAuthorization,
+    readOnly,
     error,
     probe,
     statusId,
@@ -416,6 +490,7 @@ function MarketSources() {
         </p>
       )}
       {error && <ErrorBox message={error} />}
+      <MarketFees model={model} />
       {result.loading && !result.data ? (
         <Loading />
       ) : sources.length ? (
@@ -423,6 +498,7 @@ function MarketSources() {
           {sources.map((source) => {
             const id = source.source_id || source.id;
             const setup = sourceSetup(source);
+            const access = probeAccess(source);
             const caps = sourceCapabilities(source);
             const counts = capabilityCounts(caps);
             return (
@@ -444,7 +520,9 @@ function MarketSources() {
                   <Database size={13} />
                   {source.sync_supported
                     ? "全市场盘后同步"
-                    : "历史查询与交叉核验"}
+                    : access.free
+                      ? "历史查询与交叉核验"
+                      : "手动验证账号权限"}
                 </div>
                 <div
                   className="sources-capabilities"
@@ -563,8 +641,8 @@ function MarketSources() {
                     disabled={
                       !!refreshReason ||
                       !!busy ||
-                      !source.enabled ||
-                      (setup.requiresKey && !source.configured)
+                      model.readOnly ||
+                      !access.verifyPayload
                     }
                     onClick={() => verify(source)}
                   >
@@ -572,15 +650,9 @@ function MarketSources() {
                     验证能力
                   </button>
                 </div>
-                {!refreshReason &&
-                  (!source.enabled ||
-                    (setup.requiresKey && !source.configured)) && (
-                    <small className="sources-next-step">
-                      {!source.enabled
-                        ? "启用来源后可验证。"
-                        : "先保存 Key，再手动验证能力。"}
-                    </small>
-                  )}
+                {!refreshReason && access.reason && (
+                  <small className="sources-next-step">{access.reason}</small>
+                )}
               </section>
             );
           })}
@@ -746,7 +818,10 @@ function MarketSources() {
             <div>
               <Badge>已有账号</Badge>
               <h3>TickFlow · 填现有 Key</h3>
-              <p>无需手选免费或付费套餐，日K与指数以当前账号实际探测为准。</p>
+              <p>
+                单独授权后可手动验证两项日 K。费用以账号约定为准，换 Key
+                或停用后需重新授权。
+              </p>
             </div>
             <div>
               <Badge>免 Key 查询</Badge>

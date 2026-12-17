@@ -9,6 +9,7 @@ from typing import Any
 
 from fastapi import HTTPException
 
+from app.adapters.source_catalog import CATALOG, require_collection_source
 from app.core import connect, digest, dumps, new_id, now_ms, raw_dir
 from . import increment_source_recovery
 
@@ -48,6 +49,13 @@ def _guard_initialization(connection, kind):
             raise HTTPException(409, state['reason'])
 
 
+def _guard_collection_source(kind, parameters):
+    try:
+        require_collection_source(kind, parameters)
+    except ValueError as error:
+        raise HTTPException(409, str(error)) from None
+
+
 def append_event(connection, job_id: str, stage: str, message: str, level="info", details=None, *, occurred_at_ms=None):
     seq = connection.execute("SELECT coalesce(max(seq),0)+1 FROM job_event WHERE job_id=?", (job_id,)).fetchone()[0]
     connection.execute("INSERT INTO job_event(job_id,seq,occurred_at_ms,level,stage,message,details_json) VALUES(?,?,?,?,?,?,?)", (job_id, seq, now_ms() if occurred_at_ms is None else occurred_at_ms, level, stage, message, dumps(details or {})))
@@ -84,6 +92,11 @@ def create_task(kind: str, parameters: dict, target_date: str | None = None, req
                 raise HTTPException(409,'此请求标识已用于不同任务参数，请使用新的请求标识')
             identifier = old[0]
         else:
+            # Generic jobs also carry local and public source identifiers.
+            # Never turn a registered probe-only account into a collector.
+            source = parameters.get('source_id')
+            if isinstance(source, str) and source in CATALOG:
+                _guard_collection_source(kind, parameters)
             if business_http_request.get() and not retry_of:
                 from .sync_completion import require_available
                 require_available(connection, kind, parameters)
@@ -499,6 +512,8 @@ def _increment_frozen_target(identifier, declared_target):
 def change_task(identifier: str, action: str):
     with connect() as batch_check:
         batch = batch_check.execute("SELECT kind,parameters_json FROM job WHERE job_id=?", (identifier,)).fetchone()
+    if batch and action in ('retry', 'resume'):
+        _guard_collection_source(batch['kind'], json.loads(batch['parameters_json']))
     if batch and json.loads(batch['parameters_json']).get('operation') in CORE_OPERATIONS and action in ('pause', 'retry', 'resume'):
         raise HTTPException(409, '核心分钟或日历准备仅支持取消；不可暂停后继续、复制或自动重试，请回独立入口核验')
     if batch and json.loads(batch['parameters_json']).get('operation')=='auction_snapshot' and action in ('pause','cancel'):

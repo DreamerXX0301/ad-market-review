@@ -8,6 +8,7 @@ from threading import RLock
 import time
 from urllib.parse import urlparse
 import httpx
+from app.adapters.source_catalog import CATALOG, account_probes, free_source
 
 
 class ProviderError(ValueError):
@@ -156,16 +157,25 @@ def _request_connection(adapter):
 
 
 class ProviderClient:
-    BASES = {"fuyao": "https://fuyao.aicubes.cn", "tickflow": "https://api.tickflow.org", "tickflow-public": "https://free-api.tickflow.org"}
+    # Normal adapters (including raw clients) cannot make metered requests.
+    _probe_guard = None
 
     def __init__(self, source_id, key=None):
-        if source_id not in self.BASES:
+        if source_id not in CATALOG:
             raise ProviderError("尚未适配该来源")
-        self.source_id, self.key = source_id, key
+        self.source_id = source_id
+        self.key = key if CATALOG[source_id]['requires_key'] else None
         self.last_request = 0.0
 
     def request(self, path, params=None, *, before_attempt=None, max_attempts=3, timeout=None):
-        if self.source_id != "tickflow-public" and not self.key:
+        restricted = not free_source(self.source_id)
+        if restricted and (self._probe_guard is None or not any(
+                path == endpoint and params == sample for _, endpoint, sample in account_probes(self.source_id))):
+            raise ProviderError('此来源仅支持单独授权的固定小样验证，未接入付费采集', 403)
+        if restricted:
+            # A timeout may still have consumed quota. One attempt per sample.
+            max_attempts = 1
+        if CATALOG[self.source_id]['requires_key'] and not self.key:
             raise ProviderError("请先配置该来源的Key；注册免费Key不等于付费会员", 401)
         headers = {"User-Agent": "ShixuWorkbench/0.1", "Accept": "application/json"}
         if self.key:
@@ -185,10 +195,14 @@ class ProviderClient:
                 # the parsing retry catch so stopping cannot trigger another GET.
                 if before_attempt is not None:
                     before_attempt()
+                # A revoke during pacing stops the next transport
+                # attempt. Never classify this local rejection as a probe result.
+                if restricted:
+                    self._probe_guard()
                 try:
                     try:
                         options = {'timeout': timeout} if timeout is not None else {}
-                        response = client.get(self.BASES[self.source_id] + path, params=params, headers=headers, **options)
+                        response = client.get(CATALOG[self.source_id]['base_url'] + path, params=params, headers=headers, **options)
                     finally:
                         # Transport failures also consume the request interval.
                         self.last_request = state['last_request'] = time.monotonic()
@@ -204,6 +218,8 @@ class ProviderClient:
                     body = response.json()
                     if not isinstance(body, dict):
                         raise ValueError('来源响应格式异常')
+                    if restricted and (body.get('error') or body.get('code') not in (None, 0, '0')):
+                        raise ProviderError('账号小样响应未通过核验')
                     if self.source_id == "fuyao" and body.get("code") != 0:
                         code = body.get("code")
                         if pacing is not None and code in (2001, 2003, 4001):
