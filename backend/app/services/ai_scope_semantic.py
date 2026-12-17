@@ -307,7 +307,9 @@ def validate_plan(request, args, *, diagnostic=None):
     if is_resource_task and not args['goal'].strip():
         return invalid('goal_empty', 'args.goal')
     basis = [current, *([previous] if previous else [])]
-    local_only = any(_LOCAL_ONLY.search(text) for text in basis)
+    # A saved break point is not new permission to search the web. In
+    # particular the planner can legitimately leave context_user_quote empty.
+    local_only = bool(request.get('continue_from_message_id')) or any(_LOCAL_ONLY.search(text) for text in basis)
     scope = {
         'version': VERSION, 'state': 'allowed' if is_resource_task else purpose,
         'resources_allowed': is_resource_task,

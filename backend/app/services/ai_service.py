@@ -65,6 +65,8 @@ MESSAGES = {
  'invalid_tool_arguments':'查询参数未通过校验，本次未继续取数',
  'stock_scope_required':'本次问题不属于股票研究用途，未查询本地或网络资料',
  'stream_limit':'本轮输出超过有界保存限制，已停止继续生成',
+ 'archive_limit':'本轮归档超过容量，已保留正文，来源未完整保存',
+ 'continuation_unavailable':'仅可续答本会话最后一条有正文的未完成回答，请重新读取对话',
  'input_too_large':'本轮资料较多，请缩小查询问题后继续',
 }
 
@@ -116,7 +118,11 @@ def _provider_view(row, limits):
                        'models': [{'model_id': model['id'], 'id': model['id'], 'name': model['name'], 'price_state': 'reviewed', 'price_version': PRICE_VERSION} for model in MODELS[row['provider_id']]],
                        'discovered_models': [model for model in json.loads(row['models_json'])
                                              if row['provider_id'] != 'openai' or model in OPENAI_MODEL_IDS],
-                       'limits': limits_view(limits), 'capabilities': files.capabilities(row['provider_id'], row['model'])}
+                       'limits': limits_view(limits), 'capabilities': {
+                           **files.capabilities(row['provider_id'], row['model']),
+                           'answer_output_tokens': request_max_output(row['provider_id'], {}),
+                           'review_output_tokens': request_max_output(row['provider_id'], {
+                               'agent':True,'round_protocol':{'answer_profile':DETAILED_MARKET_REVIEW}})}}
 
 def _invalidate_tasks(db, *, disabled_provider=None):
     limits = _limits(db)
@@ -405,11 +411,27 @@ def list_sessions(kind=None, instrument_id=None, as_of=None, limit=20, cursor=No
         query = """SELECT session_id,kind,report_id,instrument_id,as_of,provider_id,model,keep,
             created_at_ms,updated_at_ms,expires_at_ms,context_digest,
             (SELECT substr(m.text,1,60) FROM ai_message m WHERE m.session_id=ai_session.session_id
-             AND m.role='user' ORDER BY m.created_at_ms,m.message_id LIMIT 1) AS title
+             AND m.role='user' ORDER BY m.created_at_ms,m.rowid LIMIT 1) AS title,
+            (SELECT count(*) FROM ai_message m WHERE m.session_id=ai_session.session_id) AS message_count,
+            (SELECT t.state FROM ai_message m JOIN ai_task t USING(task_id)
+             WHERE m.session_id=ai_session.session_id ORDER BY m.created_at_ms DESC,m.rowid DESC LIMIT 1) AS latest_state
             FROM ai_session WHERE """ + ' AND '.join(sql) + ' ORDER BY updated_at_ms DESC,session_id DESC LIMIT ?'
         rows = [dict(row) for row in db.execute(query, (*parameters, limit+1))]
     items = [_session_view(row) for row in rows[:limit]]
     return {'items': items, 'next_cursor': str(items[-1]['updated_at_ms'])+':'+items[-1]['session_id'] if len(rows)>limit else None}
+
+
+def _has_fragment(row):
+    return bool(row['text'].strip()) and row['text'] != MESSAGES.get(row['reason_code'], '本次回答未完成')
+
+
+def _can_continue(row, answer):
+    reason = row['reason_code']
+    return (row['role'] == 'assistant' and row['state'] in ('failed', 'cancelled', 'interrupted_manual_retry')
+            and reason in ('output_truncated', 'stream_limit', 'response_too_large', 'timeout',
+                           'incomplete_response', 'network_error', 'cancelled', 'interrupted_manual_retry')
+            and isinstance(answer, dict) and answer.get('response_type') == 'agent_answer'
+            and answer.get('partial') is True and _has_fragment(row))
 
 
 def get_session(identifier):
@@ -422,19 +444,30 @@ def get_session(identifier):
             "SELECT task_id FROM ai_task WHERE session_id=? AND state IN ('queued','running')",
             (identifier,),
         ).fetchone()
-        rows = db.execute('SELECT m.*,t.usage_json,t.cost_nusd,t.cost_state,t.reservation_nusd,t.price_version,t.reason_code FROM ai_message m LEFT JOIN ai_task t USING(task_id) WHERE m.session_id=? ORDER BY m.created_at_ms,m.rowid', (identifier,)).fetchall()
+        rows = db.execute('SELECT m.*,t.state AS task_state,t.usage_json,t.cost_nusd,t.cost_state,t.reservation_nusd,t.price_version,t.reason_code FROM ai_message m LEFT JOIN ai_task t USING(task_id) WHERE m.session_id=? ORDER BY m.created_at_ms,m.rowid', (identifier,)).fetchall()
     session['title']=next((row['text'][:60] for row in rows if row['role']=='user'),None)
     messages = []
+    answered = {row['task_id'] for row in rows if row['role'] == 'assistant'}
     for row in rows:
         view = {key: row[key] for key in ('message_id','task_id','role','text','state','created_at_ms')}
         if row['role']=='assistant' and row['reason_code']:
             view['reason_code']=row['reason_code']
+        if row['role']=='user' and row['task_id'] not in answered and row['task_state'] in ('failed','cancelled','interrupted_manual_retry'):
+            # Preflight failures and cancellations in the queue have no assistant message.
+            view.update(task_state=row['task_state'], task_reason_code=row['reason_code'])
         interpretation = json.loads(row['interpretation_json']) if row['interpretation_json'] else None
         if row['role']=='user' and isinstance(interpretation,dict) and interpretation.get('response_type')=='user_attachments':
             view['attachments']=files.metadata(files.saved(interpretation),identifier,row['message_id'])
             view['interpretation']=None
+            if interpretation.get('continue_from_message_id'):
+                view['continue_from_message_id']=interpretation['continue_from_message_id']
         elif isinstance(interpretation,dict) and interpretation.get('response_type')=='agent_answer':
-            view.update({key:interpretation.get(key) for key in ('response_type','text','source_context','tool_traces','citations','sources','partial')})
+            view.update({key:interpretation.get(key) for key in ('response_type','source_context','tool_traces','citations','sources','partial')})
+            if view['partial']:
+                view['has_fragment']=_has_fragment(row)
+            if (row is rows[-1] and not active and config_matches and len(rows)+2 <= MAX_MESSAGES
+                    and _can_continue(row,interpretation)):
+                view['can_continue']=True
             view['interpretation']=None
         elif isinstance(interpretation,dict) and interpretation.get('response_type')=='web_answer':
             view.update({key:interpretation[key] for key in ('response_type','text','web','citations','sources')})
@@ -445,7 +478,8 @@ def get_session(identifier):
         view['cost'] = {'state': row['cost_state'], 'currency': 'USD', 'amount': usd(row['cost_nusd']) if row['cost_nusd'] is not None else None, 'price_version': row['price_version']}
         messages.append(view)
     return {'session': _session_view(session, True), 'messages': messages,
-            'active_task_id': active['task_id'] if active else None, 'config_matches': config_matches}
+            'active_task_id': active['task_id'] if active else None, 'config_matches': config_matches,
+            'message_limit': MAX_MESSAGES}
 
 
 def _legacy_send_message(identifier, payload):
@@ -514,7 +548,9 @@ def cancel_task(identifier):
         row = db.execute('SELECT state,operation,provider_id FROM ai_task WHERE task_id=?', (identifier,)).fetchone()
         if row is None: fail(404, 'task_not_found', 'AI任务不存在')
         if row['state'] == 'queued':
-            db.execute("UPDATE ai_task SET state='cancelled',cancel_requested=1,reason_code='cancelled',finished_at_ms=? WHERE task_id=?", (now_ms(), identifier))
+            db.execute("""UPDATE ai_task SET state='cancelled',cancel_requested=1,reason_code='cancelled',
+                          request_json='{}',credential_ref='',cost_state='not_sent',reservation_nusd=0,
+                          finished_at_ms=? WHERE task_id=?""", (now_ms(), identifier))
             if row['operation'] == 'verify':
                 provider = _provider(db, row['provider_id'])
                 verification = json.loads(provider['verification_json'])
@@ -568,7 +604,8 @@ def _bound_session(row,session,limits):
     return any(session['config_signature']==config_signature(row,{**limits,'timeout_seconds':seconds}) for seconds in (30,45,60))
 
 
-def _agent_request(row,session,context,text,history,*,opening=False,review_forecast=False):
+def _agent_request(row,session,context,text,history,*,opening=False,review_forecast=False,
+                   continue_from=None,history_count=0):
     from app.services import ai_agent_protocol as agent
     from app.services.ai_read_tools import tool_schemas
     from app.services import ai_scope
@@ -582,6 +619,13 @@ def _agent_request(row,session,context,text,history,*,opening=False,review_forec
         from app.services.ai_full_market_review import PROMPT
         frozen['answer_profile']=DETAILED_MARKET_REVIEW
         frozen['system_prompt'] += '\n' + PROMPT
+        if row['provider_id']=='deepseek':
+            token_limit=request_max_output(row['provider_id'],{'agent':True,'round_protocol':frozen})
+            frozen['system_prompt'] += (
+                f'\n本轮正文上限为{token_limit}个输出令牌。完整复盘先用短段覆盖用户要求的所有栏目，'
+                '正文尽量控制在约1800个汉字，优先交代结论、关键数据、来源、缺口和次日复核条件，避免重复铺陈。')
+    if continue_from:
+        frozen['system_prompt'] += '\n' + agent.CONTINUATION_PROMPT
     if full_review and opening and review_forecast:
         from app.services.review_forecast import PROMPT as FORECAST_PROMPT
         frozen['system_prompt'] += '\n' + FORECAST_PROMPT
@@ -590,19 +634,29 @@ def _agent_request(row,session,context,text,history,*,opening=False,review_forec
     focus={}
     if context.get('instrument_id') and (context.get('stock_focus_verified') is True or (context.get('kind')=='stock_research' and context.get('evidence'))):
         focus={'instrument_id':context['instrument_id'],'name':context.get('subject') or (context.get('instrument') or {}).get('name') or context['instrument_id']}
-    scope_input={'current_text':text,'recent_user_texts':[item['text'] for item in history if item['role']=='user'],
+    items,excerpted=agent.history_items(history)
+    if continue_from and (not items or items[-1]['role']!='assistant'):
+        fail(422,'input_too_large','原问题过长，无法同时带入断点，请缩小范围另行提问')
+    # Select once, before attachment enrichment. A question omitted from the
+    # history window must not re-enter through the semantic planner.
+    scope_input={'current_text':text,'recent_user_texts':[item['content'] for item in items if item['role']=='user'],
                  'validated_stock_focus':focus}
-    messages=agent.seed_messages(anchor,clock,history,text,frozen)
+    messages=agent.seed_messages(anchor,clock,items,text,frozen)
     request={'agent':True,'round_protocol':frozen,'page_anchor':anchor,'request_time':clock,
             'seed_messages':messages,'scope_input':scope_input,
             'tool_schemas':schemas,
             'web_plan_schema':agent.web_plan_schema(),
             'fallback_context':context,'max_input_bytes':frozen['max_input_bytes']}
-    if has_news and opening:
+    request['history_window']={'included_messages':len(items),'omitted_messages':max(0,history_count-len(items)),
+                               'excerpted':excerpted,'continued':bool(continue_from)}
+    if continue_from:
+        request['continue_from_message_id']=continue_from
+    resume_opening=bool(continue_from and history[0].get('opening'))
+    if has_news and (opening or resume_opening):
         request['initial_news_read']=True
-    if full_review and opening:
+    if full_review and (opening or resume_opening):
         request['initial_market_overview_read']=True
-        if review_forecast:
+        if opening and review_forecast:
             request['review_forecast']=True
     from app.services.ai_scope_semantic import schema
     request['intent_plan_schema']=schema(request)
@@ -617,16 +671,44 @@ def _attachment_fingerprint(payload, prepared, session_id=None):
     return digest(data)
 
 
-def _message_history(identifier):
+def _message_history(identifier, continue_from):
     # Decode potentially large user files before acquiring a write transaction.
     with connect() as db:
-        rows=[dict(row) for row in db.execute('SELECT message_id,role,text,state,interpretation_json FROM ai_message WHERE session_id=? ORDER BY created_at_ms,rowid',(identifier,))]
-    total=0;history=[]
+        rows=[dict(row) for row in db.execute(
+            """SELECT m.message_id,m.task_id,m.role,m.text,m.state,t.reason_code,t.state AS task_state,t.sent_at_ms,
+               CASE WHEN m.role='user' OR m.message_id=? THEN m.interpretation_json END AS envelope
+               FROM ai_message m LEFT JOIN ai_task t USING(task_id)
+               WHERE m.session_id=? ORDER BY m.created_at_ms,m.rowid""",(continue_from,identifier))]
+    total=0
     for row in rows:
-        attachments=files.saved(row['interpretation_json']) if row['role']=='user' else []
+        envelope=json.loads(row.pop('envelope') or '{}')
+        attachments=files.saved(envelope) if row['role']=='user' else []
         total+=sum(item['size'] for item in attachments)
-        if row['state']=='completed':history.append({**row,'attachments':attachments})
-    return history[-4:], [row['message_id'] for row in history], total
+        row['attachments']=attachments if not continue_from and row['task_state'] in (None, 'completed') else []
+        row['continue_from_message_id']=envelope.get('continue_from_message_id') if isinstance(envelope,dict) else None
+        row['partial']=_can_continue(row,envelope)
+    ids=[row['message_id'] for row in rows]
+    if not continue_from:
+        # User rows exist before dispatch. Stopping a queued prompt must not
+        # silently send it (or its attachments) as part of the next question.
+        selected=[row for row in rows if row['state']=='completed' and
+                  (row['task_state'] in (None, 'completed') or row['sent_at_ms'] is not None)]
+        return selected[-4:], ids, total
+    if (len(rows)<2 or ids[-1]!=continue_from or not rows[-1]['partial']
+            or rows[-2]['role']!='user' or rows[-2]['task_id']!=rows[-1]['task_id']):
+        # Check the idempotency key before reporting a stale continuation.
+        return [], ids, total
+    # An explicit chain may itself hit a limit. Keep the original real question
+    # in planning, never paste assistant prose into user intent or resend files.
+    start=len(rows)-2
+    while (start>=2 and rows[start]['continue_from_message_id']==ids[start-1]
+           and rows[start-1]['role']=='assistant' and rows[start-2]['role']=='user'
+           and rows[start-1]['task_id']==rows[start-2]['task_id']):
+        start-=2
+    history=rows[-2:]
+    if start<len(rows)-2:history.insert(0,rows[start])
+    history[0]['opening']=start==0
+    return history, ids, total
 
 
 def create_session(payload):
@@ -706,7 +788,8 @@ def send_message(identifier,payload):
     text=(payload.get('text') or '').strip() or ('请查看我上传的附件。' if prepared else '')
     if not 1<=len(text)<=2000:fail(422,'invalid_message','问题须为1至2000字')
     _request_key(payload['request_key']);fingerprint=_attachment_fingerprint(payload,prepared,identifier)
-    history,history_ids,total=_message_history(identifier)
+    continue_from=payload.get('continue_from_message_id')
+    history,history_ids,total=_message_history(identifier,continue_from)
     # A standalone greeting does not need old attachments or earlier
     # assistant summaries that might quote their contents.
     if not prepared and is_greeting(text) and any(item['attachments'] for item in history):
@@ -720,17 +803,24 @@ def send_message(identifier,payload):
         files.ensure_supported(row['provider_id'],row['model'],prepared)
         if db.execute("SELECT 1 FROM ai_task WHERE session_id=? AND state IN ('queued','running')",(identifier,)).fetchone():fail(409,'session_busy','本轮问题仍在处理')
         if db.execute('SELECT count(*) FROM ai_message WHERE session_id=?',(identifier,)).fetchone()[0]+2>MAX_MESSAGES:fail(409,'message_capacity','该会话已达消息上限，请新建对话')
-        current_ids=[row[0] for row in db.execute("SELECT message_id FROM ai_message WHERE session_id=? AND state='completed' ORDER BY created_at_ms,rowid",(identifier,))]
+        current_ids=[item[0] for item in db.execute("SELECT message_id FROM ai_message WHERE session_id=? ORDER BY created_at_ms,rowid",(identifier,))]
         if current_ids!=history_ids:fail(409,'session_busy','对话刚更新，请重新打开后发送')
+        if continue_from and not history:fail(409,'continuation_unavailable')
         if total+sum(item['size'] for item in prepared)>files.MAX_SESSION_BYTES:files.fail('attachment_session_limit')
         context=json.loads(session['context_json']);message_id=new_id('ai-message')
-        request=files.enrich_request(_agent_request(row,session,context,text,history),history,message_id,prepared)
+        request=files.enrich_request(_agent_request(row,session,context,text,history,
+            continue_from=continue_from,history_count=len(history_ids)),history,message_id,prepared)
+        included_bytes=sum(item['size'] for binding in request['attachment_bindings']
+                           if binding['message_id']!=message_id for item in binding['attachments'])
+        request['history_window']['attachments_omitted']=included_bytes<total
         # Reusing an older image still needs a model with visual input support.
         selected=[item for binding in request['attachment_bindings'] for item in binding['attachments']]
         files.ensure_supported(row['provider_id'],row['model'],selected)
         result=_enqueue(db,row,limits,'message',payload['request_key'],fingerprint,request,identifier)
         stamp=now_ms()
-        db.execute('INSERT INTO ai_message VALUES(?,?,?,?,?,?,?,?)',(message_id,identifier,result['task_id'],'user',text,dumps(files.envelope(prepared)) if prepared else None,'completed',stamp))
+        envelope=files.envelope(prepared)
+        if continue_from:envelope['continue_from_message_id']=continue_from
+        db.execute('INSERT INTO ai_message VALUES(?,?,?,?,?,?,?,?)',(message_id,identifier,result['task_id'],'user',text,dumps(envelope) if prepared or continue_from else None,'completed',stamp))
         db.execute('UPDATE ai_session SET updated_at_ms=?,expires_at_ms=? WHERE session_id=?',(stamp,stamp+SESSION_TTL,identifier))
     return result
 

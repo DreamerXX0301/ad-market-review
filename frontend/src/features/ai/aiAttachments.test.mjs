@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import ts from 'typescript';
 const code = ts.transpileModule(await fs.readFile(new URL('./aiAttachments.ts', import.meta.url), 'utf8'), {compilerOptions:{module:ts.ModuleKind.ES2022,target:ts.ScriptTarget.ES2022}}).outputText;
-const {attachmentType,attachmentIssue,readAttachmentFiles,safeAttachmentUrl} = await import('data:text/javascript;base64,'+Buffer.from(code).toString('base64'));
+const {attachmentType,attachmentIssue,attachmentAccept,readAttachmentFiles,safeAttachmentUrl} = await import('data:text/javascript;base64,'+Buffer.from(code).toString('base64'));
 let reads=0;
 globalThis.FileReader=class {
   readAsDataURL(file){ reads++; this.result='data:'+file.type+';base64,aGVsbG8='; queueMicrotask(()=>this.onload()); }
@@ -35,3 +35,14 @@ assert.match(attachmentIssue([...items,...items],strict),/最多添加 1 个/);
 assert.match(attachmentIssue(items,{capabilities:{text_files:false}}),/文字附件/);
 assert.match(attachmentIssue([{size:4,input:{media_type:"application\/pdf"}}],{capabilities:{pdf:false}}),/不支持 PDF/);
 await assert.rejects(readAttachmentFiles([txt],[],strict),/单个附件/);
+
+assert.equal(attachmentAccept(undefined),'');
+const textOnly=attachmentAccept({capabilities:{images:false,text_files:true,pdf:true}});
+assert.doesNotMatch(textOnly,/png|jpg|webp/);
+assert.match(textOnly,/pdf/);
+assert.match(textOnly,/docx/);
+assert.equal(attachmentAccept({capabilities:{images:true,pdf:false,text_files:false}}),'.png,.jpg,.jpeg,.webp');
+assert.match(attachmentIssue(items),/尚未读取/);
+await assert.rejects(readAttachmentFiles([{name:'drop.png',size:5}],[],{capabilities:{images:false}}),/不支持图片/);
+await assert.rejects(readAttachmentFiles([txt],[],undefined),/尚未读取/);
+assert.equal(reads,before,'Unsupported pasted or dropped files must stay unread');

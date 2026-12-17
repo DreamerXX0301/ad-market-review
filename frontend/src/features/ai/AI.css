@@ -2228,3 +2228,83 @@ a.ai-attachment-card:hover {
     --ai-conversation-width: 960px;
   }
 }
+
+/* Incomplete answers keep the reason and an explicit action beside the break. */
+.ai-message .ai-answer-break,
+.ai-composer-notice {
+  padding: 10px 13px;
+  border: 1px solid
+    color-mix(in srgb, var(--alert, var(--amber)) 32%, transparent);
+  border-radius: 9px;
+  background: color-mix(in srgb, var(--alert, var(--amber)) 6%, var(--surface));
+  color: var(--alert, var(--amber));
+  font-size: var(--label, 13px);
+  line-height: 1.65;
+  overflow-wrap: anywhere;
+}
+.ai-message .ai-answer-break,
+.ai-composer-notice > div,
+.ai-message .ai-answer-actions,
+.ai-message .ai-answer-actions button {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.ai-message .ai-answer-break {
+  margin-top: 16px;
+}
+.ai-message .ai-answer-break > div {
+  flex: 1 1 220px;
+  min-width: 0;
+}
+.ai-message .ai-answer-break p {
+  margin: 2px 0 0;
+}
+.ai-composer-notice > div {
+  justify-content: space-between;
+}
+.ai-composer-notice q {
+  display: block;
+  margin-block: 5px;
+  color: var(--type, var(--text));
+}
+.ai-message .ai-answer-actions,
+.ai-message .ai-answer-context {
+  margin: 10px 0 0;
+  color: var(--dim, var(--muted));
+  font-size: var(--meta, 12px);
+  line-height: 1.6;
+}
+.ai-message .ai-answer-actions button {
+  gap: 4px;
+  min-height: 30px;
+  color: inherit;
+}
+.ai-message .ai-answer-actions button:hover {
+  color: var(--blue);
+}
+.ai-message .ai-answer-plain {
+  margin: 0;
+  font: inherit;
+  line-height: 1.75;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.ai-message .ai-safe-markdown hr {
+  width: 100%;
+  border: 0;
+  border-top: 1px solid var(--line, var(--border-soft));
+}
+.ai-message .ai-markdown-table :is(th, td) {
+  min-width: 5em;
+  overflow-wrap: anywhere;
+}
+.ai-chat-workspace .ai-chat-scroll-area {
+  flex-direction: column;
+}
+.ai-chat-workspace .ai-scroll-latest {
+  position: static;
+  align-self: center;
+  flex-shrink: 0;
+}

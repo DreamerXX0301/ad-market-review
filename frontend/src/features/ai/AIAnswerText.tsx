@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import { memo, type ReactNode } from "react";
 import type { AIItem, AIMessage } from "./aiTypes";
 import { plainText, webAnswerParts } from "./aiState";
 
@@ -66,7 +66,7 @@ function marketText(
 
 // Markdown changes presentation only. Hyperlinks are exclusively native,
 // server-validated citations; model-authored links never become anchors.
-export default function AIAnswerText({
+function AIAnswerText({
   message,
   text,
 }: {
@@ -171,8 +171,21 @@ export default function AIAnswerText({
   };
   const lines: { text: string; start: number; end: number; after: number }[] =
     [];
+  // Fall back to the full, inert text when Markdown would create too many
+  // nodes. A presentation limit must never remove the end or a table column.
+  const rows = value.split("\n");
+  if (
+    rows.length > 5000 ||
+    rows.some((row) => row.length > 8192 || row.split("|", 36).length >= 36)
+  )
+    return (
+      <div className="ai-safe-markdown">
+        <small>行数、行宽或表格列数较多，以下按纯文本显示。</small>
+        <pre className="ai-answer-plain">{plain(0, value.length, false)}</pre>
+      </div>
+    );
   let offset = 0;
-  for (const row of value.split("\n").slice(0, 5000)) {
+  for (const row of rows) {
     const body = row.replace(/\r$/, "");
     lines.push({
       text: body,
@@ -194,6 +207,7 @@ export default function AIAnswerText({
   const special = (index: number) =>
     !!heading(lines[index].text) ||
     !!list(lines[index].text) ||
+    /^\s*---+\s*$/.test(lines[index].text) ||
     /^\s*```/.test(lines[index].text) ||
     tableAt(index);
   const cells = (line: (typeof lines)[number]) => {
@@ -207,7 +221,7 @@ export default function AIAnswerText({
     parts.push({ start: from, end: line.text.length });
     if (/^\s*\|/.test(line.text)) parts.shift();
     if (/\|\s*$/.test(line.text)) parts.pop();
-    return parts.slice(0, 12).map((part) => {
+    return parts.map((part) => {
       while (part.start < part.end && /\s/.test(line.text[part.start]))
         part.start++;
       while (part.end > part.start && /\s/.test(line.text[part.end - 1]))
@@ -221,6 +235,14 @@ export default function AIAnswerText({
     const line = lines[index];
     if (!line.text.trim()) {
       blocks.push(...remaining(line.start, line.after));
+      index++;
+      continue;
+    }
+    if (/^\s*---+\s*$/.test(line.text)) {
+      blocks.push(
+        <hr key={line.start} />,
+        ...remaining(line.start, line.after),
+      );
       index++;
       continue;
     }
@@ -369,3 +391,7 @@ export default function AIAnswerText({
   blocks.push(...remaining(0, value.length));
   return <div className="ai-safe-markdown">{blocks}</div>;
 }
+
+// Receiving another delta or editing the composer must not parse every
+// older answer again in a long conversation.
+export default memo(AIAnswerText);

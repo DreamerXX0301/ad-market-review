@@ -66,6 +66,7 @@ class SessionCreate(Request):
 
 class MessageCreate(Request):
     attachments: Annotated[list[Attachment], Field(max_length=3)] = []
+    continue_from_message_id: Annotated[str | None, Field(min_length=1, max_length=200)] = None
     allow_web: bool | None = None
     text: Annotated[str, Field(max_length=2000)] = ''
     consent: bool

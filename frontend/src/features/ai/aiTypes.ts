@@ -27,6 +27,11 @@ export interface AIProvider {
     max_files: number;
     max_file_bytes: number;
     max_total_bytes: number;
+    max_session_bytes?: number;
+    max_text_bytes?: number;
+    max_pdf_pages?: number;
+    answer_output_tokens?: number;
+    review_output_tokens?: number;
     pdf_mode?: "text_only";
   };
   limits?: {
@@ -74,6 +79,8 @@ export interface AISession extends AIItem {
   expires_at_ms?: number;
   mode?: "local" | "web";
   allow_web?: boolean;
+  latest_state?: string;
+  message_count?: number;
 }
 export interface AIWebSource {
   source_id: string;
@@ -112,6 +119,11 @@ export interface AIMessage extends AIItem {
   source_context?: AIItem;
   tool_traces?: AIItem[];
   partial?: boolean;
+  has_fragment?: boolean;
+  can_continue?: boolean;
+  continue_from_message_id?: string;
+  task_state?: string;
+  task_reason_code?: string;
 }
 export interface AITask extends AIItem {
   task_id: string;

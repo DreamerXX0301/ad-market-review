@@ -3,7 +3,7 @@ import json
 import queue
 import re
 from app.core import connect, now_ms, new_id, dumps, digest
-from app.adapters.ai_agent import AgentBridge, perform_agent
+from app.adapters.ai_agent import AgentBridge, perform_agent, MAX_TEXT_BYTES
 from app.services import ai_service as service, ai_web, ai_scope, ai_attachments as files
 from app.services.ai_catalog import detailed_market_review, estimated_nusd, request_max_output
 from app.services.ai_tool_budget import assess_tool, tool_budget
@@ -11,7 +11,25 @@ from app.services.ai_scope_semantic import classify_frozen_read, safe_diagnostic
 
 EVENT_TTL=15*60*1000
 MAX_EVENTS=2048
-MAX_STREAM_TEXT=64*1024
+MAX_ARCHIVE_BYTES=256*1024
+
+
+def _archive(output, request):
+    """Keep the actual text when a large audit envelope cannot be published."""
+    history=request.get('history_window')
+    if history:
+        output.setdefault('source_context',{})['history_window']=history
+    if len(dumps(output).encode())<=MAX_ARCHIVE_BYTES:
+        return output,False
+    context={'tool_results':[],'archive_reduced':True,'gaps':[service.MESSAGES['archive_limit']]}
+    if history:context['history_window']=history
+    reduced={'response_type':'agent_answer','text':output['text'],'source_context':context,
+             'tool_traces':[],'citations':[],'sources':[],'partial':True}
+    # Control characters can expand sixfold in JSON. In that case the
+    # canonical ai_message.text column is still available without duplicating it.
+    if len(dumps(reduced).encode())>MAX_ARCHIVE_BYTES:
+        reduced.pop('text')
+    return reduced,True
 
 
 def _covered_overview_read(read, result, request):
@@ -406,9 +424,10 @@ class AgentRuntimeMixin:
                         db.execute('UPDATE ai_task SET request_json=? WHERE task_id=?',(dumps(request),task_id))
                 elif kind in ('delta','status','tool'):
                     if kind=='delta':
-                        self.agent_state['text']+=data.get('text','')
-                        if len(self.agent_state['text'].encode())>MAX_STREAM_TEXT:raise ValueError('stream_limit')
+                        text=self.agent_state['text']+data.get('text','')
+                        if len(text.encode())>MAX_TEXT_BYTES:raise ValueError('stream_limit')
                     with connect() as db:append_event(db,task,kind,data)
+                    if kind=='delta':self.agent_state['text']=text
                     result={'ok':True}
                 else:result={'_error':'internal_error'}
             except Exception as error:
@@ -422,10 +441,16 @@ class AgentRuntimeMixin:
 
     def _finish_agent(self,identifier,future):
         from app.adapters.ai_responses import ProviderError
+        # The producer can finish (including its finally/flush) between the
+        # preceding drain and future.done(). No more events can follow it now.
+        if self.agent_bridge is not None and not self.agent_bridge.queue.empty():
+            self._drain_agent(identifier)
         reason=None;response={}
         try:response=future.result()
         except ProviderError as error:reason=error.reason_code
         except Exception:reason='internal_error'
+        if not isinstance(response,dict):
+            response={};reason='invalid_response'
         with connect() as db:
             db.execute('BEGIN IMMEDIATE')
             raw=db.execute('SELECT * FROM ai_task WHERE task_id=?',(identifier,)).fetchone()
@@ -435,11 +460,13 @@ class AgentRuntimeMixin:
             row,limits=service._provider(db,task['provider_id']),service._limits(db)
             if task['cancel_requested']:reason=task['reason_code'] or 'cancelled'
             elif not row['enabled'] or service.config_signature(row,limits)!=task['config_signature']:reason='configuration_changed'
-            state='completed' if reason is None else 'cancelled' if reason=='cancelled' else 'failed'
             output=response.get('output')
-            if not isinstance(output,dict) or output.get('response_type')!='agent_answer':
-                if reason is None:reason='invalid_output';state='failed'
-                source=self.agent_state or {}
+            source=self.agent_state or {}
+            if (not isinstance(output,dict) or output.get('response_type')!='agent_answer'
+                    or output.get('partial') or not isinstance(output.get('text'),str)
+                    or not output['text'].strip() or output['text']!=source.get('text')):
+                reason=reason or 'invalid_output'
+            if reason:
                 output={'response_type':'agent_answer','text':source.get('text') or service.MESSAGES.get(reason,'本次回答未完成'),
                         'citations':[],'sources':[],'tool_traces':source.get('tool_traces',[]),
                         'source_context':{'page_anchor':source.get('page_anchor',{}),'request_time':source.get('request_time',{}),
@@ -447,17 +474,17 @@ class AgentRuntimeMixin:
                         'round_protocol':source.get('round_protocol',{}),
                         'used_context':{key:source.get(key) for key in ('seed_messages','tool_schemas','tool_calls','web_request')}}
             output['partial']=reason is not None
-            if len(dumps(output).encode())>256*1024:
-                output={'response_type':'agent_answer','text':(self.agent_state or {}).get('text','')[:8000],
-                        'source_context':{'tool_results':[],'gaps':['本轮内容超出保存上限，来源未完整保存']},
-                        'tool_traces':[],'citations':[],'sources':[],'partial':True}
-                reason,state='stream_limit','failed'
+            text=output['text']
+            request=json.loads(task['request_json'])
+            output,reduced=_archive(output,request)
+            if reduced:reason=reason or 'archive_limit'
+            state='completed' if reason is None else 'cancelled' if reason=='cancelled' else 'failed'
             stamp=now_ms();message_id=new_id('ai-message')
             if task['session_id']:
-                db.execute('INSERT INTO ai_message VALUES(?,?,?,?,?,?,?,?)',(message_id,task['session_id'],identifier,'assistant',output['text'],dumps(output),state,stamp))
-                if state=='completed' and not output['partial']:
+                db.execute('INSERT INTO ai_message VALUES(?,?,?,?,?,?,?,?)',(message_id,task['session_id'],identifier,'assistant',text,dumps(output),state,stamp))
+                if state=='completed' and not output['partial'] and request.get('review_forecast') is True:
                     from app.services.review_forecast import remember
-                    remember(db, task, message_id, output['text'], stamp, self.agent_state, response.get('response_model'))
+                    remember(db, task, message_id, text, stamp, self.agent_state, response.get('response_model'))
                 db.execute('UPDATE ai_session SET updated_at_ms=?,expires_at_ms=? WHERE session_id=?',(stamp,stamp+service.SESSION_TTL,task['session_id']))
             if reason:
                 db.execute("UPDATE ai_request_receipt SET state='failed',finished_at_ms=?,reason_code=? WHERE task_id=? AND state='sent'",(stamp,reason,identifier))
@@ -473,7 +500,13 @@ class AgentRuntimeMixin:
         for raw in db.execute("SELECT * FROM ai_task WHERE state='running' AND json_extract(result_json,'$.agent')=1").fetchall():
             task=dict(raw);sent=db.execute('SELECT 1 FROM ai_request_receipt WHERE task_id=? AND sent_at_ms IS NOT NULL',(task['task_id'],)).fetchone()
             if not sent:
-                db.execute("UPDATE ai_task SET state=CASE WHEN cancel_requested=1 THEN 'cancelled' ELSE 'queued' END,owner=NULL,started_at_ms=NULL WHERE task_id=?",(task['task_id'],));continue
+                if task['cancel_requested']:
+                    db.execute("""UPDATE ai_task SET state='cancelled',owner=NULL,finished_at_ms=?,
+                        reason_code=COALESCE(reason_code,'cancelled'),request_json='{}',credential_ref='',
+                        cost_state='not_sent',reservation_nusd=0 WHERE task_id=?""",(now_ms(),task['task_id']))
+                else:
+                    db.execute("UPDATE ai_task SET state='queued',owner=NULL,started_at_ms=NULL WHERE task_id=?",(task['task_id'],))
+                continue
             request=json.loads(task['request_json']);source=request.get('agent_state') or {}
             text=''.join(json.loads(row[0]).get('text','') for row in db.execute("SELECT data_json FROM ai_task_event WHERE task_id=? AND kind='delta' ORDER BY seq",(task['task_id'],)))
             output={'response_type':'agent_answer','text':text or service.MESSAGES['interrupted_manual_retry'],'partial':True,
@@ -481,7 +514,9 @@ class AgentRuntimeMixin:
                     'tool_traces':source.get('tool_traces',[]),'citations':[],'sources':[],'round_protocol':request.get('round_protocol',{}),
                     'used_context':{key:source.get(key,request.get(key)) for key in ('seed_messages','tool_schemas','tool_calls','web_request')}}
             message_id=new_id('ai-message');stamp=now_ms()
-            if task['session_id']:db.execute('INSERT INTO ai_message VALUES(?,?,?,?,?,?,?,?)',(message_id,task['session_id'],task['task_id'],'assistant',output['text'],dumps(output),'interrupted_manual_retry',stamp))
+            text=output['text']
+            output,_=_archive(output,request)
+            if task['session_id']:db.execute('INSERT INTO ai_message VALUES(?,?,?,?,?,?,?,?)',(message_id,task['session_id'],task['task_id'],'assistant',text,dumps(output),'interrupted_manual_retry',stamp))
             db.execute("UPDATE ai_request_receipt SET state='interrupted',finished_at_ms=?,reason_code='interrupted_manual_retry' WHERE task_id=? AND state='sent'",(stamp,task['task_id']))
             meta=json.loads(task['result_json']);meta['message_id']=message_id
             db.execute("UPDATE ai_task SET state='interrupted_manual_retry',reason_code='interrupted_manual_retry',finished_at_ms=?,result_json=?,request_json='{}',credential_ref='' WHERE task_id=?",(stamp,dumps(meta),task['task_id']))

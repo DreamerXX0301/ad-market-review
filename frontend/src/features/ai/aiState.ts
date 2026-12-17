@@ -28,6 +28,9 @@ const reasons: Record<string, string> = {
   schema_validation_failed: "模型响应未满足结构化格式要求，本次未发布结果。",
   reference_validation_failed: "模型引用未通过核验，本次未发布结果。",
   output_truncated: "本次回答达到模型输出上限，尚未写完。",
+  archive_limit: "本轮资料超过归档上限，已保留收到的正文，来源记录不完整。",
+  cancelled: "本轮已停止，不会自动重发。",
+  continuation_unavailable: "当前断点已失效，请重新读取会话并核对最新回答。",
   refusal: "供应商拒绝了本次请求。",
   unknown_price: "该模型的单价尚未核验，付费验证与生成暂不可用。",
   unsupported_model: "请选择受支持的常用GPT模型，并验证后启用。",
@@ -324,11 +327,17 @@ export function webAnswerParts(
   message: AIItem,
 ): { text?: string; citation?: AIItem }[] {
   const text = plainText(message.text, "");
+  if (!message.citations?.length)
+    return [{ text: text.replace(modelMarkdownLink(), "$1") }];
   const chars = Array.from(text);
-  const links = [...text.matchAll(modelMarkdownLink())].map((match) => ({
-    start: Array.from(text.slice(0, match.index!)).length,
-    end: Array.from(text.slice(0, match.index! + match[0].length)).length,
-  }));
+  let from = 0,
+    offset = 0;
+  const links = [...text.matchAll(modelMarkdownLink())].map((match) => {
+    const start = offset + Array.from(text.slice(from, match.index)).length;
+    from = match.index + match[0].length;
+    offset = start + Array.from(match[0]).length;
+    return { start, end: offset };
+  });
   // Offset checks always use the original codepoint sequence, before styling.
   const citations = nativeWebCitations(message)
     .map((citation) => {

@@ -158,6 +158,7 @@ for (const change of [{ metric_refs: [] }, { evidence_ids: ["other"] }])
 const runtime = import.meta.resolve("react/jsx-runtime");
 let answerCode = await compile("./AIAnswerText.tsx");
 for (const [name, url] of Object.entries({
+  react: import.meta.resolve("react"),
   "react/jsx-runtime": runtime,
   "./aiState": helperUrl,
 }))
@@ -169,6 +170,8 @@ const answerUrl = encode(answerCode);
 const { default: AIAnswerText } = await import(answerUrl);
 let content = await compile("./AIContent.tsx");
 for (const [name, url] of Object.entries({
+  react: import.meta.resolve("react"),
+  "lucide-react": import.meta.resolve("lucide-react"),
   "react/jsx-runtime": runtime,
   "../../lib/format": encode("export const dateTime=value=>String(value);"),
   "./aiState": helperUrl,
@@ -826,4 +829,99 @@ const userWithMetrics = renderToStaticMarkup(
 assert.ok(!userWithMetrics.includes("ai-market-value"));
 console.log(
   "AI market colors apply to streamed and saved Markdown while preserving plain and code text",
+);
+
+const answerMarkup = (text) =>
+  renderToStaticMarkup(createElement(AIAnswerText, { text }));
+const wide = Array.from({ length: 16 }, (_, n) => "字段" + n);
+const wideTable = answerMarkup(
+  [
+    wide.join("|"),
+    wide.map(() => "---").join("|"),
+    wide.map((n) => "内容" + n).join("|"),
+  ].join("\n"),
+);
+assert.equal((wideTable.match(/<th>/g) || []).length, 16);
+assert.match(wideTable, /内容字段15/);
+for (const text of [
+  "行\n".repeat(5001),
+  "答".repeat(16000),
+  "超宽|".repeat(45),
+]) {
+  const html = answerMarkup(
+    text + "末段😀 <script> [伪链接](https://invalid.example/)",
+  );
+  assert.match(html, /纯文本/);
+  assert.match(html, /末段😀 &lt;script&gt; 伪链接/);
+  assert.doesNotMatch(html, /href=|<script>/);
+}
+const renderMessage = (changes) =>
+  renderToStaticMarkup(
+    createElement(AIMessageView, {
+      message: { ...agent, citations: [], sources: [], ...changes },
+      context,
+      onContinue: () => assert.fail("render must not resume"),
+      onAsk: () => {},
+    }),
+  );
+const fragment = renderMessage({
+  state: "failed",
+  reason_code: "output_truncated",
+  partial: true,
+  can_continue: true,
+  text: "## 第 11 节\n- 统计区间202",
+  source_context: {
+    history_window: {
+      included_messages: 2,
+      omitted_messages: 8,
+      excerpted: true,
+    },
+  },
+});
+assert.match(
+  fragment,
+  /统计区间202.*达到模型输出上限.*不会自动重发.*准备续答/s,
+);
+assert.match(fragment, /另有 8 条未带入/);
+assert.match(fragment, /复制片段/);
+assert.match(
+  renderMessage({
+    state: "interrupted_manual_retry",
+    reason_code: "interrupted_manual_retry",
+    partial: true,
+    source_context: { archive_reduced: true },
+    cost: { state: "pending" },
+  }),
+  /尚未完成.*调用已中断.*来源记录不完整.*可能已计费/s,
+);
+assert.doesNotMatch(
+  renderMessage({ state: "confirming" }),
+  /ai-stream-cursor|复制回答|准备续答/,
+);
+assert.doesNotMatch(
+  renderMessage({
+    state: "failed",
+    partial: true,
+    reason_code: "invalid_response",
+  }),
+  /准备续答/,
+);
+assert.match(
+  renderMessage({
+    role: "user",
+    task_state: "cancelled",
+    cost: { state: "not_sent" },
+  }),
+  /未生成回答.*未发出模型请求.*重新编辑问题/s,
+);
+const missing = renderMessage({
+  state: "failed",
+  partial: true,
+  has_fragment: false,
+  text: "本次回答未完成",
+});
+assert.match(missing, /未收到回答/);
+assert.doesNotMatch(missing, /复制片段|准备续答|已生成的片段/);
+console.log(
+  "AI long answer, wide table, visible break, preflight and archive status passed",
 );

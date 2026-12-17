@@ -31,6 +31,7 @@ class _SSEFrames:
         self.line=bytearray()
         self.data=[]
         self.data_bytes=0
+        self.event=b''
 
     def feed(self,chunk):
         offset=0
@@ -44,17 +45,21 @@ class _SSEFrames:
             offset=newline+1
             line=bytes(self.line).removesuffix(b'\r')
             self.line.clear()
-            if line.startswith(b'data:'):
+            if line.startswith(b'event:'):
+                self.event=line[6:].removeprefix(b' ')
+            elif line.startswith(b'data:'):
                 part=line[5:].removeprefix(b' ')
                 self.data_bytes+=len(part)+bool(self.data)
                 if self.data_bytes>MAX_RESPONSE_BYTES:
                     raise ProviderError('response_too_large')
                 self.data.append(part)
-            elif not line and self.data:
+            elif not line:
+                event,self.event=self.event,b''
+                if not self.data:continue
                 data=b'\n'.join(self.data)
                 self.data.clear()
                 self.data_bytes=0
-                yield data
+                yield event,data
 
 
 def _emit_delta(bridge,text):
@@ -95,7 +100,60 @@ def payload_for(request,items,tools,*,planning=False):
     return payload
 
 
-async def stream_response(client,path,payload,cancel,bridge,*,emit_text=True):
+def _terminal_output(kind, body):
+    """An event name, the response and its own messages must agree on completion."""
+    usage = usage_of(body)
+    limits = ('length', 'max_tokens', 'max_output_tokens')
+    parts = []
+    output = body.get('output', [])
+    if not isinstance(output, list):
+        raise ProviderError('invalid_response', usage=usage)
+    signals = [body]
+    has_call = False
+    refused = False
+    for item in output:
+        if not isinstance(item, dict):
+            raise ProviderError('invalid_response', usage=usage)
+        if item.get('type') not in ('message', 'function_call'):
+            # Hosted search attempts have their own stricter source checks.
+            continue
+        signals.append(item)
+        if item.get('type') != 'message':
+            has_call = True
+            continue
+        if item.get('role', 'assistant') != 'assistant' or not isinstance(item.get('content'), list):
+            raise ProviderError('invalid_response', usage=usage)
+        for part in item['content']:
+            if not isinstance(part, dict):
+                raise ProviderError('invalid_response', usage=usage)
+            if part.get('type') == 'refusal':
+                refused = True
+            elif part.get('type') == 'output_text':
+                if not isinstance(part.get('text'), str):
+                    raise ProviderError('invalid_response', usage=usage)
+                signals.append(part)
+                parts.append(part['text'])
+    incomplete = kind != 'response.completed' or body.get('status') != 'completed'
+    truncated = False
+    for signal in signals:
+        finish = signal.get('finish_reason')
+        details = signal.get('incomplete_details')
+        cause = details.get('reason') if isinstance(details, dict) else None
+        if 'content_filter' in (finish, cause):
+            refused = True
+        if finish in limits or cause in limits:
+            truncated = True
+        if (signal.get('status', 'completed') != 'completed' or signal.get('error') or details
+                or (finish not in (None, 'stop') and not (has_call and finish in ('tool_calls', 'function_call')))):
+            incomplete = True
+    if refused:
+        return '', 'refusal'
+    reason = 'output_truncated' if truncated else 'incomplete_response' if incomplete else None
+    return ''.join(parts), reason
+
+
+async def stream_response(client,path,payload,cancel,bridge,*,emit_text=True,text_limit=MAX_TEXT_BYTES,
+                          legacy_tool_progress=False):
     body=None;items={};wire=0;frames=_SSEFrames()
     token_limit=payload.get('max_output_tokens')
     allowed_tokens=max(0,min(MAX_AGENT_OUTPUT_TOKENS,token_limit)) if type(token_limit) is int else 0
@@ -107,6 +165,22 @@ async def stream_response(client,path,payload,cancel,bridge,*,emit_text=True):
             if emit_text:_emit_delta(bridge,pending)
             pending=''
         last_flush=time.monotonic()
+    def receive(delta, usage=None):
+        nonlocal pending,text,text_bytes
+        try:
+            raw=delta.encode()
+        except UnicodeError:
+            raise ProviderError('invalid_response',usage=usage) from None
+        room=text_limit-text_bytes
+        if len(raw)>room:
+            # A single event can contain the entire answer. Keep a valid UTF-8
+            # prefix even when the next character would exceed the round limit.
+            pending+=raw[:room].decode('utf-8',errors='ignore')
+            flush()
+            raise ProviderError('stream_limit',usage=usage)
+        text_bytes+=len(raw)
+        pending+=delta;text+=delta
+        if time.monotonic()-last_flush>=STREAM_FLUSH_SECONDS or len(pending.encode())>=1024:flush()
     async def pulse():
         while True:
             await asyncio.sleep(STREAM_FLUSH_SECONDS)
@@ -127,23 +201,22 @@ async def stream_response(client,path,payload,cancel,bridge,*,emit_text=True):
                 if cancel.is_set():raise ProviderError('cancelled')
                 wire+=len(chunk)
                 if wire>wire_limit:raise ProviderError('response_too_large')
-                for data in frames.feed(chunk):
-                    if data==b'[DONE]':continue
+                for event_name,data in frames.feed(chunk):
+                    if data==b'[DONE]':raise ProviderError('incomplete_response')
                     try:event=json.loads(data.decode('utf-8'))
                     except ValueError:raise ProviderError('invalid_response') from None
                     if not isinstance(event,dict):raise ProviderError('invalid_response')
                     kind=event.get('type')
+                    if event_name not in (b'',b'message') and event_name!=str(kind).encode():
+                        raise ProviderError('invalid_response')
                     if kind=='response.output_text.delta':
                         delta=event.get('delta')
                         if not isinstance(delta,str):raise ProviderError('invalid_response')
-                        text_bytes+=len(delta.encode())
-                        if text_bytes>MAX_TEXT_BYTES:raise ProviderError('stream_limit')
-                        pending+=delta;text+=delta
-                        if time.monotonic()-last_flush>=STREAM_FLUSH_SECONDS or len(pending.encode())>=1024:flush()
+                        receive(delta)
                     elif kind=='response.output_item.done':
                         item=event.get('item');index=event.get('output_index')
                         if isinstance(item,dict) and type(index)is int:items[index]=item
-                    elif kind in ('response.completed','response.incomplete','response.failed'):
+                    elif kind in ('response.completed','response.incomplete','response.failed','response.cancelled'):
                         body=event.get('response')
                         if not isinstance(body,dict):raise ProviderError('invalid_response')
                         break
@@ -157,6 +230,7 @@ async def stream_response(client,path,payload,cancel,bridge,*,emit_text=True):
         except (asyncio.CancelledError,Exception):pass
         flush()
     if body is None:raise ProviderError('incomplete_response')
+    final,reason=_terminal_output(kind,body)
     # The completed response is authoritative, including ordering and statuses.
     # A prior output_item.done must not replace it by index. Supplement only a
     # missing encrypted reasoning field from the exact same stable item ID.
@@ -168,18 +242,24 @@ async def stream_response(client,path,payload,cancel,bridge,*,emit_text=True):
             if isinstance(encrypted,str):item['encrypted_content']=encrypted
     if len(json.dumps(body,ensure_ascii=False,separators=(',',':')).encode())>MAX_RESPONSE_BYTES:
         raise ProviderError('response_too_large',usage=usage_of(body))
-    final=''.join(content.get('text','') for item in body.get('output',[]) if item.get('type')=='message'
-                  for content in item.get('content',[]) if content.get('type')=='output_text')
-    if text and final and text!=final:raise ProviderError('invalid_response',usage=usage_of(body))
-    if not text and final:
-        if len(final.encode())>MAX_TEXT_BYTES:raise ProviderError('stream_limit',usage=usage_of(body))
-        if emit_text:_emit_delta(bridge,final)
-        text=final
-    if body.get('status')!='completed':
-        incomplete=body.get('incomplete_details')
-        truncated=(body.get('status')=='incomplete' and isinstance(incomplete,dict)
-                   and incomplete.get('reason')=='max_output_tokens')
-        raise ProviderError('output_truncated' if truncated else 'incomplete_response',usage=usage_of(body))
+    if text and text!=final and not reason:
+        # The private planner can stream discarded prose. Frozen pre-v5
+        # tool-only responses also allowed a visible progress prefix. Neither
+        # case can finish the round without a separate confirmed answer.
+        types=[item.get('type') for item in body.get('output',[])]
+        if not emit_text and not final:
+            text=''
+        elif not (legacy_tool_progress and 'function_call' in types and 'message' not in types):
+            raise ProviderError('invalid_response',usage=usage_of(body))
+    if reason=='output_truncated' and text and final.startswith(text):
+        # The partial terminal body can contain more than the last flushed
+        # delta. A verified extension is still a fragment, never a success.
+        receive(final[len(text):],usage_of(body))
+        flush()
+    elif not text and final:
+        receive(final,usage_of(body))
+        flush()
+    if reason:raise ProviderError(reason,usage=usage_of(body))
     return body,text
 
 
@@ -198,7 +278,7 @@ async def _run(request,key,cancel,bridge):
         return {'output':{'response_type':'agent_answer','text':all_text,'citations':citations,'sources':sources,
             'source_context':{'page_anchor':request['page_anchor'],'request_time':request['request_time'],
                 'submitted_request_time':request.get('submitted_request_time'),'tool_results':results,'scope':scope,
-                'web':{'allowed':scope['resources_allowed'] and ai_web.supported(request['provider_id'],request['model']),
+                'web':{'allowed':scope['resources_allowed'] and not scope['local_only'] and ai_web.supported(request['provider_id'],request['model']),
                        'used':web_used,'search_call_count':int(web_used),'queried_at_ms':time.time_ns()//1000000,
                        'requested_as_of':query_target,'page_as_of':request['page_anchor'].get('as_of'),
                        'validation':'native_citations_only',**web_source_counts}},
@@ -229,7 +309,7 @@ async def _run(request,key,cancel,bridge):
                             'search_context_size':'low','return_token_budget':'default'}]
                 elif not force_summary and not last and scope['resources_allowed'] and not scope_denied:
                     if len(local_calls)<local_limits['max_reads']:tools=list(request['tool_schemas'])
-                    if ai_web.supported(request['provider_id'],request['model']) and not web_planned:
+                    if ai_web.supported(request['provider_id'],request['model']) and not web_planned and not request.get('continue_from_message_id'):
                         tools.append(request['web_plan_schema'])
                 if force_summary and not summary_prompt_added:
                     items.append({'role':'system','content':frozen.get('finalize_system_prompt') or FINALIZE_SYSTEM_PROMPT})
@@ -249,7 +329,10 @@ async def _run(request,key,cancel,bridge):
                 await bridge.exchange('authorize',{'ordinal':ordinal,'input_bytes':size,'hosted_web':hosted,'attachment_input_tokens':request.get('attachment_input_tokens',0)},cancel)
                 bridge.emit('status',{'state':'running','message':'正在准备回答' if restricted else '正在查询并组织回答'})
                 try:
-                    body,text=await stream_response(client,'/v1/responses' if request['provider_id']=='openai' else '/responses',payload,cancel,bridge,emit_text=not restricted and not planning)
+                    body,text=await stream_response(client,'/v1/responses' if request['provider_id']=='openai' else '/responses',
+                        payload,cancel,bridge,emit_text=not restricted and not planning,
+                        legacy_tool_progress=not semantic,
+                        text_limit=MAX_TEXT_BYTES-len(all_text.encode()))
                 except ProviderError as error:
                     await bridge.exchange('receipt',{'ordinal':ordinal,'usage':error.usage,'reason_code':error.reason_code},cancel)
                     raise
@@ -261,10 +344,6 @@ async def _run(request,key,cancel,bridge):
                             or ai_scope._OTHER.search(text) or '?' in text or '？' in text):text=ai_scope.DENIED_MESSAGE
                     bridge.emit('delta',{'text':text})
                 web_accounting=None
-                refused=any(content.get('type')=='refusal' for item in body.get('output',[]) if item.get('type')=='message' for content in item.get('content',[]))
-                if refused:
-                    await bridge.exchange('receipt',{'ordinal':ordinal,'usage':usage,'reason_code':'refusal'},cancel)
-                    raise ProviderError('refusal',usage=usage)
                 if hosted:
                     native_request={'web_policy':frozen['web_policy'],'requested_as_of':query_target}
                     try:native=ai_web.native_answer(body,native_request)
@@ -323,7 +402,7 @@ async def _run(request,key,cancel,bridge):
                     continue
                 all_text+=text
                 if not function_calls:
-                    if not all_text.strip():raise ProviderError('invalid_output')
+                    if not text.strip():raise ProviderError('invalid_output')
                     return answer(body)
                 if last or summary_only:raise ProviderError('agent_tool_limit')
                 items.extend(body.get('output',[]))

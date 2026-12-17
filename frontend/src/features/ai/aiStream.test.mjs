@@ -150,3 +150,75 @@ globalThis.fetch = savedFetch;
 console.log(
   "AI SSE UTF-8 framing, scope binding, seq dedup, terminal replay, partial cancellation and GET-only delivery passed",
 );
+
+// A missing event may be a dropped text span. Resume before it even if the
+// next frame claims success. A cleaned terminal replay requires archive GET.
+for (const type of ["delta", "done"])
+  assert.throws(
+    () =>
+      applyStreamPacket(
+        first,
+        frame(3, type, { text: "结尾", state: "completed" }),
+      ),
+    /不连续/,
+  );
+const replay = applyStreamPacket(
+  first,
+  frame(3, "done", { state: "failed", final: true }),
+);
+assert.equal(replay.finished, true);
+assert.equal(replay.terminalState, "failed");
+assert.equal(replay.text, "首字");
+assert.throws(
+  () => applyStreamPacket(first, frame(2, "done", { state: "running" })),
+  /尚未确认/,
+);
+assert.equal(
+  applyStreamPacket(first, frame(0, "done", { state: "completed" })),
+  first,
+);
+let replayed = 0;
+createSSEDecoder(() => replayed++).push(
+  ("data: " + JSON.stringify({ text: "A".repeat(5000) }) + "\n\n").repeat(230),
+);
+assert.equal(replayed, 230);
+assert.throws(
+  () => createSSEDecoder(() => {}).push("a".repeat(1024 * 1024 + 1)),
+  /无法读取/,
+);
+try {
+  const utf8 = new TextEncoder().encode(encoded);
+  for (const tail of [
+    new Uint8Array(),
+    Uint8Array.of(0xf0, 0x9f),
+    Uint8Array.of(0xff),
+  ]) {
+    let resumed = emptyStream("t1", "s1");
+    globalThis.fetch = async (url, opts) => {
+      assert.equal(opts.method, "GET");
+      return new Response(
+        new ReadableStream({
+          start(c) {
+            for (const byte of utf8) c.enqueue(Uint8Array.of(byte));
+            c.enqueue(tail);
+            c.close();
+          },
+        }),
+      );
+    };
+    await assert.rejects(
+      readTaskEvents("t1", 0, new AbortController().signal, (p) => {
+        resumed = applyStreamPacket(resumed, p);
+        return !resumed.finished;
+      }),
+    );
+    assert.equal(resumed.text, "你好😀");
+    assert.equal(resumed.seq, 1);
+    assert.equal(resumed.finished, false);
+  }
+} finally {
+  globalThis.fetch = savedFetch;
+}
+console.log(
+  "AI replay gap, strict multi-byte decoding, premature EOF and archive fallback passed",
+);
