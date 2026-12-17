@@ -53,6 +53,14 @@ assert.equal(defaults.stockShowPriceVolumeLines, false);
 assert.equal(defaults.indexShowPriceVolumeLines, false);
 assert.equal(defaults.stockShowVolumeMarkers, true);
 assert.equal(defaults.indexShowVolumeMarkers, true);
+assert.equal(defaults.stockSummaryCollapsed, false);
+for (const invalid of [
+  { version: 3, stockSummaryCollapsed: true },
+  { version: 4, stockSummaryCollapsed: "true" },
+  { version: 4, stockSummaryCollapsed: 1 },
+]) {
+  assert.equal(normalizeChartPreferences(invalid).stockSummaryCollapsed, false);
+}
 const volumePreference = normalizeChartPreferences({
   version: 4,
   stockShowVolumeMarkers: false,
@@ -77,8 +85,14 @@ const referenceDisk = browserStorage([
   [CHART_PREFERENCES_KEY, JSON.stringify({ version: 4, stockMas: [5, 10] })],
 ]);
 const referenceStore = createChartPreferenceStore(referenceDisk.storage);
+referenceStore.update({ stockSummaryCollapsed: true });
 referenceStore.update({ indexShowPriceVolumeLines: true });
 const reloadedReferences = createChartPreferenceStore(referenceDisk.storage);
+assert.equal(
+  reloadedReferences.getSnapshot().preferences.stockSummaryCollapsed,
+  true,
+  "the stock summary default survives an unrelated edit and a new browser session",
+);
 assert.equal(
   reloadedReferences.getSnapshot().preferences.indexShowPriceVolumeLines,
   true,
@@ -97,6 +111,11 @@ assert.equal(
   false,
 );
 referenceStore.reset();
+assert.equal(
+  createChartPreferenceStore(referenceDisk.storage).getSnapshot().preferences
+    .stockSummaryCollapsed,
+  false,
+);
 assert.equal(
   referenceStore.getSnapshot().preferences.indexShowPriceVolumeLines,
   false,

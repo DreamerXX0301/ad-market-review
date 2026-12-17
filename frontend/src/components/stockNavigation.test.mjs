@@ -46,6 +46,20 @@ const navigation = createStockNavigation(ordered, {
 });
 const chartCalendar = ["2026-10-15", "2026-10-16", "2026-10-19"];
 const replayNavigation = { ...navigation, maxChartDate: "2026-10-16" };
+const stockId = ordered[0].instrument_id;
+assert.deepEqual(
+  stockChartDates(chartCalendar, replayNavigation, stockId, "2026-10-15"),
+  ["2026-10-15"],
+);
+assert.deepEqual(
+  stockChartDates(chartCalendar, undefined, stockId, "2026-10-19", "2026-10-16"),
+  chartCalendar.slice(0, 2),
+);
+assert.deepEqual(
+  stockChartDates(chartCalendar, undefined, stockId, "2026-10-19", ""),
+  [],
+  "a replay with no verified close cannot use the live calendar",
+);
 assert.deepEqual(stockChartDates(chartCalendar, replayNavigation, ordered[0].instrument_id), chartCalendar.slice(0, 2));
 assert.deepEqual(stockChartDates(chartCalendar, navigation, ordered[0].instrument_id), chartCalendar);
 assert.deepEqual(stockChartDates(chartCalendar, replayNavigation, "NOT-IN-LIST"), chartCalendar);
@@ -168,6 +182,9 @@ const payload = {
 assert(stockPayloadMatches(payload, "600001.SH", "2026-10-16"));
 assert(!stockPayloadMatches(payload, "000001.SZ", "2026-10-16"));
 assert(!stockPayloadMatches(payload, "600001.SH", "2026-10-19"));
+assert(!stockPayloadMatches({ ...payload, data_date: "2026-10-15" }, "600001.SH", "2026-10-16"));
+assert(!stockPayloadMatches({ ...payload, instrument_id: "600002.SH" }, "600001.SH", "2026-10-16"));
+assert(!stockPayloadMatches({ ...payload, as_of: undefined }, "600001.SH", "2026-10-16"));
 assert(
   stockPayloadMatches(
     { instrument_id: "600001.SH", data_date: "2026-10-16" },

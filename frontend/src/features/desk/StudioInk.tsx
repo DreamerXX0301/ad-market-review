@@ -1,6 +1,7 @@
 import { memo, useId, type ReactNode } from "react";
 import { iceLabels } from "./studioBreadth";
 import { studioLabels, type BoardMark } from "./studioLabels";
+import { boardCaption } from "./studioEvents";
 import { candleChange } from "../../components/candleChange";
 import { compactQuantity, integer } from "../../lib/format";
 import type { Row } from "../../lib/api";
@@ -13,6 +14,7 @@ import {
   labels,
   signalValue,
   trendColor,
+  trendDash,
   type Geometry,
   type Scale,
   type Scene,
@@ -224,7 +226,7 @@ function Candles({ g, s }: { g: Geometry; s: Scale }) {
       "Z";
   }
   return (
-    <g data-candles={s.key}>
+    <g data-candles={s.key} opacity={mini ? 0.55 : undefined}>
       {flags}
       <g strokeWidth={mini ? 0.75 : 1.1}>
         <path d={path.wickUp} stroke={c.up} />
@@ -242,6 +244,62 @@ function Candles({ g, s }: { g: Geometry; s: Scale }) {
   );
 }
 
+/** A blank track is different from a flat zero line. Mark missing intervals
+ * without replacing the real OHLC candles underneath BOLL. */
+function GapBands({ g, scene, scale: s }: InkProps & { scale: Scale }) {
+  const key = s.key;
+  if (!s.available || !["boll", "kdj", "macd"].includes(key)) return null;
+  const bands: ReactNode[] = [];
+  let from = -1;
+  for (let i = 0; i <= g.rows.length; i++) {
+    const bar = g.rows[i];
+    const missing =
+      bar &&
+      !finite(
+        key === "boll"
+          ? scene.boll.get(bar.date)?.middle
+          : signalValue(bar, key === "kdj" ? "kdj_k" : "macd_dif"),
+      );
+    if (missing && from < 0) from = i;
+    if (missing || from < 0) continue;
+    const left = g.x(g.range.first + from) - g.gap / 2;
+    const width = (i - from) * g.gap;
+    bands.push(
+      <g key={from} data-indicator-gap={key}>
+        <rect
+          x={left}
+          y={s.top}
+          width={width}
+          height={s.bottom - s.top}
+          fill={c.dim}
+          opacity=".075"
+        />
+        <line
+          x1={left}
+          x2={left + width}
+          y1={s.bottom}
+          y2={s.bottom}
+          stroke={c.dim}
+          strokeDasharray="3 4"
+        />
+        {key !== "boll" && width > 56 && s.h >= 55 && (
+          <text
+            x={left + width / 2}
+            y={(s.top + s.bottom) / 2 + 4}
+            textAnchor="middle"
+            fontSize={11}
+            fill={c.dim}
+          >
+            待核验
+          </text>
+        )}
+      </g>,
+    );
+    from = -1;
+  }
+  return <>{bands}</>;
+}
+
 function Subplot({ g, scene, scale: s }: InkProps & { scale: Scale }) {
   const key = s.key;
   if (key === "main") return null;
@@ -254,7 +312,9 @@ function Subplot({ g, scene, scale: s }: InkProps & { scale: Scale }) {
         fill={c.dim}
         fontSize={12}
       >
-        此窗口暂无可核的{labels[key]}
+        {key === "macd" || key === "kdj"
+          ? `${labels[key]} 暂缺 · 需 35 根连续可比${scene.period === "D" ? "报价" : scene.period === "W" ? "周K" : "月K"}`
+          : "此窗口暂无可核的" + labels[key]}
       </text>
     );
   if (key === "boll")
@@ -266,7 +326,8 @@ function Subplot({ g, scene, scale: s }: InkProps & { scale: Scale }) {
             key={k}
             fill="none"
             stroke={[c.up, c.cyan, c.green][i]}
-            strokeWidth="1.4"
+            strokeWidth="1.65"
+            strokeDasharray={k === "middle" ? "5 2" : undefined}
             d={trace(g, s, (b) => scene.boll.get(b.date)?.[k])}
           />
         ))}
@@ -483,23 +544,14 @@ function boardMarks({ rows }: Geometry, scene: Scene) {
       if (!group.length && !ref) continue;
       const price = positive ? b.high : b.low;
       if (!finite(price)) continue;
-      const first =
-        group.find((e) => e.side === "broken" || /回封|一字/.test(e.name)) ||
-        group[0];
-      const text = first?.name.includes("回封")
-        ? "回封"
-        : first?.name.split(" · ")[0].replace("收盘炸板", "炸板");
-      const label = ref
-        ? "跌?"
-        : text + (group.length > 1 ? " 等" + group.length + "日" : "");
-      const col =
-        first?.side === "broken"
-          ? c.amber
-          : ref
-            ? c.violet
-            : positive
-              ? "var(--red)"
-              : "var(--green)";
+      const label = ref ? "跌?" : boardCaption(group, scene.period);
+      const col = group.some((e) => e.side === "broken")
+        ? c.amber
+        : ref
+          ? c.violet
+          : positive
+            ? "var(--red)"
+            : "var(--green)";
       marks.push({ index: i, high: positive, text: label, color: col });
     }
   }
@@ -562,22 +614,33 @@ function MainPlot({ g, scene, detailed, clip }: MainProps & { clip: string }) {
     )
       return;
     const col = old ? c.dim : trendColor(line.kind);
+    const confirmed = byDate.get(line.confirmedOn) ?? start;
     paths.push(
       <g
         key={key}
         data-trend-line={key}
         opacity={old ? (quiet ? 0.45 : 0.72) : quiet ? 0.75 : 1}
       >
+        {confirmed > start && (
+          <line
+            x1={x(start)}
+            x2={x(confirmed)}
+            y1={s.y(line.values[start]!)}
+            y2={s.y(line.values[confirmed]!)}
+            stroke={col}
+            strokeWidth={1.25}
+            opacity=".47"
+            strokeDasharray="2 3"
+          />
+        )}
         <line
-          x1={x(start)}
+          x1={x(confirmed)}
           x2={x(end)}
-          y1={s.y(line.values[start]!)}
+          y1={s.y(line.values[confirmed]!)}
           y2={s.y(line.endPrice)}
           stroke={col}
           strokeWidth={old || quiet ? 1.15 : 1.65}
-          strokeDasharray={
-            old ? "5 5" : line.scope === "near" ? "3 3" : undefined
-          }
+          strokeDasharray={old ? "5 5" : trendDash(line)}
         />
         <circle
           cx={x(end)}
@@ -597,26 +660,35 @@ function MainPlot({ g, scene, detailed, clip }: MainProps & { clip: string }) {
     const x1 = Math.max(left, x(start)),
       x2 = Math.min(right, x(end)),
       y = s.y(z.low),
-      color = trendColor(z.kind);
+      color = trendColor(z.inside ? "observation" : z.kind),
+      confirmed = z.confirmedOn && byDate.get(z.confirmedOn),
+      from = typeof confirmed === "number" ? clamp(x(confirmed), x1, x2) : x1;
     if (x1 >= x2) continue;
     zones.push(
-      <g key={z.id} opacity={quiet ? 0.65 : 1}>
-        <rect
-          x={x1}
-          width={x2 - x1}
-          y={s.y(z.high)}
-          height={Math.max(2, y - s.y(z.high))}
-          fill={color}
-          opacity=".17"
-        />
-        <line
-          x1={x1}
-          x2={x2}
-          y1={y}
-          y2={y}
-          stroke={color}
-          strokeDasharray="2 2"
-        />
+      <g key={z.id} data-trend-zone={z.id} opacity={quiet ? 0.65 : 1}>
+        {[
+          [x1, from],
+          [from, x2],
+        ].map(
+          ([a, b], index) =>
+            b > a && (
+              <g key={index} opacity={index ? 1 : 0.42}>
+                <rect
+                  x={a}
+                  width={b - a}
+                  y={s.y(z.high)}
+                  height={y - s.y(z.high)}
+                  fill={color}
+                  opacity=".17"
+                />
+                <path
+                  d={`M${a} ${y}H${b}M${a} ${s.y(z.high)}H${b}`}
+                  stroke={color}
+                  strokeDasharray="2 2"
+                />
+              </g>
+            ),
+        )}
       </g>,
     );
   }
@@ -1032,6 +1104,7 @@ export const StudioInk = memo(function StudioInk({
           data-subplot={s.key}
           clipPath={"url(#" + id + s.key + ")"}
         >
+          <GapBands g={g} scene={scene} scale={s} />
           <Subplot g={g} scene={scene} scale={s} />
         </g>
       ))}

@@ -169,11 +169,18 @@ export function stockChartDates(
   dates: readonly string[],
   navigation: StockNavigation | undefined,
   id: string,
+  publishedThrough?: string,
+  replayThrough?: string,
 ): string[] {
   const limit = stockNavigationPosition(navigation, id)
     ? navigation?.maxChartDate
     : undefined;
-  return dates.filter((day) => !limit || day <= limit);
+  return dates.filter(
+    (day) =>
+      (!limit || day <= limit) &&
+      (!publishedThrough || day <= publishedThrough) &&
+      (replayThrough === undefined || day <= replayThrough),
+  );
 }
 
 export function stockSelectionForOpen(
@@ -222,6 +229,13 @@ export function stockPayloadMatches(
   const actual = instrument.instrument_id || instrument.thscode;
   if (typeof actual !== "string" || actual.toUpperCase() !== id.toUpperCase())
     return false;
+  if (
+    (data.instrument_id != null &&
+      (typeof data.instrument_id !== "string" ||
+        data.instrument_id.toUpperCase() !== actual.toUpperCase())) ||
+    (data.as_of && data.data_date && data.as_of !== data.data_date)
+  )
+    return false;
   const observed = data.as_of || data.data_date;
-  return !asOf || !observed || observed === asOf;
+  return !asOf || observed === asOf;
 }

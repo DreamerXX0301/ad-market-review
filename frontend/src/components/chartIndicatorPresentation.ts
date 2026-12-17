@@ -21,11 +21,11 @@ export function chartIndicatorAvailability(
   fields: string[],
   period: "D" | "W" | "M",
 ) {
-  const missing = fields.filter(
-    (field) =>
-      !isHiddenIndicatorField(field) &&
-      (typeof bar?.[field] !== "number" || !Number.isFinite(bar[field])),
-  );
+  const missing = fields.filter((field) => {
+    const value =
+      bar?.[field] ?? (bar?.indicators as RecordValue | undefined)?.[field];
+    return !isHiddenIndicatorField(field) && !Number.isFinite(value);
+  });
   if (!bar || !missing.length) return { missing, label: "", reason: "" };
   const forming =
     period === "M"
@@ -41,6 +41,23 @@ export function chartIndicatorAvailability(
       missing,
       label: `本${unit}形成中`,
       reason: `本${unit}尚未结束，不用当前形成K判定完整周期信号；历史预热以最近已完成周期为准。${typeof historicalReason === "string" ? historicalReason : ""}`,
+    };
+  }
+  if (
+    period !== "D" &&
+    (bar.complete === false ||
+      bar.weekly_quote_coverage_complete === false ||
+      bar.monthly_quote_coverage_complete === false)
+  ) {
+    return {
+      missing,
+      label: "覆盖不足",
+      reason: String(
+        bar.monthly_continuity_reset_reason ||
+          bar.weekly_continuity_reset_reason ||
+          bar.indicator_reset_reason ||
+          "本周期报价不完整，不计入连续可比周期",
+      ),
     };
   }
   const required = Math.max(

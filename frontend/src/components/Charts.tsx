@@ -4,6 +4,7 @@ import { StudioBarDetails } from "../features/desk/StudioQuote";
 import {
   colors as studioColors,
   trendColor,
+  trendDash,
   labels as studioLabels,
   type StudioCommands,
   type Range as StudioRange,
@@ -119,7 +120,10 @@ import { chartVolumeMarkers } from "./chartVolumeMarkers";
 import { axisPosition, chartDivergences } from "./chartDivergence";
 import { chartIndicatorCrosses } from "./chartIndicatorCrosses";
 import { chartRangeStats, rangeEndpoint } from "./chartRangeStats";
-import { chartProvisionalIndicators } from "./chartProvisionalIndicators";
+import {
+  chartProvisionalIndicators,
+  displayIndicatorBars,
+} from "./chartProvisionalIndicators";
 import { EChart } from "./EChart";
 import MarketDatePicker, { ChartMarketDatesContext } from "./MarketDatePicker";
 import { chartPalette } from "./chartPalette";
@@ -270,7 +274,7 @@ export function CandleChart({
   deskStockActions,
   deskGroup,
   deskListRequest,
-  deskSummary,
+  clearSummaryOverride,
   entryFocus = false,
   mobileChartPanels = false,
   controlledPeriod,
@@ -303,7 +307,7 @@ export function CandleChart({
   deskStockActions?: StockActions;
   deskGroup?: StudioGroup;
   deskListRequest?: number;
-  deskSummary?: { compact: boolean; setCompact: (value: boolean) => void };
+  clearSummaryOverride?: () => void;
   entryFocus?: boolean;
   mobileChartPanels?: boolean;
   controlledPeriod?: ChartPeriod;
@@ -617,7 +621,27 @@ export function CandleChart({
           period,
         )
       : null;
-  const result = useApi<Row>(initialData ? null : chartRequestPath);
+  const read = useApi<Row>(initialData ? null : chartRequestPath);
+  const response = read.data;
+  const mismatch =
+    !frozenMode &&
+    !dataEndpoint &&
+    response &&
+    (response.instrument?.instrument_id !== instrumentId.toUpperCase() ||
+      response.period !== period ||
+      !response.as_of ||
+      (asOf && response.as_of !== asOf) ||
+      (response.requested_price_basis &&
+        response.requested_price_basis !== priceBasis) ||
+      (response.requested_indicator_continuity &&
+        response.requested_indicator_continuity !== indicatorContinuity));
+  const result = mismatch
+    ? {
+        ...read,
+        data: null,
+        error: "图表证券、观察日、周期或请求口径不匹配，已隔离该响应。",
+      }
+    : read;
   const data = frozenMode
     ? frozenChartsByPeriod[period] || null
     : initialData || result.data;
@@ -627,15 +651,8 @@ export function CandleChart({
     [data, frozenMode],
   );
   const indicatorBars = useMemo(
-    () =>
-      provisional
-        ? completedBars.map((bar) =>
-            bar.date === provisional.date
-              ? { ...bar, ...provisional.values }
-              : bar,
-          )
-        : completedBars,
-    [completedBars, provisional],
+    () => displayIndicatorBars(completedBars, period, provisional),
+    [completedBars, period, provisional],
   );
   const [measurement, setMeasurement] = useState<{
     start?: string;
@@ -786,21 +803,24 @@ export function CandleChart({
       if (
         e.defaultPrevented ||
         e.isComposing ||
+        e.repeat ||
         e.metaKey ||
         e.altKey ||
         e.ctrlKey ||
         e.shiftKey ||
         !["ArrowLeft", "ArrowRight"].includes(e.key) ||
         annotations.drawing ||
+        annotations.busy ||
         measurement ||
         studioController.current?.keyBusy() ||
         document.querySelector(
-          '.desk-bell,[aria-modal="true"] .modal[aria-modal="true"],.chart-choice-menu',
+          '.desk-bell,[aria-modal="true"] .modal[aria-modal="true"],.chart-choice-menu,.market-date-popup',
         ) ||
-        (e.target instanceof Element &&
-          e.target.closest(
-            "input,textarea,select,[contenteditable=true],.studio-plots,[role=slider],.studio-track,[role=group]",
-          ))
+        !(e.target instanceof Element) ||
+        !entryRoot.current?.closest(".stock-drawer")?.contains(e.target) ||
+        e.target.closest(
+          "input,textarea,select,[contenteditable],.studio-plots,[role=slider],.studio-track,[role=group],[role=tablist],[role=listbox],[role=menu]",
+        )
       )
         return;
       const index = deskGroup.items.findIndex((i) => i.id === instrumentId);
@@ -813,7 +833,14 @@ export function CandleChart({
     };
     document.addEventListener("keydown", step);
     return () => document.removeEventListener("keydown", step);
-  }, [deskTools, deskGroup, instrumentId, annotations.drawing, measurement]);
+  }, [
+    deskTools,
+    deskGroup,
+    instrumentId,
+    annotations.drawing,
+    annotations.busy,
+    measurement,
+  ]);
   useEffect(() => {
     if (!deskTools || !deskView) return;
     const node = entryControls.current;
@@ -1468,7 +1495,17 @@ export function CandleChart({
         ...automaticTrendlines.lines.map((line) => ({
           id: line.id,
           name: line.label,
-          detail: `${num(line.endPrice)} · ${line.endDate}`,
+          detail:
+            `${num(line.endPrice)} · ${line.endDate}` +
+            (automaticTrendlines.reference
+              ? " · 距收盘 " +
+                percent(
+                  (line.endPrice / automaticTrendlines.reference.price - 1) *
+                    100,
+                )
+              : ""),
+          shape: "line" as const,
+          dash: trendDash(line),
           color: trendColor(line.kind),
           visible:
             showAutomaticTrendlines &&
@@ -1480,8 +1517,9 @@ export function CandleChart({
         ...automaticTrendlines.zones.map((zone) => ({
           id: zone.id,
           name: zone.label,
-          detail: `${num(zone.low)} – ${num(zone.high)} · ${zone.touches} 次触及`,
-          color: trendColor(zone.kind),
+          detail: `${num(zone.low)} – ${num(zone.high)} · ${zone.touches} 个转折日`,
+          shape: "band" as const,
+          color: trendColor(zone.inside ? "observation" : zone.kind),
           visible:
             showAutomaticTrendlines &&
             trendLayers.zones &&
@@ -2664,6 +2702,7 @@ export function CandleChart({
             stockWaveMode: defaults.stockWaveMode,
             stockShowPriceVolumeLines: defaults.stockShowPriceVolumeLines,
             stockShowVolumeMarkers: defaults.stockShowVolumeMarkers,
+            stockSummaryCollapsed: defaults.stockSummaryCollapsed,
             stockPriceBasis: noonMode ? defaults.stockPriceBasis : "forward",
             showLimits: defaults.showLimits,
             showEventBaseline: defaults.showEventBaseline,
@@ -2693,7 +2732,7 @@ export function CandleChart({
     setTrendLayers({ main: true, near: true, zones: true, events: true });
     setDeskHorizontalVisibility({ scope: "", overrides: new Map() });
     setPriceVolumeVisibility({ scope: "", overrides: new Map() });
-    deskSummary?.setCompact(false);
+    clearSummaryOverride?.();
   };
   const signalRows = showSignalEvidence
     ? [
@@ -2801,19 +2840,29 @@ export function CandleChart({
         data-default-window-start={bars[selectedRange.first]?.date}
         data-default-window-sessions={entryWindow.sessions}
       >
-        {showStockSummary &&
-          stock &&
-          !frozenMode &&
-          !noonMode &&
-          !deskSummary?.compact && (
-            <StockLimitSummary
-              studio
-              instrumentId={instrumentId}
-              asOf={asOf || data?.as_of}
-              showBoardTags={false}
-              onBoardData={onBoardPresentation}
-            />
-          )}
+        {showStockSummary && stock && !frozenMode && !noonMode && (
+          <StockLimitSummary
+            key={instrumentId + "|" + (asOf || data?.as_of || "")}
+            studio
+            instrumentId={instrumentId}
+            snapshotId={data?.snapshot_id}
+            asOf={asOf || data?.as_of}
+            showBoardTags={false}
+            onBoardData={onBoardPresentation}
+            resolveLimit={(day, snapshot) => {
+              if (!snapshot || snapshot !== data?.snapshot_id) return null;
+              const mark = boardEventRows.find(
+                (event) => event.side === "up" && event.sourceDay === day,
+              );
+              return mark
+                ? {
+                    label: "定位到 " + mark.date + " " + cycleLabel + "K",
+                    locate: () => locateDeskChartDate(mark.date),
+                  }
+                : null;
+            }}
+          />
+        )}
         <DeskChartBar
           period={period}
           onPeriodChange={onPeriodChange ?? setLocalPeriod}
@@ -2994,6 +3043,7 @@ export function CandleChart({
           {deskView === "trend" && (
             <StudioTrend
               trend={automaticTrendlines}
+              locateConfirmation={locateDeskChartDate}
               layers={deskLayers}
               visible={showAutomaticTrendlines}
               show={setAutomaticTrendlineOverride}
@@ -3283,9 +3333,10 @@ export function CandleChart({
                 </strong>
               </div>
               {actualPriceBasis.reason && <p>{actualPriceBasis.reason}</p>}
-              {data?.adjustment?.anchor_date && (
-                <p>复权锚点 {data.adjustment.anchor_date}</p>
-              )}
+              {data?.price_basis === "forward_event_affine" &&
+                data?.adjustment?.anchor && (
+                  <p>复权锚点 {data.adjustment.anchor}</p>
+                )}
               {last?.complete === false && (
                 <p className="studio-note">
                   {last?.week_closed === false || last?.month_closed === false
@@ -3317,13 +3368,22 @@ export function CandleChart({
                 </article>
               ))}
               <div className="desk-tool-row">
-                <strong>指标预热与断层</strong>
+                <strong>MACD / KDJ 预热与断层</strong>
                 <small>
                   {Array.isArray(data?.indicator_gaps)
                     ? indicatorGaps.length + " 段"
                     : "覆盖待核验"}
                 </small>
               </div>
+              <p>
+                MA 按所选根数，BOLL 需 20 根，MACD 与 KDJ 需 35 根。
+                {period === "D"
+                  ? "报价序列不补停牌或缺失日，严格交易日模式遇缺口重新预热。"
+                  : "只统计连续完整" +
+                    cycleLabel +
+                    "K，缺报价或未复权公司行动会重新预热。形成中的末根仅在核验后预览。"}
+                选中断线处，在「本根行情」核对原因。空白不代表零值。
+              </p>
               {indicatorGaps.map((item, i) => (
                 <article key={i} className="studio-record">
                   <strong>
@@ -3404,11 +3464,15 @@ export function CandleChart({
                 checked={fitPanesToWindow}
                 onChange={setFitPanesToWindow}
               />
-              {deskSummary && (
+              {clearSummaryOverride && (
                 <StudioSwitch
-                  label="收起五项摘要"
-                  checked={deskSummary.compact}
-                  onChange={deskSummary.setCompact}
+                  label="默认收起五项摘要"
+                  note="关闭则默认展开。顶部按钮只影响本次查看。"
+                  checked={preferences.stockSummaryCollapsed}
+                  onChange={(value) => {
+                    clearSummaryOverride();
+                    update({ stockSummaryCollapsed: value });
+                  }}
                 />
               )}
               <strong>辅助标记</strong>
@@ -3638,13 +3702,6 @@ export function CandleChart({
               checked={showCrosses}
               onChange={setShowCrosses}
             />
-            {deskSummary && (
-              <ChartToggle
-                label="收起五项摘要"
-                checked={deskSummary.compact}
-                onChange={deskSummary.setCompact}
-              />
-            )}
           </div>
         </fieldset>
       )}
@@ -5705,7 +5762,10 @@ export function StockDrawer({
 }) {
   const deskStock = inDesk() && !embedded;
   const session = useContext(DeskSessionContext);
-  const [compactHeader, setCompactHeader] = useState(false);
+  const [summaryOverride, setSummaryOverride] = useState<{
+    id: string;
+    compact: boolean;
+  } | null>(null);
   const chartFirst = embedded === "chart-first" || deskStock;
   const [loaded, setLoaded] = useState<{
     id: string;
@@ -5729,24 +5789,46 @@ export function StockDrawer({
   );
   const [stage, setStage] = useState<"profile" | "chart" | null>(null);
   const marketDates = useContext(ChartMarketDatesContext);
+  const position = stockNavigationPosition(navigation, id);
+  const replayThrough =
+    replayPoint || intradaySnapshotId || noonSnapshotId
+      ? openedAsOf || ""
+      : undefined;
   const availableChartDates = stockChartDates(
     marketDates,
     navigation,
     id,
-  ).filter((day) => !replayPoint || (!!openedAsOf && day <= openedAsOf));
+    latestMarketDate,
+    replayThrough,
+  );
   useEffect(() => {
     setDateSelection((current) =>
       current?.id === id && current.openedAsOf === openedAsOf ? current : null,
     );
   }, [id, openedAsOf]);
   const chartDate =
-    dateSelection?.id === id && dateSelection.openedAsOf === openedAsOf
+    dateSelection?.id === id &&
+    dateSelection.openedAsOf === openedAsOf &&
+    (marketDates.length === 0 ||
+      availableChartDates.includes(dateSelection.value))
       ? dateSelection.value
       : undefined;
+  const cutoff = [
+    position && navigation?.maxChartDate,
+    replayThrough,
+    latestMarketDate,
+  ]
+    .filter((value): value is string => !!value)
+    .sort()[0];
+  const selectedDay =
+    chartDate || openedAsOf || (deskStock ? latestMarketDate : undefined);
   const asOf =
-    replayPoint && chartDate && openedAsOf && chartDate > openedAsOf
-      ? openedAsOf
-      : chartDate || openedAsOf;
+    cutoff &&
+    (selectedDay
+      ? selectedDay > cutoff
+      : !!(position && navigation?.maxChartDate))
+      ? cutoff
+      : selectedDay;
   const selectedSnapshot =
     asOf && asOf !== (openedAsOf || latestMarketDate)
       ? undefined
@@ -5763,7 +5845,9 @@ export function StockDrawer({
   const returnFocusRef = useRef<HTMLElement | null>(null);
   const capturedFocusRef = useRef(false);
   const currentRequest = useRef({ id, asOf });
-  currentRequest.current = { id, asOf };
+  if (currentRequest.current.id !== id || currentRequest.current.asOf !== asOf)
+    currentRequest.current = { id, asOf };
+  const request = currentRequest.current;
   const detail = useApi<Row>(
     `/instruments/${encodeURIComponent(id)}${asOf ? "?as_of=" + encodeURIComponent(asOf) : ""}`,
   );
@@ -5792,7 +5876,6 @@ export function StockDrawer({
     ? detail.data
     : null;
   const meta = data?.instrument || detailData?.instrument || detailData || {};
-  const position = stockNavigationPosition(navigation, id);
   // A group may specify its own price basis. Keep that override on the two
   // views of this instrument without changing the user's saved default.
   const {
@@ -5826,6 +5909,23 @@ export function StockDrawer({
         (!initialChartTool && navigation?.entry === "profile")));
   const showProfile = deskStock && (stage ? stage === "profile" : fromProfile);
   const backToProfile = fromProfile || stage !== null;
+  // A temporary override belongs to this open stock chart. Changing the
+  // trading day, period or price basis stays in the same visit.
+  const compactHeader =
+    summaryOverride?.id === id
+      ? summaryOverride.compact
+      : chartPrefs.stockSummaryCollapsed;
+  const hasDeskSummary =
+    deskStock && meta.kind === "stock" && !selectedSnapshot;
+  useEffect(() => {
+    setSummaryOverride(null);
+  }, [
+    id,
+    openedAsOf,
+    navigation?.scopeKey,
+    showProfile,
+    chartPrefs.stockSummaryCollapsed,
+  ]);
   const [deskListRequest, requestGroup] = useState(0);
   const sourceBaseline =
     position?.current.eventBaseline ?? (position ? undefined : eventBaseline);
@@ -5834,7 +5934,7 @@ export function StockDrawer({
       ? sourceBaseline
       : undefined;
   const hasNavigationChecks =
-    !chartDate || chartDate === (openedAsOf || latestMarketDate);
+    !asOf || asOf === (openedAsOf || latestMarketDate);
   const entryRoundId =
     hasNavigationChecks &&
     navigation?.source === "tracking" &&
@@ -5877,7 +5977,6 @@ export function StockDrawer({
           ? document.activeElement
           : null;
     }
-    closeButtonRef.current?.focus({ preventScroll: true });
     window.dispatchEvent(
       new CustomEvent(STOCK_DRAWER_VISIBILITY_EVENT, {
         detail: { open: true },
@@ -5914,6 +6013,9 @@ export function StockDrawer({
   useEffect(() => {
     if (embedded || showProfile) return;
     closeButtonRef.current?.focus({ preventScroll: true });
+  }, [embedded, showProfile]);
+  useEffect(() => {
+    if (embedded || showProfile) return;
     const f = (e: KeyboardEvent) => {
       if (e.key === "Escape" && !e.defaultPrevented) {
         // A chart preferences dialog inside this drawer handles its own Escape.
@@ -5955,6 +6057,7 @@ export function StockDrawer({
             !position ||
             !onStep ||
             e.defaultPrevented ||
+            e.repeat ||
             e.nativeEvent.isComposing ||
             e.altKey ||
             e.ctrlKey ||
@@ -5967,11 +6070,15 @@ export function StockDrawer({
             node.closest(".modal") !==
               drawerRef.current?.querySelector(".modal") ||
             node.closest(
-              "input,textarea,select,[contenteditable=true],.desk-chart",
+              "input,textarea,select,[contenteditable],.desk-chart,[role=slider],[role=tablist],[role=listbox],[role=menu],.market-date-popup",
             )
           )
             return;
           if (e.key === "ArrowLeft" || e.key === "ArrowRight") {
+            if (
+              !(e.key === "ArrowLeft" ? position.previousId : position.nextId)
+            )
+              return;
             e.preventDefault();
             e.stopPropagation();
             onStep(e.key === "ArrowLeft" ? -1 : 1);
@@ -6013,6 +6120,109 @@ export function StockDrawer({
   }
   const Frame = embedded ? "section" : "aside";
   const Details = embedded || deskStock ? "details" : "div";
+  const datePicker = availableChartDates.length > 0 && (
+    <MarketDatePicker
+      dates={availableChartDates}
+      value={asOf || detailData?.data_date || latestMarketDate || ""}
+      onChange={(value) => {
+        if (availableChartDates.includes(value))
+          setDateSelection({ id, openedAsOf, value });
+      }}
+      scope="chart"
+      stepKeys={deskStock}
+    />
+  );
+  const navigationControls = (!deskStock || position) && (
+    <div
+      className="stock-navigation-controls entry-header-navigation"
+      role="group"
+      aria-label="按当前结果浏览股票"
+      onKeyDown={(event) => {
+        if (
+          !position ||
+          !onStep ||
+          event.defaultPrevented ||
+          event.nativeEvent.isComposing ||
+          event.altKey ||
+          event.metaKey ||
+          event.ctrlKey ||
+          event.shiftKey ||
+          (event.key !== "ArrowLeft" && event.key !== "ArrowRight")
+        )
+          return;
+        event.preventDefault();
+        event.stopPropagation();
+        const previous = event.key === "ArrowLeft";
+        if (event.repeat || !(previous ? position.previousId : position.nextId))
+          return;
+        event.currentTarget
+          .querySelector<HTMLElement>(".studio-position")
+          ?.focus({ preventScroll: true });
+        onStep(previous ? -1 : 1);
+      }}
+      title={
+        position
+          ? "按打开时的筛选与排序浏览全部已加载结果"
+          : "从榜单、策略、跟踪、自选、生肖观察池或成员列表打开后可按原顺序浏览"
+      }
+    >
+      <button
+        type="button"
+        className="btn small"
+        disabled={!position?.previousId || !onStep}
+        onClick={() => position?.previousId && onStep?.(-1)}
+        title={
+          position?.previousId
+            ? "上一只股票 " + position.previousId
+            : "已到列表第一只"
+        }
+        aria-label="上一只股票"
+      >
+        <ChevronLeft size={15} />
+        <span>上一只</span>
+      </button>
+      {position && deskStock ? (
+        <button
+          className="studio-position"
+          type="button"
+          title={navigation?.label + " · 同组标的"}
+          aria-live="polite"
+          aria-label={
+            "同组标的，第 " +
+            position.position +
+            " 只，共 " +
+            position.total +
+            " 只"
+          }
+          onClick={() => requestGroup((n) => n + 1)}
+        >
+          {position.position} / {position.total}
+        </button>
+      ) : (
+        position && (
+          <output aria-live="polite" aria-atomic="true">
+            {position.position} / {position.total}
+          </output>
+        )
+      )}
+      <button
+        type="button"
+        className="btn small"
+        disabled={!position?.nextId || !onStep}
+        onClick={() => position?.nextId && onStep?.(1)}
+        title={
+          position?.nextId
+            ? "下一只股票 " + position.nextId
+            : "已到列表最后一只"
+        }
+        aria-label="下一只股票"
+      >
+        <span>下一只</span>
+        <ChevronRight size={15} />
+      </button>
+    </div>
+  );
+  const summaryAction = compactHeader ? "本次展开" : "本次收起";
   const stockDetails = (
     <Details
       className={
@@ -6260,6 +6470,45 @@ export function StockDrawer({
               )}
             />
           )}
+          {deskStock && !selectedSnapshot && (
+            <div className="studio-stock-browse">
+              <div className="studio-heading-date">
+                {datePicker || (
+                  <span>{asOf || detailData?.data_date || "待核验"}</span>
+                )}
+                <small>
+                  {meta.kind === "index" ? "收盘点位" : "未复权收盘"} · 存档
+                </small>
+              </div>
+              {navigationControls}
+              {hasDeskSummary && (
+                <button
+                  type="button"
+                  className="desk-chart-fold"
+                  aria-label={summaryAction + "五项摘要"}
+                  aria-expanded={!compactHeader}
+                  title={
+                    summaryAction +
+                    "五项摘要，换股或重开后恢复默认" +
+                    (chartPrefs.stockSummaryCollapsed ? "收起" : "展开")
+                  }
+                  onClick={() =>
+                    setSummaryOverride({ id, compact: !compactHeader })
+                  }
+                >
+                  {compactHeader ? (
+                    <ChevronDown size={15} />
+                  ) : (
+                    <ChevronUp size={15} />
+                  )}
+                  <span>
+                    {summaryAction}
+                    <span>摘要</span>
+                  </span>
+                </button>
+              )}
+            </div>
+          )}
           <div className="entry-header-actions">
             {deskStock && !selectedSnapshot && meta.kind === "stock" && (
               <WatchlistButton
@@ -6302,103 +6551,10 @@ export function StockDrawer({
                 {!selectedSnapshot && (
                   <div className="desk-chart-bell" ref={session.mountBell} />
                 )}
-                {meta.kind === "stock" && !selectedSnapshot && (
-                  <button
-                    type="button"
-                    className="icon-btn desk-chart-fold"
-                    aria-label={compactHeader ? "展开行情摘要" : "收起行情摘要"}
-                    aria-expanded={!compactHeader}
-                    title={compactHeader ? "展开行情摘要" : "收起行情摘要"}
-                    onClick={() => setCompactHeader((v) => !v)}
-                  >
-                    {compactHeader ? (
-                      <ChevronDown size={17} />
-                    ) : (
-                      <ChevronUp size={17} />
-                    )}
-                  </button>
-                )}
               </>
             )}
-            {deskStock && !selectedSnapshot && (
-              <div className="studio-heading-date">
-                {availableChartDates.length === 0 && (
-                  <span>{asOf || detailData?.data_date || "待核验"}</span>
-                )}
-                {availableChartDates.length > 0 && (
-                  <MarketDatePicker
-                    dates={availableChartDates}
-                    value={asOf || latestMarketDate || ""}
-                    onChange={(value) => {
-                      if (availableChartDates.includes(value))
-                        setDateSelection({ id, openedAsOf, value });
-                    }}
-                    scope="chart"
-                  />
-                )}
-                <small>
-                  {meta.kind === "index" ? "收盘点位" : "未复权收盘"} · 存档
-                </small>
-              </div>
-            )}
-            {!deskStock && availableChartDates.length > 0 && (
-              <MarketDatePicker
-                dates={availableChartDates}
-                value={asOf || latestMarketDate || ""}
-                onChange={(value) => {
-                  if (availableChartDates.includes(value))
-                    setDateSelection({ id, openedAsOf, value });
-                }}
-                scope="chart"
-              />
-            )}
-            {(!deskStock || position) && (
-              <div
-                className="stock-navigation-controls entry-header-navigation"
-                role="group"
-                aria-label="按当前结果浏览股票"
-                title={
-                  position
-                    ? "按打开时的筛选与排序浏览全部已加载结果"
-                    : "从榜单、策略、跟踪、自选、生肖观察池或成员列表打开后可按原顺序浏览"
-                }
-              >
-                <button
-                  className="btn small"
-                  disabled={!position?.previousId || !onStep}
-                  onClick={() => onStep?.(-1)}
-                  aria-label="上一只股票"
-                >
-                  <ChevronLeft size={15} />
-                  <span>上一只</span>
-                </button>
-                {position && deskStock ? (
-                  <button
-                    className="studio-position"
-                    type="button"
-                    title="同组标的"
-                    onClick={() => requestGroup((n) => n + 1)}
-                  >
-                    {position.position} / {position.total}
-                  </button>
-                ) : (
-                  position && (
-                    <output aria-live="polite" aria-atomic="true">
-                      {position.position} / {position.total}
-                    </output>
-                  )
-                )}
-                <button
-                  className="btn small"
-                  disabled={!position?.nextId || !onStep}
-                  onClick={() => onStep?.(1)}
-                  aria-label="下一只股票"
-                >
-                  <span>下一只</span>
-                  <ChevronRight size={15} />
-                </button>
-              </div>
-            )}
+            {!deskStock && datePicker}
+            {(!deskStock || selectedSnapshot) && navigationControls}
             {deskStock ? null : chartFirst ? (
               <button
                 type="button"
@@ -6497,10 +6653,8 @@ export function StockDrawer({
                   <StockEventBaseline state={eventReference} />
                 ) : undefined
               }
-              deskSummary={
-                deskStock && meta.kind === "stock" && !selectedSnapshot
-                  ? { compact: compactHeader, setCompact: setCompactHeader }
-                  : undefined
+              clearSummaryOverride={
+                hasDeskSummary ? () => setSummaryOverride(null) : undefined
               }
               deskGroup={
                 deskStock && position && navigation && onSelectFromGroup
@@ -6544,7 +6698,9 @@ export function StockDrawer({
               mobileChartPanels={chartFirst && !deskStock}
               controlledPeriod={drawerPeriod}
               onPeriodChange={setDrawerPeriod}
-              showStockSummary={!embedded && (!deskStock || !selectedSnapshot)}
+              showStockSummary={
+                !embedded && (!deskStock || (hasDeskSummary && !compactHeader))
+              }
               onBoardPresentation={embedded ? undefined : setEntryHeaderBoard}
               onViewPriceAlerts={onClose}
               initialChartTool={
@@ -6554,8 +6710,7 @@ export function StockDrawer({
               }
               onLoad={(next) => {
                 if (
-                  currentRequest.current.id === id &&
-                  currentRequest.current.asOf === asOf &&
+                  currentRequest.current === request &&
                   stockPayloadMatches(next, id, asOf)
                 )
                   setLoaded({ id, asOf, data: next });

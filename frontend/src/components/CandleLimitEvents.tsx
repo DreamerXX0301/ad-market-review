@@ -39,11 +39,27 @@ const sourceNames: Record<string, string> = {
   "eastmoney-public": "东方财富公开数据",
 };
 
-export function confirmedBarLimits(bar?: Row): Row[] {
+function belongsToBar(day: string, bar: Row | undefined, period?: ChartPeriod) {
+  if (!isoDay(bar?.date)) return !period && bar?.date == null;
+  if (day > bar.date) return false;
+  if (!period) return true;
+  if (period === "D") return day === bar.date;
+  if (period === "M") return day.slice(0, 7) === bar.date.slice(0, 7);
+  const end = new Date(bar.date + "T00:00:00Z");
+  const monday = end.getTime() - ((end.getUTCDay() + 6) % 7) * 86400000;
+  return Date.parse(day + "T00:00:00Z") >= monday;
+}
+
+export function confirmedBarLimits(bar?: Row, period?: ChartPeriod): Row[] {
   const unique = new Map<string, Row>();
-  for (const event of bar?.limit_events || []) {
+  for (const event of Array.isArray(bar?.limit_events)
+    ? bar.limit_events
+    : []) {
     if (
-      !["limit_up", "limit_down"].includes(event.kind) ||
+      !["limit_up", "limit_down"].includes(event?.kind) ||
+      !isoDay(event.date) ||
+      (event.bar_date != null && event.bar_date !== bar?.date) ||
+      !belongsToBar(event.date, bar, period) ||
       event.basis !== "verified-source-close-pool"
     )
       continue;
@@ -66,7 +82,7 @@ const positive = (value: unknown): value is number =>
   typeof value === "number" && Number.isFinite(value) && value > 0;
 
 /** Only backend-confirmed raw-day patterns; display OHLC never creates one. */
-export function confirmedBarPatterns(bar?: Row): Row[] {
+export function confirmedBarPatterns(bar?: Row, period?: ChartPeriod): Row[] {
   const unique = new Map<string, Row>();
   for (const event of Array.isArray(bar?.pattern_events)
     ? bar.pattern_events
@@ -85,6 +101,7 @@ export function confirmedBarPatterns(bar?: Row): Row[] {
       event.raw_price_basis !== "none" ||
       !isoDay(event.date) ||
       !isoDay(event.bar_date) ||
+      !belongsToBar(event.date, bar, period) ||
       event.date > event.bar_date ||
       (isoDay(bar?.date) &&
         (event.bar_date !== bar.date || event.date > bar.date)) ||
@@ -221,7 +238,7 @@ export function describeBarPatterns(
   includeUnknown = false,
 ): LimitDescription[] {
   if (!bar) return [];
-  const events = confirmedBarPatterns(bar);
+  const events = confirmedBarPatterns(bar, period);
   const cycle = period === "M" ? "月" : "周";
   const descriptions: LimitDescription[] = [];
   for (const kind of patternKinds) {
@@ -282,7 +299,7 @@ export function describeBarLimits(
   period: ChartPeriod,
 ): LimitDescription[] {
   if (!bar) return [];
-  const events = confirmedBarLimits(bar);
+  const events = confirmedBarLimits(bar, period);
   const descriptions: LimitDescription[] = [];
   const cycle = period === "M" ? "月" : "周";
   for (const kind of ["limit_up", "limit_down"] as const) {

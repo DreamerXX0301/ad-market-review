@@ -25,6 +25,15 @@ export function chartProvisionalIndicators(data: Row | null | undefined) {
   if (
     !forming ||
     last?.complete !== false ||
+    last.weekly_quote_coverage_complete === false ||
+    last.monthly_quote_coverage_complete === false ||
+    last.corporate_action === true ||
+    (last.price_basis != null && last.price_basis !== data?.price_basis) ||
+    (data?.price_basis === "forward_event_affine" &&
+      (data.adjustment?.usable !== true ||
+        data.adjustment.anchor !== data.as_of ||
+        (last.adjustment_anchor != null &&
+          last.adjustment_anchor !== data.as_of))) ||
     !preview ||
     preview.date !== data?.as_of ||
     preview.date !== last.date ||
@@ -42,9 +51,48 @@ export function chartProvisionalIndicators(data: Row | null | undefined) {
         const value = preview.values[field];
         return [
           field,
-          typeof value === "number" && Number.isFinite(value) ? value : null,
+          preview.warmup_bars >=
+            (/^ma\d+$/.test(field) ? Number(field.slice(2)) : 35) &&
+          typeof value === "number" &&
+          Number.isFinite(value)
+            ? value
+            : null,
         ];
       }),
     ),
   };
+}
+
+const emptyIndicators = Object.fromEntries(
+  indicatorFields.map((key) => [key, null]),
+);
+
+/** An incomplete weekly aggregate may still carry a raw recurrence. Only an
+ * independently verified forming-period preview can supply display values. */
+export function displayIndicatorBars(
+  rows: Row[],
+  period: string,
+  preview: ReturnType<typeof chartProvisionalIndicators>,
+) {
+  if (period === "D") return rows;
+  return rows.map((bar, index) => {
+    if (
+      bar.complete !== false &&
+      bar.week_closed !== false &&
+      bar.month_closed !== false &&
+      bar.weekly_quote_coverage_complete !== false &&
+      bar.monthly_quote_coverage_complete !== false
+    )
+      return bar;
+    const provisional =
+      index === rows.length - 1 && preview?.date === bar.date ? preview : null;
+    const values = provisional?.values ?? emptyIndicators;
+    return {
+      ...bar,
+      ...values,
+      ...(bar.indicators && { indicators: { ...bar.indicators, ...values } }),
+      display_indicator_warmup_bars: provisional?.warmupBars ?? 0,
+      display_indicator_preview: !!provisional,
+    };
+  });
 }

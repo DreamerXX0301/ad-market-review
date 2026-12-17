@@ -17,6 +17,7 @@ export default function MarketDatePicker({
   scope = "market",
   dateCopy,
   headline = false,
+  stepKeys = false,
 }: {
   value: string;
   dates: string[];
@@ -26,6 +27,7 @@ export default function MarketDatePicker({
   fixed?: boolean;
   scope?: "market" | "chart";
   headline?: boolean;
+  stepKeys?: boolean;
   dateCopy?: { label: string; title: string; help: string };
 }) {
   const retained = useMemo(() => retainedMarketDates(dates), [dates]);
@@ -41,12 +43,42 @@ export default function MarketDatePicker({
       className={`market-date-picker${chart ? " chart-date-picker" : ""}`}
       role={chart ? "group" : undefined}
       aria-label={chart ? "切换图表交易日" : undefined}
+      onKeyDown={(event) => {
+        if (
+          !stepKeys ||
+          !["ArrowLeft", "ArrowRight"].includes(event.key) ||
+          event.defaultPrevented ||
+          event.nativeEvent.isComposing ||
+          event.altKey ||
+          event.ctrlKey ||
+          event.metaKey ||
+          event.shiftKey ||
+          !event.currentTarget.contains(event.target as Node) ||
+          event.currentTarget.querySelector(".date-picker-trigger.is-open")
+        )
+          return;
+        event.preventDefault();
+        event.stopPropagation();
+        const day = event.key === "ArrowLeft" ? previous : next;
+        if (!day || event.repeat) return;
+        // Keep focus on the date, even when the pressed step becomes disabled.
+        event.currentTarget
+          .querySelector<HTMLButtonElement>(".date-picker-trigger")
+          ?.focus({ preventScroll: true });
+        onChange(day);
+      }}
     >
       <button
         type="button"
         className="market-date-step"
         aria-label={chart ? "图表前一交易日" : "前一交易日"}
-        title={previous ? `前一交易日 ${previous}` : "已到最早留存交易日"}
+        title={
+          previous
+            ? `前一交易日 ${previous}`
+            : retained.includes(value)
+              ? "已到最早留存交易日"
+              : "当前日期不在可选交易日内"
+        }
         disabled={!previous}
         onClick={() => previous && onChange(previous)}
       >
@@ -75,7 +107,13 @@ export default function MarketDatePicker({
         type="button"
         className="market-date-step"
         aria-label={chart ? "图表后一交易日" : "后一交易日"}
-        title={next ? `后一交易日 ${next}` : "已到最新留存交易日"}
+        title={
+          next
+            ? `后一交易日 ${next}`
+            : retained.includes(value)
+              ? "已到最新留存交易日"
+              : "当前日期不在可选交易日内"
+        }
         disabled={!next}
         onClick={() => next && onChange(next)}
       >

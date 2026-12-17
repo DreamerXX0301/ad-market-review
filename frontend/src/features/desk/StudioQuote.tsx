@@ -1,4 +1,5 @@
 import { useLayoutEffect, useMemo, useRef, type ReactNode } from "react";
+import { Maximize2, Minimize2 } from "lucide-react";
 import {
   amount,
   compactQuantity,
@@ -10,6 +11,7 @@ import {
 import type { Row } from "../../lib/api";
 import { iceRule, isBreadthIce } from "./studioBreadth";
 import { StudioLabelMode } from "./StudioControls";
+import { paneIndicatorGap } from "./studioIndicators";
 import { chartSinceReturn } from "../../components/chartSinceReturn";
 import { chartSessionDistance } from "../../components/chartSessionDistance";
 import { candleChange } from "../../components/candleChange";
@@ -26,6 +28,7 @@ import {
   colors as c,
   finite,
   incomplete,
+  labels,
   periodName,
   signalValue as value,
   trendColor,
@@ -153,28 +156,42 @@ export function PriceStrip({
           ))}
         </div>
         <Delta n={delta.value} />
-        {state && <small>{state}</small>}
+        {state && (
+          <small>
+            {state}
+            {b.display_indicator_preview && " · 指标预览"}
+          </small>
+        )}
       </div>
       <div className="studio-averages" role="group" aria-label="主图均线">
-        {MA_WINDOWS.map((n) => (
-          <button
-            type="button"
-            key={n}
-            data-ma-window={n}
-            aria-pressed={s.mas.includes(n)}
-            aria-label={"MA" + n}
-            title={
-              "按当前周期计算 MA" +
-              n +
-              (s.mas.includes(n) ? " · " + num(value(b, "ma" + n)) : "")
-            }
-            onClick={() => toggle(n)}
-          >
-            <i style={{ background: "var(--ma" + n + ")" }} />
-            MA{n}
-            {s.mas.includes(n) && <span>{num(value(b, "ma" + n))}</span>}
-          </button>
-        ))}
+        {MA_WINDOWS.map((n) => {
+          const active = s.mas.includes(n);
+          const status = chartIndicatorAvailability(b, ["ma" + n], s.period);
+          const reading = status.label || num(value(b, "ma" + n));
+          return (
+            <button
+              type="button"
+              key={n}
+              data-ma-window={n}
+              aria-pressed={active}
+              aria-label={"MA" + n}
+              title={
+                "按当前周期计算 MA" +
+                n +
+                (active ? " · " + (status.reason || reading) : "")
+              }
+              onClick={() => toggle(n)}
+            >
+              <i style={{ background: "var(--ma" + n + ")" }} />
+              MA{n}
+              {active && (
+                <span className={status.label ? "studio-ma-gap" : undefined}>
+                  {reading}
+                </span>
+              )}
+            </button>
+          );
+        })}
       </div>
       <StudioLabelMode detailed={detailed} setDetailed={setDetailed} />
     </header>
@@ -185,16 +202,51 @@ export function PaneLegend({
   scene: s,
   pane,
   top,
-}: { pane: Subplot; top: number } & QuoteProps) {
+  enlarged,
+  toggleSize,
+}: {
+  pane: Subplot;
+  top: number;
+  enlarged?: boolean;
+  toggleSize?: (pane: Subplot) => void;
+} & QuoteProps) {
   const axis = (n: number) => <em>{finite(n) ? axisPosition(n, 50) : ""}</em>;
   const boll = s.boll.get(b.date),
     marker = s.markers?.get(b.date);
   const k = value(b, "kdj_k"),
     d = value(b, "kdj_d"),
     hist = value(b, "macd_hist");
+  const gap = paneIndicatorGap(s, b, pane);
   return (
     <div className="studio-pane-legend" style={{ top }} data-pane={pane}>
-      {pane === "volume" ? (
+      {toggleSize && (
+        <button
+          className="studio-pane-size"
+          type="button"
+          aria-pressed={enlarged}
+          aria-label={
+            enlarged ? "恢复全部已选副图" : "放大" + labels[pane] + "副图"
+          }
+          title={
+            enlarged
+              ? "恢复全部已选副图"
+              : "放大" + labels[pane] + "，临时只看这一项与主图"
+          }
+          onPointerDown={(e) => e.stopPropagation()}
+          onPointerMove={(e) => e.stopPropagation()}
+          onPointerUp={(e) => e.stopPropagation()}
+          onClick={() => toggleSize(pane)}
+        >
+          {enlarged ? <Minimize2 size={13} /> : <Maximize2 size={13} />}
+        </button>
+      )}
+      {gap ? (
+        <>
+          <strong>{labels[pane]}</strong>
+          <span className="studio-gap-note">{gap.label}</span>
+          <span className="studio-slot">{gap.reason}</span>
+        </>
+      ) : pane === "volume" ? (
         <>
           <strong>成交量</strong>
           <span>{volume(b, s)}</span>
@@ -359,6 +411,13 @@ function readings(s: Scene, b: Row) {
     s.mas.map((n) => "ma" + n),
     p,
   );
+  const gaps = new Map<string, string[]>();
+  for (const pane of s.panes) {
+    const gap = paneIndicatorGap(s, b, pane);
+    if (!gap) continue;
+    const message = gap.label + " · " + gap.reason;
+    gaps.set(message, [...(gaps.get(message) || []), labels[pane]]);
+  }
   const reasons = b.noon_provisional
     ? []
     : [
@@ -367,7 +426,13 @@ function readings(s: Scene, b: Row) {
         delta.value == null && delta.reason,
         ext.high.value == null && ext.high.reason,
         ext.low.value == null && ext.low.reason,
-        quality.reason,
+        quality.reason &&
+          quality.missing.map((field) => field.toUpperCase()).join("、") +
+            " · " +
+            quality.reason,
+        ...[...gaps].map(
+          ([message, names]) => names.join(" / ") + " · " + message,
+        ),
       ].filter(Boolean);
   const previous = p === "D" ? "较前一交易日" : "较前一完整" + unit;
   const endLabel = "至 " + (ret.end || data.as_of) + " 涨跌幅";
@@ -501,7 +566,12 @@ export function StudioBarDetails({ scene: s, bar: b }: QuoteProps) {
       <Evidence scene={s} bar={b} all />
       {detail([
         ...MA_WINDOWS.map(
-          (n) => ["MA" + n, num(value(b, "ma" + n))] as [string, string],
+          (n) =>
+            [
+              "MA" + n,
+              chartIndicatorAvailability(b, ["ma" + n], s.period).label ||
+                num(value(b, "ma" + n)),
+            ] as [string, string],
         ),
         [
           "BOLL 上 / 中 / 下",

@@ -11,17 +11,24 @@ async function helperUrl(name) {
   let text = await fs.readFile(new URL(name, import.meta.url), "utf8");
   if (name === "./chartBoll.ts")
     text = text.replace('"./chartProvisionalIndicators"', JSON.stringify(await helperUrl("./chartProvisionalIndicators.ts")));
+  const compiled = ts.transpileModule(text, {
+    fileName: name,
+    compilerOptions: {
+      module: ts.ModuleKind.ES2022,
+      target: ts.ScriptTarget.ES2022,
+      jsx: ts.JsxEmit.ReactJSX,
+    },
+  }).outputText;
   return encode(
-      ts.transpileModule(text, {
-        compilerOptions: {
-          module: ts.ModuleKind.ES2022,
-          target: ts.ScriptTarget.ES2022,
-        },
-      }).outputText,
+    compiled.replace(
+      'from "react/jsx-runtime"',
+      "from " + JSON.stringify(import.meta.resolve("react/jsx-runtime")),
+    ),
   );
 }
 const helper = async (name) => import(await helperUrl(name));
 const preferences = await helper("./chartPreferences.ts");
+const { LIMIT_DOWN_REFERENCE_LABEL } = await helper("./CandleLimitEvents.tsx");
 const { chartAutomaticTrendlines } = await helper(
   "./chartAutomaticTrendlines.ts",
 );
@@ -29,7 +36,7 @@ const { chartPriceVolume, priceVolumeLineLabels } = await helper(
   "./chartPriceVolumePresentation.ts",
 );
 const { chartBoll, bollCandleValues } = await helper("./chartBoll.ts");
-const { chartProvisionalIndicators } = await helper("./chartProvisionalIndicators.ts");
+const { chartProvisionalIndicators, displayIndicatorBars } = await helper("./chartProvisionalIndicators.ts");
 const { chartIndicatorCrosses } = await helper("./chartIndicatorCrosses.ts");
 const oscillatorHelpers = await helper("./chartDivergence.ts");
 const { annotationColors, lineLabel, savedLineSettings, levelOriginLabel } =
@@ -100,10 +107,12 @@ const scopeValues = {
   useEffect: () => {},
   useRef: (current) => ({ current }),
   ...preferences,
+  LIMIT_DOWN_REFERENCE_LABEL,
   ...(await helper("./noonChartPreview.ts")),
   chartAutomaticTrendlines,
   chartIndicatorCrosses,
   chartProvisionalIndicators,
+  displayIndicatorBars,
   ...oscillatorHelpers,
   chartPriceVolume,
   priceVolumeLineLabels,
@@ -210,6 +219,7 @@ const scopeValues = {
   },
   Empty: ({ title, description }) =>
     jsxs("div", { children: [title, description] }),
+  ErrorBox: ({ message }) => jsx("div", { children: message }),
 };
 const scope = new Proxy(scopeValues, {
   has: () => true,
@@ -548,6 +558,30 @@ const liveMarkup = renderToStaticMarkup(
 );
 assert.doesNotMatch(liveMarkup, /图表价格：未复权/);
 assert.match(liveMarkup, /未复权 · 1 根日K/);
+for (const stale of [
+  { instrument: { instrument_id: "900011.SH" } },
+  { period: "W" },
+  { as_of: undefined },
+  { as_of: "2026-10-21" },
+  { requested_price_basis: "forward" },
+  { requested_indicator_continuity: "market_sessions" },
+]) {
+  const original = { ...chartData };
+  Object.assign(chartData, stale);
+  const rejected = renderToStaticMarkup(
+    jsx(Chart, {
+      instrumentId: "000001.SZ",
+      instrumentKind: "stock",
+      asOf: "2026-10-22",
+      initialPriceBasis: "none",
+      showDataNotes: false,
+    }),
+  );
+  assert.match(rejected, /不匹配，已隔离该响应/);
+  assert.doesNotMatch(rejected, /data-test-chart|1 根日K/);
+  for (const key of Object.keys(stale)) delete chartData[key];
+  Object.assign(chartData, original);
+}
 const priorPreferences = JSON.stringify(settings);
 renderToStaticMarkup(
   jsx(Chart, {

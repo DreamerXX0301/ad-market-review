@@ -134,6 +134,50 @@ test("probe, supplementary legends and details agree on curves and histogram sig
   }
 });
 
+test("a short monthly window explains MA, BOLL and oscillator warm-up separately", () => {
+  const props = sample({
+    complete: true,
+    display_indicator_warmup_bars: 19,
+    display_indicator_warmup_reason: "前一个月缺少报价",
+    macd_dif: null,
+    macd_dea: null,
+    macd_hist: null,
+    kdj_k: null,
+    kdj_d: null,
+  });
+  const { scene, bar } = props;
+  scene.period = "M";
+  scene.mas = [20, 30];
+  scene.boll.set(bar.date, { warmupBars: 17, reason: "返回序列只有17根收盘" });
+  const strip = render(PriceStrip, props);
+  assert.match(strip, /预热 19\/20/);
+  assert.match(strip, /预热 19\/30/);
+  const details = render(StudioBarDetails, props);
+  assert.match(details, /BOLL · 预热 17\/20/);
+  assert.match(details, /KDJ \/ MACD · 预热 19\/35/);
+  assert.match(details, /前一个月缺少报价/);
+  for (const pane of scene.panes) {
+    const html = render(PaneLegend, {
+      ...props,
+      pane,
+      top: 0,
+      toggleSize() {},
+    });
+    assert.match(html, pane === "boll" ? /预热 17\/20/ : /预热 19\/35/);
+    assert.match(html, /aria-label="放大\w+副图"/);
+    assert.match(
+      render(PaneLegend, {
+        ...props,
+        pane,
+        top: 0,
+        enlarged: true,
+        toggleSize() {},
+      }),
+      /恢复全部已选副图/,
+    );
+  }
+});
+
 test("signals retain their text, direction and line identity without rewriting a wick crossing", () => {
   const props = sample();
   const { scene, bar } = props;
@@ -160,9 +204,9 @@ test("signals retain their text, direction and line identity without rewriting a
     assert.match(html, /studio-cross down">KDJ 死叉</);
     assert.match(
       html,
-      /color:var\(--studio-blue\)">1 · 盘中越过压力，收盘回落</,
+      /color:var\(--studio-resistance\)">1 · 盘中越过压力，收盘回落</,
     );
-    assert.match(html, /color:var\(--studio-cyan\)">2 · 收盘跌破支撑</);
+    assert.match(html, /color:var\(--studio-support\)">2 · 收盘跌破支撑</);
     assert.match(html, /color:var\(--studio-amber\)">1\.25 倍</);
     assert.match(html, /color:var\(--studio-cyan\)">0\.83 倍</);
   }

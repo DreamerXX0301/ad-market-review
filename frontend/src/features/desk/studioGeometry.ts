@@ -92,8 +92,16 @@ export const incomplete = (b: Row, p: ChartPeriod) =>
         : b.complete === false
           ? "覆盖不足"
           : "";
-export const trendColor = (kind: string) =>
-  kind === "support" ? colors.cyan : colors.blue;
+export const trendColor = (kind: "support" | "resistance" | "observation") =>
+  `var(--studio-${kind})`;
+export const trendDash = (line: Scene["trend"]["lines"][number]) =>
+  line.scope === "near"
+    ? line.kind === "support"
+      ? "2 3"
+      : "7 3 2 3"
+    : line.kind === "support"
+      ? undefined
+      : "8 4";
 
 export function boundedRange(
   total: number,
@@ -168,7 +176,7 @@ export function paneScale(
     zero = key === "volume" || key === "breadth",
     kd = key === "kdj",
     mac = key === "macd";
-  let top = t + (main ? (small ? 19 : 23) : h < 64 ? 18 : h < 90 ? 23 : 25);
+  let top = t + (main ? (small ? 19 : 23) : h < 64 ? 23 : 25);
   const bottom = Math.max(t + h - (main ? (h < 160 ? 16 : 14) : 5), top + 1);
   const extent = hi - lo;
   if (main) {
@@ -228,26 +236,34 @@ export function sceneGeometry(
   range: Range,
   width: number,
   height: number,
+  enlarged?: Subplot | null,
 ) {
+  const solo = enlarged && scene.panes.includes(enlarged) ? enlarged : null;
+  const panes = solo ? [solo] : scene.panes;
   const small = width < 560,
-    n = scene.panes.length;
+    n = panes.length;
   // Reserve the plot area first. Five short indicator panes on a wide
   // screen should not compress the price series into a narrow strip.
   const desktop = width >= 820;
-  const minMain = scene.fit
-    ? desktop
-      ? 222
-      : small
-        ? 132
-        : 170
-    : Math.max(375, height * 0.84);
-  const minEach = scene.fit
-    ? desktop && height < 510
-      ? 40
-      : desktop
-        ? 46
-        : 58
-    : 155;
+  const minMain =
+    scene.fit || solo
+      ? desktop
+        ? 222
+        : small
+          ? 132
+          : 170
+      : Math.max(375, height * 0.84);
+  const minEach = solo
+    ? 150
+    : scene.fit
+      ? desktop && n <= 4
+        ? 58
+        : desktop && height < 510
+          ? 40
+          : desktop
+            ? 46
+            : 58
+      : 155;
   const H = Math.ceil(Math.max(height, minMain + n * minEach + 24)),
     chartH = H - 24;
   const proportion = desktop
@@ -255,7 +271,11 @@ export function sceneGeometry(
     : [1, 0.73, 0.59, 0.49, 0.43, 0.4];
   const mainH = n
     ? Math.round(
-        clamp(chartH * (proportion[n] ?? 0.55), minMain, chartH - minEach * n),
+        clamp(
+          chartH * (solo ? 0.55 : (proportion[n] ?? 0.55)),
+          minMain,
+          chartH - minEach * n,
+        ),
       )
     : chartH;
   const paneH = (chartH - mainH) / (n || 1);
@@ -296,7 +316,7 @@ export function sceneGeometry(
       ? Math.max(...rows.map((b) => b.high).filter(finite))
       : undefined,
   );
-  const scales = scene.panes.map((pane, i) => {
+  const scales = panes.map((pane, i) => {
     const values = rows.flatMap((b) => {
       switch (pane) {
         case "volume":
