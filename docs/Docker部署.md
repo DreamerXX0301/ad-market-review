@@ -1,5 +1,7 @@
 # Docker部署
 
+> **安装示例使用 v0.1.30（schema47）。** 安装时只用已发布的配套附件，或从对应源码标签取得同版模板。当前工作树的 `deploy/docker-compose.yml` 是[未发布候选](../CHANGELOG.md#未发布)的独立发行模板，默认标签只标明开发目标。发布前不能据此拉取镜像。源码开发、镜像发布和部署是三个独立步骤，修改版本默认值不会触发发布或更新现有实例。
+
 本文对应冒险的梦想家 v0.1.30。镜像发行目标为 `ghcr.io/dreamerxx0301/ad-market-review:v0.1.30`，覆盖 Linux amd64 和 arm64。确认本版发行后，在配套 `release-image.json` 核对完整源码 SHA、镜像摘要及平台检查记录。[源码标签](https://github.com/DreamerXX0301/ad-market-review/tags) · [发行附件](https://github.com/DreamerXX0301/ad-market-review/releases) · [镜像发行工作流](https://github.com/DreamerXX0301/ad-market-review/actions/workflows/publish-image.yml)
 
 本镜像提供完整自建工作台，包括数据源配置、行情初始化与增量、自动采集计划、策略和 AI 助手。线上公开站点在部署入口关闭数据源模块与接口，使用已发布行情供浏览。下载完整镜像后，可在自己的实例配置数据源。
@@ -82,11 +84,17 @@ docker compose config
 
 ## 公开站点与联系作者
 
+### 未发布候选的更新提示
+
+以下提示适用于 schema61 的开发候选，应用版本号仍为 `0.2.0`。
+
 盘后更新期间，已有内容的公开页默认用提示条显示状态，可继续查看已加载内容。首次进入时若尚无内容，核实更新锁后会显示提示窗口。点「关闭」或按 Esc 收起，点「查看状态」重新打开。同一轮后台轮询不会反复弹窗。收起后仍等待维护方确认结果，服务端放行后在原页重读受阻内容。访客无法通过收起提示解锁或停止任务。
 
 公开网关应放行不带参数的增量状态查询与受工作台锁保护的任务活动读取，禁止缓存这两类响应。按任务编号查询进度及确认结果仍由维护方处理。
 
-v0.2.0 起可使用同一份正式构建。完整自建版默认开放数据源配置。公开站点将 `deploy/compose.hosted.yaml` 作为最后一份 Compose 文件，设置 `SHIXU_AUTHOR_QR_FILE` 指向服务器上单独保管的微信二维码 JPG 绝对路径。文件须存在，容器用户 10001 须可读。该配置只给 API 设置 `SHIXU_HOSTED=1`，并将图片只读挂载到 `/app/frontend/dist/author-wechat.jpg`。密钥、二维码和用户数据均不进入发行包或镜像。只需二维码的自建版可单独使用该文件挂载，省略公开站点开关。
+### v0.2.0 基线的配置方式
+
+v0.2.0 基线（`21557b5`，schema60）支持自建版与公开站点共用一次源码构建。完整自建版默认开放数据源配置。公开站点将[站点配置](../deploy/compose.hosted.yaml)作为最后一份 Compose 文件，设置 `SHIXU_AUTHOR_QR_FILE` 指向单独保管的微信二维码 JPG。文件须存在，容器用户 10001 须可读。该配置只给 API 设置 `SHIXU_HOSTED=1`，并以只读方式挂载图片。密钥、二维码和用户数据均不进入发行包或镜像。只需二维码的自建版可单独使用该文件挂载，省略公开站点开关。
 
 在已指定发行镜像摘要、端口与原实例配置的环境中先验证合并结果。实际切换沿用[独立升级流程](版本升级与回滚.md)，并在后续命令中保留两份配置。
 
@@ -100,7 +108,7 @@ docker compose -f deploy/compose.release.yaml -f deploy/compose.hosted.yaml conf
 
 `.github/workflows/publish-image.yml` 只接受人工 `workflow_dispatch`，限定本仓库 `master`，并要求确认上传。workflow 必须先合入默认分支；版本源码标签及配套Release附件也应绑定同一审核提交，已公开的源码与Release附件可匿名下载；发行写入仍由有权限的维护者执行。[手动事件的默认分支要求](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#workflow_dispatch)
 
-本次选定 `0.1.30`。发行前确认 Git 源码标签与镜像标签均未占用，核对根 `VERSION`、前后端版本与锁文件、运行版本、Docker/Compose 默认版本、workflow 输入默认值及安装文档，并运行 `python3 scripts/export_schema.py --check` 核对 schema47 导出。在 `master` 审定完整提交后，以该提交的版本触发发行。
+下方示例沿用 v0.1.30 的发行流程，配套数据库为 schema47。发行前确认 Git 源码标签和镜像标签均未占用，核对目标提交的 `VERSION`、前后端版本与锁文件、运行版本、Docker 和 Compose 默认版本、工作流输入默认值及安装文档。运行 `python3 scripts/export_schema.py --check` 核对该提交的数据库结构。只在 `master` 审定完整提交并明确决定发布后，才使用该提交的版本触发发行。
 
 ```bash
 gh workflow run publish-image.yml --repo DreamerXX0301/ad-market-review --ref master -f version="$(cat VERSION)" -F confirm=true
