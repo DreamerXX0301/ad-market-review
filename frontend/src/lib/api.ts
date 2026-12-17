@@ -1073,4 +1073,25 @@ export function useApi<T = any>(path: string | null, deps: unknown[] = []) {
 }
 export const list = (value: any): Row[] =>
   Array.isArray(value) ? value : Array.isArray(value?.items) ? value.items : [];
-export const requestKey = () => crypto.randomUUID();
+// Some browsers expose getRandomValues but not randomUUID outside a secure
+// context. Keep UUID v4's version and variant bits and all 122 random bits.
+export const requestKey = () => {
+  try {
+    const source = globalThis.crypto;
+    if (typeof source?.randomUUID === "function") return source.randomUUID();
+    if (typeof source?.getRandomValues === "function") {
+      const bytes = source.getRandomValues(new Uint8Array(16));
+      bytes[6] = (bytes[6] & 0x0f) | 0x40;
+      bytes[8] = (bytes[8] & 0x3f) | 0x80;
+      const hex = Array.from(bytes, (n) =>
+        n.toString(16).padStart(2, "0"),
+      ).join("");
+      return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+    }
+  } catch {
+    // A browser can expose Web Crypto but deny its use. Fail closed.
+  }
+  throw new Error(
+    "当前浏览器无法生成安全随机标识，请使用支持安全随机数的浏览器重试。",
+  );
+};

@@ -53,6 +53,7 @@ const conversation = { session: old, messages, config_matches: true };
 const other = { ...old, session_id: "other", title: "另一段测试对话" };
 const reads = [];
 let stream = {};
+let nextKey = () => "fixture";
 const sent = [];
 const noop = () => {};
 let cursor, hooks, effects;
@@ -85,7 +86,7 @@ const { default: Workspace } = await compile("./AIWorkspace.tsx", {
   },
   "../../lib/api": {
     usePageActive: () => false,
-    requestKey: () => "fixture",
+    requestKey: () => nextKey(),
     useApi(path) {
       const data = !path
         ? null
@@ -288,9 +289,23 @@ assert.equal(
   "stale continuation is never converted to a normal send",
 );
 breakPoint.can_continue = true;
+const beforeReads = reads.length;
+nextKey = () => {
+  throw new Error("无法生成安全随机标识");
+};
+await desk().send();
+assert.equal(reads.length, beforeReads);
+assert.equal(sent.length, before);
+assert.equal(desk().submitting, false);
+assert.equal(desk().pending, false);
+assert.equal(desk().continuationId, breakPoint.message_id);
+assert.equal(desk().text, "保留已经写下的要求");
+assert.match(desk().error, /安全随机标识/);
+nextKey = () => "fixture-recovered";
 const ready = desk();
 await Promise.all([ready.send(), ready.send()]);
 assert.equal(sent.length, before + 1);
+assert.equal(sent.at(-1).body.request_key, "fixture-recovered");
 assert.equal(sent.at(-1).body.continue_from_message_id, breakPoint.message_id);
 assert.ok(!("review_forecast" in sent.at(-1).body));
 stream = { finished: true, terminalState: "completed", text: "片段" };

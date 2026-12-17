@@ -17,7 +17,16 @@ const compile = async (path) =>
     },
   ).outputText;
 const helperUrl = encode(await compile("./aiState.ts"));
-const attachmentUrl = encode(await compile("./aiAttachments.ts"));
+const attachmentUrl = encode(
+  (await compile("./aiAttachments.ts")).replace(
+    '"../../lib/api"',
+    JSON.stringify(
+      encode(
+        'export function requestKey(){throw Error("render must not allocate IDs")}',
+      ),
+    ),
+  ),
+);
 const {
   aiModelSetupGuide,
   aiReason,
@@ -474,6 +483,9 @@ for (const [name, url] of Object.entries({
   "../../components/UI": encode("export const Loading=()=>null;"),
   "./aiChatLocation": locationUrl,
   "./aiNavigation": encode(await compile("./aiNavigation.ts")),
+  "./useAIIdentifier": encode(
+    'export const useAIIdentifier=()=>()=>{throw Error("render must not start a launch")}',
+  ),
 }))
   entry = entry.replaceAll(
     'from "' + name + '"',

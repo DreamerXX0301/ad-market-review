@@ -397,9 +397,9 @@ function useProviders() {
     setBusy(provider.provider_id);
     setError("");
     const signature = `${provider.provider_id}:${provider.config_revision}`;
-    if (verificationAttempt.current?.signature !== signature)
-      verificationAttempt.current = { signature, key: requestKey() };
     try {
+      if (verificationAttempt.current?.signature !== signature)
+        verificationAttempt.current = { signature, key: requestKey() };
       const response = await aiWrite<{ task_id: string }>(
         `/providers/${provider.provider_id}/verify`,
         {
