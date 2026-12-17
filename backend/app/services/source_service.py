@@ -11,7 +11,8 @@ from app.adapters.providers import ProviderClient, ProviderError, provider_conne
 from app.adapters.source_catalog import CAPABILITIES, CATALOG, account_probes, free_source, probe_plan
 
 _PROBE_AUTHORIZATION = 'market-probe-authorization-v1:'
-_MAX_REVISION = 2**53 - 1  # Serializable as a safe integer by both clients.
+_MISSING_AUTHORIZATION = object()
+_MAX_REVISION = 2**53 - 1  # Reserved for a permanently closed grant, also in scripts/restore.py.
 
 
 def _valid_revision(value):
@@ -19,30 +20,41 @@ def _valid_revision(value):
 
 
 def _authorization(saved, credential_revision):
-    # A missing setting includes upgrades. Neither an old tier nor an allowed
-    # capability probe is consent to consume a possibly metered account.
-    if not isinstance(saved, dict) or not _valid_revision(saved.get('revision')) or not saved['revision']:
+    # Only a missing row is a fresh installation. Treating a damaged or
+    # overflowing counter as zero would make old consent requests valid again.
+    if saved is _MISSING_AUTHORIZATION:
         return {'authorized': False, 'revision': 0}
-    authorized = (set(saved) == {'revision', 'authorized', 'credential_revision'}
-                  and saved.get('authorized') is True and isinstance(credential_revision, str)
-                  and saved.get('credential_revision') == credential_revision)
+    if (not isinstance(saved, dict) or set(saved) != {'revision', 'authorized', 'credential_revision'}
+            or type(saved['authorized']) is not bool
+            or (saved['authorized'] and not isinstance(saved['credential_revision'], str))
+            or type(saved['revision']) is not int or not 0 < saved['revision'] < _MAX_REVISION):
+        return {'authorized': False, 'revision': _MAX_REVISION}
+    authorized = saved['authorized'] and saved['credential_revision'] == credential_revision
     return {'authorized': authorized, 'revision': saved['revision']}
 
 
 def _read_authorization(connection, identifier, credential_revision):
     row = connection.execute('SELECT value_json FROM platform_setting WHERE key=?',
                              (_PROBE_AUTHORIZATION + identifier,)).fetchone()
-    return _authorization(json.loads(row[0]) if row else None, credential_revision)
+    return _authorization(json.loads(row[0]) if row else _MISSING_AUTHORIZATION, credential_revision)
 
 
 def _write_authorization(connection, identifier, authorized, expected_revision=None):
     credential_revision = _credential_revision(connection, identifier)
-    if authorized and not isinstance(credential_revision, str):
-        raise HTTPException(409, '凭据版本无法核验，请重新配置来源')
+    if not isinstance(credential_revision, str):
+        if authorized:
+            raise HTTPException(409, '凭据版本无法核验，请重新配置来源')
+        # A revocation needs no Key binding. Do not copy arbitrary legacy JSON.
+        credential_revision = None
     current = _read_authorization(connection, identifier, credential_revision)
     if expected_revision is not None and current['revision'] != expected_revision:
         raise HTTPException(409, '账号验证授权已变化，请刷新后重试')
-    updated = {'authorized': authorized, 'revision': current['revision'] + 1}
+    # Every grant must leave a safe integer available for revocation.
+    # Repeated revocations at the terminal revision can only keep it closed.
+    if authorized and current['revision'] >= _MAX_REVISION - 1:
+        raise HTTPException(409, '账号验证授权修订已用尽或无法核验，不能再次开启')
+    revision = current['revision'] + 1 if current['revision'] < _MAX_REVISION else _MAX_REVISION
+    updated = {'authorized': authorized, 'revision': revision}
     connection.execute('''INSERT INTO platform_setting(key,value_json,updated_at_ms) VALUES(?,?,?)
         ON CONFLICT(key) DO UPDATE SET value_json=excluded.value_json,updated_at_ms=excluded.updated_at_ms''',
         (_PROBE_AUTHORIZATION + identifier, dumps({**updated, 'credential_revision': credential_revision}), now_ms()))
@@ -68,7 +80,8 @@ def _require_authorization(connection, identifier, expected_revision):
     current = _read_authorization(connection, identifier, _credential_revision(connection, identifier))
     if not _valid_revision(expected_revision):
         raise HTTPException(403, '此账号验证可能计费，请先单独授权手动验证')
-    if current['revision'] != expected_revision or not configured(connection, identifier):
+    if (current['revision'] == _MAX_REVISION or current['revision'] != expected_revision
+            or not configured(connection, identifier)):
         raise HTTPException(409, '来源配置或账号验证授权已变化，请刷新后重试')
     if not current['authorized']:
         raise HTTPException(403, '此账号验证可能计费，请先单独授权手动验证')
@@ -166,7 +179,7 @@ def list_sources(*, include_supplement=True):
                       else evidence.get("reason") if probe else "适配器支持，等待此账号单项核验")
             capabilities.append({"key": key, "name": name, "status": state, "reason": reason, "checked_at":probe['probed_at_ms'] if probe else None, "account_access":probe['account_access'] if probe else None, "sample":evidence.get('sample')})
         configured = not meta['requires_key'] or vault.exists(_credential_name(identifier, profile))
-        authorization = (_authorization(settings.get(_PROBE_AUTHORIZATION + identifier),
+        authorization = (_authorization(settings.get(_PROBE_AUTHORIZATION + identifier, _MISSING_AUTHORIZATION),
                                         revisions.get(identifier, 'legacy')) if account_probes(identifier) else None)
         # Pricing labels describe the source, never user-declared permissions.
         # Legacy source-tier settings are preserved but no longer presented as

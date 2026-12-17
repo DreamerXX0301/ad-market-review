@@ -171,6 +171,7 @@ for (const layout of ["desk", "classic"]) {
     null,
     { authorized: "true", revision: 3 },
     { authorized: true, revision: 0 },
+    { authorized: true, revision: Number.MAX_SAFE_INTEGER },
     { authorized: true, revision: 2 ** 53 },
   ]) {
     const unknown = render({ ...saved, probe_authorization: value });
@@ -217,6 +218,40 @@ for (const layout of ["desk", "classic"]) {
   const unclassified = render({ ...authorized, billing_mode: "unrecognized" });
   assert.equal(unclassified.toggle, undefined);
   assert.equal(unclassified.verify.disabled, true);
+
+  const limit = Number.MAX_SAFE_INTEGER;
+  const atRevision = (authorized, revision) =>
+    render({
+      ...saved,
+      probe_authorization: { authorized, revision },
+    });
+  calls.length = 0;
+  for (const revision of [limit - 1, limit]) {
+    const exhausted = atRevision(false, revision);
+    assert.match(exhausted.html, /授权修订已用尽或无法核验/);
+    assert.equal(exhausted.toggle.disabled, true);
+    assert.equal(exhausted.verify.disabled, true);
+    await exhausted.toggle.onClick();
+    await exhausted.verify.onClick();
+  }
+  assert.deepEqual(calls, []);
+  fixture.response = { authorized: true, revision: limit - 1 };
+  await atRevision(false, limit - 2).toggle.onClick();
+  const finalGrant = atRevision(true, limit - 1);
+  assert.equal(finalGrant.toggle.disabled, false);
+  fixture.response = { authorized: false, revision: limit };
+  await finalGrant.toggle.onClick();
+  assert.deepEqual(
+    calls.map(([, body]) => body),
+    [
+      { authorized: true, expected_revision: limit - 2 },
+      { authorized: false, expected_revision: limit - 1 },
+    ],
+  );
+  assert.deepEqual(toasts.slice(4), [
+    "已允许手动验证，尚未请求行情。",
+    "已关闭账号验证授权。",
+  ]);
 }
 delete globalThis.document;
 delete globalThis.__marketFixture;
