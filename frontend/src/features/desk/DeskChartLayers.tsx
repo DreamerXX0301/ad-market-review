@@ -68,7 +68,7 @@ export default function DeskChartLayers({
 }: {
   layers: DeskChartLayer[];
   onAll: (visible: boolean) => void;
-  events: () => void;
+  events?: () => void;
   indicators: () => void;
 }) {
   const visible = layers.filter((layer) => layer.visible).length;
@@ -130,17 +130,23 @@ export default function DeskChartLayers({
               </button>
             ))}
           </div>
-          <p>显示设置仅作用于本图。已保存的划线、事件依据和提醒保持原样。</p>
+          <p>
+            {events
+              ? "显示设置仅作用于本图。已保存的划线、事件依据和提醒保持原样。"
+              : "显隐仅影响当前板块图。穿线记录可在「趋势」中核对。"}
+          </p>
         </>
       ) : (
         <p>当前图没有可核验的标注。</p>
       )}
-      <Destination
-        icon={History}
-        title="事件与标记"
-        note="日线事件、入池、自选和历史策略锚点"
-        action={events}
-      />
+      {events && (
+        <Destination
+          icon={History}
+          title="事件与标记"
+          note="日线事件、入池、自选和历史策略锚点"
+          action={events}
+        />
+      )}
       <Destination
         icon={Activity}
         title="指标与背离"

@@ -1,25 +1,14 @@
 import assert from "node:assert/strict";
-import fs from "node:fs/promises";
-import ts from "typescript";
-
-const source = await fs.readFile(
-  new URL("./sectorChartPresentation.ts", import.meta.url),
-  "utf8",
-);
-const compiled = ts.transpileModule(source, {
-  compilerOptions: {
-    module: ts.ModuleKind.ES2022,
-    target: ts.ScriptTarget.ES2022,
-  },
-}).outputText;
+import { loadStudio } from "../desk/studioTestUtils.mjs";
 const {
   sectorChartTarget: target,
   sectorChartRequest: request,
+  sectorChartIssue: issue,
+  sectorTrackingDay: dayFor,
+  sectorCoverage: coverage,
   sectorTaskMatches: matches,
   sectorTaskProgress: progress,
-} = await import(
-  "data:text/javascript;base64," + Buffer.from(compiled).toString("base64")
-);
+} = await loadStudio("../market/sectorChartPresentation.ts");
 const date = "2026-10-20",
   code = "881101.TI";
 const industry = { topic_code: code, name: "半导体", kind: "industry" };
@@ -72,6 +61,119 @@ assert.equal(
 );
 assert.equal(request("BK0001", date), null);
 assert.equal(request(code, "yesterday"), null);
+assert.equal(request(code, "2026-02-31"), null);
+const prior = "2026-10-19";
+const round = { valuation_date: date, end_business_date: prior };
+assert.equal(dayFor({}, date), date);
+assert.equal(dayFor({ valuation_date: prior }, date), prior);
+assert.equal(dayFor(round, date), prior);
+assert.equal(
+  dayFor({ ...round, event_id: "notice", business_date: "2026-10-15" }, date),
+  "2026-10-15",
+);
+assert.equal(
+  dayFor({ ...round, event_id: "notice" }, date),
+  "",
+  "an unverified trigger must not use the current day",
+);
+assert.equal(dayFor({ valuation_date: "2026-13-02" }, date), "");
+const bar = {
+  date,
+  open: 105,
+  low: 100,
+  high: 110,
+  close: 103,
+  volume: null,
+  amount: null,
+};
+const plot = {
+  instrument: { kind: "index", instrument_id: code, thscode: code },
+  topic_code: code,
+  as_of: date,
+  period: "D",
+  snapshot_id: "one",
+  price_basis: "none",
+  price_unit: "点",
+  available: true,
+  bars: [{ ...bar, date: "2026-10-16" }, bar],
+  coverage: {
+    requested_start: "2026-10-15",
+    requested_end: date,
+    start: "2026-10-16",
+    end: date,
+    missing_count: 2,
+    missing_dates: ["2026-10-15", prior],
+    amount_unknown_count: 2,
+    volume_unknown_count: 2,
+  },
+  members_available: false,
+};
+const check = (changes) => issue({ ...plot, ...changes }, code, date, "D");
+assert.equal(check({}), "");
+assert.equal(
+  issue(
+    {
+      ...plot,
+      period: "W",
+      coverage: { ...plot.coverage, start: "2026-10-15" },
+    },
+    code,
+    date,
+    "W",
+  ),
+  "",
+  "daily coverage may start before the first weekly close",
+);
+assert.equal(check({ available: false, bars: [], coverage: {} }), "");
+assert.equal(
+  check({ cache_as_of: "2026-10-22", projected_from_later_cache: true }),
+  "",
+);
+for (const changes of [
+  { instrument: { ...plot.instrument, kind: "stock" } },
+  { instrument: { ...plot.instrument, thscode: "881102.TI" } },
+  { instrument: { ...plot.instrument, instrument_id: "881102.TI" } },
+  { instrument: { ...plot.instrument, code: "881102" } },
+  { instrument: { ...plot.instrument, exchange: "SH" } },
+  { topic_code: "881102.TI" },
+  { cache_source_request: { topic_code: "881102.TI" } },
+  {
+    coverage: { ...plot.coverage, source_request: { topic_code: "881102.TI" } },
+  },
+  { as_of: prior },
+  { period: "W" },
+  { snapshot_id: " " },
+  { snapshot_id: null },
+  { price_basis: "forward_event_affine" },
+  { requested_price_basis: "forward" },
+  { price_unit: "元" },
+  { amount_unit: "shares" },
+  { coverage: { ...plot.coverage, requested_start: prior } },
+  { coverage: { ...plot.coverage, requested_end: prior } },
+  { coverage: { ...plot.coverage, start: prior } },
+  { coverage: { ...plot.coverage, start: "2026-10-14" } },
+  { coverage: { ...plot.coverage, end: prior } },
+  { cache_as_of: prior },
+  { cache_as_of: "2026-10-21" },
+  { bars: [] },
+  { bars: [bar, bar] },
+  { bars: [bar, { ...bar, date: "2026-10-21" }] },
+  { bars: [{ ...bar, date: prior }, { ...bar, date: "2026-10-16" }, bar] },
+  { bars: [{ ...bar, price_basis: "forward_event_affine" }] },
+  { bars: [{ ...bar, thscode: "881102.TI" }] },
+  { bars: [{ ...bar, instrument_id: "881102.TI" }] },
+  { bars: [{ ...bar, close: 0 }] },
+  { bars: [{ ...bar, low: 106 }] },
+  { bars: [null] },
+  { available: false },
+])
+  assert.ok(check(changes), JSON.stringify(changes));
+assert.match(
+  check({ bars: [{ ...bar, date: prior }], coverage: { end: prior } }),
+  /不能用 2026-10-19 的点位代替/,
+);
+assert.deepEqual(coverage(plot).dates, ["2026-10-15", prior]);
+assert.equal(coverage({ coverage: { missing_count: -1 } }).missing, null);
 const task = {
   job_id: "fixture-task",
   status: "queued",
@@ -79,8 +181,11 @@ const task = {
   parameters: { operation: "sector_chart", topic_code: code, as_of: date },
 };
 assert.equal(matches(task, code, date), true);
+assert.equal(matches(task, code, date, task.job_id), true);
+assert.equal(matches(task, code, date, "another-task"), false);
 for (const invalid of [
   null,
+  { ...task, job_id: " " },
   { ...task, target_date: "2026-10-19" },
   { ...task, parameters: { ...task.parameters, topic_code: "885431.TI" } },
   { ...task, parameters: { ...task.parameters, as_of: "2026-10-19" } },

@@ -2,7 +2,7 @@ import { inDesk } from "../desk/navigation";
 import { DeskSectorTracking } from "../desk/DeskTracking";
 import { useTrackingEventsQuery } from "../desk/trackData";
 import { makeFuzzyMatcher } from "../../lib/fuzzySearch";
-import { useEffect, useRef, useState } from "react";
+import { useContext, useEffect, useRef, useState } from "react";
 import { RefreshCw, Settings2, Trash2, Users } from "lucide-react";
 import { list, post, requestKey, useApi } from "../../lib/api";
 import type { Row } from "../../lib/api";
@@ -21,6 +21,11 @@ import {
   Warning,
 } from "../../components/UI";
 import SectorChartDialog from "../market/SectorChartDialog";
+import { ChartMarketDatesContext } from "../../components/MarketDatePicker";
+import {
+  sectorChartRequest,
+  sectorTrackingDay,
+} from "../market/sectorChartPresentation";
 import SectorEvidence from "./SectorEvidence";
 import SectorMembersDialog from "./SectorMembersDialog";
 import type { SectorMemberStockCallback } from "./SectorMembersDialog";
@@ -72,7 +77,10 @@ function useSectorTracking({
           : null
         : `/sector-tracking-events?event_type=alert&limit=500${strategyId ? `&strategy_id=${encodeURIComponent(strategyId)}` : ""}`,
     );
-  const date = result.data?.business_date || "",
+  const date =
+      result.data?.business_date ||
+      (tab === "alerts" && events.data?.business_date) ||
+      "",
     chosenStrategy = list(strategies.data).find(
       (strategy) => strategy.strategy_id === strategyId,
     ),
@@ -103,6 +111,17 @@ function useSectorTracking({
     strategyId || kind !== "all" || query || (tab === "tracking" && triggered),
   );
   const toast = useToast();
+  function chartDay(row: Row) {
+    const day = sectorTrackingDay(row, date);
+    return sectorChartRequest(row.topic_code, day) ? day : "";
+  }
+  function canViewMembers(row: Row) {
+    return Boolean(row.round_id && date && sectorTrackingDay(row, date));
+  }
+  function openChart(row: Row) {
+    const day = chartDay(row);
+    if (day) setChart({ ...row, date: day });
+  }
   function refresh() {
     result.reload();
     events.reload();
@@ -170,6 +189,9 @@ function useSectorTracking({
     setMembers,
     chart,
     setChart,
+    chartDay,
+    openChart,
+    canViewMembers,
     policy,
     setPolicy,
     defaultPolicy,
@@ -202,6 +224,7 @@ export default function SectorTracking(
   props: Parameters<typeof useSectorTracking>[0],
 ) {
   const model = useSectorTracking(props);
+  const publishedDates = useContext(ChartMarketDatesContext);
   const {
     onStock,
     strategies,
@@ -220,6 +243,9 @@ export default function SectorTracking(
     setMembers,
     chart,
     setChart,
+    chartDay,
+    openChart,
+    canViewMembers,
     policy,
     setPolicy,
     defaultPolicy,
@@ -243,12 +269,20 @@ export default function SectorTracking(
     closeRemove,
     removeRound,
   } = model;
+  const membersDay = members ? sectorTrackingDay(members, date) : "";
   const dialogs = (
     <>
       {members && (
         <SectorMembersDialog
           round={members}
-          date={date}
+          date={membersDay}
+          businessDate={date}
+          publishedDates={publishedDates}
+          initialScope={
+            members.event_id || members.end_business_date || membersDay !== date
+              ? "historical"
+              : "latest"
+          }
           onClose={() => setMembers(null)}
           onStock={onStock}
         />
@@ -468,8 +502,13 @@ export default function SectorTracking(
                 render: (_, row) => (
                   <button
                     className="table-link sector-asset-name"
-                    disabled={!date || !row.topic_code}
-                    onClick={() => setChart({ ...row, date })}
+                    disabled={!chartDay(row)}
+                    title={
+                      chartDay(row)
+                        ? "查看板块K线 · " + chartDay(row)
+                        : "板块来源代码或观察日待核验"
+                    }
+                    onClick={() => openChart(row)}
                   >
                     <strong>{row.name}</strong>
                     <small>
@@ -575,32 +614,35 @@ export default function SectorTracking(
                   <div className="button-group">
                     <button
                       className="btn small"
-                      disabled={!date || !row.round_id}
+                      disabled={!canViewMembers(row)}
                       onClick={() => setMembers(row)}
                     >
                       <Users size={12} />
                       成分股
                     </button>
-                    <button
-                      className="icon-btn"
-                      disabled={!row.round_id || !list(fields.data).length}
-                      title="设置板块提醒与结束条件"
-                      onClick={() => setPolicy(row)}
-                    >
-                      <Settings2 size={14} />
-                    </button>
-                    {row.status === "tracking" && (
-                      <button
-                        className="icon-btn danger-text"
-                        title="移除板块跟踪"
-                        onClick={() => {
-                          setRemove(row);
-                          setReason("");
-                          setRemoveError("");
-                        }}
-                      >
-                        <Trash2 size={14} />
-                      </button>
+                    {tab === "tracking" && row.status === "tracking" && (
+                      <>
+                        <button
+                          className="icon-btn"
+                          disabled={!row.round_id || !list(fields.data).length}
+                          title="设置板块提醒与结束条件"
+                          onClick={() => setPolicy(row)}
+                        >
+                          <Settings2 size={14} />
+                        </button>
+                        <button
+                          className="icon-btn danger-text"
+                          disabled={!row.round_id || !!busy}
+                          title="移除板块跟踪"
+                          onClick={() => {
+                            setRemove(row);
+                            setReason("");
+                            setRemoveError("");
+                          }}
+                        >
+                          <Trash2 size={14} />
+                        </button>
+                      </>
                     )}
                   </div>
                 ),

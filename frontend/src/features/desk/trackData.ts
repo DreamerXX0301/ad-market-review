@@ -109,6 +109,12 @@ export function initialOrder(view: View): Priority[] {
 }
 export function orderLabel(field: Key, view: View, sector: boolean) {
   if (view === "alerts" && field === "pct") return "触发日涨幅";
+  if (sector && field === "price")
+    return view === "alerts"
+      ? "触发日点位"
+      : view === "history"
+        ? "结束日点位"
+        : "最新点位";
   if (view === "alerts" && field === "price") return "触发日收盘";
   if (field === "price" && view === "history") return "结束时收盘";
   if (field === "entry" && view === "stocks") return "最近入池日期";

@@ -187,6 +187,7 @@ export function StudioMore({
   example,
   group,
   stock,
+  sector,
   actions,
   hasBars,
   replay,
@@ -196,6 +197,7 @@ export function StudioMore({
   example: () => void;
   group?: StudioGroup;
   stock: boolean;
+  sector?: boolean;
   actions?: StockActions;
   hasBars: boolean;
   replay: boolean;
@@ -204,6 +206,11 @@ export function StudioMore({
     <div className="desk-tool-stack">
       <strong>查看范围</strong>
       {zoom}
+      {sector && (
+        <p>
+          「恢复大图」展开各副图高度，短屏可在图内上下滚动。窗口全屏在标题栏切换。
+        </p>
+      )}
       <Destination
         icon={Crosshair}
         title="滑动读数示例"
@@ -211,12 +218,14 @@ export function StudioMore({
         action={example}
         disabled={!hasBars}
       />
-      <Destination
-        icon={List}
-        title="同组标的"
-        note={group ? "切换有图的标的" : "本次从单一标的打开"}
-        action={() => open("list")}
-      />
+      {(!sector || group) && (
+        <Destination
+          icon={List}
+          title="同组标的"
+          note={group ? "切换有图的标的" : "本次从单一标的打开"}
+          action={() => open("list")}
+        />
+      )}
       <Destination
         icon={Crosshair}
         title="本根行情"
@@ -224,12 +233,14 @@ export function StudioMore({
         action={() => open("quote")}
         disabled={!hasBars}
       />
-      <Destination
-        icon={History}
-        title="事件与标记"
-        note={stock ? "涨跌停、板型、策略与自选基准" : "本图历史事件与标记"}
-        action={() => open("event")}
-      />
+      {!sector && (
+        <Destination
+          icon={History}
+          title="事件与标记"
+          note={stock ? "涨跌停、板型、策略与自选基准" : "本图历史事件与标记"}
+          action={() => open("event")}
+        />
+      )}
       <Destination
         icon={Activity}
         title="指标与背离"
@@ -239,7 +250,11 @@ export function StudioMore({
       <Destination
         icon={CircleAlert}
         title="数据缺口"
-        note="查看预热断层、缺口和锚点"
+        note={
+          sector
+            ? "核对日行情窗口、缺报价日期和指标断层"
+            : "查看预热断层、缺口和锚点"
+        }
         action={() => open("gaps")}
       />
       {stock && !replay && (
@@ -356,6 +371,7 @@ export function StudioTrend({
   visible,
   show,
   groups,
+  groupItems,
   setGroup,
   old,
   toggleOld,
@@ -368,6 +384,7 @@ export function StudioTrend({
   visible: boolean;
   show: (on: boolean) => void;
   groups: Record<Group, boolean>;
+  groupItems?: Record<Group, string[]>;
   setGroup: (k: Group, on: boolean) => void;
   old: (i: number) => boolean;
   toggleOld: (i: number, on: boolean) => void;
@@ -379,26 +396,41 @@ export function StudioTrend({
     .map((t) => layers.find((l) => l.id === t.id))
     .filter((l): l is DeskChartLayer => !!l);
   const every = trend.events.every((_, i) => old(i));
+  const keys = Object.keys(trendGroups) as Group[];
+  const enabled = (key: Group) =>
+    trend.available && (!groupItems || groupItems[key].length > 0);
+  const pressed = (key: Group) =>
+    visible &&
+    groups[key] &&
+    (!groupItems ||
+      groupItems[key].some((id) =>
+        layers.some((layer) => layer.id === id && layer.visible),
+      ));
   return (
     <div className="desk-tool-stack">
       <StudioSwitch
         label="自动趋势线"
-        checked={visible}
+        checked={groupItems ? keys.some(pressed) : visible}
         onChange={show}
         note="主趋势、近期趋势与水平区"
-        disabled={!trend.available}
+        disabled={!keys.some(enabled)}
       />
       <strong>趋势图层</strong>
       <div className="studio-pills" role="group" aria-label="按组显示趋势图层">
-        {(Object.keys(trendGroups) as Group[]).map((key) => (
+        {keys.map((key) => (
           <button
             key={key}
             type="button"
-            aria-pressed={visible && groups[key]}
-            disabled={!trend.available}
+            aria-pressed={pressed(key)}
+            disabled={!enabled(key)}
+            title={
+              groupItems && !enabled(key)
+                ? "本窗口没有可核验的" + trendGroups[key]
+                : undefined
+            }
             onClick={() => {
-              show(true);
-              setGroup(key, !visible || !groups[key]);
+              if (!groupItems || !visible) show(true);
+              setGroup(key, !pressed(key));
             }}
           >
             {trendGroups[key]}
@@ -420,7 +452,9 @@ export function StudioTrend({
           {z.label} · {z.touches} 次触及 · {z.startDate} 至 {z.endDate}
         </p>
       ))}
-      {visible && groups.events ? (
+      {groupItems && !trend.events.length ? (
+        <p>该窗口没有可核验的穿线记录。</p>
+      ) : visible && groups.events ? (
         <>
           <div className="desk-tool-row">
             <strong>穿线记录 · {trend.events.length}</strong>
@@ -484,6 +518,7 @@ export function StudioTrend({
 }
 export function StudioVolume({
   value: v,
+  sector,
   profile,
   switchMode,
   lines,
@@ -492,6 +527,7 @@ export function StudioVolume({
   loading,
 }: {
   value: PriceVolumeView | null;
+  sector?: boolean;
   profile: PriceVolumeProfile;
   switchMode?: (v: PriceVolumeProfile) => void;
   lines: DeskChartLayer[];
@@ -632,7 +668,10 @@ export function StudioVolume({
             <p>{v.signal.reason || v.reason || "暂无完整判断依据"}</p>
             <div className="desk-tool-row">
               <span>参考收盘</span>
-              <strong>{num(v.referencePrice)}</strong>
+              <strong>
+                {num(v.referencePrice)}
+                {sector && v.referencePrice != null && " 点"}
+              </strong>
             </div>
             <div className="desk-tool-row">
               <span>ATR</span>
@@ -646,13 +685,17 @@ export function StudioVolume({
               </strong>
             </div>
             <div className="desk-tool-row">
-              <span>上期均量</span>
+              <span>{sector ? "前 20 期均量" : "上期均量"}</span>
               <strong>
                 {num(v.volume.mean)} {v.volume.unit}
               </strong>
             </div>
             <p>{v.notice || v.reason || "按最近完整周期读取。"}</p>
-            <p>参考位按本图计算。正式提醒核验使用事前已保存的基准。</p>
+            <p>
+              {sector
+                ? "参考位按板块指数点位计算，只用于本图观察。"
+                : "参考位按本图计算。正式提醒核验使用事前已保存的基准。"}
+            </p>
           </details>
         </>
       ) : (

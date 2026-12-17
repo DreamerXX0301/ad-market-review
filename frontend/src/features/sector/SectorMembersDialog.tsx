@@ -66,8 +66,9 @@ export default function SectorMembersDialog({
 }) {
   const identity = round || topic || {};
   const [scope, setScope] = useState(initialScope),
-    [asOf, setAsOf] = useState(date),
+    [historyDay, setHistoryDay] = useState(date),
     [query, setQuery] = useState("");
+  const asOf = scope === "latest" ? businessDate || date : historyDay;
   const result = useApi<Row>(
     sectorMembersEndpoint({
       roundId: round?.round_id,
@@ -92,10 +93,7 @@ export default function SectorMembersDialog({
           <Seg
             label="成员范围"
             value={scope}
-            onChange={(k) => {
-              setScope(k);
-              if (k === "latest") setAsOf(date);
-            }}
+            onChange={setScope}
             items={[
               ["latest", "最新成员"],
               ["historical", "指定日历史成员"],
@@ -109,7 +107,7 @@ export default function SectorMembersDialog({
               max={businessDate || date}
               allowedDates={publishedDates}
               value={asOf}
-              onChange={setAsOf}
+              onChange={setHistoryDay}
               disabled={scope === "latest"}
               help="历史成员仅按指定日留档读取，当前成员与历史归属独立。"
             />
@@ -187,7 +185,6 @@ export default function SectorMembersDialog({
               value={scope}
               onChange={(e) => {
                 setScope(e.target.value as "latest" | "historical");
-                if (e.target.value === "latest") setAsOf(businessDate || date);
               }}
             >
               <option value="latest">当前最新成分</option>
@@ -204,7 +201,7 @@ export default function SectorMembersDialog({
               allowedDates={publishedDates}
               disabled={scope === "latest"}
               value={asOf}
-              onChange={setAsOf}
+              onChange={setHistoryDay}
             />
           </label>
           <label className="member-dialog-field member-dialog-field-search">

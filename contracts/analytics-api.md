@@ -293,6 +293,9 @@ match接受latest、earliest、any。any仅投影整体result=true时已冻结�
 ## 板块 K 线与成员
 
 - `GET /market/sector-chart?topic_code=&date=&period=D|W|M` 返回通用 chart shape 加 `available/task/unavailable_reason`。已缓存且核验通过的板块行情支持 `automatic_trendlines`，按指定来源代码的指数点位计算，独立于历史成员可用性。周/月只使用完整可比的柱。未缓存时 bars 为空，读取不联网。
+- 板块看图弹窗按来源代码、观察日和所选周期持有一次读取结果。图表、工具、缓存状态和重试共用此结果。切换或刷新不沿用原日线响应，不附加个股复权和连续报价选项。较早请求即使后返回也不能覆盖新选择。独立午评图及冻结研究图保留各自的读取边界。
+- 展示前核对 `instrument.instrument_id/kind`、来源代码、`as_of`、`period`、非空 `snapshot_id` 与 `price_basis=none`。K 线须有序且处于计划窗口内，末根日期须等于观察日。较晚缓存须已按观察日截取并标明 `projected_from_later_cache`。错配只允许重新读取，不回退其他日期、标的或个股接口。未收完周月可以预览，区间测量端点只取已完成且覆盖完整的报价。
+- `coverage.requested_start/requested_end` 和 `coverage.start/end` 分别描述计划日行情窗口与实际日行情首尾。日、周、月共用该日行情覆盖，缺日及量额未知分别读取 `missing_count/missing_dates`、`volume_unknown_count`、`amount_unknown_count`，缺少统计时保留未知。指标预热另看 `indicator_gaps`。成员档案、个股事件和市场广度均不作为板块点位的前置条件。
 - `POST /market/sector-chart/jobs {topic_code,date?,request_key?}` 手动加载单板块；返回标准任务或 `{cache_hit:true}`，随后重读 GET。只加载该来源代码，不扫描全库。
 - 历史缓存须先复验原始全段与 SHA，再按目标日截断重算聚合和指标；不得从未来已聚合结果切片。板块是原始指数点位，不做个股复权/涨跌停标记。
 - 新手动盘后增量额外冻结 `sector_tail_request_policy_version=sector-tail-pacing-v2`，沿父任务传给板块增量子任务，并进入批次 `request_signature`；逐板来源窗口、身份、缓存签名与来源SHA不因节奏变化而改变。旧父/子任务缺省该字段，恢复、重试与后续创建子任务仍沿用旧节奏，不自动补版本。首次全库、单板块加载、主行情和盘面补充不启用该策略。

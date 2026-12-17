@@ -196,7 +196,7 @@ function Workspace({ model: m }: { model: TrackingModel }) {
   else tools.push(["members", "成员与日期", <Layers3 size={15} />]);
   tools.push(
     ["scope", "默认与本轮规则", <SlidersHorizontal size={15} />],
-    ["history", "结束与忽略", <History size={15} />],
+    ["history", isStock ? "结束与忽略" : "结束记录", <History size={15} />],
   );
   const { day: when, pick, index, chunk, change: move } = m.eventPages;
   const from = index * chunk;
@@ -545,8 +545,10 @@ function Workspace({ model: m }: { model: TrackingModel }) {
             <div className="padx pb stack">
               <p className="sub">
                 {m.strategyId ? strategyName || "所选策略" : "全部策略"} ·{" "}
-                {isStock ? "个股" : "板块"}。入池当日为第 0
-                日，停牌按市场交易日计时。
+                {isStock ? "个股" : "板块"}。入池当日为第 0 日，
+                {isStock
+                  ? "停牌按市场交易日计时。"
+                  : "按市场交易日计时，点位按板块自身核验。"}
               </p>
               <div className="elastic">
                 <button

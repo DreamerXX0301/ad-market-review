@@ -1,3 +1,5 @@
+import { isCalendarDate } from "../../components/marketDate";
+
 type Entry = Record<string, any>;
 export type SectorChartSelection = {
   topicCode: string;
@@ -64,26 +66,157 @@ export function sectorChartTarget(row: Entry, candidates: Entry[] = []) {
   };
 }
 
-export function sectorChartRequest(topicCode: string, date: string) {
-  if (!validCode(topicCode) || !/^\d{4}-\d{2}-\d{2}$/.test(date)) return null;
-  return (
-    "/market/sector-chart?" +
-    new URLSearchParams({ topic_code: topicCode, date })
-  );
+export function sectorChartRequest(
+  topicCode: string,
+  date: string,
+  period?: "D" | "W" | "M",
+) {
+  if (!validCode(topicCode) || !validDay(date)) return null;
+  const query = new URLSearchParams({ topic_code: topicCode, date });
+  if (period) query.set("period", period);
+  return "/market/sector-chart?" + query;
+}
+
+function validDay(value: unknown): value is string {
+  return typeof value === "string" && isCalendarDate(value);
+}
+
+/** An alert belongs to the event day even when the joined round is newer. */
+export function sectorTrackingDay(row: Entry, businessDay: string) {
+  const value = row.event_id
+    ? row.business_date
+    : row.end_business_date || row.valuation_date || businessDay;
+  return validDay(value) ? value : "";
+}
+
+/** The worker requires a quote on the observation day. Interior gaps and
+ * unavailable member archives do not invalidate a verified index series. */
+export function sectorChartIssue(
+  data: Entry | null,
+  code: string,
+  date: string,
+  period: "D" | "W" | "M",
+) {
+  if (!validCode(code) || !validDay(date)) return "板块来源代码或观察日无效。";
+  if (!data) return "";
+  const instrument = data.instrument;
+  const [numericCode, exchange] = code.split(".");
+  if (
+    instrument?.instrument_id !== code ||
+    instrument.kind !== "index" ||
+    (instrument.code != null && instrument.code !== numericCode) ||
+    (instrument.exchange != null && instrument.exchange !== exchange) ||
+    [
+      instrument.topic_code,
+      instrument.thscode,
+      data.topic_code,
+      data.cache_source_request?.topic_code,
+      data.coverage?.source_request?.topic_code,
+    ].some((value) => value != null && value !== code) ||
+    data.as_of !== date ||
+    data.period !== period ||
+    data.price_basis !== "none" ||
+    (data.requested_price_basis != null &&
+      data.requested_price_basis !== "none") ||
+    (data.price_unit != null && data.price_unit !== "点") ||
+    (data.amount_unit != null && data.amount_unit !== "CNY") ||
+    typeof data.snapshot_id !== "string" ||
+    !data.snapshot_id.trim() ||
+    !Array.isArray(data.bars)
+  )
+    return "板块、日期、周期、原始点位或行情版本未通过核验，请刷新缓存状态。";
+  if (data.available === false && !data.bars.length) return "";
+  const {
+    requested_start: start,
+    requested_end: end,
+    start: observed,
+  } = data.coverage || {};
+  if (
+    data.available !== true ||
+    !data.bars.length ||
+    (start != null && !validDay(start)) ||
+    (end != null && end !== date) ||
+    (observed != null &&
+      (!validDay(observed) ||
+        (start && observed < start) ||
+        observed > data.bars[0]?.date ||
+        (period === "D" && observed !== data.bars[0]?.date))) ||
+    (data.coverage?.end != null &&
+      data.coverage.end !== data.bars.at(-1)?.date) ||
+    (data.cache_as_of != null &&
+      (!validDay(data.cache_as_of) ||
+        data.cache_as_of < date ||
+        (data.cache_as_of > date &&
+          data.projected_from_later_cache !== true))) ||
+    data.bars.some(
+      (bar: Entry, i: number) =>
+        !validDay(bar?.date) ||
+        bar.date > date ||
+        (start && bar.date < start) ||
+        (i > 0 && bar.date <= data.bars[i - 1].date) ||
+        (bar.instrument_id != null && bar.instrument_id !== code) ||
+        (bar.topic_code != null && bar.topic_code !== code) ||
+        (bar.thscode != null && bar.thscode !== code) ||
+        ![bar.open, bar.high, bar.low, bar.close].every(
+          (value) => Number.isFinite(value) && value > 0,
+        ) ||
+        bar.low > Math.min(bar.open, bar.close) ||
+        bar.high < Math.max(bar.open, bar.close) ||
+        (bar.price_basis != null && bar.price_basis !== "none"),
+    )
+  )
+    return "板块报价与所选窗口不符，已停止展示，请刷新缓存状态。";
+  if (data.bars.at(-1).date !== date)
+    return `${date} 缺少板块报价，不能用 ${data.bars.at(-1).date} 的点位代替。请刷新缓存状态。`;
+  return "";
+}
+
+export function sectorCoverage(data: Entry) {
+  const c = data.coverage || {};
+  const count = (value: unknown) =>
+    typeof value === "number" && Number.isSafeInteger(value) && value >= 0
+      ? value
+      : null;
+  const span = (start: unknown, end: unknown) =>
+    validDay(start) && validDay(end) && start <= end && end <= data.as_of
+      ? start + " 至 " + end
+      : "待核验";
+  const dates: string[] = Array.isArray(c.missing_dates)
+    ? c.missing_dates.filter(
+        (day: unknown) =>
+          validDay(day) && day >= c.requested_start && day <= data.as_of,
+      )
+    : [];
+  return {
+    window: span(c.requested_start, c.requested_end),
+    observed: span(c.start, c.end),
+    expectedCount: count(c.expected_count),
+    observedCount: count(c.observed_count),
+    cacheDay: validDay(data.cache_as_of) ? data.cache_as_of : "待核验",
+    projected: data.projected_from_later_cache === true,
+    missing: count(c.missing_count),
+    dates,
+    volumeUnknown: count(c.volume_unknown_count),
+    amountUnknown: count(c.amount_unknown_count),
+  };
 }
 
 export function sectorTaskMatches(
   task: Entry | null | undefined,
   topicCode: string,
   date: string,
+  expectedId?: string,
 ) {
+  const id = task?.task_id || task?.job_id;
   return (
     !!task &&
     task.parameters?.operation === "sector_chart" &&
     task.parameters?.topic_code === topicCode &&
     task.parameters?.as_of === date &&
     task.target_date === date &&
-    typeof (task.task_id || task.job_id) === "string"
+    typeof id === "string" &&
+    id.trim().length > 0 &&
+    (expectedId === undefined || id === expectedId)
   );
 }
 

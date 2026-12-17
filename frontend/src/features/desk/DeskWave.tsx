@@ -17,6 +17,7 @@ const ranges = [
 
 export default function DeskWave({
   kind,
+  available = true,
   visible,
   setVisible,
   mode,
@@ -31,6 +32,7 @@ export default function DeskWave({
   locateStructure,
 }: {
   kind?: string;
+  available?: boolean;
   visible: boolean;
   setVisible: (value: boolean) => void;
   mode: WaveMode;
@@ -51,7 +53,8 @@ export default function DeskWave({
       <StudioSwitch
         label="波浪结构"
         note={(kind || "个股") + "图 · 仅当前会话"}
-        checked={visible}
+        checked={available && visible}
+        disabled={!available}
         onChange={setVisible}
       />
       <div
