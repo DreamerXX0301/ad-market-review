@@ -12,6 +12,28 @@ function onDay(value: unknown, day: string) {
   return start <= value && value < start + 86400000 ? value : null;
 }
 
+/** The roster can have a published close without a sample, or vice versa.
+ * A failed sample may have an attempt time but no usable quote. */
+export function monitorStockReadings(row: Row, day: string) {
+  const attempted =
+    row.state === "pending" ? null : onDay(row.last_observed_at_ms, day);
+  const price =
+    attempted != null && (row.state === "ready" || row.state === "no_level")
+      ? positive(row.latest_price)
+      : null;
+  const close = day && row.close?.date === day ? row.close : null;
+  const closePrice = positive(close?.price);
+  return {
+    attempted,
+    source: attempted != null ? onDay(row.source_time_ms, day) : null,
+    received: price != null ? attempted : null,
+    price,
+    change: price != null ? number(row.change_pct) : null,
+    closePrice,
+    closeChange: closePrice != null ? number(close.change_pct) : null,
+  };
+}
+
 /** A grouped row is the most recently triggered matching event. Its quote is
  * from the selected day's monitored sample, never a subsequently published close. */
 export function monitorReadings(row: Row, day: string) {

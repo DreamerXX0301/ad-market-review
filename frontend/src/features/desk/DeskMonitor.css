@@ -119,15 +119,6 @@
   }
 }
 
-/* The roster and same-slot comparison both need the full reading width. */
-:root[data-layout="desk"] .ui-monitor .mon-summary {
-  display: grid;
-  grid-template-columns: minmax(210px, 1fr) minmax(0, 3fr);
-  gap: var(--gap, 16px);
-}
-:root[data-layout="desk"] .ui-monitor .mon-summary .go-card {
-  align-self: start;
-}
 :root[data-layout="desk"] .ui-monitor .mon-watch .tablebox .industry-col {
   width: clamp(180px, 16vw, 270px);
 }
@@ -201,9 +192,6 @@
   cursor: default;
 }
 @media (max-width: 720px) {
-  :root[data-layout="desk"] .ui-monitor .mon-summary {
-    grid-template-columns: minmax(0, 1fr);
-  }
   :root[data-layout="desk"] .ui-monitor .mon-watch .searchline {
     width: 100%;
   }
@@ -216,6 +204,124 @@
 :root[data-layout="desk"] .ui-monitor .mon-roster > * {
   min-width: 0;
   max-width: 100%;
+}
+:root[data-layout="desk"] .ui-monitor .mon-roster-top {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 10px;
+}
+:root[data-layout="desk"] .ui-monitor .mon-roster-status,
+:root[data-layout="desk"] .ui-monitor .mon-roster-facts {
+  color: var(--dim);
+  font-size: var(--label);
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+:root[data-layout="desk"] .ui-monitor .mon-roster-status {
+  display: grid;
+  gap: 3px;
+}
+:root[data-layout="desk"] .ui-monitor .mon-roster-facts {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 3px 18px;
+  font-variant-numeric: tabular-nums;
+}
+:root[data-layout="desk"] .ui-monitor .mon-roster-facts b {
+  color: var(--text);
+  font-weight: 600;
+}
+:root[data-layout="desk"] .ui-monitor .mon-roster-tools {
+  width: 100%;
+}
+:root[data-layout="desk"] .ui-monitor .mon-roster-tools .searchline {
+  flex: 1 1 174px;
+  max-width: 320px;
+}
+:root[data-layout="desk"] .ui-monitor .mon-roster-tools :is(.select, .btn) {
+  min-height: 37px;
+}
+:root[data-layout="desk"] .ui-monitor .mon-roster .tablebox {
+  /* Keep accessible missing-value labels inside the table's scroll area. */
+  position: relative;
+}
+:root[data-layout="desk"] .ui-monitor .mon-roster .tablebox .s-name {
+  font-size: var(--ui-font);
+  min-height: 0;
+}
+:root[data-layout="desk"] .ui-monitor .mon-roster .tablebox tbody td {
+  padding-block: 6px;
+}
+:root[data-layout="desk"]
+  .ui-monitor
+  .mon-roster
+  td:first-child
+  .ui-kv
+  > small {
+  max-width: 10em;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+:root[data-layout="desk"] .ui-monitor .mon-roster .tablebox .industry-col {
+  width: clamp(142px, 15vw, 256px);
+  min-width: 132px;
+}
+:root[data-layout="desk"] .ui-monitor .mon-roster .tablebox td > .related-tags {
+  max-width: clamp(142px, 15vw, 256px);
+}
+@media (min-width: 900px) {
+  :root[data-layout="desk"] .ui-monitor .mon-roster .tablebox .s-name {
+    flex-direction: row;
+    align-items: baseline;
+    gap: 6px;
+  }
+}
+@media (max-width: 680px) {
+  :root[data-layout="desk"] .ui-monitor .mon-roster .tablebox .industry-col {
+    min-width: 96px;
+    width: 112px;
+  }
+  :root[data-layout="desk"]
+    .ui-monitor
+    .mon-roster
+    .tablebox
+    td
+    > .related-tags {
+    max-width: 112px;
+  }
+  :root[data-layout="desk"]
+    .ui-monitor
+    .mon-roster
+    td:first-child
+    .ui-kv
+    > small {
+    max-width: 6em;
+  }
+  :root[data-layout="desk"]
+    .ui-monitor
+    .mon-roster[data-compact="true"]
+    .tablebox
+    :is(td, th) {
+    padding-inline: 5px;
+  }
+  :root[data-layout="desk"] .ui-monitor .mon-roster-tools {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  :root[data-layout="desk"] .ui-monitor .mon-roster-tools .searchline {
+    grid-column: 1 / -1;
+    max-width: none;
+  }
+  :root[data-layout="desk"] .ui-monitor .mon-roster-tools .select {
+    min-width: 0;
+    width: 100%;
+    text-overflow: ellipsis;
+  }
+  :root[data-layout="desk"] .ui-monitor .mon-roster-facts {
+    column-gap: 12px;
+  }
 }
 :root[data-layout="desk"] .ui-monitor .read-grid .related-tags.tight {
   width: 100%;

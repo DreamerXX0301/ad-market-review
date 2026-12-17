@@ -426,4 +426,32 @@ const crossDay = render(mod.Events, {
 });
 assert.equal((crossDay.match(/class="ec-entry/g) || []).length, 2);
 assert.match(words(crossDay), /2026-04-09 收盘 历史记录/);
+const scopeFacts = words(render(mod.RoundFacts, {
+  d: {...detail,
+    direction: {...target, status:"open", observation:{...target.observation, sealed_count:0}},
+    topic_sealed_count:5,
+    source:{same_slot: {date:priorDay,slot:"1100"}, previous_close_known_at:priorDay+"T09:01:10Z"},
+  },
+  focus:{ primary: {...a,core_risks:[
+    {instrument_id:symbol, at:old, name:"历史样本",cause:"历史负反馈"},
+    {instrument_id:symbol, at:future, name:"未来样本",cause:"未来负反馈"},
+  ]} },
+}));
+assert.match(scopeFacts,/响应暂封 0 只 只计独立响应股 方向暂封 5 只/);
+assert.match(scopeFacts,/本轮累计响应 31 只 各档按股票去重/);
+assert.match(scopeFacts,/最近有效证据 2026-04-10 午评 11:35:35 可知/);
+assert.match(scopeFacts,/前收盘可知于 2026-04-09 17:01:10/);
+assert.match(scopeFacts,/同档量能基准 无可核的同档记录/);
+assert.match(scopeFacts,/历史记录 · 2026-04-09 收盘 · 16:00:35 可知 历史样本/);
+assert.match(scopeFacts,/退出情况 尚未退出/);
+assert.doesNotMatch(scopeFacts,/未来样本|未来负反馈|—/);
+const missingFacts = words(render(mod.RoundFacts,{ d:{
+  ...detail, direction:{...target,status:"exited",observation:undefined},
+  round:{...detail.round, exit_at:future, exit_reason:"two_weak_closes",confirmed_at:null},
+  source:{previous_close_known_at:future.available_at},
+}}));
+assert.match(missingFacts,/未核到该档的方向响应/);
+assert.match(missingFacts,/首次确认 暂无确认留档/);
+assert.match(missingFacts,/退出记录待核/);
+assert.doesNotMatch(missingFacts,/连续两个正式收盘|13:30|—/);
 console.log("方向档案、轮次截止、同轮变化、分歧与风险的证据及展示校验通过");

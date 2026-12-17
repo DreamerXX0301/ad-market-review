@@ -42,6 +42,7 @@ const replacements = {
   "react/jsx-runtime": jsxProbe,
   "react-dom": encode("export function createPortal(children){return children;}"),
   "../lib/api": apiProbe,
+  "../lib/deployment": encode("export const hosted = false;"),
   "../lib/format": encode("export const dateTime=String,duration=String,statusText={};"),
   "./incrementSession": sessionProbe,
   "./WorkspaceTaskSummary": encode("export default function Summary(){return null;}"),
@@ -63,7 +64,7 @@ const { setSession, cleared } = await import(sessionProbe);
 globalThis.document = { body: {} };
 const local = { requestKey: "request-a", taskId: "job-a", epoch: "epoch-a", createdAt: 100 };
 const receipt = { request_key: "request-a", root_task_id: "job-a", created_at_ms: 100,
-  can_acknowledge: true, locked: true, status: "partial", elapsed_ms: 1000, tasks: [] };
+  session_epoch: "epoch-a", can_acknowledge: true, locked: true, status: "partial", elapsed_ms: 1000, tasks: [] };
 function render(value, session = local, failure = null) {
   setSession(session); configure(value, failure); buttons.length = 0;
   return renderToStaticMarkup(createElement(Dialog, { onFinished() {} }));
@@ -82,9 +83,26 @@ assert.deepEqual(cleared, [], "clicking confirm alone must not clear the UI lock
 assert.deepEqual(requests, [["/sync/session/acknowledge", {
   request_key: "request-a", task_id: "job-a", session_epoch: "epoch-a",
 }]]);
-release({ acknowledged: true }); await confirming;
+const accepted = { acknowledged: true, request_key: "request-a", root_task_id: "job-a" };
+release(accepted); await confirming;
 assert.deepEqual(cleared, ["request-a"], "only an acknowledged server result unlocks");
 
+setResponse(() => new Promise(resolve => { release = resolve; }));
+render(receipt);
+const obsolete = button("确认结果，继续使用").onClick();
+setSession({ ...local, epoch: "new-epoch" });
+release(accepted);
+await obsolete;
+assert.deepEqual(cleared, [], "the same root can acquire a new epoch while acknowledgement is pending");
+for (const value of [{...accepted, request_key:"other"}, {...accepted, root_task_id:"new"}, {...accepted, locked:true}, {}]) {
+  setResponse(async () => value);
+  render(receipt);
+  await button("确认结果，继续使用").onClick();
+  assert.deepEqual(cleared, [], "mismatched server confirmations cannot unlock a session");
+}
+const missing = render(receipt, local, {identifier:JSON.stringify(["job-a","epoch-a",100]), missing:true, error:"未找到已接收的任务"});
+assert.match(missing, /未找到已接收的任务/);
+assert.doesNotMatch(missing, /核查并关闭未接收请求|确认结果，继续使用/);
 setResponse(async () => { throw Error("offline"); });
 render(receipt); await button("确认结果，继续使用").onClick();
 assert.deepEqual(cleared, [], "network failure must retain the lock");
@@ -100,10 +118,39 @@ assert.ok(!buttons.some(value => String(value.children).includes("确认结果�
 assert.ok(!buttons.some(value => /暂停|取消/.test(String(value.children))), "running collection has no stop action");
 assert.deepEqual(requests, []);
 assert.deepEqual(cleared, []);
+const interrupted = {identifier:JSON.stringify(["job-a","epoch-a",100]), missing:false, error:"offline"};
+assert.match(render(null,local,interrupted), /耗时待核/);
+for (const elapsed_ms of [null, -1, "30", Infinity])
+  assert.match(render({...active,elapsed_ms}), /耗时待核/);
+const stale = render(active,local,interrupted);
+assert.match(stale,/上次回执用时 1000/);
+assert.doesNotMatch(stale,/已耗时|<progress|42%|预计还需/);
 render({ ...active, status: "stopping" });
 assert.ok(!buttons.some(value => /暂停|取消/.test(String(value.children))));
 
-setResponse(async () => ({ acknowledged: true, status: "not_received" }));
+const followup = render({...active, status:"awaiting_followup", waiting_followup:true, tasks:[{title:"主行情", job_id:"job-a", status:"succeeded", progress:100}]});
+assert.match(followup, /等待后续步骤排队/);
+assert.doesNotMatch(followup, /<progress|100%|确认结果，继续使用|已更新/);
+const offline = render({...active, tasks:[{job_id:"job-a", status:"queued", progress:0, waiting_for_worker:true}]});
+assert.match(offline, /等待工作进程恢复/);
+assert.doesNotMatch(offline, /<progress|0%|剩余时间/);
+const sourceWait = render({
+  ...active,
+  estimate: { reason: "不可展示的旧估时" },
+  tasks: [{
+    job_id: "job-a", status: "queued", stage: "increment_source_retry_wait",
+    source_retry: { source_id: "fuyao", code: 5003, attempt: 1, max_attempts: 3 },
+  }],
+});
+assert.match(sourceWait, /等待行情源恢复.*扶摇.*5003/);
+assert.doesNotMatch(sourceWait, /旧估时|预计还需|<progress|确认结果，继续使用/);
+for (const status of ["stopping", "unknown"]) {
+  const guarded = render({ ...active, status, estimate: { reason: "不可展示的旧估时" } });
+  assert.doesNotMatch(guarded, /旧估时|预计还需|<progress|确认结果，继续使用/);
+}
+assert.doesNotMatch(render({...receipt, status:"no_change"}), /数据已是最新|今日行情已更新/);
+assert.doesNotMatch(render({...receipt, status:"unknown"}), /确认结果，继续使用/);
+setResponse(async () => ({ acknowledged: true, request_key:"unreceived", status: "not_received" }));
 render(null, { requestKey: "unreceived", createdAt: 100 }, { identifier: "unreceived", missing: true, error: "404" });
 await button("核查并关闭未接收请求").onClick();
 assert.deepEqual(requests, [["/sync/session/acknowledge", {

@@ -52,3 +52,12 @@ assert.equal(activityClockNow(clock, 1_000_002_000, 2500), now + 2000, "absolute
 assert.equal(activityClockNow(clock, 999_000_000, 3500), now + 3000, "local clock rollback cannot revive expired notices");
 assert.equal(activityClockNow(clock, 1_000_030_000, 600), now + 30000, "wall-clock elapsed handles a suspended monotonic clock");
 console.log("Task activity: queue/zero/unknown/real counts, completion/failure, bounded notices and visibility-aware polling passed");
+
+const retry = { job_id:"a", operation:"auction_snapshot", status:"failed", automatic_control:true, automation_state:"waiting_retry", finished_at_ms:1 };
+assert.equal(view(retry).statusLabel,"等待自动重试");
+assert.equal(view(retry).active,true);
+assert.equal(view(retry).tone,"warn");
+assert.equal(activityNoticeExpiry(retry),null);
+assert.equal(visibleActivity([retry],new Set(["a"]),now).length,1);
+assert.equal(view({...retry, automatic_control:false}).active,false);
+assert.equal(view({status:"queued",stage:"increment_source_retry_wait"}).stage,"等待行情源恢复");

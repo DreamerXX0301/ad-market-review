@@ -1,12 +1,14 @@
 import {
   CheckCircle2,
   CircleAlert,
+  ChevronDown,
+  Clock3,
   ExternalLink,
   LoaderCircle,
   X,
 } from "lucide-react";
 import { useEffect, useState } from "react";
-import type { Row } from "../lib/api";
+import { usePageActive, type Row } from "../lib/api";
 import {
   activityPresentation,
   activityClockNow,
@@ -33,7 +35,8 @@ export default function ActiveTaskBanner({
 }) {
   const activity = useTaskActivity();
   const [dismissed, setDismissed] = useState(readDismissed);
-  const [expanded, setExpanded] = useState(false);
+  const activePage = usePageActive();
+  const [openTask, setOpenTask] = useState("");
   const [clockTick, setClockTick] = useState(0);
   const now = activityClockNow(activity.clock, Date.now(), performance.now());
   useEffect(() => {
@@ -64,7 +67,14 @@ export default function ActiveTaskBanner({
       !activity.tasks.some((known) => known.request_key === task.request_key),
   );
   const rows = [...pending, ...visibleActivity(activity.tasks, dismissed, now)];
-  if (!rows.length) return null;
+  if (!activePage || !rows.length) return null;
+  const firstId = rows[0].job_id || rows[0].request_key;
+  const expanded = !!firstId && openTask === firstId;
+  const alerts = rows.slice(1).filter((task) => {
+    const { tone } = activityPresentation(task);
+    return tone === "warn" || tone === "danger";
+  }).length;
+  const stale = !!activity.error;
   function dismiss(task: Row) {
     const next = new Set([...dismissed, task.job_id].slice(-50));
     setDismissed(next);
@@ -76,81 +86,123 @@ export default function ActiveTaskBanner({
   }
   return (
     <section className="active-task-banner" aria-label="当前任务与最近结果">
-      {(expanded ? rows : rows.slice(0, 2)).map((task) => {
+      {(expanded ? rows : rows.slice(0, 1)).map((task, index) => {
         const view = activityPresentation(task);
+        const running = !stale && task.status === "running";
+        const detail = view.waiting
+          ? view.stage
+          : task.coverage_summary ||
+            (task.status === "submitting"
+              ? "等待服务端确认"
+              : task.message || (view.active ? view.stage : ""));
         return (
           <div
-            className={`active-task-row ${view.tone}`}
+            className={`active-task-row ${stale ? "warn" : view.tone}`}
             key={task.job_id || task.request_key}
           >
-            <span className="active-task-symbol">
-              {view.active && !view.waitingForWorker ? (
-                <LoaderCircle className="active-task-spinner" size={19} />
+            <span className="active-task-symbol" aria-hidden="true">
+              {stale ? (
+                <CircleAlert size={17} />
+              ) : view.waiting ? (
+                <Clock3 size={17} />
+              ) : view.active ? (
+                <LoaderCircle className="active-task-spinner" size={17} />
               ) : view.tone === "good" ? (
-                <CheckCircle2 size={19} />
+                <CheckCircle2 size={17} />
               ) : (
-                <CircleAlert size={19} />
+                <CircleAlert size={17} />
               )}
             </span>
             <div className="active-task-copy">
-              <div className="active-task-heading">
+              <div className="active-task-heading" role="status">
                 <strong>{view.title}</strong>
-                <span>{view.statusLabel}</span>
-                {task.target_date && <small>{task.target_date}</small>}
-              </div>
-              <div className="active-task-stage">
                 <span>
-                  {task.status === "submitting"
-                    ? "正在提交请求，等待服务端确认"
-                    : view.stage}
+                  {stale ? "上次 · " : ""}
+                  {view.statusLabel}
                 </span>
-                {view.countLabel && <span>{view.countLabel}</span>}
-                {!view.waitingForWorker && <b>{view.progressLabel}</b>}
+                {task.target_date && <time>{task.target_date}</time>}
               </div>
-              {task.message && (
-                <small className="active-task-message">{task.message}</small>
+              {detail && (
+                <span className="active-task-brief" title={detail}>
+                  {detail}
+                </span>
               )}
-              {view.active && !view.waitingForWorker && (
-                <progress
-                  aria-label={`${view.title}进度`}
-                  max={100}
-                  {...(view.progress === null ? {} : { value: view.progress })}
-                />
+              {running && (
+                <span className="active-task-meter">
+                  {view.countLabel && <span>{view.countLabel}</span>}
+                  {view.progress !== null && (
+                    <progress
+                      aria-label={`${view.title}当前阶段进度`}
+                      max={100}
+                      value={view.progress}
+                    />
+                  )}
+                  <b>{view.progressLabel}</b>
+                </span>
               )}
             </div>
-            <button
-              className="active-task-details"
-              onClick={() =>
-                onTask && task.job_id ? onTask(task.job_id) : onNavigate("data")
-              }
-              aria-label={`查看${view.title}任务记录`}
-            >
-              <span>任务记录</span>
-              <ExternalLink size={14} />
-            </button>
-            {!view.active && (
-              <button
-                className="icon-btn"
-                onClick={() => dismiss(task)}
-                aria-label="收起任务结果"
-              >
-                <X size={15} />
-              </button>
+            <div className="active-task-actions">
+              {index === 0 && (
+                <button
+                  type="button"
+                  className="active-task-more"
+                  aria-expanded={expanded}
+                  onClick={() => setOpenTask(expanded ? "" : firstId)}
+                >
+                  {expanded
+                    ? "收起明细"
+                    : rows.length > 1
+                      ? `展开 ${rows.length} 项`
+                      : "详情"}
+                  {!expanded && alerts > 0 && <span> · {alerts} 项需留意</span>}
+                  <ChevronDown size={15} aria-hidden />
+                </button>
+              )}
+              {!view.active && (
+                <button
+                  type="button"
+                  className="icon-btn"
+                  onClick={() => dismiss(task)}
+                  aria-label={`收起${view.title}任务结果`}
+                >
+                  <X size={15} />
+                </button>
+              )}
+            </div>
+            {expanded && (
+              <div className="active-task-detail">
+                <span>
+                  {[
+                    view.active && view.stage,
+                    task.message,
+                    !running && view.countLabel,
+                    task.kind === "increment" &&
+                      "主行情步骤，发布日以行情页为准",
+                  ]
+                    .filter((item) => item && item !== detail)
+                    .join(" · ")}
+                </span>
+                {task.job_id && (
+                  <button
+                    type="button"
+                    className="active-task-details"
+                    onClick={() =>
+                      onTask ? onTask(task.job_id) : onNavigate("data")
+                    }
+                    aria-label={`查看${view.title}任务记录`}
+                  >
+                    任务记录 <ExternalLink size={14} aria-hidden />
+                  </button>
+                )}
+              </div>
             )}
           </div>
         );
       })}
-      {rows.length > 2 && (
-        <button
-          className="active-task-more"
-          onClick={() => setExpanded(!expanded)}
-        >
-          {expanded ? "收起" : `展开其余 ${rows.length - 2} 项任务`}
-        </button>
-      )}
-      {activity.error && (
-        <small className="active-task-read-error">
-          任务状态暂未更新：{activity.error}。保留上次状态，稍后重试读取。
+      {stale && (
+        <small className="active-task-read-error" role="status">
+          状态读取中断，保留上次回执，稍后自动重读。
+          {expanded && activity.error}
         </small>
       )}
     </section>

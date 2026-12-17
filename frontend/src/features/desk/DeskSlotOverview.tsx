@@ -8,7 +8,9 @@ import type { CycleTools } from "./DeskCycle";
 import { RotationTable } from "./DeskTimeDetails";
 import DeskSlotMembers from "./DeskSlotMembers";
 import { Change, DataRows, DialogFoot, Head, Note } from "./Prototype";
-import { phases } from "./mainlineEvidence";
+import { phases, within } from "./mainlineEvidence";
+import { previousPoint } from "./deskEvidenceData";
+import { stamp, time } from "./DeskHistoryStock";
 import {
   directionReadings,
   sectorAt,
@@ -110,11 +112,15 @@ function Overview({
     onBlur: () => highlightCode(""),
   });
   const prior = leaders[0]?.priorKey;
-  const previous = data?.comparison?.point;
-  const compareLabel =
-    previous && directions.some((r) => r.delta !== null)
-      ? "较" + stageLabel(previous.slot)
-      : "较前档";
+  const previous = point && previousPoint(data?.comparison, point);
+  const opening = slot === "0935";
+  const comparisonNote = previous
+    ? directions.some((r) => r.delta === null)
+      ? "不可比的方向缺少同轮、同归属且覆盖达标的前档依据。"
+      : ""
+    : opening
+      ? "当日首档，没有日内前档可比。"
+      : "相邻前档缺失或未通过核验，不计算增减。";
   const openRotation = (code?: string) => {
     // Keep a filtered member list mounted beneath its return path.
     if (rotation && !member) rotation(code);
@@ -128,7 +134,17 @@ function Overview({
             className="card slot-directions"
             data-desk-section="方向原档"
           >
-            <Head title="方向原档">
+            <Head
+              title="方向原档"
+              side={
+                point &&
+                directions.length > 0 && (
+                  <span className="meta">
+                    {stageLabel(slot)} · {time(point)} 可知
+                  </span>
+                )
+              }
+            >
               {tools && (
                 <button
                   type="button"
@@ -140,7 +156,7 @@ function Overview({
               )}
             </Head>
             {point && directions.length ? (
-              <div className="slot-directions-list">
+              <div className="slot-directions-list" data-compare={!!previous}>
                 {directions.map(
                   ({ item, role, n, delta, excess, sealed, coverage }) => {
                     const { code, name, source, kind } = item.topic;
@@ -180,6 +196,12 @@ function Overview({
                           <span className="sub">
                             {phases[item.phase] || "阶段待核"}
                           </span>
+                          {item.started_at &&
+                            within(item.started_at, point) && (
+                              <small className="meta">
+                                本轮始于 {stamp(item.started_at)}
+                              </small>
+                            )}
                           {linked && (
                             <span className="slot-direction-members">
                               {memberLink(
@@ -195,20 +217,32 @@ function Overview({
                         </div>
                         <dl>
                           <div>
-                            <dt>独立响应</dt>
-                            <dd>{integer(n)}</dd>
+                            <dt>本档独立响应</dt>
+                            <dd>{n === null ? "待核" : integer(n) + " 只"}</dd>
                           </div>
-                          <div>
-                            <dt>{compareLabel}</dt>
-                            <dd>{signed(delta, 0)}</dd>
-                          </div>
+                          {previous && (
+                            <div>
+                              <dt>较{stageLabel(previous.slot)}</dt>
+                              <dd>
+                                {delta === null ? (
+                                  <span className="meta">不可比</span>
+                                ) : (
+                                  signed(delta, 0)
+                                )}
+                              </dd>
+                            </div>
+                          )}
                           <div>
                             <dt>中位超额</dt>
-                            <dd>{signed(excess)}</dd>
+                            <dd>{excess === null ? "待核" : signed(excess)}</dd>
                           </div>
                           <div>
                             <dt>响应暂封</dt>
-                            <dd>{integer(sealed)}</dd>
+                            <dd>
+                              {sealed === null
+                                ? "待核"
+                                : integer(sealed) + " 只"}
+                            </dd>
                           </div>
                           <div>
                             <dt>可比 / 冻结</dt>
@@ -217,7 +251,7 @@ function Overview({
                                 ? integer(coverage[0]) +
                                   " / " +
                                   integer(coverage[1])
-                                : "—"}
+                                : "待核"}
                             </dd>
                           </div>
                         </dl>
@@ -235,9 +269,12 @@ function Overview({
                 </Note>
               </div>
             )}
-            <div className="footnote">
-              暂封只统计独立响应股。家数按只计，中位超额按百分点计。
-            </div>
+            {directions.length > 0 && (
+              <div className="footnote">
+                {comparisonNote}
+                响应暂封只计独立响应股，中位超额按百分点计。点方向名查看本轮记录。
+              </div>
+            )}
           </section>
         )}
         <section className="card slot-concepts" data-desk-section="概念指数">

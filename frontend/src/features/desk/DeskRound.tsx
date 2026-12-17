@@ -41,6 +41,7 @@ import {
 import { stageLabel } from "./navigation";
 import { height, stamp, time } from "./DeskHistoryStock";
 import {
+  type At,
   clockValue,
   datedTopics,
   FrozenTags,
@@ -53,6 +54,7 @@ import type { SortDirection, SortField } from "./tableOrder";
 import {
   coverageText,
   eventBound,
+  isCount,
   observationAt,
   roundDefaults as defaults,
   roundPath,
@@ -117,14 +119,36 @@ const phase = (
     ? "跟踪到期"
     : (d.second_wave && d.phase !== "retreat" ? "二波 · " : "") +
       (stages[d.phase] || "待核");
-const when = (p?: Point | null) =>
-  p ? stamp(p) + " · " + time(p) + " 可知" : "待核";
+const shanghaiTime = new Intl.DateTimeFormat("sv-SE", {
+  timeZone: "Asia/Shanghai",
+  year: "numeric",
+  month: "2-digit",
+  day: "2-digit",
+  hour: "2-digit",
+  minute: "2-digit",
+  second: "2-digit",
+  hourCycle: "h23",
+});
+function evidenceTime(value?: string | null, day?: string) {
+  if (!value || !Number.isFinite(Date.parse(value))) return "待核";
+  const formatted = shanghaiTime.format(new Date(value));
+  return day && formatted.startsWith(day) ? formatted.slice(11) : formatted;
+}
+const when = (p?: At | null) =>
+  p
+    ? p.date +
+      " " +
+      stageLabel(p.slot) +
+      " · " +
+      evidenceTime(p.available_at, p.date) +
+      " 可知"
+    : "待核";
 const onPoint = (p: Point | undefined | null, link: EventLink) =>
   p &&
   p.date === link.date &&
   p.slot === link.slot &&
   p.snapshot_id === link.snapshotId;
-const category = (at: Parameters<typeof samePoint>[0], point: Point) =>
+const category = (at: At, point: Point) =>
   samePoint(at, point)
     ? "本档"
     : at.date === point.date
@@ -137,7 +161,7 @@ const excess = (v?: number | null) =>
       {num(v)}
     </span>
   ) : (
-    <>—</>
+    <>待核</>
   );
 const label = (m: Detail["members"][number], d: Detail) =>
   (responseLabels[m.role] || "角色待核") +
@@ -575,6 +599,29 @@ export function RoundFacts({
     (x) => x?.topic.key === r.topic.key && x?.round_id === r.round_id,
   );
   const known = (p?: Point | null) => (p && within(p, at) ? when(p) : "待核");
+  const independent =
+    Array.isArray(o?.independent) &&
+    new Set(o.independent).size === o.independent.length
+      ? o.independent.length
+      : null;
+  const responseSealed =
+    independent !== null &&
+    isCount(o?.sealed_count) &&
+    o.sealed_count <= independent
+      ? o.sealed_count
+      : null;
+  const riskItems = role?.core_risks?.filter((x) => within(x.at, at)) || [];
+  const exitKnown = within(round.exit_at, at);
+  const exit =
+    exitKnown && round.exit_reason
+      ? exits[round.exit_reason] || "退出原因待核"
+      : r.status === "open" && !round.exit_at
+        ? "尚未退出"
+        : "退出记录待核";
+  const first = round.started_at ?? r.started_at;
+  const previousClose = d.source?.previous_close_known_at;
+  const baseline = d.source?.same_slot;
+  const sealLabel = at.slot === "close" ? "封板" : "暂封";
   return (
     <>
       {!aligned && (
@@ -583,8 +630,9 @@ export function RoundFacts({
             证据截至 {at.date} {stageLabel(at.slot)}
           </b>
           <span>
-            {time(at)} 可知 · {historical ? "历史轮次" : "该轮较早留档"}
-            ，下列数据只到此档。
+            {evidenceTime(at.available_at, at.date)} 可知 ·{" "}
+            {historical ? "历史轮次" : "该轮较早留档"}
+            ，仅展示截至证据档的记录。
           </span>
         </div>
       )}
@@ -593,120 +641,180 @@ export function RoundFacts({
           rows={[
             [
               aligned ? "本档独立响应" : "证据档独立响应",
-              stockCount(o?.independent?.length),
+              stockCount(independent),
               <>
                 可比 / 冻结{" "}
                 <span className="dr-coverage">{coverageText(o)}</span>
               </>,
             ],
-            ["本轮累计响应", stockCount(d.member_total), "各档股票去重"],
-            ["中位超额", excess(o?.median_excess), "单位为百分点"],
+            ["中位超额", excess(o?.median_excess), "相对市场 · 百分点"],
+            ["响应" + sealLabel, stockCount(responseSealed), "只计独立响应股"],
             [
-              at.slot === "close" ? "方向封板" : "方向暂封",
+              "方向" + sealLabel,
               stockCount(sealed),
-              structure?.highest
-                ? "最高 " + height(structure.highest)
-                : sealed === 0
-                  ? "已核无封板"
-                  : "结构待核",
+              !currentBoard
+                ? "该轮无绑定结构"
+                : structure?.highest
+                  ? "冻结成员 · 最高 " + height(structure.highest)
+                  : sealed === 0
+                    ? "已核无封板"
+                    : structure
+                      ? "冻结成员"
+                      : "完整结构待核",
             ],
           ]}
         />
       </div>
+      <div className="dr-round-overview">
+        <div>
+          <span>本轮累计响应</span>
+          <strong>{stockCount(d.member_total)}</strong>
+          <small>各档按股票去重</small>
+        </div>
+        <div>
+          <span>本轮开始</span>
+          <b>
+            {first && within(first, at)
+              ? first.date + " " + stageLabel(first.slot)
+              : "待核"}
+          </b>
+          <small>
+            首次确认{" "}
+            {round.confirmed_at
+              ? within(round.confirmed_at, at)
+                ? stamp(round.confirmed_at)
+                : "待核"
+              : "暂无留档"}
+          </small>
+        </div>
+        <div>
+          <span>最近有效证据</span>
+          <b>
+            {within(round.last_evidence, at)
+              ? round.last_evidence.date +
+                " " +
+                stageLabel(round.last_evidence.slot)
+              : "待核"}
+          </b>
+          <small>
+            {within(round.last_evidence, at)
+              ? evidenceTime(
+                  round.last_evidence.available_at,
+                  round.last_evidence.date,
+                ) + " 可知"
+              : "时点待核"}
+          </small>
+        </div>
+      </div>
+      {!o && <Note warm>未核到该档的方向响应，保留本轮累计记录。</Note>}
       <Fold
         title="核对原档与轮次"
-        meta={historical ? "历史证据" : "角色与负反馈"}
+        meta={
+          riskItems.length
+            ? "跟踪股负反馈 " + riskItems.length + " 条"
+            : historical
+              ? "历史证据"
+              : "阶段与来源"
+        }
       >
         <div className="stack">
-          <dl className="dl dr-proof">
-            <dt>阶段</dt>
-            <dd>
-              {prior &&
-                within(prior.at, at) &&
-                stamp(prior.at) + " " + phase(prior) + " → "}
-              {phase(r)}
-            </dd>
-            <dt>最早候选</dt>
-            <dd>{known(round.first_candidate)}</dd>
-            <dt>首次确认</dt>
-            <dd>{known(round.confirmed_at)}</dd>
-            {round.diffused_at && (
-              <>
-                <dt>扩散</dt>
-                <dd>{known(round.diffused_at)}</dd>
-              </>
-            )}
-            {round.accelerated_at && (
-              <>
-                <dt>加速</dt>
-                <dd>{known(round.accelerated_at)}</dd>
-              </>
-            )}
-            <dt>轮次标识</dt>
-            <dd>
-              <code>{r.round_id}</code>
-            </dd>
-            <dt>方向代码</dt>
-            <dd>{r.topic.code}</dd>
-            <dt>资料</dt>
-            <dd>
-              {r.topic.source} ·{" "}
-              {r.topic.historical_membership ? "历史归属" : "冻结归属"}
-            </dd>
-            <dt>最近有效证据</dt>
-            <dd>{known(round.last_evidence)}</dd>
-            <dt>退出原因</dt>
-            <dd>
-              {round.exit_reason
-                ? exits[round.exit_reason] || "退出原因待核"
-                : "—"}{" "}
-              {round.exit_at && known(round.exit_at)}
-            </dd>
-            {d.source && (
-              <>
+          <div className="dr-proof">
+            <section>
+              <h3>本轮进程</h3>
+              <dl>
+                <dt>上次留档</dt>
+                <dd>
+                  {prior && within(prior.at, at)
+                    ? stamp(prior.at) + " · " + phase(prior)
+                    : "无可核的此前阶段"}
+                </dd>
+                <dt>本轮阶段</dt>
+                <dd>{phase(r)}</dd>
+                <dt>最早候选</dt>
+                <dd>{known(round.first_candidate)}</dd>
+                <dt>首次确认</dt>
+                <dd>
+                  {round.confirmed_at
+                    ? known(round.confirmed_at)
+                    : "暂无确认留档"}
+                </dd>
+                {round.diffused_at && (
+                  <>
+                    <dt>扩散</dt>
+                    <dd>{known(round.diffused_at)}</dd>
+                  </>
+                )}
+                {round.accelerated_at && (
+                  <>
+                    <dt>加速</dt>
+                    <dd>{known(round.accelerated_at)}</dd>
+                  </>
+                )}
+                <dt>退出情况</dt>
+                <dd>
+                  {exit}
+                  {exitKnown && " · " + known(round.exit_at)}
+                </dd>
+              </dl>
+            </section>
+            <section>
+              <h3>证据来源</h3>
+              <dl>
+                <dt>方向代码</dt>
+                <dd>{r.topic.code || "待核"}</dd>
+                <dt>归属口径</dt>
+                <dd>
+                  {r.topic.source || "来源待核"} ·{" "}
+                  {r.topic.historical_membership ? "历史归属" : "冻结归属"}
+                </dd>
                 <dt>前收盘可知于</dt>
                 <dd>
-                  {Date.parse(d.source.previous_close_known_at) <=
-                  Date.parse(at.available_at!)
-                    ? d.source.previous_close_known_at
-                        .slice(0, 19)
-                        .replace("T", " ")
-                    : "待核"}
+                  {previousClose &&
+                  Date.parse(previousClose) <= Date.parse(at.available_at!)
+                    ? evidenceTime(previousClose)
+                    : "时间待核"}
                 </dd>
                 <dt>同档量能基准</dt>
                 <dd>
-                  {d.source.same_slot &&
-                  isCalendarDate(d.source.same_slot.date) &&
-                  d.source.same_slot.date < at.date
-                    ? d.source.same_slot.date +
-                      " " +
-                      stageLabel(d.source.same_slot.slot)
-                    : "待核"}
+                  {baseline &&
+                  isCalendarDate(baseline.date) &&
+                  baseline.date < at.date &&
+                  baseline.slot === at.slot
+                    ? baseline.date + " " + stageLabel(baseline.slot)
+                    : "无可核的同档记录"}
                 </dd>
-              </>
-            )}
-            {d.continuation && within(d.continuation.at, at) && (
-              <>
-                <dt>同轮延续</dt>
+                {d.continuation && within(d.continuation.at, at) && (
+                  <>
+                    <dt>同轮延续</dt>
+                    <dd>
+                      {when(d.continuation.at)} ·{" "}
+                      {stockCount(d.continuation.independent_count)}
+                    </dd>
+                  </>
+                )}
+                <dt>轮次标识</dt>
                 <dd>
-                  {when(d.continuation.at)} ·{" "}
-                  {stockCount(d.continuation.independent_count)}
+                  <code>{r.round_id}</code>
                 </dd>
-              </>
-            )}
-          </dl>
-          {role?.core_risks
-            ?.filter((x) => within(x.at, at))
-            .map((x) => (
-              <div className="ec-line" key={x.instrument_id + x.at.snapshot_id}>
-                <span>
-                  {category(x.at, point)} · {stamp(x.at)}　{x.name}
-                </span>
-                <span>{x.cause}</span>
-              </div>
-            ))}
-          {role?.repair_at && within(role.repair_at, d.evidence_point) && (
-            <Note>方向修复 {stamp(role.repair_at)}。个股风险仍单独核对。</Note>
+              </dl>
+            </section>
+          </div>
+          {riskItems.length > 0 && (
+            <section className="dr-history-risks">
+              <h3>跟踪股负反馈</h3>
+              {riskItems.map((x) => (
+                <div key={x.instrument_id + x.at.snapshot_id}>
+                  <span>
+                    {category(x.at, point)} · {when(x.at)}
+                  </span>
+                  <b>{x.name}</b>
+                  <span>{x.cause}</span>
+                </div>
+              ))}
+            </section>
+          )}
+          {role?.repair_at && within(role.repair_at, at) && (
+            <Note>方向修复 {when(role.repair_at)}。个股风险仍单独核对。</Note>
           )}
           {!!r.representatives?.length && (
             <DataRows
@@ -1023,13 +1131,27 @@ function Body({
         <header className="dr-heading">
           <div className="dr-source">
             <strong>
-              {link.date} {stageLabel(link.slot)}
+              所选档 {link.date} {stageLabel(link.slot)}
             </strong>
-            {requested && <span>{time(requested)} 可知</span>}
+            {requested && (
+              <>
+                <span>
+                  观察{" "}
+                  {requested.observed_at &&
+                  Date.parse(requested.observed_at) <=
+                    Date.parse(requested.available_at!)
+                    ? evidenceTime(requested.observed_at, requested.date)
+                    : "待核"}
+                </span>
+                <span>
+                  可知 {evidenceTime(requested.available_at, requested.date)}
+                </span>
+              </>
+            )}
             {all && <span>{all.replay ? "事后回放" : "原档留存"}</span>}
             {detail && (
               <span>
-                成员采集{" "}
+                本轮成员采集{" "}
                 {memberDate &&
                 isCalendarDate(memberDate) &&
                 memberDate <= detail.evidence_point.date

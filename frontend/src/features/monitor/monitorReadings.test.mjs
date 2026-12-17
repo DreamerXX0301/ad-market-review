@@ -15,7 +15,9 @@ async function moduleFrom(file) {
     "data:text/javascript;base64," + Buffer.from(compiled).toString("base64")
   );
 }
-const { monitorReadings } = await moduleFrom("./monitorReadings.ts");
+const { monitorReadings, monitorStockReadings } = await moduleFrom(
+  "./monitorReadings.ts",
+);
 const { groupMonitorEvents } = await moduleFrom("./monitorEventGrouping.ts");
 const { orderRows } = await moduleFrom("../desk/tableOrder.ts");
 const day = "2026-12-11";
@@ -134,4 +136,59 @@ test("each monitor column orders raw values in both directions with stable ties 
     assert.equal(asc[0], early);
     assert.equal(desc[1], early);
   }
+});
+
+test("the roster separates source, receipt, failed attempts and a dated close", () => {
+  const sample = {
+    ...common,
+    state: "no_level",
+    last_observed_at_ms: received,
+    source_time_ms: received - 1200,
+    change_pct: 0,
+  };
+  assert.deepEqual(monitorStockReadings(sample, day), {
+    attempted: received,
+    source: received - 1200,
+    received,
+    price: 10,
+    change: 0,
+    closePrice: 13,
+    closeChange: 8,
+  });
+  for (const patch of [
+    { state: "pending" },
+    { state: "unknown" },
+    { last_observed_at_ms: received - 86400000 },
+    { last_observed_at_ms: null },
+    { latest_price: 0 },
+    { latest_price: Infinity },
+  ]) {
+    const v = monitorStockReadings({ ...sample, ...patch }, day);
+    assert.equal(v.price, null);
+    assert.equal(v.change, null);
+    assert.equal(v.received, null);
+    assert.equal(v.closePrice, 13);
+    assert.equal(v.closeChange, 8);
+  }
+  const failed = monitorStockReadings({ ...sample, state: "unknown" }, day);
+  assert.equal(failed.attempted, received);
+  const stale = monitorStockReadings(
+    {
+      ...sample,
+      source_time_ms: received - 86400000,
+      close: { date: "2026-12-10", price: 10, change_pct: 0 },
+    },
+    day,
+  );
+  assert.equal(stale.closePrice, null);
+  assert.equal(stale.closeChange, null);
+  assert.equal(stale.source, null);
+  assert.equal(stale.price, 10);
+  assert.equal(
+    monitorStockReadings(
+      { ...sample, close: { date: day, price: 12, change_pct: 0 } },
+      day,
+    ).closeChange,
+    0,
+  );
 });

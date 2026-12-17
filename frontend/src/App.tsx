@@ -196,6 +196,8 @@ export default function App() {
   const bootstrap = useApi<Row>("/bootstrap?scope=navigation");
   const [visible, setVisible] = useState(() => !document.hidden);
   const [incrementBlocked, setIncrementBlocked] = useState(true);
+  const publicUpdate =
+    hosted && incrementBlocked && bootstrap.errorStatus === 409;
   const [coreDate, setCoreDate] = useState(() => {
     if (!location.hash.startsWith("#core-observation")) return "";
     const value = new URLSearchParams(location.hash.split("?")[1]).get("date");
@@ -514,7 +516,24 @@ export default function App() {
     },
     [],
   );
+  function finishReview(kind: "auction" | "noon", task: Row) {
+    (kind === "auction" ? auctionDates : noonDates).reload();
+    window.dispatchEvent(new Event(`workbench-${kind}-unlocked`));
+    if (
+      hosted ||
+      pinnedDay ||
+      !isCalendarDate(task.target_date) ||
+      !["succeeded", "partial", "no_change"].includes(task.status)
+    )
+      return;
+    setDateChoice((choice) =>
+      completedReviewDate(choice, task.target_date, today),
+    );
+    navigate(kind);
+  }
   function page(key: string) {
+    // During a cold hosted visit there is no published page to retain yet.
+    if (publicUpdate && !bootstrap.data) return null;
     if (marketRoutes.has(key) && key !== "news-events") {
       const state = marketInstallationState(
         bootstrap.data,
@@ -956,8 +975,8 @@ export default function App() {
               datePublished={dates.includes(date)}
               dates={shellDates}
               dataDate={bootstrap.data?.data_date}
-              dataLoading={bootstrap.loading}
-              dataError={!!bootstrap.error}
+              dataLoading={bootstrap.loading || publicUpdate}
+              dataError={!!bootstrap.error && !publicUpdate}
               version={bootstrap.data?.version}
               instanceLabel={bootstrap.data?.instance_label}
               theme={theme}
@@ -979,6 +998,22 @@ export default function App() {
                 setSector(next);
               }}
             >
+              <IncrementProgressDialog
+                hasContent={!!bootstrap.data}
+                onBlockedChange={setIncrementBlocked}
+                onAuctionFinished={(task) => finishReview("auction", task)}
+                onNoonFinished={(task) => finishReview("noon", task)}
+                onFinished={() => {
+                  window.dispatchEvent(
+                    new Event("workbench-increment-unlocked"),
+                  );
+                  refreshTaskActivity();
+                  if (hosted || route !== "data") return;
+                  window.dispatchEvent(
+                    new CustomEvent("workbench-route", { detail: "data" }),
+                  );
+                }}
+              />
               <ReadonlyPreviewBanner
                 enabled={import.meta.env.VITE_READONLY_PREVIEW === "1"}
               />
@@ -988,7 +1023,7 @@ export default function App() {
                   <span>此环境可验证 AI 配置与会话，使用独立业务库。</span>
                 </div>
               )}
-              {bootstrap.error && (
+              {bootstrap.error && !publicUpdate && (
                 <ErrorBox
                   message={"本机 API 暂未就绪：" + bootstrap.error}
                   retry={bootstrap.reload}
@@ -1151,32 +1186,6 @@ export default function App() {
               />
             )}
           </DeskSession>
-          <IncrementProgressDialog
-            onBlockedChange={setIncrementBlocked}
-            onAuctionFinished={(task) => {
-              setDateChoice((choice) =>
-                completedReviewDate(choice, task.target_date, today),
-              );
-              auctionDates.reload();
-              window.dispatchEvent(new Event("workbench-auction-unlocked"));
-              navigate("auction");
-            }}
-            onNoonFinished={(task) => {
-              setDateChoice((choice) =>
-                completedReviewDate(choice, task.target_date, today),
-              );
-              noonDates.reload();
-              window.dispatchEvent(new Event("workbench-noon-unlocked"));
-              navigate("noon");
-            }}
-            onFinished={() => {
-              window.dispatchEvent(new Event("workbench-increment-unlocked"));
-              refreshTaskActivity();
-              window.dispatchEvent(
-                new CustomEvent("workbench-route", { detail: "data" }),
-              );
-            }}
-          />
           {toast && (
             <div className={"toast " + toast.kind}>
               {toast.kind === "error" ? (

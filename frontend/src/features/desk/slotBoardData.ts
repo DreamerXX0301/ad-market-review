@@ -5,7 +5,8 @@ import { rotationCellChange } from "../market/intradayRotation";
 import { finite } from "./deskData";
 import { noonRows } from "../market/noonPresentation";
 import { ownFrame } from "./timeEvidence";
-import { samePoint, within } from "./mainlineEvidence";
+import { samePoint } from "./mainlineEvidence";
+import { previousPoint } from "./deskEvidenceData";
 import { stages, type Stage } from "./navigation";
 import { conceptLeaders } from "./pulseData";
 
@@ -251,14 +252,7 @@ export function directionReadings(data: Overview, point: Point) {
   if (!data.point || !samePoint(data.point, point) || data.date !== point.date)
     return [];
   const comparison = data.comparison;
-  const earlier = comparison?.point;
-  const comparable = !!(
-    comparison?.state === "available" &&
-    earlier &&
-    within(earlier, point) &&
-    earlier.date === point.date &&
-    earlier.slot !== point.slot
-  );
+  const earlier = previousPoint(comparison, point);
   return data.items.map((item) => {
     const o = item.observation;
     const stamp = o?.at ?? item.last_evidence;
@@ -268,17 +262,18 @@ export function directionReadings(data: Overview, point: Point) {
       new Set(sampled.independent).size === sampled.independent.length
         ? sampled.independent.length
         : null;
-    const matches = comparable
-      ? comparison.rows.filter(
-          (r) =>
-            r.round_id === item.round_id &&
-            r.topic.key === item.topic.key &&
-            r.topic.code === item.topic.code &&
-            r.topic.source === item.topic.source &&
-            r.topic.kind === item.topic.kind &&
-            r.is_priority,
-        )
-      : [];
+    const matches =
+      comparison && earlier
+        ? comparison.rows.filter(
+            (r) =>
+              r.round_id === item.round_id &&
+              r.topic.key === item.topic.key &&
+              r.topic.code === item.topic.code &&
+              r.topic.source === item.topic.source &&
+              r.topic.kind === item.topic.kind &&
+              r.is_priority,
+          )
+        : [];
     const movement =
       matches.length === 1 ? matches[0].change?.independent_count : null;
     const delta =
@@ -305,6 +300,7 @@ export function directionReadings(data: Overview, point: Point) {
       : isRole(data.focus?.challenger)
         ? "挑战者"
         : "原榜方向";
+    const coverage = sampled?.coverage;
     return {
       item,
       role,
@@ -312,7 +308,13 @@ export function directionReadings(data: Overview, point: Point) {
       delta,
       excess,
       sealed,
-      coverage: sampled?.coverage,
+      coverage:
+        coverage &&
+        volume(coverage[0]) &&
+        volume(coverage[1]) &&
+        coverage[0] <= coverage[1]
+          ? coverage
+          : null,
     };
   });
 }

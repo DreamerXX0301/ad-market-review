@@ -64,7 +64,7 @@ export default function DeskMonitor({ model: m }: Props) {
             核心观察 · 1 / 5 分钟可选 <ArrowUpRight size={14} />
           </a>
         </div>
-        {m.overview.error && (
+        {m.overview.error && !(view === "stocks" && available) && (
           <ErrorBox message={m.overview.error} retry={m.overview.reload} />
         )}
         {m.error && <ErrorBox message={m.error} retry={m.refresh} />}

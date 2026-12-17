@@ -17,17 +17,29 @@ for (const progress of [null, undefined, "80", NaN, Infinity, -1, 101]) assert.e
 for (const status of ["failed", "paused", "cancelled", "partial", "blocked", "succeeded", "no_change"]) assert.equal(view({ can_acknowledge: true, status }).done, true);
 assert.equal(view({ estimate: { remaining_max_ms: null } }).estimate, null);
 assert.equal(view({ estimate: { remaining_max_ms: 0 } }).estimate, null);
-assert.equal(view({ estimate: { remaining_max_ms: 1000 } }).estimate.remaining_max_ms, 1000);
+const eta = { remaining_min_ms:0, remaining_max_ms:1000, sample_count:3, expected_finish_at_ms:2000 };
+assert.equal(view({ estimate: eta }).estimate.remaining_max_ms, 1000);
+for (const patch of [{sample_count:2}, {remaining_min_ms:2000}, {remaining_max_ms:Infinity}, {expected_finish_at_ms:null}]) {
+  assert.equal(view({estimate:{...eta,...patch}}).estimate,null);
+}
+for (const status of ["unknown","awaiting_followup","stopping","running"]) {
+  assert.equal(view({status, can_acknowledge:true}).done,false);
+}
+assert.equal(view({status:"succeeded",draining_task_ids:["a"],can_acknowledge:true}).done,false);
+assert.equal(view({status:"succeeded",tasks:[{status:"running"}],can_acknowledge:true}).done,false);
+assert.equal(view({status:"running", waiting_followup:true, tasks:[{status:"running",title:"策略A",progress:20}]}).active.title,"策略A");
+assert.equal(receipt({...prior,locked:true},{requestKey:"previous",epoch:"new"}),null);
+assert.ok(receipt({...prior,locked:false,acknowledged:true},{requestKey:"previous",epoch:"new"}));
 const retried = view({ attempt_task_id: "new-step", can_acknowledge: true, status: "succeeded", tasks: [
   { job_id: "old-step", status: "failed", historical_attempt: true },
   { job_id: "new-step", status: "succeeded", progress: 100 },
 ] });
 assert.equal(retried.title, "本次重试步骤已完成");
-assert.equal(retried.completedLabel, "已完成 1 / 1 项本次已排队任务");
+assert.equal(retried.completedLabel, "本次排入 1 项，已结束 1 项");
 const ui = await fs.readFile(new URL("./IncrementProgressDialog.tsx", import.meta.url), "utf8");
 assert.match(ui, /root\.inert = true/);
 assert.match(ui, /event\.key === "Escape"/);
-assert.match(ui, /view\.done \|\| unconfirmed/);
+assert.match(ui, /confirmable \|\| unconfirmed/);
 assert.match(ui, /post<Row>\("\/sync\/session\/acknowledge"/, "unlock requires an actual server acknowledgement");
 assert.doesNotMatch(ui, /post\("\/sync\/session\/control"/, "collection progress cannot stop a running chain");
 assert.doesNotMatch(ui, /post\([^\n]*(?:sync\/tasks|resume|retry)/, "restoring the dialog must never create or resume collection");
@@ -53,7 +65,7 @@ const waitingTask = {
     due_ms: Date.parse("2026-12-11T17:05:09Z"),
   },
 };
-const withEta = { estimate: { remaining_max_ms: 1_000 } };
+const withEta = { estimate: eta };
 const waitingView = view({ ...withEta, tasks: [waitingTask] });
 assert.equal(waitingView.estimate, null);
 assert.equal(waitingView.done, false);
@@ -88,8 +100,14 @@ for (const status of ["running", "paused", "cancelled", "succeeded"]) {
 }
 assert.equal(view({ ...withEta, tasks: [{ ...waitingTask, historical_attempt: true }, { status: "running" }] }).estimate.remaining_max_ms, 1000);
 assert.equal(view({ tasks: [{ ...exhausted("attempt_limit"), historical_attempt: true }, { status: "succeeded" }], can_acknowledge: true, status: "succeeded" }).title, "盘后增量已完成");
-assert.match(ui, /!view\.done && !view\.sourceRetry\?\.waiting && \(/);
+assert.equal(waitingView.showEstimate, false);
 assert.match(ui, /view\.sourceRetry\?\.next/);
 const dataCenter = await fs.readFile(new URL("../features/data/DataCenter.tsx", import.meta.url), "utf8");
 assert.match(dataCenter, /incrementSourceRetryView\(task\)/);
 assert.match(dataCenter, /sourceRetry\.next/);
+
+const runningDespiteGap = view({status:"running",tasks:[exhausted("attempt_limit"),{status:"running",progress:16}]});
+assert.equal(runningDespiteGap.progress,16);
+assert.equal(runningDespiteGap.sourceRetry,null,"a stopped sibling must not label an active step");
+assert.equal(runningDespiteGap.completedLabel,"本次排入 2 项，已结束 1 项");
+assert.equal(runningDespiteGap.done,false);

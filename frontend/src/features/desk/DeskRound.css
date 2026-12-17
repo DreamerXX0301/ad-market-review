@@ -206,3 +206,118 @@
     padding-inline: 5px;
   }
 }
+
+:root[data-layout="desk"] .ui-view[data-ui-page="round"] {
+  .dr-source {
+    gap: 6px 16px;
+    font-variant-numeric: tabular-nums;
+  }
+  .dr-options select {
+    max-width: 100%;
+    min-width: 0;
+  }
+  .dr-round-overview,
+  .dr-proof {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 12px 24px;
+    padding: 12px 15px;
+    overflow-wrap: anywhere;
+  }
+  .dr-round-overview {
+    border: 1px solid var(--line);
+    border-radius: 10px;
+  }
+  .dr-round-overview > div {
+    display: grid;
+    gap: 3px;
+    align-content: space-between;
+    font-size: var(--label);
+    color: var(--dim);
+  }
+  .dr-round-overview :is(strong, b) {
+    color: var(--ink);
+    font-size: var(--ui-font);
+    line-height: 1.55;
+  }
+  .dr-round-overview strong {
+    font-size: 18px;
+  }
+  .dr-round-overview small {
+    font-size: var(--meta);
+  }
+  .dr-proof {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    padding-bottom: 0;
+    font-size: var(--label);
+    line-height: 1.65;
+  }
+  .dr-proof h3,
+  .dr-history-risks h3 {
+    margin: 0 0 9px;
+    font-size: var(--ui-font);
+  }
+  .dr-proof dl {
+    display: grid;
+    grid-template-columns: max-content minmax(0, 1fr);
+    gap: 7px 16px;
+    margin: 0;
+    padding: 0;
+  }
+  .dr-proof dt,
+  .dr-history-risks > div > span:first-child {
+    color: var(--dim);
+  }
+  .dr-proof dd {
+    margin: 0;
+    text-align: start;
+  }
+  .dr-history-risks {
+    padding: 10px 15px;
+    border-top: 1px solid var(--thin);
+  }
+  .dr-history-risks > div {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 3px 12px;
+    font-size: var(--label);
+    padding-block: 4px;
+  }
+  @media (max-width: 880px) {
+    .dr-proof {
+      grid-template-columns: minmax(0, 1fr);
+    }
+    .dr-proof section + section {
+      border-top: 1px solid var(--thin);
+      padding-top: 10px;
+    }
+  }
+  @media (max-width: 660px) {
+    .dr-round-overview {
+      grid-template-columns: minmax(0, 1fr);
+      gap: 8px;
+      padding: 10px;
+    }
+    .dr-round-overview > div {
+      grid-template-columns: 6em minmax(0, 1fr);
+      align-items: baseline;
+      gap: 1px 10px;
+    }
+    .dr-round-overview small {
+      grid-column: 2;
+    }
+    .dr-proof {
+      padding-inline: 10px;
+    }
+    .dr-proof dl {
+      gap: 6px 10px;
+    }
+    .dr-source {
+      gap: 3px 10px;
+    }
+    .dr-source strong {
+      flex-basis: 100%;
+    }
+  }
+}

@@ -512,3 +512,41 @@ test("方向和指数展示各自口径，切档组保留全部入口，风险�
   for (const text of ["分数", "午后核对", "扩展项"])
     assert.equal(groups.split(text).length, 2);
 });
+
+test("方向原档单列首档说明、前档缺口和不可比，保留真实零值", () => {
+  const summary = (at, comparison, patch = {}) => {
+    const item = {
+      ...row,
+      started_at: at,
+      observation: { ...row.observation, at, ...patch },
+    };
+    return render(desk.Overview, {
+      date,
+      slot: at.slot,
+      frame: { ...frame, point: at, data: { ...data, point: at, items: [item], comparison } },
+      samples: new Map([[at.slot, { ...current, slot: at.slot, id: at.snapshot_id }]]),
+    })
+      .split('data-desk-section="方向原档"')[1].split("</section>")[0]
+      .replace(/<[^>]+>/g, " ").replace(/\s+/g, " ");
+  };
+  const first = { ...point, slot: "0935", observed_at: stamp("09:35"), available_at: stamp("09:36") };
+  const opening = summary(first, {state:"opening", rows:[], point:null});
+  assert.match(opening, /当日首档，没有日内前档可比/);
+  assert.match(opening, /09:35 · 09:36:15 可知/);
+  assert.match(opening, /本轮始于 10-20 09:35/);
+  assert.doesNotMatch(opening, /较前档|—|不可比/);
+  const gap = summary(point, {state:"unavailable", rows:[], point:null}, {
+    median_excess:null, sealed_count:null, coverage:[1,0],
+  });
+  assert.match(gap, /相邻前档缺失或未通过核验/);
+  assert.match(gap, /中位超额 待核 响应暂封 待核 可比 \/ 冻结 待核/);
+  assert.doesNotMatch(gap, /—|当日首档/);
+  const different = summary(point, {...data.comparison,rows:[{...priorChange,round_id:"other"}]});
+  assert.match(different, /较11:00 不可比/);
+  assert.match(different, /缺少同轮、同归属/);
+  const same = summary(point, {...data.comparison, rows:[{ ...priorChange,change:{independent_count:{previous:2,current:2}}}]},
+    {sealed_count:0,median_excess:0});
+  assert.match(same, /较11:00 0 中位超额 0.00 响应暂封 0 只/);
+  assert.doesNotMatch(same, /不可比|前档缺失/);
+  assert.match(summary(point, {...data.comparison,point:{...before,available_at:date+"T11:36:40+08:00"}}), /前档缺失/);
+});
