@@ -317,3 +317,66 @@ def test_legacy_fixture_without_optional_instrument_or_index_does_not_fail_repor
     assert all(row['state'] == 'unknown' for row in result['relative_strength']['windows'])
     assert result['frozen_charts_by_period']['D']['bars'][0]['amount'] is None
     json.dumps(result, allow_nan=False)
+
+
+def test_desk_observation_is_read_only_and_matches_the_frozen_report(monkeypatch):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from app.routers import platform
+    from app.services import market_service, research_service
+
+    market = SyntheticMarket()
+    day = '2026-01-28'
+    market.ignore_cutoff = True
+    market.events[STOCK] = [{'date': '2026-01-29'}]
+    expected = build_research_technical(market, STOCK, day)
+    before = deepcopy(market.data)
+    del market.data[INDEX]  # This read must not even need the benchmark.
+    market.reference = lambda: {'master': {key: market.instrument(key) for key in (STOCK, INDEX)}}
+    market.status = lambda: {'ready': True, 'snapshot_id': 'test-head', 'data_end': day}
+    monkeypatch.setattr(market_service, 'get_market', lambda: market)
+
+    def unexpected(*args, **kwargs):
+        pytest.fail('行情观察不能创建任务、访问报告、请求材料或连接业务库')
+
+    for name in ('create', 'client', 'collect_materials', 'connect', 'get_report'):
+        monkeypatch.setattr(research_service, name, unexpected)
+    monkeypatch.setattr(research_service.tasks, 'create_task', unexpected)
+    app = FastAPI()
+    app.include_router(platform.router)
+    path = '/api/v1/market/desk/research-observation'
+    params = {'date': day, 'instrument_id': STOCK}
+    with TestClient(app) as client:
+        response = client.get(path, params=params)
+        assert response.status_code == 200 and response.headers['cache-control'] == 'no-store'
+        result = response.json()
+        assert result['version'] == 'research-observation-v1' and result['technical_version'] == expected['version']
+        assert result['snapshot_id'] == 'test-head' and result['instrument_id'] == STOCK
+        assert result['price_basis'] == 'none' and result['price_unit'] == '元'
+        assert result['indicator_continuity'] == 'market_sessions' and result['as_of'] == day
+        assert result['periods'] == expected['periods'] and market.data[STOCK] == before[STOCK]
+        assert 'frozen_charts_by_period' not in result and 'relative_strength' not in result
+        assert 'must_not_export' not in response.text
+        assert client.post(path, params=params).status_code == 405
+        for overrides in ({'date': ''}, {'date': '2026-01-25'}, {'date': '2026-01-29'},
+                          {'instrument_id': INDEX}, {'instrument_id': '800000.TI'}):
+            assert client.get(path, params={**params, **overrides}).status_code == 422
+        assert client.get(path, params={**params, 'instrument_id': '600999.SH'}).status_code == 404
+        market.data[STOCK] = [row for row in market.data[STOCK] if row['date'] != day]
+        missing = client.get(path, params=params).json()
+        assert period(missing, 'D')['state'] == 'unknown'
+        assert period(missing, 'D')['observations']['close'] is None
+        assert period(missing, 'W')['observed_date'] == '2026-01-23'
+        assert all(item['levels']['support'] is None for item in missing['periods'])
+        market.data[STOCK] = []
+        empty = client.get(path, params=params)
+        assert empty.status_code == 200
+        assert all(item['observed_date'] is None and item['state'] == 'unknown'
+                   for item in empty.json()['periods'])
+        market.status = lambda: {'ready': False}
+        assert client.get(path, params=params).status_code == 409
+        market.status = lambda: {'ready': True, 'snapshot_id': None, 'data_end': day}
+        assert client.get(path, params=params).status_code == 409
+        generations = iter(['original', 'replaced'])
+        market.status = lambda: {'ready': True, 'snapshot_id': next(generations), 'data_end': day}
+        assert client.get(path, params=params).status_code == 409

@@ -111,3 +111,600 @@
     padding-inline: 8px;
   }
 }
+
+/* Each action belongs to the selected security, a retained report or the
+   separate confirmation dialog. Keep those contexts visible at small sizes. */
+:root[data-layout="desk"] .ui-study .study-tools {
+  margin-bottom: var(--gap);
+  padding: 10px 0;
+  border-block: 1px solid var(--line);
+}
+:root[data-layout="desk"] .ui-study .study-tools .btn span {
+  font-variant-numeric: tabular-nums;
+  color: var(--blue);
+}
+:root[data-layout="desk"] .ui-study .study-retained {
+  display: grid;
+  gap: 6px;
+  padding: 12px var(--inset);
+}
+:root[data-layout="desk"] :is(.ui-study, .ui-study-reader) a.btn.gold {
+  background: var(--soft);
+  color: var(--accentInk);
+  border-color: var(--softline);
+}
+:root[data-layout="desk"] :is(.ui-study, .ui-study-reader) a.btn.gold:hover {
+  color: var(--ink);
+  background: var(--hover);
+}
+:root[data-layout="desk"] :is(.ui-study, .ui-study-reader) .study-caution {
+  color: var(--alert);
+}
+:root[data-layout="desk"] .ui-study .study-retained > p,
+:root[data-layout="desk"] .ui-study-reader .study-report-info {
+  font-size: var(--label);
+  color: var(--dim);
+  line-height: 1.65;
+}
+:root[data-layout="desk"] .ui-study .study-retained > p.study-caution {
+  color: var(--alert);
+}
+:root[data-layout="desk"] .ui-study .study-retained details summary,
+:root[data-layout="desk"] .ui-view .study-outlook summary {
+  cursor: pointer;
+  color: var(--blue);
+  font-size: var(--meta);
+  line-height: 1.7;
+  padding-block: 4px;
+}
+
+:root[data-layout="desk"] .ui-view .study-outlook {
+  container-type: inline-size;
+  font-size: var(--label);
+  line-height: 1.65;
+}
+:root[data-layout="desk"] .ui-view .study-outlook-head {
+  padding: 16px var(--inset);
+}
+:root[data-layout="desk"] .ui-view .study-outlook-head p,
+:root[data-layout="desk"] .ui-view .study-explain {
+  color: var(--dim);
+  font-size: var(--meta);
+  text-wrap: pretty;
+}
+:root[data-layout="desk"] .ui-view .study-alert {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0 var(--inset) 14px;
+  border-radius: 8px;
+  background: var(--soft);
+  color: var(--alert);
+  padding: 9px 12px;
+}
+:root[data-layout="desk"] .ui-view .study-alert svg {
+  flex: none;
+}
+:root[data-layout="desk"] .ui-view .study-cycles {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  border-block: 1px solid var(--thin);
+}
+:root[data-layout="desk"] .ui-view .study-cycle {
+  display: grid;
+  align-content: start;
+  grid-template-rows: auto auto 1fr auto auto;
+  min-width: 0;
+  gap: 9px;
+  padding: 16px var(--inset) 10px;
+}
+:root[data-layout="desk"] .ui-view .study-cycle + .study-cycle {
+  border-left: 1px solid var(--thin);
+}
+@supports (grid-template-rows: subgrid) {
+  @container (min-width: 806px) {
+    :root[data-layout="desk"] .ui-view .study-cycle {
+      grid-row: 1 / span 5;
+      grid-template-rows: subgrid;
+    }
+  }
+}
+:root[data-layout="desk"] .ui-view .study-state {
+  padding: 3px 8px;
+  border-radius: 6px;
+  font-size: var(--meta);
+  background: var(--sub);
+  color: var(--dim);
+}
+:root[data-layout="desk"]
+  .ui-view
+  .study-cycle[data-state="strong"]
+  .study-state {
+  color: var(--up);
+  background: var(--upBg);
+}
+:root[data-layout="desk"]
+  .ui-view
+  .study-cycle[data-state="weak"]
+  .study-state {
+  color: var(--dn);
+  background: var(--dnBg);
+}
+:root[data-layout="desk"]
+  .ui-view
+  .study-cycle[data-state="mixed"]
+  .study-state {
+  color: var(--alert);
+  background: var(--soft);
+}
+:root[data-layout="desk"] .ui-view .study-close {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 2px 6px;
+  color: var(--dim);
+  font-size: var(--meta);
+}
+:root[data-layout="desk"] .ui-view .study-close b {
+  color: var(--ink);
+  font-size: 21px;
+  letter-spacing: -0.025em;
+}
+:root[data-layout="desk"] .ui-view .study-cycle-body,
+:root[data-layout="desk"] .ui-view .study-cycle details {
+  color: var(--type);
+  font-size: var(--meta);
+}
+:root[data-layout="desk"] .ui-view .study-cycle small {
+  display: block;
+  margin-top: 4px;
+}
+:root[data-layout="desk"] .ui-view .study-next {
+  padding: 10px 12px;
+  background: var(--sub);
+  border-radius: 9px;
+}
+:root[data-layout="desk"] .ui-view .study-next strong {
+  color: var(--blue);
+  font-size: var(--meta);
+}
+:root[data-layout="desk"] .ui-view .study-next p {
+  margin-top: 3px;
+}
+:root[data-layout="desk"] .ui-view .study-explain {
+  padding: 12px var(--inset);
+}
+:root[data-layout="desk"] .ui-study-reader .study-technical-toggle {
+  color: var(--blue);
+  white-space: normal;
+  padding-inline: 0;
+  font-size: var(--meta);
+}
+:root[data-layout="desk"]
+  .ui-study-reader
+  .study-technical-toggle[aria-expanded="true"]
+  svg {
+  transform: rotate(180deg);
+}
+/* Keep the shared report's original indicator audit available below the
+   review, without repeating three price cards on initial chapter entry. */
+:root[data-layout="desk"]
+  .ui-study-reader:has(.study-technical-toggle[aria-expanded="false"])
+  #research-v2-technical
+  > .research-section
+  > .panel-head,
+:root[data-layout="desk"]
+  .ui-study-reader:has(.study-technical-toggle[aria-expanded="false"])
+  #research-v2-technical
+  .research-trends-grid {
+  display: none;
+}
+:root[data-layout="desk"] .ui-study-reader .research-frozen-chart:focus {
+  min-height: min(700px, 76dvh);
+  outline-offset: 4px;
+}
+@container (max-width: 805px) {
+  :root[data-layout="desk"] .ui-view .study-cycles {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  :root[data-layout="desk"] .ui-view .study-cycle {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    grid-template-rows: auto auto 1fr auto;
+    gap: 6px 18px;
+  }
+  :root[data-layout="desk"] .ui-view .study-cycle > * {
+    grid-column: 1;
+  }
+  :root[data-layout="desk"] .ui-view .study-cycle .study-next {
+    grid-column: 2;
+    grid-row: 1 / 4;
+    align-self: center;
+  }
+  :root[data-layout="desk"] .ui-view .study-cycle details {
+    grid-column: 1 / -1;
+  }
+  :root[data-layout="desk"] .ui-view .study-cycle + .study-cycle {
+    border-left: 0;
+    border-top: 1px solid var(--line);
+  }
+}
+@container (max-width: 505px) {
+  :root[data-layout="desk"] .ui-view .study-cycle {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto;
+  }
+  :root[data-layout="desk"] .ui-view .study-cycle .study-next {
+    grid-column: 1;
+    grid-row: auto;
+  }
+  :root[data-layout="desk"] .ui-view .study-outlook-head .seg {
+    width: 100%;
+  }
+  :root[data-layout="desk"] .ui-view .study-outlook-head .seg button {
+    flex: 1 1 auto;
+    padding-inline: 4px;
+    white-space: normal;
+    font-size: var(--meta);
+  }
+}
+
+/* Only this sheet gets a wider, sticky chapter bar. Task/history views do
+   not consume a tab stop in the six report chapters. */
+:root[data-layout="desk"] .modal.wide[role="dialog"]:has(> .ui-study-reader) {
+  width: min(1240px, 96vw);
+  max-height: min(94dvh, calc(100dvh - 24px));
+}
+:root[data-layout="desk"] .modal .modal-body.ui-study-reader {
+  padding: 0 22px;
+  scroll-padding-top: 76px;
+}
+:root[data-layout="desk"] .ui-study-reader > .stack {
+  min-width: 0;
+  gap: 16px;
+}
+:root[data-layout="desk"] .ui-study-reader .study-reader-top {
+  display: contents;
+}
+:root[data-layout="desk"] .ui-study-reader .study-report-info {
+  padding-top: 14px;
+}
+:root[data-layout="desk"] .ui-study-reader .study-report-info b {
+  color: var(--ink);
+}
+:root[data-layout="desk"] .ui-study-reader .study-gap-link {
+  color: var(--accentInk);
+  background: var(--soft);
+  border: 1px solid var(--softline);
+  border-radius: 8px;
+  padding: 7px 10px;
+  font-size: var(--meta);
+}
+:root[data-layout="desk"] .ui-study-reader .study-chapters {
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  position: sticky;
+  top: 0;
+  background: var(--surface);
+  z-index: 4;
+  gap: 4px;
+  padding-block: 6px;
+  border-bottom: 1px solid var(--line);
+}
+:root[data-layout="desk"] .ui-study-reader .study-chapters button {
+  min-height: 42px;
+  border-radius: 7px;
+  font-size: var(--label);
+  font-weight: 550;
+  color: var(--type);
+  white-space: normal;
+  gap: 8px;
+}
+:root[data-layout="desk"] .ui-study-reader .study-chapters button span {
+  color: var(--dim);
+  font-family: var(--mono);
+  font-size: var(--meta);
+}
+:root[data-layout="desk"] .ui-study-reader .study-chapters button:hover {
+  background: var(--sub);
+}
+:root[data-layout="desk"]
+  .ui-study-reader
+  .study-chapters
+  button[aria-selected="true"] {
+  color: var(--ink);
+  font-weight: 650;
+  background: var(--soft);
+  box-shadow: inset 0 -3px 0 var(--accent);
+}
+:root[data-layout="desk"]
+  .ui-study-reader
+  .study-chapters
+  button[aria-selected="true"]
+  span {
+  color: var(--accentInk);
+}
+:root[data-layout="desk"] .ui-study-reader > .ui-actions {
+  flex-wrap: wrap;
+  gap: 8px;
+}
+:root[data-layout="desk"] .ui-study-reader > .ui-actions::after {
+  inset-inline: 0;
+}
+:root[data-layout="desk"]
+  .ui-study-reader
+  .research-reader-main
+  > section
+  > .panel {
+  border: 0;
+  box-shadow: none;
+}
+:root[data-layout="desk"]
+  .ui-study-reader
+  .research-reader-main
+  > section
+  > .panel
+  > :is(.panel-head, .research-section-body) {
+  padding-inline: 0;
+}
+:root[data-layout="desk"]
+  .ui-study-reader
+  .research-reader-main
+  > section
+  > .panel
+  > .panel-head {
+  padding-block: 4px 12px;
+  background: none;
+}
+:root[data-layout="desk"] .ui-study-reader .research-section-title {
+  flex-wrap: wrap;
+}
+:root[data-layout="desk"] .ui-study-reader .research-statements {
+  grid-template-columns: minmax(0, 1fr);
+}
+:root[data-layout="desk"] .ui-study-reader .research-section .table-wrap {
+  max-width: 100%;
+  overflow: auto;
+}
+:root[data-layout="desk"] .ui-study-reader .research-section td {
+  height: auto;
+  padding-block: 11px;
+}
+:root[data-layout="desk"] .ui-study-reader .research-financial-value {
+  align-items: flex-end;
+}
+:root[data-layout="desk"]
+  .ui-study-reader
+  .research-financial-value
+  .research-financial-comparison {
+  white-space: nowrap;
+}
+:root[data-layout="desk"]
+  .ui-study-reader
+  .research-section
+  .research-metric
+  .research-financial-value {
+  align-items: start;
+}
+:root[data-layout="desk"]
+  .ui-study-reader
+  .research-metric
+  .research-financial-value
+  small {
+  white-space: normal;
+}
+
+:root[data-layout="desk"] .ui-study-reader .study-finance {
+  display: grid;
+  gap: 10px;
+  min-width: 0;
+}
+:root[data-layout="desk"] .ui-study-reader .study-finance label,
+:root[data-layout="desk"] .ui-study-reader .study-finance p {
+  font-size: var(--label);
+  color: var(--dim);
+}
+:root[data-layout="desk"] .ui-study-reader .study-finance p.study-caution {
+  color: var(--alert);
+}
+:root[data-layout="desk"] .ui-study-reader .study-finance table {
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  overflow: clip;
+}
+:root[data-layout="desk"] .ui-study-reader .study-finance :is(td, th) {
+  position: static;
+  height: auto;
+  padding: 10px 14px;
+  font-size: var(--label);
+}
+:root[data-layout="desk"] .ui-study-reader .study-finance td:last-child {
+  width: 25%;
+  white-space: normal;
+}
+:root[data-layout="desk"] .ui-study-reader .study-finance td small {
+  display: block;
+}
+:root[data-layout="desk"] .ui-study-reader .study-group th {
+  padding-block: 6px;
+  background: var(--blueBg);
+  color: var(--blue);
+  white-space: normal;
+}
+:root[data-layout="desk"] .ui-study-reader .study-group .link {
+  color: var(--blue);
+}
+:root[data-layout="desk"] .ui-study-reader .study-fact th {
+  background: none;
+  color: var(--type);
+  font-weight: 550;
+}
+:root[data-layout="desk"] .ui-study-reader .study-fact td:nth-child(2) {
+  font-weight: 640;
+}
+@media (max-width: 920px) {
+  :root[data-layout="desk"] .modal .modal-body.ui-study-reader {
+    padding-inline: 14px;
+    scroll-padding-top: 110px;
+  }
+  :root[data-layout="desk"] .ui-study-reader .study-chapters {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+  :root[data-layout="desk"] .ui-study-reader .study-chapters button {
+    min-height: 36px;
+    gap: 4px;
+  }
+  :root[data-layout="desk"] .ui-study-reader .study-finance :is(td, th) {
+    padding-inline: 8px;
+  }
+  :root[data-layout="desk"] .ui-study-reader .research-metrics--four {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+@media (max-width: 740px) {
+  :root[data-layout="desk"] .modal-backdrop:has(> .modal > .ui-study-reader) {
+    padding: 6px;
+  }
+  :root[data-layout="desk"] .modal.wide[role="dialog"]:has(> .ui-study-reader) {
+    width: 100%;
+    max-height: calc(100dvh - 12px);
+  }
+  :root[data-layout="desk"] .modal:has(> .ui-study-reader) .modal-title {
+    padding: 10px 14px;
+    gap: 10px;
+  }
+  :root[data-layout="desk"] .modal:has(> .ui-study-reader) .modal-title h2 {
+    min-width: 0;
+    overflow-wrap: anywhere;
+    text-wrap: balance;
+    font-size: 15px;
+  }
+  :root[data-layout="desk"]
+    .modal:has(> .ui-study-reader)
+    .modal-title
+    .icon-btn {
+    flex-shrink: 0;
+  }
+  :root[data-layout="desk"] .ui-study .vlist:has(.study-pick) {
+    max-height: 32dvh;
+    overflow-y: auto;
+  }
+  :root[data-layout="desk"] .ui-study-reader .study-finance table,
+  :root[data-layout="desk"] .ui-study-reader .study-finance tbody,
+  :root[data-layout="desk"] .ui-study-reader .study-finance .study-group,
+  :root[data-layout="desk"] .ui-study-reader .study-finance .study-group th {
+    display: block;
+  }
+  :root[data-layout="desk"] .ui-study-reader .study-finance thead {
+    position: absolute;
+    clip-path: inset(50%);
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+  }
+  :root[data-layout="desk"] .ui-study-reader .study-fact {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 6px 12px;
+    padding: 10px 12px;
+    border-bottom: 1px solid var(--line);
+  }
+  :root[data-layout="desk"]
+    .ui-study-reader
+    .study-finance
+    .study-fact
+    :is(th, td) {
+    display: block;
+    width: auto;
+    white-space: normal;
+    text-align: left;
+    padding: 0;
+    border: 0;
+    min-width: 0;
+  }
+  :root[data-layout="desk"] .ui-study-reader .study-finance .study-fact th {
+    grid-column: 1 / -1;
+    font-weight: 650;
+  }
+  :root[data-layout="desk"] .ui-study-reader .study-fact td::before {
+    content: attr(data-label);
+    display: block;
+    color: var(--dim);
+    font-weight: 450;
+    font-size: var(--meta);
+  }
+  :root[data-layout="desk"] .ui-study-reader .research-section-title {
+    font-size: 15px;
+  }
+  :root[data-layout="desk"] .ui-study-reader .research-metric {
+    padding: 10px 12px;
+  }
+  :root[data-layout="desk"] .ui-study-reader .research-metric > strong {
+    font-size: 16px;
+  }
+  :root[data-layout="desk"] .ui-study-reader .research-evidence-heading,
+  :root[data-layout="desk"] .ui-study-reader .research-subheading {
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+}
+@media (max-width: 470px) {
+  :root[data-layout="desk"] .ui-study-reader .study-chapters button span {
+    display: none;
+  }
+  :root[data-layout="desk"] .ui-study-reader .study-chapters button {
+    font-size: 12px;
+  }
+  :root[data-layout="desk"] .ui-study-reader .study-report-info .wrap {
+    gap: 6px;
+  }
+  :root[data-layout="desk"] .ui-study-reader .research-metrics--four {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+/* The desk button reset also applies inside the report. Allow long company
+   names, business descriptions and event titles to use the available width. */
+:root[data-layout="desk"] .ui-study-reader .research-overview-grid button {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-content: start;
+  white-space: normal;
+  text-align: left;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 14px;
+  gap: 8px;
+  background: var(--sub);
+  color: var(--type);
+}
+:root[data-layout="desk"]
+  .ui-study-reader
+  .research-overview-grid
+  button:hover {
+  border-color: var(--blue);
+  background: var(--blueBg);
+}
+:root[data-layout="desk"]
+  .ui-study-reader
+  .research-overview-grid
+  button
+  > span {
+  font-weight: 610;
+  font-size: var(--label);
+}
+:root[data-layout="desk"] .ui-study-reader .research-evidence-highlights p,
+:root[data-layout="desk"] .ui-study-reader .research-evidence-caption,
+:root[data-layout="desk"] .ui-study-reader .research-business-summary {
+  margin-block: 10px;
+}
+:root[data-layout="desk"] .ui-study-reader .research-evidence-meta {
+  display: none;
+}
+:root[data-layout="desk"] .ui-study-reader .research-evidence-hero h2 {
+  margin-block: 5px 9px;
+}
+:root[data-layout="desk"] .ui-study-reader .research-evidence-refs a {
+  color: var(--blue);
+  padding: 3px 6px;
+}

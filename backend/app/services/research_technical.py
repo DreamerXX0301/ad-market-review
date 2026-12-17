@@ -472,23 +472,36 @@ def _charts(prepared, instrument, snapshot):
     return charts
 
 
-def build_research_technical(market, symbol, as_of, *, price_basis='none', benchmark='000001.SH'):
-    """Pure local report calculation; caller owns snapshot/task persistence."""
-    if price_basis != 'none':
-        raise ValueError('首版研究技术评估仅支持冻结未复权价格口径')
-    prepared = _prepare(market, symbol, as_of)
-    instrument = _instrument(market, symbol)
+def _assess_periods(prepared, instrument):
     daily = prepared['periods'][0]['latest']
-    try:
-        snapshot = market.status().get('snapshot_id')
-    except AttributeError:
-        snapshot = None
     periods = []
     for item in prepared['periods']:
         assessed = _assessment(item, instrument)
         assessed['volume'] = _volume(prepared, instrument) if item['period'] == 'D' else None
         assessed['levels'] = _levels(item, daily, instrument, prepared['periods'][0]['bars'])
         periods.append(assessed)
+    return periods
+
+
+def observation_periods(market, symbol, as_of, instrument):
+    """Same full-prefix rules as a report, without charts, benchmarks or materials."""
+    prepared = _prepare(market, symbol, as_of)
+    return _clean({'technical_version': VERSION, 'as_of': as_of, 'price_basis': 'none',
+                   'indicator_continuity': 'market_sessions', 'price_unit': '元',
+                   'periods': _assess_periods(prepared, instrument), 'warnings': prepared['warnings']})
+
+
+def build_research_technical(market, symbol, as_of, *, price_basis='none', benchmark='000001.SH'):
+    """Pure local report calculation; caller owns snapshot/task persistence."""
+    if price_basis != 'none':
+        raise ValueError('首版研究技术评估仅支持冻结未复权价格口径')
+    prepared = _prepare(market, symbol, as_of)
+    instrument = _instrument(market, symbol)
+    try:
+        snapshot = market.status().get('snapshot_id')
+    except AttributeError:
+        snapshot = None
+    periods = _assess_periods(prepared, instrument)
     states = {item['state'] for item in periods}
     summary = {'conflict': 'strong' in states and 'weak' in states, 'has_unknown': 'unknown' in states,
                'text': '；'.join(item['label'] + item['state_label'] + '（' + (item['observed_date'] or '最近应完成周期未核验') + '）' for item in periods),

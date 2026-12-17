@@ -11,6 +11,30 @@ from app.services.research_trends import build_trends
 from app.services.research_evidence import freeze_plan,build_evidence_report
 
 
+def observation(date, symbol):
+    """Read only a published stock prefix. No report access or source clients."""
+    from app.services import market_service
+    from app.services.research_technical import observation_periods
+
+    market, status, day = market_service.context(date)
+    snapshot = status.get('snapshot_id')
+    if not snapshot or not status.get('data_end'):
+        raise HTTPException(409, '无法核验已发布行情代际和截止日')
+    if not date or day > status['data_end']:
+        raise HTTPException(422, '请选择已发布行情覆盖的交易日')
+    # instrument() can supply a placeholder for unknown symbols.
+    instrument = market.reference().get('master', {}).get(symbol)
+    if not instrument or instrument.get('instrument_id') != symbol:
+        raise HTTPException(404, '未找到已留存的股票身份')
+    if instrument.get('kind', instrument.get('asset_type')) not in ('stock', 'equity', 'a_share', 'A'):
+        raise HTTPException(422, '分周期研究仅适用于股票，指数请查看行情图')
+    result = observation_periods(market, symbol, day, instrument)
+    if market.status().get('snapshot_id') != snapshot:
+        raise HTTPException(409, '行情已更新，请重新核对研究日期和标的')
+    return {'version': 'research-observation-v1', 'instrument_id': symbol,
+            'snapshot_id': snapshot, **result}
+
+
 def create(payload):
     symbol=payload.get('instrument_id')
     if not isinstance(symbol,str) or not re.fullmatch(r'[0-9]{6}\.(SH|SZ|BJ)',symbol.upper()):raise HTTPException(422,'请先选择完整个股标的')

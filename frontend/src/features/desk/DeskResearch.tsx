@@ -31,7 +31,7 @@ import {
   Head,
   Metrics,
   Note,
-  Paths,
+  Fold,
   Reading,
   Seg,
   Title,
@@ -45,6 +45,8 @@ import {
 } from "./researchData";
 import { indexNames, type Period } from "./deskData";
 import IndexChart from "./IndexChart";
+import { studyObservation } from "./DeskResearchObservation";
+import DeskResearchOutlook from "./DeskResearchOutlook";
 import { Material, ResearchReader } from "./DeskResearchReader";
 import "./DeskOverview.css";
 import "./DeskResearch.css";
@@ -57,6 +59,7 @@ export type StudyScope = {
   id: string;
   name: string;
   chart: StudyPlot | null;
+  outlook: React.ReactNode;
   dailyPct?: number | null;
   view: (chapter: string) => void;
   close: () => void;
@@ -136,6 +139,36 @@ export default function DeskResearch({ model: m }: { model: ResearchModel }) {
   const summary = useApi<Row>(
     id && day && !index ? stockSummaryEndpoint(id, day) : null,
   );
+  const assessment = useApi<Row>(
+    id && day && !index
+      ? "/market/desk/research-observation?" +
+          new URLSearchParams({ date: day, instrument_id: id })
+      : null,
+  );
+  const observed =
+    assessment.error || read.error
+      ? null
+      : studyObservation(assessment.data, chart);
+  const outlook =
+    !id || index ? null : observed ? (
+      <DeskResearchOutlook key={id + day} data={observed} />
+    ) : assessment.loading || read.loading ? (
+      <p className="sub" role="status">
+        正在核对完整日、周、月线…
+      </p>
+    ) : (
+      <ErrorBox
+        message={
+          assessment.error ||
+          read.error ||
+          day + " 的本地行情、收盘或复权口径无法核对，分周期观察待核验。"
+        }
+        retry={() => {
+          assessment.reload();
+          read.reload();
+        }}
+      />
+    );
   const stats = studyStats(summary.data, chart);
   const name = chart?.name || m.selected?.name || id;
   const now = m.report && m.report.instrument?.instrument_id === id;
@@ -152,6 +185,7 @@ export default function DeskResearch({ model: m }: { model: ResearchModel }) {
     id,
     name,
     chart,
+    outlook,
     openChart,
     view,
     close,
@@ -180,6 +214,14 @@ export default function DeskResearch({ model: m }: { model: ResearchModel }) {
   if (day && !items.includes(day)) items.push(day);
   const list =
     m.history.data?.items?.filter((r: Row) => r.instrument_id === id) ?? [];
+  const completed = researchTaskProgress(m.taskSnapshot).complete;
+  const progress = m.taskSnapshot && (
+    <ResearchTaskProgress
+      task={m.taskSnapshot}
+      pollError={m.taskId ? m.task.error : undefined}
+      onRetry={m.taskId ? m.task.reload : undefined}
+    />
+  );
   const error =
     read.error ||
     (!chart && !read.loading && id
@@ -248,7 +290,7 @@ export default function DeskResearch({ model: m }: { model: ResearchModel }) {
       {originWarning && <ErrorBox message={originWarning} />}
       <Title
         title="个股研究"
-        sub="先指定研究截止日和标的，再判断哪些资料可以使用。"
+        sub="研究日期独立于盘面。选股即可核对本地行情，查询材料需手动确认。"
       >
         <div className="wrap">
           <Seg
@@ -282,16 +324,67 @@ export default function DeskResearch({ model: m }: { model: ResearchModel }) {
           </button>
         </div>
       )}
-      <Paths
-        label="研究与报告"
-        items={[
-          ["job", "运行边界", <Play size={16} />],
-          ["overview", "六章目录", <ListTree size={16} />],
-          ["evidence", "材料索引"],
-          ["past", "研究历史", <History size={16} />],
-        ]}
-        open={view}
-      />
+      <div className="study-tools spread">
+        <div className="wrap">
+          <button type="button" className="btn" onClick={() => view("past")}>
+            <History size={16} />
+            研究历史
+            {m.history.data && <span>{integer(m.history.data.total)}</span>}
+          </button>
+          {!index && (
+            <button
+              type="button"
+              className="btn"
+              onClick={() => view("overview")}
+            >
+              <ListTree size={16} />
+              {now ? "阅读报告" : "六章目录"}
+            </button>
+          )}
+          {now && m.report?.schema_version === 2 && (
+            <>
+              <button
+                type="button"
+                className="link"
+                onClick={() => view("valuation")}
+              >
+                财务核对
+              </button>
+              <button
+                type="button"
+                className="link"
+                onClick={() => view("technical")}
+              >
+                冻结行情
+              </button>
+              <button
+                type="button"
+                className="link"
+                onClick={() => view("evidence")}
+              >
+                材料索引
+              </button>
+            </>
+          )}
+        </div>
+        {!index && (
+          <button
+            type="button"
+            className="btn solid"
+            disabled={m.busy}
+            onClick={() => view("job")}
+          >
+            <Play size={15} />
+            {!id
+              ? "运行说明"
+              : m.busy
+                ? "处理中"
+                : now
+                  ? "重新调研"
+                  : "运行研究"}
+          </button>
+        )}
+      </div>
       <div className="split scope-top">
         <section className="card">
           <Head
@@ -355,13 +448,7 @@ export default function DeskResearch({ model: m }: { model: ResearchModel }) {
         <div ref={area} className="stack ui-study-detail">
           {m.error && <ErrorBox message={m.error} />}
           {m.busy && !m.taskSnapshot && <Loading />}
-          {m.taskSnapshot && (
-            <ResearchTaskProgress
-              task={m.taskSnapshot}
-              pollError={m.taskId ? m.task.error : undefined}
-              onRetry={m.taskId ? m.task.reload : undefined}
-            />
-          )}
+          {!completed && progress}
           {!m.selected ? (
             <section className="card">
               <div className="empty">
@@ -392,7 +479,12 @@ export default function DeskResearch({ model: m }: { model: ResearchModel }) {
                     </>
                   }
                 >
-                  <StudyAsk name={name} id={id} day={day} index={index} />
+                  <div className="wrap">
+                    <button type="button" className="link" onClick={openChart}>
+                      完整 K 线<ChevronRight size={14} />
+                    </button>
+                    <StudyAsk name={name} id={id} day={day} index={index} />
+                  </div>
                 </Head>
                 <Metrics
                   rows={[
@@ -409,7 +501,7 @@ export default function DeskResearch({ model: m }: { model: ResearchModel }) {
                     ...(!index
                       ? ([
                           [
-                            "近 30 日",
+                            "近 30 交易日",
                             <span title={meta.thirty.reason}>
                               <Change
                                 value={
@@ -455,71 +547,61 @@ export default function DeskResearch({ model: m }: { model: ResearchModel }) {
                   </div>
                 )}
               </section>
-              {now && (
-                <section className="card">
-                  <Head
-                    title="已留存研究"
-                    side={
+              {now && m.report && (
+                <section className="card study-retained">
+                  <div className="spread">
+                    <div className="wrap">
+                      <BookOpen size={17} />
+                      <h3>已留存研究</h3>
                       <span
                         className={
                           "tag " +
-                          (m.report?.status === "partial" ? "amber" : "")
+                          (m.report.status === "partial" ? "amber" : "")
                         }
                       >
-                        {researchTaskProgress(m.report!).statusLabel}
+                        {researchTaskProgress(m.report).statusLabel}
                       </span>
-                    }
-                  >
+                    </div>
                     <button
                       type="button"
-                      className="btn solid"
+                      className="link"
                       onClick={() => view("overview")}
                     >
-                      阅读报告
+                      阅读报告 <ArrowRight size={15} />
                     </button>
-                  </Head>
-                  <div className="padx pb stack">
-                    <p className="sub">
-                      报告行情 {m.report?.data_cutoff} · 材料查询{" "}
-                      {dateTime(m.report?.research_as_of_ms)} · 保留至{" "}
-                      {dateTime(m.report?.cache?.expires_at_ms)}
-                    </p>
-                    <div className="wrap">
-                      <button
-                        type="button"
-                        className="btn"
-                        onClick={() => view("technical")}
-                      >
-                        报告冻结行情
-                      </button>
-                      <button
-                        type="button"
-                        className="btn"
-                        onClick={() => view("evidence")}
-                      >
-                        核对证据
-                      </button>
-                      <StudyAsk
-                        name={name}
-                        id={id}
-                        day={m.report?.data_cutoff}
-                        reportId={m.report?.report_id}
-                        index={false}
-                      />
-                    </div>
                   </div>
+                  <p>
+                    报告行情截至 {m.report.data_cutoff || "待核验"} · 材料查询{" "}
+                    {dateTime(m.report.research_as_of_ms)} · 保留至{" "}
+                    {dateTime(m.report.cache?.expires_at_ms)}
+                  </p>
+                  {m.report.data_cutoff !== day && (
+                    <p className="study-caution">
+                      与本页研究日 {day}{" "}
+                      不同。下方观察只用所选日行情，报告仍用冻结资料。
+                    </p>
+                  )}
+                  {completed && progress && (
+                    <details>
+                      <summary>研究已完成 · 查看执行过程</summary>
+                      {progress}
+                    </details>
+                  )}
                 </section>
               )}
-              <section className="card">
-                <Head title="资料清单">
-                  <button
-                    type="button"
-                    className="link"
-                    onClick={() => view("scope")}
-                  >
-                    研究范围 <ChevronRight size={15} />
-                  </button>
-                </Head>
+              {completed && !now && progress}
+              {outlook}
+              <StudyChart
+                scope={scope}
+                period={period}
+                change={change}
+                error={error}
+                retry={read.reload}
+              />
+              <Fold
+                title="资料清单与来源"
+                meta={index ? "指数行情" : "报价与研究范围"}
+              >
                 <DataRows
                   sortBy={[(r) => r[0], (r) => r[1], null]}
                   align={{ 1: "left" }}
@@ -529,32 +611,23 @@ export default function DeskResearch({ model: m }: { model: ResearchModel }) {
                   rowKey={(row) => row[0]}
                   cells={(row) => row}
                 />
-                {!index && (
-                  <div className="ui-study-run spread wrap">
-                    <span className="sub">
-                      {day === current
+                <div className="ui-study-run spread">
+                  <span>
+                    {index
+                      ? "指数仅供行情查看"
+                      : day === current
                         ? "材料按实际查询时间留存"
                         : "历史行情只供查阅，运行研究使用当前业务日"}
-                    </span>
-                    <button
-                      type="button"
-                      className="btn gold"
-                      disabled={m.busy}
-                      onClick={() => view("job")}
-                    >
-                      <Play size={15} />
-                      {m.error ? "立即重试" : now ? "重新调研" : "运行研究"}
-                    </button>
-                  </div>
-                )}
-              </section>
-              <StudyChart
-                scope={scope}
-                period={period}
-                change={change}
-                error={error}
-                retry={read.reload}
-              />
+                  </span>
+                  <button
+                    type="button"
+                    className="link"
+                    onClick={() => view("scope")}
+                  >
+                    研究范围 <ChevronRight size={15} />
+                  </button>
+                </div>
+              </Fold>
             </>
           )}
         </div>
@@ -567,14 +640,14 @@ export default function DeskResearch({ model: m }: { model: ResearchModel }) {
               ["最近业务日", current, "新研究只按本地业务日冻结"],
               [
                 "公告可知时间",
-                m.report?.research_as_of_ms
+                now && m.report?.research_as_of_ms
                   ? dateTime(m.report.research_as_of_ms)
                   : "见留存材料",
                 "披露时间与实际取得时间分别核对",
               ],
               [
                 "报告行情截止日",
-                m.report?.data_cutoff ?? "暂无报告",
+                (now && m.report?.data_cutoff) || "暂无报告",
                 "查阅历史报告不会替换冻结行情",
               ],
             ]}
