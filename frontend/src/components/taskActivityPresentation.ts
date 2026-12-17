@@ -1,6 +1,14 @@
 type Task = Record<string, any>;
 
 export const activeTaskStatuses = new Set(["queued", "running", "submitting"]);
+// Automatic auction retries retain the failed attempt's status and finish time.
+const waitingForRetry = (task: Task) =>
+  task.status === "failed" &&
+  task.operation === "auction_snapshot" &&
+  task.automatic_control === true &&
+  task.automation_state === "waiting_retry";
+const isActive = (task: Task) =>
+  activeTaskStatuses.has(task.status) || waitingForRetry(task);
 const completed = new Set(["succeeded", "no_change", "partial"]);
 const labels: Record<string, string> = {
   submitting: "正在提交",
@@ -12,6 +20,7 @@ const labels: Record<string, string> = {
   partial: "已完成 · 有缺口",
   failed: "运行失败",
   cancelled: "已取消",
+  blocked: "排队受阻",
 };
 const stages: Record<string, string> = {
   queued: "等待工作进程领取",
@@ -24,6 +33,8 @@ const stages: Record<string, string> = {
   interrupted: "计算进程中断",
   cancelled: "任务已停止",
   paused: "等待手动继续",
+  increment_source_retry_wait: "等待行情源恢复",
+  increment_source_retry_exhausted: "自动重试已停止",
 };
 
 export function activityPresentation(task: Task) {
@@ -35,20 +46,30 @@ export function activityPresentation(task: Task) {
   const stage = task.stage || task.phase;
   const waitingForWorker =
     status === "queued" && task.waiting_for_worker === true;
+  const retrying = waitingForRetry(task);
+  const waiting = status === "queued" || retrying;
   const count = task.actual_completed_batches,
     total = task.actual_total_batches;
   return {
-    active: activeTaskStatuses.has(status),
+    active: isActive(task),
+    waiting,
     waitingForWorker,
-    statusLabel: waitingForWorker ? "等待恢复" : labels[status] || "状态待确认",
+    statusLabel: retrying
+      ? "等待自动重试"
+      : waitingForWorker
+        ? "等待恢复"
+        : labels[status] || "状态待确认",
     progress,
     progressLabel:
       progress === null ? "进度待回报" : `${Number(progress.toFixed(1))}%`,
-    stage:
-      stages[stage] ||
-      (typeof stage === "string" && /[\u3400-\u9fff]/.test(stage)
-        ? stage
-        : "等待服务端回报阶段"),
+    stage: retrying
+      ? "竞价来源尚未就绪"
+      : stages[stage] ||
+        (typeof stage === "string" && /[\u3400-\u9fff]/.test(stage)
+          ? stage
+          : waiting
+            ? stages.queued
+            : "等待服务端回报阶段"),
     title: `${task.title || "后台任务"}${task.strategy_name ? " · " + task.strategy_name : ""}`,
     countLabel:
       Number.isSafeInteger(count) &&
@@ -57,8 +78,9 @@ export function activityPresentation(task: Task) {
       total >= count
         ? `${count} / ${total}`
         : "",
-    tone:
-      status === "failed"
+    tone: retrying
+      ? "warn"
+      : status === "failed" || status === "blocked"
         ? "danger"
         : waitingForWorker ||
             status === "partial" ||
@@ -84,10 +106,10 @@ export function visibleActivity(
   dismissed: Set<string>,
   now: number,
 ) {
-  const active = tasks.filter((task) => activeTaskStatuses.has(task.status));
+  const active = tasks.filter(isActive);
   const recent = tasks.filter(
     (task) =>
-      !activeTaskStatuses.has(task.status) &&
+      !isActive(task) &&
       !dismissed.has(task.job_id) &&
       task.finished_at_ms <= now &&
       (activityNoticeExpiry(task) ?? 0) > now,
@@ -97,7 +119,7 @@ export function visibleActivity(
 
 /** Absolute server finish time prevents polling/navigation from renewing a notice. */
 export function activityNoticeExpiry(task: Task): number | null {
-  if (activeTaskStatuses.has(task.status)) return null;
+  if (isActive(task)) return null;
   const finished = task.finished_at_ms;
   if (
     typeof finished !== "number" ||

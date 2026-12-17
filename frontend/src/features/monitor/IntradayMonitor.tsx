@@ -1615,6 +1615,8 @@ function useMonitorWorkspace({
     showingLastStockRead,
     onSector,
     eventOriginLabels,
+    statusLabels,
+    batchLabels,
     originLabels,
     boardLabels,
     metricLabels,

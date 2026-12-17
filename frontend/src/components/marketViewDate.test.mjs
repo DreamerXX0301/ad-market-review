@@ -95,15 +95,17 @@ const packets = {
 };
 const reloads = [],
   callbacks = new Map();
-let bootstrapRefreshing = false;
+let bootstrapRefreshing = false, bootstrapConflict = false;
 globalThis.__dateApi = (path) => {
   if (!callbacks.has(path)) callbacks.set(path, () => reloads.push(path));
+  const locked = path === "/bootstrap?scope=navigation" && bootstrapConflict;
   return {
     data: packets[path] || null,
     loading:
       (!!path && !packets[path]) ||
       (path === "/bootstrap?scope=navigation" && bootstrapRefreshing),
-    error: "",
+    error: locked ? "工作台更新中" : "",
+    errorStatus: locked ? 409 : undefined,
     reload: callbacks.get(path),
   };
 };
@@ -194,7 +196,7 @@ async function moduleUrl(url, overrides = replacements) {
   cache.set(key, result);
   return result;
 }
-const { default: App } = await import(
+let { default: App } = await import(
   await moduleUrl(new URL("../App.tsx", import.meta.url))
 );
 function render() {
@@ -308,7 +310,9 @@ for (const route of [...routes, "strategy", "data", "noon", "auction"])
     "2026-10-28",
     `manual date survives ${route}`,
   );
-progress().onNoonFinished({ target_date: "2026-10-30" });
+progress().onNoonFinished({ status:"succeeded", target_date: "2026-10-30" });
+render();
+assert.equal(shell().route,"auction","manual history cannot be redirected");
 render();
 assert.equal(
   shell().date,
@@ -342,7 +346,13 @@ assert.ok(
 shell().onResetDate();
 render();
 packets["/bootstrap?scope=navigation"] = { data_date: "2026-10-29", market_dates: days };
-progress().onAuctionFinished({ target_date: "2026-10-30" });
+for (const status of ["failed", "cancelled", "paused", undefined]) {
+  progress().onAuctionFinished({status,target_date:"2026-10-30"});
+  progress().onNoonFinished({status,target_date:"2026-10-30"});
+  render();
+  assert.equal(shell().route,"indices","an unsuccessful or uncertain release must not navigate");
+}
+progress().onAuctionFinished({ status:"succeeded", target_date: "2026-10-30" });
 render();
 assert.equal(shell().date, "2026-10-30");
 assert.equal(
@@ -740,3 +750,53 @@ stockDrawer().onResearch("603366.SH", "样本股", chartView);
 render();
 assert.notEqual(researchPage().key, firstVisit);
 assert.equal(researchPage().props.origin.instrumentId, "603366.SH");
+
+// The public shell must not suggest initialization, drop a loaded page or
+// synthesize navigation on any background release (including failed jobs).
+const navigationPath = "/bootstrap?scope=navigation";
+const publication = packets[navigationPath];
+const routeEvents = [];
+window.addEventListener("workbench-route", (event) => routeEvents.push(event.detail));
+reset("#market");
+routeEvents.length = 0;
+progress().onFinished();
+assert.deepEqual(routeEvents, [], "unlock away from the data page cannot redirect");
+reset("#data");
+routeEvents.length = 0;
+progress().onFinished();
+assert.deepEqual(routeEvents, ["data"], "the active local task view can reread on unlock");
+
+({ default: App } = await import(
+  await moduleUrl(new URL("../App.tsx", import.meta.url), {
+    ...replacements,
+    "./lib/deployment": encode("export const hosted=true;"),
+  })
+));
+bootstrapConflict = true;
+packets[navigationPath] = null;
+reset("#market");
+assert.equal(progress().hasContent, false);
+assert.equal(shell().dataError, false);
+assert.equal(shell().dataLoading, true);
+assert.ok(!elements(tree).some((node) => node.type === "page" || node.type === "error" || node.type === "empty"));
+packets[navigationPath] = publication;
+render();
+assert.equal(progress().hasContent, true);
+assert.ok(elements(tree).some((node) => node.type === "page" && node.props.date === publication.data_date));
+assert.ok(!elements(tree).some((node) => node.type === "error"));
+routeEvents.length = 0;
+const beforeRelease = location.hash;
+for (const finish of [progress().onAuctionFinished, progress().onNoonFinished]) {
+  finish({ status:"succeeded", target_date: "2026-10-30" });
+  render();
+  assert.equal(location.hash, beforeRelease);
+}
+progress().onFinished();
+bootstrapConflict = false;
+progress().onBlockedChange(false);
+render();
+assert.deepEqual(routeEvents, []);
+assert.equal(shell().dataLoading, false);
+assert.equal(shell().date, publication.data_date);
+assert.equal(location.hash, beforeRelease);
+console.log("Public update gate: cold and retained 409, local task refresh and route-safe unlock passed");

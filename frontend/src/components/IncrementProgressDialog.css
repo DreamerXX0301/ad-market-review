@@ -5,6 +5,7 @@
   /* An opaque layer avoids chart redraws showing through during publication. */
   background: #0b1423;
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   align-items: start;
   justify-items: center;
   padding: 24px;
@@ -12,6 +13,8 @@
 }
 .increment-progress-dialog {
   width: min(680px, 100%);
+  min-width: 0;
+  overflow-wrap: anywhere;
   max-height: 90dvh;
   overflow: auto;
   border: 1px solid var(--border);
@@ -46,18 +49,18 @@
   flex-wrap: wrap;
   justify-content: space-between;
   gap: 8px;
-  margin: 25px 0 12px;
+  margin: 16px 0 8px;
+  font-size: var(--workbench-type-label, 12px);
+  font-variant-numeric: tabular-nums;
 }
 .increment-progress-time span,
 .increment-progress-dialog small {
   color: var(--muted);
 }
 .increment-progress-estimate {
-  padding: 14px 16px;
-  background: var(--surface);
-  border: 1px solid var(--border);
-  border-radius: 10px;
-  margin-bottom: 18px;
+  margin: 0 0 14px;
+  color: var(--muted);
+  font-size: var(--workbench-type-label, 12px);
 }
 .increment-progress-estimate small {
   display: block;
@@ -83,10 +86,6 @@
   font-size: 24px;
   color: var(--blue);
   font-variant-numeric: tabular-nums;
-}
-.increment-progress-plan {
-  font-size: var(--workbench-type-label, 12px);
-  line-height: 1.7;
 }
 .increment-progress-dialog progress {
   width: 100%;
@@ -137,16 +136,6 @@
   justify-content: flex-end;
   margin-top: 22px;
 }
-.increment-progress-controls {
-  flex-wrap: wrap;
-  gap: 10px;
-  align-items: center;
-}
-.increment-progress-controls > span {
-  flex: 1 1 100%;
-  color: var(--muted);
-  font-size: var(--workbench-type-label, 12px);
-}
 @media (max-width: 600px) {
   .increment-progress-dialog {
     padding: 20px;
@@ -170,4 +159,87 @@
 }
 .increment-workspace-summary small {
   color: var(--muted);
+}
+
+.increment-progress-dialog .increment-public-heading {
+  gap: 10px;
+}
+.increment-public-heading h2 {
+  flex: 1;
+  min-width: 0;
+}
+.increment-public-heading .btn,
+.increment-public-notice .btn {
+  flex-shrink: 0;
+  min-height: 36px;
+  white-space: nowrap;
+}
+.increment-public-heading + p {
+  margin: 16px 0 0;
+}
+.increment-public-notice {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: var(--desk-gap, 16px);
+  padding: 8px 12px;
+  border-radius: 10px;
+  border: 1px solid color-mix(in srgb, var(--blue) 30%, var(--border));
+  background: color-mix(in srgb, var(--blue) 6%, var(--surface));
+  color: var(--text);
+  font-size: var(--workbench-type-body, 13px);
+  line-height: 1.6;
+}
+@media (max-width: 600px) {
+  .increment-public-heading .btn,
+  .increment-public-notice .btn {
+    min-height: 44px;
+  }
+}
+
+.increment-progress-dialog header .increment-caution {
+  color: var(--amber);
+}
+.increment-progress-dialog header .increment-success {
+  color: var(--green);
+}
+.increment-progress-detail {
+  margin-top: 10px;
+  font-size: var(--workbench-type-body, 13px);
+  line-height: 1.6;
+}
+.increment-progress-detail > summary {
+  cursor: pointer;
+}
+.increment-progress-dialog .increment-progress-current progress {
+  height: 7px;
+  margin: 0;
+  border: none;
+  background: var(--border);
+  border-radius: 6px;
+  overflow: hidden;
+  appearance: none;
+}
+.increment-progress-current progress::-webkit-progress-bar {
+  background: var(--border);
+}
+.increment-progress-current progress::-webkit-progress-value {
+  background: var(--blue);
+}
+.increment-progress-current progress::-moz-progress-bar {
+  background: var(--blue);
+}
+.increment-progress-dialog .increment-progress-result {
+  margin-bottom: 8px;
+  font-size: var(--workbench-type-body, 13px);
+}
+.increment-public-notice > span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+@media (prefers-reduced-motion: reduce) {
+  .increment-progress-dialog .spin {
+    animation: none;
+  }
 }

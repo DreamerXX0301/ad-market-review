@@ -1,3 +1,5 @@
+import type { IncrementSession } from "./incrementSession";
+
 type Receipt = Record<string, any>;
 
 const retryClock = new Intl.DateTimeFormat("zh-CN", {
@@ -86,79 +88,143 @@ export function incrementSourceRetryView(task?: Receipt) {
     next: `${reason}请核对数据中心的阶段日志。来源恢复后，可在北京时间 17:00 后手动创建重试任务。`,
   };
 }
+export function sameIncrementSession(
+  a: IncrementSession | null,
+  b: IncrementSession | null,
+) {
+  return (
+    a?.requestKey === b?.requestKey &&
+    a?.taskId === b?.taskId &&
+    a?.createdAt === b?.createdAt &&
+    a?.epoch === b?.epoch
+  );
+}
+
 export function incrementReceiptForSession(
   data: Receipt | null,
   session: { requestKey: string; taskId?: string; epoch?: string } | null,
 ) {
+  // Only a confirmed release no longer carries the locked session's epoch.
   return session &&
     data?.request_key === session.requestKey &&
     (!session.epoch ||
-      !data.session_epoch ||
-      data.session_epoch === session.epoch) &&
+      data.session_epoch === session.epoch ||
+      (!data.session_epoch &&
+        data.acknowledged === true &&
+        data.locked === false)) &&
     (!session.taskId || data.root_task_id === session.taskId)
     ? data
     : null;
 }
+
+const results: Record<string, string> = {
+  succeeded: "盘后增量已完成",
+  no_change: "本次增量无新增",
+  partial: "增量已结束，部分数据仍有缺口",
+  failed: "增量任务失败",
+  cancelled: "增量任务已取消",
+  paused: "增量任务已暂停",
+  blocked: "后续任务未能完成排队",
+};
+const retryResults: Record<string, string> = {
+  succeeded: "本次重试步骤已完成",
+  no_change: "本次重试步骤无需更新",
+  partial: "本次重试步骤已结束，仍有缺口",
+  failed: "本次重试步骤失败",
+  paused: "本次重试步骤已暂停",
+  cancelled: "本次重试步骤已取消",
+  blocked: "本次重试分支未能完成排队",
+};
+
 export function incrementProgressView(data: Receipt | null) {
   const tasks: Receipt[] = Array.isArray(data?.tasks) ? data.tasks : [];
   const currentTasks = tasks.filter((task) => !task.historical_attempt);
-  const done = data?.can_acknowledge === true;
   const active =
     currentTasks.find((task) => task.status === "running") ||
     currentTasks.find((task) => task.status === "queued");
-  const sourceRetry = currentTasks.map(incrementSourceRetryView).find(Boolean);
+  const status = data?.status;
+  const stopping = status === "stopping" || !!data?.draining_task_ids?.length;
+  const done =
+    data?.can_acknowledge === true &&
+    !active &&
+    !stopping &&
+    Object.hasOwn(results, status);
+  const sourceRetry = active
+    ? incrementSourceRetryView(active)
+    : currentTasks.map(incrementSourceRetryView).find(Boolean);
   const finished = currentTasks.filter((task) =>
-    ["succeeded", "no_change", "partial"].includes(task.status),
+    Object.hasOwn(results, task.status),
   ).length;
+  const problem =
+    currentTasks.find((task) =>
+      ["failed", "paused", "cancelled", "blocked"].includes(task.status),
+    ) || currentTasks.find((task) => task.status === "partial");
+  const queued = active?.status === "queued";
+  const followup =
+    !active &&
+    !done &&
+    (status === "awaiting_followup" ||
+      (data?.waiting_followup && data?.workspace?.state !== "running"));
+  const unknown = status === "unknown";
+  const waiting = !!(queued || followup || stopping);
+  const target =
+    currentTasks.find((task) => task.job_id === data?.root_task_id)
+      ?.target_date ||
+    active?.target_date ||
+    currentTasks.find((task) => task.target_date)?.target_date;
+  function title() {
+    if (stopping) return "正在安全停止本次更新";
+    if (unknown) return "任务记录待核验";
+    if (sourceRetry) return sourceRetry.title;
+    if (done) return (data?.attempt_task_id ? retryResults : results)[status];
+    if (active?.waiting_for_worker && queued) return "等待工作进程恢复";
+    if (queued) return "盘后任务等待执行";
+    if (followup) return "等待后续步骤排队";
+    return data?.attempt_task_id ? "正在处理本次重试步骤" : "正在更新盘后数据";
+  }
+  const estimate = data?.estimate;
+  const showEstimate =
+    !done &&
+    !unknown &&
+    !stopping &&
+    !sourceRetry?.waiting &&
+    !(queued && active?.waiting_for_worker);
   return {
     tasks,
     done,
     active,
+    problem,
+    waiting,
+    unknown,
+    target,
     sourceRetry,
-    title:
-      sourceRetry?.title ||
-      (data?.attempt_task_id && !done
-        ? "正在处理本次重试步骤"
-        : data?.attempt_task_id && done
-          ? (
-              {
-                succeeded: "本次重试步骤已完成",
-                no_change: "本次重试步骤无需更新",
-                partial: "本次重试步骤已结束，仍有缺口",
-                failed: "本次重试步骤失败",
-                paused: "本次重试步骤已暂停",
-                cancelled: "本次重试步骤已取消",
-                blocked: "本次重试分支未能完成排队",
-              } as Receipt
-            )[data.status] || "本次重试步骤已结束"
-          : !done
-            ? "正在更新盘后数据"
-            : (
-                {
-                  succeeded: "盘后增量已完成",
-                  no_change: "数据已是最新",
-                  partial: "增量已结束，部分数据仍有缺口",
-                  failed: "增量任务失败",
-                  cancelled: "增量任务已取消",
-                  paused: "增量任务已暂停",
-                  blocked: "后续任务未能完成排队",
-                } as Receipt
-              )[data?.status] || "本次增量已结束"),
-    completedLabel: `已完成 ${finished} / ${currentTasks.length} 项本次已排队任务`,
+    title: title(),
+    completedLabel: currentTasks.length
+      ? `本次排入 ${currentTasks.length} 项，已结束 ${finished} 项`
+      : "本次暂无排队记录",
     progress:
-      active &&
+      !waiting &&
+      !unknown &&
+      active?.status === "running" &&
       typeof active.progress === "number" &&
       Number.isFinite(active.progress) &&
       active.progress >= 0 &&
       active.progress <= 100
         ? active.progress
         : null,
+    showEstimate,
     estimate:
-      !done &&
-      !sourceRetry?.waiting &&
-      typeof data?.estimate?.remaining_max_ms === "number" &&
-      data.estimate.remaining_max_ms > 0
-        ? data.estimate
+      showEstimate &&
+      Number.isFinite(estimate?.remaining_min_ms) &&
+      estimate.remaining_min_ms >= 0 &&
+      Number.isFinite(estimate.remaining_max_ms) &&
+      estimate.remaining_max_ms > 0 &&
+      estimate.remaining_max_ms >= estimate.remaining_min_ms &&
+      Number.isInteger(estimate.sample_count) &&
+      estimate.sample_count >= 3 &&
+      Number.isFinite(estimate.expected_finish_at_ms) &&
+      estimate.expected_finish_at_ms > 0
+        ? estimate
         : null,
   };
 }

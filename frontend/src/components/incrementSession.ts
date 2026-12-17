@@ -70,12 +70,22 @@ export function beginIncrementSession(requestKey: string) {
   update(value);
   return value;
 }
+function isPendingRequest(value: IncrementSession) {
+  const current = readIncrementSession();
+  // Another tab or discovery can bind the POST before its own response arrives.
+  return (
+    current?.requestKey === value.requestKey &&
+    current.createdAt === value.createdAt &&
+    !current.taskId &&
+    !current.epoch
+  );
+}
 export function acceptIncrementSession(
   value: IncrementSession,
   taskId: string,
   canonicalRequestKey?: string,
 ) {
-  if (readIncrementSession()?.requestKey !== value.requestKey) return;
+  if (!isPendingRequest(value)) return;
   update({
     ...value,
     requestKey: canonicalRequestKey || value.requestKey,
@@ -86,12 +96,18 @@ export function rejectIncrementSession(
   value: IncrementSession,
   message: string,
 ) {
-  if (readIncrementSession()?.requestKey !== value.requestKey) return;
+  if (!isPendingRequest(value)) return;
   update({ ...value, rejection: message });
 }
 /** Adopt only opaque, validated identities from the server's durable gate. */
-export function restoreIncrementSession(value: Record<string, any>) {
+export function restoreIncrementSession(
+  value: Record<string, any>,
+  source: "conflict" | "receipt" = "conflict",
+) {
+  const epoch = value?.session_epoch ?? value?.epoch;
   if (
+    (epoch != null &&
+      (typeof epoch !== "string" || !epoch || epoch.length > 200)) ||
     typeof value?.request_key !== "string" ||
     !value.request_key ||
     value.request_key.length > 200 ||
@@ -106,11 +122,17 @@ export function restoreIncrementSession(value: Record<string, any>) {
     requestKey: value.request_key,
     taskId: value.root_task_id,
     createdAt: value.created_at_ms,
-    ...(typeof (value.session_epoch || value.epoch) === "string"
-      ? { epoch: value.session_epoch || value.epoch }
-      : {}),
+    ...(epoch ? { epoch } : {}),
   };
   const current = readIncrementSession();
+  // A late 409 from a business GET must not replace a more recent durable
+  // lock. A newly verified session receipt remains authoritative.
+  if (
+    source === "conflict" &&
+    current?.epoch &&
+    next.createdAt < current.createdAt
+  )
+    return false;
   if (
     current?.requestKey !== next.requestKey ||
     current?.taskId !== next.taskId ||

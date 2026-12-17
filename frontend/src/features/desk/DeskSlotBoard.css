@@ -123,14 +123,20 @@
   .slot-directions-list dl {
     display: grid;
     gap: 8px;
-    grid-template-columns: 1fr 1fr 1fr 1fr 1.1fr;
+    grid-template-columns: 1.3fr 1fr 1fr 1fr 1.1fr;
     margin: 6px 0 0;
     padding: 0;
+  }
+  .slot-directions-list[data-compare="false"] dl {
+    grid-template-columns: 1.3fr 1fr 1fr 1.1fr;
+  }
+  .slot-directions-list dl > div {
+    min-width: 0;
   }
   .slot-directions-list dt {
     color: var(--dim);
     font-size: var(--meta);
-    white-space: nowrap;
+    overflow-wrap: anywhere;
   }
   .slot-directions-list dd {
     font-weight: 590;
@@ -263,18 +269,25 @@
     }
   }
   @container (max-width: 465px) {
-    .slot-directions-list dl {
-      grid-template-columns: repeat(4, minmax(0, 1fr));
-      gap: 8px 4px;
+    .slot-directions-list dl,
+    .slot-directions-list[data-compare="false"] dl {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 8px 10px;
     }
-    .slot-directions-list dl > div:last-child {
+    .slot-directions-list dl > div {
+      text-align: left;
+    }
+    .slot-directions-list[data-compare="true"] dl > div:last-child {
       grid-column: 1/-1;
       display: flex;
       gap: 8px;
       align-items: center;
       text-align: left;
     }
-    .slot-directions-list dl > div:last-child dd {
+    .slot-directions-list[data-compare="false"] dl > div:last-child {
+      text-align: left;
+    }
+    .slot-directions-list[data-compare="true"] dl > div:last-child dd {
       margin: 0;
       font-size: var(--meta);
       font-weight: 500;

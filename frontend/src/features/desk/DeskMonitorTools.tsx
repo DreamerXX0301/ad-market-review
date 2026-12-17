@@ -1,5 +1,5 @@
 /** 24-rest. Retained dates, source selection and guarded writes stay in the monitor controller. */
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import { ChevronRight, RefreshCw, SlidersHorizontal } from "lucide-react";
 
 import DatePicker from "../../components/DatePicker";
@@ -51,10 +51,11 @@ function FilterSheet({ model: m, close }: Props & { close: () => void }) {
     </div>
   );
   const events = m.view === "events";
+  const stocks = m.view === "stocks";
   const origins = m.eventsReady ? m.events.data?.origin_counts : null;
   return (
     <Sheet
-      title="板型、指标与来源"
+      title={stocks ? "指标与行业概念" : "板型、指标与来源"}
       close={close}
       back="查看匹配"
       actions={
@@ -71,16 +72,18 @@ function FilterSheet({ model: m, close }: Props & { close: () => void }) {
       }
     >
       <div className="clean-fields small">
-        <Field
-          label="上市板别"
-          value={f.board}
-          change={(board) => set({ board })}
-          items={[
-            ["all", "全部板型"],
-            ...Object.entries(m.boardLabels),
-            ["unknown", "板型待核验"],
-          ]}
-        />
+        {!stocks && (
+          <Field
+            label="上市板别"
+            value={f.board}
+            change={(board) => set({ board })}
+            items={[
+              ["all", "全部板型"],
+              ...Object.entries(m.boardLabels),
+              ["unknown", "板型待核验"],
+            ]}
+          />
+        )}
         <Field
           label="指标"
           value={f.metric}
@@ -241,7 +244,10 @@ function EventFields({ model: m }: Props) {
     </div>
   );
 }
-export function MonitorTools({ model: m }: Props) {
+export function MonitorTools({
+  model: m,
+  children,
+}: Props & { children?: ReactNode }) {
   const [panel, set] = useState("");
   const { filters: f, view } = m,
     events = view === "events",
@@ -264,11 +270,18 @@ export function MonitorTools({ model: m }: Props) {
       topicScope: [],
     });
   const close = () => set("");
+  const filterButton = (
+    <button type="button" className="btn small" onClick={() => set("filters")}>
+      <SlidersHorizontal size={14} />
+      {stocks ? "指标与行业概念" : "板型与指标"}
+      {limited && " · 已限定"}
+    </button>
+  );
   return (
     <>
       {events && <EventFields model={m} />}
       <div className="spread wrap">
-        <div className="elastic">
+        <div className={stocks ? "elastic mon-roster-tools" : "elastic"}>
           {!events && (
             <FindInput
               label="筛选监控股票"
@@ -277,14 +290,7 @@ export function MonitorTools({ model: m }: Props) {
               placeholder="名称、代码或拼音"
             />
           )}
-          <button
-            type="button"
-            className="btn small"
-            onClick={() => set("filters")}
-          >
-            <SlidersHorizontal size={14} />
-            {limited ? "板型与指标 · 已限定" : "板型与指标"}
-          </button>
+          {!stocks && filterButton}
           {!events && (
             <Field
               short
@@ -312,6 +318,8 @@ export function MonitorTools({ model: m }: Props) {
               ]}
             />
           )}
+          {children}
+          {stocks && filterButton}
           {(events || stocks) && (
             <button
               type="button"
@@ -326,34 +334,41 @@ export function MonitorTools({ model: m }: Props) {
             重置
           </button>
         </div>
-        <div className="elastic">
-          {events && !m.historicalEvents && (
+        {!stocks && (
+          <div className="elastic">
+            {events && !m.historicalEvents && (
+              <button
+                className="btn small gold"
+                type="button"
+                disabled={
+                  !!m.busy ||
+                  !m.active ||
+                  !m.eventsReady ||
+                  !m.visibleUnreadCount
+                }
+                title="含其他分页的当前筛选全部未读"
+                onClick={() => void m.markRead()}
+              >
+                当前结果标已读 · {m.visibleUnreadCount}
+              </button>
+            )}
             <button
-              className="btn small gold"
               type="button"
-              disabled={
-                !!m.busy || !m.active || !m.eventsReady || !m.visibleUnreadCount
-              }
-              title="含其他分页的当前筛选全部未读"
-              onClick={() => void m.markRead()}
+              className="btn small"
+              disabled={m.overview.loading || m.events.loading}
+              onClick={m.refresh}
             >
-              当前结果标已读 · {m.visibleUnreadCount}
+              <RefreshCw size={14} />
+              刷新记录
             </button>
-          )}
-          <button
-            type="button"
-            className="btn small"
-            disabled={m.overview.loading || m.events.loading}
-            onClick={m.refresh}
-          >
-            <RefreshCw size={14} />
-            刷新记录
-          </button>
-        </div>
+          </div>
+        )}
       </div>
       {(limited || (events && f.board !== "all")) && (
         <div className="ui-links">
-          {f.board !== "all" && (m.boardLabels[f.board] || "板型待核验")}
+          {!stocks &&
+            f.board !== "all" &&
+            (m.boardLabels[f.board] || "板型待核验")}
           {events &&
             m.eventOrigin !== "all" &&
             m.eventOriginLabels[m.eventOrigin]}

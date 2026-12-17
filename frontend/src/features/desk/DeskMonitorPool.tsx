@@ -1,5 +1,5 @@
-import { useEffect, useMemo, useRef, useState } from "react";
-import { Radar, Star, Target, SlidersHorizontal } from "lucide-react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { Radar, Star, Target, RefreshCw } from "lucide-react";
 import type { Row } from "../../lib/api";
 import { ErrorBox, Loading } from "../../components/UI";
 import { integer, num } from "../../lib/format";
@@ -10,7 +10,8 @@ import {
   monitorTypeOptions,
   monitorVolumePace,
 } from "../monitor/monitorTypes";
-import { orderRows, type SortField, type TableOrder } from "./tableOrder";
+import { monitorStockReadings } from "../monitor/monitorReadings";
+import { orderRows, type SortDirection, type Accessor } from "./tableOrder";
 import { Reading, Change, DataRows, Head, Note, Pager } from "./Prototype";
 import { Destination, Field, Sheet, usePageIndex } from "./DeskControls";
 import { MonitorTools } from "./DeskMonitorTools";
@@ -35,8 +36,10 @@ function ItemEvidence({
   close,
 }: Props & { row: Row; rows: readonly Row[]; close: () => void }) {
   const items = m.currentMonitorTopics(r, m.chartAsOf);
+  const v = monitorStockReadings(r, m.stockDay);
+  const pending = r.state === "pending";
   return (
-    <Sheet title={r.name + " · 采样与依据"} close={close}>
+    <Sheet title={(r.name || r.instrument_id) + " · 采样与依据"} close={close}>
       <div className="spread wrap">
         <b>
           {r.instrument_id} · {r.board_label || "板型待核验"}
@@ -45,63 +48,101 @@ function ItemEvidence({
           {origins(m, r)} · {integer(r.strategy_count)} 个策略
         </span>
       </div>
+      <h3>
+        {m.stockDay} · {monitorType("stock", r.state).label}
+      </h3>
       <Reading
         items={[
-          ["最近采样", num(r.latest_price), <Change value={r.change_pct} />],
+          [
+            "盘中采样",
+            v.price == null
+              ? pending
+                ? "尚未留样"
+                : "报价待核"
+              : num(v.price),
+            v.price != null && changeLabel(v.change),
+          ],
           [
             "正式收盘",
-            num(r.close?.price),
-            <Change value={r.close?.change_pct} />,
+            v.closePrice == null ? "暂无可核验收盘" : num(v.closePrice),
+            v.closePrice != null && changeLabel(v.closeChange),
           ],
-          ["近 30 日", <Change value={r.change_30d_pct} />],
-          ["年内涨幅", <Change value={r.return_ytd_pct} />],
-          ["年内涨停", integer(r.limit_up_ytd)],
         ]}
       />
       <Note>
-        {r.reason || monitorType("stock", r.state).label} · 采样{" "}
-        {m.monitorTime(r.last_observed_at_ms)} · 来源批次{" "}
-        {m.monitorTime(r.source_time_ms)}。证券报价时刻独立核验。
+        {r.reason && <div>{r.reason}</div>}
+        {!r.reason && !v.attempted && (
+          <div>未核到本日有效的接收时刻，盘中报价待核。</div>
+        )}
+        {v.attempted != null && (
+          <div>
+            {v.received ? "接收" : "尝试采样"} {timeAt(v.attempted)} · 来源批次{" "}
+            {v.source == null ? "时间待核" : timeAt(v.source)} ·
+            单股成交时间未知
+          </div>
+        )}
+        {v.closePrice != null && r.close?.published_at && (
+          <div>
+            正式收盘发布于 {m.monitorTime(Date.parse(r.close.published_at))}
+          </div>
+        )}
       </Note>
-      <h3>形态与量能</h3>
-      <p>
-        {r.setup_label || "形态待核"} · {r.setup_reason || "形态依据待核验"} ·{" "}
-        {monitorVolumePace(r.volume_pace) || "量能节奏待核验"}
-      </p>
-      {r.intraday_weakness && (
-        <Note warm>
-          {r.intraday_weakness.label} ·
-          保留盘中走弱标记，盘后由跟踪价区单独核对。
-        </Note>
-      )}
-      <DataRows
-        sortBy={[
-          (t) => t.label || t.key,
-          (t) => t.kind,
-          (t) => t.lower,
-          (t) => t.upper,
-          (t) => t.baseline_date,
-          (t) => t.confirmation_reason,
+      <h3>历史指标 · {m.chartAsOf || "行情日期待核验"}</h3>
+      <Reading
+        items={[
+          ["近 30 日", changeLabel(r.change_30d_pct)],
+          ["年内涨幅", changeLabel(r.return_ytd_pct)],
+          [
+            "年内涨停",
+            r.limit_up_ytd == null ? "待核验" : integer(r.limit_up_ytd),
+          ],
         ]}
-        align={{ 5: "left" }}
-        caption="最近采样关键位"
-        heads={["名称", "类型", "下沿", "上沿", "基准日", "判定"]}
-        rows={(r.levels || []) as Row[]}
-        rowKey={(t) => t.key}
-        cells={(t) => [
-          t.label || t.key,
-          t.kind === "support"
-            ? "支撑"
-            : t.kind === "resistance"
-              ? "压力"
-              : t.kind,
-          num(t.lower),
-          num(t.upper),
-          t.baseline_date,
-          <span className="ui-wrap">{t.confirmation_reason || "待核验"}</span>,
-        ]}
-        empty={<Note>暂无可核验的关键位。</Note>}
       />
+      {!pending && (
+        <>
+          <h3>形态与量能</h3>
+          <p>
+            {r.setup_label || "形态待核"} · {r.setup_reason || "形态依据待核验"}{" "}
+            · {monitorVolumePace(r.volume_pace) || "量能节奏待核验"}
+          </p>
+          {r.intraday_weakness && (
+            <Note warm>
+              {r.intraday_weakness.label} ·
+              保留盘中走弱标记，盘后由跟踪价区单独核对。
+            </Note>
+          )}
+          <DataRows
+            sortBy={[
+              (t) => t.label || t.key,
+              (t) => t.kind,
+              (t) => t.lower,
+              (t) => t.upper,
+              (t) => t.baseline_date,
+              (t) => t.confirmation_reason,
+            ]}
+            align={{ 5: "left" }}
+            caption="最近采样关键位"
+            heads={["名称", "类型", "下沿", "上沿", "基准日", "判定"]}
+            rows={(r.levels || []) as Row[]}
+            rowKey={(t) => t.key}
+            cells={(t) => [
+              t.label || t.key,
+              t.kind === "support"
+                ? "支撑"
+                : t.kind === "resistance"
+                  ? "压力"
+                  : t.kind,
+              num(t.lower),
+              num(t.upper),
+              t.baseline_date,
+              <span className="ui-wrap">
+                {t.confirmation_reason || "待核验"}
+              </span>,
+            ]}
+            empty={<Note>暂无可核验的关键位。</Note>}
+          />
+        </>
+      )}
       <div className="wrap">
         <button
           type="button"
@@ -133,38 +174,312 @@ function ItemEvidence({
     </Sheet>
   );
 }
-const stockSort: SortField<Row>[] = [
-  (r) => r.name,
-  (r) => r.latest_price,
-  (r) => r.change_pct,
-  (r) => (r.latest_price != null ? r.last_observed_at_ms : null),
-  (r) => r.close?.price,
-  (r) => r.close?.change_pct,
-  (r) => r.strategy_count,
-  (r) => (r.state === "pending" ? null : r.level_count),
-  (r) =>
-    r.state === "pending" || r.state === "unknown"
-      ? null
-      : [
-          r.setup_label,
-          monitorVolumePace(r.volume_pace),
-          r.intraday_weakness?.label,
-        ]
-          .filter(Boolean)
-          .join(" "),
-  (r) => monitorType("stock", r.state).label,
-];
+function changeLabel(value: unknown) {
+  return typeof value === "number" && Number.isFinite(value) ? (
+    <Change value={value} />
+  ) : (
+    "待核验"
+  );
+}
+
+function RosterStatus({ model: m }: Props) {
+  const data = m.stockData;
+  if (!data)
+    return (
+      <Note warm={!!m.stockReadError}>
+        {m.stockNotice.title} {m.stockNotice.reason}
+      </Note>
+    );
+  const status = data.status;
+  const batch =
+    data.last_batch?.trade_date === m.stockDay ? data.last_batch : null;
+  const offline = status?.worker_alive === false && status.state !== "disabled";
+  const issue = ["failed", "skipped", "partial"].includes(batch?.status);
+  const reason = [
+    status?.state !== "ready" && status?.reason,
+    issue && batch?.reason,
+  ].filter(Boolean);
+  return (
+    <div className="mon-roster-status" role="status">
+      {m.showingLastStockRead && (
+        <strong className="mon-warn">
+          本次未更新，显示同日上次读取的名单。{m.stockReadError}
+        </strong>
+      )}
+      <div className="mon-roster-facts">
+        <span>
+          <b>
+            {offline
+              ? "采集进程离线"
+              : status?.state === "disabled"
+                ? "采集未开启"
+                : m.statusLabels[status?.state] || "采集状态待核验"}
+          </b>
+        </span>
+        <span className={issue ? "mon-warn" : undefined}>
+          {batch ? (
+            <>
+              最近档 <b>{batch.slot_key || "时点待核验"}</b>{" "}
+              {batch.status === "failed"
+                ? "采集失败"
+                : m.batchLabels[batch.status] || "状态待核验"}
+            </>
+          ) : (
+            "当日暂无批次"
+          )}
+        </span>
+        <span>
+          {data.close_date === m.stockDay
+            ? "正式收盘 " + m.stockDay
+            : "当日收盘待核验"}
+        </span>
+        <span>日 K 与历史指标 {m.chartAsOf || "日期待核验"}</span>
+        {m.stockRefreshing && <span>正在重读…</span>}
+      </div>
+      {reason.length > 0 && <div>{[...new Set(reason)].join(" · ")}</div>}
+    </div>
+  );
+}
+
+function StockFields({ model: m }: Props) {
+  const ready = m.stocksReady;
+  return (
+    <>
+      <Field
+        short
+        label="采样状态"
+        value={m.stockState}
+        disabled={!ready}
+        change={(value) => {
+          m.setStockState(value);
+          if (value === "default") m.setStockSetup("all");
+        }}
+        items={[
+          [
+            "default",
+            !ready
+              ? "采样状态待读取"
+              : m.stockStateCounts.ready
+                ? "默认 · 有报价及关键位"
+                : "默认 · 全部状态",
+          ],
+          [
+            "all",
+            "全部状态" +
+              (ready ? " · " + integer(m.matchingStocks.length) : ""),
+          ],
+          ...monitorTypeOptions("stock", []).map(
+            (t) =>
+              [
+                t.key,
+                t.label +
+                  (ready
+                    ? " · " + integer(m.stockStateCounts[t.key] ?? 0)
+                    : ""),
+              ] as const,
+          ),
+        ]}
+      />
+      {m.hasStockSetups && (
+        <Field
+          short
+          label="战术形态"
+          value={m.pickedStockSetup}
+          change={m.setStockSetup}
+          items={[
+            ["all", "全部形态"],
+            ...MONITOR_SETUPS.map(
+              (t) =>
+                [
+                  t.key,
+                  t.label +
+                    " · " +
+                    integer(
+                      m.scopedStocks.filter((r) => r.setup_stage === t.key)
+                        .length,
+                    ),
+                ] as const,
+            ),
+          ]}
+        />
+      )}
+    </>
+  );
+}
+
+type Column = {
+  head: string;
+  sort: Accessor<Row>;
+  cell: (r: Row) => ReactNode;
+};
+type StockOrder = { field: string; direction: SortDirection };
+const related = "行业 / 题材";
+
 export function MonitorRoster({ model: m }: Props) {
-  const [order, sort] = useState<TableOrder>({ column: -2, direction: "desc" });
-  const rows = useMemo(
+  const [order, sort] = useState<StockOrder>({ field: "", direction: "desc" });
+  const readings = useMemo(
     () =>
-      orderRows(
-        m.visibleStocks,
-        order.column === -1
-          ? (r) => monitorTopicOrder(m, r)
-          : stockSort[order.column],
-        order.direction,
+      new Map(
+        m.visibleStocks.map((r) => [r, monitorStockReadings(r, m.stockDay)]),
       ),
+    [m.visibleStocks, m.stockDay],
+  );
+  const read = (r: Row) => readings.get(r)!;
+  const sampled = m.visibleStocks.some((r) => read(r).price != null);
+  const closed = m.visibleStocks.some((r) => read(r).closePrice != null);
+  const allPending = m.visibleStocks.every((r) => r.state === "pending");
+  const noQuote = (r: Row) => (
+    <span className="desk-sr">
+      {r.state === "pending" ? "尚未留样" : "缺报待核"}
+    </span>
+  );
+  const columns: Column[] = [
+    {
+      head: "股票",
+      sort: (r) => r.name,
+      cell: (r) => (
+        <div className="ui-kv left">
+          <MonName model={m} row={r} rows={rows} />
+          <small title={origins(m, r)}>
+            {r.origins?.length > 1
+              ? (m.eventOriginLabels[r.origins[0]] || "来源待核") +
+                "等 " +
+                r.origins.length +
+                " 项"
+              : origins(m, r)}
+          </small>
+        </div>
+      ),
+    },
+  ];
+  if (sampled)
+    columns.push(
+      {
+        head: "采样价",
+        sort: (r) => read(r).price,
+        cell: (r) =>
+          read(r).price == null
+            ? r.state === "pending"
+              ? "未留样"
+              : "待核"
+            : num(read(r).price),
+      },
+      {
+        head: "采样涨幅",
+        sort: (r) => read(r).change,
+        cell: (r) =>
+          read(r).price == null ? noQuote(r) : changeLabel(read(r).change),
+      },
+      {
+        head: "接收时间",
+        sort: (r) => read(r).received,
+        cell: (r) =>
+          read(r).received == null ? (
+            noQuote(r)
+          ) : (
+            <span title={m.monitorTime(read(r).received)}>
+              {timeAt(read(r).received)}
+            </span>
+          ),
+      },
+    );
+  if (closed)
+    columns.push(
+      {
+        head: "正式收盘",
+        sort: (r) => read(r).closePrice,
+        cell: (r) =>
+          read(r).closePrice == null ? "缺收盘价" : num(read(r).closePrice),
+      },
+      {
+        head: "收盘涨幅",
+        sort: (r) => read(r).closeChange,
+        cell: (r) =>
+          read(r).closePrice == null ? (
+            <span className="desk-sr">缺收盘价</span>
+          ) : (
+            changeLabel(read(r).closeChange)
+          ),
+      },
+    );
+  columns.push({
+    head: "策略数",
+    sort: (r) => r.strategy_count,
+    cell: (r) =>
+      r.strategy_count == null ? "待核验" : integer(r.strategy_count),
+  });
+  if (sampled)
+    columns.push(
+      {
+        head: "关键位数",
+        sort: (r) => (r.state === "pending" ? null : r.level_count),
+        cell: (r) =>
+          r.state === "pending"
+            ? noQuote(r)
+            : r.level_count == null
+              ? "待核"
+              : integer(r.level_count),
+      },
+      {
+        head: "形态与量能",
+        sort: (r) =>
+          read(r).price == null
+            ? null
+            : [
+                r.setup_label,
+                monitorVolumePace(r.volume_pace),
+                r.intraday_weakness?.label,
+              ]
+                .filter(Boolean)
+                .join(" "),
+        cell: (r) =>
+          read(r).price == null ? (
+            noQuote(r)
+          ) : (
+            <div className="ui-kv end">
+              {r.setup_label || "形态待核"}
+              {monitorVolumePace(r.volume_pace) && (
+                <small>{monitorVolumePace(r.volume_pace)}</small>
+              )}
+              {r.intraday_weakness && (
+                <span className="tag amber">{r.intraday_weakness.label}</span>
+              )}
+            </div>
+          ),
+      },
+    );
+  columns.push({
+    head: allPending ? "采样依据" : "采样状态",
+    sort: (r) => monitorType("stock", r.state).label,
+    cell: (r) => {
+      const type = monitorType("stock", r.state);
+      return (
+        <button
+          type="button"
+          className={"btn small mon-state " + type.tone}
+          aria-label={
+            (r.name || r.instrument_id) + " · " + type.label + " · 查看采样依据"
+          }
+          title={r.reason || "查看采样依据"}
+          onClick={() => select({ day: m.stockDay, id: r.instrument_id })}
+        >
+          {allPending ? "查看依据" : type.label}
+        </button>
+      );
+    },
+  });
+  // Column positions change as samples and closes arrive. Keep the sort field
+  // attached to its heading, including across a temporarily unavailable column.
+  const index =
+    order.field === related
+      ? -1
+      : columns.findIndex((c) => c.head === order.field);
+  const field =
+    order.field === related
+      ? (r: Row) => monitorTopicOrder(m, r)
+      : columns[index]?.sort;
+  const rows = useMemo(
+    () => orderRows(m.visibleStocks, field, order.direction),
     [m.visibleStocks, order, m.chartAsOf, m.stockDay],
   );
   const scope = JSON.stringify([
@@ -177,8 +492,10 @@ export function MonitorRoster({ model: m }: Props) {
       order,
     ]),
     size = 15;
-  const [selected, select] = useState("");
-  const chosen = rows.find((r) => r.instrument_id === selected);
+  const [selected, select] = useState<{ day: string; id: string }>();
+  const chosen =
+    selected?.day === m.stockDay &&
+    rows.find((r) => r.instrument_id === selected.id);
   const { page, pages, offset, change } = usePageIndex(
     scope,
     rows.length,
@@ -208,158 +525,118 @@ export function MonitorRoster({ model: m }: Props) {
     return () => cancelAnimationFrame(key);
   }, [at, target, page, offset, m.setRowJump]);
   const counts = m.stockData?.counts;
+  const coverage = m.stockStateCounts;
   return (
-    <div className="stack mon-roster">
+    <div className="stack mon-roster" data-compact={!sampled && !closed}>
       <section className="card">
         <Head
           title="监控范围"
           side={
-            <span className="tag">
-              匹配 {m.stocksReady ? integer(rows.length) : "—"} 只
-            </span>
+            <>
+              <span className="tag">{m.stockDay || "服务日期待读取"}</span>
+              {m.stocksReady && (
+                <span className="sub">
+                  全池去重 {integer(counts?.stocks)} 只
+                  {counts?.excluded > 0 && (
+                    <>
+                      {" "}
+                      · 限额内 {integer(counts.eligible)} 只 · 超限{" "}
+                      {integer(counts.excluded)} 只
+                    </>
+                  )}
+                </span>
+              )}
+            </>
           }
         >
-          <button
-            className="btn small"
-            type="button"
-            onClick={() => m.setView("settings")}
-          >
-            <SlidersHorizontal size={14} />
-            采集设置
-          </button>
-        </Head>
-        <div className="padx pb stack">
-          <MonitorTools model={m} />
           <div className="elastic">
-            <Field
-              short
-              label="采样状态"
-              value={m.pickedStockState}
-              change={m.setStockState}
-              items={[
-                ["all", "全部状态 · " + integer(m.matchingStocks.length)],
-                ...monitorTypeOptions(
-                  "stock",
-                  m.matchingStocks.map((r) => r.state),
-                ).map(
-                  (t) => [t.key, t.label + " · " + integer(t.count)] as const,
-                ),
-              ]}
-            />
-            <Field
-              short
-              label="战术形态"
-              disabled={!m.hasStockSetups}
-              value={m.pickedStockSetup}
-              change={m.setStockSetup}
-              items={[
-                ["all", "全部形态"],
-                ...MONITOR_SETUPS.map(
-                  (t) =>
-                    [
-                      t.key,
-                      t.label +
-                        " · " +
-                        integer(
-                          m.scopedStocks.filter((r) => r.setup_stage === t.key)
-                            .length,
-                        ),
-                    ] as const,
-                ),
-              ]}
-            />
+            <a className="link" href="#watchlist">
+              <Star size={14} /> 我的自选
+            </a>
             <button
+              className="btn small"
               type="button"
-              className="link"
-              onClick={() => {
-                m.setStockState("default");
-                m.setStockSetup("all");
-              }}
+              disabled={m.overview.loading || m.events.loading}
+              onClick={m.refresh}
+              title="只重读本地记录，不会发起采集"
             >
-              返回默认
+              <RefreshCw size={14} />
+              {m.stockReadError ? "重新读取" : "刷新记录"}
             </button>
           </div>
+        </Head>
+        <div className="padx pb mon-roster-top">
+          <RosterStatus model={m} />
+          <MonitorTools model={m}>
+            <StockFields model={m} />
+          </MonitorTools>
           {m.pausedStockSetup && (
-            <Note>
-              该范围暂无可核对的形态，已暂停“{m.pausedStockSetup.label}”筛选。
-            </Note>
+            <div className="elastic sub">
+              已暂停“{m.pausedStockSetup.label}”筛选，当前范围无可核对的形态。
+              <button
+                type="button"
+                className="link"
+                onClick={() => m.setStockSetup("all")}
+              >
+                清除形态筛选
+              </button>
+            </div>
           )}
-          <Note warm={m.showingLastStockRead}>
-            {m.showingLastStockRead
-              ? "刷新失败，正在显示上次读取的同日名单。"
-              : m.stockNotice.title}
-            {m.stockNotice.reason && " · " + m.stockNotice.reason}{" "}
-            {m.stockRefreshing && "更新中…"}
-          </Note>
+          {m.stocksReady && (
+            <div className="mon-roster-facts" aria-label="当前范围的采样覆盖">
+              <b>匹配 {integer(m.matchingStocks.length)} 只</b>
+              {coverage.ready > 0 && (
+                <span className="mon-state good">
+                  有报价及关键位 {integer(coverage.ready)}
+                </span>
+              )}
+              {coverage.no_level > 0 && (
+                <span>有报价缺关键位 {integer(coverage.no_level)}</span>
+              )}
+              {coverage.unknown > 0 && (
+                <span>缺报待核 {integer(coverage.unknown)}</span>
+              )}
+              {coverage.pending > 0 && (
+                <span className="mon-state info">
+                  {coverage.pending === m.matchingStocks.length
+                    ? "均待采样"
+                    : "待采样 " + integer(coverage.pending)}
+                </span>
+              )}
+              {m.matchingStocks.length !== rows.length && (
+                <b>当前显示 {integer(rows.length)} 只</b>
+              )}
+              {sampled && <span>接收时间为北京时间，单股成交时间未知</span>}
+            </div>
+          )}
         </div>
         <div ref={ref}>
           {m.stocksReady && (
             <DataRows
               caption="监控股票"
               related={(r) => <MonTopics model={m} row={r} />}
-              heads={[
-                "股票",
-                "采样价",
-                "采样涨幅",
-                "采样时间",
-                "正式收盘",
-                "收盘涨幅",
-                "策略数",
-                "盘中价位",
-                "形态与量能",
-                "状态",
-              ]}
+              heads={columns.map((c) => c.head)}
               size={size}
-              sortBy={stockSort}
+              sortBy={columns.map((c) => c.sort)}
               sortRelated={(r) => monitorTopicOrder(m, r)}
               sortControl={{
-                ...order,
-                onChange: (column, direction) => sort({ column, direction }),
+                column: order.field === related || index >= 0 ? index : -2,
+                direction: order.direction,
+                onChange: (column, direction) =>
+                  sort({
+                    field: column === -1 ? related : columns[column].head,
+                    direction,
+                  }),
               }}
               rows={rows.slice(offset, offset + size)}
               rowKey={(r) => r.instrument_id}
               reset={m.resetFilters}
-              cells={(r) => {
-                const type = monitorType("stock", r.state);
-                return [
-                  <div className="ui-kv left">
-                    <MonName model={m} row={r} rows={rows} />
-                    <small>{origins(m, r)}</small>
-                  </div>,
-                  num(r.latest_price),
-                  <Change value={r.change_pct} />,
-                  r.latest_price != null && r.last_observed_at_ms
-                    ? timeAt(r.last_observed_at_ms)
-                    : "—",
-                  num(r.close?.price),
-                  <Change value={r.close?.change_pct} />,
-                  integer(r.strategy_count),
-                  r.state === "pending" ? "—" : integer(r.level_count),
-                  <div className="ui-kv end">
-                    {r.state === "pending"
-                      ? "待采样"
-                      : r.state === "unknown"
-                        ? "待核对"
-                        : r.setup_label || "—"}
-                    {monitorVolumePace(r.volume_pace) && (
-                      <small>{monitorVolumePace(r.volume_pace)}</small>
-                    )}
-                    {r.intraday_weakness && (
-                      <span className="tag amber">
-                        {r.intraday_weakness.label}
-                      </span>
-                    )}
-                  </div>,
-                  <button
-                    type="button"
-                    className={"btn small mon-state " + type.tone}
-                    title={r.reason || "查看采样依据"}
-                    onClick={() => select(r.instrument_id)}
-                  >
-                    {type.label}
-                  </button>,
-                ];
-              }}
+              empty={
+                m.stocks.length ? undefined : (
+                  <Note>监控池暂无股票，可在采集设置中检查监控范围。</Note>
+                )
+              }
+              cells={(r) => columns.map((c) => c.cell(r))}
             />
           )}
         </div>
@@ -377,36 +654,12 @@ export function MonitorRoster({ model: m }: Props) {
           </div>
         )}
       </section>
-      <div className="mon-summary">
-        <div className="card go-card">
-          <Destination
-            title="我的自选"
-            sub="调整名单，检查自选加入基准与提醒。"
-            href="#watchlist"
-            icon={<Star size={18} />}
-          />
-        </div>
-        <section className="card pad stack">
-          <h2>{m.stockDay} · 合并去重</h2>
-          <Reading
-            items={[
-              ["完整名单", integer(counts?.stocks)],
-              ["入围", integer(counts?.eligible)],
-              ["超限未入围", integer(counts?.excluded)],
-              ["行情依据", m.chartAsOf],
-            ]}
-          />
-          <p className="sub">
-            {m.stockData?.status?.reason} {m.stockData?.notice}
-          </p>
-        </section>
-      </div>
       {chosen && (
         <ItemEvidence
           model={m}
           row={chosen}
           rows={rows}
-          close={() => select("")}
+          close={() => select(undefined)}
         />
       )}
     </div>
