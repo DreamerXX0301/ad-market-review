@@ -18,7 +18,19 @@ async function compiled(name, jsx = false) {
     },
   ).outputText;
 }
-const helpers = encode((await compiled("./dataPresentation.ts")).replace('"../../lib/fuzzySearch"', JSON.stringify(new URL("../../lib/fuzzySearch.ts", import.meta.url).href)));
+const helpers = encode(
+  (await compiled("./dataPresentation.ts"))
+    .replace(
+      '"../../components/marketDate"',
+      JSON.stringify(
+        new URL("../../components/marketDate.ts", import.meta.url).href,
+      ),
+    )
+    .replace(
+      '"../../lib/fuzzySearch"',
+      JSON.stringify(new URL("../../lib/fuzzySearch.ts", import.meta.url).href),
+    ),
+);
 const ui = encode(`import {jsx} from ${JSON.stringify(runtime)};
 export const Panel=({title,subtitle,actions,children})=>jsx('section',{children:[jsx('h2',{children:title},'title'),jsx('p',{children:subtitle},'subtitle'),jsx('div',{children:actions},'actions'),jsx('div',{children},'body')]});
 export const Badge=({children})=>jsx('span',{children});
@@ -247,12 +259,140 @@ const unknownMarkup = renderToStaticMarkup(
   }),
 );
 assert.match(unknownMarkup, /身份待核验/);
-assert.match(unknownMarkup, /本代有效成交报价 0 条/);
+assert.match(unknownMarkup, /本版有效报价 0 条/);
 assert.doesNotMatch(
   unknownMarkup,
   /\[object Object\]|>待上市<\/span>/,
   "missing dates or no quotes do not classify unknown as pending",
 );
+// Exercise the real form controller with an isolated transport and retained hook slots.
+{
+  const state = [],
+    posts = [],
+    saving = [];
+  let index = 0,
+    saved = 0,
+    resolvePost;
+  const stock = {
+    instrument_id: "600101.SH",
+    can_edit: true,
+    listing_status: "unknown",
+    reference: {
+      quote_presence: {
+        valid_quote_count: 0,
+        analysis_observed_rows: 0,
+        raw_observed_rows: 0,
+        observed_quote_rows: 0,
+        ambiguous_quote_keys: 0,
+        absence_verified: true,
+      },
+    },
+  };
+  const view = {
+    business_date: "2026-05-06",
+    primary_snapshot_id: "primary",
+    market_snapshot_id: "market",
+    revision: 4,
+    summary_is_current: true,
+    identities: { unknown: [stock] },
+  };
+  const result = {
+    data: view,
+    loading: false,
+    reload() {},
+    setData(data) {
+      this.data = data;
+    },
+  };
+  globalThis.__listingFixture = {
+    useState(initial) {
+      const i = index++;
+      if (!(i in state)) state[i] = initial;
+      return [
+        state[i],
+        (value) => {
+          state[i] = value;
+        },
+      ];
+    },
+    useRef(initial) {
+      return (state[index++] ??= { current: initial });
+    },
+    useApi: () => result,
+    requestKey: () => "attempt-" + posts.length,
+    post(path, body) {
+      posts.push({ path, body });
+      return new Promise((resolve) => {
+        resolvePost = resolve;
+      });
+    },
+  };
+  const controller = await loadComponent("./ListingIdentityPanel.tsx", {
+    react: encode("export const {useState,useRef}=globalThis.__listingFixture"),
+    "../../lib/api": encode(
+      "export const {useApi,requestKey,post}=globalThis.__listingFixture",
+    ),
+  });
+  const { useListingIdentity } = await import(controller);
+  function form() {
+    index = 0;
+    return useListingIdentity({
+      expectedSnapshot: "market",
+      expectedDay: view.business_date,
+      onSaved: () => saved++,
+      onSaving: (busy) => saving.push(busy),
+    });
+  }
+  form().open(stock);
+  assert.equal(form().status, "unknown");
+  form().setReason("核验说明");
+  form().setStatus("pending");
+  result.data = { ...view, revision: 5 };
+  assert.match(form().issue, /记录已更新/);
+  await form().submit();
+  assert.equal(posts.length, 0);
+  result.data = { ...view, market_snapshot_id: "another" };
+  assert.equal(form().ready, false);
+  result.data = view;
+  form().open();
+  form().setCodes(stock.instrument_id);
+  form().setStatus("pending");
+  form().setCodes(stock.instrument_id + " 600102.SH");
+  assert.equal(form().status, "unknown");
+  form().setReason("人工核验说明");
+  await form().submit();
+  assert.equal(posts.length, 0);
+  form().setCodes(stock.instrument_id);
+  form().setStatus("pending");
+  const current = form();
+  const first = current.submit();
+  await current.submit();
+  assert.equal(posts.length, 1);
+  assert.equal(posts[0].path, "/data/listing-status/confirm");
+  assert.deepEqual(posts[0].body, {
+    instrument_ids: [stock.instrument_id],
+    status: "pending",
+    reason: "人工核验说明",
+    evidence: "",
+    observed_business_date: view.business_date,
+    expected_revision: 4,
+    expected_primary_snapshot_id: "primary",
+    expected_market_snapshot_id: "market",
+    request_key: "attempt-0",
+  });
+  resolvePost({ confirmation_ids: [] });
+  await first;
+  assert.equal(saved, 0);
+  assert.match(form().error, /完整保存回执/);
+  const retry = form().submit();
+  assert.equal(posts[1].body.request_key, posts[0].body.request_key);
+  resolvePost({ ...view, revision: 5, confirmation_ids: ["fixture"] });
+  await retry;
+  assert.equal(saved, 1);
+  assert.equal(form().editing, null);
+  assert.deepEqual(saving, [true, false, true, false]);
+  delete globalThis.__listingFixture;
+}
 const { GapStock, GapEpisode, default: GapPanel } = await import(gapComponent);
 const episode = {
   episode_id: "g1",

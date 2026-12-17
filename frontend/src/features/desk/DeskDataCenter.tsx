@@ -6,6 +6,7 @@ import {
   Database,
   History,
   ListChecks,
+  RefreshCw,
   Search,
 } from "lucide-react";
 import { useApi, type Row } from "../../lib/api";
@@ -33,10 +34,12 @@ import { DeskSync } from "./DeskSync";
 import { Paths, Seg, Title, Note } from "./Prototype";
 import { Pills, Sheet } from "./DeskControls";
 import "./DeskData.css";
+import "./DeskDataEvidence.css";
 
 const navigation = [
   ["plan", "自动计划", <CalendarDays size={15} />],
-  ["init", "首次与增量", <Database size={15} />],
+  ["init", "首次初始化", <Database size={15} />],
+  ["delta", "盘后增量", <RefreshCw size={15} />],
   ["extra", "独立补齐", <Database size={15} />],
   ["gaps", "缺口诊断", <Search size={15} />],
   ["identity", "上市身份", <ListChecks size={15} />],
@@ -54,6 +57,7 @@ export default function DeskData({ model: m }: { model: DataCenterModel }) {
   const [panel, show] = useState<DataPanel | null>(null);
   const [enterPulse, focusPulse] = useState(false);
   const [taskOpen, expand] = useState(false);
+  const [savingIdentity, setSavingIdentity] = useState(false);
   const day = m.data?.business_date || m.summary.last_date || "";
   const read = !!(m.active && day && m.storageSnapshot && tab === "coverage");
   const scope = useApi<Row>(
@@ -97,12 +101,19 @@ export default function DeskData({ model: m }: { model: DataCenterModel }) {
     datasets: m.data?.datasets || [],
     audit: m.data?.coverage_check,
     loading: m.result.loading,
-    disabled: previewData || !!m.busy || m.running || !m.active,
+    disabled:
+      previewData ||
+      !!m.busy ||
+      savingIdentity ||
+      m.running ||
+      !m.active ||
+      !!m.result.error,
     remoteConfigured: !m.needsSource,
     onReload: m.result.reload,
     onTask,
   });
   function open(key: DataPanel) {
+    if (savingIdentity || m.busy || audit.busy) return;
     m.setError("");
     m.setStorageExpanded(key === "files");
     if (key === "gaps" || key === "identity" || key === "repair")
@@ -251,14 +262,19 @@ export default function DeskData({ model: m }: { model: DataCenterModel }) {
                 ? "实际覆盖与本地核验"
                 : audit.opened?.name || "核验详情"
           }
-          classes="ui-center"
+          classes="ui-center desk-data-sheet"
           close={close}
-          busy={audit.busy}
+          busy={audit.busy || savingIdentity}
         >
           {panel === "datasets" ? (
             <DataSets model={audit} open={open} />
           ) : (
-            <DataAudit model={audit} open={open} panel={panel} />
+            <DataAudit
+              model={audit}
+              open={open}
+              panel={panel}
+              onSaving={setSavingIdentity}
+            />
           )}
         </Sheet>
       )}
@@ -266,38 +282,62 @@ export default function DeskData({ model: m }: { model: DataCenterModel }) {
         <Sheet
           title="数据任务与核验"
           close={close}
-          busy={!!m.busy || audit.busy}
-          classes="ui-center"
+          busy={!!m.busy || audit.busy || savingIdentity}
+          classes="ui-center desk-data-sheet desk-task-sheet"
           actions={
             <button
-              className="btn gold"
+              type="button"
+              className="btn"
               onClick={openPlans}
-              disabled={!!m.busy || audit.busy}
+              disabled={!!m.busy || audit.busy || savingIdentity}
             >
-              检查计划表单
+              <CalendarDays size={15} /> 自动计划
             </button>
           }
         >
-          <Pills label="任务场景" items={tools} value={tool[0]} change={open} />
-          <div className="spread">
-            <h3>{tool[1]}</h3>
-            <span className="tag">{day || "尚未初始化"}</span>
-          </div>
-          {previewData && <Note warm>{previewHint}</Note>}
-          {m.error && <ErrorBox message={m.error} />}
-          {tool[0] === "history" ? (
-            jobs
-          ) : tool[0] === "gaps" || tool[0] === "identity" ? (
-            <DataAudit panel={tool[0]} model={audit} open={open} />
-          ) : (
-            <DeskSync
-              key={tool[0]}
-              tool={tool[0]}
-              model={m}
-              open={open}
-              selectJob={selectJob}
+          <fieldset
+            className="desk-task-nav"
+            disabled={!!m.busy || audit.busy || savingIdentity}
+          >
+            <Pills
+              label="任务场景"
+              items={tools}
+              value={tool[0]}
+              change={open}
             />
-          )}
+          </fieldset>
+          <div key={tool[0]} className="stack desk-task-body">
+            <div className="spread">
+              <h3>{tool[1]}</h3>
+              <span className="tag">
+                {day
+                  ? "发布业务日 " + day
+                  : m.result.loading
+                    ? "业务日读取中"
+                    : "尚无发布业务日"}
+              </span>
+            </div>
+            {previewData && <Note warm>{previewHint}</Note>}
+            {m.error && <ErrorBox message={m.error} />}
+            {tool[0] === "history" ? (
+              jobs
+            ) : tool[0] === "gaps" || tool[0] === "identity" ? (
+              <DataAudit
+                panel={tool[0]}
+                model={audit}
+                open={open}
+                onSaving={setSavingIdentity}
+              />
+            ) : (
+              <DeskSync
+                key={tool[0]}
+                tool={tool[0]}
+                model={m}
+                open={open}
+                selectJob={selectJob}
+              />
+            )}
+          </div>
         </Sheet>
       )}
     </div>

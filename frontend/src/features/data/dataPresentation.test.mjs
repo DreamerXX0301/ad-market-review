@@ -16,11 +16,13 @@ const {
   initializationTaskBlocked,
   visibleWarnings,
   incrementWindowView,
+  syncReceiptView,
   supplementCoverageView,
   initializationWindowView,
   dataTaskTitle,
   dataNoonTaskControls,
-  sectorChartsTaskProgress,taskCommands,
+  sectorChartsTaskProgress,
+  taskCommands,
   sectorChartsStatusView,
   sectorChartsInitializationView,
   sectorChartsTaskBlocked,
@@ -28,11 +30,28 @@ const {
   datasetCoverageView,
   listingIdentityView,
   listingConfirmationDraft,
+  listingEvidence,
+  listingEditScope,
   listingEvidenceLines,
   filterGapDiagnosisStocks,
   gapEpisodeView,
 } = await import(
-  "data:text/javascript;base64," + Buffer.from(compiled.replace('"../../lib/fuzzySearch"', JSON.stringify(new URL("../../lib/fuzzySearch.ts", import.meta.url).href))).toString("base64")
+  "data:text/javascript;base64," +
+    Buffer.from(
+      compiled
+        .replace(
+          '"../../components/marketDate"',
+          JSON.stringify(
+            new URL("../../components/marketDate.ts", import.meta.url).href,
+          ),
+        )
+        .replace(
+          '"../../lib/fuzzySearch"',
+          JSON.stringify(
+            new URL("../../lib/fuzzySearch.ts", import.meta.url).href,
+          ),
+        ),
+    ).toString("base64")
 );
 for (const status of [
   "failed",
@@ -124,6 +143,7 @@ for (const args of [
   ["000001.SZ", "listed", "依据", "", "2026-10-21"],
   ["000001.SZ", "pending", "", "", "2026-10-21"],
   ["000001.SZ", "pending", "依据", "", ""],
+  ["000001.SZ", "pending", "依据", "", "2026-02-30"],
   ["000001.SZ", "pending", "依据", "a".repeat(4001), "2026-10-21"],
 ])
   assert.ok(listingConfirmationDraft(...args).error);
@@ -131,7 +151,93 @@ assert.equal(
   listingEvidenceLines({
     reference: { quote_presence: { valid_quote_count: 0 } },
   })[0],
-  "本代有效成交报价 0 条",
+  "本版有效报价 0 条",
+);
+const absence = {
+  valid_quote_count: 0,
+  analysis_observed_rows: 0,
+  raw_observed_rows: 0,
+  observed_quote_rows: 0,
+  ambiguous_quote_keys: 0,
+  absence_verified: true,
+};
+const candidate = {
+  instrument_id: "600101.SH",
+  listing_status: "unknown",
+  can_edit: true,
+  reference: { quote_presence: absence },
+};
+const quoted = {
+  ...candidate,
+  instrument_id: "920101.BJ",
+  listing_status: "quoted_unknown_date",
+  reference: {
+    quote_presence: {
+      ...absence,
+      valid_quote_count: 1,
+      analysis_observed_rows: 1,
+      observed_quote_rows: 1,
+      first_quote_date: "2026-01-09",
+    },
+  },
+};
+const snapshot = {
+  summary_is_current: true,
+  identities: { unknown: [candidate, quoted] },
+};
+assert.equal(listingEvidence(candidate, true).mayMarkPending, true);
+for (const field of Object.keys(absence)) {
+  const proof = { ...absence };
+  delete proof[field];
+  const result = listingEvidence(
+    { ...candidate, reference: { quote_presence: proof } },
+    true,
+  );
+  assert.equal(result.mayMarkPending, false, field);
+  assert.equal(result.absent, false);
+}
+for (const edit of [
+  { source_list_date: "2026-01-12" },
+  { source_list_date: "2026-02-30" },
+  { can_edit: false },
+  { evidence_kind: "source_list_date" },
+  { listing_status: "pending" },
+  { reference: { quote_presence: { ...absence, raw_observed_rows: 1 } } },
+  { reference: { quote_presence: { ...absence, ambiguous_quote_keys: 1 } } },
+])
+  assert.equal(
+    listingEvidence({ ...candidate, ...edit }, true).mayMarkPending,
+    false,
+  );
+assert.equal(listingEvidence(quoted, true).sourceDate, null);
+assert.equal(listingEvidence(quoted, true).quoted, true);
+assert.match(listingEvidenceLines(quoted)[0], /首条 2026-01-09/);
+assert.deepEqual(listingEvidenceLines(quoted, false), []);
+assert.equal(
+  listingEditScope(snapshot, "600101.sh，600101.SH").mayMarkPending,
+  true,
+);
+assert.deepEqual(listingEditScope(snapshot, "600101.SH 920101.BJ"), {
+  editable: true,
+  mayMarkPending: false,
+});
+assert.equal(listingEditScope(snapshot, "600101.SH 600990.SH").editable, false);
+assert.equal(
+  listingEditScope({ ...snapshot, summary_is_current: false }, "600101.SH")
+    .mayMarkPending,
+  false,
+);
+assert.equal(
+  dataTaskTitle({ kind: "source_check", operation: "quote_gap_source_check" }),
+  "向来源核验报价缺口",
+);
+assert.match(
+  gapEpisodeView({ source_verification: { status: "local_difference" } }).label,
+  /差异/,
+);
+assert.match(
+  gapEpisodeView({ source_verification: { status: "matched" } }).label,
+  /一致/,
 );
 const gapRows = [
   {
@@ -605,12 +711,75 @@ assert.equal(
   incrementWindowView({ increment_allowed: false, reason: "18点后" }).reason,
   "18点后",
 );
-assert.equal(incrementWindowView({ increment_allowed: true }).allowed, true);
+assert.equal(incrementWindowView({ increment_allowed: true }).allowed, false);
+assert.equal(
+  incrementWindowView({
+    increment_allowed: true,
+    timezone: "Asia/Shanghai",
+    cutoff: "17:00",
+  }).allowed,
+  true,
+);
 assert.equal(incrementWindowView({ increment_allowed: "true" }).allowed, false);
 assert.equal(
   incrementWindowView({ timezone: "Asia/Shanghai", cutoff: "17:00" }).label,
   "17:00 后可运行",
 );
+const before = {
+  timezone: "Asia/Shanghai",
+  cutoff: "17:00",
+  increment_allowed: false,
+  now: "2026-05-08T16:59:00+08:00",
+  completion_safe_date: "2026-05-07",
+};
+const after = {
+  ...before,
+  increment_allowed: true,
+  now: "2026-05-08T17:00:00+08:00",
+  completion_safe_date: "2026-05-08",
+};
+const yesterday = {
+  sync_window: before,
+  sync_operations: { increment: { completed: true } },
+};
+assert.equal(syncReceiptView(yesterday, before).incrementComplete, null);
+const crossing = syncReceiptView(yesterday, after);
+assert.ok(
+  crossing.changedWindow &&
+    !crossing.incrementWindow.allowed &&
+    !crossing.incrementComplete,
+);
+const fresh = {
+  sync_window: after,
+  sync_operations: {
+    increment: { completed: false },
+    supplement: { completed: true, rolling_year_completed: false },
+  },
+};
+assert.equal(syncReceiptView(fresh, before).incrementWindow.allowed, true);
+assert.equal(
+  syncReceiptView(fresh, after, "timeout").incrementWindow.allowed,
+  false,
+);
+assert.equal(syncReceiptView(fresh, after).supplementComplete.completed, false);
+assert.equal(
+  syncReceiptView({ sync_window: after }, after).incrementWindow.allowed,
+  false,
+);
+for (const [status, label] of [
+  ["no_change", "无需追加"],
+  ["partial", "仍有缺项"],
+  ["succeeded", "本日主行情已更新"],
+]) {
+  const receipt = syncReceiptView(
+    {
+      sync_window: after,
+      sync_operations: { increment: { completed: true, task: { status } } },
+    },
+    after,
+  );
+  assert.ok(receipt.incrementComplete.label.includes(label));
+}
 const supplement = supplementCoverageView({
   target_date: "2026-11-06",
   seal_complete: true,
@@ -634,6 +803,90 @@ assert.equal(supplement.down.gapLabel, "107 日未验完整 · 5 日未取得");
 assert.equal(
   supplement.rolling.pools[1].gapLabel,
   "107 日未验完整 · 44 日未取得",
+);
+for (const pool of [
+  supplement.up,
+  supplement.down,
+  ...supplement.rolling.pools,
+]) {
+  assert.equal(pool.covered + pool.unverified + pool.unreceived, pool.total);
+}
+assert.match(supplement.missing, /近一年跌停 107 日未验完整 · 44 日未取得/);
+const baseWindow = {
+  target_date: "2024-02-29",
+  annual_observed_days: 7,
+  annual_covered_days: 4,
+  annual_expected_days: 8,
+  rolling_year: {
+    start: "2023-03-01",
+    end: "2024-02-29",
+    up: { covered_days: 15, observed_days: 19, expected_days: 20 },
+    down: { covered_days: 13, observed_days: 13, expected_days: 20 },
+  },
+};
+const project = (patch) => supplementCoverageView({ ...baseWindow, ...patch });
+assert.equal(project({}).rolling.start, "2023-03-01");
+assert.equal(project({ target_date: "2024-02-30" }).date, null);
+assert.equal(
+  project({ rolling_year: { ...baseWindow.rolling_year, start: "2023-02-28" } })
+    .rolling,
+  null,
+);
+assert.equal(
+  project({ rolling_year: { ...baseWindow.rolling_year, end: "2024-02-28" } })
+    .rolling,
+  null,
+);
+assert.match(project({ rolling_year: null }).missing, /近一年范围待核验/);
+for (const change of [
+  { annual_observed_days: 3 },
+  { annual_observed_days: 9 },
+  { annual_observed_days: "7" },
+  { annual_covered_days: null },
+  { annual_expected_days: 0 },
+  { annual_start_known: false },
+  { annual_complete: true },
+  { annual_down_expected_days: 9 },
+]) {
+  const pool = project(change).up;
+  assert.equal(pool.total, null);
+  assert.equal(pool.unverified, null);
+  assert.equal(pool.unreceived, null);
+  assert.equal(pool.complete, false);
+}
+assert.equal(project({ annual_start_known: false }).up.retained, 4);
+assert.equal(project({ annual_observed_days: 2 }).up.retained, null);
+assert.equal(project({ sector_index_rows: 37 }).sector.retained, 37);
+const partial = project({ annual_observed_days: null }).up;
+assert.equal(partial.missing, 4);
+assert.equal(partial.unverified, null);
+assert.equal(partial.unreceived, null);
+assert.match(partial.gapLabel, /4 日待核验/);
+const counted = { annual_observed_days: 8, annual_covered_days: 8 };
+assert.equal(
+  project({ ...counted, annual_complete: false }).up.complete,
+  false,
+);
+assert.equal(project({ ...counted, annual_complete: true }).up.complete, true);
+assert.equal(project({ seal_complete: true }).sealKnown, false);
+assert.equal(project({ seal_complete: true, seal_rows: 0 }).sealKnown, true);
+assert.equal(project({ fund_flow_complete: true }).fundLabel, "待核验");
+assert.equal(project({ fund_flow_retired: true }).fundLabel, "当前未采集");
+assert.equal(
+  incrementWindowView({
+    increment_allowed: true,
+    timezone: "UTC",
+    cutoff: "17:00",
+  }).allowed,
+  false,
+);
+assert.equal(
+  incrementWindowView({
+    increment_allowed: true,
+    timezone: "Asia/Shanghai",
+    cutoff: "24:00",
+  }).allowed,
+  false,
 );
 for (const years of [5, 10]) {
   const config = {

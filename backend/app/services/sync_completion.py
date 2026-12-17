@@ -97,7 +97,8 @@ def _published_supplement(snapshot, day, scope):
         return None
     if scope.get('recent_days', 1) > params.get('recent_days', 20):
         return None
-    return {'job_id': doc['job_id'], 'finished_at_ms': row['finished_at_ms']}
+    return {'job_id': doc['job_id'], 'finished_at_ms': row['finished_at_ms'],
+            'pool_history_version': doc.get('pool_history_version')}
 
 
 def require_published_supplement_available(snapshot, day, scope):
@@ -109,14 +110,22 @@ def require_published_supplement_available(snapshot, day, scope):
 
 
 def read_view(snapshot, day):
+    from .limit_pool_scope import VERSION as rolling_version
+    completion_day = safe_completion_date()
     with connect() as connection:
-        increment = _increment(connection, safe_completion_date())
+        increment = _increment(connection, completion_day)
         supplement = _supplement(connection, snapshot, day, {})
     supplement = supplement or _published_supplement(snapshot, day, {})
+    reason = None
+    if increment:
+        reason = {'no_change': '本日已完成检查，没有需要追加的主行情',
+                  'partial': '主行情已有发布回执，仍有缺项，请在任务历史核对具体阶段'}.get(
+                      increment['status'], '本日主行情已更新，后续环节请在任务历史核对')
     return {
         'increment': {'completed': bool(increment), 'task': increment,
-                      'reason': '本日主行情已更新；已有缺口请使用盘面修补或重试失败步骤' if increment else None},
+                      'completion_safe_date': completion_day, 'reason': reason},
         'supplement': {'completed': bool(supplement), 'task': supplement,
+                       'rolling_year_completed': bool(supplement and supplement.get('pool_history_version') == rolling_version),
                        'reason': '当前行情日与代际的盘面补充已完整成功，无需重复提交' if supplement else None},
     }
 

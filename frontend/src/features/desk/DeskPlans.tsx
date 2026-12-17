@@ -77,7 +77,7 @@ export function DeskPlans({
   const rows: [string, string, boolean | undefined, string][] = [
     [
       "盘前竞价",
-      s?.auction.fixed_time?.slice(0, 5) || "—",
+      s?.auction.fixed_time || "—",
       s?.auction.enabled,
       "09:30 截止",
     ],
@@ -85,7 +85,11 @@ export function DeskPlans({
       "今日竞价发现",
       "关注名单留存后",
       s?.auction_discovery?.enabled,
-      s?.auction.enabled ? "核对异动和昨日重点股" : "自动竞价未开启",
+      !s
+        ? "竞价设置待读取"
+        : s.auction.enabled
+          ? "核对异动和昨日重点股"
+          : "自动竞价未开启",
     ],
     [
       "盘中观察",
@@ -111,7 +115,7 @@ export function DeskPlans({
           >
             <button type="button" className="btn gold" onClick={edit}>
               <CalendarDays size={15} />
-              {a.dirty ? "继续编辑计划" : "检查计划表单"}
+              {a.dirty ? "继续编辑计划" : "查看与编辑计划"}
             </button>
           </Head>
           <DataRows
@@ -129,7 +133,7 @@ export function DeskPlans({
             rowKey={(r) => String(r[0])}
           />
           <div className="footnote">
-            {calendarLine(p.value?.calendar_receipt)}
+            盘中观察 · {calendarLine(p.value?.calendar_receipt)}
             。开关显示已保存的设置，任务以实际回执为准。
           </div>
         </section>
@@ -140,7 +144,10 @@ export function DeskPlans({
                 "仅当日有效",
                 "错过窗口不会跨日补跑。首次初始化和研究手动发起。",
               ],
-              ["显式暂停保留", "失败、暂停或取消后由本人决定下一步。"],
+              [
+                "暂停与取消",
+                "显式暂停或取消后不会自动继续。失败按各计划的窗口和重试规则处理。",
+              ],
               [
                 "只由唯一采集服务执行",
                 "相同任务不会重复创建，盘后发布需本人确认。",
@@ -224,6 +231,7 @@ function PulsePlan({
             disabled={
               previewData ||
               !p.value ||
+              !!p.settings.error ||
               p.settings.loading ||
               p.saving ||
               !p.active
@@ -291,7 +299,7 @@ export function EditPlans({
   const v = a.value,
     s = a.saved,
     busy = a.pending || p.saving,
-    locked = a.unavailable || busy || !a.active;
+    locked = previewData || a.unavailable || busy || !a.active;
   const canSave =
     !previewData &&
     !locked &&
@@ -325,7 +333,7 @@ export function EditPlans({
       title="采集计划 · 北京时间"
       close={close}
       busy={busy}
-      classes="ui-center"
+      classes="ui-center desk-data-sheet desk-plan-sheet"
       actions={
         <>
           <button
@@ -334,7 +342,7 @@ export function EditPlans({
             disabled={!mayReset}
             onClick={reset}
           >
-            还原初始
+            恢复默认草稿
           </button>
           <button
             type="button"
@@ -473,7 +481,7 @@ export function EditPlans({
         })}
       </div>
       <Note>
-        还原初始、放弃修改与保存计划只影响竞价、午评和盘后。已核验交易日且服务运行时才会创建任务。暂停或取消不自动继续。
+        恢复默认草稿、放弃修改与保存计划只影响竞价、午评和盘后。盘中观察单独保存。已核验交易日且服务运行时才会创建任务。暂停或取消不自动继续。
       </Note>
       {(a.stale || a.needsReload) && (
         <Note warm>设置已变更或保存结果待确认，请重新读取后再操作。</Note>

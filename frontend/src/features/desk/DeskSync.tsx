@@ -7,6 +7,7 @@ import { previewData, type DataPanel } from "./centerData";
 import { SupplementDetails } from "./SupplementDetails";
 import { Destination } from "./DeskControls";
 import { Fold, Metrics, Note } from "./Prototype";
+import { pair } from "./coverageData";
 
 type Start = "initialise" | "increment" | "market_supplement" | "sector_charts";
 type Props = {
@@ -25,20 +26,22 @@ export function blockedSync(m: DataCenterModel, key: Start) {
     m.result.error ||
     !m.data ||
     m.busy ||
-    m.running
+    m.running ||
+    m.needsSource ||
+    !!m.history.error ||
+    (m.history.loading && !m.history.data)
   )
     return true;
   if (key === "initialise")
-    return (
-      m.needsSource || !init.canInitialize || !m.initializationWindow.known
-    );
+    return !init.canInitialize || !m.initializationWindow.known;
   if (!init.mainPublished) return true;
   if (key === "market_supplement")
     return m.supplementComplete?.completed === true;
-  if (m.needsSource) return true;
   if (key === "increment")
     return (
-      !m.incrementWindow.allowed || m.incrementComplete?.completed === true
+      !m.incrementWindow.allowed ||
+      !!m.syncWindow.error ||
+      m.incrementComplete?.completed === true
     );
   return (
     !sector.canInitialize ||
@@ -63,6 +66,11 @@ export function DeskSync({ model: m, tool, open, selectJob }: Props) {
     incrementWindow: delta,
     lastIncrement: last,
   } = m;
+  const supplement = m.data?.public_supplement;
+  const currentSupplement =
+    !!m.supplementCoverage.date &&
+    m.supplementCoverage.date ===
+      (m.data?.business_date || m.summary.last_date);
   const launch = async (key: Start) => {
     if (blockedSync(m, key)) return;
     const id = await m.start(key);
@@ -114,6 +122,12 @@ export function DeskSync({ model: m, tool, open, selectJob }: Props) {
         </div>
       </div>
       {m.result.error && <ErrorBox message={m.result.error} retry={refresh} />}
+      {m.history.error && (
+        <ErrorBox message={m.history.error} retry={refresh} />
+      )}
+      {tool === "delta" && m.syncWindow.error && (
+        <ErrorBox message={m.syncWindow.error} retry={refresh} />
+      )}
       {m.running && (
         <Destination
           title="查看当前运行链"
@@ -125,10 +139,19 @@ export function DeskSync({ model: m, tool, open, selectJob }: Props) {
         <>
           <div className="report-chunk ui-plan">
             <div className="spread wrap">
-              <h3>目标{range.label}</h3>
+              <h3>
+                {range.known ? "新建目标 · " + range.label : "初始化窗口待核验"}
+              </h3>
               {run("initialise", init.label)}
             </div>
             <p>{init.reason}</p>
+            {init.mainPublished && (
+              <p className="sub">
+                主行情已发布范围 {m.summary.first_date || "起点待核"} 至{" "}
+                {m.summary.last_date || "终点待核"}
+                。后续环节有缺口时请使用独立补齐。
+              </p>
+            )}
             <p className="sub">{range.notice}</p>
             <div className="two">
               {phase(
@@ -157,6 +180,12 @@ export function DeskSync({ model: m, tool, open, selectJob }: Props) {
             title="日常更新 · 盘后增量"
             action={() => open("delta")}
           />
+          {init.mainPublished && (
+            <Destination
+              title="查看盘面与板块补齐范围"
+              action={() => open("extra")}
+            />
+          )}
         </>
       ) : tool === "delta" ? (
         <>
@@ -166,17 +195,19 @@ export function DeskSync({ model: m, tool, open, selectJob }: Props) {
                 手动窗口 · 北京时间 {delta.cutoff || "待核验"}
                 {delta.cutoff ? " 起" : ""}
               </h3>
-              {run(
-                "increment",
-                m.incrementComplete?.completed
-                  ? "本日主行情已更新"
-                  : delta.label,
-              )}
+              {run("increment", m.incrementComplete?.label || delta.label)}
             </div>
             <p>
               {!init.mainPublished
                 ? "主行情发布后可用。"
-                : m.incrementComplete?.reason || delta.reason}
+                : m.syncWindow.error
+                  ? "服务时钟待读取，暂不能提交。"
+                  : m.incrementComplete?.completed
+                    ? m.incrementComplete.reason ||
+                      "已有本日主行情回执，后续环节请在任务历史中核对。"
+                    : m.needsSource
+                      ? "请先配置并启用可用的行情来源。"
+                      : delta.reason}
             </p>
             <p className="sub">
               {m.afterClose
@@ -196,7 +227,7 @@ export function DeskSync({ model: m, tool, open, selectJob }: Props) {
               {phase(
                 "2",
                 "只补尾部缺口",
-                "保留来源记录。来源历史边界缺口和执行失败分开处理。",
+                "板块只追加验收尾部，盘面只补目标交易日。中间事件日和历史缺口需另查。",
               )}
               {phase(
                 "3",
@@ -241,6 +272,12 @@ export function DeskSync({ model: m, tool, open, selectJob }: Props) {
             title="查看任务阶段与历史"
             action={() => open("history")}
           />
+          {init.mainPublished && (
+            <Destination
+              title="核对独立补齐范围"
+              action={() => open("extra")}
+            />
+          )}
         </>
       ) : (
         <>
@@ -250,23 +287,47 @@ export function DeskSync({ model: m, tool, open, selectJob }: Props) {
               {run(
                 "market_supplement",
                 m.supplementComplete?.completed
-                  ? "本日盘面补充已完成"
-                  : "修补盘面缺口",
+                  ? "本次范围已有完成回执"
+                  : "联网补齐盘面数据",
               )}
             </div>
             <p>
               {!init.mainPublished
                 ? "待主行情发布。"
-                : m.supplementComplete?.reason ||
-                  m.supplementCoverage.missing ||
-                  "补充以当前行情日为准，已验收批次会复用。"}
+                : !currentSupplement
+                  ? supplement?.failure_reason ||
+                    "当前业务日尚无可核验的补充档案。"
+                  : m.supplementComplete?.completed &&
+                      m.supplementCoverage.missing
+                    ? "已有补充任务完成回执，仍有项目未能核验。请查看各项留档与缺口处理计划。"
+                    : m.supplementComplete?.reason ||
+                      (m.supplementCoverage.missing
+                        ? "部分日期或项目待核验，详见下方覆盖明细。"
+                        : "各项覆盖以本次留档为准，已验收批次会复用。")}
             </p>
             <p className="sub">
-              独立核对封板、行业与概念日行情、近一年涨跌停统计。历史成员另行核验，补充不重做主行情。
+              补当前行情日封板、龙虎榜、行业与概念日行情，以及近一年涨跌停来源池。历史成员与历史龙虎榜另行核验。
             </p>
-            <Fold title="实际补充范围与限制">
-              <SupplementDetails data={m.data?.public_supplement} />
-            </Fold>
+            {m.supplementCoverage.date && (
+              <Fold
+                title={
+                  currentSupplement
+                    ? "实际补充范围与限制"
+                    : "上次留档 · 不代表当前业务日"
+                }
+                meta={m.supplementCoverage.date}
+                expanded={currentSupplement && !!m.supplementCoverage.missing}
+              >
+                <SupplementDetails data={supplement} />
+              </Fold>
+            )}
+            {init.mainPublished && (
+              <Destination
+                title="查看涨跌停缺口日期与处理计划"
+                sub="按最近本地核验报告列出批次，查看不会提交任务。"
+                action={() => open("repair")}
+              />
+            )}
           </div>
           <div className="report-chunk ui-plan">
             <div className="spread wrap">
@@ -288,10 +349,7 @@ export function DeskSync({ model: m, tool, open, selectJob }: Props) {
             <Metrics
               inset
               rows={[
-                [
-                  "可用板块",
-                  integer(counts.available) + " / " + integer(m.sectorTotal),
-                ],
+                ["可用板块", pair(counts.available, m.sectorTotal)],
                 ["历史窗口完整", integer(counts.complete)],
                 ["历史窗口有缺项", integer(counts.partial)],
                 ["采集失败", integer(counts.failed)],
@@ -303,6 +361,8 @@ export function DeskSync({ model: m, tool, open, selectJob }: Props) {
                 {sector.initializedDate ? " · " + sector.initializedDate : ""}
                 ，后续使用盘后增量。整库初始化和重试均已关闭。
               </Note>
+            ) : !sector.known ? (
+              <Note warm>未读取到整库初始化状态，请重新读取后再操作。</Note>
             ) : (
               <Note>
                 已有安装可单独补齐，不重新初始化主行情。首次整库可能需要 20

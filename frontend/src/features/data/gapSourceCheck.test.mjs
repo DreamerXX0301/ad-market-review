@@ -202,6 +202,32 @@ assert.equal(
   "refreshing availability never creates a source task",
 );
 assert.equal(main().props.disabled, false);
+for (const patch of [
+  { expectedPlan: "old-plan" },
+  { expectedDiagnosis: "other-diagnosis" },
+]) {
+  Object.assign(props, patch);
+  render();
+  assert.equal(main().props.disabled, true);
+  main().props.onClick();
+  assert.equal(posts.length, 0);
+  for (const key of Object.keys(patch)) delete props[key];
+}
+const oldScope = globalThis.__gapMetadata;
+for (const change of [
+  { stock_count: 0, missing_sessions: 0 },
+  { missing_sessions: null },
+  { missing_sessions: 1 },
+  { plan_id: "" },
+]) {
+  globalThis.__gapMetadata = { ...oldScope, ...change };
+  render();
+  assert.equal(main().props.disabled, true);
+  main().props.onClick();
+  assert.equal(posts.length, 0);
+}
+globalThis.__gapMetadata = oldScope;
+render();
 main().props.onClick();
 main().props.onClick();
 render();
@@ -290,6 +316,7 @@ assert.equal(
 );
 globalThis.__gapMetadata = {
   ...globalThis.__gapMetadata,
+  is_current: true,
   evidence: {
     planned_stocks: 3,
     checked_stocks: 3,
@@ -311,6 +338,13 @@ function text(node) {
   return text(node.props?.children);
 }
 const subsetText = text(tree);
+const latest = globalThis.__gapMetadata;
+for (const change of [{ is_current: false }, { stale: true }]) {
+  globalThis.__gapMetadata = { ...latest, ...change };
+  render();
+  assert.doesNotMatch(text(tree), /已核验缺口14/);
+}
+globalThis.__gapMetadata = latest;
 assert.match(subsetText, /已处理股票3 \/ 3/);
 assert.match(subsetText, /已核验缺口14 \/ 7932/);
 assert.match(subsetText, /全部缺口涉及 1125 只股票；本次计划 3 只/);

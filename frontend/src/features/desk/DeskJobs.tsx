@@ -37,6 +37,13 @@ type Props = {
   taskOpen: boolean;
   selectJob: (id: string, follow?: boolean) => void;
 };
+const extendedTypes = [
+  "research",
+  "backtest",
+  "selection",
+  "tracking",
+  "other",
+];
 const submitted = (row: Row) => {
   const value = row.created_at ?? row.created_at_ms;
   return typeof value === "string" ? Date.parse(value) : value;
@@ -321,8 +328,7 @@ export function DeskJobs({ model: m, taskOpen, expand, selectJob }: Props) {
   };
   const choose = (id: string) => {
     setKind(id);
-    if (["research", "backtest", "selection", "tracking", "other"].includes(id))
-      m.setShowAllJobs(true);
+    if (extendedTypes.includes(id)) m.setShowAllJobs(true);
   };
   const refresh = () => {
     m.history.reload();
@@ -411,7 +417,15 @@ export function DeskJobs({ model: m, taskOpen, expand, selectJob }: Props) {
       <section className="card" data-desk-section="任务记录">
         <Head
           title="任务记录"
-          side={<span className="tag">{rows.length} 条</span>}
+          side={
+            <span className="tag">
+              {m.history.error
+                ? "读取失败"
+                : m.history.data
+                  ? rows.length + " 条"
+                  : "待读取"}
+            </span>
+          }
         >
           <button
             type="button"
@@ -450,12 +464,7 @@ export function DeskJobs({ model: m, taskOpen, expand, selectJob }: Props) {
               checked={m.showAllJobs}
               onChange={(e) => {
                 m.setShowAllJobs(e.target.checked);
-                if (
-                  !e.target.checked &&
-                  ["research", "backtest", "selection", "tracking"].includes(
-                    kind,
-                  )
-                )
+                if (!e.target.checked && extendedTypes.includes(kind))
                   setKind("all");
               }}
             />
@@ -501,7 +510,7 @@ export function DeskJobs({ model: m, taskOpen, expand, selectJob }: Props) {
               "进度",
               "总历时",
               "已接受",
-              "开始时间",
+              "提交时间",
               "结果与缺口",
               "任务编号",
             ]}
@@ -537,7 +546,7 @@ export function DeskJobs({ model: m, taskOpen, expand, selectJob }: Props) {
         )}
         <div className="footnote">
           最近 200
-          条后台任务中的记录。总历时包含排队和暂停。关闭浏览器不会取消任务，刷新仅重读。
+          条后台任务中的记录。进度表示处理进度，数据缺口以回执为准。总历时包含排队和暂停。关闭浏览器不会取消任务，刷新仅重读。
         </div>
       </section>
     </div>

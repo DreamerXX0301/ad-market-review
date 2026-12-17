@@ -78,6 +78,56 @@ def test_local_verification_counts_stock_opportunities_and_keeps_no_quote_unknow
     assert all(event[3]['actual_total_batches']==7 for event in events)
 
 
+def test_repair_plan_distinguishes_incomplete_and_unreceived_pool_days(local_market, monkeypatch):
+    from app.services import market_supplement
+    market, _ = local_market
+    monkeypatch.setattr(market, 'calendar', lambda: ['2024-12-31', *DAYS])
+    pools = {day:'complete' for day in DAYS}
+    doc = {'limit_pool_days':{'annual_pools': {**pools, DAYS[0]:'partial'},
+                              'annual_down_pools': {k:v for k,v in pools.items() if k != DAYS[1]}}}
+    monkeypatch.setattr(market_supplement, 'load_supplement_status', lambda *_:doc)
+    monkeypatch.setattr(market_supplement, 'load_supplement', lambda *_:pytest.fail('must use the status projection'))
+    report = check.verify(market)
+    plan = report['repair_plan']
+    assert plan['unverified_batches'] == [{'date':DAYS[0], 'pool_kind':'limitup'}]
+    assert plan['missing_batches'] == [{'date':DAYS[1], 'pool_kind':'limitdown'}]
+    assert report['market_pools']['up'] == {'expected_days':3,'observed_days':3,'covered_days':2,'complete':False}
+    assert report['market_pools']['down'] == {'expected_days':3,'observed_days':2,'covered_days':2,'complete':False}
+    assert plan['payload']['sector_history'] is False
+
+
+def test_unreadable_pool_evidence_does_not_report_missing_batches(local_market, monkeypatch):
+    from app.services import market_supplement
+    market, _ = local_market
+    doc = {'quality':'unknown', 'failure_reason':'补充数据索引校验失败'}
+    monkeypatch.setattr(market_supplement, 'load_supplement_status', lambda *_:doc)
+    report = check.verify(market)
+    assert report['quality'] == 'partial' and doc['failure_reason'] in report['failures']
+    for section in ('repair_plan', 'market_pools'):
+        assert report[section]['missing_batches'] is None
+        assert report[section]['unverified_batches'] is None
+        assert report[section]['evidence_error'] == doc['failure_reason']
+    assert report['market_pools']['up']['complete'] is None
+
+
+def test_unreadable_pool_index_blocks_plan_repair_before_task_or_credentials(local_market, monkeypatch):
+    from app.routers import platform
+    from app.services import market_supplement
+    market, _ = local_market
+    monkeypatch.setattr(core, 'get_market', lambda: market)
+    monkeypatch.setattr(market_supplement, 'load_supplement_status', lambda *_: {'failure_reason':'索引损坏'})
+    task = check.create_check({})
+    check.execute_check(task['job_id'])
+    tasks.finish(task['job_id'], 'partial')
+    view = check.read_view()
+    assert view['report']['repair_plan']['evidence_error'] == '索引损坏'
+    before = tasks.list_tasks()['total']
+    with pytest.raises(HTTPException) as error:
+        platform.market_supplement({**view['report']['repair_plan']['payload'], 'coverage_plan_id':view['plan_id']})
+    assert error.value.status_code == 409 and '无法按此计划修补' in error.value.detail
+    assert tasks.list_tasks()['total'] == before
+
+
 def test_a_full_missing_calendar_session_is_separate_from_stock_coverage(local_market, tmp_path):
     market, directory = local_market
     frame = pd.read_parquet(directory/'daily.parquet')
@@ -187,6 +237,23 @@ def test_pending_dates_use_current_quote_evidence_and_unknowns_still_occupy_list
     assert progress['observed_count']==2 and progress['expected_count']==3
     assert progress['catalog_count']==5 and progress['pending_listing_count']==2
     assert progress['percent']<100, 'an actually unknown date cannot be silently removed from the denominator'
+
+
+@pytest.mark.parametrize('pending', [False, True])
+def test_legacy_coverage_requires_new_evidence_only_when_excluding_pending(local_market, monkeypatch, pending):
+    market, _ = local_market
+    if pending:
+        market.reference()['master']['301999.SZ'] = {'kind':'stock','list_date':'2026-01-08'}
+    report = check.verify(market)
+    assert report['identities']['pending_listing_count'] == int(pending)
+    report['identities'].pop('classification_version')
+    artifact = check._root()/'reports'/'legacy.json'
+    core.atomic_json(artifact, report)
+    core.atomic_json(check._root()/'latest.json', {'artifact':'reports/legacy.json','sha256':core.hash_file(artifact)})
+    monkeypatch.setattr(check.duckdb, 'connect', lambda *args:pytest.fail('GET must not scan quotes'))
+    view = check.read_view()
+    assert view['stale'] is pending
+    assert (view['report'] is None) is pending
 
 
 @pytest.mark.parametrize('record_kind',['raw_only','duplicate','missing_raw'])
@@ -319,7 +386,10 @@ def test_outside_scope_invalid_quotes_and_action_errors_never_report_complete(lo
     monkeypatch.setattr(check,'_daily',daily)
     # Even if all source pool batches are known, schema/price failures remain
     # partial independently of narrow opportunity counts or identities.
-    monkeypatch.setattr('app.services.market_supplement.load_supplement',lambda *_:{'annual_pools':{day:{} for day in DAYS},'annual_down_pools':{day:{} for day in DAYS}})
+    monkeypatch.setattr(market, 'calendar', lambda: ['2024-12-31', *DAYS])
+    pools = {day:'complete' for day in DAYS}
+    monkeypatch.setattr('app.services.market_supplement.load_supplement_status',
+                        lambda *_:{'limit_pool_days':{'annual_pools':pools,'annual_down_pools':pools}})
     assert check.verify(market)['quality']=='partial'
     monkeypatch.setattr(check,'_daily',lambda *a,**k:{'ready':False})
     assert check.verify(market)['quality']=='partial'

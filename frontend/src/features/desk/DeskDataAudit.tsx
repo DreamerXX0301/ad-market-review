@@ -23,13 +23,23 @@ import {
 import { datasetRange } from "./coverageData";
 import { DeskListing } from "./DeskListing";
 
-type Props = { model: CoverageModel; open: (v: DataPanel) => void };
+type Props = {
+  model: CoverageModel;
+  open: (v: DataPanel) => void;
+  onSaving?: (busy: boolean) => void;
+};
 const check = (m: CoverageModel) => (
   <button
     type="button"
     className="btn small"
     onClick={m.checkLocal}
-    disabled={m.busy || m.disabled || m.loading || !m.audit?.available}
+    disabled={
+      m.busy ||
+      m.disabled ||
+      m.loading ||
+      !m.audit?.available ||
+      !m.audit.plan_id
+    }
     title={previewData ? previewHint : "仅核验本地文件和字段"}
   >
     <ListChecks size={15} />
@@ -100,7 +110,7 @@ export function DataSets({ model: m, open }: Props) {
         <div className="spread wrap">
           <p className="sub">{auditLabel(m)}</p>
           <button type="button" className="link" onClick={() => open("repair")}>
-            缺口处理计划
+            盘面来源缺口处理计划
           </button>
         </div>
         {m.report && !m.audit?.stale && <FileChecks report={m.report} />}
@@ -234,14 +244,21 @@ function GapList({ daily }: { daily?: Row }) {
       </Note>
     );
   const rows = matchingGaps(d, q, sort, scope);
-  const breakdown = new Map<string, { sessions: number; episodes: number }>();
+  const breakdown = new Map<
+    string,
+    { sessions: number | null; episodes: number }
+  >();
   for (const stock of d.stocks || [])
     for (const e of stock.episodes || []) {
       const name = gapEpisodeView(e).label,
         counts = breakdown.get(name) ?? { sessions: 0, episodes: 0 };
       counts.episodes++;
-      if (Number.isSafeInteger(e.missing_sessions) && e.missing_sessions > 0)
-        counts.sessions += e.missing_sessions;
+      counts.sessions =
+        counts.sessions !== null &&
+        Number.isSafeInteger(e.missing_sessions) &&
+        e.missing_sessions > 0
+          ? counts.sessions + e.missing_sessions
+          : null;
       breakdown.set(name, counts);
     }
   const change = (set: (v: string) => void) => (value: string) => {
@@ -327,7 +344,7 @@ function GapList({ daily }: { daily?: Row }) {
         </button>
       </div>
       {scope === "boundary" && (
-        <Note>只表示来源或本地来源包也未提供报价，不能确认具体停牌原因。</Note>
+        <Note>本地原始包和联网回执分别标注。未见报价不能证明停牌。</Note>
       )}
       <div className="coverage-gap-diagnosis">
         <div className="coverage-gap-stock-list">
@@ -352,49 +369,81 @@ function GapList({ daily }: { daily?: Row }) {
   );
 }
 
-function Repair({ model: m }: Props) {
+function Repair({ model: m, open }: Props) {
   const r = m.repair;
   if (!m.currentPlan || !r)
-    return <Note warm>请先完成当前数据的本地核验，再查看明确补拉范围。</Note>;
+    return (
+      <Note warm>
+        请先完成当前数据的本地核验，再查看可修补的日期和范围。此计划只处理盘面来源批次。
+      </Note>
+    );
+  const pools = m.full?.market_pools;
+  const missing = Array.isArray(r.missing_batches) ? r.missing_batches : null;
+  const incomplete = Array.isArray(r.unverified_batches)
+    ? r.unverified_batches
+    : null;
+  const batches = [
+    ...(missing || []).map((row: Row) => ({ ...row, state: "未取得" })),
+    ...(incomplete || []).map((row: Row) => ({ ...row, state: "未验完整" })),
+  ];
+  const poolName = (row: Row) =>
+    row.pool_kind === "limitdown"
+      ? "跌停池"
+      : row.pool_kind === "limitup"
+        ? "涨停池"
+        : "待核验";
   return (
     <>
       <Metrics
         inset
         rows={[
-          ["未核验上市日期", integer(m.full?.identities?.unknown?.length)],
-          [
-            "日 K 无报价",
-            integer(m.full?.daily?.unquoted_sessions),
-            "证券交易日",
-          ],
+          ["未验完整", integer(incomplete?.length), "已留存的批次"],
+          ["未取得", integer(missing?.length), "无可用留档的批次"],
           ["计划日期", r.target_date],
         ]}
       />
       <p>
-        不以首根报价猜测上市日期。公司行动可检查文件与字段，来源未声明事件总量时不能判为完整。
+        {pools?.start
+          ? pools.start + " 至 " + pools.end + "。"
+          : "完整日历范围待核验，仅列已知交易日。"}
+        同一交易日的涨停池、跌停池分别计一批。按计划联网修补不会改动日 K
+        或上市日期。
       </p>
+      {r.evidence_error ? (
+        <Note warm>
+          {r.evidence_error}。缺口数量与日期未知，请检查留档后重新核验。
+        </Note>
+      ) : (
+        (!incomplete || !missing) && (
+          <Note warm>
+            旧报告未分别记录两类缺口，请重新核验本地数据后再逐批核对。
+          </Note>
+        )
+      )}
       <DataRows<Row>
-        caption="盘面来源缺失批次"
-        sortBy={[
-          (r) => r.date,
-          (r) => (r.pool_kind === "limitdown" ? "跌停池" : "涨停池"),
-        ]}
-        align={{ 1: "left" }}
-        rows={r.missing_batches || []}
-        heads={["交易日", "来源池"]}
+        caption="盘面来源缺口批次"
+        sortBy={[(r) => r.date, poolName, (r) => r.state]}
+        initialOrder={{ column: 0, direction: "desc" }}
+        align={{ 1: "left", 2: "left" }}
+        rows={batches}
+        heads={["交易日", "来源池", "缺口类型"]}
         rowKey={(x) => x.date + x.pool_kind}
-        cells={(x) => [
-          x.date,
-          x.pool_kind === "limitdown" ? "跌停池" : "涨停池",
-        ]}
-        empty={
-          <Note>没有完全缺失的来源批次。分页不完整和隔离项仍单独核对。</Note>
-        }
+        cells={(x) => [x.date, poolName(x), x.state]}
+        empty={<Note>本次报告未列出缺口批次，请按核验范围判断。</Note>}
       />
       {r.scope?.map((t: string) => (
         <p key={t}>{t}</p>
       ))}
       {r.reason && <Note warm>{r.reason}</Note>}
+      <div className="elastic">
+        <button className="link" type="button" onClick={() => open("gaps")}>
+          另查日 K 无报价 · {integer(m.full?.daily?.unquoted_sessions)}{" "}
+          个证券交易日
+        </button>
+        <button className="link" type="button" onClick={() => open("identity")}>
+          另查上市身份 · {integer(m.full?.identities?.unknown?.length)} 只待核
+        </button>
+      </div>
       {!hosted && !m.remoteConfigured && (
         <Destination
           title="配置并启用行情来源"
@@ -410,11 +459,13 @@ function Repair({ model: m }: Props) {
           m.busy ||
           !m.remoteConfigured ||
           !m.currentPlan ||
+          !!r.evidence_error ||
+          m.loading ||
           m.details.loading
         }
         onClick={m.startRepair}
       >
-        按此范围修补盘面来源
+        按此范围联网修补盘面来源
       </button>
     </>
   );
@@ -454,6 +505,7 @@ export function DataAudit({
   model: m,
   open,
   panel,
+  onSaving,
 }: Props & { panel: DataPanel }) {
   const module = m.opened?.module;
   const changed = () => {
@@ -473,15 +525,17 @@ export function DataAudit({
         <p className="sub">{auditLabel(m)}</p>
         <div className="elastic">
           {check(m)}
-          <button
-            className="btn small"
-            type="button"
-            disabled={m.details.loading || m.busy}
-            onClick={changed}
-          >
-            <RefreshCw size={14} />
-            刷新核验
-          </button>
+          {module !== "security_identity" && (
+            <button
+              className="btn small"
+              type="button"
+              disabled={m.details.loading || m.busy}
+              onClick={changed}
+            >
+              <RefreshCw size={14} />
+              重读报告
+            </button>
+          )}
         </div>
       </div>
       {m.error && <ErrorBox message={m.error} />}
@@ -504,12 +558,22 @@ export function DataAudit({
           )}
           {panel === "repair" ? (
             <Repair model={m} open={open} />
+          ) : problems && stale ? (
+            <Note>
+              请重读报告或重新核验本地数据，再查看缺口明细和来源记录。
+            </Note>
           ) : problems ? (
             <>
               <GapSourceCheck
                 planKey={m.auditKey}
+                expectedPlan={m.audit?.plan_id}
+                expectedDiagnosis={m.full?.daily?.gap_diagnosis?.diagnosis_id}
                 disabled={
-                  m.disabled || !!stale || !m.currentPlan || m.details.loading
+                  m.disabled ||
+                  m.loading ||
+                  !!stale ||
+                  !m.currentPlan ||
+                  m.details.loading
                 }
                 remoteConfigured={m.remoteConfigured}
                 onTask={m.onTask}
@@ -517,13 +581,13 @@ export function DataAudit({
               />
               <GapList daily={m.full?.daily} />
               <Destination
-                title="缺口处理计划"
-                sub="单列可补报价、冲突与盘面来源缺失批次。"
+                title="另查盘面补充计划"
+                sub="核对涨跌停来源池和封板明细。此计划不修补日 K 缺报。"
                 action={() => open("repair")}
               />
             </>
           ) : module === "security_identity" ? (
-            <DeskListing model={m} changed={changed} />
+            <DeskListing model={m} changed={changed} onSaving={onSaving} />
           ) : module === "corporate_actions" ? (
             <CorporateActionScope
               actions={m.full?.corporate_actions}

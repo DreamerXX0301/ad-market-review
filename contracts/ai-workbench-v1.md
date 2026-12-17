@@ -48,6 +48,8 @@
 
 Provider含`provider_id,name,configured,enabled,model,config_revision,verification,models,discovered_models,limits`。configured只表示密文引用存在。验证访问官方模型目录，再发送不带业务资料的固定微型Schema请求，须返回`{"probe":"ok","missing":null}`；验证也计费，不证明金融解释、工具调用或所有网络环境均正确。GET目录不联网。
 
+「数据 → AI 模型」仅在已配置、开关开启、当前模型可选且当前 `verification.state=passed` 时显示已启用。签名变化后的 `stale` 回执可保留分项、时间与当次返回模型，仅作历史记录。任务完成不等于当前配置通过。附件 `capabilities` 来自本地适配规则，PDF 仅提取正文，主动验证不测试附件。刷新、展开与切换明细只读本机配置和回执，不提交验证。
+
 `SessionCreate`：
 
 ```text

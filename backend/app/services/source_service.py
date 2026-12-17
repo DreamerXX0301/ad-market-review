@@ -124,24 +124,39 @@ def supplement_status():
     coverage=doc.get('annual_coverage',{}); down=doc.get('annual_down_coverage',{})
     sectors=sector_prices_for_date(doc,day) if day else {}
     rolling = _rolling_pool_coverage(doc, market.calendar(), day) if day and callable(getattr(market, 'calendar', None)) else None
+    def retained_rows(record):
+        items = record.get('items')
+        return len(items) if isinstance(items, list) else None
+
     return {'source_id': 'akshare-public', 'name': 'AKShare同源公开补充', 'mode': 'supplement', 'tier': '免Key免费',
             'target_date': day, 'quality': doc.get('quality', 'not_synced'),
-            'seal_rows': len(pool.get('items', [])), 'seal_complete': pool.get('complete', False),
-            'fund_flow_rows': len(flow.get('items', [])), 'fund_flow_complete': flow.get('complete', False),
+            'seal_rows': retained_rows(pool), 'seal_complete': pool.get('complete', False),
+            'fund_flow_rows': retained_rows(flow), 'fund_flow_complete': flow.get('complete', False),
             'fund_flow_retired': doc.get('fund_flow_policy') == FUND_FLOW_RETIRED,
-            'sector_index_rows': len(sectors.get('items', [])),
+            'sector_index_rows': retained_rows(sectors) if not sectors.get('unavailable_reason') else None,
             'sector_index_catalog_count': sectors.get('coverage', {}).get('catalog_count'),
             'sector_index_complete': sectors.get('complete') is True,
-            'annual_observed_days': coverage.get('observed_days', 0),
-            'annual_covered_days': coverage.get('covered_days', 0), 'annual_expected_days': coverage.get('expected_days', 0),
+            'annual_observed_days': coverage.get('observed_days'),
+            'annual_covered_days': coverage.get('covered_days'), 'annual_expected_days': coverage.get('expected_days'),
+            'annual_start_known': coverage.get('year_start_in_calendar'),
             'annual_complete': coverage.get('complete', False),
-            'annual_down_observed_days': down.get('observed_days', 0),
-            'annual_down_covered_days': down.get('covered_days', 0), 'annual_down_expected_days': down.get('expected_days', 0),
+            'annual_down_observed_days': down.get('observed_days'),
+            'annual_down_covered_days': down.get('covered_days'), 'annual_down_expected_days': down.get('expected_days'),
+            'annual_down_start_known': down.get('year_start_in_calendar'),
             'annual_down_complete': down.get('complete', False),
             'rolling_year': rolling,
             'failures': doc.get('failures', [])[-5:], 'failure_reason': doc.get('failure_reason'),
-            'description': '公开接口补充封板明细，扶摇补充年内涨跌停和板块日行情。行业资金只展示已核验净流入证据。板块日行情与成员档案分别核验。',
+            'description': 'AKShare 同源公开接口补充封板明细，扶摇提供涨跌停来源池和板块日行情。板块日行情与历史成员分别核验。',
             'seal_sequence_available': False}
+
+
+def _pool_days(doc, field):
+    states = doc.get('limit_pool_days', {}).get(field)
+    if states is not None:
+        return states
+    return {value: 'complete' if record.get('complete') is True else 'partial'
+            for value, record in doc.get(field, {}).items()
+            if isinstance(record, dict) and isinstance(record.get('items'), list)}
 
 
 def _rolling_pool_coverage(doc, calendar, day):
@@ -154,11 +169,7 @@ def _rolling_pool_coverage(doc, calendar, day):
     expected = {value for value in calendar if start <= value <= day}
     result = {'start': start, 'end': day}
     for key, field in (('up', 'annual_pools'), ('down', 'annual_down_pools')):
-        states = doc.get('limit_pool_days', {}).get(field)
-        if states is None:
-            states = {value: 'complete' if record.get('complete') is True else 'partial'
-                      for value, record in doc.get(field, {}).items()
-                      if isinstance(record, dict) and record.get('items') is not None}
+        states = _pool_days(doc, field)
         observed = expected.intersection(states)
         result[key] = {'expected_days': len(expected), 'observed_days': len(observed),
                        'covered_days': sum(states[value] == 'complete' for value in observed)}

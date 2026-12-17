@@ -81,6 +81,8 @@ def _read_report(context):
         if not artifact.is_relative_to(_root().resolve()) or not artifact.is_file() or artifact.stat().st_size>MAX_REPORT_BYTES or hash_file(artifact)!=pointer['sha256']:return None,True
         report=json.loads(artifact.read_text())
         if report.get('version')!=VERSION or report.get('source_signature')!=context['signature']:return None,True
+        if not listing_status.valid_pending_summary(report.get('identities'), context['status']['data_end']):
+            return None,True
         return report,False
     except (OSError,ValueError,KeyError,TypeError):return None,True
 
@@ -125,6 +127,8 @@ def repair_parameters(plan_id):
     context=_context(get_market());report,_=_read_report(context)
     if not isinstance(plan_id,str) or plan_id!=context['signature'] or not report:
         raise HTTPException(409,'核验计划已过期，请刷新并重新核验当前数据')
+    if report['repair_plan'].get('evidence_error'):
+        raise HTTPException(409,'盘面来源批次未能核验，无法按此计划修补，请检查留档后重新核验')
     return {**report['repair_plan']['payload'],'market_snapshot_id':context['status']['snapshot_id'],
             'coverage_plan_id':context['signature']}
 
@@ -148,14 +152,15 @@ def _daily(con,path,reference,begin,end,*,raw_path=None,listing_confirmations=No
         ORDER BY day""").fetchall()] if calendar else None
     present={symbol:{'valid_quote_count':count,'first_quote_date':first,'last_quote_date':last,
                      'analysis_observed_rows':rows,'ambiguous_quote_keys':ambiguous}
-             for symbol,count,first,last,rows,ambiguous in con.execute('SELECT instrument_id,count(*) FILTER(WHERE '+valid_key+'),min(date) FILTER(WHERE '+valid_key+'),max(date) FILTER(WHERE '+valid_key+'),sum(copies),count(*) FILTER(WHERE q.is_valid IS NOT TRUE OR q.copies!=1 OR c.day IS NULL) FROM quote_keys q LEFT JOIN calendar c ON q.date=c.day GROUP BY instrument_id').fetchall()}
-    raw_counts=dict(con.execute('SELECT upper(thscode),count(*) FROM read_parquet(?) GROUP BY upper(thscode)',[parquet_input(raw_path)]).fetchall()) if raw_path is not None else {}
+             for symbol,count,first,last,rows,ambiguous in con.execute('SELECT upper(trim(instrument_id)),count(*) FILTER(WHERE '+valid_key+'),min(date) FILTER(WHERE '+valid_key+'),max(date) FILTER(WHERE '+valid_key+'),sum(copies),count(*) FILTER(WHERE q.is_valid IS NOT TRUE OR q.copies!=1 OR c.day IS NULL) FROM quote_keys q LEFT JOIN calendar c ON q.date=c.day GROUP BY 1').fetchall()}
+    raw_counts=dict(con.execute('SELECT upper(trim(thscode)),count(*) FROM read_parquet(?) GROUP BY 1',[parquet_input(raw_path)]).fetchall()) if raw_path is not None else {}
     quote_presence={}
     for symbol,row in reference.get('master',{}).items():
         if row.get('kind')!='stock':continue
         proof=present.get(symbol,{'valid_quote_count':0,'first_quote_date':None,'last_quote_date':None,'analysis_observed_rows':0,'ambiguous_quote_keys':0})
         proof.update(raw_observed_rows=raw_counts.get(symbol,0) if raw_path is not None else None,
-                     observed_quote_rows=proof['analysis_observed_rows']+raw_counts.get(symbol,0),absence_verified=raw_path is not None)
+                     observed_quote_rows=proof['analysis_observed_rows']+raw_counts.get(symbol,0) if raw_path is not None else None,
+                     absence_verified=raw_path is not None)
         quote_presence[symbol]=proof
     identities=listing_status.resolve(reference,end,quote_presence,confirmations=listing_confirmations or {},market_snapshot_id=market_snapshot_id)
     calendar,stocks,ranges,unknown=stock_scope(reference,begin,end,resolved=identities)
@@ -265,7 +270,7 @@ def verify(market,context=None,*,progress=None,guard=None,listing_callback=None)
             raw=valid_roles.get('raw-daily.parquet');raw_ok=False
             if raw:
                 fields={row[0] for row in con.execute('DESCRIBE SELECT * FROM read_parquet(?)',[parquet_input(raw)]).fetchall()}
-                required={'thscode','date_ms','open_price','high_price','low_price','close_price','volume','turnover'}
+                required=listing_status.RAW_DAILY_FIELDS
                 raw_ok=required<=fields
                 for item in checks:
                     if item['role']=='raw-daily.parquet':item['schema_verified']=raw_ok
@@ -283,24 +288,38 @@ def verify(market,context=None,*,progress=None,guard=None,listing_callback=None)
                     except (ValueError,duckdb.Error) as error:report[key]={'ready':False,'reason':str(error)};failures.append(label+'未通过：'+str(error))
                 done+=1;tick(label,'本地结构与日期范围核验完成；缺口保持原状')
         finally:con.close()
-    from .market_supplement import load_supplement
+    from .market_supplement import load_supplement_status
     from .limit_pool_scope import VERSION as pool_history_version, rolling_days
-    from .source_service import _rolling_pool_coverage
-    supplement=load_supplement(status['snapshot_id'])
+    from .source_service import _pool_days, _rolling_pool_coverage
+    supplement = load_supplement_status(status['snapshot_id'])
     calendar=market.calendar();target=status['data_end']
-    absent=[]
-    for kind,key in [('limitup','annual_pools'),('limitdown','annual_down_pools')]:
-        for day in rolling_days(calendar,target):
-            if day not in supplement.get(key,{}):absent.append({'date':day,'pool_kind':kind})
-    coverage=_rolling_pool_coverage(supplement,calendar,target) or {}
+    evidence_error = supplement.get('failure_reason')
+    if evidence_error:
+        failures.append(evidence_error)
+        absent = unverified = None
+        coverage = {}
+    else:
+        absent, unverified = [], []
+        days = sorted(set(rolling_days(calendar, target)))
+        for kind, key in [('limitup','annual_pools'), ('limitdown','annual_down_pools')]:
+            states = _pool_days(supplement, key)
+            for day in days:
+                batch = {'date': day, 'pool_kind': kind}
+                if day not in states:
+                    absent.append(batch)
+                elif states[day] != 'complete':
+                    unverified.append(batch)
+        coverage = _rolling_pool_coverage(supplement, calendar, target) or {}
     def brief(key):
         value=coverage.get(key,{})
-        return {**value,'complete':bool(value) and value['covered_days']==value['expected_days']}
-    report['market_pools']={'missing_batches':absent,'up':brief('up'),'down':brief('down')}
+        return {**value,'complete':value['covered_days']==value['expected_days'] if value else None}
+    report['market_pools']={'missing_batches':absent,'unverified_batches':unverified,
+                            'start':coverage.get('start'),'end':target,'up':brief('up'),'down':brief('down'),
+                            'evidence_error':evidence_error}
     report['repair_plan']={'operation':'market_supplement','target_date':target,
         'endpoint':'/sync/market-supplement','payload':{'year_history':True,'sector_history':False,'recent_days':1,'pool_history_version':pool_history_version},
-        'missing_batches':absent,
-        'scope':['复用完整来源池，重新请求近一年不完整或缺失的涨停/跌停批次','更新当前行情日封板明细，历史板块K线独立保留'],
+        'missing_batches':absent,'unverified_batches':unverified,'evidence_error':evidence_error,
+        'scope':['复用完整来源池，重新请求近一年不完整或缺失的涨停/跌停批次','更新当前行情日封板明细，新任务含目标日龙虎榜，不补历史龙虎榜或板块K线'],
         'reason':'需要已配置来源并联网；来源无法核验时保留缺口。日K无报价日和未知上市日期由各自的核验处理'}
     daily=report['daily'];actions=report['corporate_actions']
     if daily.get('duplicate_rows',0):failures.append('发现'+str(daily['duplicate_rows'])+'条重复证券日期键，未作为唯一有效报价计入')
@@ -308,7 +327,7 @@ def verify(market,context=None,*,progress=None,guard=None,listing_callback=None)
     if actions.get('file_structural_invalid_rows',0):failures.append('公司行动全文件有'+str(actions['file_structural_invalid_rows'])+'条身份、日期或有限数值需核验')
     report['notices']=['来源全文件另有'+str(actions['file_special_rows'])+'条特殊公司行动需单独核验，原值保留，不强行复权'] if actions.get('file_special_rows',0) else []
     unknown=report['identities']['unknown']
-    partial=(failures or unknown or absent or daily.get('ready') is not True or actions.get('ready') is not True
+    partial=(failures or unknown or absent or unverified or not coverage or daily.get('ready') is not True or actions.get('ready') is not True
              or daily.get('unquoted_sessions',0) or daily.get('duplicate_rows',0) or daily.get('invalid_price_keys',0))
     report['quality']='partial' if partial else 'complete'
     report['message']='本地核验完成；无报价 '+str(report['daily'].get('unquoted_sessions','待核验'))+' 日，上市日期未知 '+str(len(unknown))+' 只；'+('另有'+str(len(failures))+'项本地校验问题；' if failures else '')+'未联网，未改写快照质量'

@@ -535,11 +535,17 @@ PUT可额外传 `reset_monitoring:true` 显式重新设定已启用的一周短�
 
 ## 上市身份与人工确认
 
-`GET /data/listing-status` 返回 `business_date/market_snapshot_id/revision/summary_is_current/identities/confirmations`。identities含 `stock_count/catalog_count/listed_count/known_count/pending_listing_count/unknown_count/pending_listing/unknown/indices_excluded`，名录数量包括待上市，不将指数放入股票分母。已上市日期覆盖分母为listed+unknown，pending单列，不要求尚未上市证券已有历史K线。
+`GET /data/listing-status` 返回 `business_date/primary_snapshot_id/market_snapshot_id/revision/summary_is_current/identities/confirmations`。已核对当前主发布、行情代际、业务日、名录摘要和人工修订号时，`summary_is_current=true`，`identities.checked_at_ms` 为本版报价核验时间。identities含 `stock_count/catalog_count/listed_count/known_count/pending_listing_count/unknown_count/pending_listing/unknown/indices_excluded`，名录数量包括待上市，不将指数放入股票分母。已上市日期覆盖分母为listed+unknown，pending单列，不要求尚未上市证券已有历史K线。
 
 有效来源list_date不晚于观察日为listed；来源日期在未来且本代已核验无报价记录为source pending，若已有报价则保留身份冲突unknown。来源日期缺失时，仅显式人工pending确认且本代无报价记录可标pending；没有确认的缺报仍unknown。来源仍缺日期但已有报价为quoted_unknown_date，计入unknown，不以首根报价伪造上市日。重复、无效或仅存在于原始文件的报价也阻止宣称无报价，原始文件不可核验时同样不能确认pending；quote_presence分开记录valid_quote_count、analysis_observed_rows、raw_observed_rows、observed_quote_rows、ambiguous_quote_keys与absence_verified。新来源日期已到达时自动采用来源listed，历史人工确认仍保留。每行有 `instrument_id/name/listing_status/source_list_date/evidence_kind/source/confirmed_date/confirmed_at_ms/effective_business_date/reason/reference/can_edit`；confirmed_date兼容表示确认观察业务日，confirmed_at_ms为实际审计创建时间。reference保存本代报价计数/首末日以及所依据的人工审计，不把用户说明标成官方证据。
 
-`POST /data/listing-status/confirm {instrument_ids,status,reason,evidence?,observed_business_date?,request_key?}` 是明确人工操作。每次1至128只完整A股代码；status只接受pending或unknown，后者撤销人工pending判断；reason为1至1000字符，evidence最多4000字符。观察日期仅当前规范业务日，省略时由服务器冻结。禁止客户端填写上市日期；来源已提供有效上市日或本地出现唯一有效OHLCV/成交额报价（包括合法零量K线）的证券不能标pending。即使尚无唯一有效报价，只要原始包或分析序列留有异常、重复、非市场日等记录，也保持待核验；没有通过原始文件核验时不确认无报价。报价聚合在写锁外，提交核对head、业务日及人工revision，变化返回409，原始行情不改。请求key同参数重放返回原confirmation_ids，参数改变409；重复提交不添加新审计。响应为当前read view加confirmation_ids/already_exists。
+`POST /data/listing-status/confirm {instrument_ids,status,reason,evidence?,observed_business_date?,request_key?,expected_revision?,expected_primary_snapshot_id?,expected_market_snapshot_id?}` 是明确人工操作。每次1至128只完整A股代码；status只接受pending或unknown，后者撤销人工pending判断；reason为1至1000字符，evidence最多4000字符。观察日期仅当前规范业务日，省略时由服务器冻结。禁止客户端填写上市日期；来源已提供有效上市日或本地出现唯一有效OHLCV/成交额报价（包括合法零量K线）的证券不能标pending。即使尚无唯一有效报价，只要原始包或分析序列留有异常、重复、非市场日等记录，也保持待核验；没有通过原始文件核验时不确认无报价。报价聚合在写锁外，提交核对head、业务日及人工revision，变化返回409，原始行情不改。请求key同参数重放返回原confirmation_ids，参数改变409；重复提交不添加新审计。响应为当前read view加confirmation_ids/already_exists。
+
+人工确认表单绑定打开时的业务日与三个 `expected_*` 字段。三个字段须一并传入，兼容全部省略的旧请求。非法格式返回 422，修订号或任一代际变化返回 409。新字段计入幂等比较，重放成功请求仍先返回既有审计。单股核对固定股票代码，批量按每个完整代码重新核对资格，默认保留待核验。
+
+待上市所需的无报价回执要求 `absence_verified=true` 且上述五项计数都是整数 0。原始文件缺失或字段不全时，原始记录数及原始与分析合计为 null。代码含首尾空格或大小写异常的记录仍会阻止无报价判断。名录已有上市或退市日期时不能人工标成待上市，日期格式无效、上市退市区间倒置也须核对来源。来源未来上市日只按名录本身及本版无报价回执判断。
+
+派生身份摘要以 `identities.classification_version=listing-classification-v2` 标明上述判断规则。旧摘要不能证明已经检查异常代码和原始字段，读取时按无匹配摘要处理。旧本地覆盖报告中已有待上市剔除的须重新核验，未剔除的原报告仍可查看。历史人工审计和同步任务原有冻结标记均不变，读取不自动启动核验。
 
 016迁移仅新增append-only `listing_status_confirmation`、单调revision及派生摘要，不硬编码股票、不填来源日期、不改行情文件或快照quality。`source_kind`固定manual_user_confirmation，记录用户说明、确认业务日、真实创建时间、原始行情head和无报价证据；unknown更正也是新记录。`GET /data/listing-status/confirmations?instrument_id=&limit=100` 提供全部更正历史（上限1000），不删除旧确认。当前GET只读小名录与SQLite摘要，不扫描历史行情、不联网或排队。
 

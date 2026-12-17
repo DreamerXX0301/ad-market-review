@@ -24,7 +24,9 @@ def test_published_main_is_not_redownloaded_but_next_day_is_available(isolated, 
     params = {'source_id': 'fixture', 'sync_completion_date': DAY}
     first = tasks.create_task('increment', params, request_key='first')
     tasks.finish(first['job_id'], status)
-    assert completion.read_view('snapshot', DAY)['increment']['completed']
+    receipt = completion.read_view('snapshot', DAY)['increment']
+    assert receipt['completed'] and receipt['completion_safe_date'] == DAY
+    assert {'no_change':'没有需要追加', 'partial':'仍有缺项', 'succeeded':'已更新'}[status] in receipt['reason']
     # Lost-response retries return the original task rather than another run.
     assert submit('increment', params, 'first')['job_id'] == first['job_id']
     with pytest.raises(HTTPException) as error:
@@ -100,8 +102,20 @@ def test_pre_upgrade_complete_supplement_is_recognized_and_request_replay_is_exa
     doc={'snapshot_id':'legacy-generation','target_date':DAY,'job_id':first['job_id'],'quality':'complete'}
     monkeypatch.setattr(market_supplement,'load_supplement_status',lambda *_:doc)
     assert completion.read_view('legacy-generation',DAY)['supplement']['completed']
+    assert not completion.read_view('legacy-generation',DAY)['supplement']['rolling_year_completed']
     with pytest.raises(HTTPException):completion.require_published_supplement_available('legacy-generation',DAY,{})
     assert completion.replay_supplement_request('legacy-supplement',params)['job_id']==first['job_id']
     with pytest.raises(HTTPException):completion.replay_supplement_request('legacy-supplement',{**params,'recent_days':2})
     assert completion._published_supplement('next-generation',DAY,{}) is None
     assert completion._published_supplement('legacy-generation','2026-10-21',{}) is None
+
+
+def test_rolling_completion_is_bound_to_the_frozen_history_scope(isolated):
+    from app.services.limit_pool_scope import VERSION
+    params = supplement(pool_history_version=VERSION)
+    task = tasks.create_task('source_check', params, target_date=DAY)
+    tasks.finish(task['job_id'])
+    result = {'snapshot_id':'generation-a', 'target_date':DAY, 'quality':'complete'}
+    completion.remember_supplement(task['job_id'], result, params)
+    assert completion.read_view('generation-a', DAY)['supplement']['rolling_year_completed']
+    assert not completion.read_view('generation-b', DAY)['supplement']['rolling_year_completed']

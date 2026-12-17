@@ -23,12 +23,16 @@ export default function GapSourceCheck({
   onTask,
   onChanged,
   planKey,
+  expectedPlan,
+  expectedDiagnosis,
 }: {
   disabled: boolean;
   remoteConfigured: boolean;
   onTask: (task: Row) => void;
   onChanged: () => void;
   planKey?: string;
+  expectedPlan?: string;
+  expectedDiagnosis?: string;
 }) {
   const [active, setActive] = useState(false),
     [pending, setPending] = useState(false),
@@ -56,8 +60,24 @@ export default function GapSourceCheck({
       (task) => related(task) && activeStatus(task),
     ) || (ownTask && activeStatus(ownTask) ? ownTask : null);
   const taskView = current ? activityPresentation(current) : null;
-  const data = result.data,
-    evidence = data?.evidence;
+  const data = result.data;
+  const mismatch =
+    data?.available === true &&
+    ((!!expectedPlan && expectedPlan !== data.plan_id) ||
+      (!!expectedDiagnosis && expectedDiagnosis !== data.diagnosis_id));
+  const evidence =
+    !mismatch && !result.error && data?.is_current === true && !data.stale
+      ? data.evidence
+      : null;
+  const scopeKnown =
+    data?.available === true &&
+    !mismatch &&
+    Number.isSafeInteger(data.stock_count) &&
+    data.stock_count > 0 &&
+    Number.isSafeInteger(data.missing_sessions) &&
+    data.missing_sessions >= data.stock_count;
+  const ready =
+    scopeKnown && !!data.plan_id && !result.loading && !result.error;
   useEffect(() => {
     if (previousPlan.current !== planKey) {
       previousPlan.current = planKey;
@@ -106,14 +126,7 @@ export default function GapSourceCheck({
     }
   }, [active, activity.tasks, savedJob.data, result.reload]);
   const submit = async () => {
-    if (
-      inFlight.current ||
-      disabled ||
-      !remoteConfigured ||
-      current ||
-      data?.available !== true ||
-      !data.plan_id
-    )
+    if (inFlight.current || disabled || !remoteConfigured || current || !ready)
       return;
     const previous = request.current;
     const key =
@@ -150,19 +163,16 @@ export default function GapSourceCheck({
         <div>
           <h3>向来源核验报价缺口</h3>
           <p>
-            显式联网比对 {integer(data?.stock_count)} 只股票、
-            {integer(data?.missing_sessions)}{" "}
-            个无报价交易日；只核验并留证，不改写已发布行情。
+            {scopeKnown
+              ? `手动联网比对 ${integer(data.stock_count)} 只股票、${integer(data.missing_sessions)} 个无报价证券交易日。`
+              : "仅手动发起时联网比对。"}
+            只核验并留证，不改写已发布行情。
           </p>
         </div>
         <button
           className="btn small primary"
           disabled={
-            disabled ||
-            pending ||
-            !!current ||
-            !remoteConfigured ||
-            data?.available !== true
+            disabled || pending || !!current || !remoteConfigured || !ready
           }
           onClick={() => void submit()}
         >
@@ -181,6 +191,20 @@ export default function GapSourceCheck({
           <RefreshCw size={14} />
         </button>
       </div>
+      {mismatch ? (
+        <p className="coverage-plan-caveat">
+          联网核验范围与本地报告不一致，请重读报告并刷新来源缺口核验。
+        </p>
+      ) : (
+        data?.available &&
+        !scopeKnown && (
+          <p className="muted">
+            {data.stock_count === 0 && data.missing_sessions === 0
+              ? "当前报告未列出待比对的报价缺口。"
+              : "缺口范围待核验，请重读报告。"}
+          </p>
+        )
+      )}
       {!remoteConfigured && (
         <p className="muted">需先配置可用的行情来源，再显式发起联网核验。</p>
       )}
@@ -249,6 +273,7 @@ export default function GapSourceCheck({
             </div>
           </div>
           <p className="muted">
+            {evidence.source === "fuyao" ? "来源为扶摇。" : ""}
             全部缺口涉及{" "}
             {integer(evidence.gap_stock_count ?? data?.stock_count)}{" "}
             只股票；本次计划 {integer(evidence.planned_stocks)} 只。 核验于{" "}

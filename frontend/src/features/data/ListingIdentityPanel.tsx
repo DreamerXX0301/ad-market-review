@@ -7,6 +7,7 @@ import { Badge, ErrorBox, Loading, Modal, Spinner } from "../../components/UI";
 import CopyStockCode from "../../components/CopyStockCode";
 import {
   listingConfirmationDraft,
+  listingEditScope,
   listingIdentityView,
   listingEvidenceLines,
 } from "./dataPresentation";
@@ -21,7 +22,7 @@ export const evidenceLabels: Record<string, string> = {
   source_list_date: "来源上市日期",
   manual_user_confirmation: "人工核验确认",
   quote_presence: "本代实际报价",
-  unverified: "尚未核验",
+  unverified: "上市依据不足",
 };
 
 export function ListingIdentitySummary({ identities }: { identities?: Row }) {
@@ -133,7 +134,7 @@ export function ListingIdentityRows({
                       ? "更正状态"
                       : row.listing_status === "quoted_unknown_date"
                         ? "补充人工说明"
-                        : "标记待上市"}
+                        : "核对身份"}
                   </button>
                 ) : (
                   <small>依来源证据更新</small>
@@ -152,16 +153,22 @@ export function useListingIdentity({
   onVerify,
   verifying = false,
   disabled = false,
+  expectedSnapshot,
+  expectedDay,
+  onSaving,
 }: {
   onSaved: () => void;
   onVerify?: () => void;
   verifying?: boolean;
   disabled?: boolean;
+  expectedSnapshot?: string;
+  expectedDay?: string;
+  onSaving?: (value: boolean) => void;
 }) {
   const result = useApi<Row>("/data/listing-status");
   const [editing, setEditing] = useState<Row | null>(null);
   const [codes, setCodes] = useState(""),
-    [status, setStatus] = useState("pending"),
+    [status, setStatus] = useState("unknown"),
     [reason, setReason] = useState(""),
     [evidence, setEvidence] = useState("");
   const [busy, setBusy] = useState(false),
@@ -170,45 +177,97 @@ export function useListingIdentity({
   const request = useRef<{ signature: string; key: string } | null>(null),
     inFlight = useRef(false);
   const identities = result.data?.identities;
+  const scope = listingEditScope(result.data, codes);
+  const view = result.data;
+  const mismatch =
+    !!view &&
+    !!identities &&
+    ((!!expectedSnapshot && expectedSnapshot !== view.market_snapshot_id) ||
+      (!!expectedDay && expectedDay !== view.business_date));
+  const ready =
+    !mismatch &&
+    !!identities &&
+    !!view?.business_date &&
+    !!view.primary_snapshot_id &&
+    !!view.market_snapshot_id &&
+    Number.isSafeInteger(view.revision) &&
+    view.revision >= 0 &&
+    !result.error &&
+    !result.loading &&
+    !disabled &&
+    !verifying;
+  const changed =
+    editing &&
+    (view?.business_date !== editing.business_date ||
+      view?.revision !== editing.revision ||
+      view?.primary_snapshot_id !== editing.primary_snapshot_id ||
+      view?.market_snapshot_id !== editing.market_snapshot_id);
+  const draft = listingConfirmationDraft(
+    codes,
+    status,
+    reason,
+    evidence,
+    editing?.business_date,
+  );
+  const issue = changed
+    ? "行情或人工记录已更新，请关闭表单后重新核对。"
+    : draft.error ||
+      (!scope.editable
+        ? "仅可记录当前名录中允许人工核验的股票。"
+        : status === "pending" && !scope.mayMarkPending
+          ? "请逐只确认本版无报价证据和上市安排。"
+          : "");
   const open = (row: Row = {}) => {
-    setEditing(row);
+    if (!ready || inFlight.current) return;
+    setEditing({
+      ...row,
+      business_date: view.business_date,
+      revision: view.revision,
+      primary_snapshot_id: view.primary_snapshot_id,
+      market_snapshot_id: view.market_snapshot_id,
+    });
     setCodes(row.instrument_id || "");
-    setStatus(
-      row.listing_status === "pending" ||
-        row.listing_status === "quoted_unknown_date"
-        ? "unknown"
-        : "pending",
-    );
+    setStatus("unknown");
+    setSaved(false);
     setReason("");
     setEvidence("");
     setError("");
     request.current = null;
   };
   const submit = async () => {
-    if (inFlight.current || disabled) return;
-    const draft = listingConfirmationDraft(
-      codes,
-      status,
-      reason,
-      evidence,
-      result.data?.business_date,
-    );
-    if (draft.error || !draft.payload)
-      return setError(draft.error || "核验参数不完整");
-    const signature = JSON.stringify(draft.payload);
+    if (inFlight.current || !ready || !editing) return;
+    if (issue || !draft.payload) return setError(issue || "核验参数不完整");
+    const payload = {
+      ...draft.payload,
+      expected_revision: editing.revision,
+      expected_primary_snapshot_id: editing.primary_snapshot_id,
+      expected_market_snapshot_id: editing.market_snapshot_id,
+    };
+    const signature = JSON.stringify(payload);
     const key =
       request.current?.signature === signature
         ? request.current.key
         : requestKey();
     request.current = { signature, key };
     inFlight.current = true;
+    onSaving?.(true);
     setBusy(true);
     setError("");
     try {
       const response = await post<Row>("/data/listing-status/confirm", {
-        ...draft.payload,
+        ...payload,
         request_key: key,
       });
+      if (
+        !Array.isArray(response?.confirmation_ids) ||
+        response.confirmation_ids.length !== payload.instrument_ids.length ||
+        !response.confirmation_ids.every(
+          (id: unknown) => typeof id === "string" && id.length > 0,
+        )
+      ) {
+        result.reload();
+        return setError("未收到完整保存回执，请刷新后核对人工记录。");
+      }
       result.setData(response);
       result.reload();
       setEditing(null);
@@ -219,6 +278,7 @@ export function useListingIdentity({
       setError(problem.message);
     } finally {
       inFlight.current = false;
+      onSaving?.(false);
       setBusy(false);
     }
   };
@@ -231,7 +291,11 @@ export function useListingIdentity({
     editing,
     setEditing,
     codes,
-    setCodes,
+    setCodes: (value: string) => {
+      setCodes(value);
+      setStatus("unknown");
+      setError("");
+    },
     status,
     setStatus,
     reason,
@@ -242,6 +306,11 @@ export function useListingIdentity({
     error,
     saved,
     identities,
+    ready,
+    mismatch,
+    draft,
+    issue,
+    scope,
     open,
     submit,
   };
@@ -270,6 +339,9 @@ export default function ListingIdentityPanel(
     error,
     saved,
     identities,
+    ready,
+    scope,
+    issue,
     open,
     submit,
   } = model;
@@ -285,7 +357,7 @@ export default function ListingIdentityPanel(
         </div>
         <button
           className="btn small"
-          disabled={disabled || busy || result.loading}
+          disabled={!ready || busy}
           onClick={() => open()}
         >
           <FilePenLine size={14} />
@@ -337,6 +409,14 @@ export default function ListingIdentityPanel(
             rel="noreferrer"
           >
             深交所上市公告
+          </a>
+          <a
+            className="btn small"
+            href="https://www.bse.cn/"
+            target="_blank"
+            rel="noreferrer"
+          >
+            北交所官网
           </a>
         </div>
       </section>
@@ -424,6 +504,7 @@ export default function ListingIdentityPanel(
               <textarea
                 aria-label="人工核验股票代码"
                 value={codes}
+                readOnly={!!editing.instrument_id}
                 maxLength={1800}
                 disabled={busy}
                 onChange={(event) => setCodes(event.target.value)}
@@ -435,13 +516,10 @@ export default function ListingIdentityPanel(
               <select
                 aria-label="人工上市身份状态"
                 value={status}
-                disabled={busy}
+                disabled={busy || !scope.mayMarkPending}
                 onChange={(event) => setStatus(event.target.value)}
               >
-                <option
-                  value="pending"
-                  disabled={editing.listing_status === "quoted_unknown_date"}
-                >
+                <option value="pending" disabled={!scope.mayMarkPending}>
                   待上市（有明确依据且尚无报价）
                 </option>
                 <option value="unknown">恢复待核验／更正原确认</option>
@@ -474,6 +552,7 @@ export default function ListingIdentityPanel(
               ；确认时间由服务器记录。此操作保存身份依据，不填写或推测上市日期，不补造行情。已有实际报价的股票不能标记待上市。
             </p>
             {error && <ErrorBox message={error} />}
+            {issue && <p role="status">{issue}</p>}
             <div className="coverage-form-actions">
               <button
                 className="btn"
@@ -484,7 +563,7 @@ export default function ListingIdentityPanel(
               </button>
               <button
                 className="btn primary"
-                disabled={busy || disabled || !result.data?.business_date}
+                disabled={busy || !ready || !!issue}
                 onClick={() => void submit()}
               >
                 {busy ? <Spinner /> : <FilePenLine size={14} />}保存人工核验

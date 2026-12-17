@@ -131,7 +131,23 @@ def test_old_unselected_history_corruption_still_invalidates_status_after_warmin
         historical.unlink(); historical.symlink_to(outside)
     actual = source_service.supplement_status()
     assert actual == full_status(monkeypatch)
-    assert actual['quality'] == 'unknown' and actual['annual_covered_days'] == 0
+    assert actual['quality'] == 'unknown' and actual['annual_covered_days'] is None
+    assert actual['seal_rows'] is None and actual['sector_index_rows'] is None
+
+
+def test_status_distinguishes_a_verified_empty_record_from_a_missing_record(published):
+    _, document, cache = published
+    document['public_pools'].pop(DAY)
+    document['sector_index_history'].pop(DAY)
+    document['annual_coverage']['year_start_in_calendar'] = False
+    cache.publish(document)
+    result = source_service.supplement_status()
+    assert result['seal_rows'] is None and result['sector_index_rows'] is None
+    assert result['annual_observed_days'] is None and result['annual_start_known'] is False
+    document['public_pools'][DAY] = {'date': DAY, 'items': [], 'complete': True}
+    cache.publish(document)
+    result = source_service.supplement_status()
+    assert result['seal_rows'] == 0 and result['seal_complete'] is True
 
 
 def test_unmaterialized_current_fund_history_keeps_its_source_validation(published, monkeypatch):

@@ -1,9 +1,10 @@
-import { useId } from "react";
-import { RefreshCw, ShieldCheck, Trash2 } from "lucide-react";
+import { useId, useState } from "react";
+import { ChevronDown, RefreshCw, ShieldCheck, Trash2 } from "lucide-react";
 import { dateTime } from "../../lib/format";
 import { ErrorBox, Loading, Spinner } from "../../components/UI";
 import {
   aiReason,
+  canGenerate,
   selectableModel,
   taskLabel,
   verificationPassed,
@@ -14,7 +15,8 @@ import AIModelPicker from "../ai/AIModelPicker";
 import { Drawer, Sheet } from "./DeskControls";
 import { Credential } from "./DeskSources";
 import { previewSources } from "./sourceData";
-import { Fold, Metrics, Note } from "./Prototype";
+import { Metrics, Note } from "./Prototype";
+import "./DeskProviders.css";
 
 export function DeskProviderForm({ model: m }: { model: ProviderForm }) {
   const id = useId(),
@@ -103,10 +105,12 @@ export function DeskProviderForm({ model: m }: { model: ProviderForm }) {
             </span>
             <span className="tag">
               {m.model !== p.model
-                ? "新模型能力待核验"
-                : p.capabilities?.images
-                  ? "支持图片"
-                  : "不支持图片"}
+                ? "保存后查看附件规则"
+                : p.capabilities?.images == null
+                  ? "图片规则未知"
+                  : p.capabilities.images
+                    ? "允许附图"
+                    : "不允许附图"}
             </span>
           </div>
           <h3>费用与验证</h3>
@@ -151,7 +155,7 @@ export function DeskProviderForm({ model: m }: { model: ProviderForm }) {
           </label>
         </fieldset>
         <p className="sub">
-          两家服务共用本实例预算与请求次数。验证计入用量，实际账单以供应商为准。取消等待后仍需核对已发出的请求。
+          两家服务共用预算、请求次数与等待上限。更改等待上限会使两家的旧验证失效。验证计入用量，实际账单以供应商为准。
         </p>
         {m.error && <ErrorBox message={m.error} />}
       </form>
@@ -159,138 +163,260 @@ export function DeskProviderForm({ model: m }: { model: ProviderForm }) {
   );
 }
 
-function Provider({
+type Receipt = NonNullable<AIProvider["verification"]> & {
+  reason_code?: string;
+  response_model?: string;
+};
+
+export function DeskProviderCard({
   provider: p,
   model: m,
+  expanded,
+  toggleDetails,
 }: {
   provider: AIProvider;
   model: ProvidersModel;
+  expanded: boolean;
+  toggleDetails: () => void;
 }) {
-  const busy = !!m.busy || m.providers.loading || !!m.providers.error,
-    locked = busy || previewSources;
-  const status = p.verification?.state || "unverified";
+  const id = useId();
+  const receipt: Receipt | undefined = p.verification;
+  const status = receipt?.state || "unverified";
   const valid = selectableModel(p.provider_id, p.model);
+  const busy = !!m.busy || m.providers.loading || !!m.providers.error;
+  const locked = busy || previewSources;
+  const task = m.task.data?.task_id === m.taskId ? m.task.data : undefined;
+  const verifying =
+    status === "verifying" ||
+    (m.task.pending && task?.provider_id === p.provider_id);
+  const historical =
+    status === "stale" ||
+    !!m.providers.error ||
+    previewSources ||
+    !p.configured ||
+    !valid ||
+    (verifying && status !== "verifying");
+  const passed = !historical && verificationPassed(p);
+  const current = passed && canGenerate(p);
+  const items = receipt?.items || [];
   const caps = p.capabilities;
-  const detail = p.verification?.items || [];
+  function verificationLabel() {
+    if (m.providers.error) return "配置读取失败";
+    if (previewSources) return "未接入凭据";
+    if (!p.configured) return "未配置 Key";
+    if (!valid) return "请重新选择模型";
+    if (verifying) return "验证中";
+    if (status === "stale") return "配置已变，需重新验证";
+    if (receipt?.reason_code === "cancelled") return "验证已取消";
+    if (passed) return "当前配置已验证";
+    return m.stateLabels[status] || "待核验";
+  }
+  const checked = receipt?.checked_at_ms ? dateTime(receipt.checked_at_ms) : "";
   return (
-    <section className="card pad stack ui-feed" aria-label={p.name}>
-      <div className="spread">
-        <h2>{p.name}</h2>
-        <span className={"tag " + (p.enabled ? "ui-cap verified" : "")}>
-          {p.enabled ? "已启用" : "已关闭"}
-        </span>
-      </div>
-      <p className="sub">
-        {p.model || "尚未选定模型"} ·{" "}
-        {previewSources
-          ? "未接入凭据"
-          : p.configured
-            ? "Key 已配置"
-            : "Key 尚未配置"}{" "}
-        · {m.stateLabels[status] || "待核验"}
-      </p>
-      <div className="elastic">
-        <button
-          className="btn solid"
-          type="button"
-          onClick={() => m.setEditing(p)}
-          disabled={busy || m.task.pending}
-        >
-          模型与限制
-        </button>
-        <button
-          className="btn small"
-          type="button"
-          onClick={() => m.verify(p)}
-          disabled={locked || m.task.pending || !p.configured || !valid}
-        >
-          <ShieldCheck size={14} />
-          验证所选模型
-        </button>
-        <button
-          className="btn small"
-          type="button"
-          onClick={() => m.toggle(p)}
-          disabled={
-            locked ||
-            (!p.enabled &&
-              (!p.configured ||
-                !verificationPassed(p) ||
-                !valid ||
-                m.task.pending))
-          }
-        >
-          {p.enabled ? "关闭 AI" : "启用 AI"}
-        </button>
-      </div>
-      <Fold
-        title="验证明细与模型能力"
-        meta={
-          p.verification?.checked_at_ms
-            ? dateTime(p.verification.checked_at_ms)
-            : "尚无记录"
-        }
+    <>
+      <section
+        className="card pad stack ui-feed desk-provider"
+        aria-label={p.name}
       >
-        {Object.entries(m.capabilityLabels).map(([id, name]) => {
-          const item = detail.find((r) => (r.capability || r.name) === id),
-            state = item?.state || "unknown";
-          return (
-            <div className="ui-source-fact" key={id}>
-              <div className="spread">
-                <b>{name}</b>
-                <span
-                  className={
-                    "tag ui-cap " +
-                    (state === "passed"
-                      ? "verified"
-                      : state === "failed"
-                        ? "denied"
-                        : "unknown")
-                  }
-                >
-                  {m.stateLabels[state] || "待核验"}
-                </span>
-              </div>
-              {item?.reason_code && <p>{aiReason(item.reason_code)}</p>}
-            </div>
-          );
-        })}
-        <div className="elastic">
-          {[
-            ["图片", caps?.images],
-            ["PDF 正文", caps?.pdf],
-            ["文字附件", caps?.text_files],
-          ].map(([key, value]) => (
-            <span key={String(key)} className="tag">
-              {key} · {value == null ? "待核验" : value ? "支持" : "不支持"}
-            </span>
-          ))}
+        <div className="spread">
+          <h2>{p.name}</h2>
+          <span className={"tag " + (current ? "ui-cap verified" : "")}>
+            {m.providers.error
+              ? "开关状态待核"
+              : current
+                ? "已启用"
+                : p.enabled
+                  ? "开关已开，暂不可用"
+                  : "未启用"}
+          </span>
         </div>
         <p className="sub">
-          更换服务、模型或凭据时开启新对话。验证仅说明本次调用通过，回答仍需查证。
+          {p.model || "尚未选定模型"} ·{" "}
+          {p.configured &&
+            !m.providers.error &&
+            !previewSources &&
+            "Key 已配置 · "}
+          {verificationLabel()}
         </p>
-        {p.configured && (
+        <div className="elastic">
           <button
-            className="link"
+            className="btn solid"
             type="button"
-            onClick={() => m.setClearing(p)}
-            disabled={locked || m.task.pending}
+            onClick={() => m.setEditing(p)}
+            disabled={busy || m.task.pending || verifying}
           >
-            <Trash2 size={13} />
-            清除 Key
+            模型与限制
           </button>
-        )}
-      </Fold>
-    </section>
+          <button
+            className="btn small"
+            type="button"
+            onClick={() => m.verify(p)}
+            disabled={
+              locked || m.task.pending || verifying || !p.configured || !valid
+            }
+          >
+            <ShieldCheck size={14} />
+            验证所选模型（付费）
+          </button>
+          <button
+            className="btn small"
+            type="button"
+            onClick={() => m.toggle(p)}
+            disabled={locked || (!p.enabled && (!passed || m.task.pending))}
+          >
+            {p.enabled ? "关闭 AI" : "启用 AI"}
+          </button>
+        </div>
+        <button
+          type="button"
+          className="desk-provider-toggle spread"
+          aria-expanded={expanded}
+          aria-controls={expanded ? id : undefined}
+          onClick={toggleDetails}
+        >
+          <span className="elastic">
+            <ChevronDown size={15} />
+            验证明细与模型能力
+          </span>
+          <span className="sub">
+            {checked
+              ? (historical ? "历史 " : "") + checked
+              : verifying
+                ? "等待回执"
+                : "暂无验证时间"}
+          </span>
+        </button>
+      </section>
+      {expanded && (
+        <section
+          className="card pad stack desk-provider-detail"
+          id={id}
+          aria-label={p.name + " 验证明细与模型能力"}
+        >
+          <div className="spread">
+            <h3>
+              {p.name} ·{" "}
+              {historical && items.length ? "历史验证记录" : "验证记录"}
+            </h3>
+            {p.configured && (
+              <button
+                className="link"
+                type="button"
+                onClick={() => m.setClearing(p)}
+                disabled={locked || m.task.pending || verifying}
+              >
+                <Trash2 size={13} />
+                清除 Key
+              </button>
+            )}
+          </div>
+          <div className="desk-provider-evidence">
+            <div>
+              <p className="sub">
+                {historical && items.length
+                  ? "下列结果仅供回看，不能证明当前配置可用。"
+                  : passed
+                    ? "仅说明当次验证请求通过，不能保证持续可用。"
+                    : verifying
+                      ? "等待本次验证结果。"
+                      : items.length
+                        ? "本次验证未通过，请核对下列结果。"
+                        : "暂无分项验证记录。"}
+                {receipt?.response_model &&
+                  " 当次返回模型 " + receipt.response_model}
+              </p>
+              {Object.entries(m.capabilityLabels).map(([key, name]) => {
+                const item = items.find(
+                  (r) => (r.capability || r.name) === key,
+                );
+                const state = item?.state || "unknown";
+                const tone = historical
+                  ? ""
+                  : state === "passed" && passed
+                    ? "verified"
+                    : state === "failed"
+                      ? "denied"
+                      : "";
+                return (
+                  <div className="ui-source-fact" key={key}>
+                    <div className="spread">
+                      <b>{name}</b>
+                      <span className={"tag ui-cap " + tone}>
+                        {historical && item ? "历史 · " : ""}
+                        {m.stateLabels[state] || "待核验"}
+                      </span>
+                    </div>
+                    {item?.reason_code && (
+                      <p>
+                        {item.reason_code === "cancelled"
+                          ? "已取消验证。"
+                          : aiReason(item.reason_code)}
+                      </p>
+                    )}
+                  </div>
+                );
+              })}
+              {receipt?.reason_code &&
+                !items.some((r) => r.reason_code === receipt.reason_code) && (
+                  <p className="sub">
+                    {receipt.reason_code === "cancelled"
+                      ? "已取消验证。"
+                      : aiReason(receipt.reason_code)}
+                  </p>
+                )}
+            </div>
+            <div>
+              <p className="sub">
+                当前模型的本地附件规则 · {p.model || "未选择模型"}
+                。验证请求不测试附件。
+              </p>
+              {(
+                [
+                  ["图片", caps?.images],
+                  ["PDF（仅提取正文）", caps?.pdf],
+                  ["文字附件", caps?.text_files],
+                ] as const
+              ).map(([name, allowed]) => (
+                <div className="ui-source-fact" key={name}>
+                  <div className="spread">
+                    <b>{name}</b>
+                    <span className="tag">
+                      {allowed == null || !valid || m.providers.error
+                        ? "未知"
+                        : allowed
+                          ? "允许"
+                          : "不允许"}
+                    </span>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+          <p className="sub">
+            查看明细只读取本地记录。更换服务、模型或凭据后请开启新对话。模型回答仍需查证。
+          </p>
+        </section>
+      )}
+    </>
   );
 }
 
 export function DeskProviders({ model: m }: { model: ProvidersModel }) {
   const { providers, task } = m;
+  const [expanded, setExpanded] = useState<string | null>(null);
+  const result = task.data?.task_id === m.taskId ? task.data : undefined;
   const items = [...(providers.data?.items || [])].sort(
     (a, b) =>
       Number(b.provider_id === "openai") - Number(a.provider_id === "openai"),
   );
+  const owner = items.find((p) => p.provider_id === result?.provider_id);
+  const matches =
+    !!owner &&
+    !providers.error &&
+    owner.verification?.task_id === m.taskId &&
+    owner.model === result?.model &&
+    owner.verification.state === "passed" &&
+    owner.configured;
   const usage = providers.data?.usage;
   const limits = items[0]?.limits;
   return (
@@ -318,8 +444,8 @@ export function DeskProviders({ model: m }: { model: ProvidersModel }) {
           <section className="card pad stack" role="status">
             <div className="spread">
               <b>
-                {task.pending && <Spinner />} 模型验证 ·{" "}
-                {taskLabel(task.data?.state)}
+                {task.pending && <Spinner />} {owner ? owner.name + " · " : ""}
+                模型验证任务 · {taskLabel(result?.state)}
               </b>
               {task.pending && (
                 <button
@@ -333,7 +459,16 @@ export function DeskProviders({ model: m }: { model: ProvidersModel }) {
               )}
             </div>
             <p className="sub">
-              验证会产生少量费用。取消后仍需核对已发送的请求。
+              {result?.state === "completed" &&
+                !matches &&
+                "任务已结束，当前配置的验证状态请以模型卡片为准。"}
+              {result?.sent_at_ms
+                ? "请求已发出，费用请以供应商账单为准。"
+                : result?.cost?.state === "not_sent"
+                  ? "未发送付费请求。"
+                  : task.pending
+                    ? "验证可能产生费用，取消等待后请核对已发出的请求。"
+                    : "发送与计费情况请核对供应商账单。"}
             </p>
             {task.error && (
               <ErrorBox message={task.error} retry={task.reload} />
@@ -343,9 +478,17 @@ export function DeskProviders({ model: m }: { model: ProvidersModel }) {
         {providers.loading && !providers.data ? (
           <Loading />
         ) : items.length ? (
-          <div className="two">
+          <div className="desk-provider-grid">
             {items.map((p) => (
-              <Provider key={p.provider_id} model={m} provider={p} />
+              <DeskProviderCard
+                key={p.provider_id}
+                model={m}
+                provider={p}
+                expanded={expanded === p.provider_id}
+                toggleDetails={() =>
+                  setExpanded(expanded === p.provider_id ? null : p.provider_id)
+                }
+              />
             ))}
           </div>
         ) : !providers.error ? (
@@ -363,7 +506,12 @@ export function DeskProviders({ model: m }: { model: ProvidersModel }) {
                 "预估及预留合计",
                 usage?.amount_usd != null ? usage.amount_usd + " USD" : "未知",
               ],
-              ["每日预算", limits ? limits.daily_budget_usd + " USD" : "未知"],
+              [
+                "每日预算",
+                limits?.daily_budget_usd != null
+                  ? limits.daily_budget_usd + " USD"
+                  : "未知",
+              ],
               ["每日请求上限", limits?.daily_request_limit ?? "未知"],
             ]}
           />
