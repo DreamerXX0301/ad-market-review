@@ -419,7 +419,7 @@ export default function DeskAI({
                     title="只保存本页文字和出处，不保存附件和续答断点"
                     disabled={!m.text.trim() || m.submitting}
                     onClick={() => {
-                      q.store(current);
+                      if (!q.store(current)) return;
                       toast(
                         m.attachments.length || m.continuationId
                           ? "只保存了文字和出处，未保留附件或续答断点"

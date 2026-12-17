@@ -34,6 +34,7 @@ import AuthorContact from "../../components/AuthorContact";
 import { Modal } from "../../components/UI";
 import LineAlertNotice from "../watchlist/LineAlertNotice";
 import { aiLaunchLocation, aiMarketStage } from "../ai/aiNavigation";
+import { useAIIdentifier } from "../ai/useAIIdentifier";
 import {
   collectSections,
   groups,
@@ -145,6 +146,7 @@ function ReviewBar({
     route,
     dataDate,
   } = scope;
+  const createId = useAIIdentifier();
   const selection = selected?.date === date ? selected : null;
   const stage =
     route === "market"
@@ -235,10 +237,8 @@ function ReviewBar({
             if (!canOpen || e.metaKey || e.ctrlKey || e.altKey || e.shiftKey)
               return;
             e.preventDefault();
-            window.location.hash = aiLaunchLocation(
-              aiScope,
-              crypto.randomUUID(),
-            );
+            const id = createId();
+            if (id) window.location.hash = aiLaunchLocation(aiScope, id);
           }}
         >
           <Sparkles size={17} />

@@ -8,6 +8,7 @@ import {
   type AILaunchContext,
 } from "../ai/aiNavigation";
 import type { AISession } from "../ai/aiTypes";
+import { useAIIdentifier } from "../ai/useAIIdentifier";
 import { marketPageLink } from "../../components/marketViewDate";
 import { stageHref, stageLabel } from "./navigation";
 
@@ -107,6 +108,7 @@ export function useQuestions(
   launch: AILaunch,
   setLaunch: (v: AILaunch) => void,
 ) {
+  const createId = useAIIdentifier();
   const [saved, list] = useState<Draft[]>([]);
   const [loading, replace] = useState<{ key: string; text: string } | null>(
     null,
@@ -120,13 +122,15 @@ export function useQuestions(
   } | null>(null);
   const incoming = useRef<(next: AILaunch) => void>(() => {});
   function store(draft: Question) {
-    if (!draft.text.trim()) return;
-    const id = crypto.randomUUID();
+    if (!draft.text.trim()) return false;
+    const id = createId();
+    if (!id) return false;
     list((prev) =>
       prev.some((v) => sameQuestion(v, draft))
         ? prev
         : [{ id, text: draft.text, context: draft.context }, ...prev],
     );
+    return true;
   }
   function guard(proceed: () => void, cancel?: () => void) {
     const v = current.current;
@@ -143,8 +147,10 @@ export function useQuestions(
     else proceed();
   }
   function open(draft: Question = { context: { kind: "market" }, text: "" }) {
+    const id = createId();
+    if (!id) return;
     guard(() => {
-      const url = aiLaunchLocation(draft.context, crypto.randomUUID()),
+      const url = aiLaunchLocation(draft.context, id),
         next = readAILaunch(url);
       window.history.replaceState(window.history.state, "", url);
       replace({ key: next.key, text: draft.text });
@@ -183,12 +189,12 @@ export function useQuestions(
     remove: (id: string) => list((prev) => prev.filter((r) => r.id !== id)),
     resolve: (choice: "cancel" | "store" | "discard") => {
       if (!pending) return;
+      if (choice === "store" && !store(pending.draft)) return;
       ask(null);
       if (choice === "cancel") {
         pending.cancel?.();
         return;
       }
-      if (choice === "store") store(pending.draft);
       pending.proceed();
     },
   };

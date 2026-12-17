@@ -1,3 +1,4 @@
+import { requestKey } from "../../lib/api";
 import type { AIAttachmentInput, AIProvider } from "./aiTypes";
 
 export const ATTACHMENT_ACCEPT =
@@ -117,8 +118,9 @@ export async function readAttachmentFiles(
     provider,
   );
   if (issue) throw new Error(issue);
+  const ids = files.map(() => requestKey());
   return Promise.all(
-    files.map(async (file) => {
+    files.map(async (file, index) => {
       const data = await new Promise<string>((resolve, reject) => {
         const reader = new FileReader();
         reader.onload = () =>
@@ -130,7 +132,7 @@ export async function readAttachmentFiles(
       });
       if (!data) throw new Error(`${file.name} 读取失败。`);
       return {
-        id: crypto.randomUUID(),
+        id: ids[index],
         size: file.size,
         input: {
           name: file.name,

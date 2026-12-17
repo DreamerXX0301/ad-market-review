@@ -1,6 +1,7 @@
 import { ArrowUpRight, Sparkles } from "lucide-react";
 import type { AILaunchContext } from "./aiNavigation";
 import { aiLaunchLocation } from "./aiNavigation";
+import { useAIIdentifier } from "./useAIIdentifier";
 import "./AIHub.css";
 
 const newsEntryLabels = {
@@ -11,6 +12,7 @@ const newsEntryLabels = {
 
 /** Contextual entry only navigates. Opening it never creates or sends a message. */
 export default function AIEntry(props: AILaunchContext) {
+  const createId = useAIIdentifier();
   const label = props.newsContext
     ? newsEntryLabels[props.newsContext.kind]
     : props.kind === "stock"
@@ -29,7 +31,8 @@ export default function AIEntry(props: AILaunchContext) {
           if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey)
             return;
           event.preventDefault();
-          window.location.hash = aiLaunchLocation(props, crypto.randomUUID());
+          const id = createId();
+          if (id) window.location.hash = aiLaunchLocation(props, id);
         }}
       >
         <Sparkles size={16} />

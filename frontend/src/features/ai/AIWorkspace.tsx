@@ -576,17 +576,10 @@ function useAIWorkspace({
       (sessionId && !session)
     )
       return;
-    const generation = viewGeneration.current;
-    submitGuard.current = true;
-    setSubmitting(true);
-    setError("");
-    setBusyDraft(false);
-    setStopping(false);
     const question = text.trim() || "请结合附件分析相关股票或盘面。";
     const attachmentPayload = attachments.length
       ? { attachments: attachments.map((item) => item.input) }
       : {};
-    follow.resume();
     const payload = sessionId
       ? {
           text: question,
@@ -612,8 +605,22 @@ function useAIWorkspace({
           ...attachmentPayload,
         };
     const signature = JSON.stringify({ path: sessionId, ...payload });
-    if (attempt.current?.signature !== signature)
-      attempt.current = { signature, key: requestKey() };
+    // Generate the idempotency key before locking the editor or showing a
+    // pending question. Failure here must not trigger a request or a reload.
+    try {
+      if (attempt.current?.signature !== signature)
+        attempt.current = { signature, key: requestKey() };
+    } catch (error) {
+      setError((error as Error).message);
+      return;
+    }
+    const generation = viewGeneration.current;
+    submitGuard.current = true;
+    setSubmitting(true);
+    setError("");
+    setBusyDraft(false);
+    setStopping(false);
+    follow.resume();
     const local: AIMessage = {
       message_id: `sending-${attempt.current.key}`,
       role: "user",

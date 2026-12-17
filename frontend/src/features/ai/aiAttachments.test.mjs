@@ -2,7 +2,9 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import ts from 'typescript';
 const code = ts.transpileModule(await fs.readFile(new URL('./aiAttachments.ts', import.meta.url), 'utf8'), {compilerOptions:{module:ts.ModuleKind.ES2022,target:ts.ScriptTarget.ES2022}}).outputText;
-const {attachmentType,attachmentIssue,attachmentAccept,readAttachmentFiles,safeAttachmentUrl} = await import('data:text/javascript;base64,'+Buffer.from(code).toString('base64'));
+const moduleUrl=source=>'data:text/javascript;base64,'+Buffer.from(source).toString('base64');
+const ids=moduleUrl('export const requestKey=()=>"draft-attachment"');
+const {attachmentType,attachmentIssue,attachmentAccept,readAttachmentFiles,safeAttachmentUrl} = await import(moduleUrl(code.replace('"../../lib/api"',JSON.stringify(ids))));
 let reads=0;
 globalThis.FileReader=class {
   readAsDataURL(file){ reads++; this.result='data:'+file.type+';base64,aGVsbG8='; queueMicrotask(()=>this.onload()); }
@@ -10,6 +12,7 @@ globalThis.FileReader=class {
 const txt={name:'财报摘要.MD',type:'',size:5};
 const provider={capabilities:{images:true,max_files:3,max_file_bytes:5242880,max_total_bytes:10485760}};
 const items=await readAttachmentFiles([txt],[],provider);
+assert.equal(items[0].id,'draft-attachment');
 assert.equal(items[0].input.media_type,'text/markdown');
 assert.equal(items[0].input.data_base64,'aGVsbG8=');
 assert.equal(items[0].input.name,txt.name);
