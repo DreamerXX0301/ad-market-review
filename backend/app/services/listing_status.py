@@ -17,13 +17,25 @@ from app.services import task_service as tasks
 from app.services.workspace_common import current, pin
 
 VERSION='listing-evidence-v1'
+# Derived classifications can expire independently of a frozen sync scope.
+CLASSIFICATION_VERSION='listing-classification-v2'
 OPERATION='listing_status_check'
 MAX_CONFIRM=128
+RAW_DAILY_FIELDS = {'thscode', 'date_ms', 'open_price', 'high_price', 'low_price',
+                    'close_price', 'volume', 'turnover'}
 
 
 def valid_date(value):
     try:return isinstance(value,str) and date.fromisoformat(value).isoformat()==value
     except ValueError:return False
+
+
+def verified_absence(proof):
+    """A missing or partial receipt cannot remove a stock from the denominator."""
+    fields = ('valid_quote_count', 'analysis_observed_rows', 'raw_observed_rows',
+              'observed_quote_rows', 'ambiguous_quote_keys')
+    return (isinstance(proof, dict) and proof.get('absence_verified') is True
+            and all(type(proof.get(key)) is int and proof[key] == 0 for key in fields))
 
 
 def read_revision(connection=None):
@@ -49,7 +61,7 @@ def _head(connection):
 
 
 def resolve(reference, as_of, quote_presence=None, *, confirmations=None, market_snapshot_id=None):
-    """Pure classification. Only an explicit count=0 receipt proves no quotes.
+    """Pure classification. Only a fully verified empty receipt proves no quotes.
 
     ``items`` is a dict for bounded scope construction; public summaries omit
     listed items and keep all pending/unknown rows with their evidence.
@@ -60,7 +72,7 @@ def resolve(reference, as_of, quote_presence=None, *, confirmations=None, market
         listed=source.get('list_date');ended=source.get('end_date');statement=manual.get(symbol)
         proof=presence.get(symbol);count=proof.get('valid_quote_count') if isinstance(proof,dict) else None
         checked=isinstance(count,int) and not isinstance(count,bool) and count>=0
-        no_quote=checked and count==0 and proof.get('observed_quote_rows',0)==0 and proof.get('ambiguous_quote_keys',0)==0 and proof.get('absence_verified',True) is True
+        no_quote=verified_absence(proof)
         row={'instrument_id':symbol,'name':source.get('name') or symbol,'source_list_date':listed,
              'listing_status':'unknown','evidence_kind':'unverified','source':'来源证券名录',
              'confirmed_date':None,'confirmed_at_ms':None,'effective_business_date':None,'reason':'来源未提供有效上市日期，需核验身份',
@@ -75,15 +87,20 @@ def resolve(reference, as_of, quote_presence=None, *, confirmations=None, market
             else:row['reason']='来源上市日期晚于观察日，尚未核验本代报价是否冲突'
         elif checked and count>0:
             row.update(listing_status='quoted_unknown_date',evidence_kind='quote_presence',reason='本代已出现真实报价，来源上市日期仍待核验；不以首根报价推造上市日')
+        elif listed not in (None, ''):
+            row.update(reason='名录上市日期格式无效，请先核对来源日期')
         elif statement and statement['status']=='pending' and statement['observed_business_date']<=as_of and no_quote:
             row.update(listing_status='pending',evidence_kind='manual_user_confirmation',source='用户确认（非官方来源）',
                        confirmed_date=statement['observed_business_date'],confirmed_at_ms=statement.get('created_at_ms'),effective_business_date=statement['observed_business_date'],reason=statement['reason'])
         elif statement:
             row['reason']='人工状态已更正为待核验' if statement['status']=='unknown' else '人工待上市确认尚缺本代无报价核验，不能复用旧代回执'
+        elif no_quote:
+            row['reason']='名录缺少有效上市日期，原始包和分析行情均未见报价，仍缺明确上市安排'
         if checked and count==0 and not no_quote and row['listing_status']!='listed':
             row.update(listing_status='unknown',evidence_kind='quote_presence',reason='本代存在原始、重复或无效报价记录，或原始文件未核验，不能当作无报价证据')
-        if ended is not None and not valid_date(ended):
-            row.update(listing_status='unknown',evidence_kind='unverified',reason='来源退市日期无效，上市区间待核验')
+        if ended is not None and (not valid_date(ended) or not valid_date(listed) or ended<listed):
+            row.update(listing_status='unknown',evidence_kind='unverified',can_edit=False,
+                       reason='来源上市与退市日期无法组成有效区间，请核对证券名录')
         if checked:row['reference']['quote_presence']=proof
         if statement:
             row['reference']['manual_confirmation']={key:statement.get(key) for key in ('confirmation_id','status','source_kind','observed_business_date','created_at_ms','reason','evidence','market_snapshot_id')}
@@ -91,7 +108,8 @@ def resolve(reference, as_of, quote_presence=None, *, confirmations=None, market
     pending=[row for row in items.values() if row['listing_status']=='pending']
     unknown=[row for row in items.values() if row['listing_status'] not in ('listed','pending')]
     listed=sum(row['listing_status']=='listed' for row in items.values())
-    return {'stock_count':len(items),'catalog_count':len(items),'listed_count':listed,'known_count':listed,
+    return {'classification_version':CLASSIFICATION_VERSION,
+            'stock_count':len(items),'catalog_count':len(items),'listed_count':listed,'known_count':listed,
             'pending_listing_count':len(pending),'unknown_count':len(unknown),'pending_listing':pending,'unknown':unknown,
             'indices_excluded':sum(row.get('kind')=='index' for row in reference.get('master',{}).values()),'items':items}
 
@@ -124,12 +142,51 @@ def _read_summary(db,market_snapshot_id,as_of,reference=None):
     if head['market_snapshot_id']!=market_snapshot_id or head['business_date']!=as_of:return None
     row=db.execute('SELECT * FROM listing_status_summary WHERE market_snapshot_id=? AND primary_snapshot_id=? AND business_date=? AND manual_revision=?'+(' AND reference_hash=?' if reference is not None else '')+' ORDER BY checked_at_ms DESC LIMIT 1',
                    [market_snapshot_id,head['primary_snapshot_id'],as_of,read_revision(db),*([_reference_hash(reference)] if reference is not None else [])]).fetchone()
-    return json.loads(row['identities_json']) if row else None
+    if not row:return None
+    try:
+        summary = json.loads(row['identities_json'])
+    except (TypeError, ValueError):
+        return None
+    # Treat incomplete legacy summaries as a cache miss. Never scan quotes on GET.
+    if (not isinstance(summary, dict) or summary.get('classification_version') != CLASSIFICATION_VERSION
+            or not valid_pending_summary(summary, as_of)):
+        return None
+    return {**summary, 'checked_at_ms': row['checked_at_ms']}
+
+
+def valid_pending_summary(summary, as_of):
+    """Old zero counts did not check raw schema or noncanonical stock codes."""
+    if not isinstance(summary, dict):
+        return False
+    pending = summary.get('pending_listing')
+    if (not isinstance(pending, list) or type(summary.get('pending_listing_count')) is not int
+            or summary['pending_listing_count'] != len(pending)):
+        return False
+    if pending and summary.get('classification_version') != CLASSIFICATION_VERSION:
+        return False
+    for item in pending:
+        evidence = item.get('reference') if isinstance(item, dict) else None
+        if (not isinstance(evidence, dict) or item.get('listing_status') != 'pending'
+                or not verified_absence(evidence.get('quote_presence'))):
+            return False
+        if item.get('evidence_kind') == 'source_list_date':
+            listed = item.get('source_list_date')
+            if not valid_date(listed) or listed <= as_of:
+                return False
+        elif item.get('evidence_kind') == 'manual_user_confirmation':
+            manual = evidence.get('manual_confirmation')
+            if (item.get('source_list_date') not in (None, '') or not isinstance(manual, dict)
+                    or manual.get('status') != 'pending' or not valid_date(manual.get('observed_business_date'))
+                    or manual['observed_business_date'] > as_of):
+                return False
+        else:
+            return False
+    return True
 
 
 def read_view():
     market=get_market();status=market.status()
-    if not status.get('ready'):return {'business_date':None,'market_snapshot_id':None,'revision':read_revision(),'summary_is_current':False,'identities':None,'confirmations':[]}
+    if not status.get('ready'):return {'business_date':None,'primary_snapshot_id':None,'market_snapshot_id':None,'revision':read_revision(),'summary_is_current':False,'identities':None,'confirmations':[]}
     reference=market.reference()
     with connect() as db:
         db.execute('BEGIN')
@@ -138,7 +195,7 @@ def read_view():
         summary=_read_summary(db,head['market_snapshot_id'],head['business_date'],reference)
     is_current=summary is not None
     if summary is None:summary={key:value for key,value in resolve(reference,head['business_date'],confirmations=manual,market_snapshot_id=head['market_snapshot_id']).items() if key!='items'}
-    return {'business_date':head['business_date'],'market_snapshot_id':head['market_snapshot_id'],'revision':revision,
+    return {**head,'revision':revision,
             'summary_is_current':is_current,'identities':summary,
             'confirmations':[{key:value for key,value in row.items() if key not in ('request_hash','quote_presence_json')} for row in manual.values()]}
 
@@ -168,15 +225,35 @@ def quote_presence(market, identifiers, as_of):
         con.execute('SET threads=1');con.execute("SET memory_limit='256MB'")
         valid='open IS NOT NULL AND high IS NOT NULL AND low IS NOT NULL AND close IS NOT NULL AND volume IS NOT NULL AND amount IS NOT NULL AND isfinite(open) AND isfinite(high) AND isfinite(low) AND isfinite(close) AND isfinite(volume) AND isfinite(amount) AND least(open,high,low,close)>0 AND volume>=0 AND amount>=0 AND high>=greatest(open,low,close) AND low<=least(open,high,close)'
         calendar=market.calendar()
+        analysis = parquet_input(path)
+        raw_input = parquet_input(raw) if raw.is_file() else None
+        if raw_input:
+            fields = {row[0] for row in con.execute('DESCRIBE SELECT * FROM read_parquet(?)', [raw_input]).fetchall()}
+            if not RAW_DAILY_FIELDS <= fields:
+                raw_input = None
         for offset in range(0,len(identifiers),MAX_CONFIRM):
             batch=identifiers[offset:offset+MAX_CONFIRM]
-            rows=con.execute('SELECT instrument_id,count(*) FILTER(WHERE is_valid AND copies=1),min(date) FILTER(WHERE is_valid AND copies=1),max(date) FILTER(WHERE is_valid AND copies=1),sum(copies),count(*) FILTER(WHERE is_valid IS NOT TRUE OR copies!=1) FROM (SELECT instrument_id,date,bool_and('+valid+' AND date IS NOT NULL AND date<=? AND date IN (SELECT unnest(?))) AS is_valid,count(*) copies FROM read_parquet(?) WHERE instrument_id IN (SELECT unnest(?)) GROUP BY instrument_id,date) GROUP BY instrument_id',[as_of,calendar,parquet_input(path),batch]).fetchall()
+            rows=con.execute(f"""
+                SELECT symbol, count(*) FILTER(WHERE is_valid AND copies=1),
+                       min(date) FILTER(WHERE is_valid AND copies=1), max(date) FILTER(WHERE is_valid AND copies=1),
+                       sum(copies), count(*) FILTER(WHERE is_valid IS NOT TRUE OR copies!=1)
+                FROM (SELECT upper(trim(instrument_id)) AS symbol, date,
+                             bool_and(instrument_id=upper(trim(instrument_id)) AND {valid}
+                                      AND date IS NOT NULL AND date<=? AND date IN (SELECT unnest(?))) AS is_valid,
+                             count(*) copies
+                      FROM read_parquet(?) WHERE upper(trim(instrument_id)) IN (SELECT unnest(?))
+                      GROUP BY instrument_id, date)
+                GROUP BY symbol""",[as_of,calendar,analysis,batch]).fetchall()
             found={symbol:{'valid_quote_count':count,'first_quote_date':first,'last_quote_date':last,'analysis_observed_rows':observed,'ambiguous_quote_keys':ambiguous} for symbol,count,first,last,observed,ambiguous in rows}
-            raw_counts=dict(con.execute('SELECT thscode,count(*) FROM read_parquet(?) WHERE thscode IN (SELECT unnest(?)) GROUP BY thscode',[parquet_input(raw),batch]).fetchall()) if raw.is_file() else {}
+            raw_counts=dict(con.execute('SELECT upper(trim(thscode)),count(*) FROM read_parquet(?) WHERE upper(trim(thscode)) IN (SELECT unnest(?)) GROUP BY 1',[raw_input,batch]).fetchall()) if raw_input else {}
             for symbol in batch:
                 item=found.get(symbol,{'valid_quote_count':0,'first_quote_date':None,'last_quote_date':None,'analysis_observed_rows':0,'ambiguous_quote_keys':0})
-                item.update(raw_observed_rows=raw_counts.get(symbol,0),absence_verified=raw.is_file())
-                item['observed_quote_rows']=item['analysis_observed_rows']+item['raw_observed_rows'];result[symbol]=item
+                raw_rows = raw_counts.get(symbol, 0) if raw_input else None
+                item.update(raw_observed_rows=raw_rows, absence_verified=raw_rows is not None,
+                            observed_quote_rows=item['analysis_observed_rows'] + raw_rows if raw_rows is not None else None)
+                result[symbol] = item
+    except (duckdb.Error, OSError, ValueError) as error:
+        raise HTTPException(409,'当前报价文件无法核验，请先检查本地数据') from error
     finally:con.close()
     return result
 
@@ -190,7 +267,8 @@ def _context():
 
 
 def confirm(payload):
-    allowed={'instrument_ids','status','reason','evidence','observed_business_date','request_key'}
+    allowed={'instrument_ids','status','reason','evidence','observed_business_date','request_key',
+             'expected_revision','expected_primary_snapshot_id','expected_market_snapshot_id'}
     if not isinstance(payload,dict) or set(payload)-allowed:raise HTTPException(422,'人工上市身份只接受股票、状态、说明、证据与请求标识；不接受上市日期')
     symbols=payload.get('instrument_ids');state=payload.get('status');reason=payload.get('reason');evidence=payload.get('evidence','');key=payload.get('request_key') if payload.get('request_key') is not None else new_id('listing-confirm')
     if not isinstance(symbols,list) or not 1<=len(symbols)<=MAX_CONFIRM or any(not isinstance(symbol,str) or not re.fullmatch(r'[0-9]{6}\.(SH|SZ|BJ)',symbol) for symbol in symbols):raise HTTPException(422,'请选择1至128只完整代码的A股')
@@ -198,7 +276,16 @@ def confirm(payload):
     if not isinstance(key,str) or not key.strip() or len(key)>200:raise HTTPException(422,'请求标识须为1至200字符')
     observed=payload.get('observed_business_date')
     if observed is not None and not valid_date(observed):raise HTTPException(422,'确认观察日期须为规范业务日期')
-    symbols=sorted(set(symbols));request_hash=digest([symbols,state,reason.strip(),evidence.strip(),observed])
+    expected = {field: payload['expected_' + field] for field in ('revision', 'primary_snapshot_id', 'market_snapshot_id')
+                if 'expected_' + field in payload}
+    if expected and (len(expected) != 3 or type(expected['revision']) is not int or expected['revision'] < 0
+                     or any(not isinstance(expected[k], str) or not 1 <= len(expected[k]) <= 200
+                            for k in ('primary_snapshot_id', 'market_snapshot_id'))):
+        raise HTTPException(422,'请同时提供有效的人工修订号、发布版本及行情版本')
+    symbols=sorted(set(symbols))
+    identity=[symbols,state,reason.strip(),evidence.strip(),observed]
+    if expected:identity.append(expected)
+    request_hash=digest(identity)
     with connect() as db:
         prior=db.execute('SELECT confirmation_id,request_hash FROM listing_status_confirmation WHERE request_key=?',(key,)).fetchall()
     if prior:
@@ -206,16 +293,19 @@ def confirm(payload):
         return {**read_view(),'confirmation_ids':[row['confirmation_id'] for row in prior],'already_exists':True}
     market,reference,head,revision=_context();day=head['business_date']
     if observed is not None and observed!=day:raise HTTPException(409,'人工确认只能记录当前业务日，请刷新后确认')
+    if expected and (expected['revision'] != revision or any(expected[k] != head[k] for k in ('primary_snapshot_id','market_snapshot_id'))):
+        raise HTTPException(409,'打开表单后行情或人工身份已变化，请刷新后重新确认')
     stocks=reference.get('master',{})
     if any(symbol not in stocks or stocks[symbol].get('kind')!='stock' for symbol in symbols):raise HTTPException(422,'只能确认当前证券名录中的A股')
     candidates=sorted(set(symbols)|{symbol for symbol,row in stocks.items() if row.get('kind')=='stock' and (not valid_date(row.get('list_date')) or row['list_date']>day)})
     presence=quote_presence(market,candidates,day)
     if state=='pending':
         for symbol in symbols:
-            if valid_date(stocks[symbol].get('list_date')) and stocks[symbol]['list_date']<=day:raise HTTPException(409,symbol+' 来源已提供上市日期，不能标记为待上市')
+            if stocks[symbol].get('list_date') not in (None, '') or stocks[symbol].get('end_date') is not None:
+                raise HTTPException(409,symbol+' 来源已提供上市或退市日期，请按名录核验，不能人工标记为待上市')
             if symbol not in presence:raise HTTPException(409,symbol+' 本代无报价证据尚未核验')
-            if presence[symbol]['valid_quote_count']>0 or presence[symbol].get('observed_quote_rows',0)>0:raise HTTPException(409,symbol+' 已存在报价记录，不能标记为待上市')
-            if presence[symbol].get('absence_verified',True) is not True or presence[symbol].get('ambiguous_quote_keys',0)>0:raise HTTPException(409,symbol+' 无报价证据未完整核验，不能标记为待上市')
+            if not verified_absence(presence[symbol]):
+                raise HTTPException(409,symbol+' 已有报价记录或无报价证据未完整核验，不能标记为待上市')
     identifiers=[];already_exists=False
     with connect() as db:
         db.execute('BEGIN IMMEDIATE')

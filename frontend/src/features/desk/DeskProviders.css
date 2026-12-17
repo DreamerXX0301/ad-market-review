@@ -1,0 +1,50 @@
+:root[data-layout="desk"] .ui-sources .desk-provider-grid,
+:root[data-layout="desk"] .ui-sources .desk-provider-evidence {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--gap);
+  overflow-wrap: anywhere;
+}
+
+:root[data-layout="desk"] .ui-sources .desk-provider-toggle {
+  margin-top: auto;
+  padding: 12px 0 0;
+  border-top: 1px solid var(--line);
+  color: var(--ink);
+  text-align: left;
+  font-size: var(--label);
+}
+
+:root[data-layout="desk"]
+  .ui-sources
+  .desk-provider-toggle:is(:hover, [aria-expanded="true"]) {
+  color: var(--blue);
+}
+
+:root[data-layout="desk"]
+  .ui-sources
+  .desk-provider-toggle[aria-expanded="true"]
+  svg {
+  transform: rotate(180deg);
+}
+
+:root[data-layout="desk"] .ui-sources .desk-provider-detail {
+  grid-column: 1 / -1;
+  order: 1;
+  min-width: 0;
+}
+
+:root[data-layout="desk"] .ui-sources .desk-provider-evidence {
+  column-gap: 32px;
+}
+
+@media (max-width: 980px) {
+  :root[data-layout="desk"] .ui-sources .desk-provider-grid,
+  :root[data-layout="desk"] .ui-sources .desk-provider-evidence {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  :root[data-layout="desk"] .ui-sources .desk-provider-detail {
+    order: 0;
+  }
+}

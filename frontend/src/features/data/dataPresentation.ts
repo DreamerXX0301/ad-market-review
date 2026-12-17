@@ -1,4 +1,5 @@
 import { makeFuzzyMatcher } from "../../lib/fuzzySearch";
+import { isCalendarDate } from "../../components/marketDate";
 type DataRow = Record<string, any>;
 
 export function dataTaskTitle(task: DataRow) {
@@ -7,7 +8,7 @@ export function dataTaskTitle(task: DataRow) {
     task.parameters?.scope === "catalog-additions-v1"
   )
     return "新增题材同步";
-  const operation = task.parameters?.operation;
+  const operation = task.parameters?.operation || task.operation;
   if (task.kind === "source_check" && operation === "noon_snapshot")
     return "午评快照采集";
   if (task.kind === "source_check" && operation === "local_coverage_check")
@@ -32,7 +33,7 @@ export function dataTaskTitle(task: DataRow) {
       recent_days,
       parent_sync_job_id,
       pool_history_version,
-    } = task.parameters;
+    } = task.parameters || task;
     if (revalidate_only === true) return "本地涨跌停证据核验";
     if (year_history === false)
       return parent_sync_job_id && recent_days === 1
@@ -244,10 +245,9 @@ export function sectorChartsStatusView(
   configuration: DataRow | null | undefined,
 ) {
   return {
-    targetDate:
-      typeof configuration?.target_date === "string"
-        ? configuration.target_date
-        : null,
+    targetDate: isCalendarDate(configuration?.target_date)
+      ? configuration!.target_date
+      : null,
     catalog: countOrUnknown(configuration?.catalog_count),
     available: countOrUnknown(configuration?.available_count),
     complete: countOrUnknown(configuration?.complete_count),
@@ -431,14 +431,8 @@ export function listingIdentityView(identities: DataRow | undefined | null) {
   };
 }
 
-export function listingConfirmationDraft(
-  text: string,
-  status: string,
-  reason: string,
-  evidence: string,
-  businessDate?: string,
-) {
-  const identifiers = [
+function listingCodes(text: string) {
+  return [
     ...new Set(
       text
         .toUpperCase()
@@ -446,6 +440,16 @@ export function listingConfirmationDraft(
         .filter(Boolean),
     ),
   ];
+}
+
+export function listingConfirmationDraft(
+  text: string,
+  status: string,
+  reason: string,
+  evidence: string,
+  businessDate?: string,
+) {
+  const identifiers = listingCodes(text);
   if (!identifiers.length || identifiers.length > 128)
     return { error: "每次请选择1至128只股票。" };
   if (identifiers.some((id) => !/^\d{6}\.(SH|SZ|BJ)$/.test(id)))
@@ -457,7 +461,7 @@ export function listingConfirmationDraft(
   if (!reason.trim() || reason.trim().length > 1000)
     return { error: "请填写1至1000字的核验说明。" };
   if (evidence.trim().length > 4000) return { error: "补充依据最多4000字。" };
-  if (!businessDate || !/^\d{4}-\d{2}-\d{2}$/.test(businessDate))
+  if (!businessDate || !isCalendarDate(businessDate))
     return { error: "当前业务日尚未读取，请刷新后再确认。" };
   return {
     error: null,
@@ -471,17 +475,105 @@ export function listingConfirmationDraft(
   };
 }
 
-export function listingEvidenceLines(row: DataRow) {
+export function listingEvidence(row: DataRow, current: boolean) {
+  const proof = current ? row.reference?.quote_presence : null;
+  const count = countOrUnknown(proof?.valid_quote_count);
+  const sourceDate = isCalendarDate(row.source_list_date)
+    ? row.source_list_date
+    : null;
+  const absent =
+    proof?.absence_verified === true &&
+    count === 0 &&
+    proof.analysis_observed_rows === 0 &&
+    proof.raw_observed_rows === 0 &&
+    proof.observed_quote_rows === 0 &&
+    proof.ambiguous_quote_keys === 0;
+  const quoted = count !== null && count > 0;
+  const pending = row.listing_status === "pending" && absent;
+  function guidance() {
+    if (row.source_list_date && !sourceDate)
+      return ["名录日期无效", "请先核对来源日期和上市公告。"];
+    if (!proof)
+      return ["尚无本版报价核验", "先核验本地数据，再对照名录与公告。"];
+    if (quoted)
+      return [
+        sourceDate ? "报价与名录日期冲突" : "已有报价，上市日待核",
+        "请核对交易所公告。首条报价不能代替上市日。",
+      ];
+    if (!absent)
+      return ["无报价证据不足", "请检查原始文件、异常记录和重复报价。"];
+    if (pending)
+      return [
+        row.evidence_kind === "source_list_date"
+          ? "来源提供了后续上市日"
+          : "人工确认尚未上市",
+        "本次单列，下次盘后更新将重新核对。",
+      ];
+    return [
+      "未见报价，上市安排待核",
+      "请核对上市公告。没有明确安排时保留待核验。",
+    ];
+  }
+  const [title, next] = guidance();
+  const editable =
+    row.can_edit === true && row.evidence_kind !== "source_list_date";
+  return {
+    title,
+    next,
+    sourceDate,
+    absent,
+    quoted,
+    count,
+    editable,
+    mayMarkPending:
+      editable &&
+      absent &&
+      !row.source_list_date &&
+      row.listing_status === "unknown",
+  };
+}
+
+/** Re-evaluate pasted codes as a batch. Never infer eligibility from the row that opened the form. */
+export function listingEditScope(data: DataRow | null, text: string) {
+  const ids = data?.identities;
+  const codes = listingCodes(text);
+  if (!ids || !codes.length || codes.length > 128)
+    return { editable: false, mayMarkPending: false };
+  const rows = new Map<string, DataRow>();
+  for (const list of [ids.unknown, ids.pending_listing]) {
+    if (!Array.isArray(list)) continue;
+    for (const row of list) rows.set(row.instrument_id, row);
+  }
+  const selected = codes.map((id) => {
+    const row = rows.get(id);
+    return row && listingEvidence(row, data?.summary_is_current === true);
+  });
+  return {
+    editable: selected.every((entry) => entry?.editable),
+    mayMarkPending: selected.every((entry) => entry?.mayMarkPending),
+  };
+}
+
+export function listingEvidenceLines(row: DataRow, current = true) {
   const reference = row.reference;
   if (typeof reference === "string") return reference.trim() ? [reference] : [];
   if (!reference || typeof reference !== "object") return [];
   const values: string[] = [];
-  const quote = reference.quote_presence;
+  const quote = current ? reference.quote_presence : null;
   if (countOrUnknown(quote?.valid_quote_count) !== null)
     values.push(
-      `本代有效成交报价 ${quote.valid_quote_count} 条${quote.first_quote_date ? `；首次 ${quote.first_quote_date}` : ""}${quote.last_quote_date ? `，最近 ${quote.last_quote_date}` : ""}`,
+      `本版有效报价 ${quote.valid_quote_count} 条${isCalendarDate(quote.first_quote_date) ? `，首条 ${quote.first_quote_date}` : ""}${isCalendarDate(quote.last_quote_date) ? `，最近 ${quote.last_quote_date}` : ""}`,
     );
+  if (quote) {
+    values.push(
+      `原始包 ${countOrUnknown(quote.raw_observed_rows) ?? "未核"} · 分析行情 ${countOrUnknown(quote.analysis_observed_rows) ?? "未核"} · 异常或重复键 ${countOrUnknown(quote.ambiguous_quote_keys) ?? "未核"}`,
+    );
+  }
   const manual = reference.manual_confirmation;
+  if (manual?.reason)
+    values.push(
+      `人工说明（${manual.observed_business_date || "观察日未知"}）· ${manual.reason}`,
+    );
   if (typeof manual?.evidence === "string" && manual.evidence.trim())
     values.push(manual.evidence.trim());
   if (manual?.confirmation_id)
@@ -498,6 +590,8 @@ export function gapEpisodeView(episode: DataRow) {
     partial: "来源部分返回报价",
     source_no_quote: "来源同样无报价",
     source_conflict: "重叠价量冲突 · 待核验",
+    local_difference: "本地与来源报价存在差异",
+    matched: "重叠报价一致",
     failed: "来源核验未完成",
   };
   const verified =
@@ -563,120 +657,194 @@ export function filterGapDiagnosisStocks(
     });
 }
 
+/** The archive records three nested sets. Never derive the two gap types
+ * from a single total, or infer completeness from a truncated calendar. */
 export function supplementCoverageView(value: DataRow | null | undefined) {
-  const date = value?.target_date || null;
+  const date = isCalendarDate(value?.target_date)
+    ? (value!.target_date as string)
+    : null;
   const range = (
     label: string,
     covered: unknown,
     expected: unknown,
     observedCount?: unknown,
-    unit = "日",
+    options: {
+      unit?: string;
+      complete?: boolean;
+      startKnown?: boolean;
+      conflict?: boolean;
+    } = {},
   ) => {
     const total = countOrUnknown(expected);
     const verified = countOrUnknown(covered);
     const seen = countOrUnknown(observedCount);
-    const known =
+    // With a partial calendar, retain attested counts but suppress the denominator.
+    const consistent =
       !!date &&
+      !options.conflict &&
+      verified !== null &&
+      (total === null || verified <= total) &&
+      (observedCount == null ||
+        (seen !== null &&
+          seen >= verified &&
+          (total === null || seen <= total)));
+    const known =
+      consistent &&
       total !== null &&
       total > 0 &&
-      verified !== null &&
-      verified <= total;
-    const observed =
-      known && seen !== null && seen >= verified && seen <= total ? seen : null;
+      options.startKnown !== false &&
+      !(options.complete === true && verified !== total);
     const missing = known ? total - verified : null;
-    const unverified =
-      observed !== null && verified !== null ? observed - verified : null;
-    const unreceived =
-      observed !== null && total !== null ? total - observed : null;
+    const unverified = known && seen !== null ? seen - verified : null;
+    const unreceived = known && seen !== null ? total - seen : null;
     const notes = [
       unverified ? `${unverified} 日未验完整` : null,
       unreceived ? `${unreceived} 日未取得` : null,
     ].filter(Boolean);
+    const complete = missing === 0 && (options.complete ?? seen === total);
     return {
       label,
       covered: known ? verified : null,
+      retained: consistent ? verified : null,
       total: known ? total : null,
+      observed: known ? seen : null,
+      unverified,
+      unreceived,
       missing,
-      gapLabel:
-        missing === null
-          ? "覆盖待核验"
-          : missing === 0
-            ? "已验收"
-            : notes.join(" · ") || `${missing} ${unit}待核验`,
+      complete,
+      gapLabel: !date
+        ? "暂无可核验日期"
+        : options.startKnown === false
+          ? "年初日历不足，分母待核验"
+          : missing === null
+            ? "覆盖待核验"
+            : complete
+              ? "已验收"
+              : missing === 0
+                ? "数量相符，完整性待核验"
+                : notes.join(" · ") ||
+                  `${missing} ${options.unit || "日"}待核验`,
     };
   };
+  const inconsistent = (a: unknown, b: unknown) =>
+    countOrUnknown(a) !== null && countOrUnknown(b) !== null && a !== b;
+  const conflict = inconsistent(
+    value?.annual_expected_days,
+    value?.annual_down_expected_days,
+  );
   const up = range(
     "年内涨停",
     value?.annual_covered_days,
     value?.annual_expected_days,
     value?.annual_observed_days,
+    {
+      complete: value?.annual_complete === true,
+      startKnown: value?.annual_start_known,
+      conflict,
+    },
   );
   const down = range(
     "年内跌停",
     value?.annual_down_covered_days,
     value?.annual_down_expected_days,
     value?.annual_down_observed_days,
+    {
+      complete: value?.annual_down_complete === true,
+      startKnown: value?.annual_down_start_known,
+      conflict,
+    },
   );
   const sector = range(
     "板块日行情",
     value?.sector_index_rows,
     value?.sector_index_catalog_count,
     undefined,
-    "组",
+    { unit: "组", complete: value?.sector_index_complete === true },
   );
-  const missing = [up, down, sector]
-    .filter((entry) => entry.missing !== null && entry.missing > 0)
-    .map((entry) => `${entry.label} ${entry.gapLabel}`);
-  if (date && value?.seal_complete !== true) missing.unshift("封板明细待核验");
-  if (date && sector.missing === null) missing.push("板块日行情覆盖待核验");
   const year = value?.rolling_year;
+  const rollingConflict = inconsistent(
+    year?.up?.expected_days,
+    year?.down?.expected_days,
+  );
+  const rolling =
+    date &&
+    year?.end === date &&
+    isCalendarDate(year.start) &&
+    year.start === rollingYearStart(date)
+      ? {
+          start: year.start,
+          end: date,
+          pools: [
+            range(
+              "涨停",
+              year.up?.covered_days,
+              year.up?.expected_days,
+              year.up?.observed_days,
+              { conflict: rollingConflict },
+            ),
+            range(
+              "跌停",
+              year.down?.covered_days,
+              year.down?.expected_days,
+              year.down?.observed_days,
+              { conflict: rollingConflict },
+            ),
+          ],
+        }
+      : null;
+  const sealKnown =
+    !!date &&
+    value?.seal_complete === true &&
+    countOrUnknown(value?.seal_rows) !== null;
+  const missing: string[] = [];
+  if (date) {
+    if (!sealKnown) missing.push("封板明细待核验");
+    if (!sector.complete) missing.push(`板块日行情 ${sector.gapLabel}`);
+    for (const pool of [up, down])
+      if (!pool.complete) missing.push(`${pool.label} ${pool.gapLabel}`);
+    if (!rolling) missing.push("近一年范围待核验");
+    else
+      for (const pool of rolling.pools)
+        if (!pool.complete)
+          missing.push(`近一年${pool.label} ${pool.gapLabel}`);
+  }
   return {
     date,
     up,
     down,
     sector,
+    sealKnown,
+    rolling,
     missing: missing.join(" · "),
-    rolling:
-      year?.end === date && typeof year?.start === "string"
-        ? {
-            start: year.start,
-            end: year.end,
-            pools: [
-              range(
-                "涨停",
-                year.up?.covered_days,
-                year.up?.expected_days,
-                year.up?.observed_days,
-              ),
-              range(
-                "跌停",
-                year.down?.covered_days,
-                year.down?.expected_days,
-                year.down?.observed_days,
-              ),
-            ],
-          }
-        : null,
-    fundLabel:
-      value?.fund_flow_complete === true
+    fundLabel: !date
+      ? "暂无档案"
+      : value?.fund_flow_complete === true &&
+          countOrUnknown(value?.fund_flow_rows) !== null
         ? "已核验"
         : value?.fund_flow_retired === true
           ? "当前未采集"
-          : date
-            ? "待核验"
-            : "暂无档案",
+          : "待核验",
   };
+}
+
+// Mirrors limit_pool_scope.rolling_start, including a Feb 29 observation.
+function rollingYearStart(day: string) {
+  const start = new Date(day + "T00:00:00Z");
+  if (day.endsWith("-02-29")) start.setUTCDate(28);
+  start.setUTCFullYear(start.getUTCFullYear() - 1);
+  start.setUTCDate(start.getUTCDate() + 1);
+  return start.toISOString().slice(0, 10);
 }
 
 /** Server Beijing time is authoritative; missing clock metadata never opens sync. */
 export function incrementWindowView(window: DataRow | null | undefined) {
-  const allowed = window?.increment_allowed === true;
   const cutoff =
     window?.timezone === "Asia/Shanghai" &&
     typeof window.cutoff === "string" &&
     /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(window.cutoff)
       ? window.cutoff
       : null;
+  const allowed = !!cutoff && window?.increment_allowed === true;
   return {
     allowed,
     cutoff,
@@ -688,5 +856,65 @@ export function incrementWindowView(window: DataRow | null | undefined) {
       : cutoff
         ? cutoff + " 后可运行"
         : "等待盘后窗口",
+  };
+}
+
+/** A minute clock refresh can cross the cutoff before the heavier receipt refresh. */
+export function syncReceiptView(
+  data: DataRow | null | undefined,
+  liveWindow?: DataRow | null,
+  clockError?: string,
+) {
+  const status = data?.sync_window;
+  const clock =
+    !status || (liveWindow?.now && liveWindow.now >= status.now)
+      ? liveWindow
+      : status;
+  const windowView = incrementWindowView(clock);
+  const receipt = data?.sync_operations?.increment;
+  const day = receipt?.completion_safe_date ?? status?.completion_safe_date;
+  const changedWindow =
+    !!clock?.completion_safe_date &&
+    !!day &&
+    clock.completion_safe_date !== day;
+  const known =
+    typeof receipt?.completed === "boolean" &&
+    isCalendarDate(day) &&
+    day === clock?.completion_safe_date;
+  const incrementWindow =
+    clockError || (windowView.allowed && !known)
+      ? {
+          ...windowView,
+          allowed: false,
+          label: "等待核对窗口",
+          reason: "请重新读取盘后窗口和本日任务回执。",
+        }
+      : windowView;
+  const supplement = data?.sync_operations?.supplement;
+  const supplementComplete =
+    supplement?.completed && supplement.rolling_year_completed === false
+      ? {
+          ...supplement,
+          completed: false,
+          reason: "原任务已完成年内范围，近一年需单独核对。",
+        }
+      : supplement;
+  const incrementComplete =
+    incrementWindow.allowed && receipt?.completed === true
+      ? {
+          ...receipt,
+          label:
+            receipt.task?.status === "no_change"
+              ? "本日已检查，无需追加"
+              : receipt.task?.status === "partial"
+                ? "主行情已更新，仍有缺项"
+                : "本日主行情已更新",
+        }
+      : null;
+  return {
+    changedWindow,
+    incrementWindow,
+    incrementComplete,
+    supplementComplete,
   };
 }

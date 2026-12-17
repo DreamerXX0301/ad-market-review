@@ -159,6 +159,7 @@ export const taskTypes = [
   ["sector_charts", "板块 K 线"],
   ["topics", "题材"],
   ["local", "本地核验"],
+  ["quote_gap_source_check", "联网核验报价缺口"],
   ["monitor", "关注股监控"],
   ["core", "核心池"],
   ["alerts", "提醒核验"],
@@ -177,11 +178,9 @@ export function taskType(r: Row) {
   if (op?.startsWith("topic_")) return "topics";
   if (op?.includes("tracking")) return "tracking";
   if (
-    [
-      "local_coverage_check",
-      "quote_gap_source_check",
-      "listing_status_check",
-    ].includes(op)
+    ["local_coverage_check", "listing_status_check"].includes(op) ||
+    (op === "market_supplement" &&
+      (r.parameters?.revalidate_only ?? r.revalidate_only) === true)
   )
     return "local";
   if (op === "sector_chart") return "sector_charts";
@@ -235,11 +234,20 @@ export const gapTypes = [
   ["all", "全部原因"],
   ["unknown", "待核验"],
   ["missing", "可补"],
-  ["boundary", "来源边界"],
+  ["boundary", "本地包或来源无报价"],
   ["conflict", "重叠冲突"],
 ] as const;
 export function gapType(episode: Row) {
   const status = episode.source_verification?.status;
+  if (
+    !status &&
+    [
+      "local_quote_conflict",
+      "local_normalization_difference",
+      "mixed_local_evidence",
+    ].includes(episode.diagnosis_type)
+  )
+    return "conflict";
   if (status === "source_conflict" || status === "local_difference")
     return "conflict";
   if (

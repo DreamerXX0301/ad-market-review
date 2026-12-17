@@ -80,7 +80,8 @@ export function GapEpisode({ episode }: { episode: Row }) {
       {view.source && (
         <div className="coverage-source-episode">
           <strong>
-            {view.source.source || "来源"} · 已核验{" "}
+            {view.source.source || "来源"} ·{" "}
+            {view.source.status === "failed" ? "尝试核验" : "核验时间"}{" "}
             {dateTime(view.source.checked_at_ms)}
           </strong>
           <span>

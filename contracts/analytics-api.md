@@ -27,7 +27,11 @@
 
 `GET /data/coverage/check` 读取计划与完整核验报告（逐股无报价日列表最多20,000个日期，截断明确标注）；GET不建任务、不写表、不扫描全量日K。`POST /data/coverage/check {plan_id?,request_key?}` 创建唯一worker执行的 `source_check/operation=local_coverage_check`，校验当前文件SHA/结构、有效期报价日期和公司行动已提供字段，不访问凭据或联网，不修改任何发布快照的内容/quality。报告绑定行情代际、发布heads、文件stat和来源SHA；输入变化后不复用。 公司行动报告分别提供 `window_rows/window_ready/window_schema_verified/window_invalid_rows` 与 `file_rows/file_ready/file_invalid_rows`；`ready/invalid_rows`兼容全文件状态。特殊负送转不擅改原值，保留 `file_special_rows/window_special_rows/outside_window_special_rows`，`special_items/invalid_items`合计最多20条含股票、日期、范围与原因；窗口外特殊行动不描述为当前窗口损坏。公司行动的本地字段核验与来源全市场应有总量分别披露，缺外部总量始终不计算虚构完整率。
 
-核验报告的 `repair_plan` 明确已有 `/sync/market-supplement` 任务的联网范围：年度不完整或缺失来源池、当前日封板明细及近期行业资金，不重复整库板块K线。手动提交须携带 `coverage_plan_id` 和计划中的year_history/sector_history/recent_days；创建与执行前检查冻结代际，过期或改变范围拒绝。来源空响应和未提供上市日期、无报价日不会被此任务填零或假称修复。
+核验报告的 `market_pools` 与 `repair_plan` 按近一年逐日记录两种互斥批次。每条含 `date/pool_kind`，涨停和跌停分别计数。已留存且核验不完整的批次列入 `unverified_batches`，无可用留档的列入 `missing_batches`。两者都复用已校验的逐日索引。索引校验失败时返回 `evidence_error`，两个列表均为 null。此时通过 `coverage_plan_id` 请求修补会在读取凭据和建任务前返回 409。旧报告缺少的字段保留未知。`market_pools.start/end` 为核对窗口，日历不足时 start 为 null，仅能列出已知交易日的批次，不能声明窗口完整。
+
+`repair_plan` 指向已有的 `/sync/market-supplement`。新计划复用已核验的完整批次，联网请求近一年缺失或不完整的来源池和目标日封板明细。新建任务按当前政策核对目标日龙虎榜，不回补历史龙虎榜、板块 K 线或行业净流入。手动提交携带 `coverage_plan_id` 和计划中的 `year_history/sector_history/recent_days`，创建与执行前检查冻结代际，过期或改变范围拒绝。旧冻结任务维持原范围。日 K 无报价与上市日期缺失须独立核验。
+
+`GET /data/status` 与 `GET /sources` 的 `public_supplement` 共用当日留档。封板、板块指数与净流入的行数在没有对应记录时为 null，实际留存的空列表才计 0。`annual_*` 和 `annual_down_*` 对应年内涨停和跌停，`start_known` 后缀表示年初日历是否可核。近一年从上年同日的次日（闰年 2 月 29 日按上年 2 月 28 日算）至目标日，`rolling_year` 含 `start/end/up/down`，日历不覆盖整个窗口时为 null。两类窗口均按市场交易日计算。已核完整为 `covered_days`，已取得但未验完整为 `observed_days - covered_days`，未取得为 `expected_days - observed_days`。三者之和为该窗口的应核交易日数。缺失字段不得按 0 计算，数量相互矛盾时不展示完整率，年初日历不足时可以展示已核数但分母未知。两个窗口重叠，不合并计数。
 
 日K与分析行情共用同一 `report.daily.gap_diagnosis`，不创建两份缺口任务。它按连续市场交易日归并 `stocks[].episodes[]`，每段有固定 `gap_id`、起止日/天数、前后实际报价日、形态、`reason/impact/next_action` 和本地原始包对照；孤立、连续及至少5个市场日的较长连续形态均不证明停牌。摘要统计完整范围；明细最多20,000个日期、10,000段，`details_complete=false`明确截断。`GET /data/status`只带统计；完整核验GET才带股票及区间，读取不扫描Parquet或取数。
 
@@ -322,7 +326,7 @@ match接受latest、earliest、any。any仅投影整体result=true时已冻结�
 
 ## 报价缺口的显式来源核验
 
-`GET /data/quote-gap-source` 只读当前本地核验计划与已保存的小摘要，返回 `available/plan_id/diagnosis_id/snapshot_id/stock_count/missing_sessions/is_current/stale/evidence`。`evidence` 包括计划与已核验股票数、失败数、逐缺口核验日数、来源未返回报价数、发现可补实际报价数、重叠报价差异数、时间、任务ID；不查询远端、不扫描全部日K、不修改快照质量。
+`GET /data/quote-gap-source` 只读当前本地核验计划与已保存的小摘要，返回 `available/plan_id/diagnosis_id/snapshot_id/stock_count/missing_sessions/is_current/stale/evidence`。页面只展示当前证据并核对本地计划与诊断编号。`evidence` 包括计划与已处理股票数（含失败）、失败数、逐缺口核验日数、来源未返回报价数、发现可补实际报价数、重叠报价差异数、时间、任务ID；不查询远端、不扫描全部日K、不修改快照质量。
 
 `POST /data/quote-gap-source {plan_id,request_key?,instrument_ids?}` 显式创建 `source_check / quote_gap_source_check` 任务。省略股票范围则核验当前报告全部缺口股票，提供时只能选择该报告中的股票。计划冻结行情代际、身份版本、本地诊断ID和凭据版本；变更后旧任务不继续提交。请求只覆盖含缺口的短日期窗口，保留上下文报价作对照，严格验证股票、原始日K口径、OHLCV和量额。逐股原始响应与SHA验收后可幂等恢复，暂停/取消及旧租约阻止提交；失败保持待核验。
 

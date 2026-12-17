@@ -144,10 +144,16 @@ export function useDataCoverage({
   }, [auditKey, fullRead, details.reload]);
   const isRepair = opened?.module === "repair";
   const currentPlan =
-    !!full && details.data?.plan_id === audit?.plan_id && !details.data?.stale;
+    !!full &&
+    !!audit?.plan_id &&
+    details.data?.plan_id === audit.plan_id &&
+    !audit.stale &&
+    !details.data?.stale &&
+    !details.error;
   const repair = full?.repair_plan;
   async function checkLocal() {
-    if (busy || disabled || !audit?.available) return;
+    if (busy || disabled || loading || !audit?.available || !audit.plan_id)
+      return;
     setBusy(true);
     setError("");
     try {
@@ -164,7 +170,16 @@ export function useDataCoverage({
     }
   }
   async function startRepair() {
-    if (busy || disabled || !remoteConfigured || !currentPlan || !repair)
+    if (
+      busy ||
+      disabled ||
+      loading ||
+      details.loading ||
+      !remoteConfigured ||
+      !currentPlan ||
+      !repair ||
+      repair.evidence_error
+    )
       return;
     setBusy(true);
     setError("");
@@ -555,21 +570,35 @@ export default function CoveragePanel(
                       盘面来源补拉计划 ·{" "}
                       {repair?.target_date || audit?.target_date}
                     </h3>
-                    {repair?.missing_batches?.length ? (
-                      <div className="coverage-missing-pools">
-                        {repair.missing_batches.map((item: Row) => (
-                          <Badge key={item.date + item.pool_kind}>
-                            {item.date} ·{" "}
-                            {item.pool_kind === "limitdown"
-                              ? "跌停池"
-                              : "涨停池"}
-                          </Badge>
-                        ))}
-                      </div>
-                    ) : (
+                    {repair?.evidence_error ? (
                       <p className="muted">
-                        当前年度没有完全缺失的来源批次；不完整分页、隔离项等仍按来源证据保留。
+                        {repair.evidence_error}
+                        ，缺口批次未知。请检查留档后重新核验。
                       </p>
+                    ) : (
+                      <>
+                        {[
+                          ["未验完整", repair?.unverified_batches],
+                          ["未取得", repair?.missing_batches],
+                        ].map(([label, batches]) => (
+                          <div className="coverage-missing-pools" key={label}>
+                            <strong>
+                              {label} · {integer(batches?.length)} 批
+                            </strong>
+                            {batches?.map((item: Row) => (
+                              <Badge key={item.date + item.pool_kind}>
+                                {item.date} ·{" "}
+                                {item.pool_kind === "limitdown"
+                                  ? "跌停池"
+                                  : "涨停池"}
+                              </Badge>
+                            ))}
+                          </div>
+                        ))}
+                        <p className="muted">
+                          按近一年已知交易日分别列出涨停池、跌停池。旧报告未记录的分项请重新核验。
+                        </p>
+                      </>
                     )}
                     <ul className="coverage-guidance">
                       {(repair?.scope || []).map((item: string) => (
@@ -583,7 +612,14 @@ export default function CoveragePanel(
                     <button
                       className="btn primary"
                       disabled={
-                        busy || disabled || !remoteConfigured || !currentPlan
+                        busy ||
+                        disabled ||
+                        loading ||
+                        details.loading ||
+                        !remoteConfigured ||
+                        !currentPlan ||
+                        !repair ||
+                        !!repair.evidence_error
                       }
                       onClick={startRepair}
                     >
@@ -601,7 +637,13 @@ export default function CoveragePanel(
                   ) ? (
                   <>
                     <GapSourceCheck
-                      disabled={disabled}
+                      disabled={
+                        disabled || loading || details.loading || !currentPlan
+                      }
+                      expectedPlan={audit?.plan_id}
+                      expectedDiagnosis={
+                        full?.daily?.gap_diagnosis?.diagnosis_id
+                      }
                       remoteConfigured={remoteConfigured}
                       onTask={onTask}
                       planKey={auditKey}
@@ -617,7 +659,9 @@ export default function CoveragePanel(
                   </>
                 ) : opened.module === "security_identity" ? (
                   <ListingIdentityPanel
-                    disabled={disabled}
+                    disabled={disabled || loading}
+                    expectedSnapshot={audit?.snapshot_id}
+                    expectedDay={audit?.target_date}
                     verifying={busy}
                     onVerify={checkLocal}
                     onSaved={() => {

@@ -1,0 +1,264 @@
+/* Keep task navigation and actions outside the scrollable report. */
+:root[data-layout="desk"] .modal > .modal-body.desk-data-sheet {
+  --sheet-inset: clamp(12px, 2vw, 22px);
+  min-height: 0;
+  overflow: hidden;
+  padding: 0;
+  gap: 0;
+}
+:root[data-layout="desk"] .modal > .desk-data-sheet > .stack,
+:root[data-layout="desk"] .desk-task-sheet .desk-task-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  min-width: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+  padding: var(--sheet-inset);
+}
+:root[data-layout="desk"] .modal > .desk-task-sheet > .stack {
+  overflow: hidden;
+  gap: 0;
+  padding: 0;
+}
+:root[data-layout="desk"] .desk-data-sheet .desk-task-nav {
+  flex: none;
+  margin: 0;
+  border: 0;
+  border-bottom: 1px solid var(--line);
+  min-width: 0;
+  padding: 12px var(--sheet-inset);
+}
+:root[data-layout="desk"] .modal > .desk-data-sheet > .ui-actions {
+  position: static;
+  flex: none;
+  box-shadow: none;
+  padding: 12px var(--sheet-inset);
+  margin: 0;
+}
+:root[data-layout="desk"] .modal > .desk-data-sheet > .ui-actions::after {
+  content: none;
+}
+:root[data-layout="desk"]
+  .desk-data-sheet
+  :is(.ui-plan, .desk-task-body, .stack)
+  > * {
+  min-width: 0;
+}
+:root[data-layout="desk"] .desk-data-sheet:not(.desk-task-sheet) > .stack > *,
+:root[data-layout="desk"] .desk-task-sheet .desk-task-body > * {
+  flex-shrink: 0;
+}
+:root[data-layout="desk"] .desk-data-sheet .ui-plan {
+  grid-template-columns: minmax(0, 1fr);
+}
+:root[data-layout="desk"] .desk-data-sheet .stats-inset {
+  margin-inline: 0;
+  margin-bottom: 0;
+}
+:root[data-layout="desk"] .desk-data-sheet .tag {
+  max-width: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+:root[data-layout="desk"] .desk-data-sheet .desk-listing-guide,
+:root[data-layout="desk"] .desk-data-sheet .desk-listing-proof {
+  display: grid;
+  gap: 5px;
+  font-size: var(--label);
+  line-height: 1.55;
+  text-align: left;
+  color: var(--dim);
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+:root[data-layout="desk"] .desk-data-sheet .desk-listing-proof strong {
+  color: var(--ink);
+}
+:root[data-layout="desk"] .desk-data-sheet .desk-listing-proof summary {
+  cursor: pointer;
+  color: var(--blue);
+}
+:root[data-layout="desk"] .desk-data-sheet .desk-listing-proof details p {
+  margin-top: 5px;
+}
+:root[data-layout="desk"] .desk-data-sheet .desk-listing-rows td {
+  padding-block: 12px;
+}
+:root[data-layout="desk"] .desk-data-sheet .desk-identity-form {
+  scroll-margin: var(--sheet-inset);
+}
+:root[data-layout="desk"] .ui-view .desk-supplement {
+  min-width: 0;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 12px;
+  overflow-wrap: anywhere;
+}
+:root[data-layout="desk"] .ui-view .desk-pool-windows,
+:root[data-layout="desk"] .ui-view .desk-supplement-facts {
+  display: grid;
+  gap: 12px;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 340px), 1fr));
+}
+:root[data-layout="desk"] .ui-view .desk-pool-window {
+  min-width: 0;
+  border: 1px solid var(--line);
+  border-radius: var(--r);
+  overflow: hidden;
+}
+:root[data-layout="desk"] .ui-view .desk-pool-window > .spread {
+  padding: 10px;
+}
+:root[data-layout="desk"] .ui-view .desk-pool-window table {
+  white-space: normal;
+  table-layout: fixed;
+}
+:root[data-layout="desk"] .ui-view .desk-pool-window :is(td, th) {
+  position: static;
+  text-align: center;
+  padding: 7px 3px;
+  height: auto;
+}
+:root[data-layout="desk"] .ui-view .desk-pool-window th:nth-child(2) {
+  width: 34%;
+}
+:root[data-layout="desk"] .ui-view .desk-pool-window th:nth-child(3) {
+  width: 26%;
+}
+:root[data-layout="desk"] .ui-view .desk-pool-window td {
+  font-size: var(--label);
+  font-variant-numeric: tabular-nums;
+}
+:root[data-layout="desk"] .ui-view .desk-pool-window tbody th {
+  background: transparent;
+  color: var(--ink);
+  font-size: var(--label);
+}
+:root[data-layout="desk"]
+  .ui-view
+  .desk-pool-window
+  tr:last-child
+  th[scope="row"] {
+  border-bottom: 0;
+}
+:root[data-layout="desk"] .ui-view .desk-pool-window small {
+  display: block;
+  color: var(--dim);
+  font-size: var(--meta);
+}
+:root[data-layout="desk"] .ui-view .desk-supplement-facts {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 182px), 1fr));
+  padding: 12px;
+  margin: 0;
+  border-radius: var(--r);
+  background: var(--sub);
+  font-variant-numeric: tabular-nums;
+}
+:root[data-layout="desk"] .ui-view .desk-supplement-facts dt {
+  font-size: var(--meta);
+  color: var(--dim);
+}
+:root[data-layout="desk"] .ui-view .desk-supplement-facts dd {
+  margin: 3px 0 0;
+  font-size: var(--label);
+}
+@media (max-width: 730px) {
+  :root[data-layout="desk"] .ui-view .desk-pool-window :is(td, th) {
+    padding-inline: 2px;
+  }
+  :root[data-layout="desk"] .desk-data-sheet .desk-task-nav > .elastic {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 6px;
+  }
+  :root[data-layout="desk"] .desk-data-sheet .desk-task-nav .pill {
+    justify-content: center;
+    padding-inline: 2px;
+  }
+  :root[data-layout="desk"]
+    .desk-data-sheet
+    .desk-listing-rows
+    :is(table, thead, tbody) {
+    display: block;
+  }
+  :root[data-layout="desk"] .desk-data-sheet .desk-listing-rows thead tr {
+    display: flex;
+    flex-wrap: wrap;
+    background: var(--sub);
+  }
+  :root[data-layout="desk"] .desk-data-sheet .desk-listing-rows th {
+    position: static;
+    padding: 0 4px;
+    border: 0;
+  }
+  :root[data-layout="desk"]
+    .desk-data-sheet
+    .desk-listing-rows
+    thead
+    th:last-child {
+    display: none;
+  }
+  :root[data-layout="desk"] .desk-data-sheet .desk-listing-rows tbody tr {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 9px;
+    align-items: center;
+    padding: 12px 0;
+    border-bottom: 1px solid var(--line);
+  }
+  :root[data-layout="desk"] .desk-data-sheet .desk-listing-rows tbody td {
+    border: 0;
+    padding: 0;
+    height: auto;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+  :root[data-layout="desk"]
+    .desk-data-sheet
+    .desk-listing-rows
+    tbody
+    td:nth-child(n + 3) {
+    grid-column: 1 / -1;
+    text-align: left;
+  }
+  :root[data-layout="desk"] .modal > .desk-data-sheet > .ui-actions {
+    gap: 6px;
+    padding-block: 8px;
+  }
+  :root[data-layout="desk"] .desk-data-sheet > .ui-actions button.btn {
+    padding-inline: 8px;
+  }
+}
+@media (max-height: 340px) {
+  :root[data-layout="desk"] .modal > .desk-task-sheet > .stack {
+    overflow: auto;
+  }
+  :root[data-layout="desk"] .desk-task-sheet .desk-task-body {
+    flex: none;
+    overflow: visible;
+  }
+}
+:root[data-layout="desk"] .ui-view .sheetfold > .inside > .desk-supplement {
+  padding: 12px;
+}
+:root[data-layout="desk"] .desk-data-sheet .coverage-source-check {
+  margin-bottom: 0;
+}
+@media (max-width: 730px) {
+  :root[data-layout="desk"]
+    .desk-data-sheet
+    .coverage-source-check
+    .coverage-section-heading {
+    flex-wrap: wrap;
+  }
+  :root[data-layout="desk"]
+    .desk-data-sheet
+    .coverage-source-check
+    .coverage-section-heading
+    > div {
+    flex-basis: 100%;
+  }
+  :root[data-layout="desk"] .ui-view .sheetfold > .inside > .desk-supplement {
+    padding: 8px;
+  }
+}

@@ -52,7 +52,7 @@ import {
   initializationTaskBlocked,
   initializationView,
   initializationWindowView,
-  incrementWindowView,
+  syncReceiptView,
   supplementCoverageView,
   visibleWarnings,
 } from "./dataPresentation";
@@ -754,16 +754,16 @@ export function useDataCenter({
   const initializationWindow = initializationWindowView(
     data?.initialization_window,
   );
-  const statusWindow = data?.sync_window;
-  const liveWindow = syncWindow.data;
-  const incrementWindow = incrementWindowView(
-    !statusWindow || (liveWindow?.now && liveWindow.now >= statusWindow.now)
-      ? liveWindow
-      : statusWindow,
-  );
-  const incrementComplete = data?.sync_operations?.increment;
+  const {
+    changedWindow,
+    incrementWindow,
+    incrementComplete,
+    supplementComplete,
+  } = syncReceiptView(data, syncWindow.data, syncWindow.error);
+  useEffect(() => {
+    if (active && changedWindow) result.reload();
+  }, [active, changedWindow, result.reload]);
   const lastIncrement = data?.last_increment_scope;
-  const supplementComplete = data?.sync_operations?.supplement;
   const supplementCoverage = supplementCoverageView(data?.public_supplement);
   const sectorStatus = sectorChartsStatusView(data?.sector_charts);
   const sectorInitialization = sectorChartsInitializationView(
@@ -1090,13 +1090,13 @@ export default function DataCenter(props: Parameters<typeof useDataCenter>[0]) {
             onClick={() => start("increment")}
           >
             {busy === "increment" ? <Spinner /> : <Play size={14} />}
-            {incrementComplete?.completed
-              ? "本日主行情已更新"
-              : incrementWindow.label}
+            {incrementComplete?.label || incrementWindow.label}
           </button>
           <small className="data-operation-note">
             {initialization.mainPublished
-              ? incrementComplete?.reason || incrementWindow.reason
+              ? incrementComplete?.reason ||
+                incrementComplete?.label ||
+                incrementWindow.reason
               : "主行情初始化发布后可用。"}
           </small>
           {lastIncrement && (
@@ -1142,6 +1142,7 @@ export default function DataCenter(props: Parameters<typeof useDataCenter>[0]) {
             disabled={
               !!busy ||
               running ||
+              needsSource ||
               !initialization.mainPublished ||
               supplementComplete?.completed === true
             }
@@ -1154,7 +1155,7 @@ export default function DataCenter(props: Parameters<typeof useDataCenter>[0]) {
               <RefreshCw size={14} />
             )}
             {supplementComplete?.completed
-              ? "本日盘面补充已完成"
+              ? "本次范围已有完成回执"
               : "修补盘面缺口"}
           </button>
           <small className="data-operation-note">
@@ -1282,20 +1283,19 @@ export default function DataCenter(props: Parameters<typeof useDataCenter>[0]) {
           封板明细 <b>{integer(data?.public_supplement?.seal_rows)}</b> 条
         </span>
         <span>
-          板块日行情{" "}
-          <b>{integer(data?.public_supplement?.sector_index_rows)}</b> /{" "}
-          {integer(data?.public_supplement?.sector_index_catalog_count)} 项
+          板块日行情 <b>{integer(supplementCoverage.sector.retained)}</b> /{" "}
+          {integer(supplementCoverage.sector.total)} 项
         </span>
-        <span>
-          涨停完整日{" "}
-          <b>{integer(data?.public_supplement?.annual_covered_days)}</b> /{" "}
-          {integer(data?.public_supplement?.annual_expected_days)}
-        </span>
-        <span>
-          跌停完整日{" "}
-          <b>{integer(data?.public_supplement?.annual_down_covered_days)}</b> /{" "}
-          {integer(data?.public_supplement?.annual_down_expected_days)} 日
-        </span>
+        {[
+          supplementCoverage.up,
+          supplementCoverage.down,
+          ...(supplementCoverage.rolling?.pools || []),
+        ].map((pool) => (
+          <span key={pool.label}>
+            {pool.label.startsWith("年内") ? pool.label : "近一年" + pool.label}
+            完整日 <b>{integer(pool.retained)}</b> / {integer(pool.total)} 日
+          </span>
+        ))}
         <details>
           <summary>
             <CircleHelp size={12} />

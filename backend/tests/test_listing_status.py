@@ -29,7 +29,8 @@ def identities(ws,monkeypatch):
     directory=core.published_dir()/'raw';directory.mkdir(parents=True,exist_ok=True)
     bars=[{'instrument_id':symbol,**bar} for symbol,history in market.data.items() for bar in history if bar['date']<=market.entry]
     pd.DataFrame(bars).to_parquet(directory/'daily.parquet')
-    pd.DataFrame([{'thscode':row['instrument_id'],'date_ms':1} for row in bars]).to_parquet(directory/'raw-daily.parquet')
+    pd.DataFrame([{'thscode':row['instrument_id'],'date_ms':1,'open_price':row['open'],'high_price':row['high'],
+                   'low_price':row['low'],'close_price':row['close'],'volume':row['volume'],'turnover':row['amount']} for row in bars]).to_parquet(directory/'raw-daily.parquet')
     return market,client,reference,status
 
 
@@ -85,11 +86,92 @@ def test_four_explicit_pending_and_source_future_partition_catalog(identities):
 
 def test_missing_quote_alone_never_means_pending(identities):
     market,client,reference,_=identities
-    result=listing.resolve(reference,market.entry,{symbol:{'valid_quote_count':0} for symbol in reference['master']})
+    proof=listing.quote_presence(market,list(reference['master']),market.entry)
+    result=listing.resolve(reference,market.entry,proof)
     assert result['pending_listing_count']==1 and result['unknown_count']==4
     unverified=client.get('/api/v1/data/listing-status').json()
     assert unverified['summary_is_current'] is False
     assert unverified['identities']['pending_listing_count']==0 and unverified['identities']['unknown_count']==5
+
+
+@pytest.mark.parametrize('key', ['valid_quote_count', 'analysis_observed_rows', 'raw_observed_rows',
+                                 'observed_quote_rows', 'ambiguous_quote_keys', 'absence_verified'])
+def test_incomplete_absence_cannot_exclude_source_or_manual_candidate(identities, monkeypatch, key):
+    market, client, reference, _ = identities
+    codes = ['600003.SH', '600007.SH']
+    proofs = listing.quote_presence(market, codes, market.entry)
+    for proof in proofs.values():
+        proof.pop(key)
+    manual = {codes[0]: {'status':'pending', 'observed_business_date':market.entry, 'reason':'fixture'}}
+    result = listing.resolve(reference, market.entry, proofs, confirmations=manual)
+    assert result['pending_listing_count'] == 0 and result['unknown_count'] == 5
+    monkeypatch.setattr(listing, 'quote_presence', lambda *args: proofs)
+    assert confirmation(client, instrument_ids=codes[:1]).status_code == 409
+
+
+def test_stale_same_day_editor_cannot_reclassify_or_overwrite_another_confirmation(identities, monkeypatch):
+    market, client, _, _ = identities
+    view = client.get('/api/v1/data/listing-status').json()
+    expected = {'expected_'+key:view[key] for key in ('revision','primary_snapshot_id','market_snapshot_id')}
+    payload = {**expected, 'observed_business_date': market.entry, 'instrument_ids':['600003.SH']}
+    saved = confirmation(client, **payload)
+    assert saved.status_code == 200 and saved.json()['identities']['checked_at_ms'] > 0
+    monkeypatch.setattr(listing,'quote_presence',lambda *args:pytest.fail('no scan for stale or replayed requests'))
+    assert confirmation(client, **payload).json()['already_exists']
+    assert confirmation(client, **payload, request_key='stale', status='unknown').status_code == 409
+    for field in ('expected_market_snapshot_id','expected_primary_snapshot_id'):
+        changed = {**payload, 'expected_revision':saved.json()['revision'], field:'different'}
+        assert confirmation(client, **changed, request_key='stale-generation').status_code == 409
+    assert confirmation(client, expected_revision=True, request_key='bad').status_code == 422
+    assert listing.confirmation_history()['total'] == 1
+
+
+def test_source_dates_cannot_be_replaced_by_pending_and_invalid_interval_stays_unknown(identities):
+    market, client, reference, _ = identities
+    reference['master']['600003.SH']['end_date'] = market.entry
+    reference['master']['600001.SH']['end_date'] = '1990-01-01'
+    result = listing.resolve(reference, market.entry)
+    assert result['items']['600001.SH']['listing_status'] == 'unknown'
+    assert result['items']['600003.SH']['can_edit'] is False
+    for code in ('600001.SH', '600003.SH', '600007.SH'):
+        assert confirmation(client, instrument_ids=[code]).status_code == 409
+    assert listing.confirmation_history()['total'] == 0
+
+
+@pytest.mark.parametrize('defect', ['count', 'missing_raw', 'missing_statement', 'legacy_text', 'old_zero_counts'])
+def test_incomplete_pending_receipt_falls_back_to_unknown_without_scanning(identities, monkeypatch, defect):
+    _, client, _, _ = identities
+    assert confirmation(client).status_code == 200
+    with core.connect() as db:
+        summary = json.loads(db.execute('SELECT identities_json FROM listing_status_summary').fetchone()[0])
+        row = next(r for r in summary['pending_listing'] if r['evidence_kind'] == 'manual_user_confirmation')
+        if defect == 'count':
+            summary['pending_listing_count'] += 1
+        elif defect == 'missing_raw':
+            row['reference']['quote_presence'].pop('raw_observed_rows')
+        elif defect == 'missing_statement':
+            row['reference'].pop('manual_confirmation')
+        elif defect == 'old_zero_counts':
+            summary.pop('classification_version')
+        else:
+            row['reference'] = 'legacy'
+        db.execute('UPDATE listing_status_summary SET identities_json=?', (core.dumps(summary),))
+    monkeypatch.setattr(listing, 'quote_presence', lambda *args: pytest.fail('read must not scan'))
+    view = client.get('/api/v1/data/listing-status').json()
+    assert view['summary_is_current'] is False
+    assert view['identities']['pending_listing_count'] == 0
+    assert view['identities']['unknown_count'] == 5
+    assert len(view['confirmations']) == 4
+
+
+def test_invalid_source_date_is_not_an_empty_date_for_pending(identities):
+    market, client, reference, _ = identities
+    reference['master']['600003.SH']['list_date'] = '2026-02-30'
+    assert confirmation(client, instrument_ids=['600003.SH']).status_code == 409
+    proof = listing.quote_presence(market, ['600003.SH'], market.entry)
+    manual = {'600003.SH': {'status':'pending', 'observed_business_date':market.entry, 'reason':'fixture'}}
+    row = listing.resolve(reference, market.entry, proof, confirmations=manual)['items']['600003.SH']
+    assert row['listing_status'] == 'unknown' and '格式无效' in row['reason']
 
 
 def test_quoted_stock_cannot_be_confirmed_pending_and_does_not_create_fake_date(identities):
@@ -228,7 +310,7 @@ def test_quote_presence_counts_unique_valid_ohlcv_and_zero_volume_blocks_pending
     assert confirmation(client,instrument_ids=['600003.SH']).status_code==409
 
 
-@pytest.mark.parametrize('case',['duplicate','invalid','raw_only','bad_date','missing_raw'])
+@pytest.mark.parametrize('case',['duplicate','invalid','raw_only','bad_date','missing_raw','partial_raw_schema','noncanonical_raw','noncanonical_analysis'])
 def test_any_ambiguous_or_raw_record_cannot_prove_pending(identities,case):
     market,client,reference,_=identities
     directory=core.published_dir()/'raw';path=directory/'daily.parquet';bars=pd.read_parquet(path)
@@ -236,12 +318,21 @@ def test_any_ambiguous_or_raw_record_cannot_prove_pending(identities,case):
     if case=='duplicate':bars=pd.concat([bars,pd.DataFrame([record,record])])
     elif case=='invalid':bars=pd.concat([bars,pd.DataFrame([{**record,'open':None}])])
     elif case=='bad_date':bars=pd.concat([bars,pd.DataFrame([{**record,'date':'bad-date'}])])
-    elif case=='raw_only':
+    elif case=='noncanonical_analysis':
+        bars=pd.concat([bars,pd.DataFrame([{**record,'instrument_id':' 600003.sh '}])])
+    elif case=='partial_raw_schema':
         raw=pd.read_parquet(directory/'raw-daily.parquet')
-        pd.concat([raw,pd.DataFrame([{'thscode':'600003.SH','date_ms':None}])]).to_parquet(directory/'raw-daily.parquet')
+        raw[['thscode','date_ms']].to_parquet(directory/'raw-daily.parquet')
+    elif case in ('raw_only','noncanonical_raw'):
+        raw=pd.read_parquet(directory/'raw-daily.parquet')
+        code=' 600003.sh ' if case=='noncanonical_raw' else '600003.SH'
+        pd.concat([raw,pd.DataFrame([{'thscode':code,'date_ms':None}])]).to_parquet(directory/'raw-daily.parquet')
     else:(directory/'raw-daily.parquet').unlink()
     bars.to_parquet(path)
     proof=listing.quote_presence(market,['600003.SH'],market.entry)
+    if case in ('missing_raw','partial_raw_schema'):
+        assert proof['600003.SH']['raw_observed_rows'] is None
+        assert proof['600003.SH']['observed_quote_rows'] is None
     manual={'600003.SH':{'status':'pending','observed_business_date':market.entry,'reason':'用户确认'}}
     row=listing.resolve(reference,market.entry,proof,confirmations=manual)['items']['600003.SH']
     assert row['listing_status']=='unknown' and '不能当作无报价' in row['reason']
