@@ -637,6 +637,7 @@ export default function AuctionReview({
         busy={result.loading}
         onStock={onStock}
         chartDate={chartDate}
+        publishedDates={prefetchDates}
       />
     );
   return (
