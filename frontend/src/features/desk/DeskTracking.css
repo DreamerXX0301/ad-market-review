@@ -262,3 +262,70 @@
   align-items: flex-start;
   text-align: left;
 }
+
+/* Keep action hit areas inside the visible edge, even in the two-column view. */
+:root[data-layout="desk"] .ui-track .sector-rounds {
+  container-type: inline-size;
+  scroll-padding-inline: 116px 196px;
+}
+:root[data-layout="desk"] .ui-track .sector-rounds :is(th, td) {
+  padding-inline: 9px;
+}
+:root[data-layout="desk"] .ui-track .sector-rounds :is(th, td):first-child {
+  padding-left: 15px;
+}
+:root[data-layout="desk"]
+  .ui-view.ui-track
+  .tablebox.sector-rounds
+  :is(th, td):last-child {
+  position: sticky;
+  right: 0;
+  padding-inline: 8px 12px;
+  border-left: 1px solid var(--thin);
+}
+:root[data-layout="desk"] .ui-track .sector-rounds td:last-child {
+  background: var(--surface);
+  z-index: 1;
+}
+:root[data-layout="desk"] .ui-track .sector-rounds .ui-track-actions {
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: max-content;
+  align-items: center;
+  justify-items: center;
+  gap: 4px;
+}
+:root[data-layout="desk"] .ui-track .sector-rounds .ui-track-actions button {
+  white-space: nowrap;
+}
+:root[data-layout="desk"] .ui-track .sector-rounds .s-name {
+  padding-inline: 0;
+  min-width: 84px;
+}
+:root[data-layout="desk"] .ui-track .sector-rounds .s-name b {
+  font-size: max(13px, 1em);
+  line-height: 1.45;
+}
+@container (max-width: 860px) {
+  :root[data-layout="desk"] .ui-track .sector-rounds .ui-track-actions {
+    grid-template-columns: repeat(2, max-content);
+    grid-auto-flow: row;
+    gap: 1px 5px;
+    padding-block: 4px;
+  }
+}
+@container (max-width: 490px) {
+  :root[data-layout="desk"] .ui-track .sector-rounds :is(td, th):first-child {
+    left: auto;
+    padding-left: 10px;
+  }
+  :root[data-layout="desk"]
+    .ui-view.ui-track
+    .tablebox.sector-rounds
+    :is(td, th):last-child {
+    padding-inline: 5px;
+  }
+  :root[data-layout="desk"] .ui-track .sector-rounds .ui-strategy-tag {
+    max-width: 135px;
+  }
+}

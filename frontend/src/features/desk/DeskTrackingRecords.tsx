@@ -1,5 +1,5 @@
 import OrderHead from "./OrderHead";
-import { keyAt, type Key, type Priority } from "./trackData";
+import { keyAt, orderLabel, type Key, type Priority } from "./trackData";
 import type { SortDirection } from "./tableOrder";
 import RelatedTags from "./RelatedTags";
 import { Fragment, useState, type ReactNode } from "react";
@@ -34,9 +34,29 @@ import { Sheet, usePageIndex } from "./DeskControls";
 import { stock, type TrackingModel } from "./DeskTrackingTools";
 import type { View } from "./trackData";
 
-function Asset({ row: r, open }: { row: Row; open: () => void }) {
+function Asset({
+  row: r,
+  open,
+  chartDay,
+}: {
+  row: Row;
+  open: () => void;
+  chartDay?: string;
+}) {
   return (
-    <button className="s-name" type="button" onClick={open}>
+    <button
+      className="s-name"
+      type="button"
+      title={
+        chartDay === undefined
+          ? undefined
+          : chartDay
+            ? "查看板块K线 · " + chartDay
+            : "板块来源代码或观察日待核验"
+      }
+      disabled={chartDay === ""}
+      onClick={open}
+    >
       <b>{r.name || r.topic_code || r.instrument_id}</b>
       <small className="code">
         {r.code || r.topic_code || r.instrument_id}
@@ -261,7 +281,10 @@ function FactSheet({
             <Metrics
               rows={[
                 ["触发日", r.business_date],
-                ["当日收盘", num(sector ? r.latest_price : r.observed_close)],
+                [
+                  sector ? "触发日点位" : "当日收盘",
+                  num(sector ? r.latest_price : r.observed_close),
+                ],
                 [
                   "触发日涨幅",
                   <Change value={r.today_change_pct} />,
@@ -480,19 +503,25 @@ function Rounds({
         r,
         scope ? r.strategy_id : undefined,
       );
-    } else
-      m.setChart({
-        ...r,
-        date: alerts ? r.business_date : r.valuation_date || m.date,
-      });
+    } else m.openChart(r);
   }
   const tools = (r: Row) => (
     <div className="elastic ui-track-actions">
-      <button className="link" type="button" onClick={() => reveal(r)}>
+      <button
+        className="link"
+        type="button"
+        disabled={!isStock && !r.round_id}
+        onClick={() => reveal(r)}
+      >
         {alerts ? "触发依据" : "轮次详情"}
       </button>
       {!isStock ? (
-        <button className="link" type="button" onClick={() => m.setMembers(r)}>
+        <button
+          className="link"
+          type="button"
+          disabled={!m.canViewMembers(r)}
+          onClick={() => m.setMembers(r)}
+        >
           成员
         </button>
       ) : (
@@ -511,6 +540,7 @@ function Rounds({
             className="icon small"
             title="本轮规则"
             aria-label={"本轮规则 " + r.name}
+            disabled={!isStock && (!r.round_id || !list(m.fields.data).length)}
             onClick={() => m.setPolicy(r)}
           >
             <Settings2 size={15} />
@@ -520,6 +550,7 @@ function Rounds({
             className="icon small"
             title="手动移出"
             aria-label={"手动移出 " + r.name}
+            disabled={!isStock && (!r.round_id || !!m.busy)}
             onClick={() => {
               m.setRemove(r);
               m.setRemoveError("");
@@ -540,6 +571,7 @@ function Rounds({
   );
   return (
     <DataRows<Row>
+      classes={isStock ? undefined : "table-pinned sector-rounds"}
       caption={alerts ? "触发提醒" : ended ? "结束轮次" : "跟踪轮次"}
       related={
         day
@@ -570,13 +602,7 @@ function Rounds({
         isStock ? "股票" : "板块",
         alerts ? "触发日" : "入池日期 / 策略",
         alerts ? "触发日涨幅" : ended ? "结束日涨幅" : "当日涨幅",
-        alerts
-          ? "触发日收盘"
-          : ended
-            ? "结束时收盘"
-            : isStock
-              ? "最新收盘"
-              : "最新点位",
+        orderLabel("price", grid, !isStock),
         isStock ? "事件日收盘" : "入池点位",
         ...(alerts ? ["策略与条件"] : ["跟踪涨幅", "进度", "当前状态"]),
         "操作",
@@ -591,7 +617,11 @@ function Rounds({
           : "";
         return [
           <Strip>
-            <Asset row={r} open={() => chart(r, sorted)} />
+            <Asset
+              row={r}
+              chartDay={isStock ? undefined : m.chartDay(r)}
+              open={() => chart(r, sorted)}
+            />
             {isStock ? (
               <HotBrowseBadge row={r} />
             ) : (

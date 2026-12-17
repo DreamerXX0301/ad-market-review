@@ -1,201 +1,269 @@
 import assert from "node:assert/strict";
 import fs from "node:fs/promises";
 import ts from "typescript";
+import { jsx, jsxs, Fragment } from "react/jsx-runtime";
+import { loadStudio } from "../features/desk/studioTestUtils.mjs";
 
-const encode = (source) =>
-  "data:text/javascript;base64," + Buffer.from(source).toString("base64");
-const compile = (source) =>
-  ts.transpileModule(source, {
-    compilerOptions: {
-      target: ts.ScriptTarget.ES2022,
-      module: ts.ModuleKind.ES2022,
-    },
-  }).outputText;
-const { candleChartEndpoint, initialChartResponse } = await import(
-  encode(
-    compile(
-      await fs.readFile(new URL("./chartEndpoint.ts", import.meta.url), "utf8"),
-    ),
-  )
+const { candleChartEndpoint } = await loadStudio(
+  "../../components/chartEndpoint.ts",
 );
-const endpoint = "/market/sector-chart?topic_code=881001.TI&date=2026-10-27";
-const first = {
-  instrument: { instrument_id: "881001.TI" },
-  period: "D",
-  as_of: "2026-10-27",
+const sector = await loadStudio("../market/sectorChartPresentation.ts");
+const code = "881001.TI",
+  day = "2026-10-27";
+const response = (period, asOf = day, symbol = code, close = 101) => ({
+  instrument: { instrument_id: symbol, kind: "index" },
+  topic_code: symbol,
+  period,
+  as_of: asOf,
   snapshot_id: "market-one",
   price_basis: "none",
+  price_unit: "点",
   available: true,
-  bars: [{ date: "2026-10-27", close: 101 }],
-};
-const initial = { endpoint, data: first };
-assert.equal(
-  initialChartResponse(initial, endpoint, "881001.TI", "2026-10-27", "D"),
-  first,
-);
-for (const changed of [
-  { endpoint: endpoint + "&other=1" },
-  { data: { ...first, as_of: "2026-10-26" } },
-  { data: { ...first, instrument: { instrument_id: "881002.TI" } } },
-  { data: { ...first, period: "W" } },
-  { data: { ...first, price_basis: "forward_event_affine" } },
-  { data: { ...first, snapshot_id: null } },
-  { data: { ...first, available: false, bars: [] } },
-])
-  assert.equal(
-    initialChartResponse(
-      { ...initial, ...changed },
-      endpoint,
-      "881001.TI",
-      "2026-10-27",
-      "D",
-    ),
-    null,
-  );
-assert.equal(
-  initialChartResponse(initial, endpoint, "881001.TI", "2026-10-27", "W"),
-  null,
-);
+  bars: [{ date: asOf, open: close, high: close, low: close, close }],
+});
 
-// Exercise the actual chart's initial-read lifecycle, without loading ECharts.
-const source = await fs.readFile(
-  new URL("./Charts.tsx", import.meta.url),
-  "utf8",
+// Exercise the dialog and the chart's actual read statements without mounting
+// ECharts. A controlled read must never initiate its own fallback request.
+async function component(file, name) {
+  const source = await fs.readFile(new URL(file, import.meta.url), "utf8");
+  return ts
+    .createSourceFile(
+      file,
+      source,
+      ts.ScriptTarget.Latest,
+      true,
+      ts.ScriptKind.TSX,
+    )
+    .statements.find(
+      (node) => ts.isFunctionDeclaration(node) && node.name?.text === name,
+    );
+}
+const dialog = await component(
+  "../features/market/SectorChartDialog.tsx",
+  "SectorChartDialog",
 );
-const ast = ts.createSourceFile(
-  "Charts.tsx",
-  source,
-  ts.ScriptTarget.Latest,
-  true,
-  ts.ScriptKind.TSX,
+const view = await component(
+  "../features/market/SectorChartDialog.tsx",
+  "SectorChartView",
 );
-const component = ast.statements.find(
-  (node) => ts.isFunctionDeclaration(node) && node.name?.text === "CandleChart",
-);
-const statements = [...component.body.statements];
+const candle = await component("Charts.tsx", "CandleChart");
+const statements = [...candle.body.statements];
 const start = statements.findIndex((node) =>
-  node.getText(ast).startsWith("const [initialRequestPath]"),
+  node.getText().startsWith("const ownRead ="),
 );
 const end = statements.findIndex(
-  (node, i) => i > start && node.getText(ast).startsWith("const data ="),
+  (node, i) => i > start && node.getText().startsWith("const data ="),
 );
 assert.ok(start > 0 && end > start);
-const code = compile(
+const compile = (source) =>
+  ts
+    .transpileModule(source, {
+      fileName: "test.tsx",
+      compilerOptions: {
+        target: ts.ScriptTarget.ES2022,
+        module: ts.ModuleKind.ESNext,
+        jsx: ts.JsxEmit.ReactJSX,
+      },
+    })
+    .outputText.replace(/^import .*jsx-runtime.*$/gm, "");
+const dialogCode = compile(
+  dialog.getText().replace("export default ", "") + "\n" + view.getText(),
+);
+const chartCode = compile(
   statements
     .slice(start, end + 1)
-    .map((node) => node.getText(ast))
+    .map((node) => node.getText())
     .join("\n"),
 );
-function reader() {
-  const state = [],
-    effects = [],
-    requests = [];
-  let cursor = 0,
-    pending = [],
-    previous;
-  const scope = {
-    initialChart: initial,
-    dataEndpoint: endpoint,
-    instrumentId: "881001.TI",
-    asOf: "2026-10-27",
-    period: "D",
-    frozenMode: false,
-    frozenChartsByPeriod: {},
-    chartRequestPath: "",
-    initialChartResponse,
-    useState(value) {
-      const i = cursor++;
-      if (!(i in state))
-        state[i] = typeof value === "function" ? value() : value;
-      return [
-        state[i],
-        (next) => {
-          state[i] = next;
-        },
-      ];
-    },
-    useEffect(fn, deps) {
-      const i = cursor++;
-      if (!effects[i] || deps.some((value, n) => value !== effects[i][n]))
-        pending.push(() => {
-          effects[i] = deps;
-          fn();
-        });
-    },
-    useApi(path) {
-      if (path !== previous) {
-        if (path) requests.push(path);
-        previous = path;
-      }
-      return { data: path ? { fresh: true, period: scope.period } : null };
-    },
-  };
-  function render(changes = {}) {
-    Object.assign(scope, changes);
-    cursor = 0;
-    scope.chartRequestPath = scope.frozenMode
+const run = (body, scope) =>
+  Function(...Object.keys(scope), body)(...Object.values(scope));
+function find(node, type) {
+  if (Array.isArray(node)) return node.map((v) => find(v, type)).find(Boolean);
+  if (!node?.props) return;
+  return node.type === type
+    ? node.props
+    : find(node.props.children, type) || find(node.props.actions, type);
+}
+const requests = [],
+  state = [];
+let cursor,
+  previous,
+  payload,
+  reading = false,
+  failure = "",
+  refreshed = false;
+const reload = () => {
+  refreshed = true;
+};
+const context = {
+  ...sector,
+  _jsx: jsx,
+  _jsxs: jsxs,
+  _Fragment: Fragment,
+  createPortal: (node) => node,
+  document: { body: {} },
+  inDesk: () => true,
+  usePageActive: () => true,
+  useContext: () => [day],
+  ChartMarketDatesContext: {},
+  hosted: false,
+  useEffect: () => {},
+  useMemo: (fn) => fn(),
+  useRef: (current) => ({ current }),
+  useState(value) {
+    const i = cursor++;
+    if (!(i in state)) state[i] = value;
+    return [
+      state[i],
+      (next) => {
+        state[i] = next;
+      },
+    ];
+  },
+  useApi(path) {
+    if (!path) return { data: null };
+    if (path !== previous || refreshed) requests.push(path);
+    previous = path;
+    refreshed = false;
+    return { data: payload, loading: reading, error: failure, reload };
+  },
+};
+for (const key of [
+  "Modal",
+  "CandleChart",
+  "MarketDatePicker",
+  "Fullscreen",
+  "Shrink",
+  "RefreshCw",
+  "Badge",
+  "ErrorBox",
+  "Empty",
+  "Loading",
+  "Warning",
+  "Spinner",
+])
+  context[key] = key;
+const renderDialog = run(dialogCode + "\nreturn SectorChartDialog;", context);
+let entryKey;
+function render(data, symbol = code, date = day) {
+  cursor = 0;
+  payload = data;
+  const entry = renderDialog({
+    topic: { name: "测试板块", topicCode: symbol },
+    date,
+    onClose: () => {},
+  });
+  if (entryKey !== entry.key) state.length = 0;
+  entryKey = entry.key;
+  return entry.type(entry.props);
+}
+const ownReads = [];
+function read(props, frozenChartsByPeriod) {
+  const period = props.controlledPeriod || "D";
+  const frozenMode = !!frozenChartsByPeriod;
+  return run(chartCode + "\nreturn data;", {
+    sectorRead: props.sectorRead,
+    chartRequestPath: frozenMode
       ? null
       : candleChartEndpoint({
-          ...scope,
+          ...props,
+          period,
           priceBasis: "none",
           indicatorContinuity: "quotes",
-        });
-    const data = Function(
-      ...Object.keys(scope),
-      code + "\nreturn data;",
-    )(...Object.values(scope));
-    const work = pending;
-    pending = [];
-    work.forEach((fn) => fn());
-    return data;
-  }
-  return { render, requests };
+        }),
+    period,
+    frozenMode,
+    frozenChartsByPeriod,
+    useApi(path) {
+      if (path) ownReads.push(path);
+      return { data: path ? "ordinary chart" : null };
+    },
+  });
 }
-const view = reader();
-assert.equal(view.render(), first);
+let chart = find(render(response("D")), "CandleChart");
+assert.equal(read(chart), payload);
+assert.deepEqual(requests, [sector.sectorChartRequest(code, day, "D")]);
+for (const p of ["W", "M", "D"]) {
+  chart.onPeriodChange(p);
+  const stale = render(payload);
+  assert.equal(
+    find(stale, "CandleChart"),
+    undefined,
+    "a prior period cannot satisfy the current period",
+  );
+  assert.ok(find(stale, "ErrorBox"));
+  chart = find(render(response(p)), "CandleChart");
+  assert.equal(read(chart), payload);
+  assert.equal(requests.at(-1), sector.sectorChartRequest(code, day, p));
+}
+assert.equal(requests.length, 4);
+chart.sectorRead.reload();
+reading = true;
+assert.equal(
+  read(find(render(payload), "CandleChart")),
+  null,
+  "a refresh cannot keep old prices in the inspector",
+);
+reading = false;
+chart = find(render(response("D", day, code, 102)), "CandleChart");
+assert.equal(read(chart).bars[0].close, 102);
+assert.equal(requests.length, 5);
+failure = "缓存读取失败";
+const error = render(payload);
+assert.equal(find(error, "CandleChart"), undefined);
+assert.equal(find(error, "ErrorBox").retry, reload);
+failure = "";
+const other = "881002.TI";
+assert.equal(find(render(payload, other), "CandleChart"), undefined);
+const replacement = render(response("D", day, other), other);
+assert.equal(read(find(replacement, "CandleChart")).topic_code, other);
+const prior = "2026-10-26";
+find(replacement, "MarketDatePicker").onChange(prior);
+assert.equal(find(render(payload, other), "CandleChart"), undefined);
+assert.equal(
+  read(find(render(response("D", prior, other), other), "CandleChart")).as_of,
+  prior,
+);
+assert.equal(requests.at(-1), sector.sectorChartRequest(other, prior, "D"));
+assert.equal(
+  find(
+    render({ ...payload, available: false, bars: [] }, other),
+    "CandleChart",
+  ),
+  undefined,
+);
+const priorChart = find(
+  render(response("D", prior, other), other),
+  "CandleChart",
+);
+priorChart.onPeriodChange("M");
+const reopened = find(render(response("D"), code), "CandleChart");
+assert.equal(reopened.asOf, day);
+assert.equal(reopened.controlledPeriod, "D");
+assert.equal(read(reopened), payload);
+assert.equal(find(render(payload, code, prior), "CandleChart"), undefined);
+assert.equal(
+  find(render(response("D", prior), code, prior), "CandleChart").asOf,
+  prior,
+);
+const frozen = { immutable: true };
+assert.equal(read({ instrumentId: code }, { D: frozen }), frozen);
 assert.deepEqual(
-  view.requests,
+  ownReads,
   [],
-  "a verified first D response never starts a duplicate GET",
+  "no duplicate chart GET, stock fallback, or frozen network read",
 );
-const refreshed = { ...first, bars: [{ date: first.as_of, close: 102 }] };
-assert.equal(
-  view.render({ initialChart: { endpoint, data: refreshed } }),
-  refreshed,
-  "the owner's explicit refresh updates the first D view",
-);
-assert.deepEqual(view.render({ period: "W" }), { fresh: true, period: "W" });
-assert.deepEqual(view.render({ period: "D" }), { fresh: true, period: "D" });
-assert.equal(
-  view.requests.length,
-  2,
-  "W and return-to-D each read their own current payload",
-);
-assert.match(view.requests[0], /period=W/);
-assert.match(view.requests[1], /period=D/);
-const wrong = reader();
-assert.equal(
-  wrong.render({
-    initialChart: { endpoint, data: { ...first, as_of: "2026-10-26" } },
-  }).fresh,
-  true,
-);
-assert.equal(
-  wrong.requests.length,
-  1,
-  "wrong-day data cannot suppress the actual read",
-);
-const frozen = reader();
-const frozenData = { immutable: true };
-assert.equal(
-  frozen.render({ frozenMode: true, frozenChartsByPeriod: { D: frozenData } }),
-  frozenData,
-);
-assert.deepEqual(
-  frozen.requests,
-  [],
-  "frozen research charts retain their independent no-fetch contract",
-);
+assert.equal(read({ instrumentId: "stock-test" }), "ordinary chart");
+assert.match(ownReads[0], /^\/instruments\/stock-test\/chart\?/);
+assert.ok(ownReads[0].includes("indicator_continuity=quotes"));
+const sectorUrl = candleChartEndpoint({
+  instrumentId: code,
+  dataEndpoint: sector.sectorChartRequest(code, day),
+  period: "M",
+  priceBasis: "forward",
+  indicatorContinuity: "quotes",
+});
+assert.equal(sectorUrl, sector.sectorChartRequest(code, day, "M"));
 console.log(
-  "sector initial D reuse: identity, unknowns, owner refresh, W→D fresh reads and frozen isolation passed",
+  "sector read ownership, refresh, period, symbol, day and frozen isolation passed",
 );

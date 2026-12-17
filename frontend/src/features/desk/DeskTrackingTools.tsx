@@ -303,7 +303,8 @@ export function TrackFilters({ model: m, close }: Props) {
       )}
       <div role="status" className="sub">
         {stage === "stocks" ? m.rows.length + " 轮" : m.rows.length + " 条"} ·
-        入池当日为第 0 日，停牌按市场交易日计时。
+        入池当日为第 0 日，
+        {isStock ? "停牌按市场交易日计时。" : "按市场交易日计时。"}
       </div>
     </Drawer>
   );
@@ -514,7 +515,7 @@ export function TrackScope({
               : "默认政策用于该策略之后新入池的板块。"
             : "只修改指定轮次。入池基准、当时策略和历史提醒保留。"}
       </Note>
-      {fields.error && (
+      {!members && fields.error && (
         <ErrorBox message={fields.error} retry={fields.reload} />
       )}
       {!defaults && !active && !members ? (
@@ -572,7 +573,11 @@ export function TrackScope({
                   type="button"
                   className="link"
                   onClick={() => open(r)}
-                  disabled={!members && !list(fields.data).length}
+                  disabled={
+                    members && !isStock
+                      ? !m.canViewMembers(r)
+                      : !list(fields.data).length
+                  }
                 >
                   {members
                     ? "查看成员"
@@ -591,13 +596,14 @@ export function TrackScope({
 export function HistoryTools({ model: m, close }: Props) {
   return (
     <Sheet
-      title="结束记录与解除忽略"
+      title={stock(m) ? "结束记录与解除忽略" : "板块结束记录"}
       close={close}
       classes="ui-track"
       wide={false}
     >
       <Note>
-        到期或满足提前结束条件后，保留结束时的行情、跟踪状态与核对依据。结束记录不代表已卖出。
+        到期或满足提前结束条件后，保留结束时的行情、跟踪状态与核对依据。
+        {stock(m) && "结束记录不代表已卖出。"}
       </Note>
       {stock(m) ? (
         <>

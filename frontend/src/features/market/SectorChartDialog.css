@@ -1,0 +1,377 @@
+/* The tracking route can open this dialog before the market page loads. */
+.modal:has(> .sector-chart-view) {
+  width: min(1280px, calc(100vw - 32px));
+}
+.sector-chart-view {
+  gap: 12px;
+  padding: 16px;
+}
+.sector-chart-view .sector-chart-context,
+.sector-chart-view .sector-chart-context > div,
+.sector-chart-task-heading,
+.sector-chart-task-heading strong {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+}
+.sector-chart-view .sector-chart-context,
+.sector-chart-task-heading {
+  justify-content: space-between;
+}
+.sector-chart-view .sector-chart-context,
+.sector-chart-view .sector-chart-scope,
+.sector-chart-task {
+  color: var(--workbench-type-muted, var(--muted));
+  font-size: var(--workbench-type-label, 12px);
+  line-height: 1.7;
+}
+.sector-chart-task {
+  padding: 12px 14px;
+  background: var(--surface2);
+  border: 1px solid var(--border-soft);
+  border-radius: 8px;
+}
+.sector-chart-task-heading strong {
+  color: var(--text);
+  font-size: 13px;
+  font-weight: 500;
+}
+.sector-chart-task p {
+  margin: 8px 0 0;
+}
+.sector-chart-task details {
+  margin-top: 8px;
+}
+.sector-chart-task summary {
+  cursor: pointer;
+}
+.sector-chart-task ol {
+  max-height: 180px;
+  overflow-y: auto;
+  padding-left: 20px;
+}
+.sector-chart-task li > span:first-child {
+  color: var(--subtle);
+  margin-right: 12px;
+}
+.sector-chart-meter {
+  height: 6px;
+  margin-top: 10px;
+  border-radius: 6px;
+  overflow: hidden;
+  background: var(--border-soft);
+}
+.sector-chart-meter > i {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: var(--blue);
+  transition: width 180ms ease;
+}
+.sector-chart-meter.indeterminate > i {
+  width: 35%;
+  opacity: 0.45;
+}
+.sector-chart-empty {
+  display: flex;
+  align-items: center;
+  flex-direction: column;
+  padding: 12px 0 28px;
+}
+
+:root[data-layout="desk"] .sector-chart-layer > .modal-backdrop {
+  padding: 10px;
+}
+:root[data-layout="desk"] .sector-chart-layer > .modal-backdrop > .modal {
+  width: calc(100vw - 20px);
+  height: calc(100dvh - 20px);
+  max-height: none;
+}
+.sector-chart-layer .modal-title-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+}
+.sector-chart-layer
+  .modal-title
+  .date-picker.is-compact
+  > .date-picker-trigger {
+  font-size: 13px;
+  min-height: 28px;
+}
+.sector-chart-layer .sector-chart-view {
+  flex: 1 1 0;
+  min-height: 0;
+  overflow: auto;
+  scrollbar-gutter: auto;
+  overscroll-behavior: contain;
+}
+.sector-chart-view > :not(.studio) {
+  flex-shrink: 0;
+}
+.sector-chart-view .sector-chart-context > div {
+  flex: 1;
+  min-width: 0;
+}
+.sector-chart-view .sector-chart-context > button {
+  flex-shrink: 0;
+  align-self: center;
+}
+:root[data-layout="desk"]
+  .sector-chart-layer
+  .sector-chart-view
+  > .studio[data-desk-tool] {
+  padding: 0;
+  min-height: 480px;
+  box-shadow: none;
+}
+.sector-chart-layer .studio .desk-canvas-tools > button {
+  flex: none;
+  min-height: 34px;
+  border: 1px solid transparent;
+  padding-inline: 9px;
+  gap: 6px;
+}
+.sector-chart-layer .studio .desk-canvas-tools > button[aria-expanded="true"],
+.sector-chart-layer .studio .desk-canvas-tools > button[aria-pressed="true"] {
+  background: var(--sun-soft);
+  border-color: var(--sun-border);
+  color: var(--sun-ink);
+}
+.sector-chart-layer .studio .desk-canvas-tools .desk-layer-count {
+  font-size: 12px;
+  border-radius: 5px;
+  background: var(--surface3);
+  padding: 1px 5px;
+  font-variant-numeric: tabular-nums;
+}
+.sector-chart-layer .studio .studio-pills {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 7px;
+}
+.sector-chart-layer .studio .studio-pills:has([data-ma-window]) {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+.sector-chart-layer .studio .studio-pills button {
+  justify-content: center;
+  gap: 5px;
+  border-radius: 8px;
+  padding: 7px 5px;
+  line-height: 1.4;
+  min-width: 0;
+  font-size: 13px;
+}
+.sector-chart-layer .studio .studio-pills button[aria-pressed="true"] {
+  color: var(--sun-ink);
+  border-color: var(--sun-border);
+  background: var(--sun-soft);
+}
+.sector-chart-layer .studio .studio-pills button:hover:enabled {
+  border-color: var(--sun);
+}
+.sector-chart-layer .studio .studio-switch,
+.sector-chart-layer .studio .desk-chart-layer {
+  white-space: normal;
+  line-height: 1.5;
+}
+.sector-chart-layer .studio .studio-switch:not(:disabled):hover {
+  background: var(--surface2);
+}
+.sector-chart-layer .studio .desk-range-dates .date-picker-trigger {
+  gap: 3px;
+  padding-inline: 5px;
+  font-size: 12px;
+  height: 34px;
+}
+.sector-chart-layer .studio .desk-range-dates .date-picker {
+  width: 100%;
+}
+.sector-chart-layer .studio .desk-range-dates .date-picker-trigger > svg {
+  flex: none;
+}
+.sector-chart-layer .studio .desk-range-panel dd {
+  overflow-wrap: anywhere;
+}
+.sector-chart-layer .studio .entry-chart-controls {
+  overflow-wrap: anywhere;
+}
+.sector-chart-layer .studio .desk-tool-heading .icon-btn {
+  flex-shrink: 0;
+  height: 32px;
+  width: 32px;
+}
+.sector-chart-layer .studio .desk-canvas-tools button:focus-visible {
+  outline-offset: -2px;
+}
+:root[data-layout="desk"]
+  .sector-chart-layer[data-expanded="true"]
+  > .modal-backdrop:has(> .modal > .sector-chart-view) {
+  padding: 0;
+}
+:root[data-layout="desk"]
+  .sector-chart-layer[data-expanded="true"]
+  > .modal-backdrop
+  > .modal.wide {
+  width: 100vw;
+  height: 100dvh;
+  max-width: none;
+  border-radius: 0;
+  border: none;
+}
+.sector-chart-layer[data-expanded="true"] .sector-chart-context {
+  display: none;
+}
+/* Keep the price strip and the right edge of the plot out from under the
+   inspector. At phone widths only the active sheet should receive focus. */
+@media (min-width: 680px) and (max-width: 920px) {
+  .sector-chart-layer .studio:not([data-desk-tool="chart"]) {
+    --inspector: clamp(300px, 38vw, 332px);
+  }
+  .sector-chart-layer .studio > .entry-chart-controls {
+    grid-area: inspector;
+    width: 100%;
+    box-shadow: none;
+  }
+}
+@media (max-width: 679px) {
+  .sector-chart-layer .studio > .entry-chart-controls {
+    width: 100%;
+    border-left: 0;
+    box-shadow: none;
+  }
+  .sector-chart-layer .studio:not([data-desk-tool="chart"]) > .studio-stage {
+    visibility: hidden;
+  }
+}
+@media (max-width: 720px) {
+  :root[data-layout="desk"] .sector-chart-layer > .modal-backdrop {
+    padding: 0;
+  }
+  :root[data-layout="desk"] .sector-chart-layer > .modal-backdrop > .modal {
+    width: 100vw;
+    height: 100dvh;
+    border: 0;
+    border-radius: 0;
+  }
+  .sector-chart-layer .modal-title > .modal-title-actions {
+    margin-inline: auto 0;
+    flex: none;
+  }
+  .sector-chart-layer .modal-title .icon-btn {
+    width: 30px;
+    height: 32px;
+    flex-shrink: 0;
+  }
+  .sector-chart-layer .studio .desk-canvas-tools {
+    display: grid;
+    grid-template-columns: repeat(7, minmax(0, 1fr));
+    gap: 3px;
+    width: 100%;
+    overflow: visible;
+  }
+  .sector-chart-layer .studio .desk-canvas-tools > button {
+    flex-direction: column;
+    gap: 3px;
+    font-size: 12px;
+    line-height: 1.3;
+    padding: 4px 0;
+    min-width: 0;
+    min-height: 44px;
+  }
+  .sector-chart-layer .studio .desk-layer-count {
+    display: none;
+  }
+  .sector-chart-layer .studio .desk-canvas-basis {
+    justify-content: space-between;
+  }
+  .sector-chart-layer .studio .desk-canvas-basis .chart-toolbar-group {
+    gap: 5px;
+  }
+  .sector-chart-layer .studio .desk-canvas-basis .chart-index-basis {
+    font-size: 11px;
+  }
+  .sector-chart-layer
+    .studio
+    .desk-canvas-tools
+    > button[data-control="range"][aria-pressed="true"] {
+    white-space: normal;
+    font-size: 11px;
+    line-height: 1.1;
+  }
+  .sector-chart-layer .studio .desk-tool-heading .icon-btn {
+    width: 36px;
+    height: 36px;
+  }
+}
+@media (max-width: 540px) {
+  :root[data-layout="desk"]
+    .sector-chart-layer
+    > .modal-backdrop
+    > .modal
+    > .modal-title {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto auto;
+    gap: 3px 7px;
+    padding: 4px 8px;
+    min-height: 42px;
+  }
+  .sector-chart-layer .modal.wide > .modal-title > .modal-title-actions {
+    display: contents;
+  }
+  .sector-chart-layer .modal-title :is(.market-date-picker, .segmented) {
+    grid-column: 1 / -1;
+    grid-row: 2;
+    justify-self: center;
+  }
+  .sector-chart-layer .modal-title .segmented {
+    grid-row: 3;
+  }
+  .sector-chart-layer .modal-title .market-date-step {
+    display: inline-flex;
+    justify-content: center;
+    align-items: center;
+    width: 36px;
+    height: 28px;
+  }
+  .sector-chart-layer .modal-title .market-date-picker {
+    width: 100%;
+    justify-content: space-between;
+  }
+  .sector-chart-layer .modal-title .date-picker {
+    flex: 1;
+  }
+  .sector-chart-layer .modal-title .date-picker-trigger > span {
+    text-align: center;
+  }
+  .sector-chart-layer .studio .desk-canvas-bar {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-areas: "basis" "tools";
+    padding: 4px 6px;
+  }
+  .sector-chart-layer .studio .studio-zoom {
+    display: none;
+  }
+  .sector-chart-layer .studio .desk-canvas-basis .segmented button {
+    min-width: 36px;
+    padding-inline: 5px;
+    min-height: 29px;
+  }
+}
+@media (max-width: 380px) {
+  .sector-chart-layer
+    .studio
+    .desk-canvas-tools:has([data-control="range"][aria-pressed="true"]) {
+    grid-template-columns: repeat(6, minmax(0, 1fr)) 54px;
+  }
+  .sector-chart-layer .studio .studio-pane-legend {
+    white-space: nowrap;
+    max-width: calc(100% - 14px);
+    overflow: hidden;
+    gap: 5px;
+  }
+}

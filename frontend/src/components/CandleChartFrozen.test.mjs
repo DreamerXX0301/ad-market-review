@@ -5,6 +5,7 @@ import ts from "typescript";
 import React from "react";
 import { jsx, jsxs } from "react/jsx-runtime";
 import { renderToStaticMarkup } from "react-dom/server";
+import { loadStudio } from "../features/desk/studioTestUtils.mjs";
 const encode = (source) =>
   "data:text/javascript;base64," + Buffer.from(source).toString("base64");
 async function helperUrl(name) {
@@ -37,8 +38,8 @@ const { annotationColors, lineLabel, savedLineSettings, levelOriginLabel } =
 const lineLabels = await helper("./chartLineLabelLayout.ts");
 const { chartHoverSummaryHeight, chartPaneLayout, chartTextSizes } =
   await helper("./chartPaneLayout.ts");
-const { candleChartEndpoint, initialChartResponse } =
-  await helper("./chartEndpoint.ts");
+const { candleChartEndpoint } = await helper("./chartEndpoint.ts");
+const { LIMIT_DOWN_REFERENCE_LABEL } = await loadStudio("../../components/CandleLimitEvents.tsx");
 const { candleExtremeChange } = await helper("./candleExtremeChange.ts");
 const { chartSessionDistance } = await helper("./chartSessionDistance.ts");
 const { chartPriceBasis } = await helper("./chartPriceBasis.ts");
@@ -122,7 +123,7 @@ const scopeValues = {
   chartPaneLayout,
   chartTextSizes,
   candleChartEndpoint,
-  initialChartResponse,
+  LIMIT_DOWN_REFERENCE_LABEL,
   candleExtremeChange,
   useChartPreferences: () => ({
     preferences: settings,

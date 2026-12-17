@@ -208,7 +208,8 @@ import {
 import type { ChartPanel } from "./chartPreferences";
 import { useChartPreferences } from "./useChartPreferences";
 import { projectEventBaseline } from "./chartDisplay";
-import { candleChartEndpoint, initialChartResponse } from "./chartEndpoint";
+import { candleChartEndpoint } from "./chartEndpoint";
+import SectorChartCoverage from "../features/market/SectorChartCoverage";
 import {
   chartIndicatorAvailability,
   chartIndicatorLabel,
@@ -261,7 +262,7 @@ export function CandleChart({
   historicalChecks,
   historicalChecksReason,
   dataEndpoint,
-  initialChart,
+  sectorRead,
   showStockSummary = true,
   showDataNotes = true,
   frozenChartsByPeriod,
@@ -294,7 +295,10 @@ export function CandleChart({
   historicalChecks?: unknown;
   historicalChecksReason?: string;
   dataEndpoint?: string;
-  initialChart?: { endpoint: string; data: Row };
+  sectorRead?: Pick<
+    ReturnType<typeof useApi<Row>>,
+    "data" | "loading" | "error" | "reload"
+  >;
   showStockSummary?: boolean;
   showDataNotes?: boolean;
   frozenChartsByPeriod?: Partial<Record<ChartPeriod, Row>>;
@@ -598,29 +602,11 @@ export function CandleChart({
       });
   const entryCanvasKey =
     chartRequestPath || `frozen|${instrumentId}|${asOf || ""}|${period}`;
-  const [initialRequestPath] = useState(() => chartRequestPath);
-  const [initialRequestActive, setInitialRequestActive] = useState(true);
-  useEffect(() => {
-    if (chartRequestPath !== initialRequestPath) setInitialRequestActive(false);
-  }, [chartRequestPath, initialRequestPath]);
-  // Once controls select another request, returning to D performs a fresh GET.
-  // The owner may refresh its initial response while that first D view is open.
-  const initialData =
-    !frozenMode &&
-    initialRequestActive &&
-    chartRequestPath === initialRequestPath
-      ? initialChartResponse(
-          initialChart,
-          dataEndpoint,
-          instrumentId,
-          asOf,
-          period,
-        )
-      : null;
-  const result = useApi<Row>(initialData ? null : chartRequestPath);
-  const data = frozenMode
-    ? frozenChartsByPeriod[period] || null
-    : initialData || result.data;
+  // SectorChartDialog owns its selected period, refresh and cache status.
+  // A supplied read must never fall through to a second chart or stock GET.
+  const ownRead = useApi<Row>(sectorRead ? null : chartRequestPath);
+  const result = sectorRead ?? ownRead;
+  const data = frozenMode ? frozenChartsByPeriod[period] || null : result.data;
   const completedBars = useMemo<Row[]>(() => data?.bars || [], [data]);
   const provisional = useMemo(
     () => (frozenMode ? null : chartProvisionalIndicators(data)),
@@ -665,7 +651,10 @@ export function CandleChart({
     () => chartAutomaticTrendlines(data, instrumentId, period, asOf),
     [data, instrumentId, period, asOf],
   );
-  useEffect(() => setOldTrendOverrides(new Map()), [automaticTrendlines]);
+  useEffect(() => {
+    setOldTrendOverrides(new Map());
+    if (dataEndpoint) setSelectedTrendEvent(null);
+  }, [automaticTrendlines, dataEndpoint]);
   const oldTrendVisible = (index: number) =>
     oldTrendOverrides.get(index) ??
     (selectedTrendEvent === index || showAllTrendHistory);
@@ -870,6 +859,7 @@ export function CandleChart({
   const rangePreview = useRef<HTMLDivElement>(null);
   const rangeButton = useRef<HTMLButtonElement>(null);
   const cancelMeasurement = () => {
+    if (dataEndpoint && deskTools) studioController.current?.unpin();
     setMeasurement(null);
     setDeskView((view) => (view === "range" ? null : view));
   };
@@ -925,12 +915,12 @@ export function CandleChart({
   );
   const measurementDates = useMemo(
     () =>
-      deskView === "range"
+      deskView === "range" || (deskTools && dataEndpoint)
         ? completedBars
             .filter((bar) => rangeEndpoint(bar, period))
             .map((bar) => bar.date)
         : [],
-    [deskView, completedBars, period],
+    [deskView, deskTools, dataEndpoint, completedBars, period],
   );
   const entryWindow = useMemo(
     () => singlePageDefaultWindow(period, completedBars, data),
@@ -1374,7 +1364,10 @@ export function CandleChart({
       );
   const waves = data?.waves;
   const waveAsOf = data?.as_of || asOf || last?.date || "";
-  const inspectWaves = showWaves || (deskTools && deskView === "wave");
+  const inspectWaves =
+    showWaves ||
+    (deskTools &&
+      (deskView === "wave" || (!!dataEndpoint && deskView === "layers")));
   const patterns = useMemo(
     () =>
       inspectWaves && waveMode !== "turning"
@@ -1435,6 +1428,9 @@ export function CandleChart({
     () => [...marksByBar.values()].flat(),
     [marksByBar],
   );
+  const waveAvailable =
+    !dataEndpoint ||
+    (waveMode === "turning" ? !!turns.length : !!selectedPatterns.length);
   const deskLayers: DeskChartLayer[] = deskTools
     ? [
         ...(boardEventRows.length
@@ -1450,7 +1446,7 @@ export function CandleChart({
               },
             ]
           : []),
-        ...(waves
+        ...(waves && waveAvailable
           ? [
               {
                 id: "wave",
@@ -1468,7 +1464,7 @@ export function CandleChart({
         ...automaticTrendlines.lines.map((line) => ({
           id: line.id,
           name: line.label,
-          detail: `${num(line.endPrice)} · ${line.endDate}`,
+          detail: `${num(line.endPrice)}${dataEndpoint ? " 点" : ""} · ${line.endDate}`,
           color: trendColor(line.kind),
           visible:
             showAutomaticTrendlines &&
@@ -1489,6 +1485,19 @@ export function CandleChart({
           setVisible: (value: boolean) =>
             setDeskTrendItem(zone.id, "zones", value),
         })),
+        ...(dataEndpoint && automaticTrendlines.events.length
+          ? [
+              {
+                id: "trend-markers",
+                name: "穿线记录",
+                detail: `${automaticTrendlines.events.length} 条 · 原位标记及所选旧线`,
+                color: palette.waveTurning,
+                visible: showAutomaticTrendlines && trendLayers.events,
+                setVisible: (on: boolean) =>
+                  setDeskTrendItem("trend-markers", "events", on),
+              },
+            ]
+          : []),
         ...automaticTrendlines.events.map((event, index) => ({
           id: `trend-event:${index}`,
           name: `旧线 · ${event.date}`,
@@ -1518,9 +1527,13 @@ export function CandleChart({
     : [];
   function setDeskTrendItem(
     id: string,
-    group: "main" | "near" | "zones",
+    group: keyof typeof trendLayers,
     visible: boolean,
   ) {
+    if (group === "events" && !visible) {
+      setTrendLayer("events", false);
+      return;
+    }
     setHiddenTrendItems((old) => {
       const next = new Set(old);
       if (visible) {
@@ -1540,15 +1553,17 @@ export function CandleChart({
         setOldTrendOverrides(
           new Map(automaticTrendlines.events.map((_, index) => [index, false])),
         );
+      if (dataEndpoint && !showAutomaticTrendlines && group !== "events")
+        setTrendLayer("events", false);
       setAutomaticTrendlineOverride(true);
       setTrendLayer(group, true);
     }
   }
   function toggleDeskLayers(visible: boolean) {
     if (boardEventRows.length) setLimitVisibilityOverride(visible);
-    if (waves) setWaveVisibilityOverride(visible);
+    if (waves && waveAvailable) setWaveVisibilityOverride(visible);
     setHiddenTrendItems(
-      visible
+      visible || dataEndpoint
         ? new Set()
         : new Set(
             [...automaticTrendlines.lines, ...automaticTrendlines.zones].map(
@@ -1557,7 +1572,7 @@ export function CandleChart({
           ),
     );
     setAutomaticTrendlineOverride(visible);
-    if (visible)
+    if (visible || dataEndpoint)
       setTrendLayers({ main: true, near: true, zones: true, events: true });
     setOldTrendOverrides(
       new Map(automaticTrendlines.events.map((_, index) => [index, visible])),
@@ -2643,9 +2658,14 @@ export function CandleChart({
       isIndex
         ? {
             indexMas: defaults.indexMas,
-            indexPanels: defaults.indexPanels,
+            indexPanels:
+              dataEndpoint && !panels.includes("breadth")
+                ? defaults.indexPanels.filter((k) => k !== "breadth")
+                : defaults.indexPanels,
             indexShowBoll: true,
-            showIndicatorDivergences: defaults.showIndicatorDivergences,
+            ...(!dataEndpoint && {
+              showIndicatorDivergences: defaults.showIndicatorDivergences,
+            }),
             indexShowAutomaticTrendlines: defaults.indexShowAutomaticTrendlines,
             indexShowAllTrendHistory: defaults.indexShowAllTrendHistory,
             indexShowWaves: defaults.indexShowWaves,
@@ -2725,6 +2745,25 @@ export function CandleChart({
     };
     const zoom = (key: Zoom) => studioController.current?.zoom(key);
     const ready = !!bars.length && !result.loading && !result.error;
+    const readingSector =
+      !!dataEndpoint &&
+      result.loading &&
+      deskView !== "settings" &&
+      deskView !== "tools";
+    const inspectedView = readingSector ? null : deskView;
+    const sectorGroups =
+      dataEndpoint && deskView === "trend"
+        ? {
+            main: automaticTrendlines.lines
+              .filter((line) => line.scope === "main")
+              .map((line) => line.id),
+            near: automaticTrendlines.lines
+              .filter((line) => line.scope === "near")
+              .map((line) => line.id),
+            zones: automaticTrendlines.zones.map((zone) => zone.id),
+            events: automaticTrendlines.events.length ? ["trend-markers"] : [],
+          }
+        : undefined;
     const zoomProps = {
       zoom,
       fit: fitPanesToWindow,
@@ -2827,7 +2866,10 @@ export function CandleChart({
           wave
           volume
           measuring={!!measurement}
-          canMeasure={completedBars.length >= 2 && !annotations.drawing}
+          canMeasure={
+            (s.sector ? measurementDates : completedBars).length >= 2 &&
+            !annotations.drawing
+          }
           measure={pressMeasure}
         />
         <div className="studio-notices">
@@ -2958,14 +3000,18 @@ export function CandleChart({
           className="entry-chart-controls"
           tabIndex={-1}
           hidden={!deskView}
-          aria-label="图表设置与划线"
+          aria-label={s.sector ? "板块图表工具" : "图表设置与划线"}
         >
           {deskView && <DeskToolHeading view={deskView} close={closePanel} />}
+          {readingSector && deskView && (
+            <p role="status">正在核对板块{cycleLabel} K…</p>
+          )}
           {deskView === "tools" && (
             <StudioMore
               zoom={<StudioZoom {...zoomProps} more />}
               open={changeDeskView}
               stock={stock}
+              sector={s.sector}
               actions={deskStockActions}
               group={deskGroup}
               replay={noonMode}
@@ -2983,22 +3029,53 @@ export function CandleChart({
               name={data?.instrument?.name || instrumentId}
             />
           )}
-          {deskView === "layers" && (
+          {inspectedView === "layers" && (
             <DeskChartLayers
               layers={deskLayers}
               onAll={toggleDeskLayers}
-              events={() => changeDeskView("event")}
+              events={s.sector ? undefined : () => changeDeskView("event")}
               indicators={() => changeDeskView("signals")}
             />
           )}
-          {deskView === "trend" && (
+          {inspectedView === "trend" && (
             <StudioTrend
               trend={automaticTrendlines}
               layers={deskLayers}
               visible={showAutomaticTrendlines}
-              show={setAutomaticTrendlineOverride}
+              show={(on) => {
+                if (on && sectorGroups && showAutomaticTrendlines) {
+                  setHiddenTrendItems(new Set());
+                  setTrendLayers({
+                    main: true,
+                    near: true,
+                    zones: true,
+                    events: true,
+                  });
+                }
+                setAutomaticTrendlineOverride(on);
+              }}
               groups={trendLayers}
-              setGroup={setTrendLayer}
+              groupItems={sectorGroups}
+              setGroup={(key, on) => {
+                if (on && sectorGroups) {
+                  setHiddenTrendItems((old) => {
+                    const next = new Set(old);
+                    sectorGroups[key].forEach((id) => next.delete(id));
+                    return next;
+                  });
+                  if (!showAutomaticTrendlines) {
+                    setTrendLayers({
+                      main: false,
+                      near: false,
+                      zones: false,
+                      events: false,
+                      [key]: true,
+                    });
+                    return;
+                  }
+                }
+                setTrendLayer(key, on);
+              }}
               old={oldTrendVisible}
               toggleOld={setOldTrendVisible}
               allOld={(visible) =>
@@ -3017,9 +3094,10 @@ export function CandleChart({
               selected={selectedTrendEvent}
             />
           )}
-          {deskView === "volume" && (
+          {inspectedView === "volume" && (
             <StudioVolume
               value={priceVolume}
+              sector={s.sector}
               profile={priceVolumeProfile}
               loading={result.loading}
               switchMode={
@@ -3060,10 +3138,11 @@ export function CandleChart({
               last={last}
             />
           )}
-          {deskView === "wave" &&
+          {inspectedView === "wave" &&
             (waves ? (
               <DeskWave
                 kind={kind}
+                available={waveAvailable}
                 visible={showWaves}
                 setVisible={setWaveVisibilityOverride}
                 mode={waveMode}
@@ -3087,7 +3166,7 @@ export function CandleChart({
                 <p>本期未留存可核验的转折与波浪结构。</p>
               </div>
             ))}
-          {deskView === "range" && measurement && (
+          {inspectedView === "range" && measurement && (
             <DeskMeasure
               dates={measurementDates}
               start={measurement.start}
@@ -3121,7 +3200,7 @@ export function CandleChart({
               close={cancelMeasurement}
             />
           )}
-          {deskView === "quote" && activeBar && (
+          {inspectedView === "quote" && activeBar && (
             <div className="desk-tool-stack">
               <p>
                 鼠标悬停、长按滑动或用方向键逐根查看。点一下固定，再点同一根解除。
@@ -3138,7 +3217,7 @@ export function CandleChart({
               />
             </div>
           )}
-          {deskView === "signals" && (
+          {inspectedView === "signals" && (
             <div className="desk-tool-stack">
               <StudioSwitch
                 label="金叉 / 死叉"
@@ -3169,9 +3248,10 @@ export function CandleChart({
               <details>
                 <summary>副图口径</summary>
                 <p>
-                  BOLL 使用同周期同复权的开高低收，以 20
-                  周期均线为中轴，上下各两倍总体标准差。KDJ 为 9、3、3，MACD 为
-                  12、26、9。指标缺口保留空值。
+                  BOLL 使用
+                  {s.sector ? "同周期板块指数点位" : "同周期同复权的开高低收"}
+                  ，以 20 周期均线为中轴，上下各两倍总体标准差。KDJ 为
+                  9、3、3，MACD 为 12、26、9。指标缺口保留空值。
                 </p>
                 <p>
                   倍量与前一完整周期相比，地量低于前 20
@@ -3251,7 +3331,7 @@ export function CandleChart({
               </p>
             </div>
           )}
-          {deskView === "gaps" && (
+          {inspectedView === "gaps" && (
             <div className="desk-tool-stack">
               <strong>报价与指标口径</strong>
               <div className="desk-tool-row">
@@ -3282,8 +3362,10 @@ export function CandleChart({
                       : "报价序列"}
                 </strong>
               </div>
-              {actualPriceBasis.reason && <p>{actualPriceBasis.reason}</p>}
-              {data?.adjustment?.anchor_date && (
+              {!s.sector && actualPriceBasis.reason && (
+                <p>{actualPriceBasis.reason}</p>
+              )}
+              {!s.sector && data?.adjustment?.anchor_date && (
                 <p>复权锚点 {data.adjustment.anchor_date}</p>
               )}
               {last?.complete === false && (
@@ -3297,25 +3379,31 @@ export function CandleChart({
                 <p>{limitCoverageText(data?.limit_event_coverage)}</p>
               )}
               {data?.breadth_scope && <p>{data.breadth_scope}</p>}
-              <div className="desk-tool-row">
-                <strong>无报价区间</strong>
-                <small>
-                  {Array.isArray(data?.quote_gaps)
-                    ? quoteGaps.length + " 段"
-                    : "覆盖待核验"}
-                </small>
-              </div>
-              {quoteGaps.map((item, i) => (
-                <article key={i} className="studio-record">
-                  <strong>
-                    {item.start_date} → {item.end_date}
-                  </strong>
-                  <small>
-                    恢复报价 {item.resume_quote_date || "未知"} · 缺{" "}
-                    {item.missing_market_sessions ?? "—"} 个市场交易日
-                  </small>
-                </article>
-              ))}
+              {s.sector ? (
+                <SectorChartCoverage data={s.data} />
+              ) : (
+                <>
+                  <div className="desk-tool-row">
+                    <strong>无报价区间</strong>
+                    <small>
+                      {Array.isArray(data?.quote_gaps)
+                        ? quoteGaps.length + " 段"
+                        : "覆盖待核验"}
+                    </small>
+                  </div>
+                  {quoteGaps.map((item, i) => (
+                    <article key={i} className="studio-record">
+                      <strong>
+                        {item.start_date} → {item.end_date}
+                      </strong>
+                      <small>
+                        恢复报价 {item.resume_quote_date || "未知"} · 缺{" "}
+                        {item.missing_market_sessions ?? "—"} 个市场交易日
+                      </small>
+                    </article>
+                  ))}
+                </>
+              )}
               <div className="desk-tool-row">
                 <strong>指标预热与断层</strong>
                 <small>
@@ -3351,8 +3439,9 @@ export function CandleChart({
                   </button>
                 )}
               <p>
-                不插值，不补造 K
-                线。日线连续显示仅供浏览。策略、跟踪和回测仍使用严格信号。未完成周期不会作为确认依据。
+                {s.sector
+                  ? "按交易日核验，缺报价不补 K 线。形成中周、月仅供观察，不参与确认。"
+                  : "不插值，不补造 K 线。日线连续显示仅供浏览。策略、跟踪和回测仍使用严格信号。未完成周期不会作为确认依据。"}
               </p>
               <DataNotes items={chartDataNotes(data?.warnings)} />
             </div>
@@ -3364,7 +3453,9 @@ export function CandleChart({
                 <small>{persistent ? "自动保存" : "此会话"}</small>
               </div>
               <p>
-                均线、波浪和副图按图种保存。图层临时显隐、查看范围和读数只影响当前图表。
+                {s.sector
+                  ? "板块和市场指数共用均线、副图及辅助标记偏好。滑动读数、适配一屏、金叉与死叉仅本次生效。图层临时显隐不改默认偏好。"
+                  : "均线、波浪和副图按图种保存。图层临时显隐、查看范围和读数只影响当前图表。"}
               </p>
               <strong>主图均线</strong>
               <div className="studio-pills">
@@ -3498,6 +3589,7 @@ export function CandleChart({
               />
               <StudioSwitch
                 label="顶背离与底背离"
+                note={s.sector ? "全部图表共用" : undefined}
                 checked={preferences.showIndicatorDivergences}
                 onChange={(value) => {
                   setDivergencesOverride(null);
@@ -3552,18 +3644,20 @@ export function CandleChart({
                   className="btn small"
                   onClick={resetDeskPreferences}
                 >
-                  恢复本类默认偏好
+                  {s.sector ? "恢复板块与指数默认偏好" : "恢复本类默认偏好"}
                 </button>
-                <button
-                  type="button"
-                  className="btn small"
-                  onClick={() => {
-                    resetDeskPreferences();
-                    reset();
-                  }}
-                >
-                  恢复全部默认
-                </button>
+                {!s.sector && (
+                  <button
+                    type="button"
+                    className="btn small"
+                    onClick={() => {
+                      resetDeskPreferences();
+                      reset();
+                    }}
+                  >
+                    恢复全部默认
+                  </button>
+                )}
                 <button
                   type="button"
                   className="btn small primary"
