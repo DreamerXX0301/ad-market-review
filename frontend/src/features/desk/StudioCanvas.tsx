@@ -27,6 +27,7 @@ import {
   barBrokenMarker,
   barLimitMarker,
 } from "../../components/CandleLimitEvents";
+import { boardCaption } from "./studioEvents";
 import { StudioInk } from "./StudioInk";
 import { PaneLegend, PriceStrip, StudioProbe } from "./StudioQuote";
 import { textWidth } from "./studioLabels";
@@ -103,11 +104,19 @@ function Cursor({ g, scene: s, read, dates, markHold }: CursorProps) {
   const w = g.small ? 57 : 64;
   const events: string[] = [];
   if (b && s.marks) {
-    const marker =
-      barLimitMarker(b, "limit_up") ||
-      barLimitMarker(b, "limit_down") ||
-      barBrokenMarker(b);
-    if (marker) events.push(marker.name);
+    if (s.period === "D") {
+      const marker =
+        barLimitMarker(b, "limit_up") ||
+        barLimitMarker(b, "limit_down") ||
+        barBrokenMarker(b);
+      if (marker) events.push(marker.name);
+    } else {
+      const rows = s.marksByBar.get(b.date) || [];
+      for (const down of [false, true]) {
+        const group = rows.filter((e) => (e.side === "down") === down);
+        if (group.length) events.push(boardCaption(group, s.period));
+      }
+    }
   }
   if (b) {
     if (s.trendEvents)
@@ -536,6 +545,7 @@ export default function StudioCanvas({
   const [size, resize] = useState({ width: 0, height: 0 });
   const [activeRange, setRange] = useState<Range | null>(null);
   const [detailed, setDetailed] = useState(false);
+  const [enlarged, setEnlarged] = useState<Subplot | null>(null);
   const [probe, point] = useState<Reading | null>(null);
   // The readout demonstration briefly reveals every MA on the same dated symbol.
   // It must never overwrite the user's saved graph preferences.
@@ -560,6 +570,10 @@ export default function StudioCanvas({
     count: number;
   } | null>(null);
   const n = scene.bars.length;
+  useEffect(() => {
+    if (enlarged && (focused || !scene.panes.includes(enlarged)))
+      setEnlarged(null);
+  }, [focused, enlarged, scene.panes]);
   const range = useMemo(
     () =>
       activeRange
@@ -574,8 +588,9 @@ export default function StudioCanvas({
         range,
         Math.max(180, size.width),
         Math.max(110, size.height),
+        enlarged,
       ),
-    [scene, range, size, focused],
+    [scene, range, size, focused, enlarged],
   );
   const read = probe && g.has(probe.index) ? probe : null;
   const at = read?.index ?? range.first + range.count - 1,
@@ -932,7 +947,14 @@ export default function StudioCanvas({
     );
   }
   function keydown(e: React.KeyboardEvent<HTMLDivElement>) {
-    if (!b || e.ctrlKey || e.metaKey || e.altKey || e.nativeEvent.isComposing)
+    if (
+      e.target !== e.currentTarget ||
+      !b ||
+      e.ctrlKey ||
+      e.metaKey ||
+      e.altKey ||
+      e.nativeEvent.isComposing
+    )
       return;
     if (
       ![
@@ -1043,6 +1065,12 @@ export default function StudioCanvas({
                   scene={scene}
                   pane={s.key}
                   top={s.t + 2}
+                  enlarged={enlarged === s.key}
+                  toggleSize={(pane) => {
+                    setEnlarged(enlarged === pane ? null : pane);
+                    point(read?.fixed ? { index: at, fixed: true } : null);
+                    shell.current?.scrollTo(0, 0);
+                  }}
                 />
               ),
           )}
@@ -1086,7 +1114,10 @@ export default function StudioCanvas({
               type="button"
               aria-pressed={scene.panes.includes(k)}
               title={"独立开关 · " + labels[k]}
-              onClick={() => togglePane(k)}
+              onClick={() => {
+                setEnlarged(null);
+                togglePane(k);
+              }}
             >
               {labels[k]}
             </button>

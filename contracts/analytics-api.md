@@ -250,7 +250,10 @@ match接受latest、earliest、any。any仅投影整体result=true时已冻结�
 - 量价卡合组显示单点压力和突破参考。两项都缺失时共用一条状态说明，可展示同图同截止日且在参考收盘上方、已核验的自动水平压力区。水平区继续使用区间语义，不以区间边沿生成单点压力、突破参考或自动提醒基准。
 - `automatic_trendlines` 为个股、指数和行业/概念板块图表的可选展示字段。包含 `algorithm=confirmed-pivot-trendlines-v1`、`pivot_wing/lookback/instrument_id/snapshot_id/as_of/period/price_basis/items/reason`。同一已发布图表的最近 120 根内，只使用最新连续且完整可比的一段。用左右各两根完整柱确认高低拐点，各取最多一条未被后续高低价穿越、末端最接近最新可比收盘的斜支撑和斜压力。
 - 每条线带 `line_type/start_date/start_price/end_date/end_price/slope_per_bar/confirmed_on` 及两个 `anchors`（各有 `date/price/confirmed_on`）。线止于最新可用完整柱。形成中的周月柱不会成为锚点或终点，缺口与无法核验的价格口径由空列表和原因表达。前复权请求回退时沿用父图实际显示的未复权 K 线，仍按公司行动覆盖与连续性分段。前端以父图表的证券、代际、观察日、周期和实际价格口径核对线条。这些线只供图表观察，手工画线、提醒、策略与回测各自保持原口径。
-- `near_items` 复用主线字段，用最近 35 根可比柱的拐点形成近端线，各方向最多一条，并排除与主线近似重合的线。`zones` 含 `lower_price/upper_price/start_date/end_date/line_type/touches`，来自确认拐点的邻近价位聚集，属于水平观察区。`events` 记录近期穿线，带 `scope/state/date/price/line`，其中 `line` 使用前一完整柱已确认的旧线，止于事件日。`price` 为穿线当天的线价。事件只在图上展示。
+- `automatic_trendlines` 可附 `observed_bars/window_start/reference_date/reference_price`，对应实际可比窗口根数、起点和末根完整柱的日期与收盘。缺观察日柱、身份或代际错配、前复权锚非观察日、隔离或未来公司行动，均不复用旧线。日历缺档、不完整报价、个股非正成交量、公司行动覆盖未知及口径变化切断可比段。仅能跳过已核验的形成中尾柱，不能借此跨缺口或混用未复权公司行动前后的价格。
+- `near_items` 复用主线字段，取近 35 根内的确认转折点，每侧最多一条。允许影线偏离对应极值的 0.75%，收盘不得越线，末端距参考收盘不超过 15%。与同侧主线的末价差、每根斜率差分别不超过参考收盘的 0.2%、0.05% 时去重。
+- `zones` 含 `lower_price/upper_price/start_date/end_date/line_type/touches`，新响应附升序去重的 `anchor_dates` 和组内最晚 `confirmed_on`。取近 60 根内至少两个不同转折日，最高价至多为最低价的 1.015 倍，同价区间上下各展宽 0.1%。按末根完整收盘相对中点位置每侧选最近一组，收盘在区内时前端标中性观察区。旧冻结图不向当前行情补取证据。
+- `events` 回看近 8 根，最多 4 条，带 `scope/state/date/price/line`。使用前一完整柱已确认的旧线，止于事件日，`price` 为当根线价。`wick_cross/close_cross/confirmed_cross` 区分影线穿越、收盘穿越和下一根收盘仍越线，第三种另附次根 `confirmed_on`。现用前复权锚包含更晚行动时不反推早期穿线。事件只在图上展示。对账方法见[趋势图层](../docs/自动支撑压力线.md#趋势图层)。
 - bar 含 date/OHLCV/amount、MA5/10/20/30/60/250、MACD DIF/DEA/柱、KDJ K/D/J；预热不足为 null。前端不另算一套指标。
 - 周/月从日线聚合，形成中和不完整周期带状态；策略信号只读已闭合可比周期，图表可显示形成中柱。缺交易日报价不补 K 线。
 - 个股、主要指数与板块的普通图表可用顶层 `provisional_indicators={date,values,warmup_bars}` 展示周/月形成中的末柱。`date` 等于观察日及末柱报价日，`values` 仅含图表 MA/MACD/KDJ 数值，预热不足的值为 `null`。只基于当前行情代际、截至观察日的已发布且覆盖完整可比日线及相邻的完整周期种子计算。前端可用该末柱收盘预览 BOLL。字段缺失或为 `null` 时不补算；此字段不改 `bars`、周期完成状态或任何信号和研究冻结口径。

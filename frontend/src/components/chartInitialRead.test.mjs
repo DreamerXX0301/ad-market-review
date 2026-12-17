@@ -158,25 +158,32 @@ function render(data, symbol = code, date = day) {
   return entry.type(entry.props);
 }
 const ownReads = [];
-function read(props, frozenChartsByPeriod) {
-  const period = props.controlledPeriod || "D";
-  const frozenMode = !!frozenChartsByPeriod;
+const ordinaryChart = {
+  instrument: { instrument_id: "STOCK-TEST", kind: "stock" },
+  period: "D",
+  as_of: day,
+  requested_price_basis: "none",
+  requested_indicator_continuity: "quotes",
+};
+function read(props, frozenChartsByPeriod, ownResponse = ordinaryChart) {
+  const request = {
+    instrumentId: props.instrumentId,
+    dataEndpoint: props.dataEndpoint,
+    asOf: props.asOf,
+    period: props.controlledPeriod || "D",
+    priceBasis: "none",
+    indicatorContinuity: "quotes",
+  };
+  const frozenMode = frozenChartsByPeriod !== undefined;
   return run(chartCode + "\nreturn data;", {
+    ...request,
     sectorRead: props.sectorRead,
-    chartRequestPath: frozenMode
-      ? null
-      : candleChartEndpoint({
-          ...props,
-          period,
-          priceBasis: "none",
-          indicatorContinuity: "quotes",
-        }),
-    period,
+    chartRequestPath: frozenMode ? null : candleChartEndpoint(request),
     frozenMode,
     frozenChartsByPeriod,
     useApi(path) {
       if (path) ownReads.push(path);
-      return { data: path ? "ordinary chart" : null };
+      return { data: path ? ownResponse : null };
     },
   });
 }
@@ -248,12 +255,14 @@ assert.equal(
 );
 const frozen = { immutable: true };
 assert.equal(read({ instrumentId: code }, { D: frozen }), frozen);
+assert.equal(read(reopened, { D: frozen }), frozen);
+assert.equal(read(reopened, {}), null);
 assert.deepEqual(
   ownReads,
   [],
   "no duplicate chart GET, stock fallback, or frozen network read",
 );
-assert.equal(read({ instrumentId: "stock-test" }), "ordinary chart");
+assert.equal(read({ instrumentId: "stock-test", asOf: day }), ordinaryChart);
 assert.match(ownReads[0], /^\/instruments\/stock-test\/chart\?/);
 assert.ok(ownReads[0].includes("indicator_continuity=quotes"));
 const sectorUrl = candleChartEndpoint({
@@ -264,6 +273,20 @@ const sectorUrl = candleChartEndpoint({
   indicatorContinuity: "quotes",
 });
 assert.equal(sectorUrl, sector.sectorChartRequest(code, day, "M"));
+const monthly = response("M");
+assert.equal(
+  read(
+    {
+      instrumentId: code,
+      dataEndpoint: sector.sectorChartRequest(code, day),
+      controlledPeriod: "M",
+    },
+    undefined,
+    monthly,
+  ),
+  monthly,
+);
+assert.deepEqual(ownReads.slice(1), [sectorUrl]);
 console.log(
   "sector read ownership, refresh, period, symbol, day and frozen isolation passed",
 );

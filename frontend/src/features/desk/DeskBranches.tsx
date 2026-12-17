@@ -11,10 +11,16 @@ import {
 } from "../market/dailyMainlinePresentation";
 import { Change, Fold, Metrics, Note, DialogFoot } from "./Prototype";
 import { stageLabel } from "./navigation";
+import { createStockNavigation } from "../../components/stockNavigation";
+import type { OpenStock } from "./DeskRanks";
 
 type Row = ThemeData["items"][number];
 type Branch = Row["branches"][number];
 type Stock = Row["dropped"][number];
+const branchStocks = (branch: Branch) => [
+  ...branch.stocks,
+  ...(branch.more_stocks ?? []),
+];
 const tall = (n: number | null) => (n ? integer(n) + " 板" : "—");
 const share = (v: number) => (Number.isFinite(v) ? num(v, 1) + "%" : "—");
 function Unsealed({ stock: s }: { stock: Stock }) {
@@ -37,6 +43,7 @@ export default function DeskBranches({
   change,
   history,
   onStock,
+  onBrowseClose,
   replay,
   alternatives,
 }: {
@@ -45,6 +52,7 @@ export default function DeskBranches({
   change: (k: string) => void;
   history: (k: string) => void;
   onStock?: (code: string) => void;
+  onBrowseClose?: OpenStock;
   replay?: boolean;
   alternatives?: ReactNode;
 }) {
@@ -92,6 +100,26 @@ export default function DeskBranches({
     prev = r.prior != null ? data.previous : null;
   const peak = Math.max(1, ...r.branches.map((x) => x.sealed)),
     t = r.turnover;
+  // Replay callbacks accept a point of their own. Only the close review
+  // supplies the normal stock drawer's list-aware callback.
+  const openClose = (stock: Stock, branch?: Branch) => {
+    if (!onBrowseClose || intraday) return onStock?.(stock.instrument_id);
+    onBrowseClose(
+      stock.instrument_id,
+      createStockNavigation(branch ? branchStocks(branch) : r.dropped, {
+        source: "market",
+        scopeKey: [
+          "close",
+          point.snapshot_id,
+          r.key,
+          branch?.key ?? "dropped",
+        ].join(":"),
+        label: r.name + " · " + (branch?.name ?? "前排收盘未封"),
+        asOf: point.date,
+        maxChartDate: point.date,
+      }),
+    );
+  };
   function stockRow(s: Stock, b?: Branch) {
     const promo =
       b &&
@@ -104,15 +132,13 @@ export default function DeskBranches({
     return (
       <div className="spread" key={s.instrument_id}>
         <div className="wrap">
-          {intraday || onStock ? (
+          {intraday || onStock || onBrowseClose ? (
             <button
               type="button"
               className="link ink"
               aria-label={s.name + (intraday ? " 查看本档" : " 查看收盘资料")}
               onClick={() =>
-                intraday
-                  ? inspect({ stock: s, branch: b })
-                  : onStock?.(s.instrument_id)
+                intraday ? inspect({ stock: s, branch: b }) : openClose(s, b)
               }
             >
               {s.name}
@@ -263,10 +289,8 @@ export default function DeskBranches({
                 </div>
               )}
               <hr className="divider" />
-              {b.stocks.length ? (
-                [...b.stocks, ...(b.more_stocks ?? [])].map((s) =>
-                  stockRow(s, b),
-                )
+              {b.stocks.length || b.more_stocks?.length ? (
+                branchStocks(b).map((s) => stockRow(s, b))
               ) : (
                 <span className="meta">
                   {b.sealed ? "代表股待核" : "暂无封板"}
@@ -296,7 +320,7 @@ export default function DeskBranches({
               </p>
             ))}
             {r.branches.flatMap((b) =>
-              [...b.stocks, ...(b.more_stocks ?? [])].map((s) => (
+              branchStocks(b).map((s) => (
                 <div key={b.key + s.instrument_id}>
                   <b>
                     {b.name} · {s.name}
@@ -368,7 +392,7 @@ export default function DeskBranches({
                 <button
                   type="button"
                   className="btn solid"
-                  onClick={() => onStock(detail.stock.instrument_id)}
+                  onClick={() => openClose(detail.stock, detail.branch)}
                 >
                   另看 {point.date.slice(5)} 收盘资料 <ArrowRight size={15} />
                 </button>

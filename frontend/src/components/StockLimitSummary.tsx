@@ -15,23 +15,38 @@ import { stockExtraMetrics, stockSummaryEndpoint } from "./stockExtraMetrics";
 import BoardTags from "../features/market/BoardTags";
 import "./StockLimitSummary.css";
 
+type ResolveLimit = (
+  sourceDay: string,
+  snapshotId: string,
+) => { label: string; locate: () => void } | null;
+
 export default function StockLimitSummary({
   instrumentId,
   asOf,
+  snapshotId,
   studio = false,
   showBoardTags = true,
   showCloseDate = false,
   onBoardData,
+  resolveLimit,
 }: {
   instrumentId: string;
   asOf?: string;
+  snapshotId?: string;
   studio?: boolean;
   showBoardTags?: boolean;
   showCloseDate?: boolean;
   onBoardData?: (value: { row: Row; date: string } | null) => void;
+  resolveLimit?: ResolveLimit;
 }) {
   const result = useApi<Row>(stockSummaryEndpoint(instrumentId, asOf));
-  const view = stockExtraMetrics(result.data, instrumentId, asOf);
+  const mismatched =
+    snapshotId && result.data && result.data.snapshot_id !== snapshotId;
+  const view = stockExtraMetrics(
+    mismatched ? null : result.data,
+    instrumentId,
+    asOf,
+  );
   useEffect(() => {
     onBoardData?.(
       view.valid && view.date && result.data
@@ -53,9 +68,16 @@ export default function StockLimitSummary({
         row={view.valid ? result.data : null}
         instrumentId={instrumentId}
         loading={result.loading}
-        error={result.error}
+        error={
+          mismatched
+            ? "摘要与图表行情代际不一致"
+            : result.data && !view.valid
+              ? "摘要证券或观察日不匹配"
+              : result.error && "统计暂不可用"
+        }
         retry={result.reload}
         coverage={annualCoverage}
+        resolveLimit={resolveLimit}
       />
     );
   return (
@@ -210,6 +232,7 @@ function StudioSummary({
   error,
   retry,
   coverage,
+  resolveLimit,
 }: {
   view: ReturnType<typeof stockExtraMetrics>;
   row?: Row | null;
@@ -218,8 +241,14 @@ function StudioSummary({
   error?: string | null;
   retry: () => void;
   coverage: string | null;
+  resolveLimit?: ResolveLimit;
 }) {
-  const [expanded, open] = useState(false);
+  const [selected, select] = useState<string | null>(null);
+  const recentLabel = "最近确认涨停";
+  const target =
+    selected === recentLabel && view.recent.known && row?.snapshot_id
+      ? resolveLimit?.(view.recent.value, row.snapshot_id)
+      : null;
   const prev = row?.change_pct_previous_date;
   const previous = typeof prev === "string" && prev < view.date ? prev : null;
   const values = [
@@ -232,7 +261,7 @@ function StudioSummary({
           : view.daily.note,
     },
     { label: "近 30 交易日", ...view.thirty },
-    { label: "最近确认涨停", tone: "", ...view.recent },
+    { label: recentLabel, tone: "", ...view.recent },
     { label: "年内涨幅", ...view.ytd },
     {
       label: "年内涨停",
@@ -258,8 +287,10 @@ function StudioSummary({
             type="button"
             className="stock-limit-metric"
             key={v.label}
-            title={v.reason}
-            onClick={() => open(true)}
+            title={"查看" + v.label + "依据 · " + v.reason}
+            aria-haspopup="dialog"
+            aria-expanded={selected === v.label}
+            onClick={() => select(v.label)}
           >
             <div>
               <span>{v.label}</span>
@@ -280,15 +311,15 @@ function StudioSummary({
       </div>
       {error && (
         <button className="btn small" type="button" onClick={retry}>
-          统计暂不可用 · 重试
+          {error} · 重试
         </button>
       )}
-      {expanded && (
+      {selected && (
         <Modal
-          title={"观察日指标 · " + (row?.name || instrumentId)}
-          onClose={() => open(false)}
+          title={selected + " · " + (row?.name || instrumentId)}
+          onClose={() => select(null)}
         >
-          <div className="modal-body desk-tool-stack">
+          <div className="modal-body desk-tool-stack studio-summary-evidence">
             <p>
               观察日 {view.date || "待核验"} ·
               头部使用当日未复权实际收盘，不随悬停和周月切换而变化。
@@ -301,21 +332,49 @@ function StudioSummary({
               <span>前收日期</span>
               <strong>{previous || "—"}</strong>
             </div>
-            {values.map((v) => (
-              <article key={v.label} className="studio-record">
-                <div className="desk-tool-row">
-                  <span>{v.label}</span>
-                  <strong className={v.tone}>{v.value}</strong>
-                </div>
-                <small>{v.note}</small>
-                {v.reason && <p>{v.reason}</p>}
-              </article>
-            ))}
+            {values
+              .sort(
+                (a, b) =>
+                  Number(b.label === selected) - Number(a.label === selected),
+              )
+              .map((v) => (
+                <article
+                  key={v.label}
+                  className="studio-record"
+                  aria-current={v.label === selected}
+                >
+                  <div className="desk-tool-row">
+                    <span>{v.label}</span>
+                    <strong className={v.tone}>{v.value}</strong>
+                  </div>
+                  <small>{v.note}</small>
+                  {v.reason && <p>{v.reason}</p>}
+                  {v.label === recentLabel &&
+                    selected === recentLabel &&
+                    view.recent.known &&
+                    (target ? (
+                      <button
+                        className="btn small"
+                        type="button"
+                        onClick={() => {
+                          select(null);
+                          target.locate();
+                        }}
+                      >
+                        {target.label}
+                      </button>
+                    ) : (
+                      <small>
+                        当前图表没有同代际、同交易日的已确认涨停标记，暂不能定位。
+                      </small>
+                    ))}
+                </article>
+              ))}
             <p>覆盖不足时，已核实次数按下界展示。没有足够依据的指标留空。</p>
             <button
               type="button"
               className="btn primary"
-              onClick={() => open(false)}
+              onClick={() => select(null)}
             >
               返回看图
             </button>

@@ -30,11 +30,19 @@ test("board trend groups reflect actual visibility and absent items cannot be to
     name: "主趋势",
     detail: "测试点位",
     id: "one",
+    shape: "line",
+    dash: "8 4",
+    color: "var(--studio-resistance)",
     visible: false,
     setVisible: noop,
   };
   const props = {
-    trend: { available: true, lines: [{ id: "one" }], zones: [], events: [] },
+    trend: {
+      available: true,
+      lines: [{ id: "one", anchors: [], slope: -0.5, endDate: "2026-01-09" }],
+      zones: [],
+      events: [],
+    },
     layers: [hidden],
     visible: true,
     show: noop,
@@ -61,6 +69,10 @@ test("board trend groups reflect actual visibility and absent items cannot be to
   });
   assert.match(shown, /aria-checked="true"/);
   assert.match(shown, /aria-pressed="true">主线/);
+  assert.match(
+    shown,
+    /stroke="var\(--studio-resistance\)".*stroke-dasharray="8 4"/,
+  );
   const empty = render(StudioTrend, {
     ...props,
     groupItems: { ...props.groupItems, main: [] },

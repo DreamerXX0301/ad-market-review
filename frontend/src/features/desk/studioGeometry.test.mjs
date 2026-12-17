@@ -114,6 +114,49 @@ test("provisional and incomplete periods cannot be mistaken for completed bars",
   assert.equal(incomplete({ complete: true }, "D"), "");
 });
 
+test("temporarily enlarging a pane preserves range, configured panes and other scales", () => {
+  const scene = {
+    bars: Array.from({ length: 48 }, (_, i) => ({
+      date: String(i),
+      high: 30,
+      low: 10,
+      close: 20,
+      volume: 15,
+      kdj_k: 40,
+      kdj_d: 35,
+      macd_hist: i - 20,
+    })),
+    fit: true,
+    mas: [],
+    panes: ["volume", "boll", "kdj", "macd"],
+    lines: [],
+    boll: new Map(),
+  };
+  const range = { first: 10, count: 20 };
+  for (const [w, h] of [
+    [1440, 555],
+    [390, 430],
+  ]) {
+    const initial = sceneGeometry(scene, range, w, h);
+    for (const pane of scene.panes) {
+      const large = sceneGeometry(scene, range, w, h, pane);
+      assert.deepEqual(
+        large.scales.map((s) => s.key),
+        [pane],
+      );
+      const small = initial.scales.find((s) => s.key === pane);
+      const expanded = large.scales[0];
+      assert(expanded.h >= 150 && expanded.h > small.h * 2);
+      assert.equal(expanded.lo, small.lo);
+      assert.equal(expanded.hi, small.hi);
+      assert.equal(large.x(18), initial.x(18));
+      assert.deepEqual(large.rows, initial.rows);
+    }
+    assert.equal(sceneGeometry(scene, range, w, h, "breadth").scales.length, 4);
+    assert.equal(sceneGeometry(scene, range, w, h).mainH, initial.mainH);
+  }
+});
+
 test("wide index charts reserve space for prices with all five subplots visible", () => {
   const scene = {
     bars: [],

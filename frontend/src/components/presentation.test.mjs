@@ -565,6 +565,7 @@ assert.deepEqual(
     stockMas: [5, 10, 20, 30],
     indexMas: [5, 250],
     stockPriceBasis: "forward",
+    stockSummaryCollapsed: false,
     showLimits: false,
     showEventBaseline: true,
     stockShowAutomaticTrendlines: true,

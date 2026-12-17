@@ -18,7 +18,7 @@ const backendMarkers = load("../../components/CandleLimitEvents.tsx").replace(
   /from ["']react\/jsx-runtime["']/g,
   "from " + JSON.stringify(import.meta.resolve("react/jsx-runtime")),
 );
-const { studioEvents } = await import(
+const { studioEvents, boardCaption } = await import(
   moduleURL(
     load("./studioEvents.ts").replace(
       "../../components/CandleLimitEvents",
@@ -57,6 +57,13 @@ test("weekly and monthly events retain the verified daily evidence and locate th
     );
   }
   assert.equal(studioEvents([bar], "D").size, 0);
+  assert.equal(
+    studioEvents(
+      [{ date: "2026-02-30", limit_events: [{ ...limit, bar_date: null }] }],
+      "M",
+    ).size,
+    0,
+  );
   const daily = { date, limit_events: [{ ...limit, date }] };
   assert.equal(studioEvents([daily], "D").get(date)[0].name, "收盘涨停");
   assert.equal(
@@ -67,4 +74,35 @@ test("weekly and monthly events retain the verified daily evidence and locate th
     studioEvents([{ ...daily, noon_provisional: true }], "D").size,
     0,
   );
+});
+
+test("aggregate labels count event days without calling a whole week or month a closing limit", () => {
+  const date = "2026-01-02";
+  const limit = (day) => ({
+    date: day,
+    kind: "limit_up",
+    basis: "verified-source-close-pool",
+    bar_date: date,
+  });
+  const b = {
+    date,
+    limit_events: [
+      limit("2025-12-26"),
+      limit("2025-12-31"),
+      limit("2025-12-31"),
+      limit("2026-01-02"),
+      limit("2026-02-30"),
+      null,
+    ],
+  };
+  const week = studioEvents([b], "W").get(date);
+  const month = studioEvents([b], "M").get(date);
+  assert.equal(boardCaption(week, "W"), "周内2日涨停");
+  assert.equal(boardCaption(month, "M"), "月内1日涨停");
+  assert.equal(boardCaption(month, "D"), "收盘涨停");
+  const broken = { side: "broken", name: "收盘炸板" };
+  const resealed = { side: "up", name: "收盘涨停 · 回封" };
+  assert.equal(boardCaption([resealed, ...month], "M"), "月内2日涨停");
+  assert.equal(boardCaption([broken, ...month], "M"), "月内1日涨停·1日炸板");
+  assert.equal(boardCaption([resealed], "W"), "周内1日回封");
 });

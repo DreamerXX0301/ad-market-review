@@ -22,6 +22,7 @@ export type ChartPreferences = {
   stockMas: number[];
   indexMas: number[];
   stockPriceBasis: "none" | "forward";
+  stockSummaryCollapsed: boolean;
   showLimits: boolean;
   showEventBaseline: boolean;
   stockShowAutomaticTrendlines: boolean;
@@ -51,6 +52,7 @@ const defaults = (): ChartPreferences => ({
   stockMas: [5, 10, 20, 30],
   indexMas: [5, 10, 20, 30, 60, 250],
   stockPriceBasis: "none",
+  stockSummaryCollapsed: false,
   showLimits: true,
   showEventBaseline: true,
   stockShowAutomaticTrendlines: true,
@@ -111,6 +113,8 @@ export function normalizeChartPreferences(value: unknown): ChartPreferences {
       defaults().indexMas,
     ),
     stockPriceBasis: input.stockPriceBasis === "forward" ? "forward" : "none",
+    stockSummaryCollapsed:
+      input.version === 4 && input.stockSummaryCollapsed === true,
     showLimits: typeof input.showLimits === "boolean" ? input.showLimits : true,
     showEventBaseline:
       typeof input.showEventBaseline === "boolean"

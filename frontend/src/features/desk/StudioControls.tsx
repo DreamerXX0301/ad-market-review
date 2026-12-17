@@ -26,7 +26,13 @@ import type {
   PriceVolumeView,
 } from "../../components/chartPriceVolumePresentation";
 import { num, percent } from "../../lib/format";
-import { colors, finite, type Scene, type Zoom } from "./studioGeometry";
+import {
+  colors,
+  finite,
+  periodName,
+  type Scene,
+  type Zoom,
+} from "./studioGeometry";
 
 export function StudioLabelMode({
   detailed,
@@ -347,6 +353,34 @@ const trendGroups = {
   events: "穿线记录",
 };
 type Group = keyof typeof trendGroups;
+export function LayerSwatch({ layer }: { layer: DeskChartLayer }) {
+  const color = layer.visible ? layer.color : "var(--muted)";
+  return layer.shape ? (
+    <svg width="26" height="14" aria-hidden="true">
+      {layer.shape === "band" ? (
+        <rect
+          x="1"
+          y="2"
+          width="24"
+          height="10"
+          stroke={color}
+          fill={color}
+          fillOpacity=".18"
+        />
+      ) : (
+        <path
+          d="M0 7H26"
+          stroke={color}
+          strokeWidth="2"
+          strokeDasharray={layer.dash}
+        />
+      )}
+    </svg>
+  ) : (
+    <i aria-hidden="true" style={{ background: color }} />
+  );
+}
+
 function EyeItem({ layer }: { layer: DeskChartLayer }) {
   return (
     <button
@@ -356,7 +390,7 @@ function EyeItem({ layer }: { layer: DeskChartLayer }) {
       title={layer.note}
       onClick={() => layer.setVisible(!layer.visible)}
     >
-      <i aria-hidden="true" style={{ background: layer.color }} />
+      <LayerSwatch layer={layer} />
       <span>
         <strong>{layer.name}</strong>
         <small>{layer.detail}</small>
@@ -367,6 +401,7 @@ function EyeItem({ layer }: { layer: DeskChartLayer }) {
 }
 export function StudioTrend({
   trend,
+  locateConfirmation,
   layers,
   visible,
   show,
@@ -380,6 +415,7 @@ export function StudioTrend({
   selected,
 }: {
   trend: Scene["trend"];
+  locateConfirmation: (date: string, other?: string) => void;
   layers: DeskChartLayer[];
   visible: boolean;
   show: (on: boolean) => void;
@@ -406,6 +442,7 @@ export function StudioTrend({
       groupItems[key].some((id) =>
         layers.some((layer) => layer.id === id && layer.visible),
       ));
+  const ref = trend.reference;
   return (
     <div className="desk-tool-stack">
       <StudioSwitch
@@ -437,7 +474,31 @@ export function StudioTrend({
           </button>
         ))}
       </div>
-      <strong>当前价位</strong>
+      <strong>末根完整K线的参考价位</strong>
+      {ref && (
+        <div className="studio-record">
+          <strong>
+            {ref.date} · {periodName(ref.period)}K 收盘 {num(ref.price)}{" "}
+            {ref.unit}
+          </strong>
+          <small>
+            {ref.unit === "点"
+              ? "原始点位"
+              : ref.basis === "none"
+                ? "未复权"
+                : "本地前复权 · 锚定 " + ref.asOf}
+            {ref.windowStart && ref.bars
+              ? ` · 自 ${ref.windowStart} 起 ${ref.bars} 根`
+              : ""}
+          </small>
+          {ref.date !== ref.asOf && (
+            <small>
+              观察日 {ref.asOf}，形成中的{periodName(ref.period)}K
+              不用于确认、延长或判定穿线。
+            </small>
+          )}
+        </div>
+      )}
       {list.length ? (
         <div>
           {list.map((l) => (
@@ -447,11 +508,68 @@ export function StudioTrend({
       ) : (
         <p>{trend.reason || "这组行情没有可展示的自动趋势线。"}</p>
       )}
-      {trend.zones.map((z) => (
-        <p key={z.id}>
-          {z.label} · {z.touches} 次触及 · {z.startDate} 至 {z.endDate}
-        </p>
-      ))}
+      {groupItems &&
+        trend.zones.map((z) => (
+          <p key={z.id}>
+            {z.label} · {z.touches} 次触及 · {z.startDate} 至 {z.endDate}
+          </p>
+        ))}
+      {list.length > 0 && (
+        <details className="studio-trend-proof">
+          <summary>核对转折、确认日与失效条件</summary>
+          <p>
+            转折两侧各需两根完整可比K线。淡色段仅回看锚点，确认后才可用。拖动窗口不会重算观察日，超出价格轴的部分会被裁切。
+          </p>
+          {[...trend.lines, ...trend.zones].map((item) => (
+            <article className="studio-record" key={item.id}>
+              <strong>{item.label}</strong>
+              {"anchors" in item ? (
+                <>
+                  {item.anchors.length > 0 && (
+                    <small>
+                      {item.anchors
+                        .map((a) => a.date + " " + num(a.price))
+                        .join(" → ")}
+                    </small>
+                  )}
+                  <small>
+                    每根变化 {num(item.slope, 4)} · 截至 {item.endDate}
+                  </small>
+                </>
+              ) : (
+                <small>
+                  {item.anchorDates.join("、") || item.startDate + " 起"} ·{" "}
+                  {item.touches} 个转折日
+                </small>
+              )}
+              {item.confirmedOn && (
+                <button
+                  type="button"
+                  className="btn small"
+                  onClick={() =>
+                    locateConfirmation(
+                      item.confirmedOn!,
+                      "anchors" in item
+                        ? item.anchors[0]?.date
+                        : item.startDate,
+                    )
+                  }
+                >
+                  定位确认日 {item.confirmedOn}
+                </button>
+              )}
+            </article>
+          ))}
+          <p>
+            主线近 120 根，影线穿越即失效。近端线近 35 根，容许影线偏离
+            0.75%，收盘越线即失效，距收盘超过 15% 不显示。
+          </p>
+          <p>
+            水平区合并近 60 根内、价差不超过 1.5%
+            的不同转折日。收盘在区内标为观察区，移出后按相对位置重定支撑或压力。缺档、不可比价格或锚点移出窗口后重新核验。
+          </p>
+        </details>
+      )}
       {groupItems && !trend.events.length ? (
         <p>该窗口没有可核验的穿线记录。</p>
       ) : visible && groups.events ? (

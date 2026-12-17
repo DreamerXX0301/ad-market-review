@@ -1,12 +1,14 @@
 import { Activity, Crosshair, Eye, EyeOff, History } from "lucide-react";
 import { useState } from "react";
-import { Destination } from "./StudioControls";
+import { Destination, LayerSwatch } from "./StudioControls";
 
 export type DeskChartLayer = {
   id: string;
   name: string;
   detail: string;
   note?: string;
+  shape?: "line" | "band";
+  dash?: string;
   color: string;
   visible: boolean;
   setVisible: (visible: boolean) => void;
@@ -110,14 +112,7 @@ export default function DeskChartLayers({
                 title={layer.note}
                 onClick={() => layer.setVisible(!layer.visible)}
               >
-                <i
-                  aria-hidden="true"
-                  style={{
-                    backgroundColor: layer.visible
-                      ? layer.color
-                      : "var(--muted)",
-                  }}
-                />
+                <LayerSwatch layer={layer} />
                 <span>
                   <strong>{layer.name}</strong>
                   <small>{layer.detail}</small>

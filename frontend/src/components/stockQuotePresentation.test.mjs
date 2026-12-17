@@ -164,9 +164,13 @@ const StockCompactMetrics = new Function(
   "tone",
   compactComponent + ";return StockCompactMetrics;",
 )(jsx, jsxs, stockExtraMetrics, stockHeaderQuote, num, percent, tone);
-const { stockChartDates, stockNavigationPosition } = await import(
-  module(await readTs("./stockNavigation.ts"))
-);
+const {
+  stockChartDates,
+  stockNavigationPosition,
+  stockPayloadMatches,
+  stepStockSelection,
+  createStockNavigation,
+} = await import(module(await readTs("./stockNavigation.ts")));
 let response = null;
 let loaded = null,
   headerBoard = null,
@@ -534,3 +538,317 @@ for (const slot of ["0945", "noon"]) {
 console.log(
   "stock header: fixed real daily detail, dated older quote, unknown guards, D/W/M and raw/forward chart independence passed",
 );
+
+// Exercise the actual summary buttons and their evidence dialog without a GET.
+{
+  let selected = null;
+  const summaryCode = declaration(
+    await fs.readFile(
+      new URL("./StockLimitSummary.tsx", import.meta.url),
+      "utf8",
+    ),
+    "StudioSummary",
+  );
+  const Summary = new Function(
+    "_jsx",
+    "_jsxs",
+    "useState",
+    "Modal",
+    "num",
+    summaryCode + ";return StudioSummary;",
+  )(
+    jsx,
+    jsxs,
+    () => [
+      selected,
+      (value) => {
+        selected = value;
+      },
+    ],
+    "section",
+    num,
+  );
+  const row = {
+    instrument_id: "900011.SH",
+    data_date: asOf,
+    snapshot_id: "summary-generation",
+    last_limit_up_date: "2026-10-21",
+  };
+  const props = {
+    row,
+    instrumentId: row.instrument_id,
+    view: stockExtraMetrics(row, row.instrument_id, asOf),
+  };
+  function buttons(node) {
+    if (Array.isArray(node)) return node.flatMap(buttons);
+    if (!node?.props) return [];
+    return node.type === "button" ? [node.props] : buttons(node.props.children);
+  }
+  const metrics = buttons(Summary(props));
+  assert.equal(metrics.length, 5);
+  metrics[2].onClick();
+  assert.equal(selected, "最近确认涨停");
+  const missing = renderToStaticMarkup(Summary(props));
+  assert.match(missing, /aria-current="true".*?最近确认涨停/);
+  assert.match(missing, /暂不能定位/);
+  let located = false;
+  const evidence = Summary({
+    ...props,
+    resolveLimit(day, snapshot) {
+      assert.equal(day, row.last_limit_up_date);
+      assert.equal(snapshot, row.snapshot_id);
+      return {
+        label: "定位到对应周K",
+        locate: () => {
+          located = true;
+        },
+      };
+    },
+  });
+  assert.equal(located, false, "opening evidence does not move the chart");
+  buttons(evidence)
+    .find((btn) => btn.children === "定位到对应周K")
+    .onClick();
+  assert.equal(located, true);
+  assert.equal(selected, null, "close evidence and return to the chart");
+  metrics[1].onClick();
+  assert.equal(selected, "近 30 交易日");
+  assert.doesNotMatch(renderToStaticMarkup(Summary(props)), /暂不能定位/);
+}
+
+// Exercise the drawer's handlers on a reused instance. The parent updates the
+// stock selection without remounting the drawer when stepping through a list.
+{
+  const { createChartPreferenceStore } = await import(
+    module(await readTs("./chartPreferences.ts"))
+  );
+  let raw = null;
+  const disk = {
+    getItem: () => raw,
+    setItem: (_, value) => {
+      raw = value;
+    },
+  };
+  let store = createChartPreferenceStore(disk);
+  store.update({ stockSummaryCollapsed: true });
+  const saved = raw;
+  const days = ["2026-10-16", "2026-10-19", "2026-10-20"];
+  const group = createStockNavigation(
+    [{ instrument_id: "900011.SH" }, { instrument_id: "900012.SH" }],
+    {
+      source: "market",
+      scopeKey: "close",
+      label: "同一分支",
+      asOf: days[1],
+      maxChartDate: days[1],
+    },
+  );
+  let selection = { id: group.items[0].id, asOf: days[1], navigation: group };
+  let slots = [],
+    cursor = 0,
+    effects = [];
+  Object.assign(scopeValues, {
+    inDesk: () => true,
+    document: { activeElement: null, addEventListener() {} },
+    window: { dispatchEvent() {} },
+    HTMLElement: class {},
+    useContext: () => days,
+    useState(initial) {
+      const i = cursor++;
+      if (!(i in slots)) slots[i] = initial;
+      return [
+        slots[i],
+        (v) => {
+          slots[i] = typeof v === "function" ? v(slots[i]) : v;
+        },
+      ];
+    },
+    useRef(current) {
+      return (slots[cursor++] ??= { current });
+    },
+    useEffect(effect, deps) {
+      const i = cursor++;
+      if (!slots[i] || deps.some((v, n) => v !== slots[i][n]))
+        effects.push(effect);
+      slots[i] = deps;
+    },
+    useChartPreferences: () => ({
+      ...store.getSnapshot(),
+      update: store.update,
+    }),
+    useStockEventBaseline: () => ({ items: [] }),
+    DeskStockProfile: () => null,
+    stockPayloadMatches,
+    useApi: (path) => ({
+      data: path
+        ? {
+            instrument: { kind: "stock", instrument_id: selection.id },
+            data_date: path.split("as_of=")[1],
+          }
+        : null,
+    }),
+  });
+  function renderVisit() {
+    cursor = 0;
+    effects = [];
+    const tree = Drawer({
+      ...selection,
+      latestMarketDate: days[2],
+      onClose() {},
+      onStep: (step) => {
+        selection = stepStockSelection(selection, step);
+      },
+    });
+    for (const effect of effects) effect();
+    const controls = new Map();
+    function collect(node) {
+      if (Array.isArray(node)) return node.forEach(collect);
+      if (!node?.props) return;
+      controls.set(node.props["aria-label"] ?? node.type, node.props);
+      collect(node.props.children);
+    }
+    collect(tree);
+    return {
+      chart: controls.get(scopeValues.CandleChart),
+      date: controls.get(scopeValues.MarketDatePicker),
+      profile: controls.get(scopeValues.DeskStockProfile),
+      button: (label) => controls.get(label),
+    };
+  }
+  const first = renderVisit();
+  assert.equal(first.chart.showStockSummary, false);
+  assert.deepEqual(first.date.dates, days.slice(0, 2));
+  assert(first.button("上一只股票").disabled);
+  const { retainedMarketDates, adjacentMarketDate } = await import(
+    module(await readTs("./marketDate.ts"))
+  );
+  const pickerCode = declaration(
+    await fs.readFile(
+      new URL("./MarketDatePicker.tsx", import.meta.url),
+      "utf8",
+    ),
+    "MarketDatePicker",
+  );
+  const picker = new Function(
+    "_jsx",
+    "_jsxs",
+    "useMemo",
+    "retainedMarketDates",
+    "adjacentMarketDate",
+    "ChevronLeft",
+    "ChevronRight",
+    "RotateCcw",
+    "DatePicker",
+    pickerCode + ";return MarketDatePicker;",
+  )(
+    jsx,
+    jsxs,
+    (fn) => fn(),
+    retainedMarketDates,
+    adjacentMarketDate,
+    "i",
+    "i",
+    "i",
+    "input",
+  );
+  const dateKeys = (date, key, overrides = {}) => {
+    let handled = false;
+    picker(date).props.onKeyDown({
+      key,
+      nativeEvent: {},
+      currentTarget: { contains: () => true, querySelector: () => null },
+      preventDefault() {
+        handled = true;
+      },
+      stopPropagation() {},
+      ...overrides,
+    });
+    return handled;
+  };
+  // Weekends are skipped. Calendar popovers, modifiers and repeats must
+  // neither step the date nor cause a stock change via the outer drawer.
+  assert(picker(first.date).props.children[2].props.disabled);
+  for (const overrides of [
+    { repeat: true },
+    { shiftKey: true },
+    { altKey: true },
+    { ctrlKey: true },
+    { metaKey: true },
+    { nativeEvent: { isComposing: true } },
+    { currentTarget: { contains: () => false } },
+    { currentTarget: { contains: () => true, querySelector: () => ({}) } },
+  ]) {
+    dateKeys(first.date, "ArrowLeft", overrides);
+    assert.equal(renderVisit().chart.asOf, days[1]);
+  }
+  assert(!dateKeys({ ...first.date, stepKeys: false }, "ArrowLeft"));
+  assert(dateKeys(first.date, "ArrowRight"));
+  assert.equal(renderVisit().chart.asOf, days[1]);
+  first.button("本次展开五项摘要").onClick();
+  assert(dateKeys(first.date, "ArrowLeft"));
+  first.chart.onPeriodChange("M");
+  const prior = renderVisit();
+  assert(picker(prior.date).props.children[0].props.disabled);
+  assert.equal(prior.chart.asOf, days[0]);
+  assert.equal(prior.chart.controlledPeriod, "M");
+  assert.equal(prior.chart.showStockSummary, true);
+  prior.date.onChange(days[2]);
+  assert.equal(
+    renderVisit().chart.asOf,
+    days[0],
+    "cannot step beyond the frozen close",
+  );
+  picker(prior.date).props.children[2].props.onClick();
+  assert.equal(renderVisit().chart.asOf, days[1]);
+  assert.equal(renderVisit().chart.instrumentId, group.items[0].id);
+  const latePayload = {
+    instrument: { instrument_id: group.items[0].id, kind: "index" },
+    as_of: days[1],
+  };
+  first.chart.onLoad(latePayload);
+  assert.equal(
+    renderVisit().chart.instrumentKind,
+    "stock",
+    "an earlier callback cannot win after a date A → B → A round trip",
+  );
+  prior.chart.deskStockActions.profile();
+  renderVisit().profile.full();
+  assert.equal(renderVisit().chart.showStockSummary, false);
+  renderVisit().button("本次展开五项摘要").onClick();
+  const beforeStep = renderVisit();
+  beforeStep.button("下一只股票").onClick();
+  const next = renderVisit();
+  assert.equal(next.chart.instrumentId, group.items[1].id);
+  assert.equal(next.chart.asOf, group.asOf);
+  assert.equal(next.chart.showStockSummary, false);
+  assert(next.button("下一只股票").disabled);
+  next.button("上一只股票").onClick();
+  renderVisit();
+  beforeStep.chart.onLoad(latePayload);
+  assert.equal(
+    renderVisit().chart.instrumentKind,
+    "stock",
+    "an earlier callback cannot win after a stock A → B → A round trip",
+  );
+  assert.equal(raw, saved, "temporary controls never write the default");
+  slots = [];
+  store = createChartPreferenceStore(disk);
+  assert.equal(
+    renderVisit().chart.showStockSummary,
+    false,
+    "a new visit reads the persisted default",
+  );
+  store.update({ stockSummaryCollapsed: false });
+  renderVisit().button("本次收起五项摘要").onClick();
+  assert.equal(renderVisit().chart.showStockSummary, false);
+  slots = [];
+  assert.equal(renderVisit().chart.showStockSummary, true);
+  selection = { id: selection.id, asOf: group.asOf };
+  assert(
+    !renderVisit().button("下一只股票"),
+    "no synthetic group on direct entry",
+  );
+  console.log(
+    "stock drawer: default, one visit, profile, new stock, frozen calendar and remount passed",
+  );
+}

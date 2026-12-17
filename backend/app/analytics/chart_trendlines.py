@@ -14,33 +14,45 @@ NEAR_DISTANCE = 0.15
 PRICE_TOLERANCE = 1e-9
 
 
-def _current_segment(bars, period, sessions, *, stock, basis):
+def _current_segment(bars, period, sessions, *, stock, basis, as_of):
     """Do not carry anchors through missing quotes or incomparable price bases."""
     closed_field, coverage_field = {
         'W': ('week_closed', 'weekly_quote_coverage_complete'),
         'M': ('month_closed', 'monthly_quote_coverage_complete'),
     }.get(period, (None, None))
-    if bars and closed_field and bars[-1].get(closed_field) is False:
-        bars = bars[:-1]
     raw_stock = basis == 'none' and stock
     segment = []
+    reset = None
     for bar in bars:
-        if (not _valid_bar(bar, period) or bar['date'] not in sessions
-                or bar.get('price_basis', basis) != basis
-                or (closed_field and bar.get(closed_field) is False)
-                or (coverage_field and bar.get(coverage_field) is False)
-                or (stock and not _number(bar.get('volume')))
-                or (raw_stock and bar.get('corporate_action_coverage_known') is not True)):
+        forming = closed_field and bar.get(closed_field) is False and bar['date'] == as_of
+        if (bar.get('price_basis', basis) != basis
+                or (basis == 'forward_event_affine' and bar.get('adjustment_anchor', as_of) != as_of)
+                or (basis == 'none' and bar.get('adjustment_anchor') is not None)
+                or (stock and bar.get('corporate_action_coverage_known') is not True)):
+            reset = f"{bar['date']} 价格口径、复权锚点或公司行动覆盖未能核验"
+            segment = []
+            continue
+        if (bar['date'] not in sessions or bar.get('noon_provisional') or bar.get('intraday_provisional')
+                or not _valid_bar(bar, 'D' if forming else period)
+                or (not forming and (bar.get('complete') is False or (closed_field and bar.get(closed_field) is False)))
+                or (coverage_field and bar.get(coverage_field, True) is not True)
+                or (stock and not _number(bar.get('volume')))):
+            reset = f"{bar['date']} 报价或周期覆盖不完整"
             segment = []
             continue
         if raw_stock and bar.get('corporate_action'):
+            reset = f"{bar['date']} 未复权公司行动切断了可比区间"
             segment = []
             if period != 'D':
                 continue  # An aggregate action candle can mix two price bases.
         if segment and not _consecutive(segment[-1], bar, period, sessions):
+            reset = f"{segment[-1]['date']} 到 {bar['date']} 报价不连续"
             segment = []
-        segment.append(bar)
-    return segment
+        # Validate the live tail before omitting it. A missing period or an
+        # action in this period must not revive a stale, incomparable line.
+        if not forming:
+            segment.append(bar)
+    return segment, reset
 
 
 def _active_line(kind, anchors, bars, positions, *, tolerance=PRICE_TOLERANCE):
@@ -171,40 +183,53 @@ def _recent_crossings(bars, pivots, positions, adjustment_date=None):
 def automatic_trendlines(chart, calendar, *, expected_snapshot=None):
     """Return bounded references and recent events through the latest usable bar."""
     period, as_of, basis = (chart.get(key) for key in ('period', 'as_of', 'price_basis'))
-    instrument = chart.get('instrument', {})
+    instrument = chart.get('instrument') or {}
     snapshot = chart.get('snapshot_id')
     result = {'algorithm': VERSION, 'pivot_wing': WING, 'lookback': LOOKBACK,
               'instrument_id': instrument.get('instrument_id'), 'snapshot_id': snapshot,
               'as_of': as_of, 'period': period, 'price_basis': basis,
               'items': [], 'near_items': [], 'zones': [], 'events': [], 'reason': None}
-    if (instrument.get('kind') not in ('stock', 'index') or period not in ('D', 'W', 'M')
+    if (not instrument.get('instrument_id') or instrument.get('kind') not in ('stock', 'index')
+            or period not in ('D', 'W', 'M')
             or not _day(as_of) or not snapshot or (expected_snapshot and snapshot != expected_snapshot)):
         return {**result, 'reason': '证券、观察日、周期或已发布行情代际未能核验'}
-    adjustment = chart.get('adjustment', {})
+    adjustment = chart.get('adjustment') or {}
+    actions = adjustment.get('events') or []
     if (basis not in ('none', 'forward_event_affine') or (basis == 'forward_event_affine'
-            and (adjustment.get('usable') is not True or adjustment.get('anchor') != as_of))):
+            and (adjustment.get('usable') is not True or adjustment.get('anchor') != as_of
+                 or adjustment.get('price_basis', basis) != basis or adjustment.get('quarantined')
+                 or not isinstance(actions, list)
+                 or any(not isinstance(event, dict) or not _day(event.get('date')) or event['date'] > as_of
+                        for event in actions)))):
         return {**result, 'reason': '图表价格口径未能核验'}
     bars = (chart.get('bars') or [])[-(LOOKBACK + EVENT_LOOKBACK):]
     dates = [bar.get('date') for bar in bars]
     if (any(not _day(day) or day > as_of for day in dates) or dates != sorted(set(dates))
-            or not calendar or list(calendar) != sorted(set(calendar)) or as_of not in calendar):
+            or not calendar or any(not isinstance(day, str) for day in calendar)
+            or list(calendar) != sorted(set(calendar)) or as_of not in calendar):
         return {**result, 'reason': '报价或交易日历存在缺失、重复、乱序或晚于观察日'}
+    if not dates or dates[-1] != as_of:
+        return {**result, 'reason': '观察日缺少对应报价，不沿用更早的支撑压力'}
+    if any(bar.get('instrument_id', instrument['instrument_id']) != instrument['instrument_id']
+           or bar.get('snapshot_id', snapshot) != snapshot for bar in bars):
+        return {**result, 'reason': '报价的证券或行情代际与图表不一致'}
     sessions = {day: index for index, day in enumerate(calendar)}
     stock = instrument['kind'] == 'stock'
-    segment = _current_segment(bars, period, sessions, stock=stock, basis=basis)
+    segment, reset = _current_segment(bars, period, sessions, stock=stock, basis=basis, as_of=as_of)
+    current = segment[-LOOKBACK:]
+    result.update(observed_bars=len(current), window_start=current[0]['date'] if current else None,
+                  reference_date=current[-1]['date'] if current else None,
+                  reference_price=current[-1]['close'] if current else None)
     if len(segment) < WING * 2 + 2:
-        return {**result, 'reason': '最新连续样本中完整可比K线不足'}
+        prefix = f'{reset}。' if reset else ''
+        return {**result, 'reason': f'{prefix}最新连续样本中完整可比K线不足（{len(segment)}根）'}
     positions = {bar['date']: index for index, bar in enumerate(segment)}
     pivots = list(confirmed_pivots(segment, period, sessions))
-    current = segment[-LOOKBACK:]
     current_positions = {bar['date']: index for index, bar in enumerate(current)}
     current_pivots = [p for p in pivots if current_positions.get(p['date'], -1) >= WING]
     result['items'], result['near_items'] = _line_groups(current, current_pivots, current_positions)
-    result['zones'] = _observation_zones(segment, pivots, positions)
-    adjustment_date = max(
-        (event['date'] for event in adjustment.get('events', []) if _day(event.get('date'))),
-        default=None,
-    ) if basis == 'forward_event_affine' else None
+    result['zones'] = _observation_zones(segment, pivots, positions, include_anchors=True)
+    adjustment_date = max((event['date'] for event in actions), default=None) if basis == 'forward_event_affine' else None
     result['events'] = _recent_crossings(segment, pivots, positions, adjustment_date)
     if not (result['items'] or result['near_items'] or result['zones']):
         result['reason'] = '最新连续样本内没有两点确认且未被后续报价穿越的斜线'

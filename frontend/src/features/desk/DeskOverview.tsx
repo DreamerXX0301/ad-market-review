@@ -426,6 +426,7 @@ export default function DeskOverview({
                   initialChapter={panel.key}
                   initialTheme={panel.theme}
                   onStock={(code) => onStock(code)}
+                  onBrowseClose={onStock}
                   reload={archive.reload}
                   loading={archive.loading}
                 />

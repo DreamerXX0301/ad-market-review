@@ -6,6 +6,7 @@ const provisionalSource = await fs.readFile(new URL("./chartProvisionalIndicator
 const provisionalUrl = "data:text/javascript;base64," + Buffer.from(ts.transpileModule(provisionalSource, {
   compilerOptions: { module: ts.ModuleKind.ES2022, target: ts.ScriptTarget.ES2022 },
 }).outputText).toString("base64");
+const { chartProvisionalIndicators, displayIndicatorBars } = await import(provisionalUrl);
 const source = await fs.readFile(
   new URL("./chartBoll.ts", import.meta.url),
   "utf8",
@@ -223,6 +224,25 @@ for (const period of ["W", "M"]) {
   last.indicator_reset_reason = "当前月尚未完成，仅展示聚合OHLC";
   last.indicator_warmup_bars = 0;
   preview.provisional_indicators = { date: preview.as_of, warmup_bars: 20, values: { ma5: 10.8 } };
+  last.ma5 = 888;
+  last.indicators = { macd_hist: 999 };
+  preview.provisional_indicators.values.macd_hist = 777;
+  const projected = displayIndicatorBars(preview.bars, period, chartProvisionalIndicators(preview));
+  assert.equal(projected.at(-1).ma5, 10.8);
+  assert.equal(projected.at(-1).macd_hist, null, "20 periods do not verify a 35-period oscillator");
+  assert.equal(projected.at(-1).indicators.macd_hist, null);
+  assert.equal(projected.at(-1).display_indicator_preview, true);
+  assert.equal(last.ma5, 888, "the original recurrence is untouched");
+  assert.equal(displayIndicatorBars(preview.bars, period, null).at(-1).ma5, null);
+  assert.equal(displayIndicatorBars(preview.bars, "D", null), preview.bars);
+  for (const damaged of [
+    { corporate_action: true }, { price_basis: "forward_event_affine" },
+    { [period === "W" ? "weekly_quote_coverage_complete" : "monthly_quote_coverage_complete"]: false },
+  ]) {
+    const invalid = structuredClone(preview);
+    Object.assign(invalid.bars.at(-1), damaged);
+    assert.equal(chartProvisionalIndicators(invalid), null);
+  }
   assert.equal(chartBoll(preview).at(-1).middle, 10.2);
   assert.equal(last.complete, false);
   last.close = 18;
