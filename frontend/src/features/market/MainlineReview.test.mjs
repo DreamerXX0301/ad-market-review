@@ -162,6 +162,8 @@ const show = (changes) =>
     panel(renewal),
     /新老接力.*甲 · 同支梯队齐备.*首板.*二板.*三板.*看接力/,
   );
+  assert.match(panel(renewal), /原高标同支连续晋级已确认 0 只/);
+  assert.doesNotMatch(panel(renewal), /未连续晋级|原高标未晋级/);
   assert.doesNotMatch(panel(renewal), /龙头候选|晋级率|合成3/);
   const originals = [
     { ...rows[0], instrument_id: "old", height: 4, start_height: 1 },
@@ -224,9 +226,34 @@ const show = (changes) =>
     stock_only: { total: 2, held: 1, pending: 0, examples: [rows[0]] },
   };
   assert.match(panel({ ...renewal, events: [gap] }), /仅核原股 · 分支待核/);
+  assert.doesNotMatch(
+    panel({ ...renewal, events: [gap] }),
+    /原高标同支连续晋级|原高标未连续晋级/,
+  );
   const live = { ...end, slot: "1030" };
   const intraday = [...points.slice(0, -1), live];
   assert.match(panel({ ...renewal, point: live }, intraday), /盘中暂封/);
+  assert.match(
+    panel({ ...renewal, point: live }, intraday),
+    /原高标同支连续晋级暂计 0 只/,
+  );
+  // A linked batch can include earlier closes and a provisional last step.
+  globalThis.window = {
+    location: {
+      hash: `#intraday?date=${live.date}&slot=${live.slot}&chapter=themes&theme=group&panel=renewal`,
+    },
+  };
+  try {
+    const opened = panel({ ...renewal, point: live }, intraday);
+    assert.match(opened, /aria-expanded="true".*\+2\.50%/);
+    assert.match(
+      opened,
+      /同支连续晋级已确认 · 原高标 0\/1 · 原梯队 0\/3.*同支连续晋级暂计 · 原高标 0\/1 · 原梯队 0\/3/,
+    );
+    assert.doesNotMatch(opened, /未连续晋级|原高标未晋级|报价与涨停池记录冲突/);
+  } finally {
+    delete globalThis.window;
+  }
   assert.equal(
     panel(
       {
