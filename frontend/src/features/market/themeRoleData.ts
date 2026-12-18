@@ -1,4 +1,9 @@
-import type { History, HistoryItem, Member } from "./themeHistoryData";
+import type {
+  History,
+  HistoryDay,
+  HistoryItem,
+  Member,
+} from "./themeHistoryData";
 
 export const roleSlots = [
   "0935",
@@ -354,6 +359,19 @@ export function boundLinkage(
   return r;
 }
 
+function pendingHigh(day: HistoryDay, data: Linkage) {
+  return data.point.slot === "close" && day.status === "前高晋级待核";
+}
+
+export function findingLabel(item: HistoryItem, data: Linkage) {
+  const day = item.days.at(-1);
+  if (data.finding === "early") {
+    if (!day?.sealed) return "本档未见封板";
+    if (pendingHigh(day, data)) return day.status;
+  }
+  return findingLabels[data.finding];
+}
+
 /** Compare the two endpoints, preserving ties and incomplete attribution. */
 export function heightChange(item: HistoryItem, data: Linkage) {
   const prev = item.days.at(-2),
@@ -386,7 +404,8 @@ export function heightChange(item: HistoryItem, data: Linkage) {
     high &&
     old.instrument_id !== high.instrument_id;
   let title = "最高板变化";
-  if (now.highest < 3) title = "三板及以上断档";
+  if (pendingHigh(now, data)) title = now.status;
+  else if (now.highest < 3) title = "三板及以上断档";
   else if (now.top_count > 1) title = "最高板并列";
   else if (replaced) title = "最高板换人";
   else if (!wasHigh) title = "进入三板及以上";

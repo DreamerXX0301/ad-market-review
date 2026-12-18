@@ -1,12 +1,13 @@
 """Synthetic immutable V2 archives. Only the publication and capture stores are substituted."""
+from contextlib import nullcontext
 import json
 
 import pytest
 
-from app.services import review_theme_history_sources as history
+from app.services import review_theme_history, review_theme_history_sources as history
 from app.services import review_theme_map
 from test_review_focus import SHA, archive, binding, conn, point, sources
-from test_review_themes import A, B, market, roster
+from test_review_themes import A, B, C, market, roster
 import test_review_theme_sources as captures
 
 
@@ -95,6 +96,35 @@ def test_exactly_four_adjacent_closes_across_weekend_no_direction_scan(conn, fra
     assert sum('intraday_mainline_membership' in sql for sql in statements) == 1
 
 
+@pytest.mark.parametrize('end', [3, 4, 5, 6])
+def test_lookback_keeps_the_conflict_on_its_own_close(conn, frames, monkeypatch, end):
+    closes, reads, _ = frames
+    target = closes[DAYS[3]]
+    target['pools'] = market({B: 2, C: 1})['pools']
+    for event in target['pools']['limit_up']['items']:
+        event['limit_up_reason'] = '餐饮'
+    target['quotes'][C] = dict(volume=100., amount=1000., change_pct=10.)
+    for value in closes.values():
+        value['pools']['limit_down'] = dict(state='observed', items=[])
+    reopen = sources.read_close
+
+    def read(record, *, with_names, review_feedback):
+        value, at = reopen(record, with_names=with_names, review_feedback=review_feedback)
+        if value is target and review_feedback:
+            return dict(value, feedback_conflicts={A: '仅此原档冲突'}), at
+        return value, at
+
+    monkeypatch.setattr(sources, 'read_close', read)
+    day = DAYS[end]
+    result = review_theme_history.read(day, 'close', point(day, 'close')['snapshot_id'],
+                                       [review_theme_map.CONSUMER], connection=lambda: nullcontext(conn), now=NOW)
+    i = [p['date'] for p in result['points']].index(DAYS[3])
+    rows = result['items'][0]['days']
+    assert result['points'][i] == point(DAYS[3], 'close') and reads.count(DAYS[3]) == 1
+    assert [j for j, row in enumerate(rows) if row['status'] == '前高晋级待核'] == [i]
+    assert (rows[i]['sealed'], rows[i]['highest'], rows[i]['promoted']) == (2, 2, 1)
+
+
 @pytest.mark.parametrize('fault', ['missing', 'later', 'binding', 'calendar', 'changed', 'damaged', 'incomplete'])
 def test_stop_at_first_gap_without_skipping_or_discarding_newer_closes(conn, frames, fault):
     closes, reads, _ = frames
@@ -174,7 +204,6 @@ def test_intraday_uses_original_capture_and_never_same_day_close(conn, frames, m
 
 @pytest.mark.parametrize('fault', ('none', 'identity', 'future', 'missing-day'))
 def test_window_menu_uses_only_eligible_selected_day(conn, frames, fault):
-    from contextlib import nullcontext
     from app.services import review_theme_windows as windows
 
     selected = DAYS[5]

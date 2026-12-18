@@ -43,7 +43,7 @@ const result = await build({
           'export {default as Intraday, readObservationSlot} from "/src/features/market/IntradayMainline.tsx"',
           'export {default as Stock} from "/src/features/market/ReviewStock.tsx"',
           'export {default, ReviewContent} from "/src/features/market/MainlineReview.tsx"',
-          'export {heightChange, nextCheck} from "/src/features/market/themeRoleData.ts"',
+          'export {findingLabel, heightChange, nextCheck} from "/src/features/market/themeRoleData.ts"',
           'export {boundPayoff, flags} from "/src/features/market/themePayoffData.ts"',
           'export {default as Renewal} from "/src/features/market/ReviewThemeRenewal.tsx"',
           'export {readThemeTarget, setLinkedTheme} from "/src/features/market/reviewNavigation.ts"',
@@ -940,6 +940,19 @@ const automatic = frame(data);
     assert.equal(
       change(prior, { ...today, highest: 2 }).title,
       "三板及以上断档",
+    );
+    const pending = { ...today, highest: 2, status: "前高晋级待核" };
+    const early = { ...linkage, finding: "early" };
+    assert.equal(change(prior, pending, early).title, pending.status);
+    assert.equal(
+      modules.findingLabel({ days: [prior, pending] }, early),
+      pending.status,
+    );
+    const live = { ...early, point: { ...t, slot: "1030" } };
+    assert.equal(change(prior, pending, live).title, "三板及以上断档");
+    assert.equal(
+      modules.findingLabel({ days: [prior, pending] }, live),
+      "尚无三板高度",
     );
     assert.equal(change(prior, { ...today, promoted: null }), null);
     assert.equal(change({ ...prior, partial: true }), null);

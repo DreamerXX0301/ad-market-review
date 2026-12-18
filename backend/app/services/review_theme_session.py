@@ -28,6 +28,10 @@ class Session:
     def height(self, code):
         return self.stocks[code]['height']
 
+    def disputed_close(self, code):
+        """Only this close's verified price conflict can override an absent pool entry."""
+        return self.close and code not in self.stocks and code in self.snapshot.feedback_conflicts
+
     def stock(self, code):
         return dict(name=self.stocks[code]['name'] or code, instrument_id=code,
                     height=self.height(code), branch=self.branch[code])
