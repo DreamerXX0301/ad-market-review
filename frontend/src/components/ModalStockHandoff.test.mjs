@@ -95,8 +95,14 @@ globalThis.window = {
   },
 };
 globalThis.requestAnimationFrame = (fn) => frames.push(fn);
+const placement = {
+  slot: null,
+  setSlot(node) {
+    placement.slot = node;
+  },
+};
 globalThis.__modalHandoffHooks = {
-  useContext: () => null,
+  useContext: (context) => (context === "message-slot" ? placement : null),
   useId: () => "reminder-modal",
   useRef(value) {
     const i = cursor++;
@@ -132,7 +138,17 @@ globalThis.__modalHandoffHooks = {
 };
 const prelude = `import {createModalLayers,canRestoreModalFocus,modalContains,modalTabStops} from ${JSON.stringify(helpers)};const {useContext,useId,useRef,useState,useEffect}=globalThis.__modalHandoffHooks;const usePageActive=()=>globalThis.__modalWorkspaceActive;const modalLayers=createModalLayers();const ModalParentContext={Provider:()=>null};const X=()=>null;const STOCK_DRAWER_VISIBILITY_EVENT="workbench-stock-drawer-visibility";export const activeLayer=modalLayers.top;`;
 globalThis.__modalWorkspaceActive = true;
-const { Modal, activeLayer } = await import(encode(compile(prelude + modal)));
+const message = source.slice(
+  source.indexOf("function keepDialogFocus("),
+  source.indexOf("export const STOCK_DRAWER_VISIBILITY_EVENT"),
+);
+const renderer = `
+  const ToastSlot = "message-slot", CheckCircle2 = "check", XCircle = "error";
+  const createPortal = (notice, slot) => ({ notice, slot });
+`;
+const { Modal, activeLayer, Toast } = await import(
+  encode(compile(prelude + renderer + message + modal))
+);
 let closeCount = 0;
 const props = {
   title: "划线提醒",
@@ -143,7 +159,8 @@ function attach(node) {
   if (!node || typeof node !== "object") return;
   if (typeof node.type === "string" && node.props.ref) {
     const host = element(node.type, node.props);
-    node.props.ref.current = host;
+    if (typeof node.props.ref === "function") node.props.ref(host);
+    else node.props.ref.current = host;
     if (node.props["data-modal-layer"]) hosts.push(host);
   }
   const children = node.props?.children;
@@ -157,16 +174,40 @@ function render() {
     dirty = false;
     cursor = 0;
     hosts = [];
+    placement.slot = null;
     tree = Modal(props);
     attach(tree);
     for (const effect of effects.splice(0)) effect();
     assert.ok(++n < 12);
   } while (dirty);
+  const dialog = tree.props.children.props.children;
+  assert.equal(
+    !!placement.slot,
+    dialog.props["aria-modal"] === true,
+    "only the current interactive dialog can receive a message",
+  );
   return tree.props.children;
 }
+let dismissed = 0;
+const toast = (kind) =>
+  Toast({ kind, message: "确认消息", dismiss: () => dismissed++ });
+assert.equal(toast("success").props.className, "toast success");
 let backdrop = render();
 assert.notEqual(backdrop.props.style?.display, "none");
 assert.equal(activeLayer(), "reminder-modal");
+assert.ok(placement.slot);
+for (const kind of ["success", "error"]) {
+  const { notice, slot } = toast(kind);
+  assert.equal(slot, placement.slot);
+  const [, text, close] = notice.props.children;
+  assert.equal(text.props.children, "确认消息");
+  assert.equal(text.props.role, kind === "error" ? "alert" : "status");
+  assert.equal(text.props.tabIndex, kind === "error" ? 0 : undefined);
+  assert.equal(close.props.type, "button");
+  close.props.onClick();
+}
+assert.equal(dismissed, 2);
+assert.equal(closeCount, 0, "message dismissal cannot close the dialog");
 globalThis.__modalWorkspaceActive = false;
 backdrop = render();
 assert.equal(activeLayer(), null, "a retained but hidden route cannot own modal keyboard handling");
@@ -192,6 +233,7 @@ assert.equal(
   "display:flex stylesheet must not override the hidden handoff backdrop",
 );
 const suspendedModal = backdrop.props.children;
+assert.equal(toast("error").props.className, "toast error");
 assert.equal(suspendedModal.props.inert, true);
 // Returning from a protected-stock preview reveals the preserved dialog with a working close button.
 drawer = null;

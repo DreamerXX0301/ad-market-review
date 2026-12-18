@@ -2235,6 +2235,36 @@ label:not(.checkbox-label) {
 .toast .icon-btn {
   margin-left: auto;
 }
+/* Keep the active dialog's message in flow, outside its scrolling content. */
+.modal > .modal-toast {
+  flex: none;
+}
+.modal > .modal-toast:empty {
+  display: none;
+}
+.modal-toast > .toast {
+  position: static;
+  transform: none;
+  z-index: auto;
+  min-width: 0;
+  max-width: none;
+  padding: 7px 14px;
+  border-width: 0 0 1px;
+  border-radius: 0;
+  box-shadow: none;
+  font-size: 13px;
+}
+.modal-toast > .toast > span {
+  min-width: 0;
+  max-height: 20dvh;
+  overflow-y: auto;
+  overflow-wrap: anywhere;
+}
+.modal-toast > .toast .icon-btn {
+  flex: none;
+  width: 32px;
+  height: 32px;
+}
 .mobile-menu,
 .mobile-overlay {
   display: none;

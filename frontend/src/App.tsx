@@ -7,7 +7,6 @@ import {
 } from "./components/taskActivity";
 import { memo, useCallback, useEffect, useMemo, useState } from "react";
 import type { ReactNode } from "react";
-import { CheckCircle2, X, XCircle } from "lucide-react";
 import { ApiPageActivity, useApi } from "./lib/api";
 import type { Row } from "./lib/api";
 import { lazyView } from "./components/LazyView";
@@ -41,7 +40,14 @@ import {
   marketPageLink,
 } from "./components/marketViewDate";
 import type { LadderView, MarketDateChoice } from "./components/marketViewDate";
-import { Empty, ErrorBox, ToastContext, Loading, Panel } from "./components/UI";
+import {
+  Empty,
+  ErrorBox,
+  Toast,
+  ToastProvider,
+  Loading,
+  Panel,
+} from "./components/UI";
 const StockDrawer = lazyView(() =>
   import("./components/Charts").then((m) => ({ default: m.StockDrawer })),
 );
@@ -920,7 +926,7 @@ export default function App() {
   return (
     <ApiPageActivity.Provider value={!incrementBlocked}>
       <ChartMarketDatesContext.Provider value={dates}>
-        <ToastContext.Provider value={notify}>
+        <ToastProvider notify={notify}>
           <DeskSession
             theme={theme}
             dates={dates}
@@ -1178,23 +1184,13 @@ export default function App() {
             }}
           />
           {toast && (
-            <div className={"toast " + toast.kind}>
-              {toast.kind === "error" ? (
-                <XCircle size={18} />
-              ) : (
-                <CheckCircle2 size={18} />
-              )}
-              <span>{toast.message}</span>
-              <button
-                className="icon-btn"
-                aria-label="关闭消息"
-                onClick={() => setToast(null)}
-              >
-                <X size={14} />
-              </button>
-            </div>
+            <Toast
+              kind={toast.kind}
+              message={toast.message}
+              dismiss={() => setToast(null)}
+            />
           )}
-        </ToastContext.Provider>
+        </ToastProvider>
       </ChartMarketDatesContext.Provider>
     </ApiPageActivity.Provider>
   );

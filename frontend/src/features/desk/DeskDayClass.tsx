@@ -162,18 +162,14 @@ function Editor({
                       撤销原记录。当天另存可覆盖。
                     </>
                   )}
-                  <br />
                 </>
               ) : (
-                prev && (
-                  <>
-                    已存手工归类 · {prev.name}
-                    <br />
-                  </>
-                )
+                prev && <>已存手工归类 · {prev.name}</>
               )}
-              来源归类 · {current.automatic?.name || "未形成自动归类"}　
-              {current.reason || "来源未披露归类原因。"}
+              <div>
+                来源归类 · {current.automatic?.name || "未形成自动归类"}
+              </div>
+              <div>来源理由 · {current.reason || "来源未披露归类原因。"}</div>
             </Note>
             {current.in_scope === false ? (
               <Note warm>样本已撤出，只能恢复该日自动归类。</Note>

@@ -226,7 +226,7 @@
   display: flex;
   flex-direction: column;
 }
-:root[data-layout="desk"] .modal > .modal-title:has(+ .ui-side) {
+:root[data-layout="desk"] .modal:has(> .ui-side) > .modal-title {
   flex-shrink: 0;
 }
 :root[data-layout="desk"] .modal > .ui-view.ui-sheet.ui-side {

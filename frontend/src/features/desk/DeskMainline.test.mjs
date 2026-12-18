@@ -15,6 +15,8 @@ const bundle = await build({
       name: "desk-mainline",
       enforce: "pre",
       resolveId(id, from) {
+        if (id === "../../lib/api" && from?.endsWith("/DeskDayClass.tsx"))
+          return "\0dayclass-read";
         // The watchlist store only provides a browser subscription.
         if (
           id === "../watchlist/watchlistStore" &&
@@ -23,6 +25,8 @@ const bundle = await build({
           return "\0ladder-watchlist";
       },
       load(id) {
+        if (id === "\0dayclass-read")
+          return "export const useApi=()=>({data:globalThis.__dayclassRead}); export function post(){throw Error('unexpected write')}";
         if (id === "\0ladder-watchlist")
           return "export function useWatchlistMembership(){return {loaded:false}}";
         if (id === entry)
@@ -32,6 +36,7 @@ const bundle = await build({
             'export {FrameBadge} from "./DeskCycle";',
             'export {default as HistoryStock, Feedback, cellLabel} from "./DeskHistoryStock";',
             'export {default as Ladder} from "./DeskLadder";',
+            'export {default as DayClass} from "./DeskDayClass";',
             'export {boundThemes} from "../market/ReviewThemes";',
             'export {CycleHeight, heightGaps} from "./DeskHeight";',
             'export {People, roundMatches} from "./DeskRound";',
@@ -81,6 +86,33 @@ const stock = (i) => ({
   limit_time: "09:32",
 });
 const sample = [1, 2, 3, 4, 5].map(stock);
+{
+  const editor = (automatic, reason) => {
+    globalThis.__dayclassRead = {
+      date: day,
+      stocks: [{ ...sample[0], automatic, reason }],
+      topics: [],
+      search_names: {},
+    };
+    return render(mod.DayClass, {
+      date: day,
+      initialStock: sample[0].instrument_id,
+      notes: {},
+      close() {},
+      saved() {},
+    });
+  };
+  const name = "示例方向";
+  const html = editor({ name }, name + "+其他依据+" + name);
+  assert.match(
+    html,
+    /来源归类 · 示例方向<\/div>\s*<div>来源理由 · 示例方向\+其他依据\+示例方向/,
+  );
+  const missing = editor(null, null);
+  assert.match(missing, /来源归类 · 未形成自动归类/);
+  assert.match(missing, /来源理由 · 来源未披露归类原因。/);
+  delete globalThis.__dayclassRead;
+}
 {
   const ladder = (enabled) =>
     render(mod.Ladder, {
