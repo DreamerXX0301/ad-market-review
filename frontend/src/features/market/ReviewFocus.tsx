@@ -1,4 +1,5 @@
 import type { ReviewLedgerData } from "./ReviewLedger";
+import { isCalendarDate } from "../../components/marketDate";
 import {
   Clock3,
   Crosshair,
@@ -11,6 +12,7 @@ import {
   boundHeight,
   MarketHeight,
   DirectionHeight,
+  type FrozenTopic,
   type ReviewHeightData,
 } from "./ReviewHeight";
 import { responseLabels } from "./mainlineResponse";
@@ -121,6 +123,99 @@ type FocusProps = StockProps & {
   data: ReviewFocusData;
   ledger?: ReviewLedgerData;
 };
+
+// Only the position on this verified frame owns its membership basis.
+// Neither yesterday's leader nor a height or directory entry can fill gaps.
+function membersAt(row: Position, point: ViewPoint) {
+  const topic: Partial<FrozenTopic> = row.topic;
+  if (
+    !isCalendarDate(point.date) ||
+    !point.slot ||
+    typeof point.snapshot_id !== "string" ||
+    !point.snapshot_id.trim() ||
+    !Number.isFinite(Date.parse(point.available_at ?? "")) ||
+    typeof row.round_id !== "string" ||
+    !row.round_id.trim() ||
+    topic?.source !== "fuyao" ||
+    (topic.kind !== "industry" && topic.kind !== "concept") ||
+    typeof topic.name !== "string" ||
+    !topic.name.trim() ||
+    typeof topic.code !== "string" ||
+    !/^[0-9A-Za-z._-]{1,32}$/.test(topic.code) ||
+    topic.key !== [topic.source, topic.kind, topic.code].join(":") ||
+    typeof topic.membership_date !== "string" ||
+    !isCalendarDate(topic.membership_date) ||
+    topic.membership_date > point.date
+  )
+    return null;
+  return {
+    date: topic.membership_date,
+    historical:
+      typeof topic.historical_membership === "boolean"
+        ? topic.historical_membership
+        : null,
+  };
+}
+
+export function FocusMembership({
+  data,
+  point,
+  dateInHeading = false,
+}: {
+  data: ReviewFocusData;
+  point: ViewPoint;
+  dateInHeading?: boolean;
+}) {
+  const verified =
+    !("unverified" in data) &&
+    (data.state === "available" || data.state === "partial");
+  const sides = (["primary", "challenger"] as const).flatMap((side) => {
+    const row = data[side];
+    return row
+      ? [{ side, basis: verified ? membersAt(row, point) : null }]
+      : [];
+  });
+  if (!sides.length) return null;
+  const first = sides[0].basis;
+  const second = sides[1]?.basis;
+  const shared =
+    first?.historical != null &&
+    first.date === second?.date &&
+    first.historical === second.historical;
+  return (
+    <p className="review-membership" role="note" aria-label="行情与成员口径">
+      {!dateInHeading && (
+        <span>
+          {point.slot === "close" ? "收盘行情" : "本档行情"}{" "}
+          {isCalendarDate(point.date) ? <time>{point.date}</time> : "日期待核"}
+        </span>
+      )}
+      {(shared ? sides.slice(0, 1) : sides).map(({ side, basis }) => (
+        <span key={side}>
+          {shared ? "双方" : side === "primary" ? "主观察" : "挑战者"} ·{" "}
+          {basis ? (
+            <>
+              成员采集 <time>{basis.date}</time> ·{" "}
+              {basis.historical == null
+                ? "历史口径待核"
+                : !basis.historical
+                  ? "非当日历史名单"
+                  : basis.date === point.date
+                    ? "当日历史名单"
+                    : "较早的历史名单"}
+            </>
+          ) : (
+            "成员采集日与历史口径待核"
+          )}
+        </span>
+      ))}
+      {sides.some(
+        ({ basis }) => !basis?.historical || basis.date !== point.date,
+      ) && <span>题材标签不能确认个股当日身份</span>}
+    </p>
+  );
+}
+
 function Prior({ data, ledger, ...stocks }: FocusProps) {
   const { previous: old, previous_at: at } = data;
   if (!at) return null;
@@ -445,6 +540,7 @@ export default function ReviewFocus({
       )}
       {primary ? (
         <>
+          <FocusMembership data={data} point={point} />
           <div className="review-focus-pair">
             <PositionView
               point={point}

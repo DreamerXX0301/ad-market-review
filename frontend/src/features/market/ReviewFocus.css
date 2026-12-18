@@ -10,6 +10,29 @@
 .review-focus :is(p, dl, dd, ul) {
   margin: 0;
 }
+.review-membership {
+  display: flex;
+  grid-column: 1 / -1;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px 16px;
+  min-width: 0;
+  margin: 0;
+  color: var(--muted);
+  font-size: 13px;
+  line-height: 1.6;
+  font-variant-numeric: tabular-nums;
+}
+.review-membership time {
+  color: var(--text);
+  font-weight: 600;
+  white-space: nowrap;
+}
+.review-focus > .review-membership,
+.desk-key-focus > .review-membership,
+.desk-focus > .review-membership {
+  margin-bottom: 8px;
+}
 .review-focus-pair {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));

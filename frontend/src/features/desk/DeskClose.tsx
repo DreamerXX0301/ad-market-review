@@ -10,7 +10,7 @@ import type { Review } from "../market/MainlineReview";
 import DeskRound from "./DeskRound";
 import CloseProof from "./DeskCloseProof";
 import type { DeskFrame, EventLink } from "../market/IntradayMainline";
-import type { Position } from "../market/ReviewFocus";
+import { FocusMembership, type Position } from "../market/ReviewFocus";
 import { boundHeight } from "../market/ReviewHeight";
 import { ClosePair, Rotation, Yesterday, when } from "./DeskCloseEvidence";
 import {
@@ -214,12 +214,15 @@ function BoundClose({
   const source = (
     <div className="ml-source">
       <div>
-        <span>{date} · 15:00 收盘</span>
+        <span>行情 {date} · 15:00 收盘</span>
         <span>{point.available_at.slice(11, 19)} 可知</span>
         <span>{data.replay ? "事后回放" : "当日留存"}</span>
       </div>
       {archive}
     </div>
+  );
+  const membership = focus && (
+    <FocusMembership data={focus} point={point} dateInHeading />
   );
   const action = (key: Panel, label = String(deskPanels[key][0])) => (
     <button type="button" className="btn small" onClick={() => open(key)}>
@@ -370,6 +373,7 @@ function BoundClose({
             />
           ) : k === "compare" ? (
             <>
+              {membership}
               <div className="ec-stage">
                 <div className="ec-pair">
                   {(["primary", "challenger"] as const).map((s) => (
@@ -413,6 +417,7 @@ function BoundClose({
                 <>
                   {focus && row ? (
                     <>
+                      {membership}
                       <ClosePair
                         focus={focus}
                         point={point}

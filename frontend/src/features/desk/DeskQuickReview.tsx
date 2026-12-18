@@ -5,6 +5,7 @@ import { ArrowRight, ChevronDown, ChevronRight } from "lucide-react";
 import type { Row } from "../../lib/api";
 import { compactQuantity, integer, num } from "../../lib/format";
 import type { DeskFrame } from "../market/IntradayMainline";
+import { FocusMembership } from "../market/ReviewFocus";
 import { isCalendarDate } from "../../components/marketDate";
 import { Change, Head, Note } from "./Prototype";
 import ReplayLink from "./DeskReplay";
@@ -235,6 +236,7 @@ function KeyDirections({
       </Head>
       {point && focus && data.state === "available" ? (
         <div className="desk-key-focus">
+          <FocusMembership data={focus} point={point} />
           {(["primary", "challenger"] as const).map((side) => {
             const row = focus[side];
             return (
