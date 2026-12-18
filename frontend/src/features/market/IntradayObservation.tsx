@@ -4,7 +4,14 @@ import DeskObservation from "../desk/DeskObservation";
 import DeskCollection from "../desk/DeskCollection";
 import { stageHref, stageLabel, type Stage } from "../desk/navigation";
 import { Head, Note } from "../desk/Prototype";
-import { useContext, useEffect, useMemo, useRef, useState } from "react";
+import {
+  useContext,
+  useEffect,
+  useEffectEvent,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { DeskSlotContext } from "../desk/DeskSlotContext";
 import {
   Activity,
@@ -29,8 +36,8 @@ import {
 import CopyStockCode from "../../components/CopyStockCode";
 import BriefCard from "./IntradayBriefCard";
 import IntradayPageNavigation from "./IntradayPageNavigation";
+import { readObservationSlot, slotPattern } from "./reviewNavigation";
 import IntradayMainline, {
-  readObservationSlot,
   readMainlineActivityReturn,
   readMainlineLink,
 } from "./IntradayMainline";
@@ -2218,7 +2225,12 @@ export function intradaySelectedSlot(
   samples: Map<string, Row>,
   current?: string,
 ) {
-  if (selected && slots.some((slot) => slot.key === selected)) return selected;
+  // An explicitly linked window can be absent from an older day's schedule.
+  if (
+    selected &&
+    (slotPattern.test(selected) || slots.some((slot) => slot.key === selected))
+  )
+    return selected;
   const latest = slots
     .filter((slot) => samples.has(slot.key))
     .sort((a, b) => a.start.localeCompare(b.start))
@@ -3462,6 +3474,14 @@ function partialSnapshotNote(snapshot?: Row) {
   );
 }
 
+function linkedObservationSlot(date: string) {
+  return (
+    readMainlineLink(date)?.slot ??
+    readMainlineActivityReturn(date)?.slot ??
+    readObservationSlot(date)
+  );
+}
+
 export default function IntradayObservation({
   date,
   latestDate,
@@ -3517,11 +3537,8 @@ export default function IntradayObservation({
       ),
     [view],
   );
-  const [selected, setSelected] = useState<string | null>(
-    () =>
-      readMainlineLink(date)?.slot ??
-      readMainlineActivityReturn(date)?.slot ??
-      readObservationSlot(date),
+  const [selected, setSelected] = useState<string | null>(() =>
+    linkedObservationSlot(date),
   );
   const [rotationBoard, setRotationBoard] = useState<string>();
   const [mainlineOrigin, setMainlineOrigin] =
@@ -3690,6 +3707,19 @@ export default function IntradayObservation({
       });
     }
   }
+  // The desk unmounts IntradayMainline (and its link listener) while a
+  // snapshot is missing or the timeline is still loading.
+  const needsSlotListener = !!reportSlot && !sample;
+  const followSlot = useEffectEvent(() => {
+    const target = linkedObservationSlot(date);
+    if (target) selectSlot(target);
+  });
+  useEffect(() => {
+    if (!needsSlotListener) return;
+    const follow = () => followSlot();
+    window.addEventListener("hashchange", follow);
+    return () => window.removeEventListener("hashchange", follow);
+  }, [needsSlotListener]);
   useEffect(() => {
     if (
       !snapshot ||
