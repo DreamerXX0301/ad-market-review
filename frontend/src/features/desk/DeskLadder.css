@@ -1,21 +1,25 @@
 /* Keep the prototype's surface, spacing and colour tokens across both themes. */
+:root[data-layout="desk"] .modal-body:is(.ui-dayclass, .ui-board-evidence) {
+  --ladder-gutter: 22px;
+  padding-inline: var(--ladder-gutter);
+}
 :root[data-layout="desk"] .modal-body.ui-dayclass {
-  --dayclass-gutter: 22px;
-  padding-inline: var(--dayclass-gutter);
   overflow-wrap: anywhere;
 }
 @media (max-width: 760px) {
-  :root[data-layout="desk"] .modal-body.ui-dayclass {
-    --dayclass-gutter: 16px;
+  :root[data-layout="desk"] .modal-body:is(.ui-dayclass, .ui-board-evidence) {
+    --ladder-gutter: 16px;
   }
 }
 @media (max-width: 360px) {
   :root[data-layout="desk"] .modal-body.ui-dayclass {
-    --dayclass-gutter: 12px;
+    --ladder-gutter: 12px;
   }
 }
-:root[data-layout="desk"] .modal-body.ui-dayclass > .ui-actions::after {
-  inset-inline: calc(-1 * var(--dayclass-gutter));
+:root[data-layout="desk"]
+  .modal-body:is(.ui-dayclass, .ui-board-evidence)
+  > .ui-actions::after {
+  inset-inline: calc(-1 * var(--ladder-gutter));
 }
 :root[data-layout="desk"] .ui-dayclass .dayclass-options {
   max-height: min(25dvh, 244px);

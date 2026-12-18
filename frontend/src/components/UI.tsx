@@ -43,6 +43,7 @@ import { availableSortLevels, sortTableRowsByLevels } from "./multiTableSort";
 import MultiSortControls from "./MultiSortControls";
 import {
   canRestoreModalFocus,
+  keepModalToastSpace,
   modalContains,
   modalLayers,
   modalTabStops,
@@ -72,6 +73,9 @@ export function ToastProvider({
 }) {
   const [slot, setSlot] = useState<HTMLDivElement | null>(null);
   const placement = useMemo(() => ({ slot, setSlot }), [slot]);
+  useEffect(() => {
+    if (slot) return keepModalToastSpace(slot);
+  }, [slot]);
   return (
     <ToastContext.Provider value={notify}>
       <ToastSlot.Provider value={placement}>{children}</ToastSlot.Provider>

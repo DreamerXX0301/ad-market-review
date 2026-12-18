@@ -1,5 +1,5 @@
 /** 22-market-tools · evidence remains bound to the selected ladder and source. */
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { ArrowRight, ChevronRight } from "lucide-react";
 import { list, useApi, type Row } from "../../lib/api";
 import { amount, integer, num } from "../../lib/format";
@@ -70,6 +70,24 @@ export function BoardEvidence({
   row: Row;
   actions: LadderActions;
 }) {
+  const returningFromEditor = useRef(false);
+  function revealAfterEdit(button: HTMLButtonElement) {
+    if (!returningFromEditor.current) return;
+    returningFromEditor.current = false;
+    // The saved notice moves back to this dialog after focus is restored.
+    requestAnimationFrame(() => {
+      if (document.activeElement !== button) return;
+      const body = button.closest<HTMLElement>(".ui-board-evidence");
+      const footer = body?.querySelector(":scope > .ui-actions");
+      if (!body || !footer) return;
+      const target = button.getBoundingClientRect();
+      const bar = footer.getBoundingClientRect();
+      if (target.bottom > bar.top && target.top < bar.bottom) {
+        // Leave room for the focus outline without moving the page.
+        body.scrollTop += Math.ceil(target.bottom - bar.top) + 6;
+      }
+    });
+  }
   const tags = ladderTags(r, a.date, a.data.snapshot_id),
     links = datedLinks(r, a.date, a.data.snapshot_id);
   const previous = previousBoardHeight(r, a.date, a.data.snapshot_id);
@@ -208,7 +226,11 @@ export function BoardEvidence({
             <button
               type="button"
               className="link"
-              onClick={() => a.adjust(r.instrument_id)}
+              onFocus={(e) => revealAfterEdit(e.currentTarget)}
+              onClick={() => {
+                returningFromEditor.current = true;
+                a.adjust(r.instrument_id);
+              }}
             >
               当日归类
               <ChevronRight size={14} />

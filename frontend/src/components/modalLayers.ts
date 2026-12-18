@@ -1,5 +1,54 @@
 type Layer = { id: string; parent: string | null };
 
+/** Let the message expire on time without moving a pressed control before its native click. */
+export function keepModalToastSpace(slot: HTMLElement) {
+  const dialog = slot.parentElement;
+  if (!dialog) return;
+  let clear: (() => void) | undefined;
+  function hold(event: PointerEvent | KeyboardEvent) {
+    if (!slot.firstElementChild) return;
+    if (
+      "pointerId" in event
+        ? !event.isPrimary || event.button !== 0
+        : event.repeat || (event.key !== " " && event.key !== "Enter")
+    )
+      return;
+    clear?.();
+    const id = "pointerId" in event ? event.pointerId : event.key;
+    const pending = new AbortController();
+    const options = { capture: true, signal: pending.signal };
+    let frame = 0;
+    slot.style.minHeight = slot.getBoundingClientRect().height + "px";
+    slot.style.display = "block";
+    function reset() {
+      pending.abort();
+      cancelAnimationFrame(frame);
+      slot.style.minHeight = "";
+      slot.style.display = "";
+      clear = undefined;
+    }
+    function release(e: PointerEvent | KeyboardEvent) {
+      if (("pointerId" in e ? e.pointerId : e.key) !== id) return;
+      pending.abort();
+      frame = requestAnimationFrame(reset);
+    }
+    clear = reset;
+    if ("pointerId" in event) {
+      window.addEventListener("pointerup", release, options);
+      window.addEventListener("pointercancel", release, options);
+    } else window.addEventListener("keyup", release, options);
+    window.addEventListener("blur", reset, { signal: pending.signal });
+  }
+  const capture = { capture: true };
+  dialog.addEventListener("pointerdown", hold, capture);
+  dialog.addEventListener("keydown", hold, capture);
+  return () => {
+    dialog.removeEventListener("pointerdown", hold, capture);
+    dialog.removeEventListener("keydown", hold, capture);
+    clear?.();
+  };
+}
+
 export function createModalLayers() {
   const layers: Layer[] = [];
   const listeners = new Set<() => void>();

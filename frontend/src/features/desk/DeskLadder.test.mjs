@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import { build } from "vite";
 
@@ -272,6 +273,28 @@ for (const direction of ["asc", "desc"]) {
   assert.equal(ordered("首次封板", direction).at(-1).first_limit_time, null);
 }
 assert.equal(pool[0].amount, 0);
+
+// The sticky footer must use its own scrollport's gutter in both layers.
+const ladder = await readFile(
+  new URL("DeskLadder.tsx", import.meta.url),
+  "utf8",
+);
+const css = (
+  await readFile(new URL("DeskLadder.css", import.meta.url), "utf8")
+).replaceAll(/\s/g, "");
+assert.match(ladder, /ui-board-evidence">\s*<BoardEvidence/);
+const dialogs = ".modal-body:is(.ui-dayclass,.ui-board-evidence)";
+assert.ok(
+  css.includes(
+    dialogs + "{--ladder-gutter:22px;padding-inline:var(--ladder-gutter)",
+  ),
+);
+assert.ok(css.includes(dialogs + "{--ladder-gutter:16px;"));
+assert.ok(
+  css.includes(
+    dialogs + ">.ui-actions::after{inset-inline:calc(-1*var(--ladder-gutter))",
+  ),
+);
 console.log(
   "DeskLadder dated directions, source attribution and whole-list header sorting passed",
 );
