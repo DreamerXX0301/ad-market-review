@@ -1,9 +1,9 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { Play, RefreshCw } from "lucide-react";
 import { useApi, list, type Row } from "../../lib/api";
 import { dateTime, integer, num } from "../../lib/format";
 import { visibleIndicatorData } from "../../lib/indicatorVisibility";
-import { Loading, ErrorBox } from "../../components/UI";
+import { Badge, Loading, ErrorBox } from "../../components/UI";
 import ResearchDetails from "../research/ResearchDetails";
 import ResearchTaskProgress from "../research/ResearchTaskProgress";
 import { researchTaskProgress } from "../research/researchProgress";
@@ -12,7 +12,11 @@ import { Change, DataRows, Fold, Note, Reading } from "./Prototype";
 import { Sheet } from "./DeskControls";
 import { StudyAsk, previewResearch } from "./StudyAsk";
 import type { StudyScope } from "./DeskResearch";
-import { researchFields, researchSections } from "./researchData";
+import {
+  researchFields,
+  researchSections,
+  studyReadError,
+} from "./researchData";
 import { frozenObservation, frozenTechnical } from "./DeskResearchObservation";
 import DeskResearchOutlook from "./DeskResearchOutlook";
 import DeskResearchFinance, { checkedStatements } from "./DeskResearchFinance";
@@ -29,15 +33,38 @@ export function ResearchReader({
     id && m.report?.instrument?.instrument_id === id ? m.report : null;
   const legacy = !!report && report.schema_version !== 2;
   const reading = key !== "job" && key !== "past";
-  const [runId, process] = useState("");
+  const [runId, setRunId] = useState("");
+  const [inlineProgress, setInlineProgress] = useState(false);
   const progress = useApi<Row>(
     key === "past" && runId
       ? "/tasks/" + encodeURIComponent(runId) + "?view=workbench"
       : null,
   );
   const hist = m.history;
+  const processId = useId();
+  const refreshHistory = useRef<HTMLButtonElement>(null);
   const tabs = useRef<HTMLDivElement>(null);
   const body = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (key !== "past") return;
+    // Match the history card layout. Moving the panel never reloads its task.
+    const narrow = window.matchMedia("(max-width: 920px)");
+    const sync = () => setInlineProgress(narrow.matches);
+    sync();
+    narrow.addEventListener("change", sync);
+    return () => narrow.removeEventListener("change", sync);
+  }, [key]);
+  const processPanel = runId && (
+    <div id={processId} className="study-history-progress">
+      {progress.error ? (
+        <ErrorBox message={progress.error} retry={progress.reload} />
+      ) : progress.data ? (
+        <ResearchTaskProgress task={progress.data} />
+      ) : (
+        <Loading />
+      )}
+    </div>
+  );
   const load = async (row: Row) => {
     const item = await m.load(row.report_id || row.job_id, {
       id: row.instrument_id,
@@ -46,6 +73,11 @@ export function ResearchReader({
     if (item && body.current) {
       if (item.data_cutoff) s.chooseDay(item.data_cutoff);
       view("overview");
+      requestAnimationFrame(() =>
+        tabs.current
+          ?.querySelector<HTMLButtonElement>('[aria-selected="true"]')
+          ?.focus({ preventScroll: true }),
+      );
     }
   };
   useEffect(() => {
@@ -53,6 +85,16 @@ export function ResearchReader({
     const container = body.current?.closest(".modal-body");
     if (container) container.scrollTop = 0;
   }, [key, report?.report_id]);
+  useEffect(() => {
+    // Returning from the reader removes its history button. A reload also
+    // temporarily disables the refresh button. Respect any focus the user moved.
+    if (
+      key === "past" &&
+      !hist.loading &&
+      document.activeElement === document.body
+    )
+      refreshHistory.current?.focus({ preventScroll: true });
+  }, [key, hist.loading]);
   const launch = () => {
     if (
       !id ||
@@ -289,12 +331,15 @@ export function ResearchReader({
         </>
       ) : key === "past" ? (
         <>
-          <div className="spread wrap">
+          <div className="spread wrap study-history-head">
             <span className="sub">
-              共 {integer(hist.data?.total)} 份 · 自最后主动打开起保留{" "}
-              {hist.data?.cache_ttl_days ?? 7} 天，刷新列表不会续期。
+              {!hist.error && hist.data && (
+                <>共 {integer(hist.data.total)} 份 · </>
+              )}
+              主动打开后保留 {hist.data?.cache_ttl_days ?? 7} 天，刷新不续期。
             </span>
             <button
+              ref={refreshHistory}
               type="button"
               className="btn small"
               onClick={hist.reload}
@@ -305,11 +350,15 @@ export function ResearchReader({
             </button>
           </div>
           {hist.error ? (
-            <ErrorBox message={hist.error} retry={hist.reload} />
+            <ErrorBox
+              message={studyReadError("研究历史", hist.error)}
+              retry={hist.reload}
+            />
           ) : !hist.data && hist.loading ? (
             <Loading />
           ) : (
             <DataRows
+              classes="table-pinned study-history"
               sortBy={[
                 (r) => r.instrument?.name || r.name || r.instrument_id,
                 (r) => r.data_cutoff,
@@ -322,39 +371,67 @@ export function ResearchReader({
               heads={["名称", "行情截止", "创建时间", "状态", "操作"]}
               rows={list(hist.data)}
               rowKey={(r) => r.report_id || r.job_id}
-              cells={(r) => [
-                <button
-                  type="button"
-                  className="s-name"
-                  onClick={() => m.onStock(r.instrument_id, r.data_cutoff)}
-                >
-                  <b>{r.instrument?.name || r.name || r.instrument_id}</b>
-                  <small>{r.instrument_id}</small>
-                </button>,
-                r.data_cutoff,
-                <span title={"保留至 " + dateTime(r.expires_at_ms)}>
-                  {dateTime(r.created_at_ms)}
-                </span>,
-                researchTaskProgress(r).statusLabel,
-                <div className="row">
+              cells={(r) => {
+                const task = researchTaskProgress(r);
+                const name = r.instrument?.name || r.name || r.instrument_id;
+                const context =
+                  name + "，" + (r.data_cutoff || "行情截止待核验");
+                const expanded = !!r.job_id && runId === r.job_id;
+                const toggle = expanded ? "收起过程" : "执行过程";
+                return [
                   <button
                     type="button"
-                    className="link"
-                    disabled={m.busy}
-                    onClick={() => load(r)}
+                    className="s-name"
+                    onClick={() => m.onStock(r.instrument_id, r.data_cutoff)}
                   >
-                    打开报告
-                  </button>
-                  <button
-                    type="button"
-                    className="link"
-                    disabled={!r.job_id}
-                    onClick={() => process(runId === r.job_id ? "" : r.job_id)}
-                  >
-                    {runId === r.job_id ? "收起过程" : "执行过程"}
-                  </button>
-                </div>,
-              ]}
+                    <b>{name}</b>
+                    <small>{r.instrument_id}</small>
+                  </button>,
+                  <>
+                    <span className="study-history-label" aria-hidden="true">
+                      行情截止
+                    </span>
+                    {r.data_cutoff || "—"}
+                  </>,
+                  <>
+                    <span className="study-history-label" aria-hidden="true">
+                      创建时间
+                    </span>
+                    <span title={"保留至 " + dateTime(r.expires_at_ms)}>
+                      {dateTime(r.created_at_ms)}
+                    </span>
+                  </>,
+                  <Badge tone={task.tone}>{task.statusLabel}</Badge>,
+                  <>
+                    <div className="row">
+                      <button
+                        type="button"
+                        className="btn"
+                        aria-label={"打开报告，" + context}
+                        disabled={
+                          m.busy ||
+                          !(r.report_id || (task.complete && r.job_id))
+                        }
+                        onClick={() => load(r)}
+                      >
+                        打开报告
+                      </button>
+                      <button
+                        type="button"
+                        className="link"
+                        aria-label={toggle + "，" + context}
+                        aria-expanded={expanded}
+                        aria-controls={expanded ? processId : undefined}
+                        disabled={!r.job_id}
+                        onClick={() => setRunId(expanded ? "" : r.job_id)}
+                      >
+                        {toggle}
+                      </button>
+                    </div>
+                    {inlineProgress && expanded && processPanel}
+                  </>,
+                ];
+              }}
               empty={
                 <div className="empty">
                   <h3>尚无研究记录</h3>
@@ -363,14 +440,7 @@ export function ResearchReader({
               }
             />
           )}
-          {runId &&
-            (progress.error ? (
-              <ErrorBox message={progress.error} retry={progress.reload} />
-            ) : progress.data ? (
-              <ResearchTaskProgress task={progress.data} />
-            ) : (
-              <Loading />
-            ))}
+          {!inlineProgress && processPanel}
           <Fold title="保留与重新调研">
             <p>
               主动打开报告只延长留存，不会重新取数。重新调研需要确认后独立发起，既有材料保持原始查询时间。

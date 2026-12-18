@@ -39,6 +39,7 @@ import {
 import { Sheet, useSearchTerm } from "./DeskControls";
 import {
   studyPlot,
+  studyReadError,
   studyStats,
   studySymbols,
   type StudyPlot,
@@ -158,11 +159,12 @@ export default function DeskResearch({ model: m }: { model: ResearchModel }) {
       </p>
     ) : (
       <ErrorBox
-        message={
+        message={studyReadError(
+          "本地观察",
           assessment.error ||
-          read.error ||
-          day + " 的本地行情、收盘或复权口径无法核对，分周期观察待核验。"
-        }
+            read.error ||
+            day + " 的本地行情、收盘或复权口径无法核对，分周期观察待核验。",
+        )}
         retry={() => {
           assessment.reload();
           read.reload();
