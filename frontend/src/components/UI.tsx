@@ -9,8 +9,7 @@ import {
   useRef,
   useState,
 } from "react";
-import type { HTMLAttributes, ReactNode } from "react";
-import { createPortal } from "react-dom";
+import type { HTMLAttributes, ReactNode, ReactPortal } from "react";
 import {
   AlertCircle,
   ArrowDown,
@@ -95,10 +94,13 @@ function keepDialogFocus(node: HTMLDivElement | null) {
 }
 
 export function Toast({
+  createPortal,
   kind,
   message,
   dismiss,
 }: {
+  // The app owns the browser renderer so unrelated SSR views stay DOM-free.
+  createPortal: (notice: ReactNode, slot: HTMLDivElement) => ReactPortal;
   kind: string;
   message: string;
   dismiss: () => void;

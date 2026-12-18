@@ -157,7 +157,6 @@ const message = source.slice(
 );
 const renderer = `
   const ToastSlot = "message-slot", CheckCircle2 = "check", XCircle = "error";
-  const createPortal = (notice, slot) => ({ notice, slot });
 `;
 const { Modal, activeLayer, Toast } = await import(
   encode(compile(prelude + renderer + message + modal))
@@ -205,7 +204,12 @@ function render(beforePaint) {
 }
 let dismissed = 0;
 const toast = (kind) =>
-  Toast({ kind, message: "确认消息", dismiss: () => dismissed++ });
+  Toast({
+    createPortal: (notice, slot) => ({ notice, slot }),
+    kind,
+    message: "确认消息",
+    dismiss: () => dismissed++,
+  });
 assert.equal(toast("success").props.className, "toast success");
 let backdrop = render();
 assert.notEqual(backdrop.props.style?.display, "none");
