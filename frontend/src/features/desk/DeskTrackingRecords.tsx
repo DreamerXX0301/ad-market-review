@@ -1,5 +1,6 @@
 import OrderHead from "./OrderHead";
 import { keyAt, orderLabel, type Key, type Priority } from "./trackData";
+import { createSectorReadingRef } from "./sectorTableReadings";
 import type { SortDirection } from "./tableOrder";
 import RelatedTags from "./RelatedTags";
 import { Fragment, useState, type ReactNode } from "react";
@@ -460,6 +461,15 @@ function Rounds({
   const alerts = grid === "alerts",
     ended = grid === "history",
     isStock = stock(m);
+  const [readingRef] = useState(createSectorReadingRef);
+  const reading = (value: ReactNode) =>
+    isStock ? (
+      value
+    ) : (
+      <span className="sector-reading" ref={readingRef}>
+        <span>{value}</span>
+      </span>
+    );
   const day =
     isStock && !alerts && !ended ? m.browseData?.business_date : undefined;
   const fields: (Key | null)[] = alerts
@@ -630,33 +640,45 @@ function Rounds({
           </Strip>,
           alerts ? (
             <Strip>
-              {r.business_date}
-              <small>{dateTime(r.recorded_at_ms)}</small>
+              {reading(r.business_date)}
+              <small>{reading(dateTime(r.recorded_at_ms))}</small>
             </Strip>
           ) : (
             <Strip>
-              {r.entry_business_date}
+              {reading(r.entry_business_date)}
               <small className="ui-strategy-tag" title={source}>
                 {source} · V{r.entry_strategy_version ?? "—"}
               </small>
+              {!isStock && (
+                <span className="sector-compact-entry" aria-hidden="true">
+                  {reading("入池 " + num(r.entry_price))}
+                </span>
+              )}
             </Strip>
           ),
           <div
             className="ui-kv end"
             title={alerts ? "按触发日与前一市场交易日计算" : r.valuation_date}
           >
-            <Change value={r.today_change_pct} />
+            {reading(<Change value={r.today_change_pct} />)}
           </div>,
-          num(alerts && isStock ? r.observed_close : r.latest_price),
+          reading(num(alerts && isStock ? r.observed_close : r.latest_price)),
           <div className="ui-kv end">
-            {num(r.entry_price)}
-            <small>
-              {alerts
-                ? r.entry_business_date
-                : price.forward
+            {reading(num(r.entry_price))}
+            {alerts ? (
+              <small>{reading(r.entry_business_date)}</small>
+            ) : isStock ? (
+              <small>
+                {price.forward
                   ? "同口径 " + num(price.reference)
                   : "高 " + num(r.entry_high) + " · 低 " + num(r.entry_low)}
-            </small>
+              </small>
+            ) : (
+              <small className="sector-extremes">
+                {reading("高 " + num(r.entry_high))}
+                {reading("低 " + num(r.entry_low))}
+              </small>
+            )}
           </div>,
           ...(alerts
             ? [
@@ -676,16 +698,21 @@ function Rounds({
               ]
             : [
                 <div className="ui-kv end" title={price.reason}>
-                  <Change value={price.change} />
+                  {reading(<Change value={price.change} />)}
                   {price.forward && <small>前复权对齐</small>}
                 </div>,
                 <div className="ui-kv end">
-                  {integer(r.trading_age)} /{" "}
-                  {integer(r.policy?.duration_sessions)}
+                  {reading(
+                    integer(r.trading_age) +
+                      " / " +
+                      integer(r.policy?.duration_sessions),
+                  )}
                   <small>
-                    {ended
-                      ? r.end_business_date
-                      : "余 " + integer(r.remaining_sessions) + " 日"}
+                    {reading(
+                      ended
+                        ? r.end_business_date
+                        : "余 " + integer(r.remaining_sessions) + " 日",
+                    )}
                   </small>
                 </div>,
                 <Strip>

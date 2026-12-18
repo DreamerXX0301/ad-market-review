@@ -269,10 +269,10 @@
   scroll-padding-inline: 116px 196px;
 }
 :root[data-layout="desk"] .ui-track .sector-rounds :is(th, td) {
-  padding-inline: 9px;
+  padding-inline: 6px;
 }
 :root[data-layout="desk"] .ui-track .sector-rounds :is(th, td):first-child {
-  padding-left: 15px;
+  padding-left: 12px;
 }
 :root[data-layout="desk"]
   .ui-view.ui-track
@@ -306,12 +306,59 @@
   font-size: max(13px, 1em);
   line-height: 1.45;
 }
+:root[data-layout="desk"] .ui-track .sector-rounds .sector-extremes {
+  display: grid;
+  justify-items: end;
+}
+:root[data-layout="desk"] .ui-track .sector-rounds .sector-compact-entry {
+  display: none;
+  font-size: var(--label);
+  font-weight: 550;
+}
+:root[data-layout="desk"] .ui-track .sector-rounds .sector-reading {
+  display: inline-block;
+  position: relative;
+  white-space: nowrap;
+}
+:root[data-layout="desk"] .ui-track .sector-rounds td > .sector-reading,
+:root[data-layout="desk"] .ui-track .sector-rounds .ui-kv > .sector-reading {
+  font-size: var(--label);
+}
+:root[data-layout="desk"]
+  .ui-track
+  .sector-rounds
+  .sector-reading[data-cut]
+  > span {
+  opacity: 0;
+}
+:root[data-layout="desk"]
+  .ui-track
+  .sector-rounds
+  .sector-reading[data-cut]::after {
+  content: "…" / "";
+  position: absolute;
+  top: 0;
+  left: 0;
+  color: var(--dim);
+}
+:root[data-layout="desk"]
+  .ui-track
+  .sector-rounds
+  .sector-reading[data-cut="start"]::after {
+  left: auto;
+  right: 0;
+}
 @container (max-width: 860px) {
   :root[data-layout="desk"] .ui-track .sector-rounds .ui-track-actions {
     grid-template-columns: repeat(2, max-content);
     grid-auto-flow: row;
     gap: 1px 5px;
     padding-block: 4px;
+  }
+}
+@container (max-width: 620px) {
+  :root[data-layout="desk"] .ui-track .sector-rounds .sector-compact-entry {
+    display: block;
   }
 }
 @container (max-width: 490px) {
@@ -326,6 +373,27 @@
     padding-inline: 5px;
   }
   :root[data-layout="desk"] .ui-track .sector-rounds .ui-strategy-tag {
-    max-width: 135px;
+    max-width: clamp(86px, 100cqi - 222px, 135px);
+  }
+  :root[data-layout="desk"] .ui-track .sector-rounds .s-name {
+    max-width: 110px;
+  }
+}
+@container (max-width: 330px) {
+  :root[data-layout="desk"]
+    .ui-track
+    .sector-rounds
+    :is(td, th):nth-child(-n + 2) {
+    padding-inline: 5px;
+  }
+  :root[data-layout="desk"] .ui-track .sector-rounds .s-name {
+    min-width: 72px;
+    max-width: 72px;
+  }
+  :root[data-layout="desk"] .ui-track .sector-rounds th:nth-child(2) button {
+    max-width: 88px;
+    white-space: normal;
+    word-break: keep-all;
+    text-align: left;
   }
 }
