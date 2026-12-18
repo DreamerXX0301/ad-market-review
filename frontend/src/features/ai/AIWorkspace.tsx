@@ -125,9 +125,12 @@ function useAIWorkspace({
   );
   const [taskId, setTaskId] = useState("");
   const [continuationId, setContinuationId] = useState("");
-  const [text, setText] = useState(() =>
+  // Only null denotes the suggested continuation. User input is always a
+  // string, even if the user wrote exactly the same words as the suggestion.
+  const [draft, setText] = useState<string | null>(() =>
     sessionId ? "" : initialQuestion || "",
   );
+  const text = draft ?? (continuationId ? continuationDraft : "");
   const [newsDraft, setNewsDraft] = useState(() =>
     sessionId ? undefined : newsContext,
   );
@@ -215,6 +218,11 @@ function useAIWorkspace({
   const session = sessionMissing ? undefined : detail.data?.session;
   const messageLimit = detail.data?.message_limit ?? 40;
   const atCapacity = !!session && !pending && stored.length + 2 > messageLimit;
+  // Another tab can use the last two slots after a continuation was prepared.
+  // Retire that selection without moving focus or erasing the user's draft.
+  useLayoutEffect(() => {
+    if (atCapacity && continuationId) setContinuationId("");
+  }, [atCapacity, continuationId]);
   const last = stored.at(-1);
   const continuation =
     last?.can_continue && last.message_id === continuationId ? last : undefined;
@@ -494,7 +502,7 @@ function useAIWorkspace({
     }
   }
   function newSession(keepDraft = false) {
-    if (desk && session && keepDraft)
+    if (session && keepDraft && (desk || atCapacity))
       rebase({
         kind: session.kind,
         instrumentId: session.instrument_id,
@@ -507,7 +515,6 @@ function useAIWorkspace({
     setSessionId("");
     setTaskId("");
     setContinuationId("");
-    if (continuationId && text === continuationDraft) setText("");
     setReviewForecast(false);
     if (!keepDraft) {
       setText("");
@@ -555,14 +562,13 @@ function useAIWorkspace({
     )
       return;
     setContinuationId(message.message_id);
-    if (!text.trim()) setText(continuationDraft);
+    if (!text.trim()) setText(null);
     setError("");
     inputRef.current?.focus();
   }
   function cancelContinuation() {
     if (submitting) return;
     setContinuationId("");
-    if (text === continuationDraft) setText("");
     inputRef.current?.focus();
   }
   async function send() {
@@ -765,8 +771,8 @@ function useAIWorkspace({
         : undefined;
     return {
       originalQuestion,
-      onAsk: suggest,
-      onContinue: preview ? undefined : prepareContinuation,
+      onAsk: atCapacity ? undefined : suggest,
+      onContinue: preview || atCapacity ? undefined : prepareContinuation,
       suggestionsDisabled:
         pending ||
         !allowed ||
@@ -1125,8 +1131,9 @@ export default function AIWorkspace(props: AIWorkspaceProps) {
           <button
             className="btn small ai-new-chat"
             type="button"
-            disabled={submitting}
-            onClick={() => newSession()}
+            disabled={submitting || (model.atCapacity && readingFiles)}
+            title={model.atCapacity ? "保留输入并新建对话" : undefined}
+            onClick={() => newSession(model.atCapacity)}
           >
             <PenSquare size={14} />
             新对话
@@ -1454,7 +1461,13 @@ export default function AIWorkspace(props: AIWorkspaceProps) {
             </button>
             <textarea
               id={`ai-question-${kind}`}
-              aria-label={sessionId ? "继续提问" : "你的问题"}
+              aria-label={
+                model.atCapacity
+                  ? "新对话草稿"
+                  : sessionId
+                    ? "继续提问"
+                    : "你的问题"
+              }
               ref={inputRef}
               maxLength={2000}
               rows={1}
@@ -1582,7 +1595,8 @@ export default function AIWorkspace(props: AIWorkspaceProps) {
               )}
             </div>
             <span className="ai-input-hint">
-              {text.length ? `${text.length}/2000 · ` : ""}Ctrl / ⌘ + Enter
+              {text.length ? `${text.length}/2000 · ` : ""}
+              {model.atCapacity ? "新对话草稿" : "Ctrl / ⌘ + Enter"}
             </span>
           </div>
           {reviewOpening && budgetDay && !offerForecast && (
@@ -1621,7 +1635,7 @@ export default function AIWorkspace(props: AIWorkspaceProps) {
               模型设置已更改，请开始新对话。
             </p>
           )}
-          {busyDraft && (
+          {busyDraft && !model.atCapacity && (
             <p className="ai-chat-unavailable" role="status">
               {pending || detail.loading || detail.error
                 ? "这段对话正在处理另一条提问。草稿已保留，回答结束后可继续发送。"

@@ -191,7 +191,7 @@ for (const [name, url] of Object.entries({
     'from "' + name + '"',
     "from " + JSON.stringify(url),
   );
-const { AIMessageView } = await import(encode(content));
+const { AIMessageView, AIComposerNotice } = await import(encode(content));
 const attachmentMessage = renderToStaticMarkup(createElement(AIMessageView, {
   context, message: {
     message_id: "m-attachment", role: "user", text: "研究这份财报", state: "completed", created_at_ms: 1,
@@ -896,6 +896,24 @@ assert.match(
 );
 assert.match(fragment, /另有 8 条未带入/);
 assert.match(fragment, /复制片段/);
+const notice = (model) =>
+  renderToStaticMarkup(createElement(AIComposerNotice, { model }));
+assert.match(
+  notice({ continuationId: "cut", continuation: { text: "合成断处" } }),
+  /尚未发送.*合成断处.*可能计费.*不重发旧附件/s,
+);
+for (const count of [39, 40]) {
+  const full = notice({
+    atCapacity: true,
+    messageLimit: 40,
+    displayed: Array(count),
+    continuationId: "stale",
+    readingFiles: false,
+  });
+  assert.ok(full.includes(count + " / 40"));
+  assert.match(full, /不足一问一答.*保留输入并新建对话.*手动发送可能产生费用/s);
+  assert.doesNotMatch(full, /准备续答|断点已变化|取消续答/);
+}
 assert.match(
   renderMessage({
     state: "interrupted_manual_retry",

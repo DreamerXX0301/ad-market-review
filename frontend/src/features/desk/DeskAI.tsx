@@ -216,6 +216,13 @@ export default function DeskAI({
   }
   const current = { context: c, text: m.text };
   const contextual = c.asOf || c.instrumentId || c.reportId;
+  const inputLabel = m.atCapacity
+    ? "新对话草稿"
+    : m.continuationId
+      ? "续答要求"
+      : m.sessionId
+        ? "继续提问"
+        : "你的问题";
   const disabled =
     sandboxAI ||
     !m.allowed ||
@@ -359,26 +366,14 @@ export default function DeskAI({
               <AIComposerNotice model={m} />
               <label className="ui-field">
                 <span className="spread">
-                  <b>
-                    {m.continuationId
-                      ? "续答要求"
-                      : m.sessionId
-                        ? "继续提问"
-                        : "你的问题"}
-                  </b>
+                  <b>{inputLabel}</b>
                   <small className="sub">{m.text.length} / 1,800 字</small>
                 </span>
                 <textarea
                   ref={m.inputRef}
                   maxLength={questionLength}
                   rows={reply ? 2 : 4}
-                  aria-label={
-                    m.continuationId
-                      ? "续答要求"
-                      : m.sessionId
-                        ? "继续提问"
-                        : "你的问题"
-                  }
+                  aria-label={inputLabel}
                   placeholder={
                     m.pending
                       ? "可以先写下一个问题，待本轮结束后发送"
@@ -459,7 +454,11 @@ export default function DeskAI({
                       type="submit"
                       className={m.allowed && !sandboxAI ? "btn gold" : "btn"}
                       disabled={disabled}
-                      title={m.modelGuide?.title || "Ctrl / ⌘ + Enter"}
+                      title={
+                        m.atCapacity
+                          ? "请先新建对话"
+                          : m.modelGuide?.title || "Ctrl / ⌘ + Enter"
+                      }
                     >
                       <ArrowUp size={16} />
                       {m.continuationId ? "发送续答" : "发送"}
@@ -504,7 +503,7 @@ export default function DeskAI({
                   模型设置已更改，请开始新对话。
                 </div>
               )}
-              {m.busyDraft && (
+              {m.busyDraft && !m.atCapacity && (
                 <p className="ui-ask-warning" role="status">
                   {m.pending || m.detail.loading || m.detail.error
                     ? "这段对话正在处理其他提问。草稿已保留。"
@@ -565,7 +564,7 @@ export default function DeskAI({
               </>
             ) : (
               <>
-                按 Ctrl / ⌘ + Enter 发送。
+                {!m.atCapacity && "按 Ctrl / ⌘ + Enter 发送。"}
                 {m.newsDraft
                   ? "本次引用选定的消息档案。"
                   : m.marketScopeDraft
