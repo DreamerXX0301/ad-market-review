@@ -7,6 +7,7 @@ import {
 } from "./components/taskActivity";
 import { memo, useCallback, useEffect, useMemo, useState } from "react";
 import type { ReactNode } from "react";
+import { createPortal } from "react-dom";
 import { ApiPageActivity, useApi } from "./lib/api";
 import type { Row } from "./lib/api";
 import { lazyView } from "./components/LazyView";
@@ -1185,6 +1186,7 @@ export default function App() {
           />
           {toast && (
             <Toast
+              createPortal={createPortal}
               kind={toast.kind}
               message={toast.message}
               dismiss={() => setToast(null)}
