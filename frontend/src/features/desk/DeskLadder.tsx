@@ -701,7 +701,7 @@ export default function DeskLadder({
           onClose={() => inspect(null)}
           escapeUnderStock
         >
-          <div className="modal-body ui-view">
+          <div className="modal-body ui-view ui-board-evidence">
             <BoardEvidence
               row={
                 main.find((r) => r.instrument_id === stock.instrument_id) ??

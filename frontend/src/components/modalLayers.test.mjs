@@ -11,9 +11,10 @@ const compiled = ts.transpileModule(source, {
     target: ts.ScriptTarget.ES2022,
   },
 }).outputText;
-const { createModalLayers, canRestoreModalFocus } = await import(
-  "data:text/javascript;base64," + Buffer.from(compiled).toString("base64")
-);
+const { createModalLayers, canRestoreModalFocus, keepModalToastSpace } =
+  await import(
+    "data:text/javascript;base64," + Buffer.from(compiled).toString("base64")
+  );
 const stack = createModalLayers();
 let notifications = 0;
 const unsubscribe = stack.subscribe(() => notifications++);
@@ -126,6 +127,78 @@ assert.equal(
   }),
   true,
 );
+// Outside a dialog, reuse the dock's safe-area height with the original
+// offset when the classic layout has no dock. Long words must wrap.
+const styles = await fs.readFile(
+  new URL("../style.css", import.meta.url),
+  "utf8",
+);
+assert.match(
+  styles,
+  /\.toast\s*\{[^}]*bottom:\s*calc\(15px \+ var\(--dock, 0px\)\)/,
+);
+assert.match(styles, /\.toast > span\s*\{[^}]*overflow-wrap:\s*anywhere/);
+
+// The timer removes the toast itself. Only the empty slot may hold its old
+// height until the browser has dispatched the release and click.
+{
+  const dialog = new EventTarget();
+  globalThis.window = new EventTarget();
+  const frames = new Map();
+  let next = 0;
+  globalThis.requestAnimationFrame = (fn) => {
+    frames.set(++next, fn);
+    return next;
+  };
+  globalThis.cancelAnimationFrame = (id) => frames.delete(id);
+  const slot = {
+    parentElement: dialog,
+    firstElementChild: null,
+    getBoundingClientRect: () => ({ height: 47.5 }),
+    style: { minHeight: "", display: "" },
+  };
+  const down = () =>
+    dialog.dispatchEvent(
+      Object.assign(new Event("pointerdown"), {
+        pointerId: 7,
+        isPrimary: true,
+        button: 0,
+      }),
+    );
+  const end = (type, pointerId) =>
+    window.dispatchEvent(Object.assign(new Event(type), { pointerId }));
+  const released = () => {
+    for (const fn of frames.values()) fn();
+    assert.deepEqual(slot.style, { minHeight: "", display: "" });
+  };
+  const detach = keepModalToastSpace(slot);
+  down();
+  released();
+  for (const type of ["pointerup", "pointercancel"]) {
+    slot.firstElementChild = {};
+    down();
+    slot.firstElementChild = null;
+    end("pointerup", 8);
+    assert.equal(frames.size, 0);
+    end(type, 7);
+    assert.deepEqual(slot.style, { minHeight: "47.5px", display: "block" });
+    assert.equal(slot.firstElementChild, null);
+    released();
+  }
+  slot.firstElementChild = {};
+  dialog.dispatchEvent(Object.assign(new Event("keydown"), { key: " " }));
+  window.dispatchEvent(Object.assign(new Event("keyup"), { key: " " }));
+  assert.equal(slot.style.minHeight, "47.5px");
+  released();
+  down();
+  window.dispatchEvent(new Event("blur"));
+  released();
+  down();
+  detach();
+  released();
+  down();
+  released();
+}
 console.log(
-  "modal layers: nested/StrictMode order, one-event one-close, sibling cleanup, subscriptions and connected visible focus restoration passed",
+  "modal layers: nested order, one-event one-close, focus restoration and toast press cleanup passed",
 );
