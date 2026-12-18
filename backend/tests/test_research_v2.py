@@ -224,6 +224,40 @@ def test_new_jobs_freeze_v2_and_reading_reports_never_recollects(research,monkey
     assert EnhancedPublic.profile_calls==1
 
 
+@pytest.mark.parametrize('failure',['此数据源已停用，请先在配置中启用','private-fixture-text'])
+def test_unavailable_source_notes_survive_report_read_without_new_materials(research,monkeypatch,failure):
+    _,client=research
+    calls=[]
+    def unavailable(identifier):
+        calls.append(identifier)
+        raise ValueError(failure)
+    class NoPublic:
+        def __getattr__(self,name):
+            def reject(*args,**kwargs):
+                calls.append(name)
+                raise ProviderError('合成材料不可用')
+            return reject
+    monkeypatch.setattr(research_service,'client',unavailable)
+    monkeypatch.setattr(research_materials,'ResearchPublicClient',NoPublic)
+    job=client.post('/api/v1/research/jobs',json={'instrument_id':SYMBOL}).json()
+    phases=[]
+    report=research_service.execute_research(job['job_id'],lambda stage,percent,message:phases.append(percent))
+    assert phases==[10,60,75,85,95]
+    assert report['status']=='partial' and report['materials']==report['evidence']==[]
+    assert len(report['gaps'])==9 and len(report['source_notes'])==4
+    assert report['warnings']==[gap['title']+'：'+gap['reason'] for gap in report['gaps']]+report['source_notes']
+    assert '未发起财报、估值或财务指标查询' in report['source_notes'][0]
+    assert '逐接口请求' not in ''.join(report['warnings']) and 'private-fixture-text' not in json.dumps(report)
+    if '已停用' in failure:assert failure in ''.join(report['warnings'])
+    assert report['public_request_usage']['http_attempts']==0
+    assert report['frozen_plan']['source_budget']['provider_endpoint_limit']==5
+    assert report['frozen_plan']['model_calls'] is False
+    opened=client.get('/api/v1/research/jobs/'+report['report_id']).json()
+    for key in ('source_notes','warnings','gaps','materials','material_window'):
+        assert opened[key]==report[key]
+    assert calls==['fuyao','announcements','shareholders','market_cap','tencent_market_cap','company_profile']
+
+
 def test_existing_unversioned_task_keeps_v1_sources_and_report(research,monkeypatch):
     _,_=research
     class OldPublic(Public):
@@ -233,6 +267,7 @@ def test_existing_unversioned_task_keeps_v1_sources_and_report(research,monkeypa
     report=research_service.execute_research(job['job_id'])
     assert 'schema_version' not in report and 'evidence' not in report
     assert report['valuation']['pe_ttm']==-5
+    assert '尝试查询 5 项' in report['source_notes'][0]
 
 
 def test_tampered_frozen_plan_is_rejected_before_any_collection(research,monkeypatch):
