@@ -206,7 +206,7 @@ def test_opt_in_workspace_followups_and_validation(isolated,monkeypatch):
     calls=[]
     monkeypatch.setattr(a.strategies,'run_strategy',lambda sid,payload:calls.append(('selection',payload['request_key'])) or {'run_id':'run-fixture','matched_count':1,'unknown_count':2,'items':[{'instrument_id':'600000.SH','decision':'matched'}]})
     monkeypatch.setattr(a.tracking,'add_tracking',lambda payload:calls.append(('join',payload)) or {'added_count':1})
-    monkeypatch.setattr(a.tracking,'review_tracking',lambda payload:calls.append(('review',payload['request_key'])) or {'reviewed':1})
+    monkeypatch.setattr(a.tracking,'review_tracking_after_sync',lambda parent:calls.append(('review',parent)) or {'reviewed':1})
     job=t.create_task('increment',{});t.finish(job['task_id'],'partial')
     assert a.get_settings('fixture')['refresh_after_sync'] is False
     assert a.run_after_sync(job['task_id'])==[] and calls==[]
@@ -219,6 +219,7 @@ def test_opt_in_workspace_followups_and_validation(isolated,monkeypatch):
     assert result[0]['added_count']==1
     assert [c[0] for c in calls]==['selection','join','review']
     assert calls[0][1].startswith(job['task_id'])
+    assert calls[2][1]==job['task_id']
 
 
 def test_expired_api_calculation_does_not_block_worker(isolated):

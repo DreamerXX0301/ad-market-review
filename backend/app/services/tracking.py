@@ -1,12 +1,15 @@
 """tracking application workflows; persistence and side effects live here."""
 from __future__ import annotations
 import hashlib,json,sqlite3
+from contextlib import nullcontext
 from datetime import date
 from decimal import Decimal,ROUND_HALF_UP
+from functools import partial
 from fastapi import HTTPException
 from app.analytics import zone_watch
 from app.analytics.support_resistance import _day as valid_quote_date
 from app.core import connect,get_market,now_ms,new_id
+from app.infrastructure.database import round_connections
 from app.domain.conditions import validate,evaluate,metrics_for,names,specs,topic_dependencies,finite,past_limit_up_metrics
 from app.services.strategy_limits import LIMIT_FIELDS, DAILY_LIMIT_FIELDS, COUNT_FIELD, LimitConditionEvidence, quote_index
 from app.services.workspace_common import *
@@ -637,7 +640,7 @@ def _record_level_replay(c, round_, policy, date_, age, primary, replay, *, ende
         c.execute('UPDATE tracking_round SET level_prune_state_json=? WHERE round_id=?',(js(state),rid))
 
 
-def _review_tracking_impl(payload=None,job_id=None,expected_inputs=None):
+def _review_tracking_impl(payload=None,job_id=None,expected_inputs=None,*,reuse_round_connection=False):
     payload=payload or {};stats={'reviewed':0,'alerts':0,'ended':0,'expired':0,'unknown':0,'skipped':0}
     market=get_market();calendar=market.calendar()
     with connect() as c:
@@ -668,7 +671,8 @@ def _review_tracking_impl(payload=None,job_id=None,expected_inputs=None):
                 batch=action_reader(symbols[offset:offset+32])
                 if isinstance(batch,dict):forward_actions.update(batch)
     action_inputs=load_action_evidence(deps.get('corporate_actions'),sorted({round_['instrument_id'] for round_ in active}),min((round_['entry_business_date'] for round_ in active),default=day),day,generation) if active else {}
-    for original in active:
+
+    def review_round(original,phase):
         bars=market.bars(original['instrument_id'],as_of=day)
         signal_basis=_signal_price_basis(original)
         action_reader=getattr(market,'corporate_actions_between',None)
@@ -695,7 +699,7 @@ def _review_tracking_impl(payload=None,job_id=None,expected_inputs=None):
             # below, so it cannot borrow a previous policy's indicator state.
             from app.analytics.boll_conditions import configs_for, config_key, states_for_bars
             from app.analytics.period_dates import latest_closed_date
-            with connect() as checked:
+            with phase() as checked:
                 prepared_round=one(checked,'SELECT * FROM tracking_round WHERE round_id=?',(original['round_id'],))
                 if prepared_round['status']!='tracking':break
                 prepared_policy=_policy_at(checked,prepared_round,date_)
@@ -744,7 +748,7 @@ def _review_tracking_impl(payload=None,job_id=None,expected_inputs=None):
                     prepared_policy['alerts']+prepared_policy['exits'],'D',
                     instrument_id=original['instrument_id'],generation=generation,price_context=price_context,
                     **({'boll_states_by_period':prepared_boll} if any(boll_by_period.values()) else {}))
-            with connect() as c:
+            with phase() as c:
                 c.execute("BEGIN IMMEDIATE")
                 if job_id:check_api_task(job_id,c)
                 if current(c)!=day or freeze_inputs(c)!=(deps,primary):
@@ -832,10 +836,24 @@ def _review_tracking_impl(payload=None,job_id=None,expected_inputs=None):
                     insert(c,'tracking_event',dict(event_id=new_id('event'),event_key=r['round_id']+':'+date_+':expire',round_id=r['round_id'],event_type='expire',business_date=date_,data_snapshot_id=primary,data_state=raw_state,outcome='not_applicable',trading_age=age,evidence_json=js(evidence),recorded_at_ms=now_ms()));ended='expired';reason=f"达到{p['duration_sessions']}个市场交易日";stats['expired']+=1
                 _record_level_replay(c,r,p,date_,age,primary,level_replay,ended=ended)
                 if ended:c.execute('UPDATE tracking_round SET status=?,end_business_date=?,end_reason=? WHERE round_id=?',(ended,date_,reason,r['round_id']))
+
+    for original in active:
+        with (round_connections() if reuse_round_connection else nullcontext(connect)) as phase:
+            review_round(original,phase)
     return {'business_date':day,**stats}
 
 
 def review_tracking(payload=None):
+    return _run_tracking_review(payload,_review_tracking_impl)
+
+
+def review_tracking_after_sync(parent_job_id):
+    """Only the worker follow-up opts in, independently of request parameters."""
+    return _run_tracking_review({'request_key':parent_job_id+':tracking-review'},
+                                partial(_review_tracking_impl,reuse_round_connection=True))
+
+
+def _run_tracking_review(payload,review):
     """Claim the local task slot so a sync cannot replace inputs halfway through review."""
     payload=payload or {};job_id=new_id('job');owner=api_lease_owner();key=str(payload.get('request_key') or new_id('review-request'))
     with connect() as c:
@@ -853,7 +871,7 @@ def review_tracking(payload=None):
         log(c,job_id,'info','reviewing','开始逐交易日核对跟踪轮次')
     stop_lease=start_api_heartbeat(job_id,owner)
     try:
-        result=_review_tracking_impl(payload,job_id=job_id,expected_inputs=(day,deps,primary))
+        result=review(payload,job_id=job_id,expected_inputs=(day,deps,primary))
         with connect() as c:
             c.execute('BEGIN IMMEDIATE')
             check_api_task(job_id,c)

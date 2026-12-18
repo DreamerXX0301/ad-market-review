@@ -87,23 +87,57 @@ def ensure_ready() -> None:
         _ready[str(path)] = signature
 
 
+def _new_connection():
+    return contextlib.closing(_raw_connection(sqlite_path()))
+
+
 @contextlib.contextmanager
-def connect() -> Iterator[sqlite3.Connection]:
+def _connect(open_connection) -> Iterator[sqlite3.Connection]:
     # An HTTP task can be cancelled while its synchronous route still runs.
     # Pin the shared file lease until this real thread commits/rolls back and
     # closes. Import lazily: access uses core configuration during assembly.
     from app.services.supplement_access import supplement_request_access
     with supplement_request_access():
         ensure_ready()
-        connection = _raw_connection(sqlite_path())
+        with open_connection() as connection:
+            try:
+                yield connection
+                connection.commit()
+            except BaseException:
+                connection.rollback()
+                raise
+
+
+def connect() -> contextlib.AbstractContextManager[sqlite3.Connection]:
+    return _connect(_new_connection)
+
+
+@contextlib.contextmanager
+def round_connections():
+    """One lazy worker handle per round. Each phase retains all connect() guards."""
+    from app.services.supplement_access import request_lease_bound
+    with contextlib.ExitStack() as stack:
+        owner = threading.current_thread()
+        connection = None
+
+        def shared():
+            nonlocal connection
+            if connection is None:
+                connection = stack.enter_context(_new_connection())
+            return contextlib.nullcontext(connection)
+
+        @contextlib.contextmanager
+        def phase():
+            if threading.current_thread() is not owner:
+                raise RuntimeError("复核连接仅限当前线程和轮次")
+            # Decide at entry. An HTTP lease must cover the physical close.
+            with (connect() if request_lease_bound() else _connect(shared)) as current:
+                yield current
+
         try:
-            yield connection
-            connection.commit()
-        except BaseException:
-            connection.rollback()
-            raise
+            yield phase
         finally:
-            connection.close()
+            owner = None
 
 
 def seed_connections(connection: sqlite3.Connection) -> None:
