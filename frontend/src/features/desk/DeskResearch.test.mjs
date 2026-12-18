@@ -541,6 +541,46 @@ test("阅读六章与任务、历史分离，报告目标日和查询时间不�
   assert.doesNotMatch(old, /role="tab"|冻结行情复核|确认重新调研/);
 });
 
+test("材料索引分别标出缺口与说明，旧报告只按留存记录展示", () => {
+  const gaps = Array.from({ length: 9 }, (_, i) => ({ title: "缺档" + i }));
+  const notes = ["扶摇不可用，未发起查询", "来源范围", "披露日期", "估值时间"];
+  const warnings = [...gaps.map((gap) => gap.title), ...notes];
+  const reader = (source) =>
+    words(
+      render(mod.ResearchReader, {
+        chapter: "evidence",
+        scope: {
+          id,
+          day,
+          current: day,
+          model: {
+            report: { ...report, ...source },
+            history: { data: { items: [], total: 0 } },
+            load: assert.fail,
+            run: assert.fail,
+          },
+          view: assert.fail,
+          close: assert.fail,
+        },
+      }),
+    );
+  const current = reader({ gaps, source_notes: notes, warnings });
+  assert.match(current, /材料有缺口 · 9 项/);
+  assert.match(current, /来源缺口与说明 9 项缺口 · 4 条说明/);
+  assert.match(
+    current,
+    /缺档8 扶摇不可用，未发起查询 来源范围 披露日期 估值时间/,
+  );
+  assert.doesNotMatch(current, /13 项缺口|本次查询的来源缺口/);
+  const old = reader({ schema_version: 1, warnings: ["原报告文字"] });
+  assert.match(old, /来源缺口与说明 1 条记录 原报告文字/);
+  assert.doesNotMatch(old, /未发起查询|项缺口/);
+  assert.match(
+    reader({ gaps, source_notes: notes, warnings: ["其他历史说明"] }),
+    /来源缺口与说明 1 条记录 其他历史说明/,
+  );
+});
+
 test("研究搜索仍只接收所选日期的股票和指数", () => {
   const data = {
     version: "research-choices-v1",

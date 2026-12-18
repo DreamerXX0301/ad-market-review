@@ -11,6 +11,34 @@ STATEMENTS=[('income','利润与业绩','income-statements'),('balance','资产�
 INDICATORS={'operating_income_yoy_growth_ratio':('营业收入同比','%'),'net_profit_yoy_growth_ratio':('净利润同比','%'),'sale_gross_margin':('销售毛利率','%'),'sale_net_interest_ratio':('销售净利率','%'),'index_weighted_avg_roe':('加权净资产收益率','%'),'assets_debt_ratio':('资产负债率','%'),'net_profit_cash_content':('净利润现金含量','%')}
 
 
+def _fuyao_note(attempted, materials, gaps, metrics):
+    """Describe adapter calls using local labels and the material checks, never transport details."""
+    scope = '扶摇当前公开权限不含资讯事件库或新闻公告原文。'
+    if not attempted:
+        return '扶摇数据源不可用，本次未发起财报、估值或财务指标查询。' + scope
+    retained = {row['kind'] for row in materials if row['source'] == 'fuyao'}
+    incomplete = {row['capability'] for row in gaps if row['source'] == 'fuyao'}
+    outcomes = {}
+    for key, title in attempted.items():
+        if key not in retained:
+            state = '未取得可核验材料'
+        elif key == 'valuation' and key in incomplete:
+            state = '已留存响应，估值字段均为空'
+        elif key == 'financial_indicators' and not any(row['value'] is not None for row in metrics):
+            state = '已留存响应，未取得可用指标值'
+        elif key in incomplete:
+            state = '已留存部分材料，仍有缺口'
+        else:
+            state = '已留存'
+        outcomes.setdefault(state, []).append(title)
+    note = f'扶摇本次尝试查询 {len(attempted)} 项。'
+    for state, titles in outcomes.items():
+        note += '、'.join(titles) + state + '。'
+    if 'financial_indicators' not in attempted:
+        note += '未能从利润表确定财年和报告期，未发起财务指标查询。'
+    return note + scope
+
+
 def collect_materials(symbol,adapter=None,*,public=None,as_of_ms=None,progress=None,enhanced=False,plan=None,checkpoint=None):
     collection_started_at_ms=now_ms()
     explicit_as_of=as_of_ms is not None
@@ -22,8 +50,22 @@ def collect_materials(symbol,adapter=None,*,public=None,as_of_ms=None,progress=N
         start=datetime.fromisoformat(plan['windows']['announcements']['start']).date()
     materials=[];gaps=[];statements={};financial_metrics=[];valuation={};holder={};announcements={};market_cap={}
     public=public or ResearchPublicClient()
+    attempted = {}
+
     def check():
         if checkpoint:checkpoint()
+
+    def query_fuyao(key, title, path, params):
+        check()
+        attempted[key] = title
+        try:
+            return adapter.request(path, params)
+        except ProviderError as error:
+            # Upstream messages and business codes can contain arbitrary text.
+            status = error.status
+            suffix = f'（HTTP {status}）' if type(status) is int and 400 <= status <= 599 else ''
+            raise ProviderError('扶摇未返回可核验材料' + suffix) from None
+
     def missing(capability,title,reason,source='fuyao'):
         gaps.append({'capability':capability,'title':title,'source':source,'state':'unavailable','reason':reason})
     def material(key,title,source,data,*,period=None,timestamp=None,unit=None,coverage=None,endpoint=None,published=None,fetched=None,validation_as_of=None):
@@ -35,8 +77,7 @@ def collect_materials(symbol,adapter=None,*,public=None,as_of_ms=None,progress=N
         for index,(key,title,endpoint) in enumerate(STATEMENTS):
             if progress:progress('财报与估值',25+index*7,'查询'+title+'实际披露材料')
             try:
-                check()
-                body=adapter.request('/api/a-share/financials/'+endpoint,{'thscode':symbol,'period':'quarterly','limit':8})
+                body=query_fuyao('financial_'+key,title,'/api/a-share/financials/'+endpoint,{'thscode':symbol,'period':'quarterly','limit':8})
                 values=body.get('data',{}).get('item',[])
                 accepted=[]
                 for row in values:
@@ -49,8 +90,7 @@ def collect_materials(symbol,adapter=None,*,public=None,as_of_ms=None,progress=N
                 if len(accepted)!=len(values):missing('financial_'+key,title,'部分财报日期、证券或币种未通过核验，已隔离')
             except (ProviderError,TypeError,AttributeError,KeyError) as error:missing('financial_'+key,title,str(error) if isinstance(error,ProviderError) else '财报响应字段发生变化')
         try:
-            check()
-            body=adapter.request('/api/a-share/valuations/snapshot',{'thscodes':symbol});fetched_at_ms=now_ms()
+            body=query_fuyao('valuation','估值快照','/api/a-share/valuations/snapshot',{'thscodes':symbol});fetched_at_ms=now_ms()
             data=body.get('data',{});raw_stamp=data.get('timestamp');stamp=number(raw_stamp)
             # This endpoint is latest-only. In a manual live collection its
             # metadata may normally update after the earlier financial calls.
@@ -70,8 +110,7 @@ def collect_materials(symbol,adapter=None,*,public=None,as_of_ms=None,progress=N
         if latest.get('fiscal_year') and quarter in ('1','2','3','4'):
             report=str(latest['fiscal_year'])+'-'+quarter
             try:
-                check()
-                body=adapter.request('/api/a-share/financials/indicators',{'thscode':symbol,'report':report});data=body.get('data',{})
+                body=query_fuyao('financial_indicators','财务指标','/api/a-share/financials/indicators',{'thscode':symbol,'report':report});data=body.get('data',{})
                 if data.get('thscode')!=symbol or data.get('report')!=report:raise ProviderError('财务指标报告期或标的不匹配')
                 for ability in data.get('abilities',[]):
                     for entry in ability.get('indicators',[]):
@@ -133,6 +172,12 @@ def collect_materials(symbol,adapter=None,*,public=None,as_of_ms=None,progress=N
     for row in announcements.get('items',[]):
         categories=[label for label,keywords in tags.items() if any(keyword in row['title'] for keyword in keywords)]
         if categories:events.append({**row,'categories':categories,'classification_basis':'公告标题关键词；不代表交易已完成或监管结论'})
-    result={'materials':materials,'gaps':gaps,'financials':{'statements':statements,'metrics':financial_metrics,'scope':'已披露合并报表；季度值沿用来源口径，不擅自拆单季'},'valuation':valuation,'market_cap':market_cap,'shareholders':holder,'announcements':{key:value for key,value in announcements.items() if key!='raw_pages'},'events':events,'material_window':{'start':start.isoformat(),'end':until.isoformat(),'research_as_of_ms':as_of_ms,'as_of_mode':'explicit_cutoff' if explicit_as_of else 'manual_latest','collection_started_at_ms':collection_started_at_ms,'collection_finished_at_ms':now_ms(),'announcement_max_pages':12},'source_notes':['Fuyao公开财报与估值已逐接口请求；资讯事件库/新闻公告原文不属于该公开Key能力。','巨潮保留官方公告详情/PDF链接，本项目不下载或伪造全文；标题分类只用于材料检索。','财报披露日、股东统计期、估值元数据时间与本地行情截止日分别展示；不伪装成历史时点研究。','默认手动研究的最新估值按该次请求完成时刻核验，零未来时间容忍；来源元数据时间、抓取完成时刻与材料采集起止分别保留。']}
+    result={'materials':materials,'gaps':gaps,'financials':{'statements':statements,'metrics':financial_metrics,'scope':'已披露合并报表；季度值沿用来源口径，不擅自拆单季'},'valuation':valuation,'market_cap':market_cap,'shareholders':holder,'announcements':{key:value for key,value in announcements.items() if key!='raw_pages'},'events':events,'material_window':{'start':start.isoformat(),'end':until.isoformat(),'research_as_of_ms':as_of_ms,'as_of_mode':'explicit_cutoff' if explicit_as_of else 'manual_latest','collection_started_at_ms':collection_started_at_ms,'collection_finished_at_ms':now_ms(),'announcement_max_pages':12},
+            'source_notes': [
+                _fuyao_note(attempted, materials, gaps, financial_metrics),
+                '取得巨潮公告时保留官方详情或 PDF 链接，标题分类只供检索，不下载或补写全文。',
+                '财报披露日、股东统计期、估值元数据时间与本地行情截止日分别展示，不回填历史时点。',
+                '如取得最新估值，默认按请求完成时刻核验。指定截止时间时按该时间核验，均不接受未来数据。来源元数据时间、抓取完成时刻与材料采集起止分别保留。',
+            ]}
     if enhanced:result.update(company_profile=company_profile,public_request_usage=budget.view())
     return result

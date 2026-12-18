@@ -60,6 +60,9 @@ def test_only_explicit_manual_job_fetches_and_report_has_real_material_sections(
     assert queued['status']=='queued' and calls==[]
     report=research_service.execute_research(queued['job_id'])
     assert len(calls)==5 and report['valuation']['pe_ttm']==-5
+    note=report['source_notes'][0]
+    assert '尝试查询 5 项' in note and '利润与业绩、资产负债、现金流、估值快照、财务指标已留存' in note
+    assert '逐接口请求' not in note and '资讯事件库或新闻公告原文' in note
     assert report['valuation']['pe_mrq'] is None
     assert report['financials']['statements']['income'][0]['parent_holder_net_profit']==-1000
     assert report['financials']['metrics'][0]['value']==-12.5
@@ -80,6 +83,78 @@ def test_unavailable_materials_are_gaps_not_filled_numbers(monkeypatch):
     assert result['valuation']==result['market_cap']==result['shareholders']=={}
     assert result['financials']['statements']=={} and result['events']==[]
     assert len(result['gaps'])==4 and result['materials']==[]
+    assert '未发起财报、估值或财务指标查询' in result['source_notes'][0]
+    assert '已逐接口请求' not in result['source_notes'][0]
+
+
+@pytest.mark.parametrize('income',['missing','no_period','rejected'])
+def test_financial_indicators_are_not_reported_as_attempted_without_income_period(income):
+    calls=[]
+    class MissingPeriod(Adapter):
+        def request(self,path,params):
+            calls.append(path.rsplit('/',1)[-1])
+            body=super().request(path,params)
+            if path.endswith('/income-statements'):
+                if income=='missing':body['data']['item']=[]
+                elif income=='no_period':body['data']['item'][0].pop('fiscal_year')
+                else:raise ProviderError('private-fixture-text',code='fixture-only')
+            return body
+    result=research_materials.collect_materials(SYMBOL,MissingPeriod(),public=Public(),as_of_ms=ms('2026-10-20'))
+    assert calls==['income-statements','balance-sheets','cash-flow-statements','snapshot']
+    note=result['source_notes'][0]
+    assert '尝试查询 4 项' in note and '未发起财务指标查询' in note
+    assert ('利润与业绩未取得可核验材料' in note)==(income!='no_period')
+    assert len(result['gaps'])==int(income!='no_period')
+    assert len(result['materials'])==7-int(income!='no_period')
+    assert 'private-fixture-text' not in json.dumps(result) and 'fixture-only' not in json.dumps(result)
+
+
+def test_failed_attempts_are_not_unavailable_adapter_or_success():
+    class Rejected(Adapter):
+        def request(self,path,params):
+            raise ProviderError('private-fixture-text',status='private-fixture-text')
+    result=research_materials.collect_materials(SYMBOL,Rejected(),public=Public(),as_of_ms=ms('2026-10-20'))
+    note=result['source_notes'][0]
+    assert '尝试查询 4 项' in note and '现金流、估值快照未取得可核验材料' in note
+    assert '已留存' not in note and '未发起财务指标查询' in note
+    assert len(result['gaps'])==4 and len(result['materials'])==3
+    assert 'private-fixture-text' not in json.dumps(result)
+
+
+def test_empty_valuation_is_retained_without_claiming_usable_values():
+    class EmptyValuation(Adapter):
+        def request(self,path,params):
+            body=super().request(path,params)
+            if 'valuations' in path:body['data']['item']=[{'thscode':SYMBOL}]
+            return body
+    result=research_materials.collect_materials(SYMBOL,EmptyValuation(),public=Public(),as_of_ms=ms('2026-10-20'))
+    assert '估值快照已留存响应，估值字段均为空' in result['source_notes'][0]
+    assert [gap['capability'] for gap in result['gaps']]==['valuation']
+    assert len(result['materials'])==8 and result['valuation']['pe_ttm'] is None
+
+
+def test_partial_and_rejected_fuyao_materials_keep_their_own_outcomes_and_progress():
+    calls=[];progress=[]
+    class Partial(Adapter):
+        def request(self,path,params):
+            calls.append(path.rsplit('/',1)[-1])
+            body=super().request(path,params)
+            if path.endswith('/balance-sheets'):
+                body['data']['item'].append({'thscode':'600002.SH'})
+            if 'valuations' in path:raise ProviderError('private-fixture-text',status=403)
+            if path.endswith('/indicators'):body['data']['abilities']=[]
+            return body
+    result=research_materials.collect_materials(SYMBOL,Partial(),public=Public(),as_of_ms=ms('2026-10-20'),
+                                                progress=lambda stage,percent,message:progress.append(percent))
+    assert calls==['income-statements','balance-sheets','cash-flow-statements','snapshot','indicators']
+    assert progress==[25,32,39,60]
+    assert [row['capability'] for row in result['gaps']]==['financial_balance','valuation']
+    assert len(result['materials'])==7 and len(result['financials']['statements']['balance'])==1
+    note=result['source_notes'][0]
+    assert '尝试查询 5 项' in note and '利润与业绩、现金流已留存' in note
+    assert '资产负债已留存部分材料' in note and '估值快照未取得可核验材料' in note
+    assert '财务指标已留存响应，未取得可用指标值' in note
+    assert 'HTTP 403' in result['gaps'][1]['reason'] and 'private-fixture-text' not in json.dumps(result)
 
 
 def test_future_disclosures_and_wrong_currency_are_isolated():

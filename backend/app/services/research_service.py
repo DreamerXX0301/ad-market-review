@@ -80,7 +80,10 @@ def execute_research(job_id,progress=None):
     try:
         configured=client('fuyao')
         if configured.key:adapter=configured
-    except ValueError as error:adapter_reason=str(error)
+    except ValueError as error:
+        # Preserve the known disabled state without copying arbitrary client errors into reports.
+        disabled = '此数据源已停用，请先在配置中启用'
+        adapter_reason = disabled if str(error) == disabled else '扶摇连接不可用，请核对数据源配置'
     source_data=collect_materials(symbol,adapter,progress=progress,enhanced=enhanced,plan=plan,checkpoint=checkpoint)
     if adapter_reason:source_data['gaps'].append({'capability':'fuyao','source':'fuyao','title':'扶摇研究材料','state':'unavailable','reason':adapter_reason})
     topics=[topic['name'] for topic in market.topics_data() if symbol in topic.get('instrument_ids',[])]

@@ -597,7 +597,16 @@ function Materials({ scope: s }: { scope: StudyScope }) {
         </Fold>
       )}
       {r?.warnings?.length > 0 && (
-        <Fold title="本次查询的来源缺口" meta={r.warnings.length + " 条"}>
+        <Fold
+          title="来源缺口与说明"
+          meta={
+            Array.isArray(r.gaps) &&
+            Array.isArray(r.source_notes) &&
+            r.gaps.length + r.source_notes.length === r.warnings.length
+              ? r.gaps.length + " 项缺口 · " + r.source_notes.length + " 条说明"
+              : r.warnings.length + " 条记录"
+          }
+        >
           <ul className="ui-study-guide">
             {r.warnings.map((w: string, i: number) => (
               <li key={i}>{w}</li>
