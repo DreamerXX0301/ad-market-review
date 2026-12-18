@@ -23,6 +23,9 @@ const bundle = await build({
             'export {matchesRiskScope} from "./DeskEvidence";',
             'export * from "./mainlineEvidence";',
             'export {validLearningDates} from "../market/ReviewLearning";',
+            'export {default as Cycle} from "./DeskCycle";',
+            'export {default as Quick} from "./DeskQuickReview";',
+            'export {FocusCard} from "./DeskReview";',
           ].join("\n");
       },
     },
@@ -206,6 +209,7 @@ const data = {
   state: "available",
   close_stocks: { [role.instrument_id]: { state: "normal", change_pct: 2.75 } },
   focus: {
+    state: "available",
     primary: pos,
     challenger: {
       ...pos,
@@ -233,6 +237,149 @@ assert.doesNotMatch(
   render(mod.Close, { data, date: day, snapshotId: "stale" }),
   /测试方向/,
 );
+{
+  const note = (markup) =>
+    (markup.match(/<p class="review-membership"[^>]*>(.*?)<\/p>/)?.[1] || "")
+      .replace(/<[^>]+>/g, "")
+      .replace(/\s+/g, " ")
+      .trim();
+  const card = (primary, challenger, changes = {}) =>
+    render(mod.Close, {
+      data: {
+        ...data,
+        focus: { state: "available", primary, challenger },
+        ...changes,
+      },
+      date: day,
+      snapshotId: close.snapshot_id,
+    });
+  const changed = (patch, row = pos) => ({
+    ...row,
+    topic: { ...row.topic, ...patch },
+  });
+  const sameDay = { membership_date: day, historical_membership: true };
+  const other = changed(sameDay, data.focus.challenger);
+  const warning = "题材标签不能确认个股当日身份";
+  const shared = "双方 · 成员采集 " + prior + " · 非当日历史名单";
+  assert.ok(html.includes("行情 " + day + " · 15:00 收盘"));
+  assert.equal(note(html), shared + warning);
+  assert.ok(
+    html.indexOf('class="review-membership"') < html.indexOf('class="ml-pair"'),
+  );
+  assert.equal(
+    note(card(pos, null)),
+    "主观察 · 成员采集 " + prior + " · 非当日历史名单" + warning,
+  );
+  assert.equal(
+    note(card(null, other)),
+    "挑战者 · 成员采集 " + day + " · 当日历史名单",
+  );
+  assert.equal(note(card(null, null)), "");
+  assert.equal(
+    note(card(changed(sameDay), other)),
+    "双方 · 成员采集 " + day + " · 当日历史名单",
+  );
+  for (const date of [prior, day]) {
+    const split = note(card(changed({ membership_date: date }), other));
+    assert.ok(
+      split.includes("主观察 · 成员采集 " + date + " · 非当日历史名单"),
+    );
+    assert.ok(split.includes("挑战者 · 成员采集 " + day + " · 当日历史名单"));
+    assert.ok(split.endsWith(warning));
+  }
+  assert.ok(
+    note(card(changed({ historical_membership: true }))).includes(
+      "较早的历史名单" + warning,
+    ),
+  );
+  for (const flag of [undefined, null, "false", 1]) {
+    assert.ok(
+      note(card(changed({ historical_membership: flag }))).includes(
+        prior + " · 历史口径待核" + warning,
+      ),
+    );
+  }
+  // Neither a height group nor the previous observation supplies missing dates.
+  for (const patch of [
+    { membership_date: undefined },
+    { membership_date: null },
+    { membership_date: "2026-02-30" },
+    { membership_date: "2026-04-11" },
+    { source: undefined },
+    { key: "wrong" },
+    { kind: "industry" },
+    { code: "" },
+    { name: " " },
+  ]) {
+    const original = changed(patch);
+    const legacy = card(original, null, {
+      focus: { state: "available", primary: original, previous: pos },
+      height: { ...data.height, primary: matching },
+    });
+    assert.equal(note(legacy), "主观察 · 成员采集日与历史口径待核" + warning);
+    assert.match(legacy, /昨日首位同轮延续/);
+  }
+  const unknown = "主观察 · 成员采集日与历史口径待核";
+  const missingRound = { ...pos, round_id: "" };
+  assert.equal(
+    note(card(missingRound, other)),
+    unknown + "挑战者 · 成员采集 " + day + " · 当日历史名单" + warning,
+  );
+  for (const state of ["unknown", "pending", "empty", undefined]) {
+    assert.equal(
+      note(card(null, null, { focus: { state, primary: changed(sameDay) } })),
+      unknown + warning,
+    );
+  }
+  assert.equal(
+    note(card(null, null, { focus: { ...data.focus, state: "partial" } })),
+    shared + warning,
+  );
+  assert.equal(note(card(pos, null, { point: stale })), "");
+  assert.equal(
+    note(card(pos, null, { focus: { unverified: true, primary: pos } })),
+    "",
+  );
+  const frame = {
+    point: early,
+    data: { date: day, point: early, state: "available", focus: data.focus },
+    topic: (row, _point, label) => label || row.topic.name,
+  };
+  const full = render(mod.Cycle, {
+    frame,
+    date: day,
+    slot: early.slot,
+    children: () => null,
+  });
+  const absent = render(mod.Cycle, {
+    frame: { point: null, data: null },
+    date: day,
+    slot: early.slot,
+    children: () => null,
+  });
+  assert.ok(full.includes("行情 " + day));
+  assert.ok(absent.includes("所选 " + day));
+  assert.equal(note(absent), "");
+  const quick = render(mod.Quick, {
+    frame,
+    date: day,
+    slot: early.slot,
+    items: [],
+    samples: new Map(),
+    pulse: { market: {}, overview: {}, quotes: [], cutoff: early.observed_at },
+  });
+  const compact = render(mod.FocusCard, { date: day, review: data });
+  const compare = render(mod.Close, {
+    data,
+    date: day,
+    snapshotId: close.snapshot_id,
+    initialChapter: "compare",
+  });
+  for (const markup of [full, quick, compact, compare]) {
+    assert.ok(note(markup).includes(shared + warning));
+    assert.ok(markup.includes(day));
+  }
+}
 const last = {
   ...close,
   date: prior,

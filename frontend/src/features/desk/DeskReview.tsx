@@ -13,6 +13,7 @@ import { marketPageLink } from "../../components/marketViewDate";
 import { boundHeight } from "../market/ReviewHeight";
 import { boundThemes } from "../market/ReviewThemes";
 import type { Review } from "../market/MainlineReview";
+import { FocusMembership } from "../market/ReviewFocus";
 import type { DeskPanel } from "./navigation";
 import { finite } from "./deskData";
 import {
@@ -180,6 +181,7 @@ export function FocusCard({
           查看依据 <ChevronRight size={14} />
         </button>
       </div>
+      {point && focus && <FocusMembership data={focus} point={point} />}
       {focus?.primary || focus?.challenger ? (
         <div className="desk-directions">
           {[focus.primary, focus.challenger].map((row, i) => {

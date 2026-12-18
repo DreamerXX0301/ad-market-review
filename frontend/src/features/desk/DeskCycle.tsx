@@ -17,7 +17,7 @@ import {
 import { Modal } from "../../components/UI";
 import { integer, num } from "../../lib/format";
 import type { DeskFrame, Point } from "../market/IntradayMainline";
-import type { Position } from "../market/ReviewFocus";
+import { FocusMembership, type Position } from "../market/ReviewFocus";
 import type { CloseStocks } from "../market/ReviewStock";
 import { boundHeight, type ReviewHeightData } from "../market/ReviewHeight";
 
@@ -375,7 +375,7 @@ export default function DeskCycle({
         本档主线
       </h2>
       <small className="meta">
-        {date}　{stageLabel(slot)}
+        {point ? "行情" : "所选"} {date}　{stageLabel(slot)}
         {time ? "　·　" + time + " 可知" : ""}
       </small>
     </div>
@@ -397,6 +397,7 @@ export default function DeskCycle({
   const pair =
     point && focus && data?.state === "available" ? (
       <div className="ec-pair">
+        <FocusMembership data={focus} point={point} dateInHeading />
         {(["primary", "challenger"] as const).map((key) => (
           <CycleColumn
             key={key}
