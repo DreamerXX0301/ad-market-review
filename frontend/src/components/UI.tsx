@@ -10,17 +10,20 @@ import {
   useState,
 } from "react";
 import type { HTMLAttributes, ReactNode } from "react";
+import { createPortal } from "react-dom";
 import {
   AlertCircle,
   ArrowDown,
   ArrowUp,
   ArrowUpDown,
+  CheckCircle2,
   ChevronLeft,
   ChevronRight,
   Inbox,
   LoaderCircle,
   RefreshCw,
   X,
+  XCircle,
 } from "lucide-react";
 import {
   amount,
@@ -54,6 +57,71 @@ export const ToastContext = createContext<
   (message: string, kind?: "success" | "error") => void
 >(() => {});
 export const useToast = () => useContext(ToastContext);
+// Keep the notification callback stable as the top dialog attaches or detaches.
+const ToastSlot = createContext<{
+  slot: HTMLDivElement | null;
+  setSlot: (node: HTMLDivElement | null) => void;
+} | null>(null);
+
+export function ToastProvider({
+  notify,
+  children,
+}: {
+  notify: ReturnType<typeof useToast>;
+  children: ReactNode;
+}) {
+  const [slot, setSlot] = useState<HTMLDivElement | null>(null);
+  const placement = useMemo(() => ({ slot, setSlot }), [slot]);
+  return (
+    <ToastContext.Provider value={notify}>
+      <ToastSlot.Provider value={placement}>{children}</ToastSlot.Provider>
+    </ToastContext.Provider>
+  );
+}
+
+function keepDialogFocus(node: HTMLDivElement | null) {
+  if (!node) return;
+  return () => {
+    // The close button may have focus when the message expires or is dismissed.
+    if (node.contains(document.activeElement))
+      node.closest<HTMLElement>('.modal[aria-modal="true"]')?.focus({
+        preventScroll: true,
+      });
+  };
+}
+
+export function Toast({
+  kind,
+  message,
+  dismiss,
+}: {
+  kind: string;
+  message: string;
+  dismiss: () => void;
+}) {
+  const slot = useContext(ToastSlot)?.slot;
+  const notice = (
+    <div className={"toast " + kind} ref={keepDialogFocus}>
+      {kind === "error" ? <XCircle size={18} /> : <CheckCircle2 size={18} />}
+      <span
+        role={kind === "error" ? "alert" : "status"}
+        tabIndex={slot && kind === "error" ? 0 : undefined}
+      >
+        {message}
+      </span>
+      <button
+        type="button"
+        className="icon-btn"
+        aria-label="关闭消息"
+        onClick={dismiss}
+      >
+        <X size={14} />
+      </button>
+    </div>
+  );
+  return slot ? createPortal(notice, slot) : notice;
+}
+
 export const STOCK_DRAWER_VISIBILITY_EVENT =
   "workbench-stock-drawer-visibility";
 export function Spinner() {
@@ -253,6 +321,8 @@ export function Modal({
       : null,
   );
   const [topLayer, setTopLayer] = useState<string | null>(modalLayers.top);
+  const toastSlot = useContext(ToastSlot)?.setSlot;
+  const ownsLayer = active && topLayer === layerId;
   const [stockDrawerOpen, setStockDrawerOpen] = useState(
     () =>
       escapeUnderStock &&
@@ -443,11 +513,7 @@ export function Modal({
           data-modal-layer={layerId}
           role="dialog"
           tabIndex={-1}
-          aria-modal={
-            active && !stockDrawerOpen && topLayer === layerId
-              ? true
-              : undefined
-          }
+          aria-modal={(ownsLayer && !stockDrawerOpen) || undefined}
           aria-hidden={!active || stockDrawerOpen || undefined}
           inert={!active || stockDrawerOpen || undefined}
           aria-label={title}
@@ -472,6 +538,9 @@ export function Modal({
               <X size={20} />
             </button>
           </div>
+          {ownsLayer && !stockDrawerOpen && toastSlot && (
+            <div className="modal-toast" ref={toastSlot} />
+          )}
           {children}
         </div>
       </div>

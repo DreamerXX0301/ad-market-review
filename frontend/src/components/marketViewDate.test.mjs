@@ -140,7 +140,7 @@ const replacements = {
     "export const useApi=globalThis.__dateApi;export const ApiPageActivity={Provider:'activity'};",
   ),
   "./components/UI": encode(
-    "export const ToastContext={Provider:'toast'};export const Empty='empty',ErrorBox='error',Loading='loading',Panel='panel';",
+    "export const ToastProvider='toast',Toast='message';export const Empty='empty',ErrorBox='error',Loading='loading',Panel='panel';",
   ),
   "./components/AppShell": encode(
     `export default 'shell';export const marketRoutes=new Set(${JSON.stringify(routes)});export const routeTitles=Object.fromEntries(${JSON.stringify([...routes, "topics", "strategy", "tracking", "data", "sources", "research", "backtest", "zodiac", "watchlist", "core-observation"])}.map(key=>[key,key]));`,
@@ -515,7 +515,9 @@ render();
 for (const route of ["market", "news-events"]) {
   navigate(route);
   assert.equal(searchStock(), undefined, "an unpublished historical day cannot show later K-lines");
-  assert.ok(elements(tree).some((node) => node.props.children === "当前观察日暂无可用的已发布收盘行情。"));
+  const notice = elements(tree).find((node) => node.type === "message");
+  assert.equal(notice?.props.kind, "error");
+  assert.equal(notice.props.message, "当前观察日暂无可用的已发布收盘行情。");
 }
 navigate("market");
 shell().onResetDate();
