@@ -853,12 +853,16 @@ def review_tracking_after_sync(parent_job_id):
                                 partial(_review_tracking_impl,reuse_round_connection=True))
 
 
+def _is_stock_review_target(payload):
+    # Stock requests historically omit target_type. Sector reviews share the job kind.
+    return isinstance(payload, dict) and payload.get('target_type') in (None, 'stock')
+
+
 def _same_review_scope(job, payload):
     if job['kind'] != 'tracking_review':
         return False
     saved = obj(job['parameters_json'])
-    # Stock requests historically omit target_type. Sector reviews share the job kind.
-    if not isinstance(saved, dict) or saved.get('target_type') not in (None, 'stock'):
+    if not _is_stock_review_target(saved):
         return False
     # Match the optional SQL filter without equating distinct bindings such as 1 and 1.0.
     original = saved.get('strategy_id') or None
@@ -868,7 +872,10 @@ def _same_review_scope(job, payload):
 
 def _run_tracking_review(payload,review):
     """Claim the local task slot so a sync cannot replace inputs halfway through review."""
-    payload=payload or {};job_id=new_id('job');owner=api_lease_owner();key=str(payload.get('request_key') or new_id('review-request'))
+    payload=payload or {}
+    if not _is_stock_review_target(payload):
+        fail('个股跟踪核对的 target_type 只能省略、传 null 或填写 stock。板块请使用板块跟踪核对入口。')
+    job_id=new_id('job');owner=api_lease_owner();key=str(payload.get('request_key') or new_id('review-request'))
     with connect() as c:
         c.execute('BEGIN IMMEDIATE')
         previous=c.execute('SELECT job_id,status,kind,parameters_json FROM job WHERE request_key=?',(key,)).fetchone()

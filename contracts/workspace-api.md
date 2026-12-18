@@ -276,10 +276,12 @@ worker在业务事务内重新核对冻结范围、自选保护和任务租约�
 | `GET /tracking-rounds?strategy_id=&status=&triggered_only=&view=full\|summary\|browse` | 当前轮次、进度、行情、题材及提醒，默认完整响应 |
 | `GET /tracking-rounds/{round_id}`、`GET /tracking-events?view=full\|browse` | 轮次详情和追加事件，默认完整响应 |
 | `GET /tracking-rounds/{round_id}/entry-evidence?as_of=` | 指定轮次的完整冻结入池检查与口径回执 |
-| `POST /tracking-rounds/review {strategy_id?,request_key?}` | 按市场日补核对，按政策版本与日期幂等 |
+| `POST /tracking-rounds/review {strategy_id?,request_key?,target_type?}` | 按市场日补核对，按政策版本与日期幂等 |
 | `PATCH /tracking-rounds/{round_id}/policy` | 显式迁移政策，追加审计，不改入池锚点 |
 | `POST /tracking-rounds/{round_id}/remove` | 软结束；可设置 ignore_reentry |
 | `DELETE /strategies/{id}/ignores/{instrument_id}` | 解除忽略重入 |
+
+个股核对的 `target_type` 可省略、传 `null` 或精确填写 `"stock"`。工作台允许请求进入后，先检查本次目标类型。`"sector"`、空串、其他字符串或其他类型均返回 422，不占用请求键、不读取旧回执。板块请调用 `POST /sector-tracking-rounds/review`。本次目标合法但旧记录的目标类型不符时，仍返回 409，请换新键，旧记录保持不变。
 
 `POST /tracking-rounds/review` 的 `request_key` 标识一次个股核对。仅同一策略或同为全部策略时可重读该键的成功回执，业务日变化后仍返回原回执。省略 `strategy_id`、传 `null` 或空串均核对全部。若该键已用于其他任务（含板块核对）或不同范围，返回 409，不返回原任务内容，也不自动重试。在途、失败或已取消的请求仍返回 409。要按最新行情或新范围核对，请重新点击「核对至当前行情日」，API 调用方应换新键或省略键。
 
