@@ -541,6 +541,111 @@ test("阅读六章与任务、历史分离，报告目标日和查询时间不�
   assert.doesNotMatch(old, /role="tab"|冻结行情复核|确认重新调研/);
 });
 
+function historyReader(items, { busy = false, error = "" } = {}) {
+  return render(mod.ResearchReader, {
+    chapter: "past",
+    scope: {
+      model: {
+        history: {
+          data: { items, total: items.length },
+          error,
+          reload: assert.fail,
+        },
+        busy,
+        onStock: assert.fail,
+        load: assert.fail,
+        run: assert.fail,
+      },
+      id,
+      day,
+      current: day,
+      view: assert.fail,
+      close: assert.fail,
+    },
+  });
+}
+
+test("研究历史保留原表排序、标的、日期与完整状态，未留存的任务只可查看过程", () => {
+  const name = "合成公司长名称".repeat(8);
+  const rows = ["partial", "completed", "running", "failed"].map(
+    (status, i) => ({
+      instrument_id: id,
+      instrument: { ...identity, name: i === 0 ? name : identity.name },
+      data_cutoff: day,
+      created_at_ms: "2026-01-29T10:00:00",
+      status,
+      report_id: i === 0 ? "retained" : undefined,
+      job_id: "job-" + i,
+    }),
+  );
+  const html = historyReader(rows);
+  assert.match(html, /tablebox table-pinned study-history/);
+  assert.equal((html.match(/aria-sort=/g) || []).length, 4);
+  const records = html
+    .match(/<tbody>(.*?)<\/tbody>/s)[1]
+    .match(/<tr>.*?<\/tr>/gs);
+  assert.equal(records.length, 4);
+  const labels = [
+    "已完成 · 材料有缺口",
+    "研究已完成",
+    "研究进行中",
+    "研究失败",
+  ];
+  for (const [i, row] of records.entries()) {
+    const text = words(row);
+    assert.ok(text.includes(rows[i].instrument.name + " " + id));
+    assert.match(text, /行情截止 2026-01-28 创建时间 2026-01-29 10:00:00/);
+    assert.ok(text.includes(labels[i] + " 打开报告 执行过程"));
+    const open = row.match(/<button[^>]+>打开报告<\/button>/)[0];
+    assert.equal(open.includes("disabled"), i >= 2);
+    assert.ok(
+      open.includes("打开报告，" + rows[i].instrument.name + "，" + day),
+    );
+    assert.match(row, /aria-expanded="false"[^>]*>执行过程/);
+  }
+  assert.match(
+    historyReader([rows[0]], { busy: true }),
+    /disabled=""[^>]*>打开报告/,
+  );
+  assert.match(
+    historyReader([{ ...rows[0], job_id: null }]),
+    /disabled=""[^>]*>执行过程/,
+  );
+  assert.match(historyReader([]), /尚无研究记录/);
+});
+
+test("研究读取失败标明位置，断网本地化，接口原因和重试仍在", () => {
+  const reason = "指定日期的行情尚未发布，请重新选择日期。";
+  for (const part of ["本地观察", "研究历史"]) {
+    for (const message of [
+      "Failed to fetch",
+      "NetworkError when attempting to fetch resource.",
+      "Load failed",
+    ]) {
+      assert.equal(
+        mod.studyReadError(part, message),
+        part + "未载入。无法连接本机服务，请稍后重试。",
+      );
+    }
+    assert.equal(mod.studyReadError(part, reason), part + "未载入。" + reason);
+  }
+  const offline = historyReader([report], { error: "Failed to fetch" });
+  assert.match(offline, /role="alert"/);
+  assert.match(
+    words(offline),
+    /研究历史未载入。无法连接本机服务，请稍后重试。 重试/,
+  );
+  assert.doesNotMatch(
+    offline,
+    /Failed to fetch|>打开报告<|尚无研究记录|共 1 份/,
+  );
+  assert.ok(
+    words(historyReader([], { error: reason })).includes(
+      "研究历史未载入。" + reason,
+    ),
+  );
+});
+
 test("材料索引分别标出缺口与说明，旧报告只按留存记录展示", () => {
   const gaps = Array.from({ length: 9 }, (_, i) => ({ title: "缺档" + i }));
   const notes = ["扶摇不可用，未发起查询", "来源范围", "披露日期", "估值时间"];

@@ -380,6 +380,26 @@
   padding: 7px 10px;
   font-size: var(--meta);
 }
+:root[data-layout="desk"] .ui-study-reader .study-history-head {
+  padding-top: 10px;
+}
+:root[data-layout="desk"] .ui-study-reader .study-history-label {
+  display: none;
+}
+:root[data-layout="desk"] .ui-study-reader .study-history button.s-name {
+  max-width: min(100%, 18em);
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+:root[data-layout="desk"] .ui-study-reader .study-history .badge {
+  font-size: var(--meta);
+  white-space: normal;
+  line-height: 1.5;
+}
+:root[data-layout="desk"] .ui-study-reader .study-history-progress {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
 :root[data-layout="desk"] .ui-study-reader .study-chapters {
   display: grid;
   grid-template-columns: repeat(6, minmax(0, 1fr));
@@ -543,6 +563,115 @@
   font-weight: 640;
 }
 @media (max-width: 920px) {
+  /* Keep one sortable, paginated history table. Only its records reflow. */
+  :root[data-layout="desk"]
+    .ui-study-reader
+    .study-history
+    :is(table, thead, tbody) {
+    display: block;
+  }
+  :root[data-layout="desk"]
+    .ui-study-reader
+    .study-history.tablebox
+    table
+    :is(th, td) {
+    position: static;
+    min-width: 0;
+    height: auto;
+    padding: 0;
+    border: 0;
+    white-space: normal;
+    background: none;
+    overflow-wrap: anywhere;
+  }
+  :root[data-layout="desk"] .ui-study-reader .study-history thead tr {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-around;
+    background: var(--sub);
+    border-radius: 8px;
+  }
+  :root[data-layout="desk"] .ui-study-reader .study-history-head .btn {
+    min-height: 40px;
+  }
+  :root[data-layout="desk"] .ui-study-reader .study-history tbody td {
+    font-size: var(--label);
+  }
+  :root[data-layout="desk"] .ui-study-reader .study-history .s-name b {
+    font-size: var(--ui-font);
+  }
+  :root[data-layout="desk"] .ui-study-reader .study-history tbody tr:hover {
+    background: var(--sub);
+  }
+  /* Keep the actions column named for table navigation. */
+  :root[data-layout="desk"]
+    .ui-study-reader
+    .study-history
+    table
+    th:last-child {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    clip-path: inset(50%);
+    overflow: hidden;
+  }
+  :root[data-layout="desk"]
+    .ui-study-reader
+    .study-history
+    th
+    button:focus-visible {
+    outline-offset: -3px;
+  }
+  :root[data-layout="desk"] .ui-study-reader .study-history table button {
+    white-space: normal;
+    max-width: 100%;
+    min-height: 44px;
+  }
+  :root[data-layout="desk"] .ui-study-reader .study-history tbody tr {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) fit-content(58%);
+    align-items: center;
+    gap: 6px 10px;
+    padding: 12px;
+    margin-top: 10px;
+    border: 1px solid var(--line);
+    border-radius: 10px;
+    background: var(--surface);
+  }
+  :root[data-layout="desk"] .ui-study-reader .study-history td:nth-child(4) {
+    grid-area: 1 / 2;
+  }
+  :root[data-layout="desk"]
+    .ui-study-reader
+    .study-history
+    td:is(:nth-child(2), :nth-child(3), :last-child) {
+    grid-column: 1 / -1;
+  }
+  :root[data-layout="desk"]
+    .ui-study-reader
+    .study-history
+    td:is(:nth-child(2), :nth-child(3)) {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+    gap: 8px;
+  }
+  :root[data-layout="desk"] .ui-study-reader .study-history-label {
+    display: block;
+    color: var(--dim);
+  }
+  :root[data-layout="desk"] .ui-study-reader .study-history td .row {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    margin-top: 4px;
+  }
+  :root[data-layout="desk"] .ui-study-reader .study-history td .row button {
+    justify-content: center;
+    padding-inline: 4px;
+  }
+  :root[data-layout="desk"] .ui-study-reader .study-history-progress {
+    margin-top: 10px;
+    text-align: left;
+  }
   :root[data-layout="desk"] .modal .modal-body.ui-study-reader {
     padding-inline: 14px;
     scroll-padding-top: 110px;

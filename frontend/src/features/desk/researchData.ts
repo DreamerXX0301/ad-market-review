@@ -3,6 +3,21 @@ import { isCalendarDate } from "../../components/marketDate";
 import { stockSummaryMatches } from "../../components/stockExtraMetrics";
 import { finite, type PlotData, type Period } from "./deskData";
 
+export function studyReadError(
+  section: "本地观察" | "研究历史",
+  reason: string,
+) {
+  const disconnected =
+    /^(?:TypeError: )?(?:Failed to fetch|Load failed|Network request failed|NetworkError(?: when attempting to fetch resource)?)\.?$/i.test(
+      reason.trim(),
+    );
+  return (
+    section +
+    "未载入。" +
+    (disconnected ? "无法连接本机服务，请稍后重试。" : reason)
+  );
+}
+
 export type Security = {
   name: string;
   instrument_id: string;
