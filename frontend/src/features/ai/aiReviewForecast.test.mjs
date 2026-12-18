@@ -76,6 +76,9 @@ function effect(fn, deps) {
   }
 }
 const jsx = (type, props) => ({ type, props });
+const { AIComposerNotice } = await compile("./AIContent.tsx", {
+  "react/jsx-runtime": { jsx, jsxs: jsx },
+});
 const { default: Workspace } = await compile("./AIWorkspace.tsx", {
   "react/jsx-runtime": { jsx, jsxs: jsx },
   react: {
@@ -354,4 +357,95 @@ await desk().send();
 assert.equal(sent.length, before + 1);
 console.log(
   "续答仅显式发送、断点失效、双击去重、待回读锁定、切换与会话容量检查通过",
+);
+
+// A second tab can consume the last available round while the first is editing.
+// A cancelled queued question can also leave just one of the 40 slots free.
+conversation.message_limit = 40;
+old.as_of = "2026-11-08";
+for (const size of [39, 40]) {
+  messages.length = 0;
+  for (let i = 1; i <= 19; i++) {
+    const task_id = "round-" + i;
+    messages.push(
+      { role: "user", message_id: "q" + i, task_id, text: "合成提问" },
+      i === 19
+        ? { ...breakPoint, task_id }
+        : { role: "assistant", message_id: "a" + i, task_id, text: "合成回答" },
+    );
+  }
+  mount(deskProps);
+  desk().openHistory(old);
+  assert.equal(desk().atCapacity, false);
+  const priorBreak = messages.at(-1);
+  desk().prepareContinuation(priorBreak);
+  const template = desk().text;
+  assert.match(template, /补全断句/);
+  // Identical, explicitly typed text must survive. An untouched suggestion
+  // must not become an unrelated ordinary question in the next chat.
+  if (size === 40) desk().setText(template);
+  const n = sent.length;
+  priorBreak.can_continue = false;
+  messages.push({
+    role: "user",
+    task_id: "last",
+    task_state: size === 39 ? "cancelled" : "failed",
+    message_id: "q20",
+    text: "另一标签的请求",
+  });
+  if (size === 40)
+    messages.push({ ...priorBreak, task_id: "last", message_id: "a20" });
+  const full = desk();
+  assert.equal(full.atCapacity, true);
+  assert.equal(full.continuationId, "");
+  assert.equal(full.text, size === 40 ? template : "");
+  assert.equal(full.messageActions(messages.at(-1)).onAsk, undefined);
+  assert.equal(full.messageActions(messages.at(-1)).onContinue, undefined);
+  await full.send();
+  const draft = "未提交的补充要求🧭";
+  full.setText(draft);
+  const model = desk();
+  elements = [];
+  visit(AIComposerNotice({ model }));
+  const action = field("button");
+  assert.equal(action.type, "button");
+  assert.equal(action.disabled, false);
+  action.onClick();
+  assert.equal(desk().sessionId, "");
+  assert.equal(desk().text, draft);
+  assert.equal(desk().displayed.length, 0);
+  assert.equal(sent.length, n, "opening a draft never submits");
+  await desk().send();
+  assert.equal(sent.length, n + 1);
+  const { path, body } = sent.at(-1);
+  assert.equal(path, "/sessions");
+  assert.equal(body.text, draft);
+  assert.equal(body.as_of, old.as_of);
+  for (const key of [
+    "continue_from_message_id",
+    "review_forecast",
+    "attachments",
+  ])
+    assert.ok(!(key in body));
+}
+// The classic sidebar also offers a new chat without a draft confirmation.
+mount();
+elements.find((e) => e.props.className === "ai-history-open").props.onClick();
+render();
+field("textarea").onChange({ target: { value: "满额后仍可编辑" } });
+render();
+assert.equal(field("textarea")["aria-label"], "新对话草稿");
+const count = sent.length;
+elements
+  .find((e) => e.props.className?.includes("ai-new-chat"))
+  .props.onClick();
+render();
+assert.equal(field("textarea").value, "满额后仍可编辑");
+assert.equal(sent.length, count);
+const fresh = await submit();
+assert.equal(fresh.path, "/sessions");
+assert.equal(fresh.body.as_of, old.as_of);
+assert.ok(!("market_scope" in fresh.body));
+console.log(
+  "第 20 轮截断和排队取消均保留自写草稿，新对话不带入断点、不自动提交",
 );

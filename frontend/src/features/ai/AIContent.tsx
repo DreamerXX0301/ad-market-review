@@ -30,11 +30,27 @@ function breakReason(code?: string) {
 }
 
 export function AIComposerNotice({ model: m }: { model: AIWorkspaceModel }) {
-  if (m.atCapacity && !m.continuationId)
+  if (m.atCapacity)
     return (
       <div className="ai-composer-notice" role="status">
-        本对话最多保存 {m.messageLimit}{" "}
-        条双方消息，已放不下新一轮。请新建对话，按需带入原问题和断点。
+        <div>
+          <strong>
+            已用 {m.displayed.length} / {m.messageLimit}{" "}
+            条消息，剩余位置不足一问一答，本对话无法继续提问或续答。
+          </strong>
+          <button
+            type="button"
+            className="btn small"
+            disabled={m.readingFiles}
+            onClick={() => {
+              m.newSession(true);
+              m.inputRef.current?.focus();
+            }}
+          >
+            保留输入并新建对话
+          </button>
+        </div>
+        请按需把原问题和回答末段放入输入框。新对话只保留当前输入、所选附件和出处，不继承历史或续答断点。手动发送可能产生费用。
       </div>
     );
   if (!m.continuationId) return null;
