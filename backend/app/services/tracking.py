@@ -853,14 +853,29 @@ def review_tracking_after_sync(parent_job_id):
                                 partial(_review_tracking_impl,reuse_round_connection=True))
 
 
+def _same_review_scope(job, payload):
+    if job['kind'] != 'tracking_review':
+        return False
+    saved = obj(job['parameters_json'])
+    # Stock requests historically omit target_type. Sector reviews share the job kind.
+    if not isinstance(saved, dict) or saved.get('target_type') not in (None, 'stock'):
+        return False
+    # Match the optional SQL filter without equating distinct bindings such as 1 and 1.0.
+    original = saved.get('strategy_id') or None
+    requested = payload.get('strategy_id') or None
+    return type(original) is type(requested) and original == requested
+
+
 def _run_tracking_review(payload,review):
     """Claim the local task slot so a sync cannot replace inputs halfway through review."""
     payload=payload or {};job_id=new_id('job');owner=api_lease_owner();key=str(payload.get('request_key') or new_id('review-request'))
     with connect() as c:
         c.execute('BEGIN IMMEDIATE')
-        previous=c.execute('SELECT job_id,status FROM job WHERE request_key=?',(key,)).fetchone()
+        previous=c.execute('SELECT job_id,status,kind,parameters_json FROM job WHERE request_key=?',(key,)).fetchone()
         if previous:
             if previous['status']=='succeeded':
+                if not _same_review_scope(previous, payload):
+                    fail('该请求标识已用于其他任务或不同的核对范围。请重新点击「核对至当前行情日」或使用新的请求标识。',409)
                 saved=c.execute("SELECT details_json FROM job_event WHERE job_id=? AND stage='completed' ORDER BY seq DESC LIMIT 1",(previous['job_id'],)).fetchone()
                 return obj(saved[0],{}) if saved else {}
             fail('这次核对请求已经提交，请等待完成或使用新请求重试。',409)
