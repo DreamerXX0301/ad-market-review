@@ -290,7 +290,8 @@ def read(day, slot, snapshot_id, keys, *, connection=None, now=None):
         with (connection or archive.connect)() as conn:
             conn.execute('PRAGMA query_only=ON')
             conn.execute('BEGIN')
-            snapshots, selected, gap = review_theme_history_sources.load(conn, day, slot, snapshot_id, now=now)
+            snapshots, selected, gap = review_theme_history_sources.load(
+                conn, day, slot, snapshot_id, now=now, review_feedback=True)
             if snapshots:
                 extra = []
                 items = project(snapshots, selected, keys, conn=conn, now=now, followups=extra)

@@ -234,7 +234,8 @@ def test_public_api_bounded_readonly_identity_no_fallback(monkeypatch):
         finally:
             db.close()
 
-    def load(db, day, slot, snapshot_id, *, now):
+    def load(db, day, slot, snapshot_id, *, now, review_feedback):
+        assert review_feedback
         assert db.in_transaction
         with pytest.raises(sqlite3.OperationalError, match='readonly'):
             db.execute('CREATE TABLE test(id INT)')

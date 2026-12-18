@@ -79,7 +79,7 @@ def _named_stocks(conn, panels):
     return names
 
 
-def _feedback(names, market):
+def _pool_feedback(names, market):
     pools = market['pools']
     up = {row['instrument_id']: row['continue_day_cnt'] for row in pools['limit_up']['items']}
     down = {row['instrument_id'] for row in pools['limit_down']['items']}
@@ -110,6 +110,15 @@ def _feedback(names, market):
             reason = (reason + '，' if reason else '') + '前收或权益变动口径不可比'
         result[code] = {'name': name, 'change_pct': change, 'state': state, 'board_count': height,
                         'reason': reason}
+    return result
+
+
+def _feedback(names, market):
+    """Display only. The archived pool classifications still drive comparative statistics."""
+    result = _pool_feedback(names, market)
+    for code, reason in market.get('feedback_conflicts', {}).items():
+        if code in result and result[code]['state'] == 'normal':
+            result[code].update(state='unknown', reason=reason)
     return result
 
 

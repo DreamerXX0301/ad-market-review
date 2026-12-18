@@ -73,6 +73,16 @@ export type ThemeData = {
 };
 type Actions = Pick<StockProps, "onStock">;
 
+export function pendingFrontStock(stock: Stock) {
+  return stock.state !== "normal" && stock.state !== "limit_down";
+}
+
+export function frontRowTitle(intraday: boolean, stocks: Stock[]) {
+  if (stocks.some(pendingFrontStock))
+    return intraday ? "前排本档反馈" : "前排收盘反馈";
+  return intraday ? "前排本档未封" : "前排收盘未封";
+}
+
 function validPoint(at?: Point | null) {
   return [at?.date, at?.slot, at?.snapshot_id, at?.available_at].every(
     (key) => typeof key === "string" && key.length > 0,
@@ -280,10 +290,20 @@ function Example({
           state: dropped ? (stock.state ?? "unknown") : "limit_up",
           change_pct,
           board_count: height,
+          reason: dropped ? stock.reason : undefined,
         },
       }}
     >
       {dropped && prior_height != null && <small>原 {prior_height} 板</small>}
+      {dropped && stock.state === "normal" && <small>未封</small>}
+      {dropped &&
+        pendingFrontStock(stock) &&
+        intraday &&
+        change_pct != null &&
+        change_pct >= 0 && <small>涨跌停待核</small>}
+      {dropped && pendingFrontStock(stock) && stock.reason && (
+        <small>{stock.reason}</small>
+      )}
       {!dropped && promoted && (
         <span className="theme-promotion">{intraday ? "暂晋级" : "晋级"}</span>
       )}
@@ -398,7 +418,7 @@ function ThemeBody({
       </ul>
       {previous && item.dropped.length > 0 && (
         <div className="theme-stocks theme-dropped">
-          <strong>{intraday ? "前排本档未封" : "前排收盘未封"}</strong>
+          <strong>{frontRowTitle(intraday, item.dropped)}</strong>
           {item.dropped.map((stock) => (
             <Example
               key={stock.instrument_id}

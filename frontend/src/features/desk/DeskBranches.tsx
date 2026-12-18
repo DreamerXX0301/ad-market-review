@@ -4,20 +4,30 @@ import { useState, type ReactNode } from "react";
 import { ArrowRight, ArrowUpRight, CalendarRange } from "lucide-react";
 import { Modal } from "../../components/UI";
 import { amount, integer, num } from "../../lib/format";
-import type { ThemeData } from "../market/ReviewThemes";
+import {
+  frontRowTitle,
+  pendingFrontStock,
+  type ThemeData,
+} from "../market/ReviewThemes";
 import {
   placementLabel,
   placementTime,
 } from "../market/dailyMainlinePresentation";
 import { Change, Fold, Metrics, Note, DialogFoot } from "./Prototype";
 import { stageLabel } from "./navigation";
+import { createStockNavigation } from "../../components/stockNavigation";
+import type { OpenStock } from "./DeskRanks";
 
 type Row = ThemeData["items"][number];
 type Branch = Row["branches"][number];
 type Stock = Row["dropped"][number];
+const branchStocks = (branch: Branch) => [
+  ...branch.stocks,
+  ...(branch.more_stocks ?? []),
+];
 const tall = (n: number | null) => (n ? integer(n) + " 板" : "—");
 const share = (v: number) => (Number.isFinite(v) ? num(v, 1) + "%" : "—");
-function Unsealed({ stock: s }: { stock: Stock }) {
+function FrontFeedback({ stock: s }: { stock: Stock }) {
   return (
     <span className="wrap">
       {s.state === "limit_down" ? (
@@ -26,7 +36,8 @@ function Unsealed({ stock: s }: { stock: Stock }) {
         <b className="tag amber">大跌</b>
       ) : null}
       <Change value={s.change_pct} />
-      {s.state === "unknown" && <small>状态待核</small>}
+      {s.state === "normal" && <small>未封</small>}
+      {pendingFrontStock(s) && <small>状态待核</small>}
     </span>
   );
 }
@@ -37,6 +48,7 @@ export default function DeskBranches({
   change,
   history,
   onStock,
+  onBrowseClose,
   replay,
   alternatives,
 }: {
@@ -45,6 +57,7 @@ export default function DeskBranches({
   change: (k: string) => void;
   history: (k: string) => void;
   onStock?: (code: string) => void;
+  onBrowseClose?: OpenStock;
   replay?: boolean;
   alternatives?: ReactNode;
 }) {
@@ -90,8 +103,30 @@ export default function DeskBranches({
   const { point } = data,
     intraday = point.slot !== "close",
     prev = r.prior != null ? data.previous : null;
+  const frontTitle = frontRowTitle(intraday, r.dropped);
+  const pending = r.dropped.filter(pendingFrontStock).length;
   const peak = Math.max(1, ...r.branches.map((x) => x.sealed)),
     t = r.turnover;
+  // Replay callbacks accept a point of their own. Only the close review
+  // supplies the normal stock drawer's list-aware callback.
+  const openClose = (stock: Stock, branch?: Branch) => {
+    if (!onBrowseClose || intraday) return onStock?.(stock.instrument_id);
+    onBrowseClose(
+      stock.instrument_id,
+      createStockNavigation(branch ? branchStocks(branch) : r.dropped, {
+        source: "market",
+        scopeKey: [
+          "close",
+          point.snapshot_id,
+          r.key,
+          branch?.key ?? "dropped",
+        ].join(":"),
+        label: r.name + " · " + (branch?.name ?? frontTitle),
+        asOf: point.date,
+        maxChartDate: point.date,
+      }),
+    );
+  };
   function stockRow(s: Stock, b?: Branch) {
     const promo =
       b &&
@@ -104,15 +139,13 @@ export default function DeskBranches({
     return (
       <div className="spread" key={s.instrument_id}>
         <div className="wrap">
-          {intraday || onStock ? (
+          {intraday || onStock || onBrowseClose ? (
             <button
               type="button"
               className="link ink"
               aria-label={s.name + (intraday ? " 查看本档" : " 查看收盘资料")}
               onClick={() =>
-                intraday
-                  ? inspect({ stock: s, branch: b })
-                  : onStock?.(s.instrument_id)
+                intraday ? inspect({ stock: s, branch: b }) : openClose(s, b)
               }
             >
               {s.name}
@@ -135,7 +168,7 @@ export default function DeskBranches({
         </div>
         <span className="wrap">
           {b ? tall(s.height) : "原 " + tall(s.prior_height)}　
-          {b ? <Change value={s.change_pct} /> : <Unsealed stock={s} />}
+          {b ? <Change value={s.change_pct} /> : <FrontFeedback stock={s} />}
         </span>
       </div>
     );
@@ -263,10 +296,8 @@ export default function DeskBranches({
                 </div>
               )}
               <hr className="divider" />
-              {b.stocks.length ? (
-                [...b.stocks, ...(b.more_stocks ?? [])].map((s) =>
-                  stockRow(s, b),
-                )
+              {b.stocks.length || b.more_stocks?.length ? (
+                branchStocks(b).map((s) => stockRow(s, b))
               ) : (
                 <span className="meta">
                   {b.sealed ? "代表股待核" : "暂无封板"}
@@ -278,10 +309,23 @@ export default function DeskBranches({
         {prev && r.dropped.length > 0 && (
           <Fold
             key={r.key + "-drop"}
-            title={intraday ? "前排本档未封" : "前排收盘未封"}
-            meta={r.dropped.length + " 只"}
+            title={frontTitle}
+            meta={
+              r.dropped.length +
+              " 只" +
+              (pending ? " · " + pending + " 只待核" : "")
+            }
           >
-            <div className="stack">{r.dropped.map((s) => stockRow(s))}</div>
+            <div className="stack">
+              {r.dropped.map((s) => (
+                <div key={s.instrument_id}>
+                  {stockRow(s)}
+                  {pendingFrontStock(s) && s.reason && (
+                    <p className="sub">{s.reason}</p>
+                  )}
+                </div>
+              ))}
+            </div>
           </Fold>
         )}
         <Fold
@@ -296,7 +340,7 @@ export default function DeskBranches({
               </p>
             ))}
             {r.branches.flatMap((b) =>
-              [...b.stocks, ...(b.more_stocks ?? [])].map((s) => (
+              branchStocks(b).map((s) => (
                 <div key={b.key + s.instrument_id}>
                   <b>
                     {b.name} · {s.name}
@@ -332,13 +376,13 @@ export default function DeskBranches({
                 {detail.branch ? (
                   <Change value={detail.stock.change_pct} />
                 ) : (
-                  <Unsealed stock={detail.stock} />
+                  <FrontFeedback stock={detail.stock} />
                 )}
               </div>
               <dl className="dl">
                 <dt>本档题材</dt>
                 <dd>
-                  {r.name} · {detail.branch?.name || "前排本档未封"}
+                  {r.name} · {detail.branch?.name || frontTitle}
                 </dd>
                 <dt>采集日期</dt>
                 <dd>{point.date}</dd>
@@ -350,9 +394,11 @@ export default function DeskBranches({
                 <dd>
                   {detail.branch
                     ? "暂封 · " + tall(detail.stock.height)
-                    : detail.stock.state === "unknown"
+                    : pendingFrontStock(detail.stock)
                       ? "待核"
-                      : "未封板"}
+                      : detail.stock.state === "limit_down"
+                        ? "跌停"
+                        : "未封板"}
                 </dd>
               </dl>
               <Note>
@@ -368,7 +414,7 @@ export default function DeskBranches({
                 <button
                   type="button"
                   className="btn solid"
-                  onClick={() => onStock(detail.stock.instrument_id)}
+                  onClick={() => openClose(detail.stock, detail.branch)}
                 >
                   另看 {point.date.slice(5)} 收盘资料 <ArrowRight size={15} />
                 </button>

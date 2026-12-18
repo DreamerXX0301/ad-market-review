@@ -72,7 +72,7 @@ def read(day, snapshot_id, *, connection=None, now=None, denied=None):
         # Keep this cache strictly local to the request.
         @cache
         def selected_close():
-            return sources.read_frame_close(conn, frame, point, source)
+            return sources.read_frame_close(conn, frame, point, source, review_feedback=denied is None)
 
         @cache
         def previous_ranking():

@@ -32,6 +32,7 @@ import { deskPanels, type DeskPanel } from "./navigation";
 import { CycleColumn, FrameBadge } from "./DeskCycle";
 import { CycleHeight } from "./DeskEvidence";
 import DeskBranches from "./DeskBranches";
+import type { OpenStock } from "./DeskRanks";
 import { Change, DataRows, DialogFoot, Note, Seg } from "./Prototype";
 import { boundReview } from "./deskData";
 import { mainlineHref } from "../market/mainlineRoute";
@@ -48,6 +49,7 @@ type Props = {
   initialChapter?: Panel;
   initialTheme?: string;
   onStock?: (id: string) => void;
+  onBrowseClose?: OpenStock;
   archive?: ReactNode;
   close?: () => void;
   latestDate?: string;
@@ -65,6 +67,7 @@ function BoundClose({
   date,
   linked = false,
   onStock,
+  onBrowseClose,
   archive,
   initialChapter = "focus",
   initialTheme,
@@ -317,6 +320,7 @@ function BoundClose({
           history={(key) => open("themes", key)}
           replay={data.replay}
           onStock={onStock}
+          onBrowseClose={onBrowseClose}
           alternatives={
             <a
               className="link"

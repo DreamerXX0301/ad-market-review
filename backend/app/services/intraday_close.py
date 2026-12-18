@@ -179,7 +179,7 @@ def closing_calendar(day, generation):
 
 
 def closing_data(day, generation, *, allow_missing_pool=False, with_names=False,
-                 with_previous_volume=False, pool_only=False):
+                 with_previous_volume=False, pool_only=False, review_feedback=False):
     """Private shared source context: complete current quotes or a dated pool projection."""
     from app.core import published_dir
     from app.services.noon_prior_events import _reference
@@ -264,9 +264,14 @@ def closing_data(day, generation, *, allow_missing_pool=False, with_names=False,
         'actions_sha256': action_sha, 'collected_start_at': closing.isoformat(),
         'collected_end_at': closing.isoformat(), 'published_at': published.astimezone(CHINA).isoformat(),
         'basis': '原指定日正式代际来源池与同日未复权正成交量收盘核验'}
-    return {'date': day, 'generation': generation, 'published_at': binding['published_at'],
-            'source_binding': binding, 'reference': reference, 'quotes': quotes, 'pools': pools,
-            'conflicts': sorted(conflicts)}
+    value = {'date': day, 'generation': generation, 'published_at': binding['published_at'],
+             'source_binding': binding, 'reference': reference, 'quotes': quotes, 'pools': pools,
+             'conflicts': sorted(conflicts)}
+    if review_feedback and previous and actions is not None:
+        # Keep the two daily rows and actions local. Never add display doubts to pool conflicts.
+        from app.services.review_close_feedback import price_conflicts
+        value['feedback_conflicts'] = price_conflicts(root, summary, value, previous, prices, actions)
+    return value
 
 
 def _themes(context, symbols):

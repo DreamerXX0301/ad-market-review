@@ -140,18 +140,19 @@ def verify_sql_close(record):
         raise ValueError('正式收盘发布清单身份待核')
 
 
-def read_close(record, *, with_names=True):
+def read_close(record, *, with_names=True, review_feedback=False):
     if record is None or not GENERATION.fullmatch(str(record['snapshot_id'])):
         raise ValueError('缺少指定日原正式发布回执')
     verify_sql_close(record)
-    value = closing_data(record['trade_date'], record['snapshot_id'], allow_missing_pool=True, with_names=with_names)
+    value = closing_data(record['trade_date'], record['snapshot_id'], allow_missing_pool=True,
+                         with_names=with_names, review_feedback=review_feedback)
     stamp = local_stamp(record['published_at_ms'])
     if abs((local_time(value['published_at']) - stamp).total_seconds()) > 300:
         raise ValueError('正式收盘发布时点无法对账')
     return value, max(stamp, local_time(value['published_at']))
 
 
-def read_frame_close(connection, frame, point, source):
+def read_frame_close(connection, frame, point, source, *, review_feedback=False):
     """Reopen only the original close, including its dated pools and publication time."""
     day, identity = point['date'], point['snapshot_id']
     if point['slot'] != 'close' or (day, 'close', identity, point['available_at']) != (
@@ -161,7 +162,7 @@ def read_frame_close(connection, frame, point, source):
     if (not record or record['manifest_sha256'] != frame['source_sha256']
             or not source or source.get('sql_sha256') != frame['source_sha256']):
         raise ValueError('收盘发布回执不符')
-    value, known = read_close(record, with_names=False)
+    value, known = read_close(record, with_names=False, review_feedback=review_feedback)
     binding = value['source_binding']
     if (binding != source.get('close') or value['date'] != day or value['generation'] != identity
             or binding['content_sha256'] != source.get('sha256')

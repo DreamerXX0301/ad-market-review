@@ -161,8 +161,8 @@ def _cell(session, code):
         return dict(height=session.height(code), branch=session.branch[code])
     if code in session.stocks:
         return None if session.partial else 'outside'
-    # Snapshot.quotes already excludes missing observations, conflicts and suspended symbols.
-    return 0 if code in session.snapshot.quotes else None
+    # Keep a comparable price without turning a disputed close into a confirmed zero.
+    return 0 if code in session.snapshot.quotes and code not in session.snapshot.feedback_conflicts else None
 
 
 def _tracks(chain, risk, low, support, follow):
@@ -213,7 +213,8 @@ def evidence(conn, chains, selected, now):
     quotes = {}
     if names:
         try:
-            quotes = (review_stocks._feedback(names, selected) if chains[0][-1].close
+            # Risk and payoff aggregates use the original pool evidence, not display-only labels.
+            quotes = (review_stocks._pool_feedback(names, selected) if chains[0][-1].close
                       else review_stocks._slot_feedback(names, *selected))
         except review_themes.PROOF:
             pass
