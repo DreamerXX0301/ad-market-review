@@ -11,7 +11,12 @@ const compiled = ts.transpileModule(source, {
     target: ts.ScriptTarget.ES2022,
   },
 }).outputText;
-const { createModalLayers, canRestoreModalFocus } = await import(
+const {
+  createModalLayers,
+  canRestoreModalFocus,
+  modalLayers,
+  ownsModalShortcut,
+} = await import(
   "data:text/javascript;base64," + Buffer.from(compiled).toString("base64")
 );
 const stack = createModalLayers();
@@ -80,6 +85,37 @@ currentCleanup();
 assert.equal(strict.has("same"), true);
 staleCleanup();
 assert.equal(strict.top(), null);
+const drawer = { closest: () => null };
+const chartInDialog = { closest: () => ({ dataset: { modalLayer: "stock" } }) };
+assert.equal(ownsModalShortcut(drawer, {}), true);
+const closeStock = modalLayers.register("stock");
+assert.equal(ownsModalShortcut(chartInDialog, {}), true);
+const closeEvidence = modalLayers.register("evidence", "stock");
+const firstEscape = { key: "Escape" };
+assert.equal(ownsModalShortcut(chartInDialog, firstEscape), false);
+assert.equal(modalLayers.isTopForEvent("evidence", firstEscape), true);
+closeEvidence();
+closeStock();
+assert.equal(
+  ownsModalShortcut(drawer, firstEscape),
+  false,
+  "do not leak one event to a revealed drawer",
+);
+for (const event of [
+  { repeat: true },
+  { isComposing: true },
+  { keyCode: 229 },
+  { defaultPrevented: true },
+])
+  assert.equal(ownsModalShortcut(drawer, event), false);
+assert.equal(
+  ownsModalShortcut(drawer, { key: "Escape" }),
+  true,
+  "a fresh Escape still works",
+);
+globalThis.getComputedStyle = (node) => ({
+  visibility: node.visibility ?? "visible",
+});
 const focusable = {
   isConnected: true,
   focus() {},
@@ -94,6 +130,7 @@ assert.equal(canRestoreModalFocus(focusable), true);
 for (const element of [
   null,
   { ...focusable, isConnected: false },
+  { ...focusable, visibility: "hidden" },
   {
     ...focusable,
     closest() {

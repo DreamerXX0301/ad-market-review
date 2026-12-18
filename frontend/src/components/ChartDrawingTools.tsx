@@ -71,18 +71,6 @@ export function useChartAnnotations(
     setSelectedCandidates([]);
   }, [context]);
   useEffect(() => {
-    if (!drawing) return;
-    const cancel = (event: KeyboardEvent) => {
-      if (event.key === "Escape" && !document.querySelector(".desk-bell")) {
-        event.preventDefault();
-        event.stopImmediatePropagation();
-        setDrawing(false);
-      }
-    };
-    document.addEventListener("keydown", cancel, true);
-    return () => document.removeEventListener("keydown", cancel, true);
-  }, [drawing]);
-  useEffect(() => {
     const refresh = (event: Event) => {
       if ((event as CustomEvent).detail === instrumentId) result.reload();
     };

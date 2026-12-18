@@ -4,6 +4,7 @@ import {
   useContext,
   useEffect,
   useId,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -39,8 +40,8 @@ import { availableSortLevels, sortTableRowsByLevels } from "./multiTableSort";
 import MultiSortControls from "./MultiSortControls";
 import {
   canRestoreModalFocus,
-  createModalLayers,
   modalContains,
+  modalLayers,
   modalTabStops,
 } from "./modalLayers";
 import { ModalParentContext } from "./modalPortalOwner";
@@ -49,7 +50,6 @@ import {
   useWorkspacePageVisible,
   useWorkspaceTableScroll,
 } from "./workspacePageVisibility";
-const modalLayers = createModalLayers();
 export const ToastContext = createContext<
   (message: string, kind?: "success" | "error") => void
 >(() => {});
@@ -242,8 +242,6 @@ export function Modal({
 }) {
   const parentLayer = useContext(ModalParentContext);
   const active = usePageActive();
-  const activePage = useRef(active);
-  activePage.current = active;
   const layerId = useId();
   const modalRef = useRef<HTMLDivElement>(null);
   const closeRef = useRef<HTMLButtonElement>(null);
@@ -261,18 +259,29 @@ export function Modal({
       typeof document !== "undefined" &&
       !!document.querySelector(".stock-drawer"),
   );
-  useEffect(() => {
-    if (!active) return;
+  const interactive = active && !stockDrawerOpen;
+  const interactiveRef = useRef(interactive);
+  interactiveRef.current = interactive;
+  // A mounted child must own the first keystroke, before aria-modal updates.
+  // An escapeUnderStock dialog keeps its state, but yields the stack entirely.
+  useLayoutEffect(() => {
+    if (!interactive) return;
     const unsubscribe = modalLayers.subscribe(() =>
       setTopLayer(modalLayers.top()),
     );
     const remove = modalLayers.register(layerId, parentLayer);
+    const originDrawer = opener?.closest(".stock-drawer");
     return () => {
       unsubscribe();
       remove();
-      requestAnimationFrame(() => {
+      const restore = () => {
         // A StrictMode replay or a replacement layer already owns focus.
-        if (!activePage.current || modalLayers.has(layerId)) return;
+        if (
+          !interactiveRef.current ||
+          modalLayers.has(layerId) ||
+          (originDrawer && !originDrawer.isConnected)
+        )
+          return;
         const currentId = modalLayers.top();
         const current = currentId
           ? ([
@@ -280,32 +289,29 @@ export function Modal({
             ].find((node) => node.dataset.modalLayer === currentId) ?? null)
           : null;
         const drawer = document.querySelector<HTMLElement>(".stock-drawer");
+        const scope = current ?? drawer;
+        if ((currentId && !current) || (scope && !canRestoreModalFocus(scope)))
+          return;
         // A directory link or a newly opened page may have set a deliberate
         // focus target while this layer was closing. Leave that focus intact.
         if (
-          !current &&
-          !drawer &&
+          !scope &&
           document.activeElement !== document.body &&
           document.activeElement !== opener &&
           canRestoreModalFocus(document.activeElement as HTMLElement | null)
         )
           return;
-        if (
-          opener !== document.body &&
-          canRestoreModalFocus(opener, current || drawer)
-        ) {
+        if (opener !== document.body && canRestoreModalFocus(opener, scope)) {
           opener?.focus({ preventScroll: true });
         } else if (
-          current &&
-          currentId &&
-          !modalContains(current, currentId, document.activeElement)
+          scope &&
+          !modalContains(scope, currentId, document.activeElement)
         ) {
-          (modalTabStops(current, currentId)[0] ?? current).focus({
+          (modalTabStops(scope, currentId)[0] ?? scope).focus({
             preventScroll: true,
           });
         } else if (
-          !current &&
-          !drawer &&
+          !scope &&
           (document.activeElement === document.body ||
             !canRestoreModalFocus(document.activeElement as HTMLElement | null))
         ) {
@@ -317,23 +323,32 @@ export function Modal({
           if (prior === null) main.removeAttribute("tabindex");
           else main.setAttribute("tabindex", prior);
         }
-      });
+      };
+      // Keep the browser's next Tab in sequence. The drawer itself handles
+      // cross-page handoff after paint if it unmounts along with this child.
+      if (originDrawer) queueMicrotask(restore);
+      else requestAnimationFrame(restore);
     };
-  }, [active, layerId, opener, parentLayer]);
-  useEffect(() => {
+  }, [interactive, layerId, opener, parentLayer]);
+  useLayoutEffect(() => {
     const root = modalRef.current;
     if (
-      active &&
+      interactive &&
       root &&
       topLayer === layerId &&
-      !(escapeUnderStock && stockDrawerOpen) &&
       !modalContains(root, layerId, document.activeElement)
-    )
-      (canRestoreModalFocus(lastFocus.current)
-        ? lastFocus.current
-        : (closeRef.current ?? root)
-      )?.focus({ preventScroll: true });
-  }, [active, topLayer, layerId, escapeUnderStock, stockDrawerOpen]);
+    ) {
+      const last = lastFocus.current;
+      const close = closeRef.current;
+      const target =
+        canRestoreModalFocus(last) && modalContains(root, layerId, last)
+          ? last
+          : canRestoreModalFocus(close)
+            ? close
+            : root;
+      target?.focus({ preventScroll: true });
+    }
+  }, [interactive, topLayer, layerId]);
   useEffect(() => {
     if (!active) return;
     if (!escapeUnderStock) {
@@ -347,16 +362,11 @@ export function Modal({
     return () =>
       window.removeEventListener(STOCK_DRAWER_VISIBILITY_EVENT, changed);
   }, [active, escapeUnderStock]);
-  useEffect(() => {
-    if (!active) return;
+  useLayoutEffect(() => {
+    if (!interactive) return;
     const focusInside = (e: FocusEvent) => {
       const root = modalRef.current;
-      if (
-        !root ||
-        !activePage.current ||
-        stockDrawerOpen ||
-        modalLayers.top() !== layerId
-      )
+      if (!root || !interactiveRef.current || modalLayers.top() !== layerId)
         return;
       if (modalContains(root, layerId, e.target)) {
         if (e.target instanceof HTMLElement) lastFocus.current = e.target;
@@ -372,11 +382,10 @@ export function Modal({
       if (
         (e.key !== "Tab" && e.key !== "Escape") ||
         (e.key === "Escape" && e.repeat) ||
-        !activePage.current ||
+        !interactiveRef.current ||
         e.defaultPrevented ||
         e.isComposing ||
         e.keyCode === 229 ||
-        stockDrawerOpen ||
         !modalLayers.isTopForEvent(layerId, e)
       )
         return;
@@ -405,7 +414,7 @@ export function Modal({
       document.removeEventListener("focusin", focusInside);
       document.removeEventListener("keydown", f);
     };
-  }, [active, closeDisabled, onClose, stockDrawerOpen, layerId]);
+  }, [interactive, closeDisabled, onClose, layerId]);
   return (
     <ModalParentContext.Provider value={layerId}>
       <div
@@ -417,13 +426,16 @@ export function Modal({
         }
         onMouseDown={(e) => {
           if (
-            active &&
+            interactive &&
             !closeDisabled &&
             e.target === e.currentTarget &&
-            !(escapeUnderStock && stockDrawerOpen) &&
             modalLayers.isTopForEvent(layerId, e.nativeEvent)
-          )
+          ) {
+            // The backdrop is removed on mousedown. Its default action would
+            // otherwise blur the opener just restored by the drawer.
+            e.preventDefault();
             onClose();
+          }
         }}
       >
         <div

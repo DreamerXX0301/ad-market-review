@@ -29,7 +29,7 @@ export function createModalLayers() {
       const existing = layers.findIndex((layer) => layer.id === id);
       if (existing >= 0) layers.splice(existing, 1);
       const entry = { id, parent };
-      // React may mount a nested child's passive effect before its parent.
+      // React may mount a nested child's effect before its parent.
       // A parent must still sit below every already registered descendant.
       const descendant = layers.findIndex((layer) => descendsFrom(layer, id));
       layers.splice(descendant < 0 ? layers.length : descendant, 0, entry);
@@ -42,13 +42,32 @@ export function createModalLayers() {
         }
       };
     },
-    isTopForEvent(id: string, event: object) {
+    isTopForEvent(id: string | null, event: object) {
       // Removing a child synchronously must not make the same Escape eligible
       // to close its parent later in that event's listener sequence.
       if (!eventLayers.has(event)) eventLayers.set(event, top());
       return eventLayers.get(event) === id;
     },
   };
+}
+
+export const modalLayers = createModalLayers();
+
+// Keyboard shortcuts belong to the enclosing dialog, or to the page/drawer
+// when there is no dialog. Capture and bubble must see the same owner.
+export function ownsModalShortcut(root: HTMLElement | null, e: KeyboardEvent) {
+  return (
+    !!root &&
+    !e.defaultPrevented &&
+    !e.repeat &&
+    !e.isComposing &&
+    e.keyCode !== 229 &&
+    modalLayers.isTopForEvent(
+      root.closest<HTMLElement>("[data-modal-layer]")?.dataset.modalLayer ??
+        null,
+      e,
+    )
+  );
 }
 
 export function canRestoreModalFocus(
@@ -61,6 +80,7 @@ export function canRestoreModalFocus(
     typeof target.focus === "function" &&
     !target.closest('[hidden], [inert], [aria-hidden="true"], :disabled') &&
     target.getClientRects().length > 0 &&
+    getComputedStyle(target).visibility === "visible" &&
     (!activeLayer || activeLayer.contains(target))
   );
 }
@@ -84,14 +104,13 @@ function visibleTabStop(node: HTMLElement) {
   return (
     node.tabIndex >= 0 &&
     !node.matches(":disabled") &&
-    canRestoreModalFocus(node) &&
-    getComputedStyle(node).visibility === "visible"
+    canRestoreModalFocus(node)
   );
 }
 
 export function modalContains(
   root: HTMLElement,
-  layer: string,
+  layer: string | null,
   target: EventTarget | null,
 ) {
   return (
@@ -102,7 +121,10 @@ export function modalContains(
   );
 }
 
-export function modalTabStops(root: HTMLElement, layer: string): HTMLElement[] {
+export function modalTabStops(
+  root: HTMLElement,
+  layer: string | null,
+): HTMLElement[] {
   const controls = (container: HTMLElement) =>
     [...container.querySelectorAll<HTMLElement>(tabbableSelector)].filter(
       visibleTabStop,
