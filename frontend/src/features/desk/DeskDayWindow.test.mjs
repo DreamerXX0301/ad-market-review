@@ -373,6 +373,8 @@ test("同支三层按本批起点核验，换批后不用其他有效批次代�
     text(shown),
     /同支三层齐全.*原高标 并列 2 只 1 \/ 2 下跌.*10:30 档首次可见/,
   );
+  assert.match(text(shown), /原高标同支连续晋级已确认 0 只.*原高标 0\/2/);
+  assert.doesNotMatch(text(shown), /原高标未连续晋级|股价上涨/);
   assert.equal((shown.match(/aria-sort="none"/g) || []).length, 4);
   const missing = text(
     render(desk.Renewal, {
@@ -383,7 +385,7 @@ test("同支三层按本批起点核验，换批后不用其他有效批次代�
     }),
   );
   assert.match(missing, /该档没有 2026-03-03 的首板批次/);
-  assert.doesNotMatch(missing, /样本同支/);
+  assert.doesNotMatch(missing, /样本同支|原高标同支连续晋级/);
   const newer = { date: second.date, steps: [step, { ...step, fresh: 0 }] };
   const today = { date: last.date, steps: [step] };
   const events = [batch, newer, today];
@@ -422,6 +424,69 @@ test("同支三层按本批起点核验，换批后不用其他有效批次代�
   }
 });
 
+test("原高标只报同支连续晋级确认数，原股涨跌仍取首板日", () => {
+  const prior = { ...before, top_count: 1, leaders: [leader] };
+  const feedback = {
+    high: { valid: 1, down: 0, deep: 0 },
+    all: { valid: 5, down: 2, deep: 1 },
+    single_pct: 3.25,
+  };
+  const sample = (end, high, later = false) => {
+    const start = later ? first : end;
+    const dates = [origin, base, start];
+    const days = [{}, prior, { sealed: 1 + high, first: 1, promoted: high }];
+    const steps = [{ ...step, date: start.date, original: high, high }];
+    if (later) {
+      dates.push(end);
+      days.push({ sealed: 1, first: 1, second: 0, high: 0, promoted: 0 });
+      steps.push({
+        ...step,
+        date: end.date,
+        fresh: 0,
+        first: 1,
+        second: null,
+        uncertain: 0,
+      });
+    }
+    const event = {
+      date: start.date,
+      prior_date: base.date,
+      since: origin.date,
+      start_feedback: feedback,
+      steps,
+      originals: steps.at(-1).high
+        ? [{ ...leader, start_height: 4, height: 5, change_pct: 3.25 }]
+        : [],
+      restarts: [],
+      unresolved: [],
+    };
+    const data = { key, point: end, events: [event] };
+    const item = { ...renewed, days, renewal: data };
+    assert.equal(desk.dayRenewal(item, dates), data);
+    const html = render(desk.Renewal, { item, data, points: dates });
+    assert.doesNotMatch(html, /未晋级|未连续晋级|报价与涨停池记录冲突/);
+    return text(html);
+  };
+  const today = sample(first, 0);
+  assert.match(today, /原高标同支连续晋级已确认 0 只/);
+  assert.match(today, /样本A.*\+3\.25%.*股价上涨，收盘封板池未确认同支晋级/);
+  assert.match(today, /同支连续晋级已确认 · 原梯队 0\/5 · 原高标 0\/1/);
+  const live = sample(point(4, "1030"), 0);
+  assert.match(live, /原高标同支连续晋级暂计 0 只.*盘中暂封/);
+  assert.match(live, /股价上涨，本档暂未确认同支晋级/);
+  assert.doesNotMatch(live, /同支连续晋级已确认|收盘封板池未确认/);
+  const promoted = sample(first, 1);
+  assert.match(promoted, /原梯队 1\/5 · 原高标 1\/1.*4 板 → 5 板/);
+  assert.doesNotMatch(promoted, /原高标同支连续晋级已确认 0 只|股价上涨/);
+  const next = sample(point(5, "1030"), 1, true);
+  assert.match(next, /原高标同支连续晋级暂计 0 只.*03-04 收盘 · 原股涨跌/);
+  assert.match(
+    next,
+    /原高标 1\/1.*同支连续晋级暂计 · 原梯队 0\/5 · 原高标 0\/1/,
+  );
+  assert.doesNotMatch(next, /股价上涨/);
+});
+
 test("首板日未核只显示原因，归因中断后仅核原股，待核不计为断板", () => {
   const gap = {
     date: first.date,
@@ -440,6 +505,7 @@ test("首板日未核只显示原因，归因中断后仅核原股，待核不�
       item = { ...renewed, renewal: data };
     assert.equal(desk.dayRenewal(item, points), data);
     const html = render(desk.Renewal, { item, points, data });
+    assert.doesNotMatch(text(html), /原高标同支连续晋级|原高标未连续晋级/);
     if (e === gap) {
       assert.match(text(html), /报价待核，首板批次待核/);
       assert.doesNotMatch(html, /details|rn-prices|仅核原股/);

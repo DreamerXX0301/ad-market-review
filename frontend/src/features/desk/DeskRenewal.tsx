@@ -105,7 +105,10 @@ function StartPrices({
         f.single_pct != null &&
         f.single_pct > 0 && (
           <span className="rn-explain">
-            {at.slot === "close" ? "未晋级" : "暂未晋级"}，股价上涨
+            股价上涨，
+            {at.slot === "close"
+              ? "收盘封板池未确认同支晋级"
+              : "本档暂未确认同支晋级"}
           </span>
         )}
     </div>
@@ -181,8 +184,8 @@ function Timeline({
                 )}
               </dl>
               <small>
-                原梯队{live ? "暂封" : "晋级"} {s.original}/{base.sealed}
-                　原高标 {s.high}/{base.top_count}
+                同支连续晋级{live ? "暂计" : "已确认"} · 原梯队 {s.original}/
+                {base.sealed} · 原高标 {s.high}/{base.top_count}
               </small>
             </li>
           );
@@ -535,7 +538,9 @@ export default function DeskRenewal(props: Props) {
               {last &&
                 isStep(last) &&
                 last.high === 0 &&
-                (live ? "　原高标暂未连续晋级" : "　原高标未连续晋级")}
+                (live
+                  ? "　原高标同支连续晋级暂计 0 只"
+                  : "　原高标同支连续晋级已确认 0 只")}
               {live && "　盘中暂封"}
             </span>
           )}
@@ -582,6 +587,10 @@ export default function DeskRenewal(props: Props) {
         <p>
           原梯队取前一收盘归属清楚、至少 3 只封板且最高至少 3
           板的题材。原高标含全部并列最高板。原股涨跌固定在首板日，含断板者，缺报价另列。
+        </p>
+        <p>
+          按各档封板池核对，原股留在同一题材、同一分支，且逐日多一板，才计入连续晋级。确认
+          0 只时，个股是否封板仍看当档证据。
         </p>
         <p>
           次日全部首板为新的一批，核对之前两个收盘的全市场记录。隔日重启和前史待核留在原批分母中，不算进新梯队。“原无”表示起始名单没有这一类。个股联动的三日补涨另算。

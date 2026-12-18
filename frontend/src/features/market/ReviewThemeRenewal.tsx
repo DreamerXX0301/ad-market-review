@@ -208,7 +208,7 @@ function Details({
       <p className="rn-origin">
         <strong>{short(event.prior_date)} 原梯队</strong> {prior.sealed}{" "}
         只封板，最高 {prior.highest} 板共 {prior.top_count}{" "}
-        只。按原股逐日核对，断板后不接回。
+        只。按各档封板池核对，原股在同一题材、同一分支逐日多一板才计入连续晋级，断板后不接回。
       </p>
       <StartPrices
         event={event}
@@ -242,8 +242,12 @@ function Details({
                     )}
                   </div>
                   <div className="rn-prev">
-                    原高标晋级 {s.high}/{prior.top_count} · 原梯队晋级{" "}
-                    {s.original}/{prior.sealed}
+                    同支连续晋级
+                    {actions.intraday && s.date === end.date
+                      ? "暂计"
+                      : "已确认"}{" "}
+                    · 原高标 {s.high}/{prior.top_count} · 原梯队 {s.original}/
+                    {prior.sealed}
                   </div>
                 </>
               ) : (
@@ -414,7 +418,9 @@ function Panel({
                 {levels[i]} <b>{survivors(s)}</b> 只
               </span>
             ))}
-            {step(last) && last.high === 0 && <span>原高标未连续晋级</span>}
+            {step(last) && last.high === 0 && (
+              <span>原高标同支连续晋级{intraday ? "暂计" : "已确认"} 0 只</span>
+            )}
           </span>
         )}
         {intraday && <span>盘中暂封</span>}
