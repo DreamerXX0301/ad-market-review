@@ -290,7 +290,11 @@ function StudioSummary({
             title={"查看" + v.label + "依据 · " + v.reason}
             aria-haspopup="dialog"
             aria-expanded={selected === v.label}
-            onClick={() => select(v.label)}
+            onClick={(event) => {
+              // Pointer and assistive activation need not focus the button.
+              event.currentTarget.focus({ preventScroll: true });
+              select(v.label);
+            }}
           >
             <div>
               <span>{v.label}</span>

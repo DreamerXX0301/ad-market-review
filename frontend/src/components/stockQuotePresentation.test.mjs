@@ -586,7 +586,19 @@ console.log(
   }
   const metrics = buttons(Summary(props));
   assert.equal(metrics.length, 5);
-  metrics[2].onClick();
+  function activate(index) {
+    let focused = false;
+    metrics[index].onClick({
+      currentTarget: {
+        focus(options) {
+          assert.deepEqual(options, { preventScroll: true });
+          focused = true;
+        },
+      },
+    });
+    assert.ok(focused, "a click may arrive without native button focus");
+  }
+  activate(2);
   assert.equal(selected, "最近确认涨停");
   const missing = renderToStaticMarkup(Summary(props));
   assert.match(missing, /aria-current="true".*?最近确认涨停/);
@@ -611,7 +623,7 @@ console.log(
     .onClick();
   assert.equal(located, true);
   assert.equal(selected, null, "close evidence and return to the chart");
-  metrics[1].onClick();
+  activate(1);
   assert.equal(selected, "近 30 交易日");
   assert.doesNotMatch(renderToStaticMarkup(Summary(props)), /暂不能定位/);
 }
@@ -647,9 +659,20 @@ console.log(
   let slots = [],
     cursor = 0,
     effects = [];
+  const { modalLayers, ownsModalShortcut } = await import(
+    module(await readTs("./modalLayers.ts"))
+  );
+  let drawerKey,
+    closed = 0;
   Object.assign(scopeValues, {
     inDesk: () => true,
-    document: { activeElement: null, addEventListener() {} },
+    ownsModalShortcut,
+    document: {
+      activeElement: null,
+      addEventListener(type, handler) {
+        if (type === "keydown") drawerKey = handler;
+      },
+    },
     window: { dispatchEvent() {} },
     HTMLElement: class {},
     useContext: () => days,
@@ -694,7 +717,9 @@ console.log(
     const tree = Drawer({
       ...selection,
       latestMarketDate: days[2],
-      onClose() {},
+      onClose() {
+        closed++;
+      },
       onStep: (step) => {
         selection = stepStockSelection(selection, step);
       },
@@ -704,6 +729,11 @@ console.log(
     function collect(node) {
       if (Array.isArray(node)) return node.forEach(collect);
       if (!node?.props) return;
+      if (node.props.className?.startsWith("stock-drawer "))
+        node.props.ref.current = {
+          closest: () => null,
+          querySelector: () => null,
+        };
       controls.set(node.props["aria-label"] ?? node.type, node.props);
       collect(node.props.children);
     }
@@ -716,6 +746,26 @@ console.log(
     };
   }
   const first = renderVisit();
+  const escape = {
+    key: "Escape",
+    preventDefault() {},
+    stopImmediatePropagation() {},
+  };
+  const remove = modalLayers.register("evidence");
+  drawerKey(escape);
+  remove();
+  drawerKey(escape);
+  drawerKey({ ...escape, repeat: true });
+  drawerKey({ ...escape, isComposing: true });
+  drawerKey({ ...escape, keyCode: 229 });
+  drawerKey({ ...escape, defaultPrevented: true });
+  assert.equal(
+    closed,
+    0,
+    "the drawer must yield to a child even before aria-modal",
+  );
+  drawerKey({ ...escape });
+  assert.equal(closed, 1, "a new Escape can still leave the chart");
   assert.equal(first.chart.showStockSummary, false);
   assert.deepEqual(first.date.dates, days.slice(0, 2));
   assert(first.button("上一只股票").disabled);

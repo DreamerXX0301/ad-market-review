@@ -139,6 +139,7 @@ import {
   STOCK_DRAWER_VISIBILITY_EVENT,
   Warning,
 } from "./UI";
+import { ownsModalShortcut } from "./modalLayers";
 import DataNotes from "./DataNotes";
 import { chartDataNotes } from "./dataNotePresentation";
 import {
@@ -800,24 +801,21 @@ export function CandleChart({
   useEffect(() => {
     if (!deskTools || !deskGroup) return;
     const step = (e: KeyboardEvent) => {
+      if (!["ArrowLeft", "ArrowRight"].includes(e.key)) return;
+      const drawer = entryRoot.current?.closest(".stock-drawer");
       if (
-        e.defaultPrevented ||
-        e.isComposing ||
-        e.repeat ||
+        !ownsModalShortcut(entryRoot.current, e) ||
         e.metaKey ||
         e.altKey ||
         e.ctrlKey ||
         e.shiftKey ||
-        !["ArrowLeft", "ArrowRight"].includes(e.key) ||
         annotations.drawing ||
         annotations.busy ||
         measurement ||
         studioController.current?.keyBusy() ||
-        document.querySelector(
-          '.desk-bell,[aria-modal="true"] .modal[aria-modal="true"],.chart-choice-menu,.market-date-popup',
-        ) ||
+        document.querySelector(".chart-choice-menu,.market-date-popup") ||
         !(e.target instanceof Element) ||
-        !entryRoot.current?.closest(".stock-drawer")?.contains(e.target) ||
+        !drawer?.contains(e.target) ||
         e.target.closest(
           "input,textarea,select,[contenteditable],.studio-plots,[role=slider],.studio-track,[role=group],[role=tablist],[role=listbox],[role=menu]",
         )
@@ -828,6 +826,12 @@ export function CandleChart({
         index >= 0 && deskGroup.items[index + (e.key === "ArrowLeft" ? -1 : 1)];
       if (item) {
         e.preventDefault();
+        // The restored metric unmounts on a stock change. Keep the next
+        // arrow key on the same stable control as the group buttons.
+        if (e.target.closest(".stock-limit-metric"))
+          drawer
+            .querySelector<HTMLElement>(".studio-position")
+            ?.focus({ preventScroll: true });
         deskGroup.select(item.id);
       }
     };
@@ -855,11 +859,7 @@ export function CandleChart({
     const close = (event: KeyboardEvent) => {
       if (
         event.key !== "Escape" ||
-        event.defaultPrevented ||
-        document.querySelector(".desk-bell") ||
-        entryRoot.current
-          ?.closest(".stock-drawer")
-          ?.querySelector('.modal[aria-modal="true"]') ||
+        !ownsModalShortcut(entryRoot.current, event) ||
         document.querySelector(
           '.chart-choice-menu,[role="listbox"]:not([hidden])',
         )
@@ -922,18 +922,21 @@ export function CandleChart({
     if (deskTools && measurement?.end) setDeskView("range");
   }, [deskTools, measurement?.end]);
   useEffect(() => {
-    if (!measurement || annotations.drawing) return;
+    if (!measurement && !annotations.drawing) return;
     const cancel = (event: KeyboardEvent) => {
       if (
         event.key !== "Escape" ||
-        event.defaultPrevented ||
-        document.querySelector(".desk-bell") ||
-        entryRoot.current?.querySelector('.modal[aria-modal="true"]') ||
-        !entryRoot.current?.contains(document.activeElement)
+        !ownsModalShortcut(entryRoot.current, event) ||
+        (!annotations.drawing &&
+          !entryRoot.current?.contains(document.activeElement))
       )
         return;
       event.preventDefault();
       event.stopImmediatePropagation();
+      if (annotations.drawing) {
+        annotations.setDrawing(false);
+        return;
+      }
       cancelMeasurement();
       if (deskTools)
         entryRoot.current
@@ -6017,14 +6020,7 @@ export function StockDrawer({
   useEffect(() => {
     if (embedded || showProfile) return;
     const f = (e: KeyboardEvent) => {
-      if (e.key === "Escape" && !e.defaultPrevented) {
-        // A chart preferences dialog inside this drawer handles its own Escape.
-        if (
-          drawerRef.current?.querySelector(
-            '.modal[aria-modal="true"],.desk-bell',
-          )
-        )
-          return;
+      if (e.key === "Escape" && ownsModalShortcut(drawerRef.current, e)) {
         e.preventDefault();
         e.stopImmediatePropagation();
         if (backToProfile) setStage("profile");
