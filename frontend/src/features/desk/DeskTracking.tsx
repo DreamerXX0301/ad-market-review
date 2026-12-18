@@ -167,7 +167,9 @@ function Workspace({ model: m }: { model: TrackingModel }) {
     grid,
     m.strategyId,
     m.triggered,
-    grouped ? null : selected,
+    // DataRows resets the page on sort. Keep the sector table mounted so its
+    // focused header and horizontal position survive the reorder.
+    grouped || !isStock ? null : selected,
     day,
     m.eventPages.endpoint,
     ...keys,

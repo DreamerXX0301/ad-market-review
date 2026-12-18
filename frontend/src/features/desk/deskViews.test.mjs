@@ -32,6 +32,7 @@ const modules = [
   "coreData",
   "watchData",
   "trackData",
+  "DeskTrackingRecords",
   "ruleData",
   "DeskTimeDetails",
   "DeskRound",
@@ -68,8 +69,8 @@ const bundle = await build({
 const code = bundle.output
   .find((chunk) => chunk.isEntry)
   .code.replace(
-    /from "([^".][^"]*)"/g,
-    (_, id) => "from " + JSON.stringify(import.meta.resolve(id)),
+    /\b(from|import) "([^".][^"]*)"/g,
+    (_, keyword, id) => keyword + " " + JSON.stringify(import.meta.resolve(id)),
   );
 const desk = await import(
   "data:text/javascript;base64," + Buffer.from(code).toString("base64")
@@ -832,6 +833,29 @@ assert.deepEqual(
   track.orderedTracking(ordered, [{ field: "pct", dir: "asc" }]),
   [ordered[1], ordered[3], ordered[2], ordered[0]],
 );
+const sectorTable = render(desk.DeskTrackingRecords.default, {
+  grid: "rounds",
+  model: { chartDay: () => day, canViewMembers: () => true, fields: {} },
+  priorities: track.initialOrder("rounds"),
+  ordered: [
+    {
+      round_id: "test-round",
+      topic_code: board,
+      name: "测试板块",
+      entry_business_date: previous,
+      entry_price: 123456789.126,
+      entry_high: 123456800,
+      entry_low: null,
+      tracking_change_pct: -0.12,
+    },
+  ],
+});
+assert.match(sectorTable, /sector-compact-entry" aria-hidden="true"/);
+assert.equal(sectorTable.match(/123,456,789\.13/g)?.length, 2);
+assert.match(sectorTable, /高 123,456,800\.00/);
+assert.match(sectorTable, /低 —/);
+assert.match(sectorTable, /-0\.12%/);
+assert.doesNotMatch(sectorTable, /前复权|事件日收盘/);
 assert.deepEqual(
   track.countsFor([
     {
