@@ -970,3 +970,122 @@ for (const panel of ["tools", "quote"]) {
   assert.ok(phoneChart.includes('aria-expanded="false" aria-controls="core-chart-000001.SZ-' + panel + '"'));
   assert.ok(phoneChart.includes('id="core-chart-000001.SZ-' + panel + '"'));
 }
+
+// Run the chart's actual annotations hook against a cold membership store.
+// In particular an index still loads its lines while its quote is pending.
+{
+  async function load(file, imports) {
+    const { outputText } = ts.transpileModule(
+      await fs.readFile(new URL(file, import.meta.url), "utf8"),
+      {
+        fileName: file,
+        compilerOptions: {
+          module: ts.ModuleKind.CommonJS,
+          target: ts.ScriptTarget.ES2022,
+          jsx: ts.JsxEmit.ReactJSX,
+        },
+      },
+    );
+    const exports = {};
+    new Function("exports", "require", outputText)(
+      exports,
+      (id) => imports[id] ?? {},
+    );
+    return exports;
+  }
+  const reads = [],
+    gates = [],
+    lines = [];
+  const store = await load("../features/watchlist/watchlistStore.ts", {
+    react: {
+      useEffect: (run) => run(),
+      useSyncExternalStore: (_, snapshot) => snapshot(),
+    },
+    "../../lib/api": {
+      api: async (path) => {
+        reads.push(path);
+        return { instrument_ids: ["900001.TS"] };
+      },
+    },
+  });
+  const settings = await helper("./chartAnnotations.ts");
+  const drawing = await load("./ChartDrawingTools.tsx", {
+    react: scopeValues,
+    "./chartAnnotations": settings,
+    "./UI": { useToast: () => () => {} },
+    "../lib/api": {
+      useApi(path) {
+        lines.push(path);
+        return { data: null, loading: false };
+      },
+    },
+    "../features/watchlist/watchlistStore": {
+      useWatchlistMembership(enabled) {
+        gates.push(enabled);
+        return store.useWatchlistMembership(enabled);
+      },
+    },
+  });
+  let state;
+  scopeValues.useChartAnnotations = (...args) => {
+    state = drawing.useChartAnnotations(...args);
+    return state;
+  };
+  const asOf = "2026-10-22";
+  function check(props, enabled, membership, kind) {
+    const { instrumentId } = props;
+    const data =
+      kind === undefined
+        ? null
+        : {
+            instrument: { instrument_id: instrumentId, kind },
+            as_of: asOf,
+            period: "D",
+            price_basis: "none",
+            bars: [],
+          };
+    scopeValues.useApi = () => ({ data, loading: !data });
+    Chart({ asOf, ...props });
+    assert.equal(state.enabled, enabled);
+    assert.deepEqual(lines.splice(0), [
+      enabled ? `/instruments/${instrumentId}/annotations` : null,
+    ]);
+    assert.deepEqual(gates.splice(0), [membership], instrumentId);
+    return state;
+  }
+  const index = { instrumentId: "000001.SH" };
+  const explicit = { instrumentId: "INDEX.TEST", instrumentKind: "index" };
+  const stock = { instrumentId: "900001.TS", instrumentKind: "stock" };
+  check(index, true, false);
+  check(explicit, true, false);
+  check(explicit, true, false, null);
+  // The response itself still excludes membership before resolvedKind updates.
+  check(stock, true, false, "index");
+  const ready = check(index, true, false, "index");
+  assert.deepEqual(ready.settings, settings.quietLineSettings());
+  check(
+    { ...stock, dataEndpoint: "/market/sector-chart?topic_code=test" },
+    false,
+    false,
+  );
+  check({ ...stock, frozenChartsByPeriod: {} }, false, false);
+  check({ ...stock, deskTools: true, noonMode: true }, false, false);
+  check({ instrumentId: stock.instrumentId }, false, false);
+  assert.deepEqual(reads, []);
+  assert.deepEqual(
+    check(stock, true, true).settings,
+    settings.newLineSettings(),
+  );
+  assert.deepEqual(reads, ["/watchlist/ids"]);
+  await Promise.resolve();
+  assert.equal(check(stock, true, true, "stock").isWatchlisted, true);
+  check(index, true, false);
+  assert.equal(
+    check({ ...stock, instrumentId: "900002.TS" }, true, true).isWatchlisted,
+    false,
+  );
+  assert.deepEqual(reads, ["/watchlist/ids"]);
+}
+console.log(
+  "chart annotations: pending indices keep lines without a membership GET, stocks still read membership",
+);

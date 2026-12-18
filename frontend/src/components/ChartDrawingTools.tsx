@@ -31,6 +31,7 @@ export function useChartAnnotations(
   enabled: boolean,
   initiallyOpen = false,
   quietByDefault = false,
+  indexChart = false,
 ) {
   const path = enabled
     ? `/instruments/${encodeURIComponent(instrumentId)}/annotations`
@@ -42,7 +43,8 @@ export function useChartAnnotations(
   const currentContext = useRef(context);
   currentContext.current = context;
   const toast = useToast();
-  const membership = useWatchlistMembership(enabled && !isIndex);
+  // The chart can identify an index before its quote metadata arrives.
+  const membership = useWatchlistMembership(enabled && !indexChart && !isIndex);
   const defaults = (type: ChartLineType = "support") =>
     isIndex || quietByDefault ? quietLineSettings(type) : newLineSettings(type);
   const [open, setOpen] = useState(initiallyOpen),

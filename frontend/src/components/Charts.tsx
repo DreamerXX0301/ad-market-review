@@ -770,6 +770,7 @@ export function CandleChart({
         data?.instrument?.kind === "stock"),
     initialChartTool === "annotations",
     deskTools,
+    isIndex,
   );
   const changeDeskView = (view: ToolView) => {
     if (deskView === "draw" && annotations.busy) return;
