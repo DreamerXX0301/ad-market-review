@@ -108,7 +108,7 @@ def test_historical_partial_runs_actual_selection_then_tracking_then_reminders_o
     calls = []
     for name, module, attr in [('selection', strategies, 'run_strategy'),
                                ('track', automation.tracking, 'add_tracking'),
-                               ('review', automation.tracking, 'review_tracking'),
+                               ('review', automation.tracking, 'review_tracking_after_sync'),
                                ('reminders', line_alerts, 'after_sync')]:
         original = getattr(module, attr)
         def record(*args, _original=original, _name=name, **kwargs):

@@ -191,7 +191,7 @@ def run_after_sync(parent_job_id):
         results.append(result)
     if count:
         check()
-        try:results.append({'tracking_review':tracking.review_tracking({'request_key':parent_job_id+':tracking-review'})})
+        try:results.append({'tracking_review':tracking.review_tracking_after_sync(parent_job_id)})
         except Exception as error:results.append({'tracking_review_error':str(getattr(error,'detail','跟踪核对未完成，请手动重试'))})
     if deferred and parameters.get(SECTOR_AUTOMATION_MARKER) == SECTOR_AUTOMATION_VERSION:
         results.extend(_run_sector_after_sync(parent_job_id, parameters))

@@ -135,6 +135,11 @@ class _RequestLease:
         task.add_done_callback(complete)
 
 
+def request_lease_bound() -> bool:
+    """A closing lease still requires the normal per-connection borrow check."""
+    return bool(_request_locks.get())
+
+
 @contextmanager
 def supplement_request_access():
     """Pin an HTTP lease through the actual SQLite connection's close.
