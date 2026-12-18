@@ -24,6 +24,7 @@ let state: MembershipState = {
 };
 const listeners = new Set<() => void>();
 let inflight: Promise<void> | null = null;
+let readCrossedGap = false;
 let revision = 0;
 let refreshingCompletion = false;
 let completionAgain = false;
@@ -46,6 +47,7 @@ async function refreshAfterLineCheck() {
     window.dispatchEvent(new Event(WATCHLIST_CHANGED));
   }
 }
+const skipSubscription = () => () => {};
 const subscribe = (listener: () => void) => {
   listeners.add(listener);
   if (listeners.size === 1) {
@@ -55,11 +57,19 @@ const subscribe = (listener: () => void) => {
   }
   return () => {
     listeners.delete(listener);
-    if (!listeners.size)
+    if (!listeners.size) {
       window.removeEventListener(
         LINE_ALERT_CHECK_FINISHED,
         refreshAfterLineCheck,
       );
+      // Ignore React's synchronous unsubscribe/resubscribe cycle. A real gap
+      // can miss changes, so a read started before it cannot settle a remount.
+      const pending = inflight;
+      if (pending)
+        queueMicrotask(() => {
+          if (!listeners.size && inflight === pending) readCrossedGap = true;
+        });
+    }
   };
 };
 const snapshot = () => state;
@@ -67,13 +77,14 @@ function publish(next: MembershipState) {
   state = next;
   listeners.forEach((listener) => listener());
 }
-export function refreshWatchlistMembership() {
+export function refreshWatchlistMembership(): Promise<void> {
   if (inflight) return inflight;
   const started = revision;
+  const current = () => revision === started && !readCrossedGap;
   publish({ ...state, loading: true, error: "" });
   inflight = api<{ instrument_ids: string[] }>("/watchlist/ids")
     .then((data) => {
-      if (revision === started)
+      if (current())
         publish({
           ids: new Set(data.instrument_ids),
           loaded: true,
@@ -82,10 +93,15 @@ export function refreshWatchlistMembership() {
         });
     })
     .catch((error: Error) => {
-      publish({ ...state, loading: false, error: error.message });
+      if (current())
+        publish({ ...state, loading: false, error: error.message });
     })
     .finally(() => {
       inflight = null;
+      // A pending line check already schedules its own post-completion read.
+      const resume = readCrossedGap && listeners.size > 0 && !completionAgain;
+      readCrossedGap = false;
+      if (resume) return refreshWatchlistMembership();
       if (state.loading) publish({ ...state, loading: false });
     });
   return inflight;
@@ -120,9 +136,12 @@ export async function removeWatchlistItem(instrumentId: string) {
   changed(instrumentId, false);
 }
 export function useWatchlistMembership(enabled = true) {
-  const value = useSyncExternalStore(subscribe, snapshot);
+  const value = useSyncExternalStore(
+    enabled ? subscribe : skipSubscription,
+    snapshot,
+  );
   useEffect(() => {
-    if (enabled && !state.loaded && !state.loading)
+    if (enabled && !state.loading && (!state.loaded || state.error))
       void refreshWatchlistMembership();
   }, [enabled]);
   return value;
