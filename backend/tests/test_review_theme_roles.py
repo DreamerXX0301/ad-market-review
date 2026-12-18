@@ -76,6 +76,40 @@ def test_recheck_freezes_yesterdays_followers_including_lost_names():
     assert u['low']['total'] == 3 and u['low']['promoted'] == 2
 
 
+def test_prior_high_close_conflict_only_withholds_that_advance():
+    prior = session(0, {A: 4, B: 1, C: 1})
+    today = session(1, {B: 2, D: 1, E: 1})
+    normal = run(prior, today)['follow']
+    assert normal['high_advanced'] is False
+    today.snapshot.feedback_conflicts[A] = '本档报价与来源池冲突'
+    result = run(prior, today)
+    assert result['follow'] == normal | {'high_advanced': None}
+    assert result['follow']['high'] == prior.stock(A)
+    assert result['low']['missing'] == 0 and result['low']['promoted'] == 1
+    assert roles.build([prior, today], True, {}, {})['follow'] is None
+    # Neither an earlier slot nor a different source for the same day borrows this warning.
+    live = session(1, {B: 2, D: 1, E: 1}, live=True)
+    other = session(1, {B: 2, D: 1, E: 1})
+    other.snapshot.point['snapshot_id'] = 'other-close'
+    for comparison in (live, other):
+        assert run(prior, comparison)['follow'] == normal
+    assert run(prior, today)['follow']['high_advanced'] is None
+
+
+def test_disputed_follower_keeps_the_original_cohort_and_confirmed_promotions():
+    prior = session(0, {A: 3, B: 1, C: 1, D: 2})
+    now = session(1, {A: 4, B: 2, E: 1})
+    original = run(prior, now)
+    assert original['finding'] == 'repeated'
+    now.snapshot.feedback_conflicts.update({C: '收盘冲突', D: '收盘冲突'})
+    result = run(prior, now)
+    assert result['follow'] == original['follow'] | {'unknown': 2}
+    assert result['low'] == original['low'] | {'missing': 1}
+    assert result['support'] == original['support'] and result['risk'] == original['risk']
+    assert result['follow']['high_advanced'] is True and result['follow']['same_advanced'] == 1
+    assert result['finding'] == 'observed'
+
+
 def test_change_of_theme_or_board_count_cannot_supply_an_advance():
     prior = session(1, {A: 3, B: 1, C: 1}, {E: 1})
     for current in (session(2, {A: 4, C: 2}, {B: 2}), session(2, {A: 4, B: 3, C: 2})):

@@ -6,7 +6,7 @@ from app.services.noon_analysis import number
 
 def _advance(prev, now, code):
     """Return None for missing or changed attribution, even if the stock itself still sealed."""
-    if code not in now.snapshot.quotes:
+    if code not in now.snapshot.quotes or now.disputed_close(code):
         return None
     if code not in now.stocks:
         return False
@@ -162,7 +162,7 @@ def _cell(session, code):
     if code in session.stocks:
         return None if session.partial else 'outside'
     # Keep a comparable price without turning a disputed close into a confirmed zero.
-    return 0 if code in session.snapshot.quotes and code not in session.snapshot.feedback_conflicts else None
+    return 0 if code in session.snapshot.quotes and not session.disputed_close(code) else None
 
 
 def _tracks(chain, risk, low, support, follow):

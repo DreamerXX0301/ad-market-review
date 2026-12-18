@@ -13,7 +13,7 @@ import {
 } from "lucide-react";
 import {
   boundLinkage,
-  findingLabels,
+  findingLabel,
   heightChange,
   lowLabels,
   nextCheck,
@@ -535,9 +535,7 @@ export default function ReviewThemeRoles({ item, points, onStock }: Props) {
   const label =
     leader && finding === "behind"
       ? leader.before + " 只比高标更早出现"
-      : finding === "early" && !item.days.at(-1)?.sealed
-        ? "本档未见封板"
-        : findingLabels[finding];
+      : findingLabel(item, data);
   const expand = seq || roles;
   const summary = (
     <>

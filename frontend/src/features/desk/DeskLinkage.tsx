@@ -19,7 +19,7 @@ import { integer, percent } from "../../lib/format";
 import type { History, HistoryItem, Member } from "../market/themeHistoryData";
 import {
   boundLinkage,
-  findingLabels,
+  findingLabel,
   lowLabels,
   roleSlots,
   heightChange,
@@ -770,11 +770,9 @@ export default function DeskLinkage({
   if (!meaningful && finding === "early") return null;
   const first = order?.rows[0];
   const heading =
-    finding === "early" && !item.days.at(-1)?.sealed
-      ? "本档未见封板"
-      : finding === "behind" && first
-        ? first.before + " 只低板比高标更早可见"
-        : findingLabels[finding];
+    finding === "behind" && first
+      ? first.before + " 只低板比高标更早可见"
+      : findingLabel(item, data);
   const title = (
     <span className="wrap">
       <span className="rel-label">

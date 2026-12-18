@@ -115,6 +115,9 @@ def test_individual_history_feedback_does_not_recalculate_risk_or_payoff(conn):
     now.snapshot.feedback_conflicts = checked['feedback_conflicts']
     assert history._anchors(prev, now, checked)[0]['note'] == '待核'
     assert roles._cell(now, D) is None and roles._cell(now, C) == 0
+    assert roles._advance(prev, now, D) is None
+    assert roles._advance(prev, now, B) is False  # confirmed limit down
+    assert roles._advance(prev, now, C) is False  # ordinary absence
     _, raw = roles.evidence(conn, [[prev, now]], checked, None)
     assert raw[D]['state'] == 'normal'
     assert roles._risk(prev, raw) == dict(total=1, negative=0, unknown=0, examples=[])

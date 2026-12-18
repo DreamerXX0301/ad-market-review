@@ -87,6 +87,9 @@ def _assessment(earlier, prev, today, passed, recheck):
     if net < 0:
         return '封板收缩', 'down', f'{delta}。最高板 {prev.peak} → {today.peak} 板。'
     if prev.peak >= 3 and not top_passed:
+        if any(today.disputed_close(k) for k in prev.tops):
+            return ('前高晋级待核', 'watch', f'昨日最高 {prev.peak} 板晋级待核，收盘报价与涨停池记录冲突。'
+                    f'{delta}。已确认同支晋级 {len(passed)} 只。')
         return '高位断档', 'mixed', f'昨日最高 {prev.peak} 板未晋级。{delta}。'
     if net:
         return '封板增加', 'up', f'{delta}。其中首板 {sum(today.height(k) == 1 for k in today.ids)} 只。'

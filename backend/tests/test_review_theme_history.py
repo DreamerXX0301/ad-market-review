@@ -145,6 +145,29 @@ def test_partial_or_reclassified_samples_are_not_real_board_exits(fault):
     assert all(row['prior'] is None and row['promoted'] is None for row in d['branches'])
 
 
+def test_only_unresolved_highs_with_no_confirmed_success_prevent_a_definite_gap():
+    first = snap(0, {A: 3, B: 3, C: 3, D: 3, E: 1}, {})
+    now = snap(1, {E: 2, F: 1, G: 1, H: 1, I: 1}, {})
+    original = walk(first, now)['days'][-1]
+    assert original['status'] == '高位断档'
+    now.feedback_conflicts[J] = '无关个股'
+    assert walk(first, now)['days'][-1] == original
+    # The fourth tied high is outside the three displayed names.
+    now.feedback_conflicts[D] = '本日收盘冲突'
+    disputed = walk(first, now)['days'][-1]
+    assert disputed['status'] == '前高晋级待核' and disputed['tone'] == 'watch'
+    assert '昨日最高 3 板晋级待核' in disputed['detail'] and '未晋级' not in disputed['detail']
+    assert '封板 5 → 5 只' in disputed['detail'] and '已确认同支晋级 1 只' in disputed['detail']
+    assert disputed == original | {k: disputed[k] for k in ('status', 'tone', 'detail')}
+    later = snap(2, {D: 1, E: 3}, {})
+    assert walk(first, now, later)['days'][1] == disputed
+    confirmed = snap(1, {A: 4, E: 2, F: 1, G: 1, H: 1}, {})
+    baseline = walk(first, confirmed)['days'][-1]
+    confirmed.feedback_conflicts[D] = '另一只并列高标待核'
+    assert walk(first, confirmed)['days'][-1] == baseline
+    assert baseline['promoted'] == 2 and baseline['status'] == '封板持平'
+
+
 def test_former_highs_keep_ties_and_distinguish_missing_quote_down_limit_and_promotion():
     first = snap(0, {A: 3, B: 3}, {D: 3})
     now = snap(1, {A: 4}, {})
