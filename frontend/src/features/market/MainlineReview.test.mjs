@@ -68,8 +68,7 @@ const code = result.output
   .find((o) => o.isEntry)
   .code.replace(
     /from "([^".][^"]*)"/g,
-    (_, id) =>
-      `from ${JSON.stringify(import.meta.resolve(id))}`,
+    (_, id) => `from ${JSON.stringify(import.meta.resolve(id))}`,
   );
 const modules = await import(
   "data:text/javascript;base64," + Buffer.from(code).toString("base64")
@@ -478,7 +477,38 @@ const automatic = frame(data);
     ],
   });
   assert.match(plain, /合成掉队.*大跌/);
+  assert.match(plain, /前排收盘未封/);
   assert.doesNotMatch(plain, /涨跌停待核/);
+  const disputed = {
+    ...sample.dropped[0],
+    state: "unknown",
+    change_pct: 10,
+    reason: "同代原价与完整来源池有冲突",
+  };
+  const mixed = tab({
+    ...themes,
+    items: [
+      {
+        ...sample,
+        dropped: [
+          disputed,
+          {
+            ...disputed,
+            instrument_id: "000125.SZ",
+            name: "合成跌停",
+            state: "limit_down",
+            reason: null,
+            change_pct: -10,
+          },
+        ],
+      },
+    ],
+  });
+  assert.match(
+    mixed,
+    /前排收盘反馈.*同代原价与完整来源池有冲突.*涨跌停待核.*\+10.00%.*合成跌停.*跌停/,
+  );
+  assert.doesNotMatch(mixed, /前排收盘未封/);
   const money = { prior_amount: 2e8, amount: 3e8 };
   const delta = tab({
     ...themes,
@@ -505,7 +535,7 @@ const automatic = frame(data);
     out,
     /切换题材.*备选题材.*收盘涨停.*对比.*分支样本.*三板及以上.*保留.*合成接力.*晋级/,
   );
-  assert.match(out, /前排收盘未封.*合成掉队.*大跌.*合成证据.*甲&lt;标签&gt;/);
+  assert.match(out, /前排收盘反馈.*合成掉队.*大跌.*合成证据.*甲&lt;标签&gt;/);
   assert.doesNotMatch(out, /龙头候选|Infinity|NaN/);
   for (const field of ["date", "slot", "available_at", "snapshot_id"]) {
     const changed = { ...themes, point: { ...t, [field]: "other" } };
@@ -515,6 +545,17 @@ const automatic = frame(data);
   const now = { ...t, slot: "0935", available_at: "2026-11-09T09:36:05+08:00" };
   const live = { ...themes, point: now };
   assert.match(tab(live, now), /本档暂封.*暂晋级/);
+  const pendingLive = tab(
+    {
+      ...live,
+      items: [
+        { ...sample, dropped: [{ ...disputed, reason: "当档涨停池缺档" }] },
+      ],
+    },
+    now,
+  );
+  assert.match(pendingLive, /前排本档反馈.*涨跌停待核.*当档涨停池缺档/);
+  assert.doesNotMatch(pendingLive, /前排本档未封|原价与完整来源池/);
   assert.match(
     frame({ ...now, point: now }, now.slot, {
       focus: data.focus,

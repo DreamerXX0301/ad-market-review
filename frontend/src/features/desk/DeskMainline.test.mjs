@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { fileURLToPath } from "node:url";
-import { createElement } from "react";
+import { Children, createElement, isValidElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { build } from "vite";
 
@@ -29,6 +29,8 @@ const bundle = await build({
           return [
             'export {default as Close} from "./DeskClose";',
             'export {default as Branches} from "./DeskBranches";',
+            'export {FrameBadge} from "./DeskCycle";',
+            'export {default as HistoryStock, Feedback, cellLabel} from "./DeskHistoryStock";',
             'export {default as Ladder} from "./DeskLadder";',
             'export {boundThemes} from "../market/ReviewThemes";',
             'export {CycleHeight, heightGaps} from "./DeskHeight";',
@@ -192,6 +194,133 @@ const sample = [1, 2, 3, 4, 5].map(stock);
     undefined,
   );
   assert.equal(mod.boundThemes(payload, early), undefined);
+}
+{
+  const pending = {
+    ...stock(5),
+    prior_height: 3,
+    height: null,
+    state: "unknown",
+    change_pct: 10,
+    reason: "同代原价与来源池有冲突",
+  };
+  const ordinary = {
+    ...stock(6),
+    prior_height: 2,
+    state: "normal",
+    change_pct: 2,
+  };
+  const down = {
+    ...stock(7),
+    prior_height: 2,
+    state: "limit_down",
+    change_pct: -10,
+  };
+  const branch = {
+    key: "branch",
+    name: "合成分支",
+    sealed: 4,
+    first: 4,
+    second: 0,
+    high: 0,
+    stocks: sample.slice(0, 3),
+    more_stocks: [stock(4)],
+  };
+  const item = {
+    key: "group",
+    name: "合成方向",
+    sealed: 4,
+    prior: 3,
+    branches: [branch],
+    evidence: [],
+    dropped: [pending, ordinary, down],
+  };
+  const data = {
+    state: "available",
+    point: close,
+    previous: { ...close, date: prior },
+    items: [item],
+  };
+  const clicks = new Map(),
+    opened = [];
+  // Capture the buttons rendered inside the real fold, including members after the first three.
+  function collect(children) {
+    Children.forEach(children, (child) => {
+      if (!isValidElement(child)) return;
+      if (child.type === "button" && child.props["aria-label"])
+        clicks.set(child.props["aria-label"], child.props.onClick);
+      collect(child.props.children);
+    });
+  }
+  let inspect;
+  function Probe({ input = data }) {
+    const tree = mod.Branches({
+      data: input,
+      onBrowseClose: (id, scope) => opened.push([id, scope]),
+    });
+    collect(tree);
+    if (inspect) {
+      const click = clicks.get(inspect);
+      inspect = undefined;
+      click();
+    }
+    return tree;
+  }
+  const mixed = render(Probe);
+  assert.match(
+    mixed,
+    /前排收盘反馈.*3 只 · 1 只待核.*测试股5.*状态待核.*同代原价与来源池有冲突.*测试股6.*未封.*测试股7.*跌停/,
+  );
+  assert.doesNotMatch(mixed, /前排收盘未封/);
+  clicks.get("测试股5 查看收盘资料")();
+  clicks.get("测试股4 查看收盘资料")();
+  assert.equal(opened[0][0], pending.instrument_id);
+  assert.equal(opened[0][1].label, "合成方向 · 前排收盘反馈");
+  assert.equal(opened[0][1].asOf, day);
+  assert.equal(opened[0][1].maxChartDate, day);
+  assert.deepEqual(
+    opened[0][1].items.map((s) => s.id),
+    item.dropped.map((s) => s.instrument_id),
+  );
+  assert.equal(opened[1][1].label, "合成方向 · 合成分支");
+  assert.deepEqual(
+    opened[1][1].items.map((s) => s.id),
+    sample.slice(0, 4).map((s) => s.instrument_id),
+  );
+  assert.match(
+    render(mod.Branches, {
+      data: { ...data, items: [{ ...item, dropped: [ordinary, down] }] },
+    }),
+    /前排收盘未封/,
+  );
+  inspect = "测试股5 查看本档";
+  const live = render(Probe, {
+    input: {
+      ...data,
+      point: early,
+      items: [{ ...item, dropped: [{ ...pending, reason: "当档涨停池缺档" }] }],
+    },
+  });
+  assert.match(live, /前排本档反馈.*状态待核.*当档涨停池缺档/);
+  assert.match(live, /本档题材.*合成方向 · 前排本档反馈.*本档状态.*待核/);
+  assert.doesNotMatch(live, /前排本档未封|未封板|同代原价|查看收盘资料/);
+  assert.equal(opened.length, 2);
+  const card = render(mod.HistoryStock, {
+    proof: { at: close, stock: pending, quote: pending, cell: null },
+    title: "本档反馈",
+  });
+  assert.match(card, /封板情况.*待核.*状态待核.*同代原价与来源池有冲突/);
+  assert.doesNotMatch(card, /已核未封/);
+  assert.match(
+    render(mod.FrameBadge, { closing: true, quote: pending }),
+    /涨跌停待核/,
+  );
+  assert.match(
+    render(mod.Feedback, { at: close, q: pending }),
+    /同代原价与来源池有冲突.*状态待核/,
+  );
+  assert.equal(mod.cellLabel(null, false), "待核");
+  assert.equal(mod.cellLabel(0, false), "已核未封");
 }
 const topic = (kind, code, name) => ({
   name,

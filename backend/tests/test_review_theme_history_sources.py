@@ -53,7 +53,7 @@ def frames(conn, monkeypatch):
         assert conn is connection and generation == point(day, 'close')['snapshot_id']
         return dict(day=day, manifest_sha256=SHA)
 
-    def reopen(record, *, with_names):
+    def reopen(record, *, with_names, review_feedback):
         day = record['day']
         reads.append(day)
         return closes[day], sources.local_time(point(day, 'close')['available_at'])

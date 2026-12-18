@@ -100,9 +100,9 @@ export function FrameBadge({
           {tag}
         </span>
       )}
-      {q?.state === "unknown" && q.change_pct != null && q.change_pct < 0 && (
-        <small>涨跌停待核</small>
-      )}
+      {q?.state === "unknown" &&
+        q.change_pct != null &&
+        (closing || q.change_pct < 0) && <small>涨跌停待核</small>}
       <Change value={q?.change_pct} />
     </span>
   );

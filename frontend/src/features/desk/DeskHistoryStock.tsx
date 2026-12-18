@@ -12,7 +12,10 @@ import { stageLabel } from "./navigation";
 import { Change, Note, DialogFoot } from "./Prototype";
 
 export type Point = History["points"][number];
-export type Quote = Pick<CloseStocks[string], "state" | "change_pct"> & {
+export type Quote = Pick<
+  CloseStocks[string],
+  "state" | "change_pct" | "reason"
+> & {
   board_count?: number | null;
 };
 export type Proof = {
@@ -70,7 +73,9 @@ export function Feedback({ at, q }: { at: Point; q?: Quote }) {
           {label}
         </span>
       )}
-      {q.state === "unknown" && <small>状态待核</small>}
+      {q.state === "unknown" && (
+        <small title={q.reason || undefined}>状态待核</small>
+      )}
       <Change value={q.change_pct} />
     </span>
   );
@@ -150,6 +155,9 @@ export default function DeskHistoryStock({
               <b>{stamp(quoteAt)} · 本档反馈</b>
               <Feedback at={quoteAt} q={quote} />
             </div>
+          )}
+          {quote?.state === "unknown" && quote.reason && (
+            <p className="sub">{quote.reason}</p>
           )}
           <Note>
             {proof.explanation ||

@@ -47,7 +47,7 @@ def capture_reference(body, value, previous):
             and value['member_reference']['generation'] == source['membership_generation'])
 
 
-def load(conn, day, slot, snapshot_id, *, now=None):
+def load(conn, day, slot, snapshot_id, *, now=None, review_feedback=False):
     """Return chronological snapshots, selected raw source and the first gap, in one caller-owned read."""
     now = now or intraday.now_china()
     snapshots = []
@@ -74,7 +74,8 @@ def load(conn, day, slot, snapshot_id, *, now=None):
         while True:
             gap = f'{point["date"]} 原始行情、封板池或连板高度不完整。'
             source = body['source']
-            raw = (sources.read_frame_close(conn, row, point, source) if point['slot'] == 'close'
+            raw = (sources.read_frame_close(conn, row, point, source, review_feedback=review_feedback)
+                   if point['slot'] == 'close'
                    else sources.read_frame_slot(conn, row, point, source=source, with_names=True))
             snapshots.append(review_themes._snapshot(conn, row, point, raw, catalog, industries))
             if selected is None:

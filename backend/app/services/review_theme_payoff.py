@@ -62,6 +62,9 @@ def _later(base, tape):
 
 def _quote(base, now, code, quotes):
     entry = quotes.get(code, {}) if code in now.snapshot.quotes else {}
+    if entry.get('state') == 'normal' and code in now.snapshot.feedback_conflicts:
+        return dict(**base.stock(code), quote=dict(state='unknown', change_pct=_price(now, code),
+                    board_count=None, reason=now.snapshot.feedback_conflicts[code]))
     return dict(**base.stock(code), quote=dict(state=entry.get('state', 'unknown'),
                 change_pct=_price(now, code), board_count=entry.get('board_count')))
 

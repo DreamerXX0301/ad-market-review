@@ -1,6 +1,6 @@
 """Read-only, whole-pool branch comparisons for an explicitly selected V2 frame."""
 from collections import defaultdict
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 import sqlite3
 
 from app.services import intraday_mainline as archive, intraday_mainline_sources as sources
@@ -25,6 +25,7 @@ class Snapshot:
     groups: dict
     scope: dict | None
     missing: int
+    feedback_conflicts: dict = field(default_factory=dict)
 
 
 def _snapshot(conn, row, point, selected, catalog, industries):
@@ -44,7 +45,8 @@ def _snapshot(conn, row, point, selected, catalog, industries):
     else:
         quotes = {k: v for k, v in selected[0].items() if number(v.get('amount'), positive=True)}
     groups, scope, missing = mapping.classify(catalog, point, stocks, industries)
-    return Snapshot(point, stocks, quotes, groups, scope, missing)
+    feedback = selected.get('feedback_conflicts', {}) if point['slot'] == 'close' else {}
+    return Snapshot(point, stocks, quotes, groups, scope, missing, feedback)
 
 
 def _covered(body):
@@ -419,8 +421,10 @@ def _dropped_states(items, selected, close):
     except PROOF:
         data = {}
     for stock in dropped:
-        state = data.get(stock['instrument_id'], {}).get('state')
+        quote = data.get(stock['instrument_id'], {})
+        state = quote.get('state')
         stock['state'] = state if state in ('normal', 'limit_down') else 'unknown'
+        stock['reason'] = quote.get('reason') if stock['state'] == 'unknown' else None
 
 
 def unavailable(point, reason='本档封板池、板高或原始来源不完整，暂不判断题材变化。'):

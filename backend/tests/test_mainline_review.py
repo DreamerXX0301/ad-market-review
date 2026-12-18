@@ -81,8 +81,11 @@ def test_close_stocks_are_bound_to_the_exact_publication_and_excluded_from_ai(cl
         return {'manifest_sha256': SHA}
 
     monkeypatch.setattr(review.sources, 'close_record', record)
-    monkeypatch.setattr(review.sources, 'read_close', lambda row, with_names: (
-        market, review.sources.local_time(at['available_at'])))
+    def reopen(row, *, with_names, review_feedback):
+        assert not with_names and review_feedback
+        return market, review.sources.local_time(at['available_at'])
+
+    monkeypatch.setattr(review.sources, 'read_close', reopen)
     data = client.get(PATH, params=PARAMS).json()
     assert requests == [(DAY, SNAPSHOT)]
     assert data['themes']['point'] == at and data['themes']['state'] == 'unknown'
@@ -116,7 +119,7 @@ def test_incomplete_pools_and_incomparable_prices_are_independent(client, monkey
                   {'instrument_id': 'B', 'continue_day_cnt': None}, {'instrument_id': 'Y', 'continue_day_cnt': 3}]},
                         'limit_down': {'state': 'unknown', 'items': []}},
               'conflicts': ['X']}
-    monkeypatch.setattr(review.sources, 'read_frame_close', lambda *args: market)
+    monkeypatch.setattr(review.sources, 'read_frame_close', lambda *args, **kwargs: market)
     stocks = client.get(PATH, params=PARAMS).json()['close_stocks']
     assert stocks['A']['state'] == 'unknown' and stocks['A']['change_pct'] == -10.
     assert stocks['B']['state'] == 'limit_up' and stocks['B']['change_pct'] is None

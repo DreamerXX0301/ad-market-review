@@ -4,7 +4,11 @@ import { useState, type ReactNode } from "react";
 import { ArrowRight, ArrowUpRight, CalendarRange } from "lucide-react";
 import { Modal } from "../../components/UI";
 import { amount, integer, num } from "../../lib/format";
-import type { ThemeData } from "../market/ReviewThemes";
+import {
+  frontRowTitle,
+  pendingFrontStock,
+  type ThemeData,
+} from "../market/ReviewThemes";
 import {
   placementLabel,
   placementTime,
@@ -23,7 +27,7 @@ const branchStocks = (branch: Branch) => [
 ];
 const tall = (n: number | null) => (n ? integer(n) + " 板" : "—");
 const share = (v: number) => (Number.isFinite(v) ? num(v, 1) + "%" : "—");
-function Unsealed({ stock: s }: { stock: Stock }) {
+function FrontFeedback({ stock: s }: { stock: Stock }) {
   return (
     <span className="wrap">
       {s.state === "limit_down" ? (
@@ -32,7 +36,8 @@ function Unsealed({ stock: s }: { stock: Stock }) {
         <b className="tag amber">大跌</b>
       ) : null}
       <Change value={s.change_pct} />
-      {s.state === "unknown" && <small>状态待核</small>}
+      {s.state === "normal" && <small>未封</small>}
+      {pendingFrontStock(s) && <small>状态待核</small>}
     </span>
   );
 }
@@ -98,6 +103,8 @@ export default function DeskBranches({
   const { point } = data,
     intraday = point.slot !== "close",
     prev = r.prior != null ? data.previous : null;
+  const frontTitle = frontRowTitle(intraday, r.dropped);
+  const pending = r.dropped.filter(pendingFrontStock).length;
   const peak = Math.max(1, ...r.branches.map((x) => x.sealed)),
     t = r.turnover;
   // Replay callbacks accept a point of their own. Only the close review
@@ -114,7 +121,7 @@ export default function DeskBranches({
           r.key,
           branch?.key ?? "dropped",
         ].join(":"),
-        label: r.name + " · " + (branch?.name ?? "前排收盘未封"),
+        label: r.name + " · " + (branch?.name ?? frontTitle),
         asOf: point.date,
         maxChartDate: point.date,
       }),
@@ -161,7 +168,7 @@ export default function DeskBranches({
         </div>
         <span className="wrap">
           {b ? tall(s.height) : "原 " + tall(s.prior_height)}　
-          {b ? <Change value={s.change_pct} /> : <Unsealed stock={s} />}
+          {b ? <Change value={s.change_pct} /> : <FrontFeedback stock={s} />}
         </span>
       </div>
     );
@@ -302,10 +309,23 @@ export default function DeskBranches({
         {prev && r.dropped.length > 0 && (
           <Fold
             key={r.key + "-drop"}
-            title={intraday ? "前排本档未封" : "前排收盘未封"}
-            meta={r.dropped.length + " 只"}
+            title={frontTitle}
+            meta={
+              r.dropped.length +
+              " 只" +
+              (pending ? " · " + pending + " 只待核" : "")
+            }
           >
-            <div className="stack">{r.dropped.map((s) => stockRow(s))}</div>
+            <div className="stack">
+              {r.dropped.map((s) => (
+                <div key={s.instrument_id}>
+                  {stockRow(s)}
+                  {pendingFrontStock(s) && s.reason && (
+                    <p className="sub">{s.reason}</p>
+                  )}
+                </div>
+              ))}
+            </div>
           </Fold>
         )}
         <Fold
@@ -356,13 +376,13 @@ export default function DeskBranches({
                 {detail.branch ? (
                   <Change value={detail.stock.change_pct} />
                 ) : (
-                  <Unsealed stock={detail.stock} />
+                  <FrontFeedback stock={detail.stock} />
                 )}
               </div>
               <dl className="dl">
                 <dt>本档题材</dt>
                 <dd>
-                  {r.name} · {detail.branch?.name || "前排本档未封"}
+                  {r.name} · {detail.branch?.name || frontTitle}
                 </dd>
                 <dt>采集日期</dt>
                 <dd>{point.date}</dd>
@@ -374,9 +394,11 @@ export default function DeskBranches({
                 <dd>
                   {detail.branch
                     ? "暂封 · " + tall(detail.stock.height)
-                    : detail.stock.state === "unknown"
+                    : pendingFrontStock(detail.stock)
                       ? "待核"
-                      : "未封板"}
+                      : detail.stock.state === "limit_down"
+                        ? "跌停"
+                        : "未封板"}
                 </dd>
               </dl>
               <Note>
