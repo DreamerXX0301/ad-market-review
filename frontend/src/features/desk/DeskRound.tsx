@@ -886,6 +886,30 @@ export function RoundFacts({
     </>
   );
 }
+
+// 摘要迟到时只在原按钮被挤出面板后调整纵向位置，不在数据返回时抢焦点。
+export function rememberRoundMode(
+  button: HTMLButtonElement,
+  pane: HTMLElement,
+) {
+  button.focus({ preventScroll: true });
+  const top = pane.scrollTop;
+  return () => {
+    if (
+      pane.scrollTop !== top ||
+      pane.ownerDocument.activeElement !== button ||
+      !pane.contains(button) ||
+      button.getAttribute("aria-pressed") !== "true"
+    )
+      return;
+    const rect = button.getBoundingClientRect();
+    const y = rect.top - pane.getBoundingClientRect().top - pane.clientTop;
+    const room = pane.clientHeight - rect.height;
+    if (rect.height > 0 && room >= 0 && (y < 0 || y > room))
+      pane.scrollTop += y - room / 2;
+  };
+}
+
 function Body({
   link: origin,
   overview,
@@ -969,7 +993,18 @@ function Body({
   }, [current, setTitle]);
   const awaiting = loading || query !== s.q;
   const roles = all?.focus;
+  const pendingMode = useRef<(() => void) | null>(null);
+  const forgetMode = () => {
+    pendingMode.current = null;
+  };
+  useLayoutEffect(() => {
+    if (!detail && loading && !error) return;
+    const reveal = pendingMode.current;
+    pendingMode.current = null;
+    if (detail) reveal?.();
+  }, [detail, loading, error]);
   function change(topic: string, round: string) {
+    forgetMode();
     if (topic !== link.topic) {
       setTitle(
         all?.items.find((item) => item.topic.key === topic)?.topic.name ||
@@ -1145,6 +1180,7 @@ function Body({
       data-ui-page="round"
       data-round-section={mode}
       ref={body}
+      onScroll={forgetMode}
     >
       <div className="stack dr-content">
         <header className="dr-heading">
@@ -1265,7 +1301,23 @@ function Body({
               该轮没有匹配原链接的事件，不将其他时间的记录当作所选事件。
             </Note>
           )}
-        <div className="dr-modes">
+        <div
+          className="dr-modes"
+          onBlur={forgetMode}
+          onClickCapture={(e) => {
+            // 仅记录第一组「原档内容」，不接管事件筛选和分页排序的回焦。
+            const button = e.target;
+            if (
+              !detail &&
+              loading &&
+              !restore.current &&
+              body.current &&
+              button instanceof HTMLButtonElement &&
+              e.currentTarget.firstElementChild?.contains(button)
+            )
+              pendingMode.current = rememberRoundMode(button, body.current);
+          }}
+        >
           <Seg
             label="原档内容"
             items={sections}
