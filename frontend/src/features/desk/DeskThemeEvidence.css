@@ -1,0 +1,160 @@
+/* Only the four theme disclosures opt into this inset. Tables keep their own scrollport. */
+:root[data-layout="desk"]
+  .ui-view:is([data-ui-page="branches"], [data-ui-page="evolution"]) {
+  .sheetfold > .inside:has(> .theme-evidence) {
+    padding: 14px;
+  }
+  .theme-evidence {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 14px;
+    line-height: 1.65;
+  }
+  .theme-evidence > .note {
+    margin: 0;
+  }
+  .theme-evidence > * + :is(.ev-feedback, .ev-rule, .ev-cause, .ev-examples) {
+    border-top: 1px solid var(--thin);
+    padding-top: 12px;
+  }
+  .ev-cause,
+  .ev-rule {
+    display: grid;
+    align-items: start;
+    grid-template-columns: minmax(180px, 26%) minmax(0, 1fr);
+    gap: 6px 20px;
+  }
+  .ev-rule > b {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+  }
+  .ev-rule svg {
+    flex: none;
+    color: var(--dim);
+  }
+  .ev-scope,
+  .ev-subject,
+  .ev-reason,
+  .ev-examples {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    justify-items: start;
+    gap: 5px;
+  }
+  .ev-examples > .spread {
+    width: 100%;
+  }
+  .ev-reason {
+    align-self: center;
+  }
+  .ev-reason > p:last-child,
+  .ev-rule > p {
+    color: var(--type);
+  }
+  .ev-example {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 4px 10px;
+    min-width: 0;
+    max-width: 100%;
+  }
+  .ev-branch-table .tablebox {
+    border: 1px solid var(--thin);
+    border-radius: 8px;
+  }
+  .ev-branch-table td {
+    font-size: var(--label);
+  }
+  .ev-branch-table th {
+    font-size: var(--meta);
+  }
+  .ev-branch-table td:first-child {
+    min-width: 8em;
+    max-width: 18em;
+    white-space: normal;
+    overflow-wrap: anywhere;
+    padding-block: 8px;
+  }
+  .ev-stock {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px 7px;
+    min-width: 0;
+    max-width: 100%;
+    vertical-align: middle;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+  .ev-stock > button:first-child:not(.rp-open) {
+    flex: 1 1 auto;
+    min-width: 0;
+    max-width: 100%;
+    white-space: normal;
+    overflow-wrap: anywhere;
+    text-align: left;
+  }
+  .ev-stock > button:focus-visible,
+  .sheetfold:has(> .inside > .theme-evidence) > summary:focus-visible {
+    outline: 2px solid var(--blue);
+    outline-offset: -2px;
+  }
+  .ev-stock > button,
+  .sheetfold:has(> .inside > .theme-evidence) > summary {
+    scroll-margin-block: 16px 84px;
+  }
+  .ev-stock > .link {
+    padding-left: 0;
+    color: var(--ink);
+    font-weight: 600;
+  }
+  .ev-stock > .link:hover {
+    color: var(--blue);
+  }
+  .ev-stock > button.rp-open {
+    min-height: 30px;
+  }
+  .ev-quote-row > .wrap:last-child {
+    margin-left: auto;
+    font-variant-numeric: tabular-nums;
+  }
+  .ev-feedback p {
+    margin-top: 6px;
+  }
+  .ev-anchor,
+  .ev-quote-row,
+  .ev-sample {
+    overflow-wrap: anywhere;
+  }
+  .track-grid .ev-stock {
+    flex-wrap: wrap;
+  }
+  @media (max-width: 700px) {
+    .ev-branch-table td:first-child {
+      max-width: 10em;
+    }
+    .sheetfold > .inside:has(> .theme-evidence) {
+      padding: 12px;
+    }
+    .ev-cause,
+    .ev-rule {
+      grid-template-columns: minmax(0, 1fr);
+    }
+    .ev-subject {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 4px 10px;
+    }
+  }
+}
+
+:root[data-layout="desk"]
+  .modal
+  > .modal-body.ui-view[data-ui-page="branch-proof"] {
+  overflow-wrap: anywhere;
+  > .ui-actions::after {
+    inset-inline: -16px;
+  }
+}

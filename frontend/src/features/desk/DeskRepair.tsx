@@ -8,6 +8,7 @@ import type { History, HistoryDay } from "../market/themeHistoryData";
 import type { Divergence, Drawdown } from "../market/themeTransitionData";
 import { Change, DataRows } from "./Prototype";
 import { height, stamp, type Proof } from "./DeskHistoryStock";
+import ThemeStock from "./DeskThemeStock";
 import { stageLabel } from "./navigation";
 import { boardVerdict, priceState, type PriceMember } from "./dayWindowData";
 
@@ -85,12 +86,13 @@ function State({ m, e, j }: { m: PriceMember; e: Divergence; j: number }) {
 
 function MemberButton({
   m,
+  date,
   e,
   group: d,
   points,
   inspect,
   quotes,
-}: Props & { m: PriceMember }) {
+}: Props & { m: PriceMember; date: string }) {
   function read() {
     const end = points.at(-1)!,
       i = points.findIndex((p) => p.date === e.date);
@@ -163,16 +165,18 @@ function MemberButton({
     });
   }
   return (
-    <button
-      type="button"
-      className="link ink"
-      onClick={read}
-      title={m.instrument_id + " · 原股价格"}
-      aria-label={"核对 " + m.name + " · " + e.date + " 下跌组"}
-    >
-      {m.name}
-      <ArrowUpRight size={12} />
-    </button>
+    <ThemeStock stock={m} at={points.find((p) => p.date === date)}>
+      <button
+        type="button"
+        className="link ink"
+        onClick={read}
+        title={m.instrument_id + " · 原股价格"}
+        aria-label={"核对 " + m.name + " · " + e.date + " 下跌组"}
+      >
+        {m.name}
+        <ArrowUpRight size={12} />
+      </button>
+    </ThemeStock>
   );
 }
 
@@ -224,7 +228,7 @@ export function DrawdownStart(
       {m && (
         <div className="wrap">
           <small className="meta">固定样例</small>
-          <MemberButton m={m} {...props} />
+          <MemberButton m={m} {...props} date={e.date} />
           <span>
             {m.branch} · {height(m.height)}
           </span>
@@ -303,7 +307,7 @@ export function RepairFollow(
           {m && (
             <div className="wrap">
               <small className="meta">固定样例</small>
-              <MemberButton m={m} {...props} />
+              <MemberButton m={m} {...props} date={c.date} />
               <State m={m} e={e} j={j} />
               {price != null && (
                 <>
@@ -380,7 +384,7 @@ export function PriceRoster(props: Props & { live: boolean }) {
         ]}
         cells={(m) => [
           <div className="dd-ticker">
-            <MemberButton m={m} {...props} />
+            <MemberButton m={m} {...props} date={last?.date ?? e.date} />
             <small className="mono">{m.instrument_id}</small>
           </div>,
           field("原分支", m.branch),

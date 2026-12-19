@@ -21,6 +21,7 @@ import OrderHead from "./OrderHead";
 import { orderRows, type TableOrder } from "./tableOrder";
 import { DayFold, DaySwitch, useDayAnchor } from "./DeskDayWindow";
 import { height, stamp, type Point, type Proof } from "./DeskHistoryStock";
+import ThemeStock from "./DeskThemeStock";
 import { stageLabel } from "./navigation";
 import {
   batchStatus,
@@ -93,7 +94,17 @@ function StartPrices({
       </strong>
       <span>
         原高标{" "}
-        {single ? base.leaders[0]?.name : "并列 " + base.top_count + " 只"}
+        {single ? (
+          base.leaders[0] ? (
+            <ThemeStock at={at} stock={base.leaders[0]}>
+              {base.leaders[0].name}
+            </ThemeStock>
+          ) : (
+            "原档未列股名"
+          )
+        ) : (
+          "并列 " + base.top_count + " 只"
+        )}
         {f.single_pct !== null && <Change value={f.single_pct} />}
         {stats(f.high, base.top_count)}
       </span>
@@ -356,40 +367,41 @@ function BatchDetails({
     if (original && m.start_height)
       facts.push(["起始板高", height(m.start_height)]);
     return (
-      <button
-        key={m.instrument_id}
-        type="button"
-        className="rn-stock"
-        title={m.instrument_id + " · 查看本档证据"}
-        onClick={() =>
-          inspect({
-            at: end,
-            stock: m,
-            facts,
-            quote: {
-              state: "limit_up",
-              board_count: m.height,
-              change_pct: m.change_pct,
-            },
-            asReplay: true,
-            closeDetail: !!quotes?.[m.instrument_id],
-            returnLabel: "返回新老接力",
-            explanation: alone
-              ? "仅按代码和每日板高核实原股，不能据此认定同支接力。"
-              : "起点按所选批次核定。涨跌幅只取本档，盘中、午评的暂封待收盘确认。",
-          })
-        }
-      >
-        <span>
-          {m.name}
-          <ArrowUpRight size={12} />
-        </span>
-        {m.change_pct == null ? (
-          <small>涨幅待核</small>
-        ) : (
-          <Change value={m.change_pct} />
-        )}
-      </button>
+      <ThemeStock key={m.instrument_id} stock={m} at={end}>
+        <button
+          type="button"
+          className="rn-stock"
+          title={m.instrument_id + " · 查看本档证据"}
+          onClick={() =>
+            inspect({
+              at: end,
+              stock: m,
+              facts,
+              quote: {
+                state: "limit_up",
+                board_count: m.height,
+                change_pct: m.change_pct,
+              },
+              asReplay: true,
+              closeDetail: !!quotes?.[m.instrument_id],
+              returnLabel: "返回新老接力",
+              explanation: alone
+                ? "仅按代码和每日板高核实原股，不能据此认定同支接力。"
+                : "起点按所选批次核定。涨跌幅只取本档，盘中、午评的暂封待收盘确认。",
+            })
+          }
+        >
+          <span>
+            {m.name}
+            <ArrowUpRight size={12} />
+          </span>
+          {m.change_pct == null ? (
+            <small>涨幅待核</small>
+          ) : (
+            <Change value={m.change_pct} />
+          )}
+        </button>
+      </ThemeStock>
     );
   }
   function samples(

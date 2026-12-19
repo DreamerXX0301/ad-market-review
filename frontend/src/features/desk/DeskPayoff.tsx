@@ -20,6 +20,7 @@ import {
   type Proof,
 } from "./DeskHistoryStock";
 import { payoffSummary } from "./dayWindowData";
+import ThemeStock from "./DeskThemeStock";
 
 type Props = {
   data: Payoff;
@@ -187,40 +188,41 @@ export default function DeskPayoff({
     };
     facts.push(["涨跌停记录", state[m.quote.state]]);
     return (
-      <button
-        key={m.instrument_id}
-        type="button"
-        className="pay-example"
-        title={m.instrument_id + " · " + m.branch + " · 核对原股"}
-        onClick={() =>
-          inspect({
-            stock: m,
-            at,
-            quote: m.quote,
-            facts,
-            closeDetail: !!quotes?.[m.instrument_id],
-            explanation:
-              "分支和板高取自冻结日。涨跌幅分别相对各自前收，板态按本档涨跌停池单独核验。",
-            returnLabel: "返回盈亏反馈",
-          })
-        }
-      >
-        <span>
-          {m.name}
-          <ArrowUpRight size={12} />
-        </span>
-        {start != null && (
+      <ThemeStock key={m.instrument_id} stock={m} at={at}>
+        <button
+          type="button"
+          className="pay-example"
+          title={m.instrument_id + " · " + m.branch + " · 核对原股"}
+          onClick={() =>
+            inspect({
+              stock: m,
+              at,
+              quote: m.quote,
+              facts,
+              closeDetail: !!quotes?.[m.instrument_id],
+              explanation:
+                "分支和板高取自冻结日。涨跌幅分别相对各自前收，板态按本档涨跌停池单独核验。",
+              returnLabel: "返回盈亏反馈",
+            })
+          }
+        >
           <span>
-            <Change value={start} /> →
+            {m.name}
+            <ArrowUpRight size={12} />
           </span>
-        )}
-        {previous != null && (
-          <span>
-            <Change value={previous} /> →
-          </span>
-        )}
-        <Feedback q={m.quote} at={at} />
-      </button>
+          {start != null && (
+            <span>
+              <Change value={start} /> →
+            </span>
+          )}
+          {previous != null && (
+            <span>
+              <Change value={previous} /> →
+            </span>
+          )}
+          <Feedback q={m.quote} at={at} />
+        </button>
+      </ThemeStock>
     );
   }
   function examples(
@@ -245,30 +247,32 @@ export default function DeskPayoff({
     return (
       <span className="wrap">
         <span>{when.date.slice(5)} 先跌样例</span>
-        <button
-          type="button"
-          className="link ink"
-          title={m.instrument_id + " · 核对先跌日"}
-          onClick={() =>
-            inspect({
-              stock: m,
-              at: when,
-              closeDetail: false,
-              returnLabel: "返回盈亏反馈",
-              facts: [
-                ["冻结日", origin + " 收盘"],
-                ["原分支", m.branch],
-                ["原高度", height(m.height)],
-                ["先跌日涨跌", <Change value={m.previous_pct} />],
-              ],
-              explanation:
-                "只列先跌日已核涨跌幅。资料来自当时的原名单，不能凭先后顺序推断带动关系。",
-            })
-          }
-        >
-          {m.name}
-          <ArrowUpRight size={12} />
-        </button>
+        <ThemeStock stock={m} at={when}>
+          <button
+            type="button"
+            className="link ink"
+            title={m.instrument_id + " · 核对先跌日"}
+            onClick={() =>
+              inspect({
+                stock: m,
+                at: when,
+                closeDetail: false,
+                returnLabel: "返回盈亏反馈",
+                facts: [
+                  ["冻结日", origin + " 收盘"],
+                  ["原分支", m.branch],
+                  ["原高度", height(m.height)],
+                  ["先跌日涨跌", <Change value={m.previous_pct} />],
+                ],
+                explanation:
+                  "只列先跌日已核涨跌幅。资料来自当时的原名单，不能凭先后顺序推断带动关系。",
+              })
+            }
+          >
+            {m.name}
+            <ArrowUpRight size={12} />
+          </button>
+        </ThemeStock>
         <Change value={m.previous_pct} />
       </span>
     );

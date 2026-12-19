@@ -1,7 +1,7 @@
 /** 34-themes. Counts, stock moves and shares always belong to the same saved point. */
 import ReplayLink from "./DeskReplay";
-import { useState, type ReactNode } from "react";
-import { ArrowRight, ArrowUpRight, CalendarRange } from "lucide-react";
+import { useContext, useState, type MouseEvent, type ReactNode } from "react";
+import { ArrowUpRight, CalendarRange } from "lucide-react";
 import { Modal } from "../../components/UI";
 import { amount, integer, num } from "../../lib/format";
 import {
@@ -17,6 +17,10 @@ import { Change, Fold, Metrics, Note, DialogFoot } from "./Prototype";
 import { stageLabel } from "./navigation";
 import { createStockNavigation } from "../../components/stockNavigation";
 import type { OpenStock } from "./DeskRanks";
+import { DeskSessionContext } from "./DeskSession";
+import ThemeStock from "./DeskThemeStock";
+import { verifiedPoint } from "./dayWindowData";
+import { replaySelection } from "./replayData";
 
 type Row = ThemeData["items"][number];
 type Branch = Row["branches"][number];
@@ -27,6 +31,11 @@ const branchStocks = (branch: Branch) => [
 ];
 const tall = (n: number | null) => (n ? integer(n) + " 板" : "—");
 const share = (v: number) => (Number.isFinite(v) ? num(v, 1) + "%" : "—");
+// Pointer activation doesn't focus buttons in every browser. Give each
+// nested dialog a stable return target before its open handler runs.
+function rememberTrigger(event: MouseEvent<HTMLButtonElement>) {
+  event.currentTarget.focus({ preventScroll: true });
+}
 function FrontFeedback({ stock: s }: { stock: Stock }) {
   return (
     <span className="wrap">
@@ -61,7 +70,12 @@ export default function DeskBranches({
   replay?: boolean;
   alternatives?: ReactNode;
 }) {
-  const [detail, inspect] = useState<{ stock: Stock; branch?: Branch }>();
+  const session = useContext(DeskSessionContext);
+  const [detail, inspect] = useState<{
+    stock: Stock;
+    branch?: Branch;
+    scope: string;
+  }>();
   const [source, showSource] = useState<string>();
   const identity = JSON.stringify([
     data?.point.date,
@@ -107,26 +121,87 @@ export default function DeskBranches({
   const pending = r.dropped.filter(pendingFrontStock).length;
   const peak = Math.max(1, ...r.branches.map((x) => x.sealed)),
     t = r.turnover;
-  // Replay callbacks accept a point of their own. Only the close review
-  // supplies the normal stock drawer's list-aware callback.
-  const openClose = (stock: Stock, branch?: Branch) => {
-    if (!onBrowseClose || intraday) return onStock?.(stock.instrument_id);
+  const scope = JSON.stringify([identity, r.key, adjusted]);
+  // Only the close review supplies a list-aware drawer. Exclude unidentified
+  // rows from stepping as well as from direct opens, without changing counts.
+  const closeCalendar =
+    !intraday &&
+    verifiedPoint(point) &&
+    (!session || session.dates.includes(point.date))
+      ? [point.date]
+      : null;
+  const canOpenClose = (s: Stock) =>
+    !!closeCalendar && !!replaySelection(point, s.instrument_id, closeCalendar);
+  const openClose = (
+    stock: Stock,
+    branch?: Branch,
+    entry: "profile" | "chart" = "profile",
+  ) => {
+    if (!canOpenClose(stock)) return;
+    if (!onBrowseClose) return onStock?.(stock.instrument_id);
     onBrowseClose(
       stock.instrument_id,
-      createStockNavigation(branch ? branchStocks(branch) : r.dropped, {
-        source: "market",
-        scopeKey: [
-          "close",
-          point.snapshot_id,
-          r.key,
-          branch?.key ?? "dropped",
-        ].join(":"),
-        label: r.name + " · " + (branch?.name ?? frontTitle),
-        asOf: point.date,
-        maxChartDate: point.date,
-      }),
+      createStockNavigation(
+        (branch ? branchStocks(branch) : r.dropped).filter(canOpenClose),
+        {
+          source: "market",
+          entry,
+          scopeKey: [
+            "close",
+            point.snapshot_id,
+            r.key,
+            branch?.key ?? "dropped",
+          ].join(":"),
+          label: r.name + " · " + (branch?.name ?? frontTitle),
+          asOf: point.date,
+          maxChartDate: point.date,
+        },
+      ),
     );
   };
+  function stockActions(s: Stock, b?: Branch) {
+    const close = canOpenClose(s);
+    const name =
+      intraday || (close && (onStock || onBrowseClose)) ? (
+        <button
+          type="button"
+          className="link ink"
+          title={
+            s.instrument_id + " · " + point.date + " " + stageLabel(point.slot)
+          }
+          aria-label={s.name + (intraday ? " 查看本档" : " 查看收盘资料")}
+          onClickCapture={rememberTrigger}
+          onClick={() => {
+            if (intraday) inspect({ stock: s, branch: b, scope });
+            else openClose(s, b);
+          }}
+        >
+          {s.name}
+          <ArrowUpRight size={13} />
+        </button>
+      ) : (
+        s.name
+      );
+    return close && onBrowseClose ? (
+      <span className="ev-stock">
+        {name}
+        <button
+          type="button"
+          className="rp-open rp-open-compact"
+          aria-label={"K 线 · " + s.name + " · " + point.date + " 收盘"}
+          title={s.name + " · " + point.date + " 收盘 · 同组翻股"}
+          onClickCapture={rememberTrigger}
+          onClick={() => openClose(s, b, "chart")}
+        >
+          K 线
+        </button>
+      </span>
+    ) : (
+      <ThemeStock at={point} stock={s}>
+        {name}
+      </ThemeStock>
+    );
+  }
   function stockRow(s: Stock, b?: Branch) {
     const promo =
       b &&
@@ -137,23 +212,9 @@ export default function DeskBranches({
       s.prior_height > 0 &&
       s.height === s.prior_height + 1;
     return (
-      <div className="spread" key={s.instrument_id}>
+      <div className="spread ev-quote-row" key={s.instrument_id}>
         <div className="wrap">
-          {intraday || onStock || onBrowseClose ? (
-            <button
-              type="button"
-              className="link ink"
-              aria-label={s.name + (intraday ? " 查看本档" : " 查看收盘资料")}
-              onClick={() =>
-                intraday ? inspect({ stock: s, branch: b }) : openClose(s, b)
-              }
-            >
-              {s.name}
-              <ArrowUpRight size={13} />
-            </button>
-          ) : (
-            s.name
-          )}
+          {stockActions(s, b)}
           {promo && (
             <span className="tag amber">{intraday ? "暂晋级" : "晋级"}</span>
           )}
@@ -167,7 +228,7 @@ export default function DeskBranches({
           )}
         </div>
         <span className="wrap">
-          {b ? tall(s.height) : "原 " + tall(s.prior_height)}　
+          <span>{b ? tall(s.height) : "原 " + tall(s.prior_height)}</span>
           {b ? <Change value={s.change_pct} /> : <FrontFeedback stock={s} />}
         </span>
       </div>
@@ -316,9 +377,9 @@ export default function DeskBranches({
               (pending ? " · " + pending + " 只待核" : "")
             }
           >
-            <div className="stack">
+            <div className="theme-evidence">
               {r.dropped.map((s) => (
-                <div key={s.instrument_id}>
+                <div className="ev-feedback" key={s.instrument_id}>
                   {stockRow(s)}
                   {pendingFrontStock(s) && s.reason && (
                     <p className="sub">{s.reason}</p>
@@ -333,25 +394,32 @@ export default function DeskBranches({
           title="统计范围与涨停原因"
           meta={r.adjusted ? "归类日期与原档" : "原档证据"}
         >
-          <div className="stack">
-            {r.evidence.map((e, i) => (
-              <p className="sub" key={i}>
-                {e}
-              </p>
-            ))}
+          <div className="theme-evidence">
+            {r.evidence.length > 0 && (
+              <div className="ev-scope">
+                {r.evidence.map((e, i) => (
+                  <p className="sub" key={i}>
+                    {e}
+                  </p>
+                ))}
+              </div>
+            )}
             {r.branches.flatMap((b) =>
               branchStocks(b).map((s) => (
-                <div key={b.key + s.instrument_id}>
-                  <b>
-                    {b.name} · {s.name}
-                  </b>
-                  {s.manual_override && (
-                    <p className="sub">
-                      {placementLabel(s.manual_override)} ·{" "}
-                      {placementTime(s.manual_override)}
-                    </p>
-                  )}
-                  <p className="sub">{s.reason || "本档原因待核"}</p>
+                <div className="ev-cause" key={b.key + s.instrument_id}>
+                  <div className="ev-subject">
+                    {stockActions(s, b)}
+                    <span className="meta">{b.name}</span>
+                  </div>
+                  <div className="ev-reason">
+                    {s.manual_override && (
+                      <p className="sub">
+                        {placementLabel(s.manual_override)} ·{" "}
+                        {placementTime(s.manual_override)}
+                      </p>
+                    )}
+                    <p className="sub">{s.reason || "本档原因待核"}</p>
+                  </div>
                 </div>
               )),
             )}
@@ -360,16 +428,16 @@ export default function DeskBranches({
         {data.baseline_note && <Note>{data.baseline_note}</Note>}
         <Note>
           {r.caution} 新进指封板名单变化，可包含连板股。不同题材成员可能重叠。
-          {intraday && "暂封仍可能打开。点股名先看本档，再按需回放或对照收盘。"}
+          {intraday && "暂封仍可能打开。点股名看本档，点 K 线按本档看图。"}
         </Note>
       </div>
-      {detail && (
+      {detail?.scope === scope && (
         <Modal
           title={detail.stock.name + " · " + stageLabel(point.slot)}
           onClose={() => inspect(undefined)}
           escapeUnderStock
         >
-          <div className="modal-body ui-view">
+          <div className="modal-body ui-view" data-ui-page="branch-proof">
             <div className="stack">
               <div className="spread">
                 <span className="mono">{detail.stock.instrument_id}</span>
@@ -404,23 +472,11 @@ export default function DeskBranches({
               <Note>
                 {detail.stock.reason || "本档原因待核，不使用后续留档补齐。"}
               </Note>
-              {intraday ? (
-                <ReplayLink
-                  point={point}
-                  id={detail.stock.instrument_id}
-                  name={detail.stock.name}
-                />
-              ) : onStock ? (
-                <button
-                  type="button"
-                  className="btn solid"
-                  onClick={() => openClose(detail.stock, detail.branch)}
-                >
-                  另看 {point.date.slice(5)} 收盘资料 <ArrowRight size={15} />
-                </button>
-              ) : (
-                <small>该日尚无可核验的收盘资料。</small>
-              )}
+              <ReplayLink
+                point={point}
+                id={detail.stock.instrument_id}
+                name={detail.stock.name}
+              />
             </div>
             <DialogFoot close={() => inspect(undefined)} label="返回分支" />
           </div>

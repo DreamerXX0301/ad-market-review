@@ -1,5 +1,7 @@
 /** Individual evidence belongs to the selected cell. A chart is a separate, explicit action. */
-import ReplayLink from "./DeskReplay";
+import ReplayLink, { ReplayChartButton } from "./DeskReplay";
+import { replaySelection } from "./replayData";
+import { samePoint } from "./dayWindowData";
 import { useContext, type ReactNode } from "react";
 import { ArrowRight } from "lucide-react";
 import { Modal } from "../../components/UI";
@@ -93,6 +95,7 @@ export default function DeskHistoryStock({
   const { at, stock, prior, cell, quote, quoteAt = at } = proof;
   const live = at.slot !== "close",
     date = quoteAt.date;
+  const separate = !!proof.quoteAt && !samePoint(at, quoteAt);
   const navigation: StockNavigation = {
     source: "market",
     entry: "profile",
@@ -163,8 +166,25 @@ export default function DeskHistoryStock({
             {proof.explanation ||
               "这里只显示所选格的证据。名单按末档选取，不能用后来的入选身份解释当天的表现。"}
           </Note>
-          {(quoteAt.slot !== "close" || proof.asReplay) && (
+          {separate && (
+            <div className="spread">
+              <b>证据日 · {stamp(at)}</b>
+              <ReplayChartButton
+                id={stock.instrument_id}
+                name={stock.name}
+                point={at}
+              />
+            </div>
+          )}
+          {separate && <b>反馈日 · {stamp(quoteAt)}</b>}
+          {quoteAt.slot !== "close" || proof.asReplay ? (
             <ReplayLink
+              id={stock.instrument_id}
+              name={stock.name}
+              point={quoteAt}
+            />
+          ) : (
+            <ReplayChartButton
               id={stock.instrument_id}
               name={stock.name}
               point={quoteAt}
@@ -172,7 +192,9 @@ export default function DeskHistoryStock({
           )}
           {quoteAt.slot === "close" &&
             (!proof.asReplay || proof.closeDetail) &&
-            (proof.closeDetail !== false && session?.dates.includes(date) ? (
+            (proof.closeDetail !== false &&
+            session &&
+            replaySelection(quoteAt, stock.instrument_id, session.dates) ? (
               <button
                 className="btn solid"
                 type="button"

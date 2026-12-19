@@ -28,6 +28,7 @@ import {
   repairLead,
 } from "./DeskRepair";
 import { priceGroup } from "./dayWindowData";
+import ThemeStock from "./DeskThemeStock";
 
 const short = (date: string) => date.slice(5);
 const countHigh = (d: HistoryDay) => (d.highest >= 3 ? d.top_count : 0);
@@ -151,24 +152,26 @@ function EventRow({
     other = at.sealed - high,
     turn = e.kind === "within" || e.kind === "across";
   const stock = (m: Member, index: number) => (
-    <button
-      type="button"
-      className="link ink"
-      title={m.instrument_id + " · 该日证据"}
-      onClick={() =>
-        inspect({
-          stock: m,
-          at: h.points[index],
-          cell: m,
-          explanation:
-            "仅显示该日的封板高度和归属。复核时始终使用分歧日原名单。",
-          returnLabel: "返回分歧跟踪",
-        })
-      }
-    >
-      {m.name}
-      <ArrowUpRight size={12} />
-    </button>
+    <ThemeStock stock={m} at={h.points[index]}>
+      <button
+        type="button"
+        className="link ink"
+        title={m.instrument_id + " · 该日证据"}
+        onClick={() =>
+          inspect({
+            stock: m,
+            at: h.points[index],
+            cell: m,
+            explanation:
+              "仅显示该日的封板高度和归属。复核时始终使用分歧日原名单。",
+            returnLabel: "返回分歧跟踪",
+          })
+        }
+      >
+        {m.name}
+        <ArrowUpRight size={12} />
+      </button>
+    </ThemeStock>
   );
   const row = (d: HistoryDay, j: number, label: string) => (
     <div className="div-fact">

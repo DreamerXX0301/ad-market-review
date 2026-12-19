@@ -10,6 +10,7 @@ import {
 import {
   CalendarDays,
   ArrowUpRight,
+  ChevronRight,
   Layers,
   Scale,
   TriangleAlert,
@@ -65,6 +66,7 @@ import {
   type InspectWindow,
 } from "./dayWindowData";
 import { DeskComparison, DeskShift } from "./DeskShifts";
+import ThemeStock from "./DeskThemeStock";
 import "./DeskHistory.css";
 
 const outcome = {
@@ -219,15 +221,16 @@ export function EvidenceWindow({
     }
   }
   function read(s: Member) {
-    const anchor = !old
-      ? item.anchors.find((m) => m.instrument_id === s.instrument_id)
-      : null;
-    const cell = [...d.leaders, ...d.promotions, d.example].find(
-      (m) => m?.instrument_id === s.instrument_id,
-    );
+    // An anonymous example can still explain its own row, never a different
+    // anonymous stock's reason or quotation.
+    const matchesStock = (m?: Member | null) =>
+      m === s ||
+      (!!s.instrument_id.trim() && m?.instrument_id === s.instrument_id);
+    const anchor = !old ? item.anchors.find(matchesStock) : null;
+    const cell = [...d.leaders, ...d.promotions, d.example].find(matchesStock);
     const facts: NonNullable<Proof["facts"]> = [];
     if (anchor) facts.push(["本档记录", anchor.note]);
-    if (d.example?.instrument_id === s.instrument_id)
+    if (d.example && matchesStock(d.example))
       facts.push(["原档原因", d.example.reason]);
     inspect({
       at,
@@ -242,28 +245,48 @@ export function EvidenceWindow({
       returnLabel: "返回跨日演变",
     });
   }
-  const name = (s: Member, full = false) => (
-    <button
-      type="button"
-      key={s.instrument_id}
-      className={full ? "btn small" : "link ink"}
-      onClick={() => read(s)}
-    >
-      {s.name}
-      {full && " · " + s.branch + " · " + height(s.height)}
-      <ArrowUpRight size={13} />
-    </button>
+  const name = (s: Member) => (
+    <ThemeStock key={s.instrument_id} stock={s} at={at}>
+      <button
+        type="button"
+        className="link ink"
+        title={s.instrument_id + " · 查看" + stamp(at) + "证据"}
+        onClick={() => read(s)}
+      >
+        {s.name}
+        <ArrowUpRight size={13} />
+      </button>
+    </ThemeStock>
   );
-  const examples = (label: string, items: Member[], count?: number | null) =>
+  const examples = (
+    label: string,
+    items: Member[],
+    count?: number | null,
+    minimum?: number | null,
+  ) =>
     items.length ? (
-      <div>
-        <div className="spread mb8">
+      <div className="ev-examples">
+        <div className="spread">
           <b>{label}</b>
           <small className="meta">
-            {items.length} / {integer(count)} 只样例
+            {count != null
+              ? items.length + " / " + integer(count) + " 只样例"
+              : (minimum != null ? "至少 " + integer(minimum) + " 只 · " : "") +
+                "列出 " +
+                items.length +
+                " 只"}
           </small>
         </div>
-        <div className="elastic">{items.map((m) => name(m, true))}</div>
+        <div className="elastic">
+          {items.map((m) => (
+            <div className="ev-example" key={m.instrument_id}>
+              {name(m)}
+              <span className="sub">
+                {m.branch} · {height(m.height)}
+              </span>
+            </div>
+          ))}
+        </div>
       </div>
     ) : null;
   return (
@@ -385,13 +408,10 @@ export function EvidenceWindow({
           <div className="ev-inline">
             <Levels d={d} />
             {d.leaders.length > 0 && (
-              <div className="sub">
-                {live ? "暂封" : "已核"}最高　
-                <b>
-                  {d.leaders.map((x) => x.name).join("、")}
-                  {d.top_count > d.leaders.length &&
-                    "等 " + d.top_count + " 只"}
-                </b>
+              <div className="wrap sub">
+                <span>{live ? "暂封" : "已核"}最高</span>
+                {d.leaders.map(name)}
+                {d.top_count > d.leaders.length && "等 " + d.top_count + " 只"}
               </div>
             )}
             <button type="button" className="link" onClick={showFold}>
@@ -513,24 +533,20 @@ export function EvidenceWindow({
       <details key={at.snapshot_id} ref={fold} className="sheetfold ev-fold">
         <summary>
           <span>分支证据 · {stamp(at)}</span>
-          <span className="row meta">结构、成交、晋级和原因</span>
+          <span className="row meta">
+            结构、成交、晋级和原因
+            <ChevronRight size={15} aria-hidden />
+          </span>
         </summary>
         <div className="inside">
-          <div className="stack">
+          <div className="theme-evidence">
             <div className="spread">
               <Levels d={d} />
-              <span className="meta">
-                {prev &&
-                  d.first_promoted != null &&
-                  prev.first > 0 &&
-                  "昨首板" +
-                    promotion +
-                    " " +
-                    d.first_promoted +
-                    " / " +
-                    prev.first +
-                    " 只"}
-              </span>
+              {prev && d.first_promoted != null && prev.first > 0 && (
+                <span className="meta">
+                  昨首板{promotion} {d.first_promoted} / {prev.first} 只
+                </span>
+              )}
             </div>
             <div className="ev-branch-table">
               {d.branches.length ? (
@@ -565,7 +581,7 @@ export function EvidenceWindow({
                 <Note>该日未附可展示的分支封板证据。</Note>
               )}
             </div>
-            <span className="sub">
+            <p className="sub">
               {d.sample
                 ? d.sample.basis +
                   " " +
@@ -575,14 +591,18 @@ export function EvidenceWindow({
                   ? "盘中累计成交额与昨日全日金额不作对比。"
                   : "未获得可比成交额分母。"}{" "}
               不同题材不能相加。
-            </span>
+              {d.branches.some((b) => b.prior == null || b.promoted == null) &&
+                "表中“—”表示没有可比值，不代表 0 只。"}
+              {d.promotion_min != null && "仅列已核晋级正例，完整晋级数待核。"}
+            </p>
             {examples("最高板样例", d.leaders, d.top_count)}
             {examples(
               (d.promotion_min != null ? "已核正例 · " : "") +
                 "同支" +
                 promotion,
               d.promotions,
-              d.promoted ?? d.promotion_min,
+              d.promoted,
+              d.promotion_min,
             )}
             {d.example && (
               <div className="ev-sample">
@@ -629,7 +649,7 @@ export function EvidenceWindow({
 function Rules() {
   return (
     <Fold title="换位与延续怎样判定" meta="门槛与反例">
-      <div className="stack">
+      <div className="theme-evidence">
         {[
           [
             "分支换位",
@@ -652,9 +672,9 @@ function Rules() {
             "只按已核留档顺序区分早晚，同档不排先后。后见、晋级和板高都不能证明资金走向或因果关系。",
           ],
         ].map(([title, body]) => (
-          <div key={title}>
+          <div key={title} className="ev-rule">
             <b>
-              <Layers size={14} /> {title}
+              <Layers size={15} aria-hidden /> {title}
             </b>
             <p className="sub">{body}</p>
           </div>
