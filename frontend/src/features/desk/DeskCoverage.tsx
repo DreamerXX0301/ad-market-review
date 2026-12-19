@@ -1,5 +1,5 @@
 import { hosted } from "../../lib/deployment";
-import { ArrowRight, ChevronRight, Database, RefreshCw } from "lucide-react";
+import { ArrowRight, ChevronRight, RefreshCw } from "lucide-react";
 import { ErrorBox, Loading, Warnings } from "../../components/UI";
 import type { Row } from "../../lib/api";
 import { dateTime, integer } from "../../lib/format";
@@ -182,40 +182,28 @@ export function DeskCoverage({
         </div>
       </section>
       <div className="leadgrid scope-top">
-        <div className="stack">
-          <section className="card" data-desk-section="留档与可比范围">
-            <Head title="留档与可比范围">{related("notes", "如何处理")}</Head>
-            <DataRows
-              caption="来源覆盖与缺口"
-              rows={cells}
-              heads={["项目", "数量 / 范围", "核对说明", "查看"]}
-              align={{ 2: "left", 3: "center" }}
-              sortBy={[(r) => r.name, (r) => r.rate, (r) => r.detail, null]}
-              rowKey={(r) => r.name}
-              cells={(r) => [
-                r.name,
-                <span className="ui-count">
-                  {r.done && <span className="tag good">已完成</span>} {r.value}
-                </span>,
-                <span className="ui-result">{r.detail}</span>,
-                r.action,
-              ]}
-            />
-            <div className="footnote">
-              留档只统计已保存的时点。数量按各自范围核对，点击表头按比例排序。
-            </div>
-          </section>
-          {!hosted && (
-            <section className="card pad">
-              <Destination
-                icon={<Database size={18} />}
-                title="数据源与模型"
-                sub="了解来源能力、接入设置与验证边界。"
-                href="#sources"
-              />
-            </section>
-          )}
-        </div>
+        <section className="card" data-desk-section="留档与可比范围">
+          <Head title="留档与可比范围">{related("notes", "如何处理")}</Head>
+          <DataRows
+            caption="来源覆盖与缺口"
+            rows={cells}
+            heads={["项目", "数量 / 范围", "核对说明", "查看"]}
+            align={{ 2: "left", 3: "center" }}
+            sortBy={[(r) => r.name, (r) => r.rate, (r) => r.detail, null]}
+            rowKey={(r) => r.name}
+            cells={(r) => [
+              r.name,
+              <span className="ui-count">
+                {r.done && <span className="tag good">已完成</span>} {r.value}
+              </span>,
+              <span className="ui-result">{r.detail}</span>,
+              r.action,
+            ]}
+          />
+          <div className="footnote">
+            留档只统计已保存的时点。数量按各自范围核对，点击表头按比例排序。
+          </div>
+        </section>
         <section className="card" data-desk-section="交易时点">
           <Head title="交易时点">
             <button

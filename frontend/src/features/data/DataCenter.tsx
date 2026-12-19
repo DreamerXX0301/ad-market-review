@@ -1,6 +1,7 @@
 import { hosted } from "../../lib/deployment";
 import { inDesk } from "../desk/navigation";
 import DeskData from "../desk/DeskDataCenter";
+import { DataConfigurationAccess } from "./DataConfigurationAccess";
 import WorkspaceTaskSummary from "../../components/WorkspaceTaskSummary";
 import { incrementSourceRetryView } from "../../components/incrementProgress";
 import { useEffect, useRef, useState } from "react";
@@ -926,6 +927,7 @@ export default function DataCenter(props: Parameters<typeof useDataCenter>[0]) {
           </p>
         </div>
       </div>
+      <DataConfigurationAccess />
       {result.error && (
         <ErrorBox message={result.error} retry={result.reload} />
       )}
