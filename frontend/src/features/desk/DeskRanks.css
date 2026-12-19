@@ -78,6 +78,91 @@
   white-space: normal;
   line-height: 1.5;
 }
+/* The four buttons meet the clipped card edge. Keep the full focus ring inside. */
+:root[data-layout="desk"] .ui-ranks .ebeam:focus-visible {
+  outline-offset: -5px;
+  border-radius: var(--r);
+}
+:root[data-layout="desk"] .modal-body.ui-ranks {
+  --rank-gutter: 22px;
+  padding-inline: var(--rank-gutter);
+}
+:root[data-layout="desk"] .modal-body.ui-ranks > .ui-actions::after {
+  inset-inline: calc(-1 * var(--rank-gutter));
+}
+:root[data-layout="desk"] .ui-ranks .rank-stock {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+:root[data-layout="desk"] .ui-ranks .rank-stock .s-name {
+  font-size: var(--label);
+  white-space: normal;
+  max-width: 7em;
+  min-width: 4em;
+}
+:root[data-layout="desk"] .modal-body.ui-ranks .desk-sort-head {
+  margin-block: 6px;
+}
+:root[data-layout="desk"] .ui-ranks .rank-chart {
+  color: var(--blue);
+  white-space: nowrap;
+  min-height: 32px;
+  padding-inline: 8px;
+}
+/* Keep the chart outside the disclosure, and the expanded table full-width. */
+:root[data-layout="desk"] .ui-ranks .rank-activity {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  --chart-width: 5rem;
+}
+:root[data-layout="desk"] .ui-ranks .rank-activity > * {
+  grid-area: 1 / 1;
+}
+:root[data-layout="desk"] .ui-ranks .rank-activity > .rank-chart {
+  place-self: start end;
+  width: var(--chart-width);
+  margin: 8px 10px;
+}
+:root[data-layout="desk"] .ui-ranks .rank-activity:has(.rank-chart) summary {
+  margin-inline-end: calc(var(--chart-width) + 16px);
+  min-height: 48px;
+}
+/* Closed details can still report rectangles for their contents to the modal. */
+:root[data-layout="desk"]
+  .modal-body.ui-ranks
+  .sheetfold:not([open])
+  > .inside {
+  display: none;
+}
+:root[data-layout="desk"] .modal-body.ui-ranks .sheetfold summary:focus-visible,
+:root[data-layout="desk"] .modal-body.ui-ranks .seg button:focus-visible {
+  outline-offset: -4px;
+  border-radius: 8px;
+}
+@media (max-width: 760px) {
+  :root[data-layout="desk"] .modal-body.ui-ranks {
+    --rank-gutter: 16px;
+    scroll-padding-bottom: 120px;
+  }
+}
+@media (max-width: 500px) {
+  :root[data-layout="desk"] .ui-ranks .ebeam .m-label {
+    min-height: 2lh;
+  }
+  :root[data-layout="desk"] .ui-ranks .rank-stock .ui-stock {
+    flex-direction: column;
+    gap: 1px;
+  }
+}
+@media (max-width: 374px) {
+  :root[data-layout="desk"] .ui-ranks .rank-stock {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 4px;
+    padding-block: 6px;
+  }
+}
 @media (max-width: 1300px) and (min-width: 981px) {
   :root[data-layout="desk"] .ui-ranks .home-below .hide-mid {
     display: none;

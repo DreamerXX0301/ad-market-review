@@ -1,9 +1,10 @@
 /** 04-details & 20-close. Display order never changes a source rank or size. */
-import { useState } from "react";
+import { useState, type ComponentProps, type FocusEvent } from "react";
 import { ArrowUpRight, History } from "lucide-react";
 import type { Row } from "../../lib/api";
 import { amount, integer, num } from "../../lib/format";
 import { createStockNavigation } from "../../components/stockNavigation";
+import { isCalendarDate } from "../../components/marketDate";
 import {
   amountActivityView,
   amountActivityDirections,
@@ -40,7 +41,7 @@ import {
   BrokenStructure,
 } from "./DeskCloseFeedback";
 import type { OpenStock } from "./DeskRanks";
-import { finite } from "./deskData";
+import { finite, indexNames } from "./deskData";
 
 type Context = { data: Row; date: string; onStock: OpenStock };
 export type RankView = "amount" | "gainers";
@@ -54,6 +55,71 @@ const labels = {
   sealFive: "封单资金前五",
   brokenFive: "炸板池前五",
 };
+
+type StockProps = ComponentProps<typeof StockName>;
+
+function hasStockId({ instrument_id: id, kind }: Row) {
+  return (
+    kind !== "index" &&
+    typeof id === "string" &&
+    /^\d{6}\.(SH|SZ|BJ)$/.test(id) &&
+    !Object.hasOwn(indexNames, id)
+  );
+}
+
+export function RankChart({
+  row,
+  rows,
+  date,
+  label,
+  scope,
+  onStock,
+}: StockProps) {
+  if (
+    !onStock ||
+    !hasStockId(row) ||
+    !isCalendarDate(date) ||
+    row.date !== date ||
+    !row.snapshot_id
+  )
+    return null;
+  return (
+    <button
+      type="button"
+      className="btn small rank-chart"
+      aria-label={(row.name || row.instrument_id) + " 完整 K 线"}
+      onClick={() =>
+        onStock(
+          row.instrument_id,
+          createStockNavigation(
+            boundFeedback(rows, date, row.snapshot_id).filter(hasStockId),
+            {
+              source: "market",
+              entry: "chart",
+              label,
+              scopeKey: scope || date + "|" + label,
+              asOf: date,
+              maxChartDate: date,
+            },
+          ),
+        )
+      }
+    >
+      完整 K 线
+    </button>
+  );
+}
+
+function RankStock(props: StockProps) {
+  if (!hasStockId(props.row))
+    return <span>{props.row.name || props.row.code || "证券待核"}</span>;
+  return (
+    <div className="rank-stock">
+      <StockName {...props} rows={props.rows.filter(hasStockId)} />
+      <RankChart {...props} />
+    </div>
+  );
+}
 
 function typeTag(r: Row, snapshot: string, date: string) {
   return boardTags(r, date, snapshot, { boardText: true, feedback: true }).find(
@@ -84,6 +150,7 @@ function Activity({ data: d, date, onStock }: Context) {
       Array.isArray(v.instrument_ids),
   );
   const focus = directions.find((v) => v.topic_id === group);
+  const scope = date + "|active|" + group;
   const shown = focus
     ? items.filter((r) => focus.instrument_ids.includes(r.instrument_id))
     : group === "other"
@@ -180,52 +247,66 @@ function Activity({ data: d, date, onStock }: Context) {
       {shown.map((r) => {
         const a = activity(r, date);
         return (
-          <Fold
-            key={r.instrument_id}
-            title={
-              <>
-                {r.name}　
-                <span className={"tag" + (a.repeated ? " amber" : "")}>
-                  {a.count == null
-                    ? "待核"
-                    : (a.complete ? "" : "已观察 ") + a.count + " 次"}
-                </span>{" "}
-                {a.repeated && "持续活跃"}
-              </>
-            }
-            meta={amount(r.amount) + "　查看名次"}
-          >
-            <DataRows
-              sortBy={[(v) => v.date, (v) => v.rank, (v) => v.amount]}
-              caption={r.name + "上榜记录"}
-              heads={["交易日", "原榜名次", "成交额"]}
-              rows={a.details}
-              cells={(v) => [v.date, "第 " + v.rank + " 名", amount(v.amount)]}
-              rowKey={(v) => v.date}
+          <div key={r.instrument_id} className="rank-activity">
+            <Fold
+              title={
+                <>
+                  {r.name}　
+                  <span className={"tag" + (a.repeated ? " amber" : "")}>
+                    {a.count == null
+                      ? "待核"
+                      : (a.complete ? "" : "已观察 ") + a.count + " 次"}
+                  </span>{" "}
+                  {a.repeated && "持续活跃"}
+                </>
+              }
+              meta={amount(r.amount) + "　查看名次"}
+            >
+              <DataRows
+                sortBy={[(v) => v.date, (v) => v.rank, (v) => v.amount]}
+                caption={r.name + "上榜记录"}
+                heads={["交易日", "原榜名次", "成交额"]}
+                rows={a.details}
+                cells={(v) => [
+                  v.date,
+                  "第 " + v.rank + " 名",
+                  amount(v.amount),
+                ]}
+                rowKey={(v) => v.date}
+              />
+              <div className="table-more">
+                <span>{a.coverage}</span>
+                <button
+                  type="button"
+                  className="link"
+                  disabled={!hasStockId(r)}
+                  onClick={() =>
+                    onStock(
+                      r.instrument_id,
+                      createStockNavigation(shown.filter(hasStockId), {
+                        source: "market",
+                        entry: "profile",
+                        scopeKey: scope,
+                        label: labels.active,
+                        asOf: date,
+                      }),
+                    )
+                  }
+                >
+                  看个股
+                </button>
+              </div>
+              <p className="sub">{a.reason}</p>
+            </Fold>
+            <RankChart
+              row={r}
+              rows={shown}
+              date={date}
+              label={labels.active}
+              scope={scope}
+              onStock={onStock}
             />
-            <div className="table-more">
-              <span>{a.coverage}</span>
-              <button
-                type="button"
-                className="link"
-                onClick={() =>
-                  onStock(
-                    r.instrument_id,
-                    createStockNavigation(shown, {
-                      source: "market",
-                      entry: "profile",
-                      scopeKey: date + "|active|" + group,
-                      label: "成交额榜 · 近 7 日活跃",
-                      asOf: date,
-                    }),
-                  )
-                }
-              >
-                看个股
-              </button>
-            </div>
-            <p className="sub">{a.reason}</p>
-          </Fold>
+          </div>
         );
       })}
       <Note>
@@ -335,7 +416,7 @@ function Ranking({
           const a = activity(r, date);
           const tag = typeTag(r, data.snapshot_id, date);
           return [
-            <StockName
+            <RankStock
               row={r}
               date={date}
               rows={sorted}
@@ -415,8 +496,12 @@ export function LimitStrip({
     brokenBoardContext(data?.broken_board_analysis, date, data?.snapshot_id)
       ?.current,
   );
-  const first = data?.seal_funds_top5?.[0],
-    most = data?.divergence?.[0];
+  const first = boundFeedback(
+    data?.seal_funds_top5,
+    date,
+    data?.snapshot_id,
+  )[0];
+  const most = boundFeedback(data?.divergence, date, data?.snapshot_id)[0];
   const entries = [
     [
       "feedback",
@@ -476,6 +561,33 @@ export function LimitStrip({
     </section>
   );
 }
+// Native tab scrolling doesn't account for the pinned name or the sticky footer.
+function revealRankControl({
+  currentTarget: body,
+  target,
+}: FocusEvent<HTMLDivElement>) {
+  if (!target.matches(":focus-visible") || target.closest(".ui-actions"))
+    return;
+  const rect = target.getBoundingClientRect();
+  const gap = 6; // 3px outline and 2px offset, plus rounding.
+  const cell = target.closest<HTMLTableCellElement>("th, td");
+  const grid = cell?.closest<HTMLElement>(".table-pinned");
+  const first = cell?.parentElement?.firstElementChild;
+  if (grid && first && cell !== first && grid.scrollWidth > grid.clientWidth) {
+    const left = first.getBoundingClientRect().right + gap;
+    const right = grid.getBoundingClientRect().left + grid.clientWidth - gap;
+    if (rect.left < left) grid.scrollLeft += rect.left - left;
+    else if (rect.right > right) grid.scrollLeft += rect.right - right;
+  }
+  const footer = body.querySelector(":scope > .ui-actions");
+  if (!footer) return;
+  const top = body.getBoundingClientRect().top + gap;
+  const bottom = footer.getBoundingClientRect().top - gap;
+  if (rect.height > bottom - top) return;
+  if (rect.top < top) body.scrollTop += rect.top - top;
+  else if (rect.bottom > bottom) body.scrollTop += rect.bottom - bottom;
+}
+
 export function RankSheet({
   data,
   date,
@@ -508,14 +620,14 @@ export function RankSheet({
       onClose={close}
       wide={sheet !== "broken" && sheet !== "active"}
     >
-      <div className="modal-body ui-view ui-ranks">
+      <div className="modal-body ui-view ui-ranks" onFocus={revealRankControl}>
         <div className="stack" key={five ? "five" : sheet}>
           {error ? (
             <ErrorBox message={error} retry={retry} />
           ) : !data ? (
             <Loading />
           ) : sheet === "feedback" ? (
-            <CloseFeedback {...args} data={data} />
+            <CloseFeedback {...args} data={data} StockCell={RankStock} />
           ) : sheet === "ranking" ? (
             <Ranking data={data} {...args} mode={mode} set={set} open={open} />
           ) : sheet === "active" ? (
@@ -526,6 +638,7 @@ export function RankSheet({
             <CloseFive
               {...args}
               data={data}
+              StockCell={RankStock}
               which={sheet === "sealFive" ? "seal" : "broken"}
               set={(k) => open(k === "seal" ? "sealFive" : "brokenFive")}
             />
