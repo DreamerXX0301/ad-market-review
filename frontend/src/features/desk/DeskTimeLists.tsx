@@ -1,4 +1,4 @@
-import { useMemo, useState, type ReactNode } from "react";
+import { useMemo, useRef, useState, type ReactNode } from "react";
 import type { Row } from "../../lib/api";
 import { integer, num, compactQuantity } from "../../lib/format";
 import { noonRows } from "../market/noonPresentation";
@@ -306,8 +306,35 @@ function StockTable({
   );
 }
 
+// 前档比较可能在全图遮住名单时换行。此时浏览器不能为隐藏的
+// 滚动区保留锚点，关图后按原按钮在本档面板内的位置校正一次。
+export function rememberChartRow(
+  button: HTMLButtonElement,
+  pane: HTMLElement,
+  snapshot: string,
+) {
+  const label = button.getAttribute("aria-label");
+  const offset = () =>
+    button.getBoundingClientRect().top - pane.getBoundingClientRect().top;
+  const top = offset();
+  return (focused: EventTarget, current: string) => {
+    if (
+      focused !== button ||
+      snapshot !== current ||
+      button.getAttribute("aria-label") !== label ||
+      !pane.contains(button)
+    )
+      return;
+    const last = pane.clientHeight - button.offsetHeight;
+    if (last < 0 || !button.offsetHeight) return;
+    const delta = offset() - Math.min(last, Math.max(0, top));
+    if (Math.abs(delta) >= 1) pane.scrollTop += delta;
+  };
+}
+
 export default function TimeLists(props: Props) {
   const { kind, snapshot: s, binding, previous, pending, inspect } = props;
+  const restoreRow = useRef<ReturnType<typeof rememberChartRow> | null>(null);
   const [active, pick] = useState(""),
     [query, find] = useState("");
   const paired = !!binding;
@@ -334,7 +361,26 @@ export default function TimeLists(props: Props) {
         : "切换炸板样本";
   const sub = change ? tab.group?.label : "";
   return (
-    <div className="time-lists">
+    <div
+      className="time-lists"
+      onClickCapture={(event) => {
+        if (!pending || !(event.target instanceof Element)) return;
+        const button =
+          event.target.closest<HTMLButtonElement>("button.rp-open");
+        const pane = event.currentTarget.closest<HTMLElement>(
+          "[data-time-section]",
+        );
+        if (!button || !pane) return;
+        // 触屏点击未必已聚焦。先完成本次聚焦，再记录关图时要恢复的行。
+        button.focus({ preventScroll: true });
+        restoreRow.current = rememberChartRow(button, pane, s.id);
+      }}
+      onFocusCapture={(event) => {
+        const restore = restoreRow.current;
+        restoreRow.current = null;
+        restore?.(event.target, s.id);
+      }}
+    >
       <div className="time-groups" role="group" aria-label={title}>
         {groups.map((g) => (
           <button

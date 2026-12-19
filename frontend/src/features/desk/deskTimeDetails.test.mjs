@@ -23,7 +23,7 @@ const bundle = await build({
             'export * from "./timeEvidence"',
             'export { groupHighlights } from "./DeskTimeBrief"',
             'export { rotationSeries } from "./DeskTimeRotation"',
-            'export { default as Lists } from "./DeskTimeLists"',
+            'export { default as Lists, rememberChartRow } from "./DeskTimeLists"',
           ].join("\n");
       },
     },
@@ -52,6 +52,51 @@ const text = (html) =>
     .replace(/\s+/g, " ")
     .trim();
 const noop = () => {};
+test("前档在看图期间到达，回到原股票时只校正本档滚动区", () => {
+  let rowY = 756,
+    paneY = 100,
+    label = "甲 · 14:30";
+  const button = {
+    getBoundingClientRect: () => ({ top: rowY - pane.scrollTop }),
+    getAttribute: () => label,
+    offsetHeight: 26,
+  };
+  const pane = {
+    contains: (el) => el === button,
+    getBoundingClientRect: () => ({ top: paneY }),
+    clientHeight: 665,
+    scrollTop: 44,
+    scrollLeft: 51,
+  };
+  const remember = () => api.rememberChartRow(button, pane, "original");
+  const restore = remember();
+  rowY += 20.1875;
+  restore({}, "original");
+  restore(button, "other");
+  label = "乙 · 14:30";
+  restore(button, "original");
+  assert.equal(pane.scrollTop, 44);
+  label = "甲 · 14:30";
+  restore(button, "original");
+  assert.equal(pane.scrollTop, 64.1875);
+  assert.equal(pane.scrollLeft, 51);
+  const shrink = remember();
+  rowY -= 23.5;
+  shrink(button, "original");
+  assert.equal(pane.scrollTop, 40.6875);
+  const moved = remember();
+  paneY += 14;
+  rowY += 14;
+  moved(button, "original");
+  assert.equal(pane.scrollTop, 40.6875);
+  const resized = remember();
+  pane.clientHeight = 400;
+  resized(button, "original");
+  assert.equal(
+    button.getBoundingClientRect().top + button.offsetHeight,
+    paneY + 400,
+  );
+});
 const date = "2026-03-19",
   yesterday = "2026-03-18",
   future = "2026-03-20";
