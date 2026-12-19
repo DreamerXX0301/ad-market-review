@@ -8,6 +8,7 @@ import {
   useContext,
   useEffect,
   useEffectEvent,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -34,6 +35,7 @@ import {
   Warning,
 } from "../../components/UI";
 import CopyStockCode from "../../components/CopyStockCode";
+import { isCalendarDate } from "../../components/marketDate";
 import BriefCard from "./IntradayBriefCard";
 import IntradayPageNavigation from "./IntradayPageNavigation";
 import { readObservationSlot, slotPattern } from "./reviewNavigation";
@@ -77,6 +79,7 @@ import { isStructuralLadderTopic } from "./ladderBoardPresentation";
 import { useHistoricalPrefetch } from "./useHistoricalPrefetch";
 import { reviewCapturePhase } from "./reviewCaptureWindow";
 import "./IntradayObservation.css";
+import "./IntradayDirections.css";
 
 import { rotationCellChange } from "./intradayRotation";
 export { rotationCellChange };
@@ -157,7 +160,31 @@ type StockHistoryScope = { date: string; slot: string };
 type MemberScope = StockHistoryScope & {
   snapshotId: string;
   topicCode: string;
+  summaryMemberDate?: string;
 };
+
+/** 方向名单回放只认本档。普通榜单仍由 openStock 按原规则选收盘。 */
+export function directionStockSelection(
+  snapshot: Row,
+  { date, slot }: StockHistoryScope,
+) {
+  if (
+    !isCalendarDate(date) ||
+    (snapshot.date ?? snapshot.trade_date) !== date ||
+    (snapshot.trade_date != null && snapshot.trade_date !== date) ||
+    snapshot.slot !== slot ||
+    (snapshot.snapshot_id != null && snapshot.snapshot_id !== snapshot.id) ||
+    (!slotPattern.test(slot) &&
+      !["opening", "morning", "afternoon", "late"].includes(slot)) ||
+    slot === "close" ||
+    typeof snapshot.id !== "string" ||
+    !(slot === "noon" ? /^noon_[a-f0-9]{32}$/ : /^intraday_[a-f0-9]{32}$/).test(
+      snapshot.id,
+    )
+  )
+    return null;
+  return { date, slot, snapshotId: snapshot.id, retainObservation: true };
+}
 
 const stockHistoryQuery = ({ date, slot }: StockHistoryScope, rows: Row[]) =>
   `/market/intraday/history?${new URLSearchParams({
@@ -1526,6 +1553,78 @@ function HistoricalPriceDates({ coverage }: { coverage?: Row }) {
   );
 }
 
+function DirectionTableScroll({
+  children,
+  className,
+  label = "个股名单",
+  rowsKey,
+  metrics,
+}: {
+  children: ReactNode;
+  className: string;
+  label?: string;
+  rowsKey?: string;
+  metrics?: string;
+}) {
+  const viewport = useRef<HTMLDivElement>(null);
+  const [overflow, setOverflow] = useState(false);
+  useLayoutEffect(() => {
+    const node = viewport.current!;
+    const measure = () => {
+      if (node.clientWidth)
+        setOverflow(node.scrollWidth > node.clientWidth + 1);
+    };
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(node);
+    observer.observe(node.querySelector("table")!);
+    return () => observer.disconnect();
+  }, []);
+  useLayoutEffect(() => {
+    viewport.current!.scrollTop = 0;
+  }, [rowsKey]);
+  useLayoutEffect(() => {
+    viewport.current!.scrollLeft = 0;
+  }, [metrics]);
+  return (
+    <>
+      {overflow && (
+        <div className="intraday-direction-scroll-tools">
+          <button
+            type="button"
+            aria-label={label + "，回到首列"}
+            onClick={() => viewport.current?.scrollTo({ left: 0 })}
+          >
+            ← 首列
+          </button>
+          <span>左右滑动或用方向键查看更多</span>
+          <button
+            type="button"
+            aria-label={label + "，查看末列"}
+            onClick={() => {
+              const node = viewport.current!;
+              node.scrollTo({ left: node.scrollWidth });
+            }}
+          >
+            末列 →
+          </button>
+        </div>
+      )}
+      <div
+        ref={viewport}
+        className={className}
+        role="region"
+        aria-label={label}
+        tabIndex={0}
+      >
+        {children}
+      </div>
+    </>
+  );
+}
+
+type DirectionMetrics = "point" | "interval" | "history" | "closing" | "all";
+
 export function Ranking({
   rows,
   sector = false,
@@ -1538,6 +1637,7 @@ export function Ranking({
   historyScope,
   memberScope,
   columnRows,
+  directionView = false,
 }: {
   rows: Row[];
   sector?: boolean;
@@ -1550,13 +1650,16 @@ export function Ranking({
   historyScope?: StockHistoryScope;
   memberScope?: MemberScope;
   columnRows?: Row[];
+  directionView?: boolean;
 }) {
+  const [metrics, setMetrics] = useState<DirectionMetrics>("point");
   const [pageSize, setPageSize] = useState(10);
   const [page, setPage] = useState(0);
-  const [sort, setSort] = useState<MarketSort>({
+  const [requestedSort, setRequestedSort] = useState<MarketSort>({
     key: "change_pct",
     order: "desc",
   });
+  const [sampleSort, setSampleSort] = useState<MarketSort>();
   const [boardFilter, setBoardFilter] = useState<NoonBoardFilterValue>("all");
   const memberLimit = pageSize;
   const memberQuery = memberScope
@@ -1568,8 +1671,8 @@ export function Ranking({
         board: boardFilter,
         page: String(page + 1),
         limit: String(memberLimit),
-        sort: sort.key,
-        direction: sort.order,
+        sort: requestedSort.key,
+        direction: requestedSort.order,
       })
     : null;
   const members = useApi<Row>(
@@ -1583,13 +1686,17 @@ export function Ranking({
     loaded.snapshot_id === memberScope.snapshotId &&
     loaded.topic_code === memberScope.topicCode &&
     loaded.board === boardFilter &&
-    loaded.sort === sort.key &&
-    loaded.direction === sort.order &&
+    loaded.sort === requestedSort.key &&
+    loaded.direction === requestedSort.order &&
     loaded.limit === memberLimit &&
     loaded.page === page + 1
       ? loaded
       : null;
   const useFrozenSample = memberPage?.state === "unknown";
+  // 旧档只剩样本时，较开盘、档间变化等仅在本地排序。分页身份仍按原请求核验。
+  const localOrder = directionView && useFrozenSample;
+  const sort = localOrder && sampleSort ? sampleSort : requestedSort;
+  const setSort = localOrder ? setSampleSort : setRequestedSort;
   const retainedByCode = new Map(rows.map((row) => [row.instrument_id, row]));
   const displayRows: Row[] = memberScope
     ? useFrozenSample
@@ -1673,24 +1780,82 @@ export function Ranking({
     : history;
   const broken = stockMode === "broken_stocks";
   const compact = stockMode != null;
+  // 成分分页与留存样本的可用字段不同，不能用样本列向分页接口发起排序。
   const fields = columnRows || (memberScope ? rows : displayRows);
-  const hasOpenTimes = broken && fields.some((row) => row.open_times != null);
-  const hasOpenPrice = fields.some((row) => row.open_change_pct != null);
-  const hasAmount = fields.some((row) => row.amount != null);
-  const hasComparison = fields.some(
+  const sampleFields = directionView && serverSorted ? [] : fields;
+  const hasComparison = sampleFields.some(
     (row) => row.change_pp != null || row.amount_delta != null,
   );
-  const columnWidths = [
-    56,
-    260,
-    132,
-    ...(showClosingComparison ? [132] : []),
-    ...(!sector && historyScope ? [155, 120, 172, 150] : []),
-    ...(hasOpenPrice ? [120] : []),
-    ...(hasAmount || serverSorted ? [155] : []),
-    ...(hasOpenTimes ? [105] : []),
-    ...(hasComparison ? [145, 170] : []),
+  const activeMetrics =
+    metrics === "interval" && !hasComparison ? "point" : metrics;
+  const all = !directionView || activeMetrics === "all";
+  const point = all || activeMetrics === "point";
+  const historyVisible =
+    !sector && !!historyScope && (all || activeMetrics === "history");
+  const closeVisible =
+    showClosingComparison && (all || activeMetrics === "closing");
+  const movementVisible =
+    hasComparison && (all || activeMetrics === "interval");
+  const changeVisible = all || activeMetrics !== "history";
+  const hasOpenTimes =
+    point && broken && sampleFields.some((row) => row.open_times != null);
+  const hasOpenPrice =
+    point && sampleFields.some((row) => row.open_change_pct != null);
+  const hasAmount =
+    point && (serverSorted || fields.some((row) => row.amount != null));
+  const column = (
+    field: string,
+    caption: string,
+    width: number,
+    evidenceWidth: number | string,
+    visible = true,
+  ) => ({
+    field,
+    caption,
+    width: directionView ? evidenceWidth : width,
+    visible,
+  });
+  const columns = [
+    column("rank", "排名", 56, 44),
+    column(
+      "name",
+      sector ? "板块" : "股票",
+      260,
+      "var(--direction-stock-width)",
+    ),
+    column(
+      "change_pct",
+      sector ? "指数涨跌幅" : intradayReturnLabel(historyScope?.slot),
+      132,
+      98,
+      changeVisible,
+    ),
+    column("closing_change_pct", "收盘涨跌幅", 132, 94, closeVisible),
+    column("change_30d_pct", "近30交易日涨幅", 155, 98, historyVisible),
+    column("return_ytd_pct", "年内涨幅", 120, 82, historyVisible),
+    column("last_limit_up_date", "最近一次涨停日期", 172, 108, historyVisible),
+    column("limit_up_1y", "近一年涨停次数", 150, 90, historyVisible),
+    column("open_change_pct", "较开盘", 120, 70, hasOpenPrice),
+    column("amount", "累计成交额", 155, 108, hasAmount),
+    column("open_times", "开板次数", 105, 68, hasOpenTimes),
+    column("change_pp", "较上次涨幅", 145, 108, movementVisible),
+    column("amount_delta", "区间新增成交额", 170, 124, movementVisible),
   ];
+  const visibleColumns = columns.filter(({ visible }) => visible);
+  const tableWidth = visibleColumns.reduce(
+    (sum, { width }) => (typeof width === "number" ? sum + width : sum),
+    0,
+  );
+  const TableScroll = directionView ? DirectionTableScroll : "div";
+  const metricOptions: [DirectionMetrics, string][] = [["point", "本档行情"]];
+  if (hasComparison) metricOptions.push(["interval", "档间变化"]);
+  metricOptions.push(["history", "历史表现"]);
+  if (showClosingComparison || activeMetrics === "closing")
+    metricOptions.push(["closing", "收盘对照"]);
+  metricOptions.push(["all", "全部指标"]);
+  const hiddenSort = columns.find(
+    ({ field, visible }) => field === sort.key && !visible,
+  );
   const totalRows = serverSorted
     ? (memberPage?.matched ?? 0)
     : filteredRows.length;
@@ -1698,6 +1863,7 @@ export function Ranking({
   const shownPage = serverSorted ? page : currentPage;
   const sortHeader = (field: string, caption: string) => (
     <th
+      key={field}
       scope="col"
       aria-sort={
         sort.key === field
@@ -1738,6 +1904,9 @@ export function Ranking({
           role="group"
           aria-label="筛选上市板块"
         >
+          {directionView && (
+            <span className="intraday-direction-label">市场</span>
+          )}
           {NOON_BOARD_OPTIONS.map(({ value, label }) => (
             <button
               type="button"
@@ -1745,6 +1914,7 @@ export function Ranking({
               key={value}
               aria-pressed={boardFilter === value}
               onClick={() => {
+                if (value !== boardFilter) setSampleSort(undefined);
                 setBoardFilter(value);
                 setPage(0);
               }}
@@ -1762,6 +1932,8 @@ export function Ranking({
               : "该时点暂无个股明细。"
             : [
                 memberPage.membership_as_of &&
+                  memberPage.membership_as_of !==
+                    memberScope?.summaryMemberDate &&
                   `名单留存日 ${memberPage.membership_as_of}`,
                 memberPage.total != null &&
                   `留存名单 ${integer(memberPage.total)} 只`,
@@ -1785,52 +1957,75 @@ export function Ranking({
               {subtitle} · 留存样本 {integer(filteredRows.length)} 只
             </p>
           )}
-          <div className="intraday-table-scroll">
+          {directionView && (
+            <div
+              className="intraday-filters intraday-direction-metrics"
+              role="group"
+              aria-label="个股指标"
+            >
+              <span className="intraday-direction-label">指标</span>
+              {metricOptions.map(([value, label]) => (
+                <button
+                  key={value}
+                  type="button"
+                  className="btn small"
+                  aria-pressed={activeMetrics === value}
+                  onClick={() => setMetrics(value)}
+                >
+                  {label}
+                </button>
+              ))}
+              {hiddenSort && (
+                <span className="intraday-direction-sort">
+                  按{hiddenSort.caption}
+                  {sort.order === "desc" ? "降序" : "升序"}
+                </span>
+              )}
+            </div>
+          )}
+          {directionView &&
+            activeMetrics === "closing" &&
+            !showClosingComparison && (
+              <p className="intraday-stock-note" role="status">
+                {historyRequest?.loading || members.loading
+                  ? "正在核对同日收盘…"
+                  : "缺少可核验的同日正式收盘。"}
+              </p>
+            )}
+          <TableScroll
+            className="intraday-table-scroll"
+            {...(directionView && {
+              rowsKey: [boardFilter, page, pageSize, sort.key, sort.order].join(
+                ":",
+              ),
+              metrics: activeMetrics,
+            })}
+          >
             <table
               className="intraday-fixed-table"
               style={{
-                minWidth: columnWidths.reduce((sum, width) => sum + width, 0),
+                minWidth: directionView
+                  ? `calc(${tableWidth}px + var(--direction-stock-width))`
+                  : tableWidth,
               }}
             >
               <colgroup>
-                {columnWidths.map((width, index) => (
-                  <col key={index} style={{ width }} />
+                {visibleColumns.map(({ field, width }) => (
+                  <col key={field} style={{ width }} />
                 ))}
               </colgroup>
               <thead>
                 <tr>
-                  {sortHeader("rank", "排名")}
-                  {sortHeader("name", sector ? "板块" : "股票")}
-                  {sortHeader(
-                    "change_pct",
-                    sector
-                      ? "指数涨跌幅"
-                      : intradayReturnLabel(historyScope?.slot),
+                  {visibleColumns.map(({ field, caption }) =>
+                    sortHeader(field, caption),
                   )}
-                  {showClosingComparison &&
-                    sortHeader("closing_change_pct", "收盘涨跌幅")}
-                  {!sector && historyScope && (
-                    <>
-                      {sortHeader("change_30d_pct", "近30交易日涨幅")}
-                      {sortHeader("return_ytd_pct", "年内涨幅")}
-                      {sortHeader("last_limit_up_date", "最近一次涨停日期")}
-                      {sortHeader("limit_up_1y", "近一年涨停次数")}
-                    </>
-                  )}
-                  {hasOpenPrice && sortHeader("open_change_pct", "较开盘")}
-                  {(hasAmount || serverSorted) &&
-                    sortHeader("amount", "累计成交额")}
-                  {hasOpenTimes && sortHeader("open_times", "开板次数")}
-                  {hasComparison && sortHeader("change_pp", "较上次涨幅")}
-                  {hasComparison &&
-                    sortHeader("amount_delta", "区间新增成交额")}
                 </tr>
               </thead>
               <tbody>
                 {!visibleRows.length && (
                   <tr>
                     <td
-                      colSpan={columnWidths.length}
+                      colSpan={visibleColumns.length}
                       className="intraday-ranking-empty"
                     >
                       {memberScope && !memberPage
@@ -1879,10 +2074,22 @@ export function Ranking({
                       <th scope="row">
                         {!sector && onStock ? (
                           <button
+                            type="button"
                             className="stock-link"
+                            aria-label={
+                              directionView
+                                ? (row.name || row.instrument_id) +
+                                  " · 打开本档完整 K 线"
+                                : undefined
+                            }
                             onClick={() => onStock(row.instrument_id)}
                           >
                             {row.name || row.instrument_id}
+                            {directionView && (
+                              <span className="intraday-direction-chart">
+                                K 线
+                              </span>
+                            )}
                           </button>
                         ) : (
                           row.name || row.instrument_id
@@ -1959,6 +2166,7 @@ export function Ranking({
                           <RelatedTags
                             row={row}
                             date={memberScope.date}
+                            limit={directionView ? 1 : undefined}
                             compact
                           />
                         ) : (
@@ -1974,10 +2182,18 @@ export function Ranking({
                           <small>封板状态待核验</small>
                         )}
                       </th>
-                      <td className={tone(row.change_pct)}>
-                        {percent(row.change_pct)}
-                      </td>
-                      {showClosingComparison && (
+                      {changeVisible && (
+                        <td className={tone(row.change_pct)}>
+                          {percent(row.change_pct)}
+                          {directionView &&
+                            row.quote_available !== false &&
+                            Number.isFinite(row.latest_price) &&
+                            row.latest_price > 0 && (
+                              <small>{num(row.latest_price)} 元</small>
+                            )}
+                        </td>
+                      )}
+                      {closeVisible && (
                         <td
                           className={tone(
                             intradayClosingChange(
@@ -1997,7 +2213,7 @@ export function Ranking({
                           )}
                         </td>
                       )}
-                      {!sector && historyScope && (
+                      {historyVisible && (
                         <>
                           <td className={tone(stockHistory?.change_30d_pct)}>
                             {percent(stockHistory?.change_30d_pct)}
@@ -2032,9 +2248,7 @@ export function Ranking({
                           {percent(row.open_change_pct)}
                         </td>
                       )}
-                      {(hasAmount || serverSorted) && (
-                        <td>{amount(row.amount)}</td>
-                      )}
+                      {hasAmount && <td>{amount(row.amount)}</td>}
                       {hasOpenTimes && (
                         <td>
                           {row.open_times == null
@@ -2042,27 +2256,29 @@ export function Ranking({
                             : integer(row.open_times)}
                         </td>
                       )}
-                      {hasComparison && (
+                      {movementVisible && (
                         <td className={tone(row.change_pp)}>
                           {delta(row.change_pp, "百分点")}
                         </td>
                       )}
-                      {hasComparison && <td>{amount(row.amount_delta)}</td>}
+                      {movementVisible && <td>{amount(row.amount_delta)}</td>}
                     </tr>
                   );
                 })}
               </tbody>
             </table>
-          </div>
-          {historyScope && !sector && (
-            <p className="intraday-stock-note intraday-history-note">
-              {historyRequest?.error
-                ? "历史行情暂不可读"
-                : historyRequest?.loading
-                  ? "历史行情读取中"
-                  : `历史指标截至 ${historyData?.as_of || "已发布可核验交易日"} · — 表示资料缺失，≥ 表示可核验下界`}
-            </p>
-          )}
+          </TableScroll>
+          {historyScope &&
+            !sector &&
+            (historyVisible || historyRequest?.error) && (
+              <p className="intraday-stock-note intraday-history-note">
+                {historyRequest?.error
+                  ? "历史行情暂不可读"
+                  : historyRequest?.loading
+                    ? "历史行情读取中"
+                    : `历史指标截至 ${historyData?.as_of || "已发布可核验交易日"} · — 表示资料缺失，≥ 表示可核验下界`}
+              </p>
+            )}
           <div
             className="intraday-pagination"
             aria-label={sector ? "板块名单分页" : "个股名单分页"}
@@ -2785,8 +3001,8 @@ const directionColumns = [
   ["rank", "排名"],
   ["name", "行业 / 题材"],
   ["change_pct", "板块涨跌幅"],
-  ["up_ratio", "上涨占比"],
   ["limit_up_count", "本档涨停"],
+  ["up_ratio", "上涨占比"],
   ...directionHistoryColumns,
   ["broken_count", "炸板"],
 ];
@@ -2799,11 +3015,16 @@ export function StrengthView({
   mainlineReturn,
 }: {
   snapshot: Row;
-  onStock?: (id: string) => void;
+  onStock?: OpenStock;
   historyScope: StockHistoryScope;
   requestedBoard?: string;
   mainlineReturn?: ReactNode;
 }) {
+  const selection = directionStockSelection(snapshot, historyScope);
+  const [pane, setPane] = useState<"boards" | "stocks">(
+    requestedBoard ? "stocks" : "boards",
+  );
+  const stockPane = useRef<HTMLButtonElement>(null);
   const discoveries = discoveryDirections(
     snapshot,
     historyScope.date,
@@ -2944,6 +3165,7 @@ export function StrengthView({
     ["industry", "行业"],
     ["concept", "概念"],
   ];
+  const historyPlaceholder = historyRead.pending ? "读取中" : "待核验";
   const firstHistoryDay = history?.dates[0];
   const lastHistoryDay = history?.dates.at(-1);
   if (mainlineReturn && selectedBoard === requestedBoard && !board) {
@@ -2957,12 +3179,41 @@ export function StrengthView({
   }
   return (
     <div
-      className="intraday-direction-workspace"
+      className="intraday-direction-workspace intraday-direction-evidence"
+      data-pane={pane}
       {...intradayReadingProps("directions")}
     >
+      <div
+        className="intraday-direction-switch intraday-filters"
+        role="group"
+        aria-label="切换方向和个股"
+      >
+        <button
+          type="button"
+          className="btn small"
+          aria-pressed={pane === "boards"}
+          onClick={() => setPane("boards")}
+        >
+          本档方向 · {integer(boards.length)}
+        </button>
+        <button
+          type="button"
+          className="btn small"
+          ref={stockPane}
+          aria-pressed={pane === "stocks"}
+          onClick={() => setPane("stocks")}
+        >
+          个股名单 · {board?.name || board?.instrument_id || "全部方向"}
+        </button>
+      </div>
       <Panel
         title="盘中方向"
-        subtitle="默认按本档涨停排序，同家数按板块涨幅排列。点板块查看个股。"
+        subtitle="默认按本档涨停家数、板块涨幅降序。选方向看个股。"
+        actions={
+          <span className="intraday-direction-count">
+            {integer(boards.length)} 个方向
+          </span>
+        }
         className="intraday-ranking intraday-direction-list intraday-direction-comparison"
       >
         <div className="intraday-direction-history-dates">
@@ -2971,14 +3222,14 @@ export function StrengthView({
             {snapshot.collected_end_at &&
               ` ${clock(snapshot.collected_end_at)}`}
           </span>
-          <span>昨收 {history?.previous_date || "—"}</span>
+          <span>昨收 {history?.previous_date || historyPlaceholder}</span>
           <span>
             近7日{" "}
             {history && history.dates.length < history.expected_days
               ? `日历待核验（已定位 ${history.dates.length}/${history.expected_days} 日）`
               : firstHistoryDay && lastHistoryDay
                 ? `${firstHistoryDay} 至 ${lastHistoryDay}`
-                : "—"}
+                : historyPlaceholder}
           </span>
           {historyRead.error && (
             <span role="status">
@@ -2999,6 +3250,7 @@ export function StrengthView({
         </div>
         <div className="intraday-board-toolbar">
           <div className="intraday-filters" role="group" aria-label="榜单口径">
+            <span className="intraday-direction-label">榜单</span>
             {modes.map(([value, label]) => (
               <button
                 className="btn small"
@@ -3015,6 +3267,7 @@ export function StrengthView({
             ))}
           </div>
           <div className="intraday-filters" role="group" aria-label="板块类型">
+            <span className="intraday-direction-label">类型</span>
             {kinds.map(([value, label]) => (
               <button
                 className="btn small"
@@ -3032,6 +3285,39 @@ export function StrengthView({
               </button>
             ))}
           </div>
+          {boards.length > 0 && (
+            <label className="intraday-direction-history-sort">
+              历史排序
+              <select
+                value={
+                  isDirectionHistoryKey(sort.key)
+                    ? `${sort.key}:${sort.order}`
+                    : ""
+                }
+                onChange={(event) => {
+                  const [key, direction] = event.target.value.split(":");
+                  if (
+                    isDirectionHistoryKey(key) &&
+                    (direction === "asc" || direction === "desc")
+                  ) {
+                    changeSort(key, direction);
+                  } else {
+                    changeSort("limit_up_count", "desc");
+                  }
+                }}
+              >
+                <option value="">按本档表头</option>
+                {directionHistoryColumns.flatMap(([key, caption]) => [
+                  <option key={`${key}:desc`} value={`${key}:desc`}>
+                    {caption} · 从多到少
+                  </option>,
+                  <option key={`${key}:asc`} value={`${key}:asc`}>
+                    {caption} · 从少到多
+                  </option>,
+                ])}
+              </select>
+            </label>
+          )}
         </div>
         {mode === "discovery" && (
           <>
@@ -3073,39 +3359,14 @@ export function StrengthView({
         )}
         {boards.length ? (
           <>
-            <label className="intraday-direction-history-sort">
-              历史排序
-              <select
-                value={
-                  isDirectionHistoryKey(sort.key)
-                    ? `${sort.key}:${sort.order}`
-                    : ""
-                }
-                onChange={(event) => {
-                  const [key, direction] = event.target.value.split(":");
-                  if (
-                    isDirectionHistoryKey(key) &&
-                    (direction === "asc" || direction === "desc")
-                  ) {
-                    changeSort(key, direction);
-                  } else {
-                    changeSort("limit_up_count", "desc");
-                  }
-                }}
-              >
-                <option value="">按本档表头</option>
-                {directionHistoryColumns.flatMap(([key, caption]) => [
-                  <option key={`${key}:desc`} value={`${key}:desc`}>
-                    {caption} · 从多到少
-                  </option>,
-                  <option key={`${key}:asc`} value={`${key}:asc`}>
-                    {caption} · 从少到多
-                  </option>,
-                ])}
-              </select>
-            </label>
-            <div className="intraday-table-scroll intraday-board-scroll">
-              <table>
+            <DirectionTableScroll
+              className="intraday-table-scroll intraday-board-scroll"
+              label="本档方向榜"
+              rowsKey={[mode, kind, discoveryFilter, sort.key, sort.order].join(
+                ":",
+              )}
+            >
+              <table className="intraday-board-table">
                 <thead>
                   <tr>
                     {directionColumns.map(([key, label]) => (
@@ -3149,7 +3410,11 @@ export function StrengthView({
                         data-selected={
                           row.instrument_id === board?.instrument_id
                         }
-                        onClick={() => selectDirection(row.instrument_id)}
+                        onClick={() => {
+                          selectDirection(row.instrument_id);
+                          setPane("stocks");
+                          stockPane.current?.focus({ preventScroll: true });
+                        }}
                       >
                         <td>{row.rank}</td>
                         <th scope="row">
@@ -3189,7 +3454,7 @@ export function StrengthView({
                             <span
                               title={comparison.previousReason || undefined}
                             >
-                              昨收 {comparison.previous}
+                              昨收涨停 {comparison.previous}
                             </span>
                             <span title={comparison.sevenReason || undefined}>
                               近7日 {comparison.seven}
@@ -3200,17 +3465,17 @@ export function StrengthView({
                           {percent(row.change_pct)}
                         </td>
                         <td>
-                          {row.up_ratio == null ? "—" : `${num(row.up_ratio)}%`}
-                          {row.advancers != null && (
-                            <small>上涨 {integer(row.advancers)} 只</small>
-                          )}
-                        </td>
-                        <td>
                           {row.limit_up_count == null
                             ? "待核验"
                             : `${["partial", "lower_bound"].includes(row.limit_up_count_state) ? "≥" : ""}${integer(row.limit_up_count)} 只`}
                           {row.limit_up_ratio != null && (
                             <small>占成员 {num(row.limit_up_ratio)}%</small>
+                          )}
+                        </td>
+                        <td>
+                          {row.up_ratio == null ? "—" : `${num(row.up_ratio)}%`}
+                          {row.advancers != null && (
+                            <small>上涨 {integer(row.advancers)} 只</small>
                           )}
                         </td>
                         <td
@@ -3239,7 +3504,7 @@ export function StrengthView({
                   })}
                 </tbody>
               </table>
-            </div>
+            </DirectionTableScroll>
           </>
         ) : (
           <Empty
@@ -3252,14 +3517,18 @@ export function StrengthView({
           />
         )}
         <details className="intraday-scope">
-          <summary>榜单口径</summary>
+          <summary>榜单与指标口径</summary>
+          <p>
+            综合汇总盘中发现、强度和封板榜，按方向去重。排名保留默认顺序，点表头可换排序。
+            板块涨跌幅看指数，上涨占比看可比成员。本档涨停和炸板只计该时点已核验的记录。
+          </p>
           <p>
             强度榜要求指数上涨、过半可比成员上涨、成员涨幅中位数为正，且至少 5
             只可比成员、覆盖达到 60%。行业和概念可能共享成员。
           </p>
           <p>
             历史涨停取前七个市场交易日的正式收盘，包含昨收。逐日按冻结名单计数，同股跨日封板累计为家次。≥
-            表示已核验下界。
+            表示已核验下界，— 表示资料缺失。名单留存日可能早于报价日。
           </p>
         </details>
       </Panel>
@@ -3270,9 +3539,12 @@ export function StrengthView({
         <div className="intraday-detail-heading">
           <div>
             <span className="intraday-eyebrow">
-              {board ? "板块观察" : "市场观察"}
+              {board ? "板块观察" : "全部方向"} · {historyScope.date}{" "}
+              {slotPattern.test(historyScope.slot)
+                ? stageLabel(historyScope.slot)
+                : snapshot.slot_label || clock(snapshot.collected_end_at)}
             </span>
-            <h2>{board?.name || "盘中个股线索"}</h2>
+            <h2>{board?.name || board?.instrument_id || "本档候选个股"}</h2>
           </div>
           {mainlineReturn}
           {board && (
@@ -3338,7 +3610,7 @@ export function StrengthView({
                 </strong>
               </span>
             )}
-            {board.member_date && <span>名单 {board.member_date}</span>}
+            {board.member_date && <span>名单留存日 {board.member_date}</span>}
             {signal && (
               <span
                 className="intraday-direction-signal"
@@ -3365,11 +3637,20 @@ export function StrengthView({
             )}
           </div>
         )}
+        {board && (
+          <DirectionHistoryEvidence
+            key={board.instrument_id}
+            board={board}
+            history={history}
+            pending={historyRead.pending}
+          />
+        )}
         <div
           className="intraday-detail-tabs intraday-filters"
           role="group"
           aria-label="个股观察类型"
         >
+          <span className="intraday-direction-label">名单</span>
           {stockModes.map(([value, label]) => (
             <button
               className="btn small"
@@ -3392,18 +3673,18 @@ export function StrengthView({
             </button>
           ))}
         </div>
-        {board && (
-          <DirectionHistoryEvidence
-            key={board.instrument_id}
-            board={board}
-            history={history}
-            pending={historyRead.pending}
-          />
+        {onStock && !selection && (
+          <p className="intraday-stock-note" role="status">
+            本档日期、时点或快照未核验，暂不能打开原档 K 线。
+          </p>
         )}
         <Ranking
-          key={`${board?.instrument_id || "market"}:${displayedMode}`}
+          key={`${historyScope.date}:${historyScope.slot}:${snapshot.id}:${board?.instrument_id || "market"}:${displayedMode}`}
+          directionView
           rows={rowsFor(displayedMode)}
-          onStock={onStock}
+          onStock={
+            onStock && selection ? (id) => onStock(id, selection) : undefined
+          }
           stockMode={displayedMode}
           historyScope={historyScope}
           memberScope={
@@ -3412,6 +3693,7 @@ export function StrengthView({
                   ...historyScope,
                   snapshotId: snapshot.id,
                   topicCode: board.instrument_id,
+                  summaryMemberDate: board.member_date,
                 }
               : undefined
           }
@@ -3976,7 +4258,7 @@ export default function IntradayObservation({
     <StrengthView
       key={snapshot.id + (rotationBoard || "")}
       snapshot={snapshot}
-      onStock={openStock}
+      onStock={onStock}
       requestedBoard={rotationBoard}
       historyScope={historyScope}
       mainlineReturn={mainlineReturn}
@@ -4321,7 +4603,7 @@ export default function IntradayObservation({
                 <StrengthView
                   key={`${snapshot.id}:${rotationBoard || ""}`}
                   snapshot={snapshot}
-                  onStock={openStock}
+                  onStock={onStock}
                   requestedBoard={rotationBoard}
                   historyScope={historyScope}
                   mainlineReturn={mainlineReturn}
