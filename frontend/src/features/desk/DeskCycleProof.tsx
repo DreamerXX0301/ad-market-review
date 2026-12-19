@@ -5,6 +5,7 @@ import type { Position } from "../market/ReviewFocus";
 import { stageLabel } from "./navigation";
 import { phases, samePoint, within, type At } from "./mainlineEvidence";
 import { Note } from "./Prototype";
+import { EvidenceStock } from "./DeskStockEntry";
 import "./DeskCycleProof.css";
 
 type Props = {
@@ -163,15 +164,15 @@ export default function DeskCycleProof({
                       <span className="tag">
                         {samePoint(r.at, point) ? "本档记录" : "此前记录"}
                       </span>
-                      <span>{priceTime(r.at)}</span>
-                      <button
-                        type="button"
-                        className="link ink"
-                        title={"查看 " + stageLabel(point.slot) + " 的个股留档"}
-                        onClick={() => inspect(r.instrument_id)}
-                      >
-                        {r.name || r.instrument_id}
-                      </button>
+                      <span>
+                        {r.at.date} {stageLabel(r.at.slot)}
+                      </span>
+                      <EvidenceStock
+                        stock={r}
+                        at={r.at}
+                        selectedSlot={point.slot}
+                        inspect={inspect}
+                      />
                       <span>{r.cause}</span>
                     </div>
                   ))}

@@ -49,7 +49,8 @@ import {
   topicKey,
   within,
 } from "./mainlineEvidence";
-import ReplayLink from "./DeskReplay";
+import ReplayLink, { ReplayChartButton } from "./DeskReplay";
+import { replaySelection } from "./replayData";
 import type { SortDirection, SortField } from "./tableOrder";
 import {
   coverageText,
@@ -66,6 +67,7 @@ import {
 import { isCalendarDate } from "../../components/marketDate";
 import "./DeskMainline.css";
 import "./DeskRound.css";
+import "./DeskStockEntry.css";
 
 const filters = [
   ["all", "全部事件"],
@@ -362,30 +364,36 @@ export function Events({
 
 function RoundStock({ at, id, name }: { at: Point; id: string; name: string }) {
   const session = useContext(DeskSessionContext);
-  if (at.slot !== "close")
+  if (
+    at.slot !== "close" ||
+    !session ||
+    !replaySelection(at, id, session.dates)
+  )
     return <ReplayLink point={at} id={id} name={name} compact />;
   const day = at.date;
-  if (!session?.dates.includes(day)) return <span>{name}</span>;
   return (
-    <button
-      type="button"
-      className="link ink"
-      title={"另看 " + day + " 收盘资料"}
-      onClick={() =>
-        session.onChart(id, day, {
-          scopeKey: "round/" + at.snapshot_id,
-          source: "market",
-          entry: "profile",
-          label: name + " · " + stamp(at),
-          items: [{ id, name }],
-          asOf: day,
-          maxChartDate: day,
-        })
-      }
-    >
-      {name}
-      <ArrowUpRight size={13} aria-hidden />
-    </button>
+    <span className="desk-stock-entry">
+      <button
+        type="button"
+        className="link ink"
+        title={"另看 " + day + " 收盘资料"}
+        onClick={() =>
+          session.onChart(id, day, {
+            scopeKey: "round/" + at.snapshot_id,
+            source: "market",
+            entry: "profile",
+            label: name + " · " + stamp(at),
+            items: [{ id, name }],
+            asOf: day,
+            maxChartDate: day,
+          })
+        }
+      >
+        {name}
+        <ArrowUpRight size={13} aria-hidden />
+      </button>
+      <ReplayChartButton point={at} id={id} name={name} compact />
+    </span>
   );
 }
 function MemberName({ member: m }: { member: Detail["members"][number] }) {
@@ -394,6 +402,9 @@ function MemberName({ member: m }: { member: Detail["members"][number] }) {
       <RoundStock at={m.last_at} id={m.instrument_id} name={m.name} />
       <br />
       <small className="mono muted">{m.instrument_id}</small>
+      <small className="ml-entry-time muted">
+        {m.last_at.date} {stageLabel(m.last_at.slot)}
+      </small>
     </div>
   );
 }
@@ -567,7 +578,8 @@ export function People({
         </div>
       )}
       <p className="sub">
-        点击股名查看最后响应档，点击行业或题材核对本轮冻结名单和日期。其他归属不含当前方向，成员可能重叠。角色按跟踪股和当时的角色排序。
+        点股名看回放或收盘资料，点「K
+        线」看截至该股最后响应档的走势。点击行业或题材核对本轮冻结名单和日期。其他归属不含当前方向，成员可能重叠。角色按跟踪股和当时的角色排序。
       </p>
     </>
   );
@@ -807,7 +819,15 @@ export function RoundFacts({
                   <span>
                     {category(x.at, point)} · {when(x.at)}
                   </span>
-                  <b>{x.name}</b>
+                  <span className="desk-stock-entry">
+                    <b>{x.name}</b>
+                    <ReplayChartButton
+                      point={x.at}
+                      id={x.instrument_id}
+                      name={x.name}
+                      compact
+                    />
+                  </span>
                   <span>{x.cause}</span>
                 </div>
               ))}
@@ -819,6 +839,7 @@ export function RoundFacts({
           {!!r.representatives?.length && (
             <DataRows
               caption="原档代表股"
+              classes="table-pinned ml-originals"
               related={(m) => <FrozenTags items={topics(m)} />}
               sortRelated={(m) => topicKey(topics(m))}
               heads={["股票", "角色", "最后响应档", "响应档涨幅"]}
@@ -870,9 +891,7 @@ function Body({
   overview,
   name,
   expectedPoint,
-  close,
   board,
-  backLabel,
   setTitle,
 }: Props & { setTitle: (title: string) => void }) {
   const [link, choose] = useState(origin);
@@ -1291,7 +1310,6 @@ function Body({
           />
         )}
       </div>
-      <DialogFoot close={close} label={backLabel || "返回上层"} />
     </div>
   );
 }
@@ -1311,12 +1329,11 @@ export default function DeskRound(props: Props) {
           <Note warm>
             原档与当前所选的交易日、档位或快照不一致，未读取成员。
           </Note>
-          <DialogFoot
-            close={props.close}
-            label={props.backLabel || "返回上层"}
-          />
         </div>
       )}
+      <div className="ui-view dr-round-footer">
+        <DialogFoot close={props.close} label={props.backLabel || "返回上层"} />
+      </div>
     </Modal>
   );
 }

@@ -21,6 +21,7 @@ import {
   type SectorAt,
 } from "./slotBoardData";
 import "./DeskSlotBoard.css";
+import "./DeskStockEntry.css";
 
 type Props = {
   snapshot?: Row | null;

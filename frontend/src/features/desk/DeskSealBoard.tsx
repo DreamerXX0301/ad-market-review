@@ -1,5 +1,6 @@
 import { useState } from "react";
-import { ArrowUpRight, ChevronDown } from "lucide-react";
+import { ChevronDown } from "lucide-react";
+import { SlotStockName } from "./DeskStockEntry";
 import { integer, num, compactQuantity } from "../../lib/format";
 import type { Row } from "../../lib/api";
 import { noonRows } from "../market/noonPresentation";
@@ -74,12 +75,7 @@ export default function DeskSealBoard({
   }
   const prior = s.relay_feedback?.prior_session?.date;
   const name = (r: Row) => (
-    <button type="button" className="s-name" onClick={() => inspect(r)}>
-      <b>
-        {r.name || r.instrument_id} <ArrowUpRight size={12} />
-      </b>
-      <small className="code">{r.instrument_id}</small>
-    </button>
+    <SlotStockName snapshot={s} row={r} inspect={inspect} />
   );
   const tags = (r: Row) => <RelatedTags row={r} date={s.date} limit={3} />;
   const active = hidden

@@ -27,6 +27,7 @@ import { time } from "./DeskHistoryStock";
 import { DeskSessionContext } from "./DeskSession";
 import ReplayLink from "./DeskReplay";
 import { replaySelection } from "./replayData";
+import "./DeskStockEntry.css";
 
 type Risk = NonNullable<Overview["risks"]>[number];
 const keyOf = (r: Risk) => r.topic.key + "/" + r.round_id;
@@ -185,16 +186,17 @@ export function riskGroups(
   };
 }
 
-function eventTime(r: Risk, point: Point, stockName?: string) {
+function eventTime(
+  r: Risk,
+  point: Point,
+  stock?: { name: string; canReplay: boolean },
+) {
   const at = r.event?.at;
   const id = r.event?.instrument_id;
   return at ? (
     <span className="de-when" title={time(at) + " 可知"}>
-      {id && stockName ? (
-        <ReplayLink point={at} id={id} name={stockName} />
-      ) : (
-        stageLabel(at.slot)
-      )}
+      {!stock?.canReplay && stageLabel(at.slot)}
+      {id && stock && <ReplayLink point={at} id={id} name={stock.name} />}
       <small>{samePoint(at, point) ? "本档" : "日内回看"}</small>
     </span>
   ) : (
@@ -285,8 +287,9 @@ function RiskTables({
             <h3>跟踪股负反馈 · {stocks.length}</h3>
             <span>
               原事件按当时行情记录。
-              {stocks.some(canReplay) && "点击事件档看回放，"}点击股名核对{" "}
-              {current} 本档报价。
+              {stocks.some(canReplay) &&
+                "在「事件档」列看回放或 K 线，窄屏可左右滚动。"}
+              点击股名核对 {current} 本档报价。
             </span>
           </div>
           <DataRows
@@ -351,7 +354,13 @@ function RiskTables({
                   </div>
                 </>,
                 eventLabel(r),
-                eventTime(r, point, canReplay(r) ? q?.name || id : undefined),
+                eventTime(
+                  r,
+                  point,
+                  session
+                    ? { name: q?.name || id, canReplay: !!canReplay(r) }
+                    : undefined,
+                ),
                 eventQuote(r),
                 q?.change_pct != null && Number.isFinite(q.change_pct) ? (
                   <Change value={q.change_pct} />

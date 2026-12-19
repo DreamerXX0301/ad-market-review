@@ -14,6 +14,7 @@ import { Fold, Note } from "./Prototype";
 import { ownFrame, stockRows } from "./timeEvidence";
 import { sectorAt } from "./slotBoardData";
 import DeskSlotMembers from "./DeskSlotMembers";
+import { SlotChartButton } from "./DeskStockEntry";
 
 const roleNames: Record<string, string> = {
   leading: "领涨",
@@ -119,15 +120,18 @@ function StockText({
           <span className="time-brief-stock" key={i}>
             {linked ? (
               <>
-                <button
-                  type="button"
-                  className="link desk-evidence-link"
-                  title={code + " · " + stageLabel(point.slot) + " 证据"}
-                  onClick={() => inspect(evidence, point)}
-                >
-                  {name}
-                  <ArrowUpRight size={12} aria-hidden />
-                </button>
+                <span className="desk-stock-entry">
+                  <button
+                    type="button"
+                    className="link desk-evidence-link"
+                    title={code + " · " + stageLabel(point.slot) + " 证据"}
+                    onClick={() => inspect(evidence, point)}
+                  >
+                    {name}
+                    <ArrowUpRight size={12} aria-hidden />
+                  </button>
+                  <SlotChartButton snapshot={point} row={evidence} />
+                </span>
                 <BriefText text={part.slice(name.length)} />
               </>
             ) : (
