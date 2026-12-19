@@ -1,4 +1,9 @@
-export type IntradayReplayPoint = { date: string; time: string };
+export type IntradayReplayPoint = {
+  date: string;
+  time: string;
+  observed_at?: string | null;
+  available_at?: string | null;
+};
 
 type Selection = {
   slot: string;

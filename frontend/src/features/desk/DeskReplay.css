@@ -1,0 +1,60 @@
+:root[data-layout="desk"] {
+  .rp-links {
+    display: inline-flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 4px 7px;
+    min-width: 0;
+    max-width: 100%;
+    vertical-align: middle;
+  }
+  .ui-view .slot-member-name .rp-links {
+    flex-wrap: nowrap;
+    min-width: max-content;
+  }
+  :is(.ui-view, .modal-title, .desk-layout) button.rp-open {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex: none;
+    white-space: nowrap;
+    border-radius: 7px;
+    border: 1px solid var(--line, var(--border));
+    background: var(--blueBg, var(--surface2));
+    color: var(--blue, var(--text));
+    font-size: 13px;
+    font-weight: 600;
+    padding: 6px 10px;
+    min-height: 34px;
+    cursor: pointer;
+  }
+  :is(.ui-view, .desk-layout) button.rp-open.rp-open-compact {
+    padding: 2px 6px;
+    font-size: 12px;
+    min-height: 26px;
+  }
+  :is(.ui-view, .modal-title, .desk-layout)
+    button.rp-open:is(:hover, :focus-visible) {
+    border-color: currentColor;
+  }
+  .rp-unavailable {
+    font-size: 12px;
+    color: var(--muted);
+    white-space: normal;
+  }
+  .modal:has(> [data-ui-page="replay"]) > .modal-title {
+    gap: 8px;
+  }
+  .modal:has(> [data-ui-page="replay"]) > .modal-title h2 {
+    flex: 1;
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+  @media (max-width: 660px) {
+    .ui-view .slot-member-name .rp-links > button.link {
+      max-width: 6em;
+      white-space: normal;
+      text-align: start;
+    }
+  }
+}

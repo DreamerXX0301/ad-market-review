@@ -175,15 +175,16 @@ export default function IndexChart({
   full?: boolean;
   stock?: boolean;
   chartBasis?: string;
-  replay?: { live: boolean; temporary?: string };
   name?: string;
   date: string;
   period: Period;
   change: (value: Period) => void;
-  open: () => void;
   error: string;
   retry: () => void;
-}) {
+} & (
+  | { replay?: never; open: () => void }
+  | { replay: { live: boolean; temporary?: string }; open?: never }
+)) {
   const [type, setType] = useState<"candle" | "line">("candle");
   const [measure, setMeasure] = useState<"amount" | "volume">("amount");
   const [tool, setTool] = useState<"options" | "list" | null>(null);
@@ -444,15 +445,17 @@ export default function IndexChart({
               </button>
             </>
           )}
-          <button
-            type="button"
-            className="desk-icon"
-            aria-label="完整看图"
-            title="完整看图 · 划线、波浪与技术指标"
-            onClick={open}
-          >
-            <Maximize2 size={16} />
-          </button>
+          {open && (
+            <button
+              type="button"
+              className="desk-icon"
+              aria-label="完整看图"
+              title="完整看图 · 划线、波浪与技术指标"
+              onClick={open}
+            >
+              <Maximize2 size={16} />
+            </button>
+          )}
         </div>
       </div>
       <div className="desk-ohlc">

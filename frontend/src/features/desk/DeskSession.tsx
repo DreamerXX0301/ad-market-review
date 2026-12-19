@@ -8,6 +8,7 @@ export function openDeskBell() {
   window.dispatchEvent(new Event(OPEN_DESK_BELL));
 }
 type Session = {
+  createPortal: typeof import("react-dom").createPortal;
   theme: string;
   toggleTheme: () => void;
   dates: string[];

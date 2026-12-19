@@ -287,6 +287,20 @@ assert.equal(
   monthly,
 );
 assert.deepEqual(ownReads.slice(1), [sectorUrl]);
+// The announced as_of alone cannot make a later close or temporary replay
+// bar safe to use for the full chart's formal indicators.
+for (const invalid of [
+  { date: "2026-10-28" },
+  { date: prior, noon_provisional: true },
+]) {
+  assert.equal(
+    read({ instrumentId: "stock-test", asOf: day }, undefined, {
+      ...ordinaryChart,
+      bars: [invalid, { date: day }],
+    }),
+    null,
+  );
+}
 console.log(
   "sector read ownership, refresh, period, symbol, day and frozen isolation passed",
 );
