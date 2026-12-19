@@ -1,0 +1,48 @@
+:root[data-layout="desk"] .desk-focus {
+  .desk-directions:has(> .focus-stock-actions) {
+    grid-template-rows: none;
+    grid-template-columns: minmax(0, 1fr);
+    align-content: start;
+  }
+  .desk-direction .desk-title .ml-signal {
+    display: flex;
+    flex-wrap: wrap;
+    column-gap: 8px;
+  }
+  .focus-stock-actions,
+  .focus-stock-action {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    min-width: 0;
+    gap: 4px 6px;
+    font-size: 12px;
+    color: var(--muted);
+  }
+  .focus-stock-actions {
+    padding: 0 7px 8px 57px;
+    gap: 6px 16px;
+  }
+  .focus-stock-action time {
+    font-variant-numeric: tabular-nums;
+  }
+  .focus-stock-action > button.rp-open.rp-open-compact {
+    min-height: 30px;
+    scroll-margin-block: 80px;
+  }
+  .focus-stock-action > button:focus-visible {
+    outline: 2px solid var(--blue);
+    outline-offset: 1px;
+  }
+  @media (max-width: 1199px) {
+    .focus-stock-actions {
+      padding-left: 46px;
+    }
+  }
+  @media (max-width: 389px) {
+    .focus-stock-actions {
+      padding-left: 7px;
+      column-gap: 10px;
+    }
+  }
+}

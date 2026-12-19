@@ -1,3 +1,4 @@
+import { Fragment } from "react";
 import {
   ArrowRight,
   CalendarRange,
@@ -14,15 +15,19 @@ import { boundHeight } from "../market/ReviewHeight";
 import { boundThemes } from "../market/ReviewThemes";
 import type { Review } from "../market/MainlineReview";
 import { FocusMembership } from "../market/ReviewFocus";
-import type { DeskPanel } from "./navigation";
+import { type DeskPanel, stageLabel } from "./navigation";
+import { ReplayChartButton } from "./DeskReplay";
 import { finite } from "./deskData";
 import {
   closeLedger,
   currentRisks,
   currentRoles,
   phases,
+  samePoint,
+  type At,
 } from "./mainlineEvidence";
 import "./DeskMainline.css";
+import "./DeskFocusCard.css";
 
 type Show = (key: DeskPanel, theme?: string) => void;
 export function Breadth({
@@ -169,6 +174,25 @@ export function FocusCard({
       (row) => row.outcome === "met" || row.outcome === "not_met",
     ) || [];
   const met = valid.filter((row) => row.outcome === "met").length;
+  const chart = (
+    label: string,
+    stock: { instrument_id: string; name: string },
+    at: At,
+  ) => (
+    <span className="focus-stock-action">
+      <span>{label}</span>
+      <time dateTime={at.date}>
+        {at.date !== date && at.date + " "}
+        {stageLabel(at.slot)}
+      </time>
+      <ReplayChartButton
+        compact
+        point={at}
+        id={stock.instrument_id}
+        name={stock.name}
+      />
+    </span>
+  );
   return (
     <section className="desk-box desk-focus" data-desk-section="主线复盘">
       <div className="desk-cardhead">
@@ -188,51 +212,82 @@ export function FocusCard({
             if (!row)
               return <p key={i}>{i ? "挑战者" : "主观察"}暂无可核验方向</p>;
             const Icon = i ? TrendingUp : Focus;
-            const roles = point ? currentRoles(row, point) : [];
+            const roles =
+              point && row.roles?.length ? currentRoles(row, point) : [];
             const rep = roles.find((r) => r.core) ?? roles[0];
-            const risk = point ? currentRisks(row, point)[0] : undefined;
+            const risk = point
+              ? currentRisks(
+                  {
+                    ...row,
+                    core_risks: row.core_risks?.filter((r) => r?.at),
+                  },
+                  point,
+                )[0]
+              : undefined;
+            // A shared name, code or slot alone does not identify the same event.
+            const shared =
+              rep &&
+              risk &&
+              !!rep.instrument_id?.trim() &&
+              rep.instrument_id === risk.instrument_id &&
+              samePoint(rep.last_at, risk.at);
             return (
-              <button
-                key={i}
-                type="button"
-                onClick={() => show("focus", row.topic.key)}
-                className="desk-direction"
-              >
-                <span className="desk-symbol">
-                  <Icon size={18} />
-                </span>
-                <span className="desk-title">
-                  <strong>{row.topic.name}</strong>{" "}
-                  <em>{phases[row.phase] || "阶段待核"}</em>
-                  <small>
-                    {i
-                      ? "挑战者 · 独立响应 " +
-                        integer(row.independent_count) +
-                        " 只"
-                      : "主观察 · " +
-                        (row.selection === "retained"
-                          ? "同轮延续"
-                          : "今日首位待核")}
-                  </small>
-                  <small className="ml-signal">
-                    {rep ? "代表 " + rep.name : "代表股待核"}
-                    {risk && (
-                      <span>
-                        {" "}
-                        · {risk.name}
-                        {risk.cause}
-                      </span>
-                    )}
-                  </small>
-                </span>
-                <span className="desk-count">
-                  <strong>
-                    {integer(i ? row.net_count : row.independent_count)}
-                  </strong>{" "}
-                  只<small>{i ? "扣重后响应" : "独立响应"}</small>
-                </span>
-                <ChevronRight size={15} />
-              </button>
+              <Fragment key={i}>
+                <button
+                  type="button"
+                  onClick={() => show("focus", row.topic.key)}
+                  className="desk-direction"
+                >
+                  <span className="desk-symbol">
+                    <Icon size={18} />
+                  </span>
+                  <span className="desk-title">
+                    <strong>{row.topic.name}</strong>{" "}
+                    <em>{phases[row.phase] || "阶段待核"}</em>
+                    <small>
+                      {i
+                        ? "挑战者 · 独立响应 " +
+                          integer(row.independent_count) +
+                          " 只"
+                        : "主观察 · " +
+                          (row.selection === "retained"
+                            ? "同轮延续"
+                            : "今日首位待核")}
+                    </small>
+                    <small className="ml-signal">
+                      {rep ? "代表 " + rep.name : "代表股待核"}
+                      {risk && (
+                        <span>
+                          风险 {risk.name} {risk.cause}
+                        </span>
+                      )}
+                    </small>
+                  </span>
+                  <span className="desk-count">
+                    <strong>
+                      {integer(i ? row.net_count : row.independent_count)}
+                    </strong>{" "}
+                    只<small>{i ? "扣重后响应" : "独立响应"}</small>
+                  </span>
+                  <ChevronRight size={15} />
+                </button>
+                {(rep || risk) && (
+                  <div
+                    className="focus-stock-actions"
+                    role="group"
+                    aria-label={
+                      (i ? "挑战者" : "主观察") +
+                      " · " +
+                      row.topic.name +
+                      "原档看图"
+                    }
+                  >
+                    {rep &&
+                      chart(shared ? "代表及风险" : "代表", rep, rep.last_at)}
+                    {risk && !shared && chart("风险", risk, risk.at)}
+                  </div>
+                )}
+              </Fragment>
             );
           })}
         </div>
