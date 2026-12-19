@@ -27,7 +27,10 @@ const result = await build({
         if (id === entry)
           return 'export { StrengthView, Ranking, directionStockSelection } from "./IntradayObservation"; export {intradayChartSelection} from "../../components/intradayChartNavigation";';
         if (id === "\0direction-hooks")
-          return 'export * from "react"; export const useState = value => globalThis.directionFixture.state(value); export const useRef = value => ({current:value});';
+          return `export * from "react";
+            export const useState = value => globalThis.directionFixture.state(value);
+            export const useRef = value => globalThis.directionFixture.ref?.(value) ?? {current:value};
+            export const useLayoutEffect = (setup, deps) => globalThis.directionFixture.layout?.(setup, deps);`;
         if (id === "\0direction-api")
           return 'export const useApi = path => globalThis.directionFixture.read(path); export const usePageActive = () => true; export function post() { throw Error("unexpected write"); } export function requestKey() { throw Error("unexpected task"); }';
       },
@@ -260,6 +263,106 @@ const stockButton = () =>
     ranking,
     (el) => el.type === "button" && el.props.className === "stock-link",
   );
+// 驱动双表自身的按钮、滚动事件和尺寸监听。历史回执会在原列间补入收盘列。
+function checkLastColumn() {
+  const wrapper = first(
+    ranking,
+    (el) => el.props.className === "intraday-table-scroll",
+  );
+  const fixture = globalThis.directionFixture;
+  const originalObserver = globalThis.ResizeObserver;
+  let resize,
+    left = 0;
+  const viewport = {
+    clientWidth: 344,
+    scrollWidth: 864,
+    get scrollLeft() {
+      return left;
+    },
+    set scrollLeft(x) {
+      left = Math.min(x, this.scrollWidth - this.clientWidth);
+    },
+    scrollTo({ left }) {
+      this.scrollLeft = left;
+    },
+    querySelector() {
+      return {};
+    },
+  };
+  const start = cursor,
+    deps = [];
+  const mount = (props = wrapper.props) => {
+    cursor = start;
+    const effects = [];
+    let i = 0;
+    fixture.layout = (setup, next) => {
+      if (!deps[i] || next.some((key, j) => key !== deps[i][j]))
+        effects.push(setup);
+      deps[i++] = next;
+    };
+    const tree = wrapper.type(props);
+    const region = first(tree, (el) => el.props.role === "region");
+    region.props.ref.current = viewport;
+    for (const effect of effects) effect();
+    return {
+      tree,
+      scroll: () => region.props.onScroll?.({ currentTarget: viewport }),
+    };
+  };
+  try {
+    fixture.ref = (value) => fixture.state({ current: value })[0];
+    globalThis.ResizeObserver = class {
+      constructor(callback) {
+        resize = callback;
+      }
+      observe() {}
+      disconnect() {}
+    };
+    mount();
+    const { tree, scroll } = mount();
+    click(tree, "末列 →");
+    assert.equal(left, 520);
+    viewport.scrollTop = 71;
+    scroll();
+    viewport.scrollWidth += 94;
+    resize();
+    assert.equal(left, 614, "点击末列后补入同日收盘列，应保持末列完整可见");
+    assert.equal(viewport.scrollTop, 71);
+    viewport.scrollLeft = 301;
+    viewport.scrollWidth += 94;
+    resize();
+    assert.equal(left, 301, "横滚事件尚未派发时也不能把表格拖回末列");
+    click(tree, "末列 →");
+    const previousEnd = left;
+    viewport.scrollLeft = 301;
+    scroll();
+    viewport.scrollLeft = previousEnd;
+    scroll();
+    viewport.scrollWidth += 94;
+    resize();
+    assert.equal(left, previousEnd, "手动滚回旧末端也不重新开启跟随");
+    click(tree, "末列 →");
+    click(tree, "← 首列");
+    viewport.scrollWidth += 94;
+    resize();
+    assert.equal(left, 0);
+    let props = wrapper.props;
+    for (const change of [{ rowsKey: "下一页" }, { metrics: "history" }]) {
+      click(tree, "末列 →");
+      props = { ...props, ...change };
+      mount(props);
+      const position = left;
+      viewport.scrollWidth += 94;
+      resize();
+      assert.equal(left, position, "切页或切指标组后不沿用旧视图的末列意图");
+    }
+  } finally {
+    if (originalObserver) globalThis.ResizeObserver = originalObserver;
+    else delete globalThis.ResizeObserver;
+    delete fixture.ref;
+    delete fixture.layout;
+  }
+}
 try {
   let html = render();
   assert.match(html, /盘中涨跌幅/);
@@ -427,6 +530,8 @@ try {
       { ...nextScope, snapshotId: next.id, retainObservation: true },
     ]);
   }
+  checkLastColumn();
+  console.log("方向名单迟到补列、手动横滚和翻页切组回归通过");
 } finally {
   delete globalThis.directionFixture;
 }

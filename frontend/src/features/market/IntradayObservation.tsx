@@ -1568,11 +1568,23 @@ function DirectionTableScroll({
 }) {
   const viewport = useRef<HTMLDivElement>(null);
   const [overflow, setOverflow] = useState(false);
+  const requestedEnd = useRef<number | null>(null);
+  function showLastColumn() {
+    const node = viewport.current!;
+    node.scrollLeft = node.scrollWidth;
+    requestedEnd.current = node.scrollLeft;
+  }
   useLayoutEffect(() => {
     const node = viewport.current!;
     const measure = () => {
-      if (node.clientWidth)
-        setOverflow(node.scrollWidth > node.clientWidth + 1);
+      if (!node.clientWidth) return;
+      const maxLeft = node.scrollWidth - node.clientWidth;
+      setOverflow(maxLeft > 1);
+      // 历史回执可能补入收盘列。只跟随本视图主动点过且没有横向移开的末列。
+      if (requestedEnd.current === null) return;
+      if (maxLeft <= 1 || node.scrollLeft !== requestedEnd.current)
+        requestedEnd.current = null;
+      else if (maxLeft > node.scrollLeft + 1) showLastColumn();
     };
     measure();
     const observer = new ResizeObserver(measure);
@@ -1581,9 +1593,11 @@ function DirectionTableScroll({
     return () => observer.disconnect();
   }, []);
   useLayoutEffect(() => {
+    requestedEnd.current = null;
     viewport.current!.scrollTop = 0;
   }, [rowsKey]);
   useLayoutEffect(() => {
+    requestedEnd.current = null;
     viewport.current!.scrollLeft = 0;
   }, [metrics]);
   return (
@@ -1593,7 +1607,10 @@ function DirectionTableScroll({
           <button
             type="button"
             aria-label={label + "，回到首列"}
-            onClick={() => viewport.current?.scrollTo({ left: 0 })}
+            onClick={() => {
+              requestedEnd.current = null;
+              viewport.current!.scrollLeft = 0;
+            }}
           >
             ← 首列
           </button>
@@ -1601,10 +1618,7 @@ function DirectionTableScroll({
           <button
             type="button"
             aria-label={label + "，查看末列"}
-            onClick={() => {
-              const node = viewport.current!;
-              node.scrollTo({ left: node.scrollWidth });
-            }}
+            onClick={showLastColumn}
           >
             末列 →
           </button>
@@ -1613,6 +1627,10 @@ function DirectionTableScroll({
       <div
         ref={viewport}
         className={className}
+        onScroll={({ currentTarget }) => {
+          if (currentTarget.scrollLeft !== requestedEnd.current)
+            requestedEnd.current = null;
+        }}
         role="region"
         aria-label={label}
         tabIndex={0}
