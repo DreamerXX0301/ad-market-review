@@ -25,6 +25,46 @@
   font-size: var(--workbench-type-body, 12px);
   margin-top: 3px;
 }
+.data-configuration-access {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 14px;
+  min-width: 0;
+  padding: 10px var(--inset, 16px);
+  font-size: var(--label, var(--workbench-type-body, 12px));
+}
+.data-center .data-configuration-access {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+}
+.data-configuration-access > strong {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-weight: 600;
+}
+.data-configuration-access > p {
+  flex: 1 1 16rem;
+  min-width: 0;
+  margin: 0;
+  line-height: 1.6;
+  color: var(--dim, var(--subtle));
+  overflow-wrap: anywhere;
+  text-wrap: pretty;
+}
+.data-configuration-access > p > span {
+  white-space: nowrap;
+}
+.data-configuration-access > a.btn {
+  min-height: 36px;
+  text-decoration: none;
+}
+.data-configuration-access > a.btn:focus-visible {
+  outline: 2px solid var(--focus, var(--blue));
+  outline-offset: 3px;
+}
 .data-center .stats-grid {
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 1px;

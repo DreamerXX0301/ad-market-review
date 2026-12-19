@@ -1,3 +1,23 @@
+:root[data-layout="desk"] .ui-center .data-center-tools {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--gap);
+}
+:root[data-layout="desk"] .ui-center .data-center-tools > [data-desk-section] {
+  display: flex;
+  align-items: center;
+  flex: 2 1 max-content;
+}
+:root[data-layout="desk"]
+  .ui-center
+  .data-center-tools
+  .data-configuration-access {
+  flex: 1 1 30rem;
+}
+:root[data-layout="desk"] .ui-center .data-configuration-access > a.btn:hover {
+  border-color: var(--dim);
+  background: var(--hover);
+}
 :root[data-layout="desk"]
   .ui-center
   :is(.ui-job-body, .ui-plan, .ui-twoways, .timejump, .ui-step, .ui-result) {

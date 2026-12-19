@@ -12,6 +12,7 @@ import {
 import { useApi, type Row } from "../../lib/api";
 import { ErrorBox, Loading } from "../../components/UI";
 import { linkedTaskId, type DataCenterModel } from "../data/DataCenter";
+import { DataConfigurationAccess } from "../data/DataConfigurationAccess";
 import { useAutomaticSettings } from "../data/AutomaticReviewSettings";
 import { useIntradayPlan } from "../data/IntradayAutomationSettings";
 import { useDataCoverage } from "../data/CoveragePanel";
@@ -191,7 +192,10 @@ export default function DeskData({ model: m }: { model: DataCenterModel }) {
         />
       </Title>
       <div className="stack">
-        <Paths label="管理工具" items={navigation} open={open} />
+        <div className="data-center-tools">
+          <Paths label="管理工具" items={navigation} open={open} />
+          <DataConfigurationAccess />
+        </div>
         {m.result.error && (
           <ErrorBox message={m.result.error} retry={m.result.reload} />
         )}
