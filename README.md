@@ -25,9 +25,9 @@
 | -------------------------------------------------- | ---------------------------------------------------------- | ------------------------------------------------------ |
 | 在同一观察日查看指数、市场广度、行业题材和涨停梯队 | 个股与板块分别配置日 / 周 / 月规则，组合历史事件与今日条件 | 把候选加入跟踪或自选，复查触发事件、加入基准和后续涨幅 |
 
-> **当前源码是未发布的开发候选。** v0.2.0 基线（`21557b5`）使用 schema60。候选版本号仍为 `0.2.0`，数据库使用 schema61，尚未发行镜像。已有安装请先核对提交和数据库版本，在独立副本上验证升级与回滚。
+> **v0.2.0 镜像使用 schema61。** 同版本号的本地基线 `21557b5` 使用 schema60。已有安装请核对完整提交和数据库版本，在独立副本上验证升级与回滚。
 >
-> [未发布变更](CHANGELOG.md#未发布) · [界面导览](docs/界面导览.md) · [升级与回滚](docs/版本升级与回滚.md#未发布候选) · [Docker 部署](docs/Docker部署.md)
+> [版本变更](CHANGELOG.md#v020) · [界面导览](docs/界面导览.md) · [升级与回滚](docs/版本升级与回滚.md#schema61) · [Docker 部署](docs/Docker部署.md)
 
 新版复盘台支持速览与完整视图、交易时间轴和跨页核对。右上角的二维码图标可打开「联系作者」。完整自建版默认保留数据源管理，公开站点另有部署配置。
 
@@ -37,7 +37,7 @@
 
 ## 近期新增与改进
 
-在[开发候选](CHANGELOG.md#未发布)中，可从竞价的昨日梯队或行业题材查到冻结名单，在收盘复盘中对照手工归类与来源原文。个股研究可先看日线和完整周月线，再按六章核对报告。图表支持按交易日切换、沿名单翻股和核对趋势线依据。
+在[v0.2.0](CHANGELOG.md#v020) 中，可从竞价的昨日梯队或行业题材查到冻结名单，在收盘复盘中对照手工归类与来源原文。个股研究可先看日线和完整周月线，再按六章核对报告。图表支持按交易日切换、沿名单翻股和核对趋势线依据。
 
 「行情费用」中的[账号验证](docs/数据源与权限.md#行情费用与账号验证)默认关闭。开启只保存授权，手动验证才会请求个股和指数日 K 小样，可能计费。全市场同步仍使用扶摇，未切换到付费采集。
 
@@ -254,7 +254,7 @@ flowchart LR
 
 ## Docker 安装
 
-完整 Docker 版包含数据源配置、行情初始化与增量、自动采集计划和研究工作台。安装需要 Docker Engine 或 Docker Desktop，以及 Docker Compose。以下命令以 v0.1.30 为例。仅在确认该版已发布并核对 `release-image.json`、镜像摘要和源码标签后使用。已有安装请先看[升级与回滚](docs/版本升级与回滚.md)。
+完整 Docker 版包含数据源配置、行情初始化与增量、自动采集计划和研究工作台。安装需要 Docker Engine 或 Docker Desktop，以及 Docker Compose。以下命令以 v0.2.0 为例。仅在确认该版已发布并核对 `release-image.json`、镜像摘要和源码标签后使用。已有安装请先看[升级与回滚](docs/版本升级与回滚.md)。
 
 安装时只用匹配的已发布 Compose 附件或对应源码标签中的模板。当前工作树的 `deploy/docker-compose.yml` 面向开发目标，默认标签不能证明镜像可拉取。源码开发、镜像发布和实际部署相互独立。
 
@@ -266,18 +266,18 @@ cd ad-market-review
 
 test ! -e docker-compose.yml && test ! -L docker-compose.yml && \
   curl --fail --location --output docker-compose.yml \
-  'https://github.com/DreamerXX0301/ad-market-review/releases/download/v0.1.30/docker-compose.yml'
-docker pull ghcr.io/dreamerxx0301/ad-market-review:v0.1.30
+  'https://github.com/DreamerXX0301/ad-market-review/releases/download/v0.2.0/docker-compose.yml'
+docker pull ghcr.io/dreamerxx0301/ad-market-review:v0.2.0
 
 umask 077
 key_dir="$HOME/.local/share/ad-market-review-secrets"
 mkdir -p -m 700 "$key_dir"
 docker run --rm --user 0:0 --network none \
   --mount "type=bind,src=$key_dir,dst=/secrets" \
-  --entrypoint python ghcr.io/dreamerxx0301/ad-market-review:v0.1.30 \
+  --entrypoint python ghcr.io/dreamerxx0301/ad-market-review:v0.2.0 \
   /app/deploy/create_secret.py /secrets/master.key
 export SHIXU_MASTER_KEY_FILE="$key_dir/master.key"
-export SHIXU_IMAGE_REF=ghcr.io/dreamerxx0301/ad-market-review:v0.1.30
+export SHIXU_IMAGE_REF=ghcr.io/dreamerxx0301/ad-market-review:v0.2.0
 export SHIXU_HTTP_PORT=8788
 
 docker compose -p ad-market-review -f docker-compose.yml pull
