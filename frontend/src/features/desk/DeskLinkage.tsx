@@ -29,6 +29,7 @@ import {
 import type { CloseStocks } from "../market/ReviewStock";
 import { stageLabel } from "./navigation";
 import { Change } from "./Prototype";
+import ThemeStock from "./DeskThemeStock";
 import OrderHead from "./OrderHead";
 import { orderRows, type TableOrder } from "./tableOrder";
 import {
@@ -154,17 +155,19 @@ export function DeskTracks(props: Selected) {
             {ordered.map((row) => (
               <tr key={row.instrument_id}>
                 <th scope="row">
-                  <button
-                    type="button"
-                    className="track-name"
-                    title={row.instrument_id + " · 打开本档证据"}
-                    onClick={() => read(row, end)}
-                  >
-                    {row.name}
-                    <span className="mono trk-more">
-                      {row.instrument_id.split(".")[0]}
-                    </span>
-                  </button>
+                  <ThemeStock stock={row} at={points[end]}>
+                    <button
+                      type="button"
+                      className="track-name"
+                      title={row.instrument_id + " · 打开本档证据"}
+                      onClick={() => read(row, end)}
+                    >
+                      {row.name}
+                      <span className="mono trk-more">
+                        {row.instrument_id.split(".")[0]}
+                      </span>
+                    </button>
+                  </ThemeStock>
                 </th>
                 {row.cells.map((v, i) => {
                   const p = points[i],
@@ -234,7 +237,10 @@ export function DeskTracks(props: Selected) {
         <div className="rel-key trk-risk-meta">
           {weaker.map((x) => (
             <span key={x.instrument_id}>
-              {x.name} {x.state === "limit_down" && "跌停 "}
+              <ThemeStock stock={x} at={points[end]}>
+                {x.name}
+              </ThemeStock>{" "}
+              {x.state === "limit_down" && "跌停 "}
               <Change value={x.change_pct} />
             </span>
           ))}
@@ -288,42 +294,48 @@ function Reading(props: Selected) {
   const missing = expected.filter((k) => !order?.slots.includes(k));
   const left = order || follow,
     right = change || next || risk || support || low;
-  const name = (
-    s: Member,
-    at: Point | undefined = point,
-    facts?: Proof["facts"],
-  ) => {
-    const target = at || point;
+  const name = (s: Member, at: Point | undefined, facts?: Proof["facts"]) => {
     return (
-      <button
-        type="button"
-        className="link ink"
-        title={s.instrument_id + " · 查看证据"}
-        onClick={() =>
-          inspect({
-            stock: s,
-            at: target,
-            cell: s,
-            quoteAt: point,
-            quote:
-              feedback(props, s.instrument_id) ||
-              (target === point
-                ? { state: "limit_up", change_pct: null, board_count: s.height }
-                : undefined),
-            facts,
-            explanation: "分支和板高取自上方证据日期，反馈单独按所选档位核对。",
-            returnLabel: "返回个股联动",
-          })
-        }
-      >
-        {s.name}
-        <ArrowUpRight size={12} />
-      </button>
+      <ThemeStock stock={s} at={at}>
+        {at ? (
+          <button
+            type="button"
+            className="link ink"
+            title={s.instrument_id + " · 查看证据"}
+            onClick={() =>
+              inspect({
+                stock: s,
+                at,
+                cell: s,
+                quoteAt: point,
+                quote:
+                  feedback(props, s.instrument_id) ||
+                  (at === point
+                    ? {
+                        state: "limit_up",
+                        change_pct: null,
+                        board_count: s.height,
+                      }
+                    : undefined),
+                facts,
+                explanation:
+                  "分支和板高取自上方证据日期，反馈单独按所选档位核对。",
+                returnLabel: "返回个股联动",
+              })
+            }
+          >
+            {s.name}
+            <ArrowUpRight size={12} />
+          </button>
+        ) : (
+          s.name
+        )}
+      </ThemeStock>
     );
   };
   const tiny = (
     s: Member,
-    at = point,
+    at: Point | undefined,
     extra?: ReactNode,
     facts?: Proof["facts"],
   ) => (
@@ -507,7 +519,7 @@ function Reading(props: Selected) {
                     "，今天" + stage + "晋级 " + follow.same_advanced + " 只"}
                   。昨天比高标更早出现 {follow.before} 只。
                 </p>
-                {list(follow.examples, follow.promoted, (m) => tiny(m))}
+                {list(follow.examples, follow.promoted, (m) => tiny(m, point))}
               </Pane>
             )}
           </div>
@@ -555,7 +567,7 @@ function Reading(props: Selected) {
                       <small>{live ? "本档暂封" : "本档收盘"}</small>
                       <div className="wrap">
                         {change.high
-                          ? name(change.high)
+                          ? name(change.high, point)
                           : change.now.top_count > 1 &&
                             change.now.top_count + " 只并列"}
                         <b>
@@ -628,7 +640,7 @@ function Reading(props: Selected) {
                     其他分支 <b>{support.total - support.same_branch}</b>
                   </span>
                 </div>
-                {list(support.examples, support.total, (m) => tiny(m))}
+                {list(support.examples, support.total, (m) => tiny(m, point))}
                 <small className="meta">
                   只计与高标一起从昨日晋级的低板。同步走强不能证明推动关系。
                 </small>

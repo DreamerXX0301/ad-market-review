@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { createElement } from "react";
+import { Children, createElement, isValidElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { build } from "vite";
 
@@ -23,6 +23,11 @@ const bundle = await build({
             'export { default as Payoff } from "./DeskPayoff"',
             'export { default as Renewal } from "./DeskRenewal"',
             'export { DeskTracks } from "./DeskLinkage"',
+            'export { default as Branches } from "./DeskBranches"',
+            'export { EvidenceWindow } from "./DeskEvolution"',
+            'export { default as Proof } from "./DeskHistoryStock"',
+            'export { default as ThemeStock } from "./DeskThemeStock"',
+            'export { DeskSessionContext } from "./DeskSession"',
             'export { readThemeTarget } from "../market/reviewNavigation"',
           ].join("\n");
       },
@@ -654,4 +659,275 @@ test("轨迹股票、逐档板高均可排序，未封、题外和待核分别�
   assert.equal((html.match(/aria-sort="none"/g) || []).length, 6);
   assert.match(text(html), /未封.*题外.*待核.*暂首板/);
   assert.match(html, /2026-03-06 10:30 板高/);
+});
+
+// Real desk components and shared chart guards. No reads or drawer needed.
+const stockAt = (n) => ({
+  ...stock("60010" + n + ".SH", 1),
+  name: "样例" + n,
+  reason: "当档原因" + n,
+});
+function inSession(view, props, published = dates) {
+  return renderToStaticMarkup(
+    createElement(
+      desk.DeskSessionContext.Provider,
+      { value: { dates: published } },
+      createElement(view, props),
+    ),
+  );
+}
+
+test("分支、前三外原因和前排的股名与 K 线共用各自收盘组，身份缺失不混入翻股", () => {
+  const opened = [],
+    buttons = [];
+  const more = stockAt(4);
+  const branch = {
+    key: "test-branch",
+    name: "合成分支",
+    first: 5,
+    second: 0,
+    high: 0,
+    sealed: 5,
+    stocks: [1, 2, 3].map(stockAt),
+    more_stocks: [more, { ...stockAt(5), instrument_id: "" }],
+  };
+  const dropped = [
+    { ...stockAt(6), prior_height: 3, state: "unknown" },
+    { ...stockAt(7), prior_height: 2, state: "normal" },
+  ];
+  const item = {
+    key,
+    name: "合成题材",
+    prior: 3,
+    sealed: 5,
+    branches: [branch],
+    dropped,
+    evidence: ["仅看原档"],
+  };
+  function collect(nodes) {
+    Children.forEach(nodes, (node) => {
+      if (!isValidElement(node)) return;
+      if (node.type === "button" && node.props["aria-label"])
+        buttons.push(node.props);
+      collect(node.props.children);
+    });
+  }
+  function Probe() {
+    const tree = desk.Branches({
+      data: {
+        state: "available",
+        point: last,
+        previous: second,
+        items: [item],
+      },
+      onBrowseClose: (id, nav) => opened.push({ id, ...nav }),
+    });
+    collect(tree);
+    return tree;
+  }
+  const html = inSession(Probe);
+  assert.match(
+    text(html),
+    /前排收盘反馈.*状态待核.*未封.*统计范围与涨停原因.*样例4.*K 线.*当档原因4.*当档原因5/,
+  );
+  const actions = (n) =>
+    buttons.filter((b) => b["aria-label"].includes("样例" + n));
+  assert.equal(actions(4).length, 4);
+  assert.equal(actions(5).length, 0);
+  assert.equal(actions(6).length, 2);
+  for (const b of [...actions(4), ...actions(6)])
+    b.onClick({ currentTarget: { focus() {} } });
+  assert.deepEqual(
+    opened.map((x) => x.entry),
+    ["profile", "chart", "profile", "chart", "profile", "chart"],
+  );
+  for (const row of opened) {
+    assert.equal(row.asOf, last.date);
+    assert.equal(row.maxChartDate, last.date);
+    const members =
+      row.id === more.instrument_id ? [...branch.stocks, more] : dropped;
+    assert.deepEqual(
+      row.items.map((m) => m.id),
+      members.map((m) => m.instrument_id),
+    );
+  }
+  assert.deepEqual(opened[1], opened[3]);
+  assert.equal(opened[1].id, more.instrument_id);
+  assert.equal(opened[5].id, dropped[0].instrument_id);
+  assert.notEqual(opened[1].scopeKey, opened[5].scopeKey);
+});
+
+test("跨日样例区分可核正例、未知和已核零，例股与原因均保留资料及同档看图", () => {
+  const m = { ...stockAt(2), height: 4 };
+  const day = {
+    ...before,
+    high: 1,
+    second: 1,
+    first: 3,
+    highest: 4,
+    leaders: [m],
+    top_count: 1,
+    branches: [{ name: "甲", sealed: 5, prior: null, promoted: null }],
+    promoted: null,
+    promotion_min: 1,
+    promotions: [m],
+    example: m,
+  };
+  const previous = {
+    ...day,
+    highest: 3,
+    leaders: [{ ...m, height: 3 }],
+    promotion_min: null,
+    promotions: [],
+    example: null,
+  };
+  const item = {
+    key,
+    name: "合成题材",
+    days: [previous, day],
+    anchors: [],
+    anchor_count: 0,
+  };
+  const history = { points: [second, last], items: [item] };
+  const html = inSession(desk.EvidenceWindow, { item, history });
+  assert.match(
+    text(html),
+    /分支证据.*没有可比值.*完整晋级数待核.*最高板样例.*样例2.*K 线.*已核正例.*样例2.*K 线.*原因样例.*样例2.*K 线.*当档原因2/,
+  );
+  assert.equal((html.match(/查看03-06 收盘证据/g) || []).length, 4);
+  assert.match(text(html), /已核正例 · 同支晋级 至少 1 只 · 列出 1 只/);
+  assert.doesNotMatch(text(html), /已核正例 · 同支晋级 1 \/ 1/);
+  const zero = {
+    ...day,
+    promoted: 0,
+    promotion_min: null,
+    promotions: [],
+    branches: [{ name: "甲", sealed: 5, prior: 5, promoted: 0 }],
+  };
+  const known = text(
+    inSession(desk.EvidenceWindow, {
+      item: {
+        ...item,
+        days: [{ ...previous, leaders: [{ ...stockAt(3), height: 3 }] }, zero],
+      },
+      history,
+    }),
+  );
+  assert.match(known, /同支晋级 0 只/);
+  assert.doesNotMatch(known, /已核正例|完整晋级数待核/);
+});
+
+test("资料卡分开证据日与反馈档，不重复添加回放自带的完整 K 线", () => {
+  const live = { ...point(6, "1030"), snapshot_id: "intraday_test" };
+  const stock = stockAt(1);
+  const proof = {
+    at: second,
+    stock,
+    quoteAt: live,
+    quote: { state: "unknown", reason: "当档冲突", change_pct: 10 },
+  };
+  const html = inSession(desk.Proof, { proof, title: "合成反馈" });
+  assert.match(
+    text(html),
+    /状态待核.*当档冲突.*证据日.*03-05 收盘.*完整 K 线.*反馈日.*03-06 10:30.*回放.*完整 K 线/,
+  );
+  assert.equal((text(html).match(/完整 K 线/g) || []).length, 2);
+  assert.doesNotMatch(text(html), /另看.*收盘资料/);
+  const single = inSession(desk.Proof, {
+    proof: { stock, at: last, asReplay: true, closeDetail: true },
+  });
+  assert.equal((text(single).match(/完整 K 线/g) || []).length, 1);
+  assert.match(text(single), /查看收盘 K 线.*另看 2026-03-06 收盘资料/);
+  for (const [at, id, published] of [
+    [undefined, stock.instrument_id, dates],
+    [last, "000001.SH", dates],
+    [live, "", dates],
+    [last, stock.instrument_id, [second.date]],
+    [live, stock.instrument_id, [last.date]],
+    [{ ...live, snapshot_id: "noon_wrong" }, stock.instrument_id, dates],
+  ]) {
+    const blocked = inSession(
+      desk.ThemeStock,
+      { at, stock: { ...stock, instrument_id: id }, children: stock.name },
+      published,
+    );
+    assert.doesNotMatch(blocked, /<button/);
+    assert.match(text(blocked).trim(), /^样例1 \S+/);
+  }
+});
+
+test("报价样例看反馈档，先跌股看先跌日，原高标的首板日与同支样例的末档分开", () => {
+  const end = { ...point(6, "1030"), snapshot_id: "intraday_sample" };
+  const frames = [...points.slice(0, -1), end];
+  const high = { ...stockAt(1), height: 4 };
+  const sample = {
+    ...stockAt(2),
+    start_pct: 2,
+    previous_pct: -6,
+    quote: { state: "normal", change_pct: -6, board_count: null },
+  };
+  const data = {
+    ...payoff,
+    point: end,
+    current: null,
+    carry: {
+      ...score(1, 0, 1),
+      date: base.date,
+      held: 1,
+      source: { ...high, previous_pct: -6 },
+      examples: [sample],
+    },
+  };
+  const item = {
+    ...subject,
+    days: [{}, { ...before, top_count: 1, leaders: [high] }, {}, before, {}],
+    payoff: data,
+  };
+  assert.equal(desk.dayPayoff(item, frames), data);
+  const prices = inSession(desk.Payoff, {
+    item,
+    points: frames,
+    data,
+    reveal: true,
+  });
+  assert.match(prices, /K 线 · 样例1 · 2026-03-04 收盘/);
+  assert.match(prices, /K 线 · 样例2 · 2026-03-06 10:30/);
+  assert.doesNotMatch(prices, /K 线 · 样例1 · 2026-03-06/);
+  const starts = {
+    ...batch,
+    start_feedback: {
+      ...batch.start_feedback,
+      single_pct: 3.25,
+      high: { valid: 1, down: 0, deep: 0 },
+    },
+    lanes: [
+      {
+        ...batch.lanes[0],
+        examples: [3, 2, 1].map((height) => ({
+          ...stockAt(height + 1),
+          height,
+          change_pct: 10,
+        })),
+      },
+    ],
+  };
+  const grouped = { ...renewal, point: end, events: [starts] };
+  const cohort = {
+    ...renewed,
+    days: [{}, item.days[1], ...renewed.days.slice(2)],
+    renewal: grouped,
+  };
+  assert.equal(desk.dayRenewal(cohort, frames), grouped);
+  const lanes = inSession(desk.Renewal, {
+    item: cohort,
+    data: grouped,
+    points: frames,
+    reveal: true,
+  });
+  assert.match(lanes, /K 线 · 样例1 · 2026-03-04 收盘/);
+  assert.equal(
+    (lanes.match(/K 线 · 样例[234] · 2026-03-06 10:30/g) || []).length,
+    3,
+  );
+  assert.match(text(lanes), /同支连续晋级暂计 0 只.*3\.25%/);
 });
