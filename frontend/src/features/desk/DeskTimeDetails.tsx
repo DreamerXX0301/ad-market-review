@@ -15,6 +15,7 @@ import { directionReadings } from "./slotBoardData";
 import { Change, DataRows, DialogFoot, FindInput, Note } from "./Prototype";
 import RelatedTags from "./RelatedTags";
 import ReplayLink from "./DeskReplay";
+import { slotStockPoint } from "./DeskStockEntry";
 import { Brief } from "./DeskTimeBrief";
 import { RotationTable } from "./DeskTimeRotation";
 import TimeLists from "./DeskTimeLists";
@@ -354,7 +355,11 @@ function ObservationSheet(props: Props) {
     );
   const stock = detail?.row;
   const at = detail?.point;
-  const own = at?.id === snapshot?.id && at?.slot === slot;
+  const replay = stock && at ? slotStockPoint(at, stock) : null;
+  const own =
+    replay?.date === date &&
+    replay.slot === slot &&
+    replay.snapshot_id === snapshot?.id;
   return (
     <>
       <Modal
@@ -482,17 +487,14 @@ function ObservationSheet(props: Props) {
               )}
             </div>
             <DialogFoot close={() => inspect(null)} label={"返回" + label}>
-              {at.id && (
+              {replay ? (
                 <ReplayLink
-                  point={{
-                    date,
-                    slot: at.slot,
-                    snapshot_id: at.id,
-                    observed_at: at.collected_end_at,
-                  }}
+                  point={replay}
                   id={stock.instrument_id}
                   name={stock.name || stock.instrument_id}
                 />
+              ) : (
+                <small className="meta">原档待核，暂不能查看 K 线。</small>
               )}
               {own && canClose && onStock && (
                 <button

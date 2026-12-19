@@ -9,6 +9,7 @@ import { FocusMembership } from "../market/ReviewFocus";
 import { isCalendarDate } from "../../components/marketDate";
 import { Change, Head, Note } from "./Prototype";
 import ReplayLink from "./DeskReplay";
+import { ownFrame } from "./timeEvidence";
 import type { CycleTools } from "./DeskCycle";
 import { boardName, boardCount, boardWindow, type pulseAt } from "./pulseData";
 import { stageHref, stageLabel, stages, type Stage } from "./navigation";
@@ -103,16 +104,7 @@ function KeyChanges({
             const rows: Row[] =
               count !== "—" && Array.isArray(group.items)
                 ? group.items
-                    .filter((r: Row) => {
-                      const q = r?.quote_context;
-                      return (
-                        r?.instrument_id &&
-                        (!q ||
-                          (q.snapshot_id === s.id &&
-                            q.date === date &&
-                            q.slot === slot))
-                      );
-                    })
+                    .filter((r: Row) => r?.instrument_id && ownFrame(r, s))
                     .slice(0, Math.min(group.count, 3))
                 : [];
             return (
@@ -131,6 +123,7 @@ function KeyChanges({
                           slot,
                           snapshot_id: s.id,
                           observed_at: s.collected_end_at,
+                          available_at: s.available_at,
                         }}
                       />
                       {key === "new_sealed" &&

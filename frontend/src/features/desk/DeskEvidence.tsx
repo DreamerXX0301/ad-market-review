@@ -1,6 +1,6 @@
 /** Selected-point evidence sheets. A missing summary never implies an empty archive. */
 import { useState } from "react";
-import { ArrowUpRight, ChevronRight } from "lucide-react";
+import { ChevronRight } from "lucide-react";
 import { useApi } from "../../lib/api";
 import { integer, num } from "../../lib/format";
 import { makeFuzzyMatcher } from "../../lib/fuzzySearch";
@@ -16,6 +16,7 @@ import { phases, samePoint, within, type At } from "./mainlineEvidence";
 import { Change, DataRows, FindInput, Fold, Note, Seg } from "./Prototype";
 import { stageLabel } from "./navigation";
 import DeskRound from "./DeskRound";
+import { EvidenceStock } from "./DeskStockEntry";
 import {
   archiveMatches,
   coverageText,
@@ -254,19 +255,12 @@ export function CycleArchive({
                             ? "日内回看"
                             : "历史负反馈"}{" "}
                         · {stamp(x.at, point)}　
-                        <button
-                          type="button"
-                          className="link ink"
-                          onClick={() =>
-                            inspect(
-                              x.instrument_id,
-                              data.slot_stocks?.[x.instrument_id],
-                            )
-                          }
-                        >
-                          {x.name}
-                          <ArrowUpRight size={13} />
-                        </button>{" "}
+                        <EvidenceStock
+                          stock={x}
+                          at={x.at}
+                          selectedSlot={point.slot}
+                          inspect={(id) => inspect(id, data.slot_stocks?.[id])}
+                        />{" "}
                         {x.cause}
                       </span>
                       <span>

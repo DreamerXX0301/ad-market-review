@@ -1,11 +1,11 @@
 /** 35-cycle — a cycle belongs to one validated day, slot and snapshot. */
 import { useThemeRoute, type ThemeTarget } from "./useThemeRoute";
 import ReplayLink from "./DeskReplay";
+import { EvidenceStock } from "./DeskStockEntry";
 import { useState, type ReactNode } from "react";
 import {
   ArrowRight,
   ArrowRightLeft,
-  ArrowUpRight,
   BookOpen,
   CalendarRange,
   ChevronRight,
@@ -153,22 +153,6 @@ export function CycleColumn({
     row.core_change_at && when(row.core_change_at, point.date) + " 跟踪股更替",
     row.repair_at && when(row.repair_at, point.date) + " 方向修复",
   ].filter(Boolean);
-  const stock = (id: string, name: string) =>
-    inspect ? (
-      <button
-        type="button"
-        className="link ink"
-        title={
-          id + (point.slot === "close" ? " · 查看收盘资料" : " · 查看所选档")
-        }
-        onClick={() => inspect(id)}
-      >
-        {name}
-        <ArrowUpRight size={13} />
-      </button>
-    ) : (
-      name
-    );
   return (
     <article className={"ec-card " + side}>
       <div className="spread">
@@ -223,7 +207,12 @@ export function CycleColumn({
         {currentRoles(row, point).map((r) => (
           <div className="ec-line" key={r.instrument_id}>
             <div className="wrap">
-              {stock(r.instrument_id, r.name)}
+              <EvidenceStock
+                stock={r}
+                at={point}
+                selectedSlot={point.slot}
+                inspect={inspect}
+              />
               <small className="ec-role">
                 {r.replacement_at
                   ? "接替跟踪"
@@ -258,7 +247,14 @@ export function CycleColumn({
         <div className="ec-line" key={r.instrument_id + r.at.snapshot_id}>
           <span className="meta">
             {samePoint(r.at, point) ? "本档" : "日内回看"} ·{" "}
-            {when(r.at, point.date)} {stock(r.instrument_id, r.name)} {r.cause}
+            {when(r.at, point.date)}{" "}
+            <EvidenceStock
+              stock={r}
+              at={r.at}
+              selectedSlot={point.slot}
+              inspect={inspect}
+            />{" "}
+            {r.cause}
           </span>
           <FrameBadge
             closing={point.slot === "close"}

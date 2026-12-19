@@ -1,0 +1,94 @@
+/* 关图重显上层弹窗时，保留打开前的滚动位置。 */
+:root[data-layout="desk"]
+  .modal-body:is([data-ui-page="round"], .desk-cycle-compare) {
+  overflow-anchor: none;
+}
+
+/* 事件与宽表切换时，底栏留在滚动区外，避免覆盖名单。 */
+:root[data-layout="desk"]
+  .modal.wide[role="dialog"]
+  > .ui-view.dr-round-footer {
+  position: static;
+  flex: none;
+  > .ui-actions {
+    position: static;
+    margin: 0;
+    padding: 14px 16px;
+    box-shadow: none;
+  }
+}
+
+:root[data-layout="desk"] .ui-view {
+  .desk-stock-entry {
+    display: inline-flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 2px 6px;
+    max-width: 100%;
+    vertical-align: middle;
+  }
+  .ec-rows .ec-line > .wrap {
+    min-width: 0;
+    flex: 1 1 120px;
+  }
+  .de-stocks .de-event-label,
+  .de-stocks .de-when {
+    min-width: max-content;
+  }
+  .ml-round-name .ml-entry-time {
+    display: none;
+  }
+  .ml-affiliations .ml-entry-time {
+    display: block;
+  }
+  .tablebox:is(
+    .ml-members,
+    .ml-affiliations,
+    .ml-originals,
+    .de-stocks,
+    .time-stock-table
+  ),
+  .slot-members > .tablebox {
+    container: desk-stock-list / inline-size;
+  }
+  @container desk-stock-list (max-width: 580px) {
+    .tablebox:is(.ml-members, .ml-affiliations, .ml-originals)
+      > table
+      > thead
+      > tr
+      > th:first-child {
+      width: 156px;
+    }
+    .ml-round-name {
+      width: 132px;
+      white-space: normal;
+    }
+    .ml-round-name .link {
+      max-width: 6em;
+      white-space: normal;
+      overflow-wrap: anywhere;
+      text-align: start;
+    }
+    .ml-round-name .ml-entry-time {
+      display: block;
+      white-space: nowrap;
+    }
+  }
+  /* 紧凑股名约 156px，冻结归属列至少 338px，放不下时首列随表滚动。 */
+  @container desk-stock-list (max-width: 500px) {
+    .table-pinned > table > :is(thead, tbody) > tr > :first-child {
+      left: auto;
+    }
+  }
+}
+
+@container (min-width: 640px) {
+  :root[data-layout="desk"]
+    .seal-grid
+    article:only-child
+    > .seal-line
+    > .desk-stock-entry {
+    grid-area: 1 / 1;
+    justify-self: start;
+  }
+}

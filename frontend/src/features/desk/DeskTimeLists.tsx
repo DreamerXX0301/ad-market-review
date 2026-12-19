@@ -1,5 +1,4 @@
 import { useMemo, useState, type ReactNode } from "react";
-import { ArrowUpRight } from "lucide-react";
 import type { Row } from "../../lib/api";
 import { integer, num, compactQuantity } from "../../lib/format";
 import { noonRows } from "../market/noonPresentation";
@@ -15,6 +14,7 @@ import {
 import { BreadthBar, Change, DataRows, FindInput, Note } from "./Prototype";
 import RelatedTags from "./RelatedTags";
 import DeskSealBoard from "./DeskSealBoard";
+import { SlotStockName } from "./DeskStockEntry";
 
 type Group = {
   key: string;
@@ -294,13 +294,7 @@ function StockTable({
       sortBy={[(r) => r.name || r.instrument_id, ...columns.map((c) => c[2])]}
       rowKey={(r, i) => r.instrument_id + "/" + i}
       cells={(r) => [
-        <button type="button" className="s-name" onClick={() => inspect(r)}>
-          <b>
-            {r.name || r.instrument_id}
-            <ArrowUpRight size={13} aria-hidden />
-          </b>
-          <small>{r.instrument_id}</small>
-        </button>,
+        <SlotStockName snapshot={s} row={r} inspect={inspect} />,
         ...columns.map((c) => c[1](r)),
       ]}
       empty={
