@@ -20,10 +20,20 @@ import { ErrorBox, Loading } from "../../components/UI";
 import { StockName } from "./DeskList";
 import type { OpenStock } from "./DeskRanks";
 
-type Props = { data: Row; date: string; onStock: OpenStock };
+type Props = {
+  data: Row;
+  date: string;
+  onStock: OpenStock;
+  StockCell?: typeof StockName;
+};
 const level = (height: number | null) =>
   height == null ? "待核" : height === 1 ? "首板" : height + " 板";
-export function CloseFeedback({ date, data, onStock }: Props) {
+export function CloseFeedback({
+  date,
+  data,
+  onStock,
+  StockCell = StockName,
+}: Props) {
   const snapshot = data.snapshot_id;
   const multi = boundFeedback(data.feedback, date, snapshot),
     first = boundFeedback(data.first_board_feedback, date, snapshot);
@@ -112,7 +122,7 @@ export function CloseFeedback({ date, data, onStock }: Props) {
         size={20}
         rowKey={(r) => r.instrument_id}
         cells={(r, _, ordered) => [
-          <StockName
+          <StockCell
             row={r}
             rows={ordered}
             onStock={onStock}
@@ -224,6 +234,7 @@ export function CloseFive({
   date,
   data,
   onStock,
+  StockCell = StockName,
   which,
   set,
 }: { which: "broken" | "seal"; set: (v: "broken" | "seal") => void } & Props) {
@@ -297,7 +308,7 @@ export function CloseFive({
         rows={sample}
         rowKey={(r) => r.instrument_id}
         cells={(r, _, ordered) => [
-          <StockName
+          <StockCell
             row={r}
             rows={ordered}
             label={label}
