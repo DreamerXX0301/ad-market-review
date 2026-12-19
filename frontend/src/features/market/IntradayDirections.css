@@ -1,0 +1,400 @@
+/* 只限定方向档案的双表，不改变其他榜单或弹窗的滚动与选中态。 */
+.intraday-direction-evidence {
+  --direction-stock-width: 176px;
+  --direction-inset: 12px;
+}
+.intraday-direction-evidence .intraday-direction-switch {
+  display: none;
+}
+.intraday-direction-evidence
+  :is(
+    .intraday-direction-list,
+    .intraday-direction-detail,
+    .intraday-stock-ranking
+  ) {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+.intraday-direction-evidence .intraday-stock-ranking {
+  container: direction-stocks / inline-size;
+}
+.intraday-direction-evidence
+  :is(.intraday-stock-ranking, .intraday-table-scroll) {
+  flex: 1 1 auto;
+}
+.intraday-direction-evidence .intraday-table-scroll {
+  min-height: 132px;
+  height: auto;
+  max-height: min(64vh, 600px);
+  overflow: auto;
+  overscroll-behavior: contain;
+  scroll-padding: 52px 0 4px var(--direction-stock-width);
+  scrollbar-gutter: auto;
+}
+.intraday-direction-evidence .intraday-board-scroll {
+  scroll-padding-left: 126px;
+}
+/* 固定名称已经可见，键盘选股时无需为它再让出一列。 */
+.intraday-direction-evidence
+  .intraday-table-scroll:has(th:nth-child(2):focus-within) {
+  scroll-padding-left: 0;
+}
+.intraday-direction-evidence .intraday-table-scroll:focus-visible {
+  outline: 2px solid var(--blue);
+  outline-offset: -2px;
+}
+.intraday-direction-evidence .intraday-direction-list .panel-head,
+.intraday-direction-evidence .intraday-detail-heading {
+  padding: 10px var(--direction-inset) 6px;
+}
+.intraday-direction-evidence .intraday-detail-heading > div {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px 10px;
+  min-width: 0;
+}
+.intraday-direction-evidence .intraday-detail-heading h2 {
+  margin: 0;
+  overflow-wrap: anywhere;
+  font-size: 17px;
+}
+.intraday-direction-evidence .intraday-detail-heading .btn {
+  flex: none;
+}
+.intraday-direction-evidence
+  :is(
+    .intraday-board-toolbar,
+    .intraday-detail-tabs,
+    .intraday-stock-toolbar,
+    .intraday-direction-metrics,
+    .intraday-detail-facts,
+    .intraday-stock-note,
+    .intraday-direction-history-dates,
+    .intraday-scope,
+    .intraday-discovery-filters
+  ) {
+  padding: 0 var(--direction-inset) 6px;
+}
+.intraday-direction-evidence
+  .intraday-scope:not(.intraday-direction-history-evidence),
+.intraday-direction-evidence .intraday-history-note {
+  padding-top: 6px;
+}
+.intraday-direction-evidence .intraday-filters {
+  align-items: center;
+  gap: 3px;
+}
+.intraday-direction-evidence .intraday-filters .btn {
+  padding: 4px 7px;
+}
+.intraday-direction-label,
+.intraday-direction-count,
+.intraday-direction-sort {
+  font-size: var(--workbench-type-caption, 12px);
+  color: var(--muted);
+  white-space: nowrap;
+}
+.intraday-direction-label {
+  margin-inline-end: 4px;
+}
+.intraday-direction-sort {
+  margin-inline-start: auto;
+  color: var(--blue);
+}
+.intraday-direction-evidence .intraday-detail-facts {
+  gap: 2px 10px;
+}
+.intraday-direction-evidence .intraday-stock-note {
+  line-height: 1.45;
+}
+.intraday-direction-evidence .intraday-pagination {
+  flex: none;
+  gap: 4px 10px;
+  padding: 6px var(--direction-inset);
+  min-height: 40px;
+}
+.intraday-direction-evidence .intraday-ranking-empty {
+  height: 75px;
+}
+.intraday-direction-scroll-tools {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 4px;
+  padding: 2px var(--direction-inset);
+  font-size: var(--workbench-type-caption, 12px);
+  color: var(--muted);
+  border-top: 1px solid var(--border-soft);
+}
+.intraday-direction-scroll-tools button {
+  flex: none;
+  border: 0;
+  background: transparent;
+  color: var(--blue);
+  padding: 4px 0;
+  font: inherit;
+}
+
+/* 名称与本档主要指标先读完。历史列在小面板内随方向名换行。 */
+:root
+  .intraday-direction-evidence
+  .intraday-direction-list
+  .intraday-board-scroll
+  .intraday-board-table {
+  table-layout: fixed;
+  min-width: 0;
+}
+:root
+  .intraday-direction-evidence
+  .intraday-direction-list
+  .intraday-board-scroll
+  table
+  :is(th, td):nth-child(-n + 3) {
+  min-width: 0;
+  white-space: normal;
+  word-break: normal;
+}
+.intraday-direction-evidence .intraday-board-table thead th:nth-child(1) {
+  width: 46px;
+}
+.intraday-direction-evidence .intraday-board-table thead th:nth-child(3) {
+  width: 103px;
+}
+.intraday-direction-evidence .intraday-board-table thead th:nth-child(4) {
+  width: 88px;
+}
+.intraday-direction-evidence .intraday-board-table thead th:nth-child(5) {
+  width: 79px;
+}
+.intraday-direction-evidence .intraday-board-table thead th:nth-child(6) {
+  width: 78px;
+}
+.intraday-direction-evidence .intraday-board-table thead th:nth-child(7) {
+  width: 86px;
+}
+.intraday-direction-evidence .intraday-board-table thead th:nth-child(8) {
+  width: 56px;
+}
+.intraday-direction-evidence .intraday-ranking table {
+  border-collapse: separate;
+  border-spacing: 0;
+}
+.intraday-direction-evidence .intraday-ranking table :is(td, th) {
+  padding: 5px;
+  line-height: 1.45;
+  font-size: var(--workbench-type-label, 12px);
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.intraday-direction-evidence .intraday-ranking table thead th {
+  height: 35px;
+  padding-inline: 3px;
+  background: var(--surface2);
+  border-block: 1px solid var(--border-soft);
+  vertical-align: middle;
+}
+.intraday-direction-evidence .market-table-heading,
+.intraday-direction-evidence .market-sort-heading {
+  max-width: 100%;
+  gap: 2px;
+  white-space: normal;
+  text-align: inherit;
+  text-wrap: balance;
+  line-height: 1.35;
+}
+.intraday-direction-evidence .market-sort-heading svg {
+  flex: none;
+}
+.intraday-direction-evidence .intraday-ranking tbody tr {
+  background: var(--surface);
+}
+.intraday-direction-evidence
+  .intraday-ranking
+  tbody
+  tr:is(:hover, :focus-within) {
+  background: color-mix(in srgb, var(--blue) 7%, var(--surface));
+}
+.intraday-direction-evidence .intraday-ranking tbody tr[data-selected="true"] {
+  background: color-mix(in srgb, var(--blue) 14%, var(--surface));
+}
+.intraday-direction-evidence .intraday-ranking tbody tr > * {
+  background: inherit;
+}
+.intraday-direction-evidence :is(button, select, summary):focus-visible {
+  outline: 2px solid var(--blue);
+  outline-offset: 1px;
+}
+.intraday-direction-evidence .intraday-ranking .intraday-fixed-table tbody td {
+  overflow-wrap: normal;
+}
+.intraday-direction-evidence .intraday-ranking tbody th,
+.intraday-direction-evidence .intraday-ranking thead th:nth-child(2) {
+  position: sticky;
+  left: 0;
+  z-index: 1;
+}
+.intraday-direction-evidence .intraday-ranking thead th {
+  z-index: 2;
+}
+.intraday-direction-evidence .intraday-ranking thead th:nth-child(2) {
+  z-index: 3;
+}
+.intraday-direction-evidence
+  .intraday-direction-scroll-tools
+  + .intraday-table-scroll
+  tr
+  > th:nth-child(2) {
+  box-shadow: 1px 0 var(--border);
+}
+.intraday-direction-evidence tr[data-selected="true"] .stock-link {
+  color: var(--blue);
+}
+.intraday-direction-evidence .intraday-ranking .stock-link {
+  display: inline-flex;
+  flex-direction: row;
+  align-items: center;
+  min-width: 0;
+  min-height: 23px;
+  gap: 5px;
+  font-size: var(--workbench-type-label, 12px);
+}
+.intraday-direction-chart {
+  color: var(--blue);
+  font-size: var(--workbench-type-caption, 11px);
+  font-weight: 500;
+  white-space: nowrap;
+}
+.intraday-direction-evidence .intraday-stock-meta {
+  display: inline-flex;
+  vertical-align: middle;
+  gap: 3px;
+  margin-left: 4px;
+  max-width: calc(100% - 4px);
+}
+.intraday-direction-evidence
+  .intraday-board-toolbar
+  .intraday-direction-history-sort {
+  margin: 0;
+}
+.intraday-direction-evidence
+  .intraday-board-toolbar
+  .intraday-direction-history-sort
+  select {
+  padding-block: 4px;
+  font-size: var(--workbench-type-caption, 12px);
+}
+.intraday-direction-evidence .intraday-intro {
+  margin: 0;
+  padding: 0 var(--direction-inset) 6px;
+  font-size: var(--workbench-type-caption, 12px);
+}
+:root[data-layout="desk"] .intraday-direction-evidence .related-tags.tight {
+  max-width: 100%;
+  margin-top: 2px;
+}
+:root[data-layout="desk"]
+  .intraday-direction-evidence
+  .related-toggle
+  [data-relation] {
+  padding: 1px 5px;
+}
+@container intraday-direction-comparison (width < 490px) {
+  :root
+    .intraday-direction-evidence
+    .intraday-direction-list
+    .intraday-board-scroll
+    .intraday-board-table {
+    /* 末两列与排名、板块涨跌幅同宽，横滚到头恰好衔接固定方向名。 */
+    min-width: max(462px, 100% + 149px);
+  }
+  .intraday-direction-evidence .intraday-board-table thead th:nth-child(5) {
+    width: 93px;
+  }
+  .intraday-direction-evidence .intraday-direction-count {
+    display: none;
+  }
+  .intraday-direction-evidence .intraday-direction-history-compact span {
+    max-width: 100%;
+    text-wrap: balance;
+  }
+}
+@container direction-stocks (width < 450px) {
+  .intraday-direction-evidence .intraday-stock-ranking .intraday-table-scroll {
+    /* 首屏的排名和第一项指标共 142px，末列对齐同一可读区。 */
+    --direction-stock-width: max(130px, 100cqi - 142px);
+  }
+  .intraday-direction-evidence
+    .intraday-stock-ranking
+    col:last-child:nth-child(n + 4) {
+    min-width: 142px;
+  }
+  .intraday-direction-evidence .intraday-pagination > div {
+    flex: 1 0 auto;
+    justify-content: space-between;
+  }
+}
+
+/* 弹窗只为两张表各留一个滚动区，标题、筛选、分页和返回保持在外。 */
+:root[data-layout="desk"]
+  .modal.wide
+  > .desk-direction-proof:has(.intraday-direction-evidence) {
+  height: 100dvh;
+  min-height: 0;
+  padding: 14px 16px 10px;
+  gap: 0;
+}
+:root[data-layout="desk"]
+  .desk-direction-proof
+  > .intraday-stage-details:has(.intraday-direction-evidence) {
+  flex: 1 0 auto;
+}
+:root[data-layout="desk"]
+  .desk-direction-proof
+  .intraday-stage-details
+  .intraday-direction-evidence {
+  min-height: 0;
+  align-items: stretch;
+  gap: 12px;
+}
+:root[data-layout="desk"]
+  .desk-direction-proof
+  .intraday-direction-evidence
+  .intraday-table-scroll {
+  flex: 1 0 auto;
+  height: 144px;
+  max-height: none;
+}
+:root[data-layout="desk"]
+  .desk-direction-proof:has(.intraday-direction-evidence)
+  > .ui-view
+  .ui-actions {
+  margin-top: 8px;
+  padding-block: 8px 0;
+}
+@media (max-width: 1160px) {
+  .intraday-direction-evidence {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto 1fr;
+    --direction-inset: 9px;
+  }
+  .intraday-direction-evidence .intraday-direction-switch {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+  }
+  .intraday-direction-evidence .intraday-direction-switch .btn {
+    white-space: normal;
+    overflow-wrap: anywhere;
+    min-height: 34px;
+  }
+  .intraday-direction-evidence[data-pane="boards"] .intraday-direction-detail,
+  .intraday-direction-evidence[data-pane="stocks"] .intraday-direction-list {
+    display: none;
+  }
+  :root[data-layout="desk"]
+    .modal.wide
+    > .desk-direction-proof:has(.intraday-direction-evidence) {
+    padding: 9px;
+  }
+}
