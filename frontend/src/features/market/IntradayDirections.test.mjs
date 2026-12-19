@@ -15,7 +15,7 @@ const result = await build({
       enforce: "pre",
       resolveId(source, importer) {
         if (
-          !/\/Intraday(?:Observation|DirectionHistory)\.tsx$/.test(
+          !/\/Intraday(?:Observation|DirectionHistory|DirectionDesk)\.tsx$/.test(
             importer || "",
           )
         )
@@ -264,7 +264,15 @@ const stockButton = () =>
     (el) => el.type === "button" && el.props.className === "stock-link",
   );
 // 驱动双表自身的按钮、滚动事件和尺寸监听。历史回执会在原列间补入收盘列。
-function checkLastColumn() {
+function closingWidth() {
+  const width = first(
+    ranking,
+    (el) => el.type === "col" && el.key === "closing_change_pct",
+  ).props.style.width;
+  assert.ok(Number.isFinite(width) && width > 0);
+  return width;
+}
+function checkLastColumn(growth) {
   const wrapper = first(
     ranking,
     (el) => el.props.className === "intraday-table-scroll",
@@ -324,12 +332,16 @@ function checkLastColumn() {
     assert.equal(left, 520);
     viewport.scrollTop = 71;
     scroll();
-    viewport.scrollWidth += 94;
+    viewport.scrollWidth += growth;
     resize();
-    assert.equal(left, 614, "点击末列后补入同日收盘列，应保持末列完整可见");
+    assert.equal(
+      left,
+      520 + growth,
+      "点击末列后补入同日收盘列，应保持末列完整可见",
+    );
     assert.equal(viewport.scrollTop, 71);
     viewport.scrollLeft = 301;
-    viewport.scrollWidth += 94;
+    viewport.scrollWidth += growth;
     resize();
     assert.equal(left, 301, "横滚事件尚未派发时也不能把表格拖回末列");
     click(tree, "末列 →");
@@ -338,12 +350,12 @@ function checkLastColumn() {
     scroll();
     viewport.scrollLeft = previousEnd;
     scroll();
-    viewport.scrollWidth += 94;
+    viewport.scrollWidth += growth;
     resize();
     assert.equal(left, previousEnd, "手动滚回旧末端也不重新开启跟随");
     click(tree, "末列 →");
     click(tree, "← 首列");
-    viewport.scrollWidth += 94;
+    viewport.scrollWidth += growth;
     resize();
     assert.equal(left, 0);
     let props = wrapper.props;
@@ -352,7 +364,7 @@ function checkLastColumn() {
       props = { ...props, ...change };
       mount(props);
       const position = left;
-      viewport.scrollWidth += 94;
+      viewport.scrollWidth += growth;
       resize();
       assert.equal(left, position, "切页或切指标组后不沿用旧视图的末列意图");
     }
@@ -361,6 +373,200 @@ function checkLastColumn() {
     else delete globalThis.ResizeObserver;
     delete fixture.ref;
     delete fixture.layout;
+  }
+}
+// 模拟横滑到末端后从两侧进入同一表头。焦点既可能是排序按钮，也可能是说明图标。
+function checkHeaderFocus() {
+  const focus = first(ranking, (el) => el.type === "thead").props
+    .onFocusCapture;
+  const rect = (left, width) => ({
+    getBoundingClientRect: () => ({ left, width, right: left + width }),
+  });
+  const view = {
+    ...rect(12, 294),
+    clientLeft: 0,
+    clientWidth: 294,
+    scrollLeft: 412,
+  };
+  const head = { closest: () => view, rows: [{ cells: [{}, rect(12, 140)] }] };
+  function enter(
+    cellIndex,
+    left,
+    width,
+    keyboard = true,
+    button = rect(left, width),
+  ) {
+    focus({
+      currentTarget: head,
+      target: {
+        ...button,
+        matches: () => keyboard,
+        closest: () => ({ ...rect(left, width), cellIndex }),
+      },
+    });
+    return view.scrollLeft;
+  }
+  assert.equal(
+    enter(6, 84, 148, true, rect(214, 14)),
+    344,
+    "反向进入说明图标要露出整列",
+  );
+  assert.equal(enter(6, 152, 148), 344, "在本列继续移动不应来回横跳");
+  assert.equal(enter(7, 280, 118), 436, "前进时露出右侧");
+  assert.equal(
+    enter(7, 90, 180, true, rect(140, 14)),
+    424,
+    "视口装不下整列时先保证按钮可见",
+  );
+  assert.equal(enter(7, 90, 140, false), 424, "点击不挪动表头");
+  assert.equal(enter(1, 12, 140), 424, "固定股票列不改变阅读位置");
+  assert.equal(enter(0, -412, 44), 0, "排名回到起点");
+}
+// 与经典入口共用冻结口径和名单请求。工作台检索只改变左侧的可见行。
+function checkDirectionDesk() {
+  const fixture = globalThis.directionFixture;
+  const originalRead = fixture.read;
+  const second = {
+    ...board,
+    kind: "concept",
+    instrument_id: "885002.TI",
+    limit_up_count: 0,
+  };
+  const current = {
+    ...snapshot,
+    limit_up_sectors: [
+      {
+        ...board,
+        member_count: 10,
+        rankable_members: 8,
+        member_date: previous,
+      },
+      second,
+    ],
+  };
+  let rail,
+    desk,
+    query,
+    memberDay = previous;
+  function mount() {
+    calls.length = cursor = 0;
+    desk = StrengthView({
+      desk: true,
+      snapshot: current,
+      historyScope: scope,
+      onStock: (...args) => opened.push(args),
+    });
+    const menu = first(desk, (node) => node.props.boards && node.props.pick);
+    rail = menu.type(menu.props);
+    query = first(rail, (node) => node.props.label === "查找方向");
+    const table = first(desk, (node) => node.type === Ranking);
+    if (lastRankingKey !== table.key) {
+      states.length = cursor;
+      lastRankingKey = table.key;
+    }
+    ranking = Ranking(table.props);
+    return renderToStaticMarkup(ranking);
+  }
+  function findDirection(term) {
+    query.props.change(term);
+    mount();
+    return elements(rail).filter((e) => e.type === "tr" && e.props.onClick);
+  }
+  try {
+    states.length = 0;
+    fixture.read = (path) => {
+      const read = originalRead(path);
+      if (path?.startsWith("/market/intraday/members?")) {
+        return {
+          data: {
+            ...read.data,
+            membership_as_of: memberDay,
+            total: 9,
+            quote_coverage: { valid: 6, total: 9 },
+          },
+        };
+      }
+      return read;
+    };
+    const page = mount();
+    assert.match(text(desk), /可比成员 8 \/ 10/);
+    assert.match(page, /留存名单 2026-01-06/);
+    assert.match(page, /当档报价匹配 <b>6 \/ 9/);
+    assert.match(page, /筛选上市板块.*全部市场.*个股指标.*本档行情/);
+    assert.match(page, /direction-point/);
+    const reads = structuredClone(calls);
+    assert.equal(findDirection("合成行业").length, 2);
+    const found = findDirection("885002.ti");
+    assert.equal(found.length, 1);
+    assert.match(text(found), /^2合成行业概念 885002.TI/);
+    assert.equal(found[0].props["data-selected"], false);
+    assert.deepEqual(calls, reads);
+    assert.equal(findDirection("无此方向").length, 0);
+    assert.match(text(rail), /未找到匹配方向/);
+    assert.equal(mount(), page);
+    const esc = first(rail, (node) => node.props.onKeyDown);
+    const stops = [];
+    esc.props.onKeyDown({
+      key: "Escape",
+      nativeEvent: { isComposing: false },
+      preventDefault: () => stops.push("default"),
+      stopPropagation: () => stops.push("bubble"),
+    });
+    assert.deepEqual(stops, ["default", "bubble"]);
+    mount();
+    assert.equal(query.props.value, "");
+    assert.equal(findDirection("hchy").length, 2);
+    first(
+      rail,
+      (node) => node.props["aria-label"] === "清除方向搜索",
+    ).props.onClick();
+    mount();
+    assert.equal(query.props.value, "");
+    first(rail, (node) => node.props.label === "方向指标").props.onChange(
+      "comparison",
+    );
+    mount();
+    assert.match(
+      renderToStaticMarkup(rail),
+      /昨收涨停排序.*近7日家次排序.*本档炸板排序/,
+    );
+    first(rail, (node) => node.props.field === "seven").props.change("seven");
+    mount();
+    assert.deepEqual(calls, reads, "检索和对照不换名单、不开其他请求");
+    findDirection(second.instrument_id)[0].props.onClick({
+      currentTarget: { querySelector: () => ({}) },
+    });
+    mount();
+    assert.equal(calls[1][1].topic_code, second.instrument_id);
+    assert.equal(desk.props["data-pane"], "stocks");
+    stockButton().props.onClick();
+    assert.deepEqual(opened.pop(), [stock.instrument_id, selection]);
+    const select = (label, value) =>
+      first(
+        ranking,
+        (node) => node.type === "select" && node.props["aria-label"] === label,
+      ).props.onChange({ target: { value } });
+    select("个股指标", "all");
+    assert.match(mount(), /盘中涨跌幅.*收盘涨跌幅.*近30交易日涨幅.*累计成交额/);
+    checkHeaderFocus();
+    checkLastColumn(closingWidth());
+    select("筛选上市板块", "main");
+    mount();
+    assert.equal(calls[1][1].board, "main");
+    memberDay = "2026-01-08";
+    assert.match(mount(), /留存名单 日期待核验/);
+    first(desk, (node) => node.type === Ranking).props.deskTabs.props.onChange(
+      "candidates",
+    );
+    mount();
+    assert.ok(!calls.some(([path]) => path.endsWith("/members")));
+    assert.match(text(ranking), /留存样本/);
+    click(desk, "全部方向");
+    mount();
+    assert.ok(!calls.some(([path]) => path.endsWith("/members")));
+  } finally {
+    fixture.read = originalRead;
+    states.length = 0;
   }
 }
 try {
@@ -409,6 +615,11 @@ try {
   click(ranking, "全部指标");
   html = render();
   assert.match(html, /盘中涨跌幅.*收盘涨跌幅.*近30交易日涨幅.*累计成交额/);
+  const classicClosingWidth = closingWidth();
+  assert.equal(
+    first(ranking, (el) => el.type === "thead").props.onFocusCapture,
+    undefined,
+  );
   assert.doesNotMatch(html, /按较开盘|按较上次涨幅|按区间新增成交额/);
   assert.deepEqual(calls, original);
   sortOn("change_30d_pct");
@@ -530,8 +741,11 @@ try {
       { ...nextScope, snapshotId: next.id, retainObservation: true },
     ]);
   }
-  checkLastColumn();
-  console.log("方向名单迟到补列、手动横滚和翻页切组回归通过");
+  checkLastColumn(classicClosingWidth);
+  closed = true;
+  checkDirectionDesk();
+  console.log("工作台方向检索、真实排名、同名切换、留存日期及分组回看通过");
+  console.log("方向名单表头双向避让、迟到补列、手动横滚和翻页切组回归通过");
 } finally {
   delete globalThis.directionFixture;
 }

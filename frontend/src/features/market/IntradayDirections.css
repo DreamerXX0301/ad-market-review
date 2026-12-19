@@ -336,43 +336,6 @@
   }
 }
 
-/* 弹窗只为两张表各留一个滚动区，标题、筛选、分页和返回保持在外。 */
-:root[data-layout="desk"]
-  .modal.wide
-  > .desk-direction-proof:has(.intraday-direction-evidence) {
-  height: 100dvh;
-  min-height: 0;
-  padding: 14px 16px 10px;
-  gap: 0;
-}
-:root[data-layout="desk"]
-  .desk-direction-proof
-  > .intraday-stage-details:has(.intraday-direction-evidence) {
-  flex: 1 0 auto;
-}
-:root[data-layout="desk"]
-  .desk-direction-proof
-  .intraday-stage-details
-  .intraday-direction-evidence {
-  min-height: 0;
-  align-items: stretch;
-  gap: 12px;
-}
-:root[data-layout="desk"]
-  .desk-direction-proof
-  .intraday-direction-evidence
-  .intraday-table-scroll {
-  flex: 1 0 auto;
-  height: 144px;
-  max-height: none;
-}
-:root[data-layout="desk"]
-  .desk-direction-proof:has(.intraday-direction-evidence)
-  > .ui-view
-  .ui-actions {
-  margin-top: 8px;
-  padding-block: 8px 0;
-}
 @media (max-width: 1160px) {
   .intraday-direction-evidence {
     grid-template-columns: minmax(0, 1fr);
@@ -392,9 +355,720 @@
   .intraday-direction-evidence[data-pane="stocks"] .intraday-direction-list {
     display: none;
   }
+}
+
+/* 工作台的方向档案仅在「更多证据」里联动，经典双表仍用原排版。 */
+:root[data-layout="desk"]
+  .modal.wide
+  > .desk-direction-proof:has(.direction-desk) {
+  padding: 0;
+  gap: 0;
+  height: 100dvh;
+  min-height: 0;
+  & > .intraday-stage-details {
+    flex: 1 0 auto;
+  }
+  & > .ui-view .ui-actions {
+    margin: 0;
+    padding: 8px 18px;
+  }
+}
+:root[data-layout="desk"] .desk-direction-proof .ui-view.direction-desk {
+  --pad: clamp(14px, 1.25vw, 22px);
+  --direction-inset: var(--pad);
+  --direction-stock-width: 192px;
+  display: grid;
+  grid-template-columns: clamp(35%, 450px, 37%) minmax(0, 1fr);
+  grid-template-rows: auto 1fr;
+  align-items: stretch;
+  background: var(--surface);
+  gap: 0;
+  min-height: 0;
+  font-size: var(--label);
+  color: var(--type);
+  & > * {
+    margin: 0;
+  }
+  & :is(.direction-mobile, .direction-extra) {
+    display: none;
+  }
+  &
+    :is(
+      .direction-context,
+      .direction-line,
+      .direction-stock-tools,
+      .direction-selects,
+      .direction-heading,
+      .direction-history,
+      .direction-coverage
+    ) {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px 12px;
+  }
+  & .direction-context {
+    grid-column: 1 / -1;
+    justify-content: space-between;
+    padding: 10px var(--pad);
+    border-bottom: 1px solid var(--line);
+    background: var(--sub);
+  }
+  &
+    :is(
+      .intraday-direction-history-dates,
+      .intraday-scope,
+      .direction-heading,
+      .direction-coverage,
+      .direction-history,
+      .direction-muted
+    ) {
+    padding: 0;
+    font-size: var(--meta);
+    line-height: 1.55;
+    color: var(--dim);
+  }
+  & .intraday-direction-history-dates {
+    gap: 2px 24px;
+    & span:first-child {
+      font-weight: 630;
+      color: var(--ink);
+      font-size: var(--label);
+    }
+  }
+  & .intraday-scope[open] {
+    flex-basis: 100%;
+    & p {
+      margin: 6px 0;
+    }
+  }
+  &
+    :is(
+      summary,
+      .link,
+      .intraday-direction-chart,
+      .intraday-direction-scroll-tools button
+    ) {
+    font-size: var(--meta);
+    color: var(--blue);
+    font-weight: 540;
+  }
+  & .up {
+    color: var(--up);
+  }
+  & .down {
+    color: var(--dn);
+  }
+  & select {
+    padding: 5px 22px 5px 10px;
+    min-height: 32px;
+    font-size: var(--label);
+    border-radius: 7px;
+  }
+  & .intraday-table-scroll {
+    flex: 1 0 auto;
+    height: 120px;
+    min-height: 120px;
+    max-height: none;
+    border-top: 1px solid var(--thin);
+    scrollbar-width: thin;
+    outline-offset: -3px;
+  }
+  & .intraday-direction-list {
+    border-right: 1px solid var(--line);
+    container: direction-rail / inline-size;
+  }
+  & .direction-rail-tools {
+    padding: 12px var(--pad);
+    display: grid;
+    gap: 9px;
+    & h3 {
+      color: var(--ink);
+      font-size: 16px;
+      margin-right: auto;
+    }
+    & h3 small {
+      font-size: var(--label);
+      color: var(--dim);
+      font-weight: 500;
+    }
+    & select {
+      max-width: 116px;
+    }
+    & .intraday-intro {
+      padding: 0;
+      color: var(--dim);
+      font-size: var(--meta);
+    }
+  }
+  & .direction-find {
+    display: flex;
+    flex: 1;
+    min-width: 0;
+    background: var(--sub);
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    &:focus-within {
+      outline: 2px solid var(--focus);
+      outline-offset: 1px;
+    }
+    & .searchline {
+      min-width: 0;
+      flex: 1;
+      border: 0;
+      outline: 0;
+      padding-inline-end: 3px;
+    }
+    & .searchline input {
+      width: 100%;
+      min-width: 0;
+      min-height: 33px;
+      outline: 0;
+      &::-webkit-search-cancel-button {
+        display: none;
+      }
+    }
+    /* 与输入框分占实际宽度，焦点层级不影响清除键的点击。 */
+    & button {
+      flex: 0 0 33px;
+      color: var(--dim);
+      outline-offset: -2px;
+    }
+  }
+  & .direction-rail-scroll {
+    scroll-padding-left: 0;
+    & table {
+      min-width: 0;
+      table-layout: fixed;
+    }
+    & :is(th, td):nth-child(n) {
+      white-space: normal;
+      word-break: normal;
+      min-width: 0;
+      padding: 6px 7px;
+      line-height: 1.45;
+      text-align: right;
+      overflow-wrap: anywhere;
+    }
+    & :is(th, td):first-child {
+      width: 40%;
+      padding-left: var(--pad);
+      text-align: left;
+    }
+    & :is(th, td):last-child {
+      padding-right: var(--pad);
+    }
+    & thead th:nth-child(n) {
+      padding-block: 2px;
+    }
+    & thead th:first-child button:first-child {
+      margin-right: 6px;
+    }
+    & tbody td {
+      font-size: var(--label);
+      font-variant-numeric: tabular-nums;
+    }
+    & tbody th {
+      position: static;
+      background: none;
+      font-size: var(--label);
+    }
+    & .sort-btn {
+      max-width: 100%;
+      white-space: normal;
+      text-wrap: balance;
+      text-align: inherit;
+    }
+    & button.stock-link {
+      width: 100%;
+      align-items: baseline;
+      justify-content: start;
+      gap: 8px;
+      white-space: normal;
+      overflow-wrap: anywhere;
+      text-align: left;
+      font-weight: 600;
+      color: var(--ink);
+      font-size: var(--ui-font);
+    }
+    & :is(.direction-rank, small) {
+      display: block;
+      font-size: var(--meta);
+      font-weight: 450;
+      color: var(--dim);
+      margin: 0;
+    }
+    & .direction-rank {
+      min-width: 2ch;
+    }
+    & tbody tr:is(:hover, :focus-within) > * {
+      background: var(--hover);
+    }
+    & tr[data-selected="true"] {
+      & > *:nth-child(n) {
+        background: var(--blueBg);
+      }
+      & th {
+        box-shadow: inset 3px 0 var(--blue);
+      }
+      & :is(.stock-link, .direction-rank) {
+        color: var(--blue);
+      }
+    }
+  }
+  & .direction-empty {
+    display: grid;
+    gap: 8px;
+    justify-items: center;
+    padding: 24px 4px;
+    color: var(--dim);
+  }
+  & :is(.intraday-direction-detail, .intraday-stock-ranking) {
+    overflow: visible;
+  }
+  & .direction-heading {
+    padding: 11px var(--pad) 0;
+    gap: 4px 12px;
+    & h2 {
+      font-size: 19px;
+      color: var(--ink);
+      overflow-wrap: anywhere;
+    }
+    & .link {
+      margin-left: auto;
+      min-height: 28px;
+    }
+  }
+  & .metric-band {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    padding: 11px 0;
+    & .numtile:nth-child(n) {
+      gap: 2px;
+      padding: 0 var(--pad);
+      border: 0;
+      border-left: 1px solid var(--thin);
+      & b {
+        font-size: 19px;
+        color: var(--ink);
+      }
+      & small {
+        color: var(--dim);
+        font-size: var(--meta);
+      }
+    }
+    & .numtile:first-child {
+      border: 0;
+    }
+  }
+  & .direction-history {
+    padding: 0 var(--pad) 10px;
+    border-bottom: 1px solid var(--thin);
+  }
+  & .direction-stock-tools {
+    padding: 10px var(--pad) 7px;
+    justify-content: space-between;
+    & .direction-selects {
+      gap: 6px;
+    }
+  }
+  & .direction-coverage {
+    padding: 0 var(--pad) 8px;
+    & b {
+      color: var(--type);
+    }
+  }
+  & .intraday-stock-ranking {
+    & .intraday-direction-sort {
+      padding: 0 var(--pad) 6px;
+    }
+    & .intraday-fixed-table {
+      & :is(td, th):nth-child(n) {
+        font-size: var(--label);
+        line-height: 1.45;
+        padding: 6px 8px;
+        border-bottom: 1px solid var(--thin);
+      }
+      & :is(td, th):first-child {
+        color: var(--dim);
+        text-align: center;
+        padding-inline: 2px;
+      }
+      & th:nth-child(2) {
+        text-align: left;
+        padding-inline-start: 8px;
+      }
+      &.direction-point {
+        --direction-stock-width: 228px;
+        & :is(td, th):last-child {
+          padding-right: var(--pad);
+        }
+      }
+      & thead th:nth-child(n) {
+        font-size: var(--meta);
+        padding-block: 2px;
+        padding-inline-start: 3px;
+        border-top: none;
+        background: var(--sub);
+      }
+      & thead th:nth-child(2) {
+        padding-left: 8px;
+      }
+      & thead th:first-child {
+        padding-inline: 0;
+        & button {
+          gap: 1px;
+        }
+      }
+      & tbody tr > * {
+        background: var(--surface);
+      }
+      & tbody tr:is(:hover, :focus-within) > * {
+        background: var(--hover);
+      }
+      & tbody th {
+        top: auto;
+        color: var(--ink);
+      }
+      & tbody button {
+        min-height: 0;
+      }
+      & tbody .stock-link {
+        min-height: 25px;
+        margin-right: 7px;
+        font-size: var(--ui-font);
+        font-weight: 620;
+        white-space: normal;
+        color: var(--ink);
+      }
+      & small {
+        font-size: var(--meta);
+        color: var(--dim);
+      }
+      & :is(.market-table-heading, .market-sort-heading) {
+        gap: 2px;
+        white-space: nowrap;
+        align-items: center;
+        vertical-align: middle;
+        line-height: 1.3;
+      }
+      & .market-sort-heading.active {
+        color: var(--blue);
+        font-weight: 610;
+      }
+      & .intraday-stock-meta {
+        gap: 4px 7px;
+        max-width: 100%;
+        margin-left: 0;
+      }
+      & .related-tags.tight {
+        margin: 0;
+      }
+      & .related-unknown {
+        display: block;
+      }
+      & .related-toggle {
+        justify-content: start;
+      }
+      & .related-toggle [data-relation] {
+        padding: 0;
+        background: none;
+        color: var(--dim);
+        font-weight: 450;
+      }
+      & .related-more {
+        color: var(--blue);
+      }
+      & .intraday-stock-state {
+        padding: 0 4px;
+        font-size: var(--meta);
+        font-weight: 500;
+      }
+      & .intraday-stock-state:is([data-kind="listing"], :not([data-kind])) {
+        color: var(--dim);
+        padding: 0;
+        background: none;
+      }
+    }
+  }
+  & .intraday-pagination {
+    padding: 7px var(--pad);
+    color: var(--dim);
+    font-size: var(--meta);
+    border-top: 1px solid var(--line);
+    & button {
+      padding: 4px 9px;
+      min-height: 30px;
+      background: var(--sub);
+      border: 1px solid var(--line);
+      color: var(--ink);
+    }
+  }
+}
+@media (max-width: 1160px) {
+  :root[data-layout="desk"] .desk-direction-proof .ui-view.direction-desk {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto auto 1fr;
+    &[data-pane="boards"] .direction-mobile {
+      flex-direction: row-reverse;
+      justify-content: space-between;
+    }
+    & .direction-mobile {
+      display: flex;
+      gap: 12px;
+      align-items: center;
+      padding: 0 var(--pad);
+      border-bottom: 1px solid var(--thin);
+      & strong {
+        min-width: 0;
+        overflow-wrap: anywhere;
+        color: var(--ink);
+        font-size: var(--ui-font);
+      }
+      & button {
+        min-height: 34px;
+        flex: none;
+      }
+    }
+    & .intraday-direction-list {
+      border: 0;
+    }
+    & .direction-heading h2 {
+      display: none;
+    }
+    & .direction-heading {
+      padding-top: 3px;
+    }
+  }
+}
+@media (max-width: 640px) {
   :root[data-layout="desk"]
     .modal.wide
-    > .desk-direction-proof:has(.intraday-direction-evidence) {
-    padding: 9px;
+    > .desk-direction-proof:has(.direction-desk)
+    > .ui-view
+    .ui-actions {
+    padding: 5px 10px;
+  }
+  :root[data-layout="desk"] .desk-direction-proof .ui-view.direction-desk {
+    --pad: 10px;
+    & .direction-context {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) auto;
+      gap: 0 4px;
+      padding-block: 5px;
+      & .intraday-direction-history-dates {
+        display: contents;
+        & span:not(:first-child) {
+          grid-column: 1/-1;
+        }
+      }
+      & .intraday-scope:not([open]) {
+        grid-column: 2;
+        grid-row: 1;
+      }
+      & .intraday-scope[open] {
+        grid-column: 1/-1;
+      }
+      &:not(:has(details[open]))
+        .intraday-direction-history-dates
+        > span:is(:nth-child(2), :nth-child(3)) {
+        display: none;
+      }
+    }
+    & .direction-counts {
+      display: none;
+    }
+    & .direction-heading {
+      gap: 1px 8px;
+    }
+    & .direction-coverage {
+      gap: 0 8px;
+      padding-bottom: 5px;
+    }
+    & .direction-history {
+      gap: 0 6px;
+      padding-bottom: 4px;
+    }
+    & .metric-band {
+      padding: 5px 0 6px;
+      & .numtile:nth-child(n) {
+        align-items: center;
+        gap: 0;
+        padding-inline: 1px;
+        & b {
+          font-size: 16px;
+        }
+      }
+    }
+    & .intraday-stock-ranking .intraday-history-note {
+      padding-block: 3px;
+    }
+    & .direction-stock-tools {
+      padding: 6px var(--pad);
+      gap: 6px;
+      & .seg {
+        width: 100%;
+        justify-content: space-between;
+      }
+      & .seg button {
+        flex: auto;
+        padding: 0 5px;
+        min-height: 29px;
+      }
+      & .direction-selects {
+        width: 100%;
+      }
+      & select {
+        flex: 1;
+      }
+    }
+    & .intraday-stock-ranking .intraday-fixed-table {
+      &.direction-point :is(th, td):last-child {
+        padding-inline-end: 4px;
+      }
+      & .intraday-stock-meta {
+        display: flex;
+        margin: 0;
+        gap: 1px 5px;
+        max-width: 100%;
+      }
+      & :is(th, td):nth-child(n) {
+        padding: 4px;
+      }
+      & thead th:nth-child(n) {
+        padding-inline: 2px;
+      }
+      & thead th:nth-child(2) {
+        padding-left: 4px;
+      }
+      & tbody .stock-link {
+        margin-right: 0;
+      }
+    }
+    & .intraday-pagination {
+      gap: 4px;
+      padding: 5px var(--pad);
+      & label span {
+        display: none;
+      }
+      & > div {
+        gap: 3px;
+      }
+      & select {
+        min-width: 0;
+        padding: 5px;
+      }
+      & button {
+        padding-inline: 6px;
+      }
+    }
+    & .intraday-direction-scroll-tools {
+      font-size: var(--meta);
+    }
+  }
+}
+@container direction-rail (width < 325px) {
+  :root[data-layout="desk"] .direction-desk .direction-rail-tools h3 span {
+    display: none;
+  }
+}
+@container direction-rail (width < 440px) {
+  :root[data-layout="desk"] .desk-direction-proof .ui-view.direction-desk {
+    & .direction-rail-tools {
+      padding-block: 8px;
+      gap: 7px;
+      & h3 {
+        font-size: var(--ui-font);
+      }
+      & .direction-line {
+        gap: 5px;
+      }
+      & .seg button {
+        padding: 0 7px;
+      }
+      & select {
+        width: 85px;
+        padding: 4px;
+      }
+      & .searchline {
+        padding-inline: 7px;
+        gap: 4px;
+      }
+    }
+    & .direction-rail-scroll {
+      & table tr :is(th, td):nth-child(n) {
+        padding-inline: 3px;
+        text-align: right;
+      }
+      & table tr th:first-child {
+        width: 38%;
+        text-align: left;
+        padding-left: 7px;
+      }
+      & button.stock-link {
+        gap: 4px;
+        text-wrap: balance;
+      }
+      & .stock-link small {
+        font-family: var(--sans);
+        word-break: normal;
+      }
+      & .direction-share > span:first-child {
+        display: none;
+      }
+      & table tr :is(th, td):nth-child(3) {
+        width: 18%;
+      }
+      & tbody td small span {
+        white-space: nowrap;
+      }
+      & tbody td small {
+        text-wrap: balance;
+      }
+      & th .sort-btn {
+        gap: 1px;
+      }
+    }
+  }
+}
+@container direction-stocks (width < 660px) {
+  :root[data-layout="desk"] .desk-direction-proof .ui-view.direction-desk {
+    & .direction-extra.intraday-direction-sort {
+      display: block;
+    }
+    & .intraday-stock-ranking .intraday-fixed-table.direction-point {
+      --direction-table-min: 0px;
+      /* 默认窄屏只分配排名、股票与涨幅三列。 */
+      --direction-stock-width: calc(100% - 44px - 124px);
+      & :is(col, th, td):nth-child(n + 4) {
+        display: none;
+      }
+      & td:nth-child(3) {
+        overflow-wrap: anywhere;
+      }
+      & .direction-extra {
+        display: block;
+        & span {
+          display: inline-block;
+        }
+      }
+    }
+  }
+}
+@container direction-stocks (width < 450px) {
+  :root[data-layout="desk"] .desk-direction-proof .ui-view.direction-desk {
+    & .intraday-stock-ranking .intraday-table-scroll {
+      /* 排名和第一项指标留在首屏，最后一列也能完整滑到固定列旁。 */
+      --direction-lead: 154px;
+      &:has([data-direction-metrics="history"]) {
+        --direction-lead: 182px;
+      }
+      --direction-stock-width: max(108px, 100cqi - var(--direction-lead));
+      & col:last-child:nth-child(n + 4) {
+        min-width: var(--direction-lead);
+      }
+    }
+    & .intraday-pagination-range {
+      display: none;
+    }
   }
 }

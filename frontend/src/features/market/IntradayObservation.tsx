@@ -3,7 +3,13 @@ import { inDesk } from "../desk/navigation";
 import DeskObservation from "../desk/DeskObservation";
 import DeskCollection from "../desk/DeskCollection";
 import { stageHref, stageLabel, type Stage } from "../desk/navigation";
-import { Head, Note } from "../desk/Prototype";
+import { Head, Metrics, Note, Seg } from "../desk/Prototype";
+import {
+  DirectionRail,
+  DirectionCoverage,
+  directionKind,
+  frozenDate,
+} from "./IntradayDirectionDesk";
 import {
   useContext,
   useEffect,
@@ -19,13 +25,15 @@ import {
   Clock3,
   RefreshCw,
   ArrowUpRight,
+  ArrowLeft,
+  ArrowRight,
   Layers3,
   CircleAlert,
   Filter,
   GitCompareArrows,
   TrendingUp,
 } from "lucide-react";
-import type { ReactNode } from "react";
+import type { FocusEvent, ReactNode } from "react";
 import {
   Empty,
   ErrorBox,
@@ -1553,18 +1561,47 @@ function HistoricalPriceDates({ coverage }: { coverage?: Row }) {
   );
 }
 
+// 浏览器原生 Tab 滚动只判断按钮与视口相交，无法避开左侧粘住的股票列。
+function revealDirectionHeader({
+  currentTarget,
+  target,
+}: FocusEvent<HTMLTableSectionElement>) {
+  if (!target.matches(":focus-visible")) return;
+  const cell = target.closest("th");
+  const view = currentTarget.closest(".intraday-table-scroll");
+  if (!cell || !view) return;
+  if (cell.cellIndex === 0) {
+    view.scrollLeft = 0;
+    return;
+  }
+  if (cell.cellIndex === 1) return;
+  const left = currentTarget.rows[0].cells[1].getBoundingClientRect().right;
+  const right =
+    view.getBoundingClientRect().left + view.clientLeft + view.clientWidth;
+  const header = cell.getBoundingClientRect();
+  // 尽量一次露出整列。极窄窗口先露出当前按钮，不干预 Tab 顺序。
+  const bounds =
+    header.width > right - left ? target.getBoundingClientRect() : header;
+  if (bounds.left < left - 0.5)
+    view.scrollLeft -= Math.ceil(left - bounds.left);
+  else if (bounds.right > right + 0.5)
+    view.scrollLeft += Math.ceil(bounds.right - right);
+}
+
 function DirectionTableScroll({
   children,
   className,
   label = "个股名单",
   rowsKey,
   metrics,
+  sortNote,
 }: {
   children: ReactNode;
   className: string;
   label?: string;
   rowsKey?: string;
   metrics?: string;
+  sortNote?: string;
 }) {
   const viewport = useRef<HTMLDivElement>(null);
   const [overflow, setOverflow] = useState(false);
@@ -1602,6 +1639,9 @@ function DirectionTableScroll({
   }, [metrics]);
   return (
     <>
+      {sortNote && !overflow && (
+        <span className="intraday-direction-sort">{sortNote}</span>
+      )}
       {overflow && (
         <div className="intraday-direction-scroll-tools">
           <button
@@ -1614,7 +1654,9 @@ function DirectionTableScroll({
           >
             ← 首列
           </button>
-          <span>左右滑动或用方向键查看更多</span>
+          <span>
+            {sortNote ? "横滑 · " + sortNote : "左右滑动或用方向键查看更多"}
+          </span>
           <button
             type="button"
             aria-label={label + "，查看末列"}
@@ -1656,6 +1698,7 @@ export function Ranking({
   memberScope,
   columnRows,
   directionView = false,
+  deskTabs,
 }: {
   rows: Row[];
   sector?: boolean;
@@ -1669,6 +1712,7 @@ export function Ranking({
   memberScope?: MemberScope;
   columnRows?: Row[];
   directionView?: boolean;
+  deskTabs?: ReactNode;
 }) {
   const [metrics, setMetrics] = useState<DirectionMetrics>("point");
   const [pageSize, setPageSize] = useState(10);
@@ -1808,6 +1852,7 @@ export function Ranking({
     metrics === "interval" && !hasComparison ? "point" : metrics;
   const all = !directionView || activeMetrics === "all";
   const point = all || activeMetrics === "point";
+  const deskPoint = !!deskTabs && activeMetrics === "point";
   const historyVisible =
     !sector && !!historyScope && (all || activeMetrics === "history");
   const closeVisible =
@@ -1821,16 +1866,18 @@ export function Ranking({
     point && sampleFields.some((row) => row.open_change_pct != null);
   const hasAmount =
     point && (serverSorted || fields.some((row) => row.amount != null));
+  // 工作台给完整标题、排序和口径按钮留足单行宽度，经典榜单沿用原列宽。
   const column = (
     field: string,
     caption: string,
     width: number,
     evidenceWidth: number | string,
     visible = true,
+    deskWidth = evidenceWidth,
   ) => ({
     field,
     caption,
-    width: directionView ? evidenceWidth : width,
+    width: deskTabs ? deskWidth : directionView ? evidenceWidth : width,
     visible,
   });
   const columns = [
@@ -1847,17 +1894,25 @@ export function Ranking({
       132,
       98,
       changeVisible,
+      deskPoint ? 124 : 110,
     ),
-    column("closing_change_pct", "收盘涨跌幅", 132, 94, closeVisible),
-    column("change_30d_pct", "近30交易日涨幅", 155, 98, historyVisible),
-    column("return_ytd_pct", "年内涨幅", 120, 82, historyVisible),
-    column("last_limit_up_date", "最近一次涨停日期", 172, 108, historyVisible),
-    column("limit_up_1y", "近一年涨停次数", 150, 90, historyVisible),
+    column("closing_change_pct", "收盘涨跌幅", 132, 94, closeVisible, 98),
+    column("change_30d_pct", "近30交易日涨幅", 155, 98, historyVisible, 138),
+    column("return_ytd_pct", "年内涨幅", 120, 82, historyVisible, 96),
+    column(
+      "last_limit_up_date",
+      "最近一次涨停日期",
+      172,
+      108,
+      historyVisible,
+      148,
+    ),
+    column("limit_up_1y", "近一年涨停次数", 150, 90, historyVisible, 118),
     column("open_change_pct", "较开盘", 120, 70, hasOpenPrice),
-    column("amount", "累计成交额", 155, 108, hasAmount),
-    column("open_times", "开板次数", 105, 68, hasOpenTimes),
+    column("amount", "累计成交额", 155, 108, hasAmount, 124),
+    column("open_times", "开板次数", 105, 68, hasOpenTimes, 82),
     column("change_pp", "较上次涨幅", 145, 108, movementVisible),
-    column("amount_delta", "区间新增成交额", 170, 124, movementVisible),
+    column("amount_delta", "区间新增成交额", 170, 124, movementVisible, 134),
   ];
   const visibleColumns = columns.filter(({ visible }) => visible);
   const tableWidth = visibleColumns.reduce(
@@ -1871,9 +1926,11 @@ export function Ranking({
   if (showClosingComparison || activeMetrics === "closing")
     metricOptions.push(["closing", "收盘对照"]);
   metricOptions.push(["all", "全部指标"]);
-  const hiddenSort = columns.find(
-    ({ field, visible }) => field === sort.key && !visible,
-  );
+  const sortedColumn = columns.find(({ field }) => field === sort.key);
+  const hiddenSort = sortedColumn && !sortedColumn.visible;
+  const sortNote =
+    sortedColumn &&
+    "按" + sortedColumn.caption + (sort.order === "desc" ? "降序" : "升序");
   const totalRows = serverSorted
     ? (memberPage?.matched ?? 0)
     : filteredRows.length;
@@ -1905,6 +1962,20 @@ export function Ranking({
       />
     </th>
   );
+  const emptyMessage =
+    memberScope && !memberPage
+      ? "正在读取本页名单…"
+      : boardFilter !== "all"
+        ? "该上市板块暂无留存个股"
+        : deskTabs && emptyTitle
+          ? emptyTitle
+          : "本次筛选暂无留存个股";
+  const filterMarket = (value: NoonBoardFilterValue) => {
+    if (value !== boardFilter) setSampleSort(undefined);
+    setBoardFilter(value);
+    setPage(0);
+  };
+
   return (
     <Panel
       title={compact ? undefined : title || (sector ? "强势板块" : "强势个股")}
@@ -1916,33 +1987,73 @@ export function Ranking({
       }
       className={`intraday-ranking${!sector ? " intraday-member-ranking" : ""}${compact ? " intraday-stock-ranking" : ""}`}
     >
-      {!sector && historyScope && (memberScope || rows.length > 0) && (
-        <div
-          className="intraday-stock-toolbar intraday-filters"
-          role="group"
-          aria-label="筛选上市板块"
-        >
-          {directionView && (
-            <span className="intraday-direction-label">市场</span>
+      {deskTabs && (
+        <div className="direction-stock-tools">
+          {deskTabs}
+          {(memberScope || rows.length > 0) && (
+            <div className="direction-selects">
+              <select
+                aria-label="筛选上市板块"
+                value={boardFilter}
+                onChange={(e) =>
+                  filterMarket(e.target.value as NoonBoardFilterValue)
+                }
+              >
+                {NOON_BOARD_OPTIONS.map(({ value, label }) => (
+                  <option key={value} value={value}>
+                    {value === "all" ? "全部市场" : label}
+                  </option>
+                ))}
+              </select>
+              <select
+                aria-label="个股指标"
+                value={activeMetrics}
+                onChange={(e) => setMetrics(e.target.value as DirectionMetrics)}
+              >
+                {metricOptions.map(([value, label]) => (
+                  <option key={value} value={value}>
+                    {label}
+                  </option>
+                ))}
+              </select>
+            </div>
           )}
-          {NOON_BOARD_OPTIONS.map(({ value, label }) => (
-            <button
-              type="button"
-              className="btn small"
-              key={value}
-              aria-pressed={boardFilter === value}
-              onClick={() => {
-                if (value !== boardFilter) setSampleSort(undefined);
-                setBoardFilter(value);
-                setPage(0);
-              }}
-            >
-              {label}
-            </button>
-          ))}
         </div>
       )}
-      {memberPage && (
+      {!deskTabs &&
+        !sector &&
+        historyScope &&
+        (memberScope || rows.length > 0) && (
+          <div
+            className="intraday-stock-toolbar intraday-filters"
+            role="group"
+            aria-label="筛选上市板块"
+          >
+            {directionView && (
+              <span className="intraday-direction-label">市场</span>
+            )}
+            {NOON_BOARD_OPTIONS.map(({ value, label }) => (
+              <button
+                type="button"
+                className="btn small"
+                key={value}
+                aria-pressed={boardFilter === value}
+                onClick={() => filterMarket(value)}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+        )}
+      {deskTabs && memberScope && (
+        <DirectionCoverage
+          date={memberScope.date}
+          summaryDate={memberScope.summaryMemberDate}
+          page={memberPage}
+          filtered={boardFilter !== "all"}
+        />
+      )}
+      {memberPage && (!deskTabs || useFrozenSample) && (
         <p className="intraday-stock-note">
           {useFrozenSample
             ? displayRows.length
@@ -1975,7 +2086,14 @@ export function Ranking({
               {subtitle} · 留存样本 {integer(filteredRows.length)} 只
             </p>
           )}
-          {directionView && (
+          {deskPoint &&
+            !hiddenSort &&
+            ["open_change_pct", "amount", "open_times"].includes(sort.key) && (
+              <span className="direction-extra intraday-direction-sort">
+                {sortNote}
+              </span>
+            )}
+          {directionView && !deskTabs && (
             <div
               className="intraday-filters intraday-direction-metrics"
               role="group"
@@ -1994,10 +2112,7 @@ export function Ranking({
                 </button>
               ))}
               {hiddenSort && (
-                <span className="intraday-direction-sort">
-                  按{hiddenSort.caption}
-                  {sort.order === "desc" ? "降序" : "升序"}
-                </span>
+                <span className="intraday-direction-sort">{sortNote}</span>
               )}
             </div>
           )}
@@ -2017,13 +2132,17 @@ export function Ranking({
                 ":",
               ),
               metrics: activeMetrics,
+              sortNote: deskTabs && hiddenSort ? sortNote : undefined,
             })}
           >
             <table
-              className="intraday-fixed-table"
+              data-direction-metrics={deskTabs ? activeMetrics : undefined}
+              className={
+                "intraday-fixed-table" + (deskPoint ? " direction-point" : "")
+              }
               style={{
                 minWidth: directionView
-                  ? `calc(${tableWidth}px + var(--direction-stock-width))`
+                  ? `var(--direction-table-min, calc(${tableWidth}px + var(--direction-stock-width)))`
                   : tableWidth,
               }}
             >
@@ -2032,7 +2151,9 @@ export function Ranking({
                   <col key={field} style={{ width }} />
                 ))}
               </colgroup>
-              <thead>
+              <thead
+                onFocusCapture={deskTabs ? revealDirectionHeader : undefined}
+              >
                 <tr>
                   {visibleColumns.map(({ field, caption }) =>
                     sortHeader(field, caption),
@@ -2040,17 +2161,13 @@ export function Ranking({
                 </tr>
               </thead>
               <tbody>
-                {!visibleRows.length && (
+                {!deskTabs && !visibleRows.length && (
                   <tr>
                     <td
                       colSpan={visibleColumns.length}
                       className="intraday-ranking-empty"
                     >
-                      {memberScope && !memberPage
-                        ? "正在读取本页名单…"
-                        : boardFilter !== "all"
-                          ? "该上市板块暂无留存个股"
-                          : "本次筛选暂无留存个股"}
+                      {emptyMessage}
                     </td>
                   </tr>
                 )}
@@ -2209,6 +2326,23 @@ export function Ranking({
                             row.latest_price > 0 && (
                               <small>{num(row.latest_price)} 元</small>
                             )}
+                          {deskPoint && (
+                            <div className="direction-extra">
+                              {hasAmount && (
+                                <small>
+                                  成交额 <span>{amount(row.amount)}</span>
+                                </small>
+                              )}
+                              {hasOpenPrice && (
+                                <small>
+                                  较开盘 {percent(row.open_change_pct)}
+                                </small>
+                              )}
+                              {hasOpenTimes && (
+                                <small>开板 {integer(row.open_times)} 次</small>
+                              )}
+                            </div>
+                          )}
                         </td>
                       )}
                       {closeVisible && (
@@ -2285,6 +2419,11 @@ export function Ranking({
                 })}
               </tbody>
             </table>
+            {deskTabs && !visibleRows.length && (
+              <div className="direction-empty" role="status">
+                {emptyMessage}
+              </div>
+            )}
           </TableScroll>
           {historyScope &&
             !sector &&
@@ -2294,7 +2433,7 @@ export function Ranking({
                   ? "历史行情暂不可读"
                   : historyRequest?.loading
                     ? "历史行情读取中"
-                    : `历史指标截至 ${historyData?.as_of || "已发布可核验交易日"} · — 表示资料缺失，≥ 表示可核验下界`}
+                    : `历史指标截至 ${historyData?.as_of || "已发布可核验交易日"}${deskTabs ? "" : " · — 表示资料缺失，≥ 表示可核验下界"}`}
               </p>
             )}
           <div
@@ -2302,7 +2441,7 @@ export function Ranking({
             aria-label={sector ? "板块名单分页" : "个股名单分页"}
           >
             <label>
-              每页
+              <span>每页</span>
               <select
                 aria-label={sector ? "每页显示板块数" : "每页显示股票数"}
                 value={pageSize}
@@ -3026,12 +3165,14 @@ const directionColumns = [
 ];
 
 export function StrengthView({
+  desk = false,
   snapshot,
   onStock,
   historyScope,
   requestedBoard,
   mainlineReturn,
 }: {
+  desk?: boolean;
   snapshot: Row;
   onStock?: OpenStock;
   historyScope: StockHistoryScope;
@@ -3043,6 +3184,21 @@ export function StrengthView({
     requestedBoard ? "stocks" : "boards",
   );
   const stockPane = useRef<HTMLButtonElement>(null);
+  const deskDetail = useRef<HTMLElement>(null);
+  const focusMode = useRef(false);
+  const lastDirection = useRef<HTMLButtonElement>(null);
+  useLayoutEffect(() => {
+    if (
+      !desk ||
+      !lastDirection.current ||
+      !stockPane.current?.getClientRects().length
+    )
+      return;
+    const trigger = lastDirection.current;
+    const target =
+      pane === "boards" && trigger.isConnected ? trigger : stockPane.current;
+    target.focus({ preventScroll: true });
+  }, [desk, pane]);
   const discoveries = discoveryDirections(
     snapshot,
     historyScope.date,
@@ -3141,6 +3297,16 @@ export function StrengthView({
   };
   const displayedMode =
     stockMode === "members" && !board ? "candidates" : stockMode;
+  // 名单键变化会重置排序和分页，操作的分段按钮随之重建。
+  useLayoutEffect(() => {
+    if (!focusMode.current) return;
+    focusMode.current = false;
+    deskDetail.current
+      ?.querySelector<HTMLButtonElement>(
+        ".direction-stock-tools button[aria-pressed=true]",
+      )
+      ?.focus({ preventScroll: true });
+  }, [displayedMode]);
   const poolComplete = snapshot.strength_coverage?.pool_complete === true;
   const breakout = snapshot.ladder?.broken_board;
   const showBroken = breakout || source.some((row) => row.broken_count != null);
@@ -3195,6 +3361,403 @@ export function StrengthView({
       </Panel>
     );
   }
+  const modeNote = (
+    <>
+      {mode === "discovery" && (
+        <p className="intraday-intro">
+          {snapshot.discovery.reason ||
+            "与同日上一可比时点对照。走弱回落指原本上涨的方向涨幅明显收窄或翻绿。"}
+        </p>
+      )}
+      {mode === "wide_limit_up_sectors" && (
+        <p className="intraday-intro">
+          成员超过 200 只的概念单列，避免宽口径标签淹没更集中的方向。
+        </p>
+      )}
+      {mode === "index_only_sectors" && (
+        <p className="intraday-intro">
+          这些板块的成员覆盖未达到强度榜门槛，只展示可核验的指数报价和样本。
+        </p>
+      )}
+    </>
+  );
+  const changeMode = (value: DirectionMode) => {
+    setMode(value);
+    if (value === "wide_limit_up_sectors") setKind("all");
+    selectDirection(undefined);
+  };
+  const changeKind = (value: BoardKind) => {
+    setKind(value);
+    selectDirection(undefined);
+  };
+  const changeDiscovery = (value: string) => {
+    setDiscoveryFilter(value);
+    selectDirection(undefined);
+  };
+  const stockLabel = (value: StockMode, label: string) => (
+    <>
+      {label}
+      {value === "broken_stocks" &&
+        (board ? board.broken_count : breakout?.count) != null && (
+          <span className="intraday-break-count">
+            {board
+              ? evidenceCount(board.broken_count, board.broken_count_state)
+              : evidenceCount(breakout?.count, breakout?.state)}
+          </span>
+        )}
+    </>
+  );
+  const ranking = (
+    <Ranking
+      deskTabs={
+        desk ? (
+          <Seg
+            label="个股观察类型"
+            items={stockModes.map(
+              ([value, label]) => [value, stockLabel(value, label)] as const,
+            )}
+            value={displayedMode}
+            onChange={(value) => {
+              focusMode.current = value !== displayedMode;
+              setStockMode(value);
+            }}
+          />
+        ) : undefined
+      }
+      key={`${historyScope.date}:${historyScope.slot}:${snapshot.id}:${board?.instrument_id || "market"}:${displayedMode}`}
+      directionView
+      rows={rowsFor(displayedMode)}
+      onStock={
+        onStock && selection ? (id) => onStock(id, selection) : undefined
+      }
+      stockMode={displayedMode}
+      historyScope={historyScope}
+      memberScope={
+        displayedMode === "members" && board
+          ? {
+              ...historyScope,
+              snapshotId: snapshot.id,
+              topicCode: board.instrument_id,
+              summaryMemberDate: board.member_date,
+            }
+          : undefined
+      }
+      subtitle={
+        displayedMode === "members"
+          ? "按所选时点的成员名单和报价展示"
+          : displayedMode === "candidates"
+            ? "价格走强、未列入本轮已核验封板池"
+            : displayedMode === "sealed_stocks"
+              ? "本轮封板池核验样本"
+              : "本轮炸板池核验样本"
+      }
+      emptyTitle={
+        displayedMode === "members"
+          ? "当前没有可核验的成员报价"
+          : displayedMode === "candidates"
+            ? poolComplete
+              ? "本轮暂无符合条件的走强股"
+              : "封板池待核验"
+            : displayedMode === "sealed_stocks"
+              ? "本轮暂无封板样本"
+              : breakout?.state === "unknown"
+                ? "本轮炸板池待核验"
+                : "本轮暂无可核验炸板样本"
+      }
+    />
+  );
+  const rules = (
+    <details className="intraday-scope">
+      <summary>{desk ? "日期与口径" : "榜单与指标口径"}</summary>
+      {desk && (
+        <p>
+          本档以留存快照为准，默认按本档涨停家数、板块涨幅降序。报价匹配按整份留存名单统计，可比成员以板块观察时的核验为准。留存名单不证明个股当日归属。
+        </p>
+      )}
+      <p>
+        综合汇总盘中发现、强度和封板榜，按方向去重。排名保留默认顺序，点表头可换排序。
+        板块涨跌幅看指数，上涨占比看可比成员。本档涨停和炸板只计该时点已核验的记录。
+      </p>
+      <p>
+        强度榜要求指数上涨、过半可比成员上涨、成员涨幅中位数为正，且至少 5
+        只可比成员、覆盖达到 60%。行业和概念可能共享成员。
+      </p>
+      <p>
+        历史涨停取前七个市场交易日的正式收盘，包含昨收。逐日按冻结名单计数，同股跨日封板累计为家次。≥
+        表示已核验下界，— 表示资料缺失。名单留存日可能早于报价日。
+      </p>
+    </details>
+  );
+  const dates = (
+    <div className="intraday-direction-history-dates">
+      <span>
+        本档 {historyScope.date}
+        {snapshot.collected_end_at && ` ${clock(snapshot.collected_end_at)}`}
+      </span>
+      <span>昨收 {history?.previous_date || historyPlaceholder}</span>
+      <span>
+        近7日{" "}
+        {history && history.dates.length < history.expected_days
+          ? `日历待核验（已定位 ${history.dates.length}/${history.expected_days} 日）`
+          : firstHistoryDay && lastHistoryDay
+            ? `${firstHistoryDay} 至 ${lastHistoryDay}`
+            : historyPlaceholder}
+      </span>
+      {historyRead.error && (
+        <span role="status">
+          {historyRead.conflict
+            ? "档位留档已变化，请刷新盘中观察。"
+            : "历史涨停读取失败。"}
+          {!historyRead.conflict && (
+            <button
+              type="button"
+              className="stock-link"
+              onClick={historyRead.reload}
+            >
+              重试
+            </button>
+          )}
+        </span>
+      )}
+    </div>
+  );
+  const missingChart = onStock && !selection && (
+    <p className="intraday-stock-note" role="status">
+      本档日期、时点或快照未核验，暂不能打开原档 K 线。
+    </p>
+  );
+  const historyEvidence = board && (
+    <DirectionHistoryEvidence
+      key={board.instrument_id}
+      board={board}
+      history={history}
+      pending={historyRead.pending}
+    />
+  );
+  if (desk) {
+    const title = board?.name || board?.instrument_id || "全部方向";
+    const counts =
+      board && directionHistoryValues(history, board, historyRead.pending);
+    const relative = board?.change_pp ?? signal?.change_pp;
+    const added = board?.amount_delta ?? signal?.amount_delta;
+    const move = (value: number | null) => (
+      <span className={tone(value)}>{percent(value)}</span>
+    );
+    return (
+      <div
+        className="ui-view intraday-direction-workspace intraday-direction-evidence direction-desk"
+        data-pane={pane}
+        {...intradayReadingProps("directions")}
+        onKeyDown={(event) => {
+          if (
+            event.key !== "Escape" ||
+            event.defaultPrevented ||
+            event.nativeEvent.isComposing ||
+            event.keyCode === 229 ||
+            pane !== "stocks" ||
+            !stockPane.current?.getClientRects().length ||
+            !event.currentTarget.contains(event.target as Node)
+          )
+            return;
+          event.preventDefault();
+          event.stopPropagation();
+          if (!event.repeat) {
+            lastDirection.current ??= stockPane.current;
+            setPane("boards");
+          }
+        }}
+      >
+        <div className="direction-context">
+          {dates}
+          {rules}
+        </div>
+        <div className="direction-mobile">
+          {pane === "stocks" ? (
+            <button
+              ref={stockPane}
+              type="button"
+              className="link"
+              onClick={() => setPane("boards")}
+            >
+              <ArrowLeft size={15} />
+              返回方向
+            </button>
+          ) : (
+            <button
+              ref={stockPane}
+              type="button"
+              className="link"
+              onClick={(e) => {
+                lastDirection.current = e.currentTarget;
+                setPane("stocks");
+              }}
+            >
+              查看个股
+              <ArrowRight size={15} />
+            </button>
+          )}
+          <strong>{title}</strong>
+        </div>
+        <DirectionRail
+          filterKey={[mode, kind, discoveryFilter].join(":")}
+          boards={boards}
+          board={board}
+          read={historyRead}
+          sort={sort}
+          changeSort={changeSort}
+          pick={(id, trigger) => {
+            lastDirection.current = trigger;
+            selectDirection(id);
+            setPane("stocks");
+          }}
+          signalFor={(row) => {
+            const value = discoveredById.get(row.instrument_id)?.signal;
+            return (
+              value && (
+                <small
+                  className="intraday-direction-signal"
+                  data-signal={value}
+                >
+                  {DISCOVERY_SIGNALS[value]}
+                </small>
+              )
+            );
+          }}
+          source={
+            <select
+              aria-label="榜单口径"
+              value={mode}
+              onChange={(e) => changeMode(e.target.value as DirectionMode)}
+            >
+              {modes.map(([value, label]) => (
+                <option key={value} value={value}>
+                  {value === "overview" ? "综合榜" : label}
+                </option>
+              ))}
+            </select>
+          }
+          types={
+            <div role="group" aria-label="板块类型" className="seg micro">
+              {kinds.map(([value, label]) => (
+                <button
+                  type="button"
+                  key={value}
+                  aria-pressed={kind === value}
+                  className={kind === value ? "on" : ""}
+                  disabled={
+                    mode === "wide_limit_up_sectors" && value === "industry"
+                  }
+                  onClick={() => changeKind(value)}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+          }
+        >
+          {mode === "discovery" && (
+            <select
+              aria-label="盘中发现变化"
+              value={discoveryFilter}
+              onChange={(e) => changeDiscovery(e.target.value)}
+            >
+              {discoveryFilters.map(([value, label]) => (
+                <option key={value} value={value}>
+                  {label}
+                </option>
+              ))}
+            </select>
+          )}
+          {modeNote}
+        </DirectionRail>
+        <section
+          ref={deskDetail}
+          className="intraday-direction-detail"
+          aria-label="方向内个股"
+        >
+          <div className="direction-heading">
+            <h2>{title}</h2>
+            {board && (
+              <span>
+                {directionKind(board)} · {board.instrument_id}
+              </span>
+            )}
+            {board?.rankable_members != null && board.member_count != null && (
+              <span>
+                可比成员 {integer(board.rankable_members)} /{" "}
+                {integer(board.member_count)}
+              </span>
+            )}
+            {mainlineReturn}
+            {board && (
+              <button
+                type="button"
+                className="link"
+                onClick={() => selectDirection(null)}
+              >
+                全部方向
+              </button>
+            )}
+          </div>
+          {board && (
+            <>
+              <Metrics
+                rows={[
+                  ["板块指数", move(board.change_pct)],
+                  ["较开盘", move(board.open_change_pct)],
+                  ["成员中位数", move(board.median_change_pct)],
+                  [
+                    "首板 / 连板",
+                    evidenceCount(
+                      board.first_board_count,
+                      board.board_height_count_state,
+                    ) +
+                      " / " +
+                      evidenceCount(
+                        board.multi_board_count,
+                        board.board_height_count_state,
+                      ),
+                  ],
+                ]}
+              />
+              <div className="direction-history">
+                {counts && (
+                  <span className="direction-counts">
+                    昨收涨停 {counts.previous} · 近7日 {counts.seven}
+                  </span>
+                )}
+                {historyEvidence}
+                {signal && (
+                  <span
+                    className="intraday-direction-signal"
+                    data-signal={signal.signal}
+                  >
+                    {DISCOVERY_SIGNALS[signal.signal]}
+                  </span>
+                )}
+                {displayedMode !== "members" && (
+                  <span>
+                    留存名单 {frozenDate(board.member_date, historyScope.date)}
+                  </span>
+                )}
+                {relative != null && (
+                  <span>
+                    较上轮{" "}
+                    <b className={tone(relative)}>
+                      {delta(relative, "百分点")}
+                    </b>
+                  </span>
+                )}
+                {added != null && <span>区间新增成交 {amount(added)}</span>}
+              </div>
+            </>
+          )}
+          {missingChart}
+          {ranking}
+        </section>
+      </div>
+    );
+  }
   return (
     <div
       className="intraday-direction-workspace intraday-direction-evidence"
@@ -3234,38 +3797,7 @@ export function StrengthView({
         }
         className="intraday-ranking intraday-direction-list intraday-direction-comparison"
       >
-        <div className="intraday-direction-history-dates">
-          <span>
-            本档 {historyScope.date}
-            {snapshot.collected_end_at &&
-              ` ${clock(snapshot.collected_end_at)}`}
-          </span>
-          <span>昨收 {history?.previous_date || historyPlaceholder}</span>
-          <span>
-            近7日{" "}
-            {history && history.dates.length < history.expected_days
-              ? `日历待核验（已定位 ${history.dates.length}/${history.expected_days} 日）`
-              : firstHistoryDay && lastHistoryDay
-                ? `${firstHistoryDay} 至 ${lastHistoryDay}`
-                : historyPlaceholder}
-          </span>
-          {historyRead.error && (
-            <span role="status">
-              {historyRead.conflict
-                ? "档位留档已变化，请刷新盘中观察。"
-                : "历史涨停读取失败。"}
-              {!historyRead.conflict && (
-                <button
-                  type="button"
-                  className="stock-link"
-                  onClick={historyRead.reload}
-                >
-                  重试
-                </button>
-              )}
-            </span>
-          )}
-        </div>
+        {dates}
         <div className="intraday-board-toolbar">
           <div className="intraday-filters" role="group" aria-label="榜单口径">
             <span className="intraday-direction-label">榜单</span>
@@ -3274,11 +3806,7 @@ export function StrengthView({
                 className="btn small"
                 key={value}
                 aria-pressed={value === mode}
-                onClick={() => {
-                  setMode(value);
-                  if (value === "wide_limit_up_sectors") setKind("all");
-                  selectDirection(undefined);
-                }}
+                onClick={() => changeMode(value)}
               >
                 {label}
               </button>
@@ -3294,10 +3822,7 @@ export function StrengthView({
                 disabled={
                   mode === "wide_limit_up_sectors" && value === "industry"
                 }
-                onClick={() => {
-                  setKind(value);
-                  selectDirection(undefined);
-                }}
+                onClick={() => changeKind(value)}
               >
                 {label}
               </button>
@@ -3350,31 +3875,15 @@ export function StrengthView({
                   key={key}
                   className="btn small"
                   aria-pressed={discoveryFilter === key}
-                  onClick={() => {
-                    setDiscoveryFilter(key);
-                    selectDirection(undefined);
-                  }}
+                  onClick={() => changeDiscovery(key)}
                 >
                   {label}
                 </button>
               ))}
             </div>
-            <p className="intraday-intro">
-              {snapshot.discovery.reason ||
-                "与同日上一可比时点对照。走弱回落指原本上涨的方向涨幅明显收窄或翻绿。"}
-            </p>
           </>
         )}
-        {mode === "wide_limit_up_sectors" && (
-          <p className="intraday-intro">
-            成员超过 200 只的概念单列，避免宽口径标签淹没更集中的方向。
-          </p>
-        )}
-        {mode === "index_only_sectors" && (
-          <p className="intraday-intro">
-            这些板块的成员覆盖未达到强度榜门槛，只展示可核验的指数报价和样本。
-          </p>
-        )}
+        {modeNote}
         {boards.length ? (
           <>
             <DirectionTableScroll
@@ -3534,21 +4043,7 @@ export function StrengthView({
             description="可以切换筛选条件查看其他方向。"
           />
         )}
-        <details className="intraday-scope">
-          <summary>榜单与指标口径</summary>
-          <p>
-            综合汇总盘中发现、强度和封板榜，按方向去重。排名保留默认顺序，点表头可换排序。
-            板块涨跌幅看指数，上涨占比看可比成员。本档涨停和炸板只计该时点已核验的记录。
-          </p>
-          <p>
-            强度榜要求指数上涨、过半可比成员上涨、成员涨幅中位数为正，且至少 5
-            只可比成员、覆盖达到 60%。行业和概念可能共享成员。
-          </p>
-          <p>
-            历史涨停取前七个市场交易日的正式收盘，包含昨收。逐日按冻结名单计数，同股跨日封板累计为家次。≥
-            表示已核验下界，— 表示资料缺失。名单留存日可能早于报价日。
-          </p>
-        </details>
+        {rules}
       </Panel>
       <section
         className="panel intraday-direction-detail"
@@ -3655,14 +4150,7 @@ export function StrengthView({
             )}
           </div>
         )}
-        {board && (
-          <DirectionHistoryEvidence
-            key={board.instrument_id}
-            board={board}
-            history={history}
-            pending={historyRead.pending}
-          />
-        )}
+        {historyEvidence}
         <div
           className="intraday-detail-tabs intraday-filters"
           role="group"
@@ -3676,68 +4164,12 @@ export function StrengthView({
               aria-pressed={value === displayedMode}
               onClick={() => setStockMode(value)}
             >
-              {label}
-              {value === "broken_stocks" &&
-                (board ? board.broken_count : breakout?.count) != null && (
-                  <span className="intraday-break-count">
-                    {board
-                      ? evidenceCount(
-                          board.broken_count,
-                          board.broken_count_state,
-                        )
-                      : evidenceCount(breakout?.count, breakout?.state)}
-                  </span>
-                )}
+              {stockLabel(value, label)}
             </button>
           ))}
         </div>
-        {onStock && !selection && (
-          <p className="intraday-stock-note" role="status">
-            本档日期、时点或快照未核验，暂不能打开原档 K 线。
-          </p>
-        )}
-        <Ranking
-          key={`${historyScope.date}:${historyScope.slot}:${snapshot.id}:${board?.instrument_id || "market"}:${displayedMode}`}
-          directionView
-          rows={rowsFor(displayedMode)}
-          onStock={
-            onStock && selection ? (id) => onStock(id, selection) : undefined
-          }
-          stockMode={displayedMode}
-          historyScope={historyScope}
-          memberScope={
-            displayedMode === "members" && board
-              ? {
-                  ...historyScope,
-                  snapshotId: snapshot.id,
-                  topicCode: board.instrument_id,
-                  summaryMemberDate: board.member_date,
-                }
-              : undefined
-          }
-          subtitle={
-            displayedMode === "members"
-              ? "按所选时点的成员名单和报价展示"
-              : displayedMode === "candidates"
-                ? "价格走强、未列入本轮已核验封板池"
-                : displayedMode === "sealed_stocks"
-                  ? "本轮封板池核验样本"
-                  : "本轮炸板池核验样本"
-          }
-          emptyTitle={
-            displayedMode === "members"
-              ? "当前没有可核验的成员报价"
-              : displayedMode === "candidates"
-                ? poolComplete
-                  ? "本轮暂无符合条件的走强股"
-                  : "封板池待核验"
-                : displayedMode === "sealed_stocks"
-                  ? "本轮暂无封板样本"
-                  : breakout?.state === "unknown"
-                    ? "本轮炸板池待核验"
-                    : "本轮暂无可核验炸板样本"
-          }
-        />
+        {missingChart}
+        {ranking}
       </section>
     </div>
   );
@@ -4274,6 +4706,7 @@ export default function IntradayObservation({
     />
   ) : detail === "archive" && snapshot.strength_coverage ? (
     <StrengthView
+      desk
       key={snapshot.id + (rotationBoard || "")}
       snapshot={snapshot}
       onStock={onStock}
