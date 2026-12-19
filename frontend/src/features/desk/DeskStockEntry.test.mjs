@@ -21,7 +21,7 @@ const bundle = await build({
             'export { DeskSessionContext } from "./DeskSession";',
             'export { CycleColumn } from "./DeskCycle";',
             'export { default as Proof } from "./DeskCycleProof";',
-            'export { People, RoundFacts, Events, roundMatches } from "./DeskRound";',
+            'export { People, RoundFacts, Events, roundMatches, rememberRoundMode } from "./DeskRound";',
             'export { roundDefaults, roundLink } from "./deskEvidenceData";',
             'export { Brief } from "./DeskTimeBrief";',
             'export { default as Lists } from "./DeskTimeLists";',
@@ -211,6 +211,55 @@ test("响应、冻结归属、原档代表股逐股取最后响应，收盘缺�
   assert.ok(matches(d));
   assert.ok(!matches({ ...d, members: [future] }));
   assert.ok(!matches({ ...d, members: [{ ...first, last_at: null }] }));
+});
+
+test("轮次摘要迟到，只在仍聚焦的所选栏目被挤出面板时滚动", () => {
+  let y = 115,
+    pressed = false;
+  const pane = {
+    ownerDocument: { activeElement: null },
+    scrollTop: 0,
+    scrollLeft: 31,
+    clientHeight: 550,
+    clientTop: 1,
+    getBoundingClientRect: () => ({ top: 70 }),
+    contains: (node) => node === button,
+  };
+  const button = {
+    focus(options) {
+      assert.equal(options.preventScroll, true);
+      pane.ownerDocument.activeElement = this;
+    },
+    getAttribute: (key) => key === "aria-pressed" && String(pressed),
+    getBoundingClientRect: () => ({ top: 71 + y - pane.scrollTop, height: 32 }),
+  };
+  const remember = () => desk.rememberRoundMode(button, pane);
+  const reveal = remember();
+  pressed = true;
+  y = 635.25;
+  reveal();
+  assert.equal(y - pane.scrollTop, (pane.clientHeight - 32) / 2);
+  assert.equal(pane.scrollLeft, 31);
+  assert.equal(pane.ownerDocument.activeElement, button);
+
+  pane.scrollTop = 0;
+  pane.clientHeight = 680;
+  remember()();
+  assert.equal(pane.scrollTop, 0);
+  pane.clientHeight = 550;
+  const scrolled = remember();
+  pane.scrollTop = 24;
+  scrolled();
+  assert.equal(pane.scrollTop, 24);
+  const blurred = remember();
+  pane.ownerDocument.activeElement = null;
+  blurred();
+  assert.equal(pane.ownerDocument.activeElement, null);
+  assert.equal(pane.scrollTop, 24);
+  const switched = remember();
+  pressed = false;
+  switched();
+  assert.equal(pane.scrollTop, 24);
 });
 
 test("暂封梯队和炸板表保留同档证据，错配快照、日期和缺档不可开图", () => {
