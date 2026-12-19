@@ -1,8 +1,8 @@
 /** 53-replay. Only an explicit switch in this dialog can move the
  * observation to another frame or to the formal close. */
-import { useContext, useState } from "react";
+import { useContext, useState, type MouseEvent } from "react";
 import { ArrowRight, ChartCandlestick, History } from "lucide-react";
-import { useApi, type Row } from "../../lib/api";
+import { useApi, usePageActive, type Row } from "../../lib/api";
 import { compactQuantity, integer, num, tone } from "../../lib/format";
 import type { NoonChartPreview } from "../../components/noonChartPreview";
 import { Modal, ErrorBox, Loading } from "../../components/UI";
@@ -13,6 +13,7 @@ import {
   replayFrames,
   replaySelection,
   type ReplayAnchor,
+  type ReplaySelection,
 } from "./replayData";
 import { type Period, periods } from "./deskData";
 import { stages, stageLabel } from "./navigation";
@@ -20,6 +21,7 @@ import { studyPlot, type StudyPlot } from "./researchData";
 import { Change, DataRows, DialogFoot, Fold, Note } from "./Prototype";
 import IndexChart from "./IndexChart";
 import "./DeskOverview.css";
+import "./DeskReplay.css";
 
 type Props = {
   point: ReplayAnchor;
@@ -27,37 +29,121 @@ type Props = {
   name: string;
   compact?: boolean;
 };
-export default function ReplayLink({ point, id, name, compact }: Props) {
+function rememberTrigger(event: MouseEvent<HTMLButtonElement>) {
+  event.stopPropagation();
+  // Pointer activation doesn't focus buttons in every browser. Both Modal and
+  // StockDrawer capture the active element when they take over the keyboard.
+  event.currentTarget.focus({ preventScroll: true });
+}
+
+function FullChartButton({
+  id,
+  name,
+  compact,
+  chart,
+}: Omit<Props, "point"> & { chart: ReplaySelection }) {
+  const session = useContext(DeskSessionContext)!;
+  const label = compact ? "K 线" : "完整 K 线";
+  const { date, time } = chart.replayPoint;
+  return (
+    <button
+      type="button"
+      className={"rp-open" + (compact ? " rp-open-compact" : "")}
+      aria-label={label + " · " + name + " · " + date + " " + time}
+      title={name + " · " + date + " " + time + " · 日周月、缩放与指标"}
+      onClick={(event) => {
+        rememberTrigger(event);
+        session.onReplay(id, chart);
+      }}
+    >
+      {label}
+    </button>
+  );
+}
+
+/** Use beside a stock name that already has its own action. No reads on mount. */
+export function ReplayChartButton(props: Props) {
+  return <ReplayEntry {...props} />;
+}
+
+export default function ReplayLink(props: Props) {
+  return <ReplayEntry {...props} withReplay />;
+}
+
+function ReplayEntry({
+  point,
+  id,
+  name,
+  compact,
+  withReplay,
+}: Props & { withReplay?: boolean }) {
   const session = useContext(DeskSessionContext);
   const [opened, show] = useState("");
-  const key = JSON.stringify([id, point.date, point.slot, point.snapshot_id]);
-  if (!session || !replaySelection(point, id, session.dates))
-    return compact ? (
+  if (!session)
+    return !withReplay ? null : compact ? (
       <span>{name}</span>
     ) : (
-      <small className="meta">
-        所选时点的原档或此前已发布行情不足，保留本档证据。
-      </small>
+      <small className="meta">当前页面无法打开回放，保留本档证据。</small>
     );
-  return (
-    <>
-      {compact ? (
-        <button
-          className="link ink"
-          type="button"
-          title={id + " · 查看本档回放"}
-          onClick={() => show(key)}
+  const chart = replaySelection(point, id, session.dates);
+  if (!chart) {
+    const missing =
+      point.slot === "close" && !session.dates.includes(point.date)
+        ? "收盘未发布"
+        : "缺原档或前收";
+    return (
+      <span className="rp-links">
+        {withReplay && compact && <span>{name}</span>}
+        <small
+          className="rp-unavailable"
+          title="所选证券、原档或此前已发布行情无法核验"
         >
-          {name}
-        </button>
+          {compact ? missing : "完整 K 线不可用 · " + missing}
+        </small>
+      </span>
+    );
+  }
+  const full = (
+    <FullChartButton id={id} name={name} compact={compact} chart={chart} />
+  );
+  if (!withReplay) return full;
+  const key = JSON.stringify([id, point.date, point.slot, point.snapshot_id]);
+  const trigger = (
+    <button
+      className={compact ? "link ink" : "btn solid"}
+      type="button"
+      title={id + " · 查看本档回放"}
+      aria-haspopup="dialog"
+      onClick={(event) => {
+        rememberTrigger(event);
+        show(key);
+      }}
+    >
+      {compact ? (
+        name
       ) : (
-        <button type="button" className="btn solid" onClick={() => show(key)}>
+        <>
           <ChartCandlestick size={16} />
           {point.slot === "close"
             ? "查看收盘 K 线"
             : "查看" + stageLabel(point.slot) + " 回放"}
           <ArrowRight size={15} />
-        </button>
+        </>
+      )}
+    </button>
+  );
+  return (
+    <>
+      {compact ? (
+        <span className="rp-links">
+          {trigger}
+          {full}
+        </span>
+      ) : (
+        <>
+          {trigger}
+          {full}
+        </>
       )}
       {opened === key && (
         <ReplayChart
@@ -79,6 +165,7 @@ function ReplayChart({
   close,
 }: Props & { close: () => void }) {
   const session = useContext(DeskSessionContext)!;
+  const active = usePageActive();
   const [slot, choose] = useState(point.slot),
     [period, change] = useState<Period>("D");
   const date = point.date;
@@ -91,12 +178,9 @@ function ReplayChart({
   const canClose = session.dates.includes(date);
   const live = slot !== "close",
     which = slot === "noon" ? "午间" : "盘中";
-  const at = live
-    ? frames.get(slot)
-    : canClose
-      ? { date, slot, snapshot_id: "published" }
-      : undefined;
-  const chart = at && replaySelection(at, id, session.dates);
+  const at = live ? frames.get(slot) : point;
+  const chart =
+    at && replaySelection(at, id, session.dates, live ? undefined : "close");
   const end = chart?.asOf;
   const source = at && live && chart ? encodeURIComponent(at.snapshot_id) : "";
   const preview = useApi<NoonChartPreview>(
@@ -145,8 +229,17 @@ function ReplayChart({
         : !last
           ? "前一交易日没有可核日 K，未叠加临时柱。"
           : "报价或前收不匹配，未叠加临时柱。";
-  return (
-    <Modal title={name + "　" + id} wide escapeUnderStock onClose={close}>
+  // A sticky table cell owns its own stacking context. Leave its DOM, but
+  // retain the React parent layer, page activity and drawer handoff.
+  if (!active) return null;
+  return session.createPortal(
+    <Modal
+      title={name + "　" + id}
+      wide
+      escapeUnderStock
+      onClose={close}
+      actions={chart && <FullChartButton id={id} name={name} chart={chart} />}
+    >
       <div className="modal-body ui-view" data-ui-page="replay">
         <article className="rp-page" data-replay={date + "-" + slot}>
           {point.slot !== "close" && (
@@ -260,7 +353,6 @@ function ReplayChart({
                   data={data}
                   period={period}
                   change={change}
-                  open={() => session.onReplay(id, chart)}
                   error=""
                   retry={retry}
                 />
@@ -324,6 +416,7 @@ function ReplayChart({
         </article>
         <DialogFoot label="返回原处" close={close} />
       </div>
-    </Modal>
+    </Modal>,
+    document.body,
   );
 }

@@ -948,6 +948,7 @@ export default function App() {
       <ChartMarketDatesContext.Provider value={dates}>
         <ToastProvider notify={notify}>
           <DeskSession
+            createPortal={createPortal}
             theme={theme}
             dates={dates}
             stockOpen={!!stock}

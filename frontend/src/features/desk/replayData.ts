@@ -16,9 +16,7 @@ export type ReplayAnchor = {
   available_at?: string | null;
   observed_at?: string | null;
 };
-export type ReplaySelection = NonNullable<
-  ReturnType<typeof intradayChartSelection>
->;
+export type ReplaySelection = NonNullable<ReturnType<typeof replaySelection>>;
 
 function validTime(day: string, t: unknown): t is string {
   return (
@@ -31,23 +29,58 @@ export function replaySelection(
   day: ReplayAnchor,
   id: string,
   dates: string[],
+  comparison?: "close",
 ) {
-  const { date, slot, snapshot_id: snapshotId } = day;
+  const {
+    date,
+    slot,
+    snapshot_id: snapshotId,
+    observed_at,
+    available_at,
+  } = day;
   if (
     !isCalendarDate(date) ||
     !/^\d{6}\.(SH|SZ|BJ)$/.test(id) ||
     id in indexNames ||
     !stages.some((s) => s !== "auction" && s === slot) ||
-    !snapshotId ||
-    !/^[-a-z\d_]+$/i.test(snapshotId)
+    typeof snapshotId !== "string" ||
+    !/^[-a-z\d_]+$/i.test(snapshotId) ||
+    (slot === "close"
+      ? /^(intraday|noon)_/.test(snapshotId)
+      : !/^(intraday|noon)_[a-z\d]/i.test(snapshotId)) ||
+    (observed_at != null && !validTime(date, observed_at)) ||
+    (available_at != null && !validTime(date, available_at)) ||
+    (observed_at &&
+      available_at &&
+      Date.parse(observed_at) > Date.parse(available_at))
   )
     return null;
-  if (slot === "close" && !dates.includes(date)) return null;
-  return intradayChartSelection(date, dates, noonChartDate(dates, date), {
-    slot,
-    snapshotId,
-    retainObservation: true,
-  });
+  const selection = intradayChartSelection(
+    date,
+    dates,
+    noonChartDate(dates, date),
+    {
+      slot,
+      snapshotId,
+      retainObservation: true,
+    },
+  );
+  if (!selection) return null;
+  // A published date is the authority for an explicit close comparison. It
+  // has no intraday quote ID, but still caps this drawer's local calendar.
+  if (slot === "close" || comparison === "close")
+    return dates.includes(date)
+      ? { asOf: date, replayPoint: { date, time: "收盘" } }
+      : null;
+  if (!("replayPoint" in selection)) return null;
+  return {
+    ...selection,
+    replayPoint: {
+      ...selection.replayPoint,
+      ...(observed_at && { observed_at }),
+      ...(available_at && { available_at }),
+    },
+  };
 }
 
 export function replayFrames(origin: ReplayAnchor, timeline: Row | null) {
@@ -67,6 +100,8 @@ export function replayFrames(origin: ReplayAnchor, timeline: Row | null) {
     if (
       matches.length !== 1 ||
       typeof copy.id !== "string" ||
+      copy.id === origin.snapshot_id ||
+      all.some((row) => row?.id === copy.id && row.slot !== slot) ||
       !validTime(origin.date, copy.collected_end_at) ||
       !copy.id.startsWith(slot === "noon" ? "noon_" : "intraday_")
     )
@@ -80,9 +115,9 @@ export function replayFrames(origin: ReplayAnchor, timeline: Row | null) {
   }
   return allowed;
 }
-export function checkedFrame(
+export function replayPreview(
   data: NoonChartPreview | null,
-  at: ReplayAnchor,
+  at: Omit<ReplayAnchor, "slot">,
   id: string,
 ) {
   if (
@@ -98,6 +133,8 @@ export function checkedFrame(
   )
     return null;
   const q = data.quote;
+  // A verified missing quote may still carry a suspension or coverage reason.
+  if (q === null) return data;
   if (
     !q ||
     q.instrument_id !== id ||
@@ -108,6 +145,14 @@ export function checkedFrame(
   )
     return null;
   return data;
+}
+export function checkedFrame(
+  data: NoonChartPreview | null,
+  at: ReplayAnchor,
+  id: string,
+) {
+  const preview = replayPreview(data, at, id);
+  return preview?.quote ? preview : null;
 }
 export function replayBars(
   chart: PlotData,

@@ -25,6 +25,7 @@ import {
 import { studioEvents } from "../features/desk/studioEvents";
 import DeskStockProfile from "../features/desk/DeskStockProfile";
 import { DeskSessionContext } from "../features/desk/DeskSession";
+import { replayPreview } from "../features/desk/replayData";
 import DeskChartTable from "../features/desk/DeskChartTable";
 import DeskChartLayers, {
   DeskChartEvidenceList,
@@ -139,7 +140,7 @@ import {
   STOCK_DRAWER_VISIBILITY_EVENT,
   Warning,
 } from "./UI";
-import { ownsModalShortcut } from "./modalLayers";
+import { modalLayers, modalTabStops, ownsModalShortcut } from "./modalLayers";
 import DataNotes from "./DataNotes";
 import { chartDataNotes } from "./dataNotePresentation";
 import {
@@ -621,6 +622,14 @@ export function CandleChart({
       response.period !== period ||
       !response.as_of ||
       (asOf && response.as_of !== asOf) ||
+      // Keep later closes and replay overlays out of the official history
+      // used for indicators and measurements.
+      (asOf &&
+        response.instrument.kind === "stock" &&
+        Array.isArray(response.bars) &&
+        response.bars.some(
+          (bar: Row) => bar?.date > asOf || bar?.noon_provisional === true,
+        )) ||
       (response.requested_price_basis &&
         response.requested_price_basis !== priceBasis) ||
       (response.requested_indicator_continuity &&
@@ -5960,12 +5969,19 @@ export function StockDrawer({
   );
   const snapshotLabel = intradaySnapshotId ? "盘中" : "午间";
   const noonPreview =
-    noon.data &&
-    noon.data.snapshot_id === selectedSnapshot &&
-    (!replay || noon.data.trade_date === replay.date) &&
-    (!noon.data.quote || noon.data.quote.instrument_id === id)
-      ? noon.data
-      : undefined;
+    deskStock && replay && selectedSnapshot
+      ? (replayPreview(
+          noon.data,
+          { ...replay, snapshot_id: selectedSnapshot },
+          id,
+        ) ?? undefined)
+      : selectedSnapshot &&
+          noon.data &&
+          noon.data.snapshot_id === selectedSnapshot &&
+          (!replay || noon.data.trade_date === replay.date) &&
+          (!noon.data.quote || noon.data.quote.instrument_id === id)
+        ? noon.data
+        : undefined;
   const data =
     loaded?.id === id &&
     loaded.asOf === asOf &&
@@ -6110,13 +6126,51 @@ export function StockDrawer({
       });
     };
   }, [embedded]);
+  const deskReplay = deskStock && !!replayPoint;
+  const [replayCovered, setReplayCovered] = useState(false);
   useEffect(() => {
     if (embedded || showProfile) return;
-    closeButtonRef.current?.focus({ preventScroll: true });
-  }, [embedded, showProfile]);
+    const focusDrawer = () =>
+      closeButtonRef.current?.focus({ preventScroll: true });
+    if (!deskReplay) return focusDrawer();
+    // The replay and its parent still trap focus until they yield the stack.
+    // Focus once on handoff. Later tools restore their own trigger on close.
+    let entering = true;
+    const syncLayer = () => {
+      const covered = modalLayers.top() !== null;
+      setReplayCovered(covered);
+      if (covered || !entering) return;
+      entering = false;
+      if (!drawerRef.current?.contains(document.activeElement)) focusDrawer();
+    };
+    syncLayer();
+    return modalLayers.subscribe(syncLayer);
+  }, [embedded, showProfile, deskReplay]);
   useEffect(() => {
     if (embedded || showProfile) return;
     const f = (e: KeyboardEvent) => {
+      const drawer = drawerRef.current;
+      if (
+        deskReplay &&
+        e.key === "Tab" &&
+        !e.defaultPrevented &&
+        !e.isComposing &&
+        e.keyCode !== 229 &&
+        !e.altKey &&
+        !e.ctrlKey &&
+        !e.metaKey &&
+        drawer?.contains(document.activeElement) &&
+        modalLayers.isTopForEvent(null, e)
+      ) {
+        // Leave normal tab order and portaled pickers alone. Wrap at the
+        // boundaries so the underlying workspace never takes the next Tab.
+        const stops = modalTabStops(drawer, null);
+        const edge = e.shiftKey ? stops[0] : stops.at(-1);
+        if (document.activeElement === edge) {
+          e.preventDefault();
+          (e.shiftKey ? stops.at(-1) : stops[0])?.focus();
+        }
+      }
       if (e.key === "Escape" && ownsModalShortcut(drawerRef.current, e)) {
         e.preventDefault();
         e.stopImmediatePropagation();
@@ -6126,7 +6180,7 @@ export function StockDrawer({
     };
     document.addEventListener("keydown", f);
     return () => document.removeEventListener("keydown", f);
-  }, [embedded, onClose, showProfile, backToProfile]);
+  }, [embedded, onClose, showProfile, backToProfile, deskReplay]);
   const headerSummary =
     entryHeaderBoard &&
     entryHeaderBoard.row.instrument_id === id.toUpperCase() &&
@@ -6225,6 +6279,7 @@ export function StockDrawer({
       stepKeys={deskStock}
     />
   );
+  const showDeskBrowse = deskStock && (!selectedSnapshot || !!replay);
   const navigationControls = (!deskStock || position) && (
     <div
       className="stock-navigation-controls entry-header-navigation"
@@ -6434,7 +6489,9 @@ export function StockDrawer({
         data-desk-frame={deskStock ? "stock" : undefined}
         data-desk-folded={(deskStock && compactHeader) || undefined}
         role={embedded ? undefined : "dialog"}
-        aria-modal={embedded ? undefined : true}
+        aria-modal={
+          embedded || (deskReplay && replayCovered) ? undefined : true
+        }
         aria-label="个股行情详情"
         data-core-replay={navigation?.observationDate ? "" : undefined}
       >
@@ -6543,7 +6600,7 @@ export function StockDrawer({
                   {percent(noonPreview?.quote?.change_pct)}
                 </b>
               </div>
-              {replay && asOf && (
+              {replay && asOf && !deskStock && (
                 <div className="entry-header-metric">
                   <span>正式行情至</span>
                   <b>{asOf.slice(5)}</b>
@@ -6563,14 +6620,18 @@ export function StockDrawer({
               )}
             />
           )}
-          {deskStock && !selectedSnapshot && (
+          {showDeskBrowse && (
             <div className="studio-stock-browse">
               <div className="studio-heading-date">
                 {datePicker || (
                   <span>{asOf || detailData?.data_date || "待核验"}</span>
                 )}
                 <small>
-                  {meta.kind === "index" ? "收盘点位" : "未复权收盘"} · 存档
+                  {replay
+                    ? "正式行情截止日"
+                    : meta.kind === "index"
+                      ? "收盘点位 · 存档"
+                      : "未复权收盘 · 存档"}
                 </small>
               </div>
               {navigationControls}
@@ -6647,7 +6708,7 @@ export function StockDrawer({
               </>
             )}
             {!deskStock && datePicker}
-            {(!deskStock || selectedSnapshot) && navigationControls}
+            {!showDeskBrowse && navigationControls}
             {deskStock ? null : chartFirst ? (
               <button
                 type="button"
@@ -6726,7 +6787,9 @@ export function StockDrawer({
               <p className="muted">
                 {noon.loading
                   ? `正在读取${snapshotLabel}快照…`
-                  : `${snapshotLabel}快照暂不可用。`}
+                  : deskReplay
+                    ? `${snapshotLabel}快照的档位、采集时间或个股报价未能核验，仅显示截至 ${asOf} 的正式行情。`
+                    : `${snapshotLabel}快照暂不可用。`}
               </p>
             )}
             <CandleChart
