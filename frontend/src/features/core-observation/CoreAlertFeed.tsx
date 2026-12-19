@@ -2,7 +2,7 @@ import { record, rows, text } from "./coreObservationPresentation";
 import { useEffect, useState } from "react";
 import { CircleCheck, RefreshCw, Volume2, VolumeX } from "lucide-react";
 import { api, useApi, usePageActive } from "../../lib/api";
-import { dateTime, num } from "../../lib/format";
+import { num } from "../../lib/format";
 import { ErrorBox, Loading } from "../../components/UI";
 import {
   CORE_ALERTS_CHANGED,
@@ -23,12 +23,19 @@ const severityLabel = {
   risk: "风险线索",
   data: "数据状态",
 };
-const recordClock = new Intl.DateTimeFormat("zh-CN", {
+const clockOptions = {
   timeZone: "Asia/Shanghai",
   hour: "2-digit",
   minute: "2-digit",
   second: "2-digit",
   hourCycle: "h23",
+} as const;
+const recordClock = new Intl.DateTimeFormat("zh-CN", clockOptions);
+const recordDateTime = new Intl.DateTimeFormat("zh-CN", {
+  ...clockOptions,
+  year: "numeric",
+  month: "numeric",
+  day: "numeric",
 });
 const savedPriceClues = new Set([
   "price_reclaim_clue",
@@ -36,8 +43,11 @@ const savedPriceClues = new Set([
   "price_low_risk_clue",
 ]);
 const evidenceTime = (value: unknown) =>
-  typeof value === "number" && Number.isSafeInteger(value) && value > 0
-    ? dateTime(value)
+  typeof value === "number" &&
+  Number.isSafeInteger(value) &&
+  value > 0 &&
+  Number.isFinite(new Date(value).getTime())
+    ? recordDateTime.format(value)
     : "未知";
 const evidencePrice = (value: unknown) =>
   typeof value === "number" && Number.isFinite(value) && value > 0
@@ -238,7 +248,7 @@ export function CoreAlertList({
               <time
                 className="core-alert-time"
                 dateTime={new Date(event.created_at_ms).toISOString()}
-                title={dateTime(event.created_at_ms)}
+                title={recordDateTime.format(event.created_at_ms)}
               >
                 {new Date(event.created_at_ms).toLocaleTimeString("zh-CN", {
                   timeZone: "Asia/Shanghai",
@@ -257,7 +267,7 @@ export function CoreAlertList({
                   </strong>
                   <small className="core-alert-correction-time">
                     {correction.observed_at_ms
-                      ? `于 ${dateTime(correction.observed_at_ms)} 更正`
+                      ? `于 ${recordDateTime.format(correction.observed_at_ms)} 更正`
                       : correction.date
                         ? `于 ${correction.date} 更正`
                         : "后补更正 · 更正时间未留存"}
@@ -334,7 +344,7 @@ export function CoreAlertList({
                     {!exact && (
                       <small className="core-alert-event-date">
                         观察日 {event.trade_date} · 记录时间{" "}
-                        {dateTime(event.created_at_ms)}
+                        {recordDateTime.format(event.created_at_ms)}
                       </small>
                     )}
                     {evidenceSummary &&
@@ -344,7 +354,7 @@ export function CoreAlertList({
                     {typeof event.evidence.quote_time_ms === "number" && (
                       <small>
                         来源证券报价时间{" "}
-                        {dateTime(event.evidence.quote_time_ms)}
+                        {evidenceTime(event.evidence.quote_time_ms)}
                       </small>
                     )}
                     {!exact && <CoreAlertWatchNext event={event} />}

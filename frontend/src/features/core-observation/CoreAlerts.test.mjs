@@ -259,6 +259,8 @@ const code = result.output
     (_, id) =>
       "from " + JSON.stringify(pathToFileURL(require.resolve(id)).href),
   );
+// Exercise the Shanghai date boundary even on a developer machine in China.
+process.env.TZ = "UTC";
 const ui = await import(encoded(code));
 const html = renderToStaticMarkup(
   createElement(ui.CoreAlertPanel, {
@@ -279,6 +281,7 @@ assert.match(html, /标为已读/);
 assert.match(html, /等待有效采样时段/);
 assert.doesNotMatch(html, /<pre/);
 assert.match(html, /<time[^>]*title="2026\/11\/22 02:29:59"/);
+assert.match(html, /记录时间 2026\/11\/22 02:29:59/);
 assert.match(html, /详情与依据/);
 assert.doesNotMatch(html, /<details[^>]* open/);
 const namedTitle = renderToStaticMarkup(
@@ -404,6 +407,8 @@ assert.match(sampleEvidence, /10\.02 元/);
 assert.equal((sampleEvidence.match(/批次来源时间/g) || []).length, 2);
 assert.equal((sampleEvidence.match(/应用接收时间/g) || []).length, 2);
 assert.equal((sampleEvidence.match(/证券报价时间/g) || []).length, 2);
+assert.match(sampleEvidence, /批次来源时间<\/dt><dd>2026\/11\/22 02:29:01/);
+assert.match(sampleEvidence, /证券报价时间<\/dt><dd>2026\/11\/22 02:29:59/);
 assert.match(sampleEvidence, /<dd>未知<\/dd>/);
 assert.doesNotMatch(sampleEvidence, /<pre/);
 const gapEvidence = renderToStaticMarkup(
