@@ -69,10 +69,10 @@ function item(code, name, [ths, em, cls], score, delta) {
 }
 const a = item("000001", "合成甲", [1, 2, 3], 96.7, 1.1);
 const b = item("000002", "合成乙", [4, 1, 2], 95.6, -3.3);
-const c = item("000003", "合成丙", [2, 51, null], 32.2, null);
+const c = item("000003", "合成丙", [2, null, null], 32.2, null);
 c.chart_available = false;
 c.new = true;
-const removed = item("000004", "合成丁", [null, 46, null], null, null);
+const removed = item("000004", "合成丁", [null, null, null], null, null);
 removed.out = true;
 removed.ranks.ths = { ...rank(null), state: "out", previous_rank: 7 };
 const board = (total) => ({
@@ -86,7 +86,7 @@ const data = {
   quote_date: close,
   slot: "10:00",
   previous: "09:00",
-  boards: { ths: board(30), em: board(100), cls: board(30) },
+  boards: { ths: board(30), em: board(30), cls: board(30) },
   items: [b, c, a, removed],
   coverage: [{ date: close, limit_up: true, broken: false }],
 };
@@ -104,7 +104,7 @@ assert.equal(
   h.full({ ...data, boards: { ...data.boards, cls: board(29) } }),
   false,
 );
-assert.equal(h.rankLabel(data, "em", null), "未进前 100");
+assert.equal(h.rankLabel(data, "em", null), "未进前 30");
 assert.equal(h.score(null), "—");
 assert.equal(h.signed(0), "0.0");
 assert.equal(h.signed(3.3), "+3.3");
@@ -160,6 +160,7 @@ const picker = (slots, slot, today = date) =>
     }),
   );
 assert.equal(picker([], null), "");
+assert.match(picker([morningSlot], "09:00"), /最新 · 09:00/);
 const onlyNoon = picker([noonSlot], "noon");
 assert.equal((onlyNoon.match(/午评留档/g) || []).length, 1);
 assert.doesNotMatch(onlyNoon, /最新|select/);
@@ -225,9 +226,8 @@ assert.deepEqual(h.selection(data, "joint", "all", "", "delta", true), [
   c,
 ]);
 assert.deepEqual(h.selection(data, "em", "all", "000002.sz", "em", true), [b]);
-assert.deepEqual(h.selection(data, "em", "all", "合成丁", "em", true), [
-  removed,
-]);
+assert.deepEqual(h.selection(data, "em", "all", "合成丁", "em", true), []);
+assert.deepEqual(h.selection(data, "em", "all", "", "em", true), [b, a]);
 assert.deepEqual(h.selection(data, "ths", "out", "", "ths", true), [removed]);
 for (const [filter, expected] of Object.entries({
   one: [c],
@@ -379,7 +379,7 @@ const partial = panel(
     boards: { ...data.boards, cls: { ...board(0), received_ms: null } },
   },
 );
-assert.match(partial, /16:20 手动.*51.*未计分.*缺档/);
+assert.match(partial, /16:20 手动.*未进前 30.*缺档/);
 assert.doesNotMatch(partial, /pop-gauge|无可比档/);
 assert.match(
   panel(b, { noon_sessions: sessions.map((s) => ({ ...s, total: 30 })) }),

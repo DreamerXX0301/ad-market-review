@@ -205,7 +205,7 @@ function BoardComparison({ data, row }: { data: Data; row: PopularStock }) {
                 {rank.score != null ? (
                   <span>{score(rank.score)} 分</span>
                 ) : (
-                  <span>{current && current > 30 ? "未计分" : "—"}</span>
+                  <span>—</span>
                 )}
                 {rank.delta != null && (
                   <b aria-label={"涨分 " + signed(rank.delta)}>
@@ -367,9 +367,14 @@ export function SlotPicker({
   const [latest] = data.slots;
   if (!latest) return null;
   const missing = data.slots.some((s) => s.id === data.slot) ? null : data.slot;
-  if (data.slots.length === 1 && !missing)
-    return <span className="pop-only-slot">{latest.label}</span>;
   const today = data.date === data.today;
+  if (data.slots.length === 1 && !missing)
+    return (
+      <span className="pop-only-slot">
+        {today && latest.mode === "auto" ? "最新 · " : ""}
+        {latest.label}
+      </span>
+    );
   return (
     <select
       aria-label="选择热榜档位"
@@ -538,7 +543,7 @@ export function Scoring({ data, close }: { data: Data; close: () => void }) {
         <h3>单榜热度分</h3>
         <p>
           前 30 名按名次换算，热度分 =（31 − 名次）÷ 30 × 100。第 1 名 100
-          分，第 30 名 3.3 分。东方财富第 31 至 100 名保留名次，热度分留空。
+          分，第 30 名 3.3 分。三个来源都只展示前 30 名。
         </p>
         <h3>三榜分</h3>
         <p>

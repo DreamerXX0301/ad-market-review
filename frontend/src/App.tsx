@@ -282,7 +282,14 @@ export default function App() {
   const [monitorVisit, setMonitorVisit] = useState(0);
   const [route, setRoute] = useState(currentRoute),
     [visited, setVisited] = useState<string[]>([currentRoute()]),
+    // Hourly attention rankings have a natural-day clock, even on weekends.
+    [popularityDay, setPopularityDay] = useState(() =>
+      currentRoute() === "stock-popularity"
+        ? linkedMarketDate(location.hash, marketRoutes)
+        : null,
+    ),
     [dateChoice, setDateChoice] = useState<MarketDateChoice>(() => {
+      if (currentRoute() === "stock-popularity") return null;
       const day = linkedMarketDate(location.hash, marketRoutes);
       return day ? { date: day, mode: "manual" } : null;
     }),
@@ -371,7 +378,9 @@ export default function App() {
   const date =
     waitForCalendar || correctStage
       ? ""
-      : marketViewDate(route, dateChoice, latestDate, today, reviewDay);
+      : route === "stock-popularity"
+        ? popularityDay || today
+        : marketViewDate(route, dateChoice, latestDate, today, reviewDay);
   // Normalize before mounting the page, so a slot link and its first read agree on the day.
   const correctedSlot = stageLink?.slot;
   useLayoutEffect(() => {
@@ -481,7 +490,8 @@ export default function App() {
   const pinnedDay = dateChoice?.mode === "manual" ? dateChoice.date : undefined;
   const setDate = useCallback((day: string) => {
     if (!isCalendarDate(day)) return;
-    setDateChoice({ date: day, mode: "manual" });
+    if (currentRoute() === "stock-popularity") setPopularityDay(day);
+    else setDateChoice({ date: day, mode: "manual" });
     if (linkedMarketDate(location.hash, marketRoutes) === day) return;
     const hash = toolDateLink(
       marketPageLink(currentRoute(), day, linkedLadderView(location.hash)),
@@ -490,7 +500,8 @@ export default function App() {
     if (hash !== location.hash) location.hash = hash;
   }, []);
   const resetDate = useCallback(() => {
-    setDateChoice(null);
+    if (currentRoute() === "stock-popularity") setPopularityDay(null);
+    else setDateChoice(null);
     const hash = toolDateLink(
       marketPageLink(
         currentRoute(),
@@ -533,6 +544,7 @@ export default function App() {
     (next: string, ctx?: Row) => {
       if (hosted && next === "sources") next = "data";
       if (next === "flow") next = "sectors";
+      if (next === "stock-popularity") setPopularityDay(null);
       if (next === "monitor") setMonitorVisit((visit) => visit + 1);
       if (next === "ai" && currentRoute() === "ai" && !ctx) return;
       window.dispatchEvent(new Event("workbench-before-route"));
@@ -541,7 +553,11 @@ export default function App() {
         next === "core-observation"
           ? coreWorkspaceHash(coreDate)
           : marketRoutes.has(next)
-            ? marketPageLink(next, pinnedDay, ladderView)
+            ? marketPageLink(
+                next,
+                next === "stock-popularity" ? undefined : pinnedDay,
+                ladderView,
+              )
             : next;
       setRoute(next);
       setVisited((v) => (v.includes(next) ? v : [...v, next]));
@@ -566,7 +582,9 @@ export default function App() {
         );
         setCoreDate(coreDay && isCalendarDate(coreDay) ? coreDay : "");
       }
-      if (marketRoutes.has(next)) {
+      if (next === "stock-popularity") {
+        setPopularityDay(linkedMarketDate(location.hash, marketRoutes));
+      } else if (marketRoutes.has(next)) {
         const day = linkedMarketDate(location.hash, marketRoutes);
         setDateChoice((choice) => {
           if (day)
@@ -1310,9 +1328,11 @@ export default function App() {
               today={today}
               reviewDay={reviewDay}
               dateFixed={
-                dateChoice?.mode === "manual" ||
-                ((isIntradayReview(route) || route === "news-events") &&
-                  dateChoice !== null)
+                route === "stock-popularity"
+                  ? !!popularityDay
+                  : dateChoice?.mode === "manual" ||
+                    ((isIntradayReview(route) || route === "news-events") &&
+                      dateChoice !== null)
               }
               datePublished={dates.includes(date)}
               dates={shellDates}
@@ -1371,56 +1391,58 @@ export default function App() {
                   retry={bootstrap.reload}
                 />
               )}{" "}
-              {visited.map((key) => (
-                <div
-                  className="workspace-page"
-                  key={key}
-                  hidden={key !== route}
-                >
-                  <ApiPageActivity.Provider
-                    value={key === route && visible && !incrementBlocked}
+              {visited
+                .filter((key) => key !== "stock-popularity" || key === route)
+                .map((key) => (
+                  <div
+                    className="workspace-page"
+                    key={key}
+                    hidden={key !== route}
                   >
-                    <MarketPrefetchContext.Provider
-                      value={key === route ? marketPrefetch : null}
+                    <ApiPageActivity.Provider
+                      value={key === route && visible && !incrementBlocked}
                     >
-                      <WorkspacePageVisibility.Provider value={key === route}>
-                        <RetainedPage active={key === route}>
-                          <ChartBridge.Provider
-                            value={{
-                              dates,
-                              stockOpen: !!stock,
-                              open: (id, target) =>
-                                setStock({
-                                  ...stockSelectionForOpen(
-                                    id,
-                                    undefined,
-                                    target.asOf,
-                                  ),
-                                  ...target,
-                                }),
-                            }}
-                          >
-                            {key === "market" || key === "sectors" ? (
-                              <MarketToolHost
-                                route={key}
-                                date={date}
-                                fixed={!!pinnedDay}
-                                onDate={(day) =>
-                                  day ? setDate(day) : resetDate()
-                                }
-                              >
-                                {page(key)}
-                              </MarketToolHost>
-                            ) : (
-                              page(key)
-                            )}
-                          </ChartBridge.Provider>
-                        </RetainedPage>
-                      </WorkspacePageVisibility.Provider>
-                    </MarketPrefetchContext.Provider>
-                  </ApiPageActivity.Provider>
-                </div>
-              ))}
+                      <MarketPrefetchContext.Provider
+                        value={key === route ? marketPrefetch : null}
+                      >
+                        <WorkspacePageVisibility.Provider value={key === route}>
+                          <RetainedPage active={key === route}>
+                            <ChartBridge.Provider
+                              value={{
+                                dates,
+                                stockOpen: !!stock,
+                                open: (id, target) =>
+                                  setStock({
+                                    ...stockSelectionForOpen(
+                                      id,
+                                      undefined,
+                                      target.asOf,
+                                    ),
+                                    ...target,
+                                  }),
+                              }}
+                            >
+                              {key === "market" || key === "sectors" ? (
+                                <MarketToolHost
+                                  route={key}
+                                  date={date}
+                                  fixed={!!pinnedDay}
+                                  onDate={(day) =>
+                                    day ? setDate(day) : resetDate()
+                                  }
+                                >
+                                  {page(key)}
+                                </MarketToolHost>
+                              ) : (
+                                page(key)
+                              )}
+                            </ChartBridge.Provider>
+                          </RetainedPage>
+                        </WorkspacePageVisibility.Provider>
+                      </MarketPrefetchContext.Provider>
+                    </ApiPageActivity.Provider>
+                  </div>
+                ))}
             </AppShell>
             {sector &&
               (sector.topic.noon_members_snapshot_id ? (

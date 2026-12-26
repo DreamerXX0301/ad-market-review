@@ -11,12 +11,14 @@ const code = compiled
   .replace('"react/jsx-runtime"', JSON.stringify(asModule("export function jsx(type, props) { return { type, props }; } export { jsx as jsxs };")))
   .replace('"react"', JSON.stringify(asModule(`
     export class Component {}
+    export const createRef = () => ({ current: null });
     export const Suspense = 'suspense';
     export function useSyncExternalStore(subscribe, current) {
       globalThis.__lazyStore = { subscribe, current };
       return current();
     }
   `)))
+  .replace('"./moduleRecovery"', JSON.stringify(asModule("export function recoverModule() { globalThis.__recoveryCount++; }")))
   .replace('"./UI"', JSON.stringify(asModule("export const Loading = 'loading';")));
 const { lazyView } = await import(asModule(code));
 function render(Page, props) {
@@ -58,6 +60,13 @@ for (const load of [() => Promise.reject(failure), () => { throw failure; }]) {
   assert.throws(() => render(Failed, {}), error => error === failure);
   const Boundary = Failed({}).type;
   const boundary = new Boundary();
+  boundary.props = Failed({}).props;
+  globalThis.__recoveryCount = 0;
+  boundary.componentDidCatch(new Error("render"));
+  assert.equal(globalThis.__recoveryCount, 0);
+  boundary.componentDidCatch(failure);
+  assert.equal(globalThis.__recoveryCount, 1);
+  delete globalThis.__recoveryCount;
   boundary.state = Boundary.getDerivedStateFromError(failure);
   assert.equal(boundary.render().props.role, "alert");
 }

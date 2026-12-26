@@ -49,6 +49,7 @@ def slot_key(day, slot):
 
 def checked_items(source, records):
     """Keep short prefixes for display, never infer a negative from a short list."""
+    # Earlier Eastmoney archives and oversized replies still need full validation.
     limit = 100 if source == 'em' else LIMIT
     check(source in SOURCES and isinstance(records, list) and 1 <= len(records) <= limit,
           '榜单未返回可核验的股票名单')
@@ -128,7 +129,7 @@ def _entry(current, prior, now_complete, then_complete):
 def compare(boards, prior):
     """Join by exchange-qualified code. Accumulate integer tenths before subtracting."""
     def index(group):
-        return {key: {r['instrument_id']: r for r in group.get(key, {}).get('items', [])}
+        return {key: {r['instrument_id']: r for r in group.get(key, {}).get('items', [])[:LIMIT]}
                 for key in SOURCES}
 
     now, then = index(boards), index(prior)

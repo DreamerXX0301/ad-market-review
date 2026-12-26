@@ -145,7 +145,7 @@ def read(day, slot=None):
     info = {}
     for key in SOURCES:
         source = boards.get(key, {})
-        entries = source.get('items', [])
+        entries = source.get('items', [])[:LIMIT]
         info[key] = {**{k: source.get(k) for k in ('source_ms', 'source_display', 'received_ms', 'source_sha256', 'error')},
                      'total': len(entries), 'complete': len(entries) >= LIMIT,
                      'previous_complete': len(before.get(key, {}).get('items', [])) >= LIMIT}

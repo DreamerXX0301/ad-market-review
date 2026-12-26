@@ -1,19 +1,28 @@
-import { Component, Suspense, useSyncExternalStore } from "react";
+import { Component, createRef, Suspense, useSyncExternalStore } from "react";
 import type { ComponentProps, ComponentType, ReactNode } from "react";
+import { recoverModule } from "./moduleRecovery";
 import { Loading } from "./UI";
 
 class LoadBoundary extends Component<
-  { children: ReactNode },
+  { children: ReactNode; importFailed: (error: unknown) => boolean },
   { failed: boolean }
 > {
   state = { failed: false };
+  private alert = createRef<HTMLDivElement>();
+  componentDidCatch(error: unknown) {
+    if (this.props.importFailed(error)) {
+      void recoverModule(() =>
+        Boolean(this.alert.current?.getClientRects().length),
+      );
+    }
+  }
   static getDerivedStateFromError() {
     return { failed: true };
   }
   render() {
     return this.state.failed ? (
-      <div className="error-box" role="alert">
-        <p>页面模块未能加载，重新加载页面后可重试。</p>
+      <div ref={this.alert} className="error-box" role="alert">
+        <p>页面暂时未能打开。请保留未保存的内容后重新加载。</p>
         <button className="btn" onClick={() => window.location.reload()}>
           重新加载页面
         </button>
@@ -26,7 +35,7 @@ class LoadBoundary extends Component<
 
 // Each page/dialog owns its loading boundary. The shell and other retained
 // pages keep their state while a module loads. Failed JS/CSS module requests
-// can be cached by the browser, so recovery explicitly reloads the document.
+// can be cached by the browser. Rendering errors must never trigger a reload.
 export function lazyView<T extends ComponentType<any>>(
   load: () => Promise<{ default: T }>,
 ): ComponentType<ComponentProps<T>> & { preload: () => Promise<void> } {
@@ -65,9 +74,12 @@ export function lazyView<T extends ComponentType<any>>(
     if ("error" in loaded) throw loaded.error;
     return <loaded.View {...props} />;
   }
+  function importFailed(error: unknown) {
+    return result !== null && "error" in result && result.error === error;
+  }
   function LazyView(props: ComponentProps<T>) {
     return (
-      <LoadBoundary>
+      <LoadBoundary importFailed={importFailed}>
         <Suspense fallback={<Loading />}>
           <Resolved {...props} />
         </Suspense>

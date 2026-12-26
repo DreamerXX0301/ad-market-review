@@ -128,6 +128,8 @@ const routes = [
   "gainers",
   "abnormal",
 ];
+// The ranking is registered in the market shell but has its own natural day.
+const registeredRoutes = [...routes, "stock-popularity"];
 let statusProbes = 0;
 globalThis.__dateStatusProbe = () => statusProbes++;
 const replacements = {
@@ -148,7 +150,7 @@ const replacements = {
     "export const ToastProvider='toast',Toast='message';export const Empty='empty',ErrorBox='error',Loading='loading',Panel='panel';",
   ),
   "./components/AppShell": encode(
-    `export default 'shell';export const marketRoutes=new Set(${JSON.stringify(routes)});export const routeTitles=Object.fromEntries(${JSON.stringify([...routes, "topics", "strategy", "tracking", "data", "sources", "research", "backtest", "zodiac", "watchlist", "core-observation", "ai", "monitor"])}.map(key=>[key,key]));`,
+    `export default 'shell';export const marketRoutes=new Set(${JSON.stringify(registeredRoutes)});export const routeTitles=Object.fromEntries(${JSON.stringify([...registeredRoutes, "topics", "strategy", "tracking", "data", "sources", "research", "backtest", "zodiac", "watchlist", "core-observation", "ai", "monitor"])}.map(key=>[key,key]));`,
   ),
   "./features/core-observation/pulse/ChartBridge": encode("export const ChartBridge={Provider:'chart-bridge'};"),
   "./features/core-observation/MarketToolHost": encode("export default 'market-tool-host';"),
@@ -544,6 +546,28 @@ const setReviewClock = (today, today_session, latest_review_date) => {
     };
   }
 };
+setReviewClock("2026-11-14", "weekend", "2026-11-13");
+reset("#market?date=2026-11-06");
+assert.equal(navigate("stock-popularity").date, "2026-11-14");
+assert.equal(location.hash, "#stock-popularity");
+assert.equal(shell().dateFixed, false);
+shell().onDate("2026-11-13");
+render();
+assert.equal(shell().date, "2026-11-13");
+assert.equal(shell().dateFixed, true);
+assert.equal(navigate("market").date, "2026-11-06");
+assert.equal(navigate("stock-popularity").date, "2026-11-14");
+setReviewClock("2026-11-15", "weekend", "2026-11-13");
+render();
+assert.equal(shell().date, "2026-11-15");
+reset("#stock-popularity?date=2026-11-13&slot=14:00");
+assert.equal(shell().date, "2026-11-13");
+assert.equal(shell().dateFixed, true);
+assert.equal(shell().marketHref, "#market");
+shell().onResetDate();
+render();
+assert.equal(shell().date, "2026-11-15");
+assert.equal(location.hash, "#stock-popularity");
 setReviewClock("2026-11-14", "weekend", "2026-11-13");
 for (const route of ["auction", "intraday", "noon", "market"]) {
   reset(`#${route}?date=2026-11-14`);

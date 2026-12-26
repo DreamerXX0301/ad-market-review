@@ -563,9 +563,11 @@
   font-size: 14px;
   font-weight: 750;
 }
-:root .ui-view.pop-view .pop-rank strong.outside {
-  color: var(--dim);
-  font-weight: 400;
+:root .ui-view.pop-view .pop-quote-day {
+  margin-left: 0.8em;
+  padding-left: 0.8em;
+  border-left: 1px solid var(--line);
+  white-space: nowrap;
 }
 :root .ui-view.pop-view .pop-rank .pop-muted.dn {
   color: var(--dn);

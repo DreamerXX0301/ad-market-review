@@ -68,7 +68,7 @@ def test_missing_prefix_is_unknown_and_confirmed_exit_is_not_zero():
     shifted['em'] = board([*CODES[1:31], CODES[0]])
     result = {r['instrument_id']: r for r in model.compare(shifted, new)}
     assert result[CODES[0]]['out'] and result[CODES[0]]['score'] is None
-    assert result[CODES[0]]['ranks']['em']['rank'] == 31
+    assert result[CODES[0]]['ranks']['em']['rank'] is None
     assert result[CODES[0]]['ranks']['em']['state'] == 'out'
     assert result[CODES[0]]['ranks']['em']['score'] is None
     assert result[CODES[30]]['new'] and result[CODES[30]]['delta'] is None
@@ -88,6 +88,38 @@ def test_missing_prefix_is_unknown_and_confirmed_exit_is_not_zero():
 def test_invalid_rankings_rejected(bad):
     with pytest.raises(ValueError):
         model.checked_items('ths', bad)
+
+
+def test_eastmoney_trims_after_rank_validation_and_keeps_response_evidence():
+    rows = [{'sc': 'SZ' + symbol[:6], 'rk': rank} for rank, symbol in enumerate(CODES[:100], 1)]
+    payload = {'status': 0, 'code': 0, 'data': rows[::-1]}
+    data = sources.eastmoney(payload)
+    assert [r['instrument_id'] for r in data['items']] == CODES[:30]
+    assert data['source_sha256'] == core.digest(payload)
+    assert len(sources.eastmoney({**payload, 'data': rows[:27]})['items']) == 27
+    payload['data'][0]['rk'] = 99
+    with pytest.raises(ValueError):
+        sources.eastmoney(payload)
+
+
+def test_legacy_eastmoney_archive_is_verified_in_full_but_compared_as_top_30(case):
+    now = int(case.now.timestamp() * 1000)
+    saved = {}
+    for slot, codes in [('08:00', CODES[:100]), ('09:00', CODES[1:101])]:
+        boards = {key: sources.empty('缺档') for key in model.SOURCES}
+        boards['em'].update(items=model.checked_items('em', board(codes)['items']), error=None)
+        sha = model.save(DAY, slot, 'auto', boards)
+        with core.connect() as db:
+            db.execute('BEGIN IMMEDIATE')
+            store.bind(db, model.slot_key(DAY, slot), {'sha': sha, 'at_ms': now, 'mode': 'auto'})
+        saved[slot] = sha
+    view = case.get(slot='09:00')
+    rows = {row['instrument_id']: row['ranks']['em'] for row in view['items']}
+    assert view['boards']['em']['total'] == 30 and view['boards']['em']['previous_complete']
+    assert set(rows) == set(CODES[:31])
+    assert rows[CODES[0]]['state'] == 'out' and rows[CODES[0]]['rank'] is None
+    assert rows[CODES[30]]['state'] == 'new' and rows[CODES[30]]['previous_rank'] is None
+    assert len(model.load(DAY, '09:00', saved['09:00'])['boards']['em']['items']) == 100
 
 
 def test_parsers_keep_the_correct_venue_and_skip_nonstock_rows():
@@ -250,7 +282,7 @@ def case(isolated, monkeypatch):
                         for i,s in enumerate(CODES[:30],1)]}}
 
     def fake_em(url, **options):
-        assert url == sources.EM_URL and options['json']['pageSize'] == 100
+        assert url == sources.EM_URL and options['json']['pageSize'] == 30
         current.hit('em')
         return httpx.Response(200,request=httpx.Request('POST',url),
                               json={'code':0,'status':0,'data':[{'sc':'SZ'+s[:6],'rk':n}
@@ -276,7 +308,7 @@ def test_real_queue_behind_read_only_route_and_strict_dates(case):
     assert case.hits == ['ths','em','cls']
     view = case.get()
     assert view['source_order'] == ['ths','em','cls'] and view['slot'] == '09:00'
-    assert view['quote_date'] == DAYS[-2] and len(view['items']) == 100
+    assert view['quote_date'] == DAYS[-2] and len(view['items']) == 30
     assert view['items'][0]['score'] == 100 and view['items'][0]['delta'] is None
     assert view['items'][0]['events'][0]['kind'] == 'breakpool'
     assert view['items'][0]['events'][0]['from_high_pct'] == pytest.approx(-10)
@@ -368,7 +400,7 @@ def test_manual_midnight_capture_keeps_valid_sources_and_rejects_yesterdays_list
     view = case.get()
     assert view['slot'] == '00:00' and view['previous'] is None
     assert view['boards']['ths']['total'] == 0 and DAYS[-2] in view['boards']['ths']['error']
-    assert view['boards']['em']['total'] == 100 and view['boards']['cls']['total'] == 30
+    assert view['boards']['em']['total'] == 30 and view['boards']['cls']['total'] == 30
     case.set(0, 1)
     assert not jobs.tick() and case.hits == list(model.SOURCES)
 
@@ -578,7 +610,7 @@ def test_interrupted_provider_reserved_once_and_recovery_reuses_previous_result(
     assert case.run('recovery')['status'] == 'partial'
     assert case.hits == ['ths', 'em', 'cls']
     view = case.get()
-    assert view['boards']['em']['total'] == 100 and '不重复' in view['boards']['cls']['error']
+    assert view['boards']['em']['total'] == 30 and '不重复' in view['boards']['cls']['error']
     with core.connect() as db:
         assert not store.head(db, jobs.checkpoint(task_id))
     with pytest.raises(HTTPException) as exc:

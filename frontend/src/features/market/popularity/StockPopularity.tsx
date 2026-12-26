@@ -299,12 +299,7 @@ function Board({
                 aria-label={detail}
               >
                 {r.rank != null ? (
-                  <strong
-                    data-position={r.rank}
-                    className={r.rank > 30 ? "outside" : undefined}
-                  >
-                    {r.rank}
-                  </strong>
+                  <strong data-position={r.rank}>{r.rank}</strong>
                 ) : (
                   <span
                     className={r.state === "out" ? "pop-muted dn" : "pop-muted"}
@@ -479,8 +474,16 @@ function Board({
                       同花顺午间
                     </div>
                   )}
-                  <div role="columnheader" className="pop-close-price">
-                    {sortButton("change", "涨幅")}
+                  <div
+                    role="columnheader"
+                    className="pop-close-price"
+                    title={
+                      data.quote_date
+                        ? data.quote_date + " 已发布收盘涨幅"
+                        : "暂无已发布收盘"
+                    }
+                  >
+                    {sortButton("change", "收盘涨幅")}
                   </div>
                   <div role="columnheader" aria-label="详情" />
                 </div>
@@ -609,7 +612,16 @@ export default function StockPopularity({ date, onStock, onDate }: Props) {
           <h1>个股热榜</h1>
           {data && (
             <small>
-              {data.date} · {data.plan.enabled ? "每天整点采集" : "本机留档"}
+              {data.date === data.today ? "今天 " : "回看 "}
+              {data.date}
+              {data.quote_date && data.quote_date !== data.date && (
+                <span
+                  className="pop-quote-day"
+                  title="股价和涨幅取榜单时点前已发布的最近收盘"
+                >
+                  股价取 {data.quote_date.slice(5).replace("-", "/")} 收盘
+                </span>
+              )}
             </small>
           )}
         </div>

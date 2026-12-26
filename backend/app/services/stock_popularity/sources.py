@@ -15,7 +15,7 @@ import httpx
 from app import core
 from app.services import source_service
 from app.services.fuyao_review.fields import check, rows, stock, timestamp, china_day
-from .model import checked_items
+from .model import LIMIT, checked_items
 
 THS_PATH = '/api/a-share/special-data/hot-stock-list'
 EM_URL = 'https://emappdata.eastmoney.com/stockrank/getAllCurrentList'
@@ -23,7 +23,9 @@ CLS_URL = 'https://api3.cls.cn/quote/toplist'
 
 
 def _result(source, records, evidence, observed=None):
-    return {'items': checked_items(source, records), 'source_ms': observed,
+    # Some responses ignore pageSize. Validate the complete bounded payload
+    # (including duplicate codes/ranks), then archive only the common top 30.
+    return {'items': checked_items(source, records)[:LIMIT], 'source_ms': observed,
             'received_ms': core.now_ms(), 'source_sha256': evidence, 'error': None}
 
 
@@ -62,7 +64,7 @@ def em(plan, guard):
     guard()
     # Public stockrank page identifiers, not a user account or a session.
     response = httpx.post(EM_URL, json={'appId': 'appId01', 'globalId': '786e4c21-70dc-435a-93bb-38',
-                                        'marketType': '', 'pageNo': 1, 'pageSize': 100},
+                                        'marketType': '', 'pageNo': 1, 'pageSize': LIMIT},
                           timeout=10, follow_redirects=False)
     response.raise_for_status()
     check(len(response.content) < 512 * 1024)
