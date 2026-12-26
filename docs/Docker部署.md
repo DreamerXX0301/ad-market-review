@@ -2,7 +2,7 @@
 
 > **安装示例使用 v0.2.0（schema61）。** 先核对发行附件中的完整提交与镜像摘要。早期本地版 `21557b5` 使用 schema60，升级步骤见[独立副本迁移](版本升级与回滚.md#schema61)。
 
-本文对应冒险的梦想家 v0.2.0。镜像发行目标为 `ghcr.io/dreamerxx0301/ad-market-review:v0.2.0`，覆盖 Linux amd64 和 arm64。确认本版发行后，在配套 `release-image.json` 核对完整源码 SHA、镜像摘要及平台检查记录。[源码标签](https://github.com/DreamerXX0301/ad-market-review/tags) · [发行附件](https://github.com/DreamerXX0301/ad-market-review/releases) · [镜像发行工作流](https://github.com/DreamerXX0301/ad-market-review/actions/workflows/publish-image.yml)
+在 [v0.2.0 发行页](https://github.com/DreamerXX0301/ad-market-review/releases/tag/v0.2.0) 下载附件。该版针对 Linux amd64 和 arm64，完整源码提交为 `66a2c6bf9185888bbdfa1d669feb91b241e8f46f`。下文按 [release-image.json](https://github.com/DreamerXX0301/ad-market-review/releases/download/v0.2.0/release-image.json) 的 `pull_reference` 固定镜像。[源码标签](https://github.com/DreamerXX0301/ad-market-review/tree/v0.2.0) · [发行工作流](https://github.com/DreamerXX0301/ad-market-review/actions/workflows/publish-image.yml)
 
 本镜像提供完整自建工作台，包括数据源配置、行情初始化与增量、自动采集计划、策略和 AI 助手。线上公开站点在部署入口关闭数据源模块与接口，使用已发布行情供浏览。下载完整镜像后，可在自己的实例配置数据源。
 
@@ -10,20 +10,20 @@
 
 ## 全新安装
 
-需要 Docker Engine 或 Docker Desktop，以及 Docker Compose v2；`curl`仅用于可选健康检查。以下命令面向全新安装；已有实例应先阅读[版本升级与回滚](版本升级与回滚.md)，不要直接复用旧实例的卷。默认只绑定本机 `127.0.0.1:8788`；已有服务占用时先设置 `export SHIXU_HTTP_PORT=8789`。
+准备 Docker Engine 或 Docker Desktop、Docker Compose v2 和用于下载附件的 `curl`。下面的命令使用 Bash，分步执行，任一步失败请先停下检查。已有实例应先阅读[版本升级与回滚](版本升级与回滚.md)，不要直接复用旧实例的卷。默认只绑定本机 `127.0.0.1:8788`；已有服务占用时先设置 `export SHIXU_HTTP_PORT=8789`。
 
-先在 GitHub 发行页查看 v0.2.0 的附件和匿名拉取核验状态，再下载独立 Compose 文件。公开附件及通过匿名验收的镜像无需登录。[GitHub 发行页](https://github.com/DreamerXX0301/ad-market-review/releases)
+在空目录安装。先确认没有同名的 Compose 项目或旧卷，换一个工作目录仍可能复用同名卷。下方镜像和附件均可匿名下载。
 
 ```bash
-mkdir ad-market-review
-cd ad-market-review
-test ! -e docker-compose.yml && test ! -L docker-compose.yml && \
+mkdir ad-market-review && cd ad-market-review && \
   curl --fail --location --output docker-compose.yml \
   'https://github.com/DreamerXX0301/ad-market-review/releases/download/v0.2.0/docker-compose.yml'
-docker pull ghcr.io/dreamerxx0301/ad-market-review:v0.2.0
+
+export SHIXU_IMAGE_REF='ghcr.io/dreamerxx0301/ad-market-review@sha256:72da628ff8ddb372824fa2411e9ff2b370493cc82dc87f2bcb02d731bb11bc36'
+docker pull "$SHIXU_IMAGE_REF"
 ```
 
-上面的下载前置检查会拒绝已有同名文件。已持有配套源码时，可将其中的 `deploy/docker-compose.yml` 复制到新安装目录。也可运行 `gh release download v0.2.0 --repo DreamerXX0301/ad-market-review --pattern docker-compose.yml`。
+目录已存在时，第一组命令会停止下载。确认文件位于新建目录后再继续。已持有配套源码时，可将其中的 `deploy/docker-compose.yml` 复制到新安装目录。也可运行 `gh release download v0.2.0 --repo DreamerXX0301/ad-market-review --pattern docker-compose.yml`。
 
 创建一个新的、独立保存的主密钥。镜像中自带生成脚本，不要求宿主安装 Python；脚本遇到已有文件会拒绝覆盖。Docker Desktop 需允许挂载此目录。
 
@@ -33,29 +33,27 @@ key_dir="$HOME/.local/share/ad-market-review-secrets"
 mkdir -p -m 700 "$key_dir"
 docker run --rm --user 0:0 --network none \
   --mount "type=bind,src=$key_dir,dst=/secrets" \
-  --entrypoint python ghcr.io/dreamerxx0301/ad-market-review:v0.2.0 \
+  --entrypoint python "$SHIXU_IMAGE_REF" \
   /app/deploy/create_secret.py /secrets/master.key
 export SHIXU_MASTER_KEY_FILE="$key_dir/master.key"
 
-docker compose config
-docker compose pull
-docker compose up -d api
+docker compose config --quiet && docker compose up -d api
 ```
 
 如果目录已存在，不要为了继续命令删除其中的密钥；先核对是不是原安装。原数据源密文需要原主密钥，重新生成不能解密它。主密钥不要放进源码、命名数据卷或公开备份。
 
-打开 `http://127.0.0.1:8788`，或先用 `curl -fsS http://127.0.0.1:8788/health` 检查应用名与版本。确认页面可用，再显式启动唯一 worker：
+打开 <http://127.0.0.1:8788>，或用 `curl -fsS http://127.0.0.1:8788/health` 检查应用名与版本。自定义端口时替换网址中的 `8788`。全新自建库默认启用国家统计局官方日程归档。如需关闭，先在当前终端执行 `export SHIXU_EVENT_CALENDAR_ENABLED=0`。确认页面可用后，再启动唯一的 worker。
 
 ```bash
 docker compose --profile worker up -d worker
 docker compose --profile worker ps
 ```
 
-`up -d api` 只运行卷初始化与 API，worker 默认不启用。启动 worker 也不会自动创建首次行情任务；在页面配置数据源，再手动初始化。之后可在北京时间17:00后手动发起盘后增量，或显式保存开启当日自动计划。竞价、午评、盘中观察与盘后开关独立，竞价发现也须单独开启；初始及恢复后关闭；不追补跨日任务。不要另开第二个 worker 或让另一项目共用此业务库。
+`up -d api` 只运行卷初始化与 API，worker 默认不启用。启动 worker 也不会自动创建首次行情任务；在页面配置数据源，再手动初始化。之后可从北京时间 17:00 起手动发起盘后增量，或启用[自动计划](自动午评与盘后复盘.md)。竞价、午评、盘中观察与盘后开关独立，竞价发现也须单独开启；初始及恢复后关闭；不追补跨日任务。不要另开第二个 worker 或让另一项目共用此业务库。
 
-全新创建的自建库默认启用国家统计局官方日程归档，由唯一 worker 在有效窗口执行。可设 `SHIXU_EVENT_CALENDAR_ENABLED=0` 关闭，或设为 `1` 显式启用。财联社快讯需取得来源使用许可，再设置 `SHIXU_NEWS_CLS_LOCAL_AUTHORIZED=1`。[消息与事件契约](../contracts/market-news-events.md)
+官方日程由唯一 worker 在有效窗口归档。财联社快讯需取得来源使用许可，再设置 `SHIXU_NEWS_CLS_LOCAL_AUTHORIZED=1`。[消息与事件契约](../contracts/market-news-events.md)
 
-每次在新终端执行 Compose 命令，需要重新设置 `SHIXU_MASTER_KEY_FILE`。默认项目名是 `ad-market-review`，不会沿用开发入口原有项目名。内部 `SHIXU_*` 配置、卷名和容器数据路径保留兼容，不需自行批量改名。
+在新终端操作时，进入原安装目录并重新导出 `SHIXU_IMAGE_REF`、`SHIXU_MASTER_KEY_FILE` 和自定义的端口、授权开关。默认项目名是 `ad-market-review`，不会沿用开发入口原有项目名。内部 `SHIXU_*` 配置、卷名和容器数据路径保留兼容，不需自行批量改名。
 
 ## 已有实例升级到 v0.2.0
 
@@ -63,18 +61,17 @@ docker compose --profile worker ps
 
 标准恢复清除官方日程的新装默认，发行预演入口 `compose.release.yaml` 默认关闭官方日程采集。正式切换后按实例原有授权配置。公开站点保持官方日程采集的部署开关关闭。
 
-预演只启动API。维护窗口停止旧API和唯一worker后重做最终备份，恢复另一套正式卷，核验同一冻结提交的前端、API与worker再切换。原已授权的自动计划只在唯一正式实例恢复；竞价固定触发时间为北京时间09:25:30，午评和盘后沿用该实例自己的时间。新版完整恢复集须包含标准业务、必要raw/work、对应源码及未覆盖的唯一历史资料；通过独立恢复、解压、逐文件SHA和业务对账后，再清理被完整覆盖的旧集与临时副本。详见[当前升级路径](版本升级与回滚.md)。
+预演只启动API。维护窗口停止旧API和唯一worker后重做最终备份，恢复另一套正式卷，核验同一冻结提交的前端、API与worker再切换。仅在唯一正式实例按原授权恢复[自动计划](自动午评与盘后复盘.md)。新竞价任务在北京时间 09:26 至 09:30 前触发，盘中八档单独授权，午评和盘后保留自定义时间。迁移所需的临时回滚材料应包含业务库、必要的 raw/work、对应源码和独有历史资料。核验独立恢复、文件摘要与业务数据后，按[资料保留规则](版本升级与回滚.md#当前升级资料保留规则)清理已被完整覆盖的临时副本。详见[当前升级路径](版本升级与回滚.md)。
 
 ## 镜像与数据
 
-版本标签方便首次安装；运行记录应保留真实摘要。发行 workflow 的 `release-image.json` 给出 `pull_reference`，可据此固定内容：
+核对 API 和 worker 将要使用的镜像。输出应与同版 `release-image.json` 的 `pull_reference` 一致。
 
 ```bash
-export SHIXU_IMAGE_REF='ghcr.io/dreamerxx0301/ad-market-review@sha256:实际发行记录中的64位摘要'
-docker compose config
+docker compose --profile worker config --images
 ```
 
-此行包含占位说明，须替换成真实摘要后执行。Compose 会按机器选择 amd64 或 arm64，无需强制 `platform`。GHCR镜像允许匿名访问，拉取镜像不要求GitHub登录；源码仓库及公开Release附件也可匿名下载，但版本附件仍须与实际镜像提交核对。每次新发行须独立核验精确摘要的匿名访问；索引、配置读取或层HEAD检查不能代替完整镜像拉取，回执应分别记录实际完成范围。若镜像返回拒绝访问，先核对版本与包权限，不应把数据源 Key 用作镜像登录密码。[GitHub Container Registry 权限与匿名拉取](https://docs.github.com/en/packages/working-with-a-github-packages-registry/working-with-the-container-registry)
+Compose 会按机器选择 amd64 或 arm64，无需强制 `platform`。GHCR镜像允许匿名访问，拉取镜像不要求GitHub登录；源码仓库及公开Release附件也可匿名下载，但版本附件仍须与实际镜像提交核对。每次新发行须独立核验精确摘要的匿名访问；索引、配置读取或层HEAD检查不能代替完整镜像拉取，回执应分别记录实际完成范围。若镜像返回拒绝访问，先核对版本与包权限，不应把数据源 Key 用作镜像登录密码。[GitHub Container Registry 权限与匿名拉取](https://docs.github.com/en/packages/working-with-a-github-packages-registry/working-with-the-container-registry)
 
 业务、已发布行情、原始响应、worker 工作文件和密文凭据分别放在命名卷。API 对已发布行情只读，使用独立 work tmpfs 保存进程私有派生文件。盘面小型缓存位于业务卷的 SQLite 同级目录，API 与 worker 可共用。worker 的活动 DuckDB 留在专用工作卷。`docker compose down` 保留数据；**不要加 `-v`、执行卷清理或覆盖原主密钥**。生产备份、迁移与回滚参见[版本升级与回滚](版本升级与回滚.md)。当前入口只监听本机，远程访问需要自行配置认证与反向代理。
 
