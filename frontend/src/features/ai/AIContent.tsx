@@ -1,9 +1,13 @@
-import { useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
+import { Modal } from "../../components/UI";
 import { Copy, ListRestart, Text } from "lucide-react";
 import { dateTime } from "../../lib/format";
 import type { AIWorkspaceModel } from "./AIWorkspace";
 import {
   aiReason,
+  copyAnswer,
+  reviewWarning,
+  rejectedCitations,
   aiSourceLabel,
   archivedNewsSources,
   failedTask,
@@ -11,11 +15,13 @@ import {
   metricSummary,
   plainText,
   chatAnswerText,
+  chatSessionTitle,
   nativeWebSources,
   safeHttpUrl,
 } from "./aiState";
 import type { AIContext, AIItem, AIMessage } from "./aiTypes";
 import AIAnswerText from "./AIAnswerText";
+import AIReceipt from "./AIReceipt";
 import { attachmentSize, safeAttachmentUrl } from "./aiAttachments";
 
 // An archived message has its own receipt and actions. Keep the cause
@@ -29,7 +35,153 @@ function breakReason(code?: string) {
   return aiReason(code);
 }
 
+export function AIHistorySelection({
+  model,
+  onReturn,
+}: {
+  model: AIWorkspaceModel;
+  onReturn: () => void;
+}) {
+  const session = model.session;
+  if (
+    !session ||
+    model.filteredHistory.some((r) => r.session_id === session.session_id)
+  )
+    return null;
+  return (
+    <button
+      type="button"
+      className="link ai-history-selection"
+      aria-current="true"
+      onClick={onReturn}
+    >
+      <span>当前对话 · 未列在本页结果里</span>
+      <strong>{chatSessionTitle(session)}</strong>
+    </button>
+  );
+}
+
+export function AIToolProgress({ model: m }: { model: AIWorkspaceModel }) {
+  const [open, show] = useState(false);
+  const tools = m.live.tools || [];
+  if (!tools.length || !m.pending) return null;
+  return (
+    <>
+      <button
+        type="button"
+        className="link ai-open-tools"
+        aria-haspopup="dialog"
+        onClick={() => show(true)}
+      >
+        本轮资料查询 · {tools.length} 项
+      </button>
+      {open && m.active && (
+        <Modal title="本轮资料查询" onClose={() => show(false)}>
+          <ol className="modal-body ai-tool-progress">
+            {tools.map((v, i) => (
+              <li key={v.call_id || i}>
+                <b>{v.label}</b>
+                <span>
+                  {v.date} ·{" "}
+                  {v.state === "running"
+                    ? "查询中"
+                    : v.state === "failed"
+                      ? "未能取得"
+                      : v.summary || "已返回"}
+                </span>
+              </li>
+            ))}
+          </ol>
+        </Modal>
+      )}
+    </>
+  );
+}
+
+export function AIComposerError({ message }: { message: string }) {
+  const ref = useRef<HTMLParagraphElement>(null);
+  // The options can already be scrolled down to the forecast or file controls.
+  // Reveal the new rejection locally, leaving the transcript and focus alone.
+  useLayoutEffect(() => {
+    const panel = ref.current?.parentElement;
+    if (message && panel) panel.scrollTop = 0;
+  }, [message]);
+  return message ? (
+    <p className="ai-submit-error" role="alert" ref={ref} tabIndex={0}>
+      {message}
+    </p>
+  ) : null;
+}
+
 export function AIComposerNotice({ model: m }: { model: AIWorkspaceModel }) {
+  if (m.unconfirmed)
+    return (
+      <div className="ai-composer-notice ai-recovery" role="status">
+        <strong>
+          {m.recovered
+            ? "已找到本次任务，请勿重复发送"
+            : "提交回执中断，可能已受理"}
+        </strong>
+        <span>
+          {m.lookupState === "checking"
+            ? "正在查收原任务，不会重新提交。"
+            : m.lookupState === "absent"
+              ? "暂未查到记录，原请求可能仍在途中。请先核对历史，同一问题可用原标识再试。"
+              : m.lookupState === "error"
+                ? "查收失败。请检查连接，恢复后再查。"
+                : m.recovered
+                  ? "打开原任务不会重发。已受理的请求可能计费。"
+                  : "请查收原请求后再发。查收不调用模型。"}
+        </span>
+        {m.storageNeeded && (
+          <span>此浏览器无法暂存请求标识，请在离开前完成核对。</span>
+        )}
+        <div className="ai-recovery-actions">
+          {m.recovered ? (
+            <>
+              <button
+                type="button"
+                className="btn small primary"
+                onClick={m.resumeTask}
+              >
+                打开原任务
+              </button>
+              <button type="button" className="link" onClick={m.skipSubmission}>
+                已核对，保留输入
+              </button>
+            </>
+          ) : (
+            <button
+              type="button"
+              className="btn small"
+              disabled={m.lookupState === "checking"}
+              onClick={() => void m.lookup()}
+            >
+              查找本次任务
+            </button>
+          )}
+          {m.lookupState === "absent" && (
+            <>
+              <button
+                type="button"
+                className="btn small"
+                onClick={m.reuseSubmission}
+              >
+                用原标识准备重试
+              </button>
+              <button
+                type="button"
+                className="link"
+                title="新提交可能重复计费"
+                onClick={m.skipSubmission}
+              >
+                已核对历史，放弃找回
+              </button>
+            </>
+          )}
+        </div>
+      </div>
+    );
   if (m.atCapacity)
     return (
       <div className="ai-composer-notice" role="status">
@@ -89,9 +241,17 @@ function AnswerActions({
   toggle: () => void;
 }) {
   const [copyStatus, setCopyStatus] = useState("");
-  async function copy() {
+  const warning = reviewWarning(message);
+  const reads: AIItem[] = message.source_context?.tool_results || [];
+  const hasSources = !!(
+    nativeWebSources(message).length ||
+    archivedNewsSources(message).length ||
+    reads.some((item) => item.evidence?.length)
+  );
+  const hasNotes = hasSources || reads.length > 0;
+  async function copy(withSources = true) {
     try {
-      await navigator.clipboard.writeText(message.text);
+      await navigator.clipboard.writeText(copyAnswer(message, withSources));
       setCopyStatus("已复制");
     } catch {
       setCopyStatus("复制受限，请选中文字复制");
@@ -108,10 +268,23 @@ function AnswerActions({
         <Text size={14} aria-hidden="true" />
         {plain ? "排版阅读" : "查看原文"}
       </button>
-      <button type="button" className="link" onClick={copy}>
+      <button type="button" className="link" onClick={() => void copy()}>
         <Copy size={14} aria-hidden="true" />
-        {message.partial ? "复制片段" : "复制回答"}
+        {message.partial
+          ? "复制片段（含提示）"
+          : warning
+            ? "带核对提示复制"
+            : hasSources
+              ? "带来源复制"
+              : hasNotes
+                ? "带资料说明复制"
+                : "复制回答"}
       </button>
+      {!warning && hasNotes && (
+        <button type="button" className="link" onClick={() => void copy(false)}>
+          仅复制正文
+        </button>
+      )}
       <span role="status">{copyStatus}</span>
     </div>
   );
@@ -168,7 +341,15 @@ export function AIMessageView({
   onContinue,
   originalQuestion,
   suggestionsDisabled = false,
+  presentation,
 }: {
+  presentation?: {
+    heading?: React.ReactNode;
+    beforeAnswer?: React.ReactNode;
+    question?: React.ReactNode;
+    actions?: React.ReactNode;
+    localReference?: (token: string) => React.ReactNode;
+  };
   message: AIMessage;
   context: AIContext;
   onAsk?: (question: string) => void;
@@ -202,6 +383,13 @@ export function AIMessageView({
     (message.partial === true ||
       message.state === "cancelled" ||
       failedTask(message.state));
+  const folded = !!(
+    assistant &&
+    (!incomplete || rejectedCitations(message)) &&
+    !streaming &&
+    !confirming &&
+    reviewWarning(message)
+  );
   const modern = Array.isArray(result?.answer);
   const blocks: AIItem[] = modern ? result!.answer : [];
   const claims = (result?.selected_claim_ids || [])
@@ -245,7 +433,9 @@ export function AIMessageView({
       data-message-id={message.message_id}
     >
       <div className="ai-message-heading">
-        <strong>{assistant ? "AI 助手" : "你"}</strong>
+        {presentation?.heading ?? (
+          <strong>{assistant ? "AI 助手" : "你"}</strong>
+        )}
         {message.continue_from_message_id && <span>续答请求</span>}
         {assistant && history?.continued && <span>续答</span>}
         <time>{dateTime(message.created_at_ms)}</time>
@@ -291,7 +481,15 @@ export function AIMessageView({
           })}
         </div>
       )}
-      {incomplete && message.has_fragment !== false && (
+      {!streaming &&
+        !confirming &&
+        (orphan || assistant) &&
+        !presentation?.beforeAnswer &&
+        (message.receipt || message.source_context?.answer_review) && (
+          <AIReceipt message={message} />
+        )}
+      {presentation?.beforeAnswer}
+      {incomplete && !message.receipt && message.has_fragment !== false && (
         <div className="ai-incomplete-note" role="status">
           <strong>{stopped ? "回答已停止" : "回答未完成"}</strong>
           <p>
@@ -307,10 +505,32 @@ export function AIMessageView({
           <AIAnswerText text={message.text} />
           <span className="ai-stream-cursor" aria-label="正在回答" />
         </div>
+      ) : folded ? (
+        <details className="ai-review-original">
+          <summary>
+            {incomplete ? "展开未通过引用核验的片段" : "展开待核原回答"}
+          </summary>
+          {plain ? (
+            <pre className="ai-answer-plain">{message.text}</pre>
+          ) : (
+            <AIAnswerText
+              message={message}
+              localReference={presentation?.localReference}
+            />
+          )}
+          <AnswerActions
+            message={message}
+            plain={plain}
+            toggle={() => setPlain(!plain)}
+          />
+        </details>
       ) : plain ? (
         <pre className="ai-answer-plain">{message.text}</pre>
       ) : agent || webAnswer ? (
-        <AIAnswerText message={message} />
+        <AIAnswerText
+          message={message}
+          localReference={presentation?.localReference}
+        />
       ) : modern ? (
         <div className="ai-answer-body">
           {blocks.map((block, index) => (
@@ -350,12 +570,14 @@ export function AIMessageView({
           )}
         />
       ) : (
-        <p className="ai-message-text">
-          {plainText(
-            message.text,
-            incomplete ? "这次没有完成回答。" : "本次暂无回答",
-          )}
-        </p>
+        (presentation?.question ?? (
+          <p className="ai-message-text">
+            {plainText(
+              message.text,
+              incomplete ? "这次没有完成回答。" : "本次暂无回答",
+            )}
+          </p>
+        ))
       )}
       {(incomplete || orphan) && (
         <div className="ai-answer-break">
@@ -374,7 +596,7 @@ export function AIMessageView({
               {message.source_context?.archive_reduced &&
                 message.reason_code !== "archive_limit" &&
                 aiReason("archive_limit")}
-              {costNotice}不会自动重发。
+              {!message.receipt && costNotice}不会自动重发。
             </p>
           </div>
           {incomplete && message.can_continue && onContinue && (
@@ -411,13 +633,13 @@ export function AIMessageView({
             context={context}
           />
           {newsSources.length > 0 && (
-            <ol className="ai-native-sources" aria-label="本机归档原文">
+            <ol className="ai-native-sources" aria-label="站内归档原文">
               {newsSources.map(({ url, title, source }) => (
                 <li key={JSON.stringify([url, title])}>
                   <a href={url} target="_blank" rel="noopener noreferrer">
                     {title}
                   </a>
-                  {source && <span>{source} · 本机归档</span>}
+                  {source && <span>{source} · 站内归档</span>}
                 </li>
               ))}
             </ol>
@@ -439,7 +661,7 @@ export function AIMessageView({
                       : ""}
                     {source.published_at != null
                       ? ` · 发布于 ${dateTime(source.published_at)}`
-                      : ""}
+                      : " · 发布日期未知"}
                   </span>
                 </li>
               ))}
@@ -462,6 +684,7 @@ export function AIMessageView({
           </p>
         )}
       {(agent || webAnswer) &&
+        !folded &&
         !streaming &&
         !confirming &&
         message.has_fragment !== false &&
@@ -472,6 +695,7 @@ export function AIMessageView({
             toggle={() => setPlain(!plain)}
           />
         )}
+      {presentation?.actions}
       {modern && result!.follow_up_questions?.length > 0 && onAsk && (
         <div className="ai-suggestions" aria-label="建议继续问">
           {result!.follow_up_questions.map(

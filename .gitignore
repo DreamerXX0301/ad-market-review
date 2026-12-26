@@ -37,12 +37,14 @@ playwright-report/
 # Local acceptance evidence can contain supplier payloads and personal paths.
 /docs/*
 !/docs/交付与验收.md
+!/docs/工作台入口性能回归.md
 !/docs/实现范围与数据边界.md
 !/docs/部署与运维.md
 !/docs/版本升级与回滚.md
 !/docs/架构与模块边界.md
 !/docs/数据库与数据流.md
 !/docs/数据源与权限.md
+!/docs/同花顺复盘.md
 !/docs/Docker部署.md
 !/docs/README.md
 !/docs/界面导览.md
@@ -51,6 +53,8 @@ playwright-report/
 !/docs/策略管理.md
 !/docs/市场情绪.md
 !/docs/图表工作台.md
+!/docs/个股分时与筹码.md
+!/docs/个股分时数据源与性能评估.md
 !/docs/数据中心说明.md
 !/docs/盘面使用与数据核验.md
 !/docs/主线生命周期.md
@@ -79,6 +83,7 @@ playwright-report/
 !/docs/午评快照.md
 !/docs/盘中午评与快捷操作.md
 !/docs/核心观察.md
+!/docs/核心观察主线与抱团.md
 !/docs/盘中监控.md
 !/docs/个股策略跟踪.md
 !/docs/盘前竞价.md
@@ -89,8 +94,12 @@ playwright-report/
 !/docs/第三方组件说明.md
 !/docs/third-party/
 /docs/third-party/*
+!/docs/third-party/AKShare-MIT.txt
+!/docs/third-party/beautifulsoup4-MIT.txt
 !/docs/third-party/pypinyin-MIT.txt
 !/docs/third-party/pinyin-pro-MIT.txt
+!/docs/third-party/playwright-core-Apache-2.0.txt
+!/docs/third-party/playwright-core-NOTICE.txt
 !/docs/third-party/Pillow-MIT-CMU.txt
 !/docs/third-party/pypdf-BSD-3-Clause.txt
 !/docs/自动午评与盘后复盘.md
@@ -108,6 +117,7 @@ playwright-report/
 !/docs/images/strategy-editor.jpg
 !/docs/images/watchlist.jpg
 !/docs/images/data-coverage.jpg
+!/docs/images/after-close.png
 !/docs/images/ai-draft.png
 !/docs/images/ai-research-flow.png
 !/docs/images/auction.png
@@ -121,6 +131,8 @@ playwright-report/
 !/docs/images/mobile-overview-dark.png
 !/docs/images/noon.png
 !/docs/images/sectors.png
+!/docs/images/stock-detail.png
+!/docs/images/strategy-draft.png
 !/docs/images/strategy-evidence-flow.png
 /deploy/*checks*.json
 /deploy/validation-report.json

@@ -2,6 +2,7 @@
 from datetime import datetime
 from zoneinfo import ZoneInfo
 from app.services.market_history import resolve_reference
+from app.services.abnormal_review.rules import risk_marker
 
 
 def _source_day(value):
@@ -45,7 +46,7 @@ def monitor_view(day, status, reference, indexed, *, scope='historical', request
         quote = indexed.get(symbol, {})
         result['items'].append({**quote, 'instrument_id': symbol,
             'code': symbol[:6] if symbol else None, 'name': event.get('name') or quote.get('name') or symbol,
-            'event_type': event['event_type'], 'start_date': event['start_date'],
+            'risk_marker': risk_marker(event.get('name')), 'event_type': event['event_type'], 'start_date': event['start_date'],
             'end_date': event['end_date'], 'reason': '供应商监控标签',
             'source': 'fuyao', 'evidence_type': 'provider_monitor', 'official_document': None,
             'official_regulation_end_date': None, 'observed_date': observed, 'fetched_at': fetched,

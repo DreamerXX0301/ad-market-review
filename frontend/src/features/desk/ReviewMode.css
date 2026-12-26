@@ -54,6 +54,44 @@
     padding: 0 13px;
   }
 }
+@media (max-width: 620px) {
+  .desk-layout[data-route="intraday"] .desk-stage:has(.desk-review-mode) {
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 8px;
+  }
+  .desk-layout[data-route="intraday"] .desk-stage .desk-review-mode {
+    grid-area: 1/2;
+    justify-self: end;
+  }
+  .desk-layout[data-route="intraday"] .desk-stage .desk-time-actions {
+    grid-area: 2/1/3/-1;
+    justify-self: stretch;
+    gap: 8px;
+  }
+  .desk-layout[data-route="intraday"]
+    .desk-stage
+    .desk-time-actions
+    .desk-time-status {
+    width: 34px;
+  }
+  .desk-layout[data-route="intraday"] .desk-time-actions .cp-open-tool {
+    min-height: 34px;
+    padding-inline: 12px;
+  }
+  .desk-layout[data-route="intraday"] .desk-time-actions .desk-ai {
+    margin-left: auto;
+  }
+  .desk-layout[data-route="intraday"]
+    .desk-stage:has(.desk-review-mode)
+    .desk-timeline {
+    grid-area: 3/1/4/-1;
+  }
+}
+@media (max-width: 374px) {
+  .desk-layout[data-route="intraday"] .desk-stage .desk-review-mode button {
+    padding-inline: 9px;
+  }
+}
 .desk-layout .desk-review-fold > summary,
 .desk-layout .desk-rank-toggle {
   display: flex;

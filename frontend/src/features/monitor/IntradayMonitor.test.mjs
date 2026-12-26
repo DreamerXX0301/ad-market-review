@@ -19,7 +19,7 @@ export function useEffect(callback,deps){const i=cursor++,old=cells[i];if(!old||
 `);
 const api = encode(`
 export function usePageActive(){return globalThis.__monitor.active;}
-export function useApi(path){const s=globalThis.__monitor;(s.readPaths??=[]).push(path);const key=path?.replace(/\\?view=(full|summary)$/,'');const summary=path?.endsWith('?view=summary');let value=path?s.data[key]||null:null;if(value&&summary){const {stocks,...rest}=value;value={...rest,view:'summary',stocks_deferred:true};}return{data:value,error:path?s.errors[key]||'':'',loading:s.loadingPath===path,reload(){s.reloads.push(path);},setData(value){if(path){const {view,stocks_deferred,...fields}=value||{};s.data[key]={...s.data[key],...(summary?fields:value)};}}};}
+export function useApi(path){const s=globalThis.__monitor;(s.readPaths??=[]).push(path);const key=path?.replace(/\\?view=(full|summary|observation)$/,'');const summary=path?.endsWith('?view=summary');let value=path?s.data[key]||null:null;if(value&&summary){const {stocks,...rest}=value;value={...rest,view:'summary',stocks_deferred:true};}return{data:value,error:path?s.errors[key]||'':'',loading:s.loadingPath===path,reload(){s.reloads.push(path);},setData(value){if(path){const {view,stocks_deferred,...fields}=value||{};s.data[key]={...s.data[key],...(summary?fields:value)};}}};}
 export async function api(path,options){const s=globalThis.__monitor;const call={path,method:options.method,body:JSON.parse(options.body)};s.calls.push(call);if(s.failure)throw new Error(s.failure);return typeof s.response==='function'?s.response(call):s.response;}
 `);
 const ui = encode(`
@@ -941,6 +941,34 @@ try {
     [["industry-defence", 1], ["concept-robot", 1]],
     "board suggestions count only monitored stocks with the selected verified board status",
   );
+  const overviewPath = "/intraday-monitor";
+  const savedObservation = state.data[overviewPath];
+  const savedRevision = state.data[revisionPath];
+  const weekend = "2026-11-21";
+  const weekendSelection = {
+    ...savedObservation, view: "observation", date: weekend, observation_date: day,
+    default_event_date: day, revision: "archive-after-close",
+  };
+  state.data[overviewPath] = weekendSelection;
+  state.data[revisionPath] = {
+    date: weekend, default_event_date: day, revision: weekendSelection.revision,
+  };
+  const beforeArchive = state.readPaths.length;
+  result = render();
+  assert.ok(state.readPaths.slice(beforeArchive).includes(boardPath));
+  assert.match(result.html, /回看 2026-11-16/);
+  assert.deepEqual(state.tables.at(-1).rows.map(row => row.instrument_id), [stockB.instrument_id]);
+  for(const bad of [{observation_date:weekend},{observation_date:undefined},{stocks:[stockA]}]) {
+    state.data[overviewPath] = {...weekendSelection, ...bad};
+    result = render();
+    assert.equal(state.tables.length, 0, "do not count an incomplete roster or mismatched observation as zero");
+  }
+  state.data[overviewPath] = weekendSelection;
+  state.data[revisionPath] = {date:weekend, default_event_date:weekend, revision:"changed-clock"};
+  assert.doesNotMatch(render().html,/10:00:05/,"discard a stale cross-session board");
+  state.data[overviewPath] = savedObservation;
+  state.data[revisionPath] = savedRevision;
+  result = render();
   const beforeBoardRefresh = state.reloads.length;
   for(let i=0;i<6;i++)timers.at(-1).callback();
   assert.ok(state.reloads.slice(beforeBoardRefresh).includes(boardPath));
@@ -1180,9 +1208,8 @@ try {
 
   reset();
   globalThis.window.location = { search: "", pathname: "/", hash: "#monitor?view=stocks" };
-  const overviewPath = "/intraday-monitor";
   delete state.data[overviewPath];
-  state.loadingPath = overviewPath + "?view=full";
+  state.loadingPath = overviewPath + "?view=observation";
   result = render();
   assert.match(result.html, /正在读取监控股票/);
   assert.doesNotMatch(result.html, /全池名单已加载|没有匹配|列表显示/);
@@ -1193,7 +1220,7 @@ try {
   assert.match(result.html, /读取监控股票失败.*读取接口超时/);
   assert.doesNotMatch(result.html, /全池名单已加载|没有匹配|列表显示/);
   button(result.tree, "重新读取").props.onClick();
-  assert.deepEqual(state.reloads.slice(-2), [overviewPath + "?view=full", revisionPath]);
+  assert.deepEqual(state.reloads.slice(-2), [overviewPath + "?view=observation", revisionPath]);
   delete state.errors[overviewPath];
   state.data[overviewPath] = overview;
   state.data[revisionPath] = { date: "2026-11-17", revision: "next-day" };
@@ -1279,9 +1306,9 @@ try {
   assert.equal(setupControl(result.tree).props.value, "approaching_breakout");
   assert.equal(stockSearch(result.tree).props.value, "样本");
   button(result.tree, "重新读取").props.onClick();
-  assert.deepEqual(state.reloads.slice(-2), [overviewPath + "?view=full", revisionPath]);
+  assert.deepEqual(state.reloads.slice(-2), [overviewPath + "?view=observation", revisionPath]);
   delete state.errors[overviewPath];
-  state.loadingPath = overviewPath + "?view=full";
+  state.loadingPath = overviewPath + "?view=observation";
   result = render();
   assert.match(result.html, /正在重新读取，仍显示上次完整名单/);
   assert.equal(button(result.tree, "刷新已保存结果").props["aria-disabled"], true);
@@ -1676,6 +1703,15 @@ try {
   result = render();
   assert.match(globalThis.window.location.hash, new RegExp(`date=${nextDay}`));
   assert.ok(button(result.tree, "跟随默认日期"), "an explicit selection of the current date is also pinned");
+  button(result.tree, "板况观察").props.onClick();
+  result = render();
+  assert.equal(window.location.hash, "#monitor?view=boards", "reloading the board must not return to a dated event link");
+  button(result.tree, "监控股票").props.onClick();
+  result = render();
+  assert.equal(window.location.hash, "#monitor?view=stocks");
+  button(result.tree, "今日提醒").props.onClick();
+  result = render();
+  assert.equal(window.location.hash, `#monitor?view=events&date=${nextDay}`, "only a return to events restores a pinned date");
 
   // A saved trigger remains visible on the service date even when the closing
   // sample cannot confirm that it still holds.

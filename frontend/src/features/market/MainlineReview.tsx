@@ -27,7 +27,7 @@ import ReviewForecast, { type ReviewForecastData } from "./ReviewForecast";
 import type { ReviewHeightData } from "./ReviewHeight";
 import type { CloseStocks } from "./ReviewStock";
 import ReviewTabs from "./ReviewTabs";
-import { useReviewChapter } from "./reviewNavigation";
+import { readCloseReturn, useReviewChapter } from "./reviewNavigation";
 import ReviewThemes, { boundThemes } from "./ReviewThemes";
 import ThemeSummary from "./ThemeSummary";
 import "./MainlineReview.css";
@@ -257,6 +257,7 @@ function ReadReview(scope: Scope) {
         inDesk() ? (
           <DeskClose
             linked
+            initialChapter={active ? readCloseReturn(scope.date) : undefined}
             data={data}
             date={scope.date}
             snapshotId={scope.snapshotId}
@@ -297,7 +298,11 @@ function ReadReview(scope: Scope) {
 }
 
 function Disclosure(scope: Scope) {
-  const [open, setOpen] = useState(false);
+  const active = usePageActive();
+  const [open, setOpen] = useState(() => !!readCloseReturn(scope.date));
+  useEffect(() => {
+    if (active && readCloseReturn(scope.date)) setOpen(true);
+  }, [active, scope.date]);
   return (
     <div className="cycle-review">
       <button

@@ -32,6 +32,13 @@ const base = {
   },
 };
 assert.equal(p.automaticReviewSettings(base), base);
+const phased = { ...base, after_close: {enabled: true, plan:p.splitPlan, time:"15:30"} };
+assert.equal(p.automaticReviewSettings(phased),phased);
+assert.deepEqual(p.automaticSettingsRequest(phased).after_close, phased.after_close);
+assert.equal(p.automaticTimeError("after_close","15:30",p.splitPlan), "");
+assert.ok(p.automaticTimeError("after_close","15:29",p.splitPlan));
+assert.ok(p.automaticTimeError("after_close","15:30"));
+assert.equal(p.automaticReviewSettings({...phased,after_close:{...phased.after_close,plan:"unknown"}}), null);
 const delayed = {
   ...base,
   auction: { ...base.auction, fixed_time: "09:26:00" },

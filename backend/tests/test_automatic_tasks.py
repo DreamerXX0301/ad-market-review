@@ -86,7 +86,7 @@ def test_default_get_and_put_are_local_read_config_only(scheduled):
     assert first.status_code == 200
     state = first.json()
     assert state['noon'] == {'enabled': False, 'time': '12:05'}
-    assert state['after_close'] == {'enabled': False, 'time': '17:00'}
+    assert state['after_close'] == {'enabled': False, 'time': '15:30', 'plan': 'split-close-v1'}
     assert state['revision'] == 0 and state['timezone'] == 'Asia/Shanghai'
     assert state['last_checks'] == {'noon': None, 'after_close': None}
     saved = client.put('/api/v1/settings/automatic-tasks', json={**{key: state[key] for key in service.KINDS}, 'expected_revision': 0})

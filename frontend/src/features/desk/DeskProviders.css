@@ -48,3 +48,10 @@
     order: 0;
   }
 }
+
+@media (pointer: coarse), (max-width: 860px) {
+  :root[data-layout="desk"] .ui-sources .desk-provider .btn,
+  :root[data-layout="desk"] .ui-provider-dialog .dfoot .btn {
+    min-height: 44px;
+  }
+}

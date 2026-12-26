@@ -17,6 +17,7 @@ import {
   RefreshCw,
   Trash2,
   RotateCcw,
+  Sparkles,
 } from "lucide-react";
 import { api, list, patch, post, requestKey, useApi } from "../../lib/api";
 import type { Row } from "../../lib/api";
@@ -68,9 +69,13 @@ import HotUniverseEditor, {
 } from "./HotUniverse";
 import type { HotUniverseValue } from "./HotUniverse";
 import PolicyScope from "./PolicyScope";
-import LevelPruneFields, {
-  levelPrunePayload,
-} from "../tracking/LevelPruneFields";
+import StrategyWriter, {
+  StrategyModelSettings,
+  type PendingReview,
+} from "./StrategyWriter";
+import { DraftPolicyFields } from "./DraftPolicyFields";
+import { newWriterDraft, stockPolicyBody } from "./strategyDraft";
+import LevelPruneFields from "../tracking/LevelPruneFields";
 import type { LevelPruneValue } from "../tracking/LevelPruneFields";
 import TradeRulesEditor, {
   emptyTradeRules,
@@ -128,6 +133,15 @@ type StrategiesProps = {
   dataDate?: string;
 };
 export default function Strategies(props: StrategiesProps) {
+  return (
+    <StrategyModelSettings.Provider
+      value={() => props.onNavigate("sources", { tab: "ai" })}
+    >
+      <StrategyScope {...props} />
+    </StrategyModelSettings.Provider>
+  );
+}
+function StrategyScope(props: StrategiesProps) {
   const [target, setTarget] = useState<"stock" | "sector">(() =>
     readStrategySelection("target") === "sector" ? "sector" : "stock",
   );
@@ -202,6 +216,7 @@ function useStrategyForm({
     desk && strategy?.page_editor
       ? strategy.page_editor
       : splitUniverse(strategy?.definition);
+  const [policy, setPolicy] = useState<Row>(strategy?.policy || {});
   const [priceBasis, setPriceBasis] = useState(() =>
     initialStrategyPriceBasis(strategy),
   );
@@ -246,7 +261,11 @@ function useStrategyForm({
       strategy?.policy?.level_prune || {},
     ),
     [applyActive, setApplyActive] = useState<boolean>(
-      desk ? (strategy?.page_editor?.applyActive ?? true) : true,
+      desk
+        ? (strategy?.page_editor?.applyActive ??
+            strategy?.page_apply_active ??
+            true)
+        : true,
     ),
     [error, setError] = useState("");
   const saving = useRef(false);
@@ -302,12 +321,14 @@ function useStrategyForm({
         definition,
         hot_universe: hotUniverse,
         trade_rules: tradeRules,
-        policy: {
-          ...(strategy?.policy || {}),
-          duration_sessions: Number(duration),
-          level_prune: levelPrunePayload(levelPrune),
-        },
-        ...(editing ? { apply_to_active_tracking: applyActive } : {}),
+        ...stockPolicyBody(
+          strategy,
+          policy,
+          Number(duration),
+          levelPrune,
+          applyActive,
+        ),
+        ...(editing ? { expected_edit_token: strategy?.edit_token } : {}),
       };
       const saved = editing
         ? await patch(`/strategies/${strategy!.strategy_id}`, body)
@@ -317,7 +338,7 @@ function useStrategyForm({
           ? `策略已保存 · 更新 ${saved.policy_application?.applied_count ?? 0} 个跟踪轮次，保留 ${saved.policy_application?.skipped_custom_count ?? 0} 个自定义轮次`
           : "策略已保存，默认期限用于之后新入池轮次",
       );
-      if (desk) desk.committed(saved);
+      if (desk) desk.committed({ ...saved, page_apply_active: applyActive });
       else {
         onSaved();
         onClose();
@@ -331,6 +352,8 @@ function useStrategyForm({
   }
   return {
     strategy,
+    policy,
+    setPolicy,
     fields,
     topics,
     onClose,
@@ -370,6 +393,7 @@ function useStrategyForm({
 export type StockForm = ReturnType<typeof useStrategyForm>;
 function StrategyEditor(props: Parameters<typeof useStrategyForm>[0]) {
   const form = useStrategyForm(props);
+  const [review, setReview] = useState<PendingReview>();
   if (props.desk) return <DeskStockForm model={form} context={props.desk} />;
   const {
     strategy,
@@ -412,7 +436,7 @@ function StrategyEditor(props: Parameters<typeof useStrategyForm>[0]) {
       title={
         editing
           ? "编辑策略"
-          : strategy
+          : strategy && !strategy.writer_start
             ? "复制策略 · 保存为新策略"
             : "创建选股策略"
       }
@@ -421,7 +445,8 @@ function StrategyEditor(props: Parameters<typeof useStrategyForm>[0]) {
       wide
     >
       <div className="modal-body" inert={busy || undefined}>
-        {strategy && !editing && (
+        <StrategyWriter model={form} onReview={setReview} />
+        {strategy && !editing && !strategy.writer_start && (
           <p className="form-help">
             已复制条件、参数、价格口径和跟踪默认政策。保存后创建独立策略，不复制运行结果或跟踪记录，也不会自动执行。
           </p>
@@ -529,6 +554,7 @@ function StrategyEditor(props: Parameters<typeof useStrategyForm>[0]) {
             日，重复命中不重置价格与期限。提醒与提前结束可在跟踪池单独设置。
           </div>
         </div>
+        <DraftPolicyFields model={form} />
         <LevelPruneFields value={levelPrune} onChange={setLevelPrune} />
         {editing && (
           <PolicyScope
@@ -543,9 +569,15 @@ function StrategyEditor(props: Parameters<typeof useStrategyForm>[0]) {
         <button className="btn" disabled={busy} onClick={onClose}>
           取消
         </button>
-        <button className="btn primary" disabled={busy} onClick={save}>
-          {busy ? <Spinner /> : <Check size={15} />}保存策略
-        </button>
+        {review ? (
+          <button type="button" className="btn primary" onClick={review.show}>
+            返回确认建议
+          </button>
+        ) : (
+          <button className="btn primary" disabled={busy} onClick={save}>
+            {busy ? <Spinner /> : <Check size={15} />}保存策略
+          </button>
+        )}
       </div>
     </Modal>
   );
@@ -1197,6 +1229,9 @@ function StockStrategies(props: Parameters<typeof useStockStrategies>[0]) {
           >
             <Trash2 size={14} />
             回收站
+          </button>
+          <button className="btn" onClick={() => setEditor(newWriterDraft())}>
+            <Sparkles size={15} /> AI 写策略
           </button>
           <button className="btn primary" onClick={() => setEditor(null)}>
             <Plus size={15} />

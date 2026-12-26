@@ -88,8 +88,8 @@ def current_memberships(market, symbols, *, expected_day=None, connection_factor
             **({'classifications': classifications} if include_classifications else {})}
 
 
-def stock_membership_fields(market, symbol):
-    data = current_memberships(market, [symbol])
+def stock_membership_fields(market, symbol, *, include_unregistered_provider=False):
+    data = current_memberships(market, [symbol], include_unregistered_provider=include_unregistered_provider)
     tags = data['memberships'].get(symbol, [])
     return {'current_topics': tags,
             'current_industries': [tag for tag in tags if tag['kind'] == 'industry'],

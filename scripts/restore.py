@@ -3,7 +3,7 @@
 from __future__ import annotations
 import argparse,json,os,re,shutil,sqlite3,tempfile,time,uuid
 from pathlib import Path
-from backup import sha,safe_path,connect_sqlite,check_db,finder_metadata,dragon_tiger_files,core_observation_files
+from backup import sha,safe_path,connect_sqlite,check_db,finder_metadata,dragon_tiger_files,core_observation_files,close_monitor_files,stock_popularity_files
 
 def disable_automatic_review(connection, now):
     """A restored copy must not inherit permission to create new daily jobs.
@@ -22,11 +22,13 @@ def disable_automatic_review(connection, now):
         raise ValueError('Invalid automatic review revision in backup')
     for kind in ('noon','after_close'):
         value=config.get(kind)
-        if not isinstance(value,dict) or set(value)!={'enabled','time'} or type(value.get('enabled')) is not bool:
+        split=kind=='after_close' and isinstance(value,dict) and value.get('plan')=='split-close-v1'
+        fields={'enabled','time','plan'} if split else {'enabled','time'}
+        if not isinstance(value,dict) or set(value)!=fields or type(value.get('enabled')) is not bool:
             raise ValueError('Invalid automatic review switches in backup')
         clock=value['time']
         if (not isinstance(clock,str) or not re.fullmatch(r'(?:[01]\d|2[0-3]):[0-5]\d',clock)
-                or kind=='noon' and not '11:31'<=clock<'13:00' or kind=='after_close' and clock<'17:00'):
+                or kind=='noon' and not '11:31'<=clock<'13:00' or kind=='after_close' and (clock!='15:30' if split else clock<'17:00')):
             raise ValueError('Invalid automatic review time in backup')
         value['enabled']=False
     config['revision']+=1
@@ -255,6 +257,12 @@ def verify_backup(bundle):
         for root,required in monitor.items():
             declared={item['path'].removeprefix(root+'/'):item['sha256'] for item in manifest['files'] if item['path'].startswith(root+'/intraday-monitor/')}
             if {key:value['sha256'] for key,value in required.items()}!=declared:raise ValueError('Intraday monitor backup dependency closure differs from manifest')
+        close_files=close_monitor_files(c,bundle/'published')
+        declared_close={item['path'].removeprefix('published/'):item['sha256'] for item in manifest['files'] if item['path'].startswith('published/split-close-v1/')}
+        if close_files!=declared_close:raise ValueError('Close observations differ from backup receipts')
+        popularity_files=stock_popularity_files(c,bundle/'published')
+        declared_popularity={item['path'].removeprefix('published/'):item['sha256'] for item in manifest['files'] if item['path'].startswith('published/stock-popularity-v1/')}
+        if popularity_files!=declared_popularity:raise ValueError('Stock popularity archives differ from backup receipts')
         core_files=core_observation_files(c,bundle/'published')
         declared_core={item['path'].removeprefix('published/'):item['sha256'] for item in manifest['files'] if item['path'].startswith('published/core-observation/')}
         if core_files!=declared_core:raise ValueError('Core observation backup dependency closure differs from manifest')
@@ -281,6 +289,8 @@ def perform_restore(bundle,target):
             c.execute("UPDATE sync_batch SET status='cancelled' WHERE status='running'")
             c.execute("DELETE FROM retention_pin WHERE owner_kind='request' OR (owner_kind='backup' AND owner_id=?)",(manifest['backup_id'],))
             automatic_review_disabled=disable_automatic_review(c,now)
+            news_rolling_disabled=disable_switch_automation(c,now,'news-rolling-config-v1')
+            popularity_disabled=disable_switch_automation(c,now,'stock-popularity-plan-v1')
             market_probe_resets = revoke_market_probe_authorizations(c, now)
             intraday_automation_disabled=disable_intraday_automation(c,now)
             intraday_monitor_disabled=disable_intraday_monitor(c,now)
@@ -294,8 +304,9 @@ def perform_restore(bundle,target):
             core_alerts_reset=reset_core_alerts(c)
             automatic_price_alerts_disabled=disable_automatic_price_alerts(c,now)
             auction_discovery_disabled=disable_switch_automation(c,now,'auction-discovery-automation-v1')
-            event_calendar_default_disabled=False
+            event_calendar_default_disabled=chart_options_removed=False
             if c.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='platform_setting'").fetchone():
+                chart_options_removed=bool(c.execute("DELETE FROM platform_setting WHERE key='stock-tape-options-v1'").rowcount)
                 event_calendar_default_disabled=bool(c.execute("""UPDATE platform_setting
                     SET value_json='false',updated_at_ms=?
                     WHERE key='official-event-calendar-install-default-v1' AND value_json='true'""",(now,)).rowcount)
@@ -319,6 +330,8 @@ def perform_restore(bundle,target):
         finally:c.close()
         for folder in ('published','credentials','raw','work'): (stage/folder).mkdir(exist_ok=True)
         result={'backup_id':manifest['backup_id'],'restored_at_ms':now,'paused_jobs':interrupted,'request_leases_removed':True,'master_key_restored':False,'credentials_require_original_master_key_or_reconfiguration':bool(manifest.get('credential_ciphertexts')),'auction_automation_disabled':automation_disabled,'automatic_review_disabled':automatic_review_disabled,'ai_disabled':ai['disabled'],'ai_interrupted_tasks':ai['interrupted_tasks'],'ai_cancelled_tasks':ai['cancelled_tasks']}
+        if chart_options_removed:
+            result['stock_chart_preparation_disabled'] = True
         if intraday_automation_disabled:
             result['intraday_automation_disabled'] = True
         if market_probe_resets:
@@ -338,6 +351,10 @@ def perform_restore(bundle,target):
         if automatic_price_alerts_disabled is not None:
             result['automatic_price_alerts_disabled'] = True
             result['automatic_price_alert_reset'] = automatic_price_alerts_disabled
+        if popularity_disabled:
+            result['stock_popularity_disabled'] = True
+        if news_rolling_disabled:
+            result['news_rolling_disabled'] = True
         if auction_discovery_disabled:
             result['auction_discovery_disabled'] = True
         if event_calendar_default_disabled:

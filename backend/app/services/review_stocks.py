@@ -5,6 +5,7 @@ import sqlite3
 
 from fastapi import HTTPException
 
+from app.services import intraday_mainline_queries as queries
 from app.services import intraday_mainline as archive
 from app.services import intraday_mainline_sources as sources
 from app.services import intraday_mainline_tracking as tracking
@@ -19,9 +20,7 @@ def _risk_stocks(conn, position):
     if not risk:
         return []
     topic = position['topic']
-    rows = conn.execute('''SELECT * FROM intraday_mainline_direction
-        WHERE version=? AND trade_date=? AND topic_key=? AND round_id=? AND event_count>0
-        AND ordinal BETWEEN 0 AND ? ORDER BY ordinal DESC''',
+    rows = conn.execute(queries.STOCK_EVENTS,
                         (archive.VERSION, risk['date'], topic['key'], position['round_id'],
                          sources.SLOTS.index(risk['slot'])))
     results = {}

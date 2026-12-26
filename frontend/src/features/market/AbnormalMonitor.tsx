@@ -15,6 +15,15 @@ import {
 import { integer } from "../../lib/format";
 import { makeFuzzyMatcher } from "../../lib/fuzzySearch";
 import MarketDataCoverage from "./MarketDataCoverage";
+import AbnormalReview from "./AbnormalReview";
+import {
+  matchesMonitor,
+  monitorIntervals,
+  MonitorFilters,
+  SupplierCell,
+  TriggerCell,
+} from "./AbnormalRules";
+import "./AbnormalReview.css";
 import { useHistoricalPrefetch } from "./useHistoricalPrefetch";
 
 export type MonitorScope = "latest" | "historical";
@@ -47,10 +56,23 @@ export default function AbnormalMonitor({
 }) {
   const [scope, setScope] = useState<MonitorScope>("latest");
   const [filter, setFilter] = useState("");
+  const [direction, change] = useState("all");
+  const [marker, choose] = useState("");
   const path = monitorRequest(date, scope);
+  const isFiltered = !!filter || !!marker || direction !== "all";
+  function reset() {
+    setFilter("");
+    change("all");
+    choose("");
+  }
   const result = useApi<Row>(path);
   const scopeMismatch =
-    result.data != null && result.data.monitor_scope !== scope;
+    result.data != null &&
+    (result.data.monitor_scope !== scope ||
+      (!!result.data.requested_date && result.data.requested_date !== date) ||
+      (scope === "historical" &&
+        !!result.data.date &&
+        result.data.date !== date));
   const data = scopeMismatch ? null : result.data;
   const primarySettled =
     !result.loading && !result.error && data?.date === date;
@@ -65,14 +87,19 @@ export default function AbnormalMonitor({
     primarySettled,
   );
   const matches = makeFuzzyMatcher(filter);
-  const rows = list(data).filter((row) =>
-    matches(
-      row.name,
-      row.code,
-      row.instrument_id,
-      row.event_type,
-      row.monitor_label,
-    ),
+  const intervals = monitorIntervals(list(data));
+  const rows = intervals.filter(
+    (row) =>
+      matchesMonitor(row, direction, marker) &&
+      matches(
+        row.name,
+        row.code,
+        row.instrument_id,
+        row.event_type,
+        row.monitor_label,
+        row.trigger_label,
+        row.trigger_date,
+      ),
   );
   const available = data?.data_coverage?.selected_date_available === true;
   const quoteDate = monitorQuoteDate(data?.quote_as_of);
@@ -84,7 +111,7 @@ export default function AbnormalMonitor({
       )}
       {scopeMismatch && (
         <ErrorBox
-          message="当前API未返回所选监控名单范围，请使用配套更新的服务后重读；当前监管状态未知。"
+          message="当前API未返回所选监控名单范围或日期，请重新读取。当前监管状态未知。"
           retry={result.reload}
         />
       )}
@@ -92,7 +119,7 @@ export default function AbnormalMonitor({
         title={
           scope === "latest" ? "监控名单" : `${date || "所选日"} 历史监控名单`
         }
-        subtitle="供应商严重异动与重点监控标签；官方监管原文尚未接入。"
+        subtitle="ST 是来源简称标识。名单起日前一交易日有同一证券的公开规则时，单独列出触发原因。"
         actions={
           <button
             type="button"
@@ -112,7 +139,7 @@ export default function AbnormalMonitor({
               value={scope}
               onChange={(event) => {
                 setScope(event.target.value as MonitorScope);
-                setFilter("");
+                reset();
               }}
             >
               <option value="latest">最新名单</option>
@@ -123,7 +150,7 @@ export default function AbnormalMonitor({
             className="search-input"
             type="search"
             aria-label="筛选监控名单"
-            placeholder="股票 / 代码 / 拼音 / 首字母 / 标签"
+            placeholder="股票 / 代码 / 拼音 / 触发规则或日期"
             value={filter}
             onChange={(event) => setFilter(event.target.value)}
           />
@@ -149,6 +176,25 @@ export default function AbnormalMonitor({
               <Badge tone="warn">非盘面选择日名单</Badge>
             )}
         </div>
+        {quoteDate &&
+          data?.abnormal_review?.date === quoteDate &&
+          !result.error && (
+            <AbnormalReview
+              key={scope + quoteDate}
+              review={data.abnormal_review}
+              reload={result.reload}
+              onStock={onStock}
+            />
+          )}
+        {intervals.length > 0 && (
+          <MonitorFilters
+            rows={intervals}
+            direction={direction}
+            change={change}
+            marker={marker}
+            choose={choose}
+          />
+        )}
         {result.loading && !data ? (
           <Loading />
         ) : (
@@ -156,7 +202,16 @@ export default function AbnormalMonitor({
             rows={rows}
             columns={[
               { key: "name", title: "股票" },
-              { key: "event_type", title: "供应商监控标签" },
+              {
+                key: "trigger_label",
+                title: "触发规则 / 披露日",
+                render: (_, row) => <TriggerCell row={row} />,
+              },
+              {
+                key: "event_type",
+                title: "供应商监控标签",
+                render: (_, row) => <SupplierCell row={row} />,
+              },
               { key: "start_date", title: "供应商区间起日" },
               { key: "end_date", title: "供应商区间止日" },
               { key: "source", title: "来源" },
@@ -172,6 +227,7 @@ export default function AbnormalMonitor({
                         label:
                           scope === "latest" ? "最新监控名单" : "历史监控名单",
                         asOf: quoteDate,
+                        initialPriceBasis: "forward",
                       }),
                     )
                 : undefined
@@ -179,26 +235,22 @@ export default function AbnormalMonitor({
             emptyTitle={
               !available
                 ? "监控状态未知"
-                : filter
+                : isFiltered
                   ? "没有匹配记录"
                   : "该观察日名单为空"
             }
             emptyDescription={
               data?.unavailable_reason ||
               (available
-                ? filter.trim()
+                ? isFiltered
                   ? "清空搜索后可重新查看这份已留存名单。"
                   : "仅表示该来源在此观察日返回的名单记录，不证明全部监管事件均已接入。"
                 : "正在核验已发布名单的来源日期；无留存不能解释为无监管。")
             }
             emptyAction={
-              available && filter.trim() ? (
-                <button
-                  type="button"
-                  className="btn small"
-                  onClick={() => setFilter("")}
-                >
-                  清空监控名单搜索
+              available && isFiltered ? (
+                <button type="button" className="btn small" onClick={reset}>
+                  清空监控名单筛选
                 </button>
               ) : undefined
             }
@@ -218,7 +270,7 @@ export default function AbnormalMonitor({
             来源 <b>{data?.source || "未知"}</b>
           </p>
           <p>
-            供应商区间不表示官方监管期限；官方解除日期未知。刷新仅重读已有名单，不联网采集。
+            相同证券与区间的重复记录合并显示。供应商区间不表示官方监管期限，官方解除日期未知。刷新仅重读已有名单，不联网采集。
           </p>
           <MarketDataCoverage
             coverage={data?.data_coverage}

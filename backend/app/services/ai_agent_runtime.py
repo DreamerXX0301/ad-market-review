@@ -4,7 +4,7 @@ import queue
 import re
 from app.core import connect, now_ms, new_id, dumps, digest
 from app.adapters.ai_agent import AgentBridge, perform_agent, MAX_TEXT_BYTES
-from app.services import ai_service as service, ai_web, ai_scope, ai_attachments as files
+from app.services import ai_service as service, ai_web, ai_scope, ai_attachments as files, ai_observation, ai_receipts
 from app.services.ai_catalog import detailed_market_review, estimated_nusd, request_max_output
 from app.services.ai_tool_budget import assess_tool, tool_budget
 from app.services.ai_scope_semantic import classify_frozen_read, safe_diagnostic
@@ -19,10 +19,15 @@ def _archive(output, request):
     history=request.get('history_window')
     if history:
         output.setdefault('source_context',{})['history_window']=history
+    if request.get('materials'):
+        output.setdefault('source_context',{})['materials']=request['materials']
     if len(dumps(output).encode())<=MAX_ARCHIVE_BYTES:
         return output,False
     context={'tool_results':[],'archive_reduced':True,'gaps':[service.MESSAGES['archive_limit']]}
     if history:context['history_window']=history
+    for key in ('page_anchor','input_checks','answer_review','materials'):
+        if key in output.get('source_context', {}):
+            context[key] = output['source_context'][key]
     reduced={'response_type':'agent_answer','text':output['text'],'source_context':context,
              'tool_traces':[],'citations':[],'sources':[],'partial':True}
     # Control characters can expand sixfold in JSON. In that case the
@@ -146,12 +151,29 @@ class AgentRuntimeMixin:
         import threading
         from app.services.ai_agent_protocol import model_page_anchor, request_time, planner_messages
         from app.services.ai_scope_focus import resolve_scope_focus
+        from app.services.ai_scope_semantic import question_binding_error
+        if error := question_binding_error(request):
+            code, path = error
+            self._agent_diagnostic(task, {'stage':'plan_validation', 'code':code, 'path':path})
+            self._fail_unsent(task, 'invalid_tool_arguments')
+            return
         trusted=request.get('scope_input') or {}
-        if trusted and not trusted.get('validated_stock_focus') and ai_scope.scope_for(request)['state'] in ('unknown','planning'):
-            focus=resolve_scope_focus(trusted.get('current_text',''))
-            trusted['validated_stock_focus']=focus
+        if trusted and ai_scope.scope_for(request)['state'] in ('unknown','planning'):
+            anchor = request['page_anchor']
+            question = trusted.get('current_text', '')
+            if request['round_protocol'].get('version') == 'ai-agent-round-v5':
+                from app.services.ai_scope_focus import resolve_page_focus, latest_completed
+                focus = resolve_page_focus(question, anchor, trusted)
+                if anchor.get('use_latest') and (actual := latest_completed()):
+                    anchor['as_of'] = actual
+            else:
+                focus = resolve_scope_focus(question)
+            trusted['validated_stock_focus'] = (focus if request['round_protocol'].get('version') == 'ai-agent-round-v5'
+                                                else focus or trusted.get('validated_stock_focus')) or {}
             if focus:
-                request['page_anchor']={**request['page_anchor'],'instrument_id':focus['instrument_id'],'subject':focus['name']}
+                if focus['instrument_id'] != anchor.get('instrument_id'):
+                    anchor.pop('report_id', None)
+                anchor.update(instrument_id=focus['instrument_id'], subject=focus['name'])
         ai_scope.apply_to_request(request)
         request['submitted_request_time']=request['request_time']
         request['request_time']=request_time(now_ms())
@@ -200,6 +222,9 @@ class AgentRuntimeMixin:
             output_tokens=request_max_output(current['provider_id'],trusted,planning=planning)
             reservation=files.estimated_reservation(current['provider_id'],current['model'],size,output_tokens,image_tokens,rates=rates)
             price={'price_rates':rates,'price_version':metadata['price_version']}
+            checks = (self.agent_state or {}).get('input_checks') or []
+            if checks and checks[-1].get('ordinal') == ordinal:
+                price['request_stage'] = checks[-1]['stage']
             if image_tokens:price['attachment_pricing']=json.loads(current['request_json'])['attachment_pricing']
             if hosted:
                 if not ai_web.supported(current['provider_id'],current['model']):return {'_error':'web_search_unavailable'}
@@ -254,13 +279,26 @@ class AgentRuntimeMixin:
                 'path':'tool.'+diagnostic.get('path','arguments')})
             return {'_error':'invalid_tool_arguments'}
         if request.get('scope_denied') or not ai_scope.scope_for(request)['resources_allowed']:return ai_scope.denial()
+        original_args = args
+        args = ai_observation.read_arguments(request, name, args)
         executed=self.agent_state.setdefault('local_tool_calls',[])
         try:gap=assess_tool(request['round_protocol'],executed,name,args)
         except ValueError:return {'_error':'invalid_tool_arguments'}
-        self.agent_state['tool_calls'].append({'name':name,'args':args,'call_id':call_id})
+        self.agent_state['tool_calls'].append({'name':name,'args':original_args,'call_id':call_id})
+        # A second identical call can refer to this turn's verified result.
+        # No cross-turn cache, extra evidence, quota use or second data read.
+        identity = digest([name, args])
+        prior = self.agent_state.get('read_references', {}).get(identity)
+        if ai_observation.excluded(request, name, args):
+            gap = ai_observation.gap(name, request['page_anchor']['observation'])
+        elif prior is not None:
+            gap = {'ok': True, 'state': 'reused', 'tool_name': name, 'date': prior['date'],
+                   'source_call_id': prior['call_id'], 'summary': '本轮同一条件已查，沿用对应读取及其缺口，勿重复计算。',
+                   'evidence': [], 'metrics': [], 'gaps': [], 'source_bindings': {}}
         if gap is not None:
             result=gap
-            self.agent_state['force_summary']=True
+            if result.get('state') != 'reused':
+                self.agent_state['force_summary']=True
         else:
             with connect() as db:append_event(db,task,'tool',{'name':name,'call_id':call_id,'state':'running','label':'正在查询本地资料'})
             from app.services.ai_read_tools import execute_read_tool
@@ -271,13 +309,34 @@ class AgentRuntimeMixin:
                 anchor={**anchor,'forecast_model':(task['provider_id'], task['model'])}
             result=execute_read_tool(name,args,page_context=anchor,fallback_context=request.get('fallback_context'),
                                      **_auction_read_options(request,name,args))
+            if args is not original_args and isinstance(result.get('summary'), dict):
+                result['summary']['date_binding'] = {'requested': 'latest', 'selected_day': args['date']}
+            ai_observation.remember_cutoff(anchor, result)
+            if anchor.get('observation'):
+                self.agent_state['page_anchor']['observation'] = anchor['observation']
+            if (result.get('ok') and request['round_protocol'].get('version')=='ai-agent-round-v5'
+                    and request['round_protocol'].get('input_policy')=='evidence-input-v1'):
+                self.agent_state.setdefault('read_references', {})[identity] = {'date':result.get('date'), 'call_id':call_id}
             executed.append({'name':name,'args':args})
             if len(executed)>=tool_budget(request['round_protocol'])['max_reads']:
                 self.agent_state['force_summary']=True
-        if len(dumps(result).encode())>24576:return {'_error':'stream_limit'}
+        tool_bytes=len(dumps(result).encode())
+        if tool_bytes > 24576 and args is not original_args and isinstance(result.get('summary'), dict):
+            # Original intent is also in tool_calls. Do not trade a bar for this optional hint.
+            result['summary'].pop('date_binding', None)
+            tool_bytes = len(dumps(result).encode())
+        if tool_bytes>24576:
+            self.agent_state.setdefault('input_checks', []).append({
+                'stage':'tool', 'input_bytes':tool_bytes, 'original_bytes':tool_bytes,
+                'limit_bytes':24576, 'fits':False})
+            return {'_error':'stream_limit'}
         self.agent_state['tool_results'].append(result)
         state=result.get('state','unknown');date=result.get('date')
         label='本轮该项未读取，正在整理已取得资料' if gap is not None else '已读取本地资料' if result.get('ok') else '本地查询已返回缺口'
+        if state == 'reused':
+            label = '同一条件已查，沿用本轮资料'
+        elif result.get('reason_code') == 'observation_cutoff':
+            label = '超出回放截止，已排除此项'
         trace={'name':name,'call_id':call_id,'state':state,'date':date,'summary':label}
         self.agent_state['tool_traces'].append(trace)
         with connect() as db:
@@ -330,11 +389,16 @@ class AgentRuntimeMixin:
             if json.loads(current['request_json']).get('accepted_stock_plan') is not None:return {'_error':'invalid_tool_arguments'}
             db.execute('UPDATE ai_task SET request_json=? WHERE task_id=?',(dumps(request),task['task_id']))
         outputs=[]
-        reads=accepted['reads']
+        reads=ai_observation.planned_reads(request, accepted['reads'], accepted['scope'])
         overview=None
         if request.get('initial_news_read') is True and accepted['scope']['resources_allowed']:
             from app.services.ai_news_context import TOOL_ARGS, TOOL_NAME
             reads=[{'name':TOOL_NAME,'arguments':TOOL_ARGS},*[read for read in reads if read['name']!=TOOL_NAME]]
+        elif (request.get('initial_index_read') is True and accepted['scope'].get('semantic_purpose')=='market_review'
+              and not accepted['scope'].get('validated_stock_focus')
+              and request['page_anchor']['index_id'] in accepted['scope']['current_text'].upper()):
+            reads=[{'name':'read_index_trend','arguments':{'scope':'selected_index'}},
+                   *[read for read in reads if read['name']!='read_index_trend']]
         elif (request.get('initial_market_overview_read') is True
               and accepted['scope'].get('semantic_purpose')=='market_review'):
             from app.services.ai_full_market_review import TOOL_ARGS, TOOL_NAME
@@ -354,6 +418,9 @@ class AgentRuntimeMixin:
             outputs.append({'name':read['name'],'args':read['arguments'],'call_id':nested_id,'result':result,
                             'executed':len(self.agent_state.get('local_tool_calls',[]))>prior})
         web_plan=accepted['web_plan'];web_gap=None
+        if accepted.get('web_blocked_by_local_only'):
+            web_gap={'ok':False, 'state':'not_read', 'tool_name':'web_search',
+                     'reason_code':'local_data_only','summary':'按本轮资料范围只读取站内资料，没有进行网络检索。'}
         if web_plan:
             if self.agent_state.get('force_summary'):
                 web_gap={'ok':False,'state':'not_read','reason_code':'tool_budget_exhausted',
@@ -365,7 +432,9 @@ class AgentRuntimeMixin:
                 web_plan=None
             else:
                 request['accepted_web_plan']=web_plan;self.agent_state['web_request']=web_plan
-        if web_gap:self.agent_state['tool_results'].append(web_gap)
+        if web_gap:
+            web_gap['tool_name']='web_search'
+            self.agent_state['tool_results'].append(web_gap)
         # _agent_tool persists its counters/results. Re-read it so the domain
         # plan handshake never overwrites a completed read's state or anchor.
         with connect() as db:
@@ -390,6 +459,9 @@ class AgentRuntimeMixin:
             try:
                 if self.active and self.active[2].is_set() and kind in ('authorize','read_tool','plan_stock'):
                     result={'_error':'cancelled'}
+                elif kind=='input_measurement':
+                    self.agent_state.setdefault('input_checks', []).append(data)
+                    result={'ok':True}
                 elif kind=='authorize':result=self._agent_authorize(task,data)
                 elif kind=='receipt':result=self._agent_receipt(task,data)
                 elif kind=='read_tool':result=self._agent_tool(task,data)
@@ -451,6 +523,23 @@ class AgentRuntimeMixin:
         except Exception:reason='internal_error'
         if not isinstance(response,dict):
             response={};reason='invalid_response'
+        # Verify bounded local observations before entering the ledger write
+        # transaction. Never reinterpret source prose, touch a provider or
+        # shift a citation's offsets in the stored original answer.
+        from app.services import ai_answer_review, ai_facts
+        source = self.agent_state or {}
+        review = None
+        if (source.get('round_protocol') or {}).get('fact_policy') == ai_facts.VERSION and source.get('text'):
+            context = (response.get('output') or {}).get('source_context') or {}
+            try:
+                review = ai_answer_review.review(source['text'], source.get('tool_results', []),
+                                                 source.get('page_anchor') or {}, (context.get('web') or {}).get('used'),
+                                                 request_date=(source.get('request_time') or {}).get('request_date_bj'),
+                                                 include_stocks=source['round_protocol'].get('stock_policy') == ai_facts.STOCK_POLICY)
+            except (ValueError, TypeError, AttributeError, KeyError, ArithmeticError, IndexError):
+                review = {'version':ai_facts.VERSION, 'state':'review', 'facts':[], 'gap_count':0,
+                          'referenced_ids':[], 'issues':[{'code':'unavailable','level':'review','fact_ids':[],
+                                                        'message':'本轮未能完成数据核对，请查阅原始资料。'}]}
         with connect() as db:
             db.execute('BEGIN IMMEDIATE')
             raw=db.execute('SELECT * FROM ai_task WHERE task_id=?',(identifier,)).fetchone()
@@ -476,20 +565,33 @@ class AgentRuntimeMixin:
             output['partial']=reason is not None
             text=output['text']
             request=json.loads(task['request_json'])
+            if (source.get('page_anchor') or {}).get('observation'):
+                output.setdefault('source_context', {})['page_anchor'] = source['page_anchor']
+            if source.get('input_checks'):
+                output.setdefault('source_context',{})['input_checks']=source['input_checks']
+            if review:
+                output.setdefault('source_context', {})['answer_review'] = review
             output,reduced=_archive(output,request)
             if reduced:reason=reason or 'archive_limit'
             state='completed' if reason is None else 'cancelled' if reason=='cancelled' else 'failed'
             stamp=now_ms();message_id=new_id('ai-message')
+            forecast = 'not_completed' if request.get('review_forecast') is True else 'not_requested'
             if task['session_id']:
                 db.execute('INSERT INTO ai_message VALUES(?,?,?,?,?,?,?,?)',(message_id,task['session_id'],identifier,'assistant',text,dumps(output),state,stamp))
-                if state=='completed' and not output['partial'] and request.get('review_forecast') is True:
+                if (state=='completed' and not output['partial'] and request.get('review_forecast') is True
+                        and (review or {}).get('state') not in ('conflict','review')):
                     from app.services.review_forecast import remember
-                    remember(db, task, message_id, text, stamp, self.agent_state, response.get('response_model'))
+                    forecast = remember(db, task, message_id, text, stamp, self.agent_state, response.get('response_model'))
+                elif state=='completed' and request.get('review_forecast') is True:
+                    forecast = 'answer_review'
                 db.execute('UPDATE ai_session SET updated_at_ms=?,expires_at_ms=? WHERE session_id=?',(stamp,stamp+service.SESSION_TTL,task['session_id']))
             if reason:
                 db.execute("UPDATE ai_request_receipt SET state='failed',finished_at_ms=?,reason_code=? WHERE task_id=? AND state='sent'",(stamp,reason,identifier))
             metadata=json.loads(task['result_json']);metadata['message_id']=message_id
             metadata['execution_request_time']=(self.agent_state or {}).get('request_time')
+            metadata['forecast_status'] = forecast
+            metadata['source_summary'] = ai_receipts.source_summary(source)
+            metadata['failed_stage'] = ai_receipts.failed_stage(source, reason, task['sent_at_ms'])
             db.execute("UPDATE ai_task SET state=?,reason_code=?,finished_at_ms=?,result_json=?,response_model=?,request_json='{}',credential_ref='' WHERE task_id=?",(state,reason,stamp,dumps(metadata),response.get('response_model'),identifier))
             settle_parent(db,identifier)
             if reason:append_event(db,task,'error',{'reason_code':reason,'message':service.MESSAGES.get(reason,'本次回答未完成')})
@@ -513,12 +615,17 @@ class AgentRuntimeMixin:
                     'source_context':{'page_anchor':request.get('page_anchor',{}),'request_time':request.get('request_time',{}),'tool_results':source.get('tool_results',[])},
                     'tool_traces':source.get('tool_traces',[]),'citations':[],'sources':[],'round_protocol':request.get('round_protocol',{}),
                     'used_context':{key:source.get(key,request.get(key)) for key in ('seed_messages','tool_schemas','tool_calls','web_request')}}
+            if source.get('input_checks'):
+                output['source_context']['input_checks'] = source['input_checks']
             message_id=new_id('ai-message');stamp=now_ms()
             text=output['text']
             output,_=_archive(output,request)
             if task['session_id']:db.execute('INSERT INTO ai_message VALUES(?,?,?,?,?,?,?,?)',(message_id,task['session_id'],task['task_id'],'assistant',text,dumps(output),'interrupted_manual_retry',stamp))
             db.execute("UPDATE ai_request_receipt SET state='interrupted',finished_at_ms=?,reason_code='interrupted_manual_retry' WHERE task_id=? AND state='sent'",(stamp,task['task_id']))
             meta=json.loads(task['result_json']);meta['message_id']=message_id
+            meta['forecast_status']='not_completed' if request.get('review_forecast') else 'not_requested'
+            meta['source_summary']=ai_receipts.source_summary(source)
+            meta['failed_stage']=ai_receipts.failed_stage(source,'interrupted_manual_retry',task['sent_at_ms'])
             db.execute("UPDATE ai_task SET state='interrupted_manual_retry',reason_code='interrupted_manual_retry',finished_at_ms=?,result_json=?,request_json='{}',credential_ref='' WHERE task_id=?",(stamp,dumps(meta),task['task_id']))
             settle_parent(db,task['task_id'])
             append_event(db,task,'done',{'state':'interrupted_manual_retry','message_id':message_id})

@@ -10,6 +10,14 @@ import {
   monitorRequest,
   type MonitorScope,
 } from "../market/AbnormalMonitor";
+import AbnormalReview from "../market/AbnormalReview";
+import {
+  matchesMonitor,
+  monitorIntervals,
+  MonitorFilters,
+  SupplierCell,
+  TriggerCell,
+} from "../market/AbnormalRules";
 import { useCompleteMarketRows } from "./DeskMarketsData";
 import RelatedTags from "./RelatedTags";
 import { useAllStockTopics, stockTopicSortKey } from "./useStockTopics";
@@ -34,12 +42,12 @@ import "./DeskMarkets.css";
 const sourceOrder: TableOrder = { column: -2, direction: "desc" };
 const monitorColumns = [
   ["name", "证券"],
-  ["event_type", "类型"],
-  ["start_date", "开始日期"],
-  ["end_date", "截至日期"],
+  ["trigger_label", "触发规则 / 披露日"],
+  ["event_type", "来源标签"],
+  ["start_date", "名单起日"],
+  ["end_date", "名单止日"],
   ["close", "收盘价"],
   ["change_pct", "涨跌幅"],
-  ["reason", "依据"],
 ];
 
 export default function DeskAbnormal({
@@ -56,6 +64,13 @@ export default function DeskAbnormal({
   const [scope, select] = useState<MonitorScope>("historical"),
     [query, find] = useState("");
   const [sort, order] = useState(sourceOrder);
+  const [direction, change] = useState("all");
+  const [marker, choose] = useState("");
+  function reset() {
+    find("");
+    change("all");
+    choose("");
+  }
   const path = monitorRequest(date, scope);
   const first = useApi<Row>(path);
   const result = useCompleteMarketRows(path, first);
@@ -90,8 +105,20 @@ export default function DeskAbnormal({
   const matches = makeFuzzyMatcher(query);
   const hasPrice = (r: Row) =>
     !!quote && r.quote_as_of === quote && r.date === quote;
-  const filtered = source.filter((r) =>
-    matches(r.name, r.code, r.instrument_id, r.event_type, r.monitor_label),
+  const intervals = monitorIntervals(source);
+  const isFiltered = !!query || !!marker || direction !== "all";
+  const filtered = intervals.filter(
+    (r) =>
+      matchesMonitor(r, direction, marker) &&
+      matches(
+        r.name,
+        r.code,
+        r.instrument_id,
+        r.event_type,
+        r.monitor_label,
+        r.trigger_label,
+        r.trigger_date,
+      ),
   );
   const topicDay = observed && observed === quote ? observed : undefined;
   const topics = useAllStockTopics(
@@ -115,13 +142,21 @@ export default function DeskAbnormal({
     sort.direction,
   );
   const tradable = rows.filter(hasPrice);
-  const tableScope = JSON.stringify([scope, date, observed, quote, query]);
+  const tableScope = JSON.stringify([
+    scope,
+    date,
+    observed,
+    quote,
+    query,
+    direction,
+    marker,
+  ]);
   const stockScope = JSON.stringify([tableScope, sort.column, sort.direction]);
   return (
     <div className="ui-view ui-abnormal" data-ui-page="abnormal">
       <Title
         title="异动与监管"
-        sub="区分当日留存和最近可见名单。最新名单不会覆盖手选的历史日期。"
+        sub="ST 是简称中的风险警示标识。涨跌方向、偏离幅度和触发日请看公开记录。"
       >
         <Seg
           label="监控名单"
@@ -132,19 +167,25 @@ export default function DeskAbnormal({
           value={scope}
           onChange={(v) => {
             select(v);
-            find("");
+            reset();
           }}
         />
       </Title>
       <div className="stack">
         <section className="card" data-desk-section="名单来源日期">
-          <Metrics
-            rows={[
-              ["盘面观察日", date || "—"],
-              ["名单观察日", (data && observed) || "—"],
-              ["股票行情日", (data && quote) || "—"],
-            ]}
-          />
+          {data && date === observed && date === quote ? (
+            <div className="ab-dates">
+              <span>盘面、名单与行情同日</span> <strong>{date}</strong>
+            </div>
+          ) : (
+            <Metrics
+              rows={[
+                ["盘面观察日", date || "—"],
+                ["名单观察日", (data && observed) || "—"],
+                ["股票行情日", (data && quote) || "—"],
+              ]}
+            />
+          )}
         </section>
         {latest && data && observed && observed !== date && (
           <Note warm>
@@ -152,13 +193,27 @@ export default function DeskAbnormal({
             的最新留存名单。名单和报价按上方各自日期展示，不能用于历史回填。
           </Note>
         )}
+        {data &&
+          data.abnormal_review?.date === quote &&
+          quote &&
+          !result.error && (
+            <AbnormalReview
+              key={scope + quote}
+              review={data.abnormal_review}
+              reload={result.reload}
+              onStock={onStock}
+            />
+          )}
         <section className="card" data-desk-section="来源监控标签">
           <Head
-            title="来源监控标签"
+            title="监控名单与触发规则"
             side={
               <span className="tag">
                 {available
-                  ? "已载 " + integer(source.length) + " 条"
+                  ? integer(rows.length) +
+                    " 个区间 · 来源 " +
+                    integer(source.length) +
+                    " 条"
                   : result.loading
                     ? "核验中"
                     : "名单未知"}
@@ -168,7 +223,7 @@ export default function DeskAbnormal({
             <div className="wrap monitor-search">
               <FindInput
                 label="筛选监控名单"
-                placeholder="股票、代码、首字母或标签"
+                placeholder="股票、代码、触发规则或日期"
                 value={query}
                 change={find}
               />
@@ -186,6 +241,15 @@ export default function DeskAbnormal({
               </button>
             </div>
           </Head>
+          {!!intervals.length && (
+            <MonitorFilters
+              rows={intervals}
+              direction={direction}
+              change={change}
+              marker={marker}
+              choose={choose}
+            />
+          )}
           {result.error || mismatch ? (
             <ErrorBox
               message={
@@ -199,6 +263,7 @@ export default function DeskAbnormal({
             <DataRows
               key={tableScope}
               caption="监控标签"
+              relatedAfter={2}
               related={
                 topicDay
                   ? (r) =>
@@ -226,7 +291,7 @@ export default function DeskAbnormal({
               heads={monitorColumns.map(([, label]) => label)}
               sortRelated={byTopic}
               sortBy={fields}
-              align={{ 1: "left", 6: "left" }}
+              align={{ 1: "left", 2: "left" }}
               sortControl={{
                 ...sort,
                 onChange: (column, direction) => order({ column, direction }),
@@ -239,6 +304,7 @@ export default function DeskAbnormal({
                     row={r}
                     date={quote!}
                     asOf={quote}
+                    initialPriceBasis="forward"
                     label={latest ? "最新监控名单" : "指定日监控名单"}
                     scope={stockScope}
                     rows={tradable}
@@ -254,16 +320,14 @@ export default function DeskAbnormal({
                     <small>{r.instrument_id}</small>
                   </span>
                 ),
-                <span className="tag amber">{r.event_type || "标签待核"}</span>,
+                <TriggerCell row={r} />,
+                <SupplierCell row={r} />,
                 r.start_date || "—",
                 r.end_date || "—",
                 <span className="num">{num(r.close)}</span>,
                 <Change value={r.change_pct} />,
-                <span title={r.source + " · " + r.observed_date}>
-                  {r.reason || "待核"}
-                </span>,
               ]}
-              reset={query ? () => find("") : undefined}
+              reset={isFiltered ? reset : undefined}
               empty={
                 !available ? (
                   <div className="pad">
@@ -272,7 +336,7 @@ export default function DeskAbnormal({
                         "名单观察日或来源尚未核验，当前监管状态未知。"}
                     </Note>
                   </div>
-                ) : !query ? (
+                ) : !isFiltered ? (
                   <div className="empty">
                     <h3>该观察日未见可核验的名单记录。</h3>
                   </div>
@@ -281,7 +345,7 @@ export default function DeskAbnormal({
             />
           )}
           <div className="footnote">
-            供应商标签与正式监管公告需分开核实。
+            按名单起日前一交易日的同一证券公开信息匹配，缺少依据时标为待核。相同区间的重复记录合并显示。
             {available &&
               data?.total > source.length &&
               "已载 " +

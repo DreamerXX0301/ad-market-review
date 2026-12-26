@@ -143,6 +143,25 @@ def test_non_resource_routes_have_no_reads_or_web_and_no_arbitrary_refusal_reply
         assert semantic.validate_plan(req, mutated) == {'_error': 'invalid_tool_arguments'}
 
 
+def test_news_day_clarification_requests_a_topic_without_permission_to_read():
+    req = request('这个主题的第一条消息呢？', page_anchor={'news_context': {'kind': 'day'}})
+    result = semantic.validate_plan(req, plan(req, 'clarify'))
+    assert '关键词' in result['reply'] and '主题' in result['reply']
+    assert not result['scope']['resources_allowed'] and not result['reads'] and result['web_plan'] is None
+    assert semantic.validate_plan(req, plan(req, 'outside'))['reply'] == semantic.OUTSIDE_REPLY
+
+
+def test_clarify_after_a_two_day_comparison_only_echoes_those_dates():
+    previous = '请比较 2026-11-04 和 2026-11-03 的收盘样本'
+    req = request('那天呢？', history=['更早的问题 2026-10-01', previous])
+    result = semantic.validate_plan(req, plan(req, 'clarify'))
+    assert result['reply'] == '上一问包含2026-11-03、2026-11-04。想核对哪一天？'
+    assert not result['scope']['resources_allowed'] and not result['reads']
+    for text in ('今天呢？', '我指 2026-11-04 那天'):
+        req = request(text, history=[previous])
+        assert semantic.validate_plan(req, plan(req, 'clarify'))['reply'] == semantic.CLARIFY_REPLY
+
+
 def test_whole_current_quote_and_only_latest_user_context_are_accepted():
     req = request('那明天呢？', history=['研究贵州茅台股票', '今天的A股盘面如何？'])
     ok = plan(req, context='今天的A股盘面如何？')
@@ -348,3 +367,25 @@ def test_node_replay_uses_only_frozen_capability_and_explicit_cutoff():
     old = {**fresh, 'tool_schemas': [tool for tool in fresh['tool_schemas'] if tool['name'] != 'read_node_replay']}
     with pytest.raises(ValueError):
         semantic.classify_frozen_read(old, 'read_node_replay', args)
+
+def test_new_plan_matches_frozen_news_tool_and_only_canonicalizes_lossless_spellings():
+    req = request()
+    req['tool_schemas'] = tool_schemas(include_news=True)
+    req['round_protocol']['input_policy'] = 'evidence-input-v1'
+    branches = semantic.schema(req)['parameters']['properties']['reads']['items']['anyOf']
+    names = [row['properties']['name']['enum'][0] for row in branches]
+    assert names == [row['name'] for row in req['tool_schemas']]
+    assert 'read_news_events' in names
+    reads = [{'name':'read_intraday_data', 'arguments':{'date':'today','slot':'09:45','query':''}},
+             {'name':'read_stock_trend','arguments':{'instrument_id':'600001.SH','date':'latest','period':'D','count':30}}]
+    args = plan(req,reads=reads)
+    accepted = semantic.validate_plan(req,args)
+    assert accepted['reads'][0]['arguments']['slot'] == '0945'
+    assert accepted['reads'][1]['arguments']['count'] == '30'
+    assert reads[0]['arguments']['slot'] == '09:45' and reads[1]['arguments']['count']==30
+    for bad in ('09:46', '09:4', '09:45 ', '', '9:45', 945):
+        args['reads'][0]['arguments']['slot'] = bad
+        assert semantic.validate_plan(req,args).get('_error') == 'invalid_tool_arguments'
+    args['reads'][0]['arguments']['slot'] = '0945'
+    del args['reads'][0]['arguments']['query']
+    assert semantic.validate_plan(req,args).get('_error') == 'invalid_tool_arguments'

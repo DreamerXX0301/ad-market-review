@@ -7,11 +7,11 @@ const ids=moduleUrl('export const requestKey=()=>"draft-attachment"');
 const {attachmentType,attachmentIssue,attachmentAccept,readAttachmentFiles,safeAttachmentUrl} = await import(moduleUrl(code.replace('"../../lib/api"',JSON.stringify(ids))));
 let reads=0;
 globalThis.FileReader=class {
-  readAsDataURL(file){ reads++; this.result='data:'+file.type+';base64,aGVsbG8='; queueMicrotask(()=>this.onload()); }
+  readAsDataURL(file){ reads++; this.result='data:'+file.type+';base64,'+(file.data||'aGVsbG8='); queueMicrotask(()=>this.onload()); }
 };
 const txt={name:'财报摘要.MD',type:'',size:5};
 const provider={capabilities:{images:true,max_files:3,max_file_bytes:5242880,max_total_bytes:10485760}};
-const items=await readAttachmentFiles([txt],[],provider);
+const {added:items}=await readAttachmentFiles([txt],[],provider);
 assert.equal(items[0].id,'draft-attachment');
 assert.equal(items[0].input.media_type,'text/markdown');
 assert.equal(items[0].input.data_base64,'aGVsbG8=');
@@ -49,3 +49,14 @@ assert.match(attachmentIssue(items),/尚未读取/);
 await assert.rejects(readAttachmentFiles([{name:'drop.png',size:5}],[],{capabilities:{images:false}}),/不支持图片/);
 await assert.rejects(readAttachmentFiles([txt],[],undefined),/尚未读取/);
 assert.equal(reads,before,'Unsupported pasted or dropped files must stay unread');
+
+const renamed=await readAttachmentFiles([{...txt,name:"另一份.md"}],items,provider);
+assert.match(renamed.duplicates[0],/另一份.md 与 财报摘要.MD 内容相同/);
+assert.equal(renamed.added.length,0);
+const batch=await readAttachmentFiles([txt,{...txt,name:"另一份.txt"},{...txt,data:"d29ybGQ="}],[],provider);
+assert.match(batch.duplicates[0],/内容相同/);
+assert.equal(batch.added.length,2);
+assert.equal(batch.added[0].input.name,txt.name);
+assert.equal(batch.added[1].input.name,txt.name);
+assert.notEqual(batch.added[0].input.data_base64,batch.added[1].input.data_base64);
+await assert.rejects(readAttachmentFiles([{...txt,name:"截图.png"}],[],{capabilities:{images:false}}),/截图.png.*不支持图片/);

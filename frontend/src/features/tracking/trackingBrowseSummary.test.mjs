@@ -224,6 +224,7 @@ function navigate(row) {
     substate: "normal",
     strategyId: "strategy-one",
     triggered: false,
+    roundFilters: {},
     topicIds: ["t"],
     topicMatch: "any",
     stockQuery: "",

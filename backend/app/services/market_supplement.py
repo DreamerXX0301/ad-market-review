@@ -44,7 +44,7 @@ def load_supplement_status(snapshot_id=None):
         return _load_supplement_with_fingerprint(snapshot_id, status_projection=True)[0]
 
 
-def load_supplement_with_fingerprint(snapshot_id=None, *, dates=None, fields=None):
+def load_supplement_with_fingerprint(snapshot_id=None, *, dates=None, fields=None, pool_date=None):
     """Return the same document plus its verified, private dependency identity.
 
     The index SHA includes all CAS object hashes. Expansion still checks their
@@ -53,7 +53,7 @@ def load_supplement_with_fingerprint(snapshot_id=None, *, dates=None, fields=Non
     """
     from .supplement_access import supplement_access
     with supplement_access():
-        return _load_supplement_with_fingerprint(snapshot_id,dates=dates,fields=fields)
+        return _load_supplement_with_fingerprint(snapshot_id,dates=dates,fields=fields,pool_date=pool_date)
 
 
 def retained_supplement_basis(status):
@@ -64,7 +64,16 @@ def retained_supplement_basis(status):
     return base if base and base in (status.get('snapshot_id'), proof.get('supplement_snapshot_id')) else None
 
 
-def _load_supplement_with_fingerprint(snapshot_id=None, *, dates=None, fields=None, status_projection=False):
+def verified_supplement_fingerprint(snapshot_id, *, dates, fields):
+    """Verify all selected CAS objects without decoding cached quotation arrays."""
+    from .supplement_access import supplement_access
+    with supplement_access():
+        return _load_supplement_with_fingerprint(
+            snapshot_id, dates=dates, fields=fields, verify_only=True)[1]
+
+
+def _load_supplement_with_fingerprint(snapshot_id=None, *, dates=None, fields=None, status_projection=False,
+                                     verify_only=False, pool_date=None):
     root=_root();head=_load(root/'head.json',{})
     if not head:return {},None
     if snapshot_id and head.get('snapshot_id') != snapshot_id:
@@ -91,9 +100,14 @@ def _load_supplement_with_fingerprint(snapshot_id=None, *, dates=None, fields=No
                 document['compatible_snapshot_id'] = snapshot_id
             return document, None
         dates=None if dates is None else tuple(dates);fields=None if fields is None else tuple(fields)
-        document=expand_document(root,result,dates=dates,fields=fields)
+        options = {'verify_only': True} if verify_only else {}
+        if pool_date is not None:
+            options['pool_date'] = pool_date
+        document=expand_document(root,result,dates=dates,fields=fields,**options)
         fingerprint=('verified-supplement-index-v1',str(root.resolve()),head.get('snapshot_id'),head['sha256'],
                      None if dates is None else tuple(sorted(set(dates))),None if fields is None else tuple(sorted(set(fields))))
+        if pool_date is not None:
+            fingerprint += (('pool-date', pool_date),)
         return document,fingerprint
     except (ValueError,OSError,TypeError):return {'quality':'unknown','failure_reason':'补充数据索引引用缺失、损坏或版本不匹配'},None
 

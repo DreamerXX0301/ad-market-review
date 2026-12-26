@@ -378,3 +378,44 @@ def test_price_coverage_without_calendar_capability_stays_unknown_not_inferred_f
     assert result['items'] == [row]
     assert not result['data_coverage']['selected_date_available']
     assert '日期覆盖待核验' in result['data_coverage']['notice']
+
+
+def test_panel_preserves_first_abnormal_label_only_on_observation_day(monkeypatch):
+    class Sample:
+        def panel(self, day):
+            return [{'instrument_id': symbol, 'date': day} for symbol in ('000001.SZ', '000002.SZ')]
+
+        def reference(self):
+            return {'abnormal': [{'thscode': '000001.SZ', 'monitor_label': label}
+                                 for label in ('first', 'second')]}
+
+    today = '2026-10-20'
+    monkeypatch.setattr(market_service, 'context', lambda day: (Sample(), {'snapshot_id': 'fixture', 'data_end': today}, day))
+    monkeypatch.setattr(market_service, 'load_supplement_with_fingerprint', lambda *_a, **_kw: ({}, None))
+    assert [r['risk_labels'] for r in market_service.panel(today)[-1]] == [['first'], []]
+    assert [r['risk_labels'] for r in market_service.panel('2026-10-19')[-1]] == [[], []]
+
+
+def test_member_archive_checks_selected_parts_without_reading_unrelated_bars_or_master(tmp_path):
+    from app.analytics.market_storage import write_reference
+    from app.infrastructure.storage import hash_file
+    day = '2026-10-20'
+    root = tmp_path/'published'
+    folder = root/'archived'
+    folder.mkdir(parents=True)
+    write_reference({'topics': [topic(day)], 'master': {A: {'name': 'fixture'}},
+                     'indices': {'000001.SH': [{'date': day, 'close': 10.0}]}},
+                    root, folder, 'archived')
+    path = folder/'reference.json'
+    document = json.loads(path.read_text())
+    signature = (str(path), hash_file(path))
+    for unrelated in (document['master_columns']['keys'], document['indices']['000001.SH'][0]):
+        (root/unrelated['object_key']).unlink()
+    original = history._read_reference(path, signature)
+    first = history._copy_reference(original)
+    first['topics'][0]['instrument_ids'].clear()
+    first['topics'][0]['name'] = 'mutated'
+    assert history._read_reference(path, signature)['topics'] == [topic(day)]
+    (root/document['fields']['topics']['object_key']).unlink()
+    with pytest.raises((OSError, ValueError)):
+        history._read_reference(path, signature)

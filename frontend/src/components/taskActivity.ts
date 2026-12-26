@@ -12,6 +12,8 @@ import {
 import type { ActivityClock } from "./taskActivityPresentation";
 
 type Snapshot = {
+  postClose: Row | null;
+  deferred: boolean;
   tasks: Row[];
   pending: Row[];
   activeCount: number;
@@ -19,6 +21,8 @@ type Snapshot = {
   clock: ActivityClock | null;
 };
 let snapshot: Snapshot = {
+  postClose: null,
+  deferred: false,
   tasks: [],
   pending: [],
   activeCount: 0,
@@ -32,6 +36,16 @@ let refreshAgain = false;
 let reviewDate = "";
 const revisions = new Map<string, string | null>();
 const dateRevisions = new Map<string, Record<string, string | null>>();
+
+const delayed = new Map<string, ReadChange>();
+export function applyDeferredChanges() {
+  if (!delayed.size) return;
+  const changes = [...delayed.values()];
+  delayed.clear();
+  snapshot = { ...snapshot, deferred: false };
+  notifyReadChanges(changes);
+  emit();
+}
 
 function updateReadRevisions(data: Row) {
   const current = data.read_revisions;
@@ -68,6 +82,20 @@ function updateReadRevisions(data: Row) {
   while (dateRevisions.size > 32)
     dateRevisions.delete(dateRevisions.keys().next().value!);
   observeReadScopes([...revisions.keys()]);
+  const editing = document.activeElement?.matches?.(
+    'input:not([type="button"]):not([type="submit"]), textarea, select, [contenteditable="true"], [role="textbox"]',
+  );
+  if (delayed.size || (snapshot.postClose && editing)) {
+    const immediate: ReadChange[] = [];
+    for (const change of changes) {
+      if (["tasks", "calendar", "news_status"].includes(change.scope))
+        immediate.push(change);
+      else delayed.set(change.scope + "|" + (change.date || ""), change);
+    }
+    snapshot = { ...snapshot, deferred: delayed.size > 0 };
+    notifyReadChanges(immediate);
+    return;
+  }
   notifyReadChanges(changes);
 }
 
@@ -213,6 +241,7 @@ async function poll() {
     snapshot = {
       ...snapshot,
       tasks: items,
+      postClose: Array.isArray(data.post_close?.ids) ? data.post_close : null,
       activeCount: data.active_count ?? 0,
       error: "",
       clock: {

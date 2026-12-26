@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import fs from "node:fs/promises";
 import { createRequire } from "node:module";
-import { pathToFileURL } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import ts from "typescript";
 import { build } from "vite";
 
@@ -11,11 +11,11 @@ const encode = (source) =>
 async function bundledUrl(file) {
   const result = await build({
     configFile: false,
-    root: new URL("../../../", import.meta.url).pathname,
+    root: fileURLToPath(new URL("../../../", import.meta.url)),
     logLevel: "silent",
     build: {
       write: false,
-      ssr: new URL(file, import.meta.url).pathname,
+      ssr: fileURLToPath(new URL(file, import.meta.url)),
       minify: false,
     },
   });

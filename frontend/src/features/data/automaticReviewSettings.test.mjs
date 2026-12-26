@@ -111,6 +111,7 @@ for (const [name, replacement] of Object.entries({
     "export const Badge='Badge',ErrorBox='ErrorBox',Panel='Panel',Spinner='Spinner',Status='Status';",
   ),
   "./automaticReviewPresentation": encode(helper),
+  "./ClosePlanChoice": encode("export default function ClosePlanChoice(){return null;}"),
   "./IntradayAutomationSettings": encode(
     "export default function Intraday(){return null;}",
   ),
@@ -225,7 +226,13 @@ assert.deepEqual(
 );
 assert.equal(button("保存自动设置").props.disabled, true);
 assert.match(text(), /暂无调度检查记录，不代表当天已经执行/);
-assert.match(text(), /盘后完成需确认结果才解锁/);
+assert.match(text(), /暂停或取消不自动继续/);
+result.data = { ...base, after_close: { enabled: false, time: "15:30", plan:"split-close-v1" } };
+render();
+assert.equal(times().length, 1, "split clock is fixed and never edited as a legacy time");
+assert.equal(linked.at(-1).time, "15:30");
+assert.equal(linked.at(-1).enabled, false);
+assert.equal(button("保存自动设置").props.disabled, true);
 // New defaults are server data; already saved schedules must remain untouched.
 result.data = {
   ...base,
@@ -239,7 +246,7 @@ result.data = {
 };
 render();
 assert.equal(times()[1].props.value, "17:00");
-assert.match(text(), /默认17:00/);
+assert.match(text(), /仅已核验交易日执行/);
 assert.equal(
   toggles().length,
   2,

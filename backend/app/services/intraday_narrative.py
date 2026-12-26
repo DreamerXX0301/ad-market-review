@@ -492,8 +492,9 @@ def load_frames(day, anchors, displayed_snapshots=None, *, read_context=None):
             from app.services.auction_carryover_narrative import auction_carryover
 
             payload = validate_snapshot(auction)
-            frames['auction'] = {**brief._auction_anchor(auction), 'date': day,
-                '_auction_carryover': auction_carryover(payload, build_topic_summary(payload)),
+            summary = build_topic_summary(payload)
+            frames['auction'] = {**brief._auction_projection(auction, payload, summary), 'date': day,
+                '_auction_carryover': auction_carryover(payload, summary),
                 '_ready': max(brief._stamp(auction['collected_end_at'], day), auction['recorded_at_ms']),
                 'source_binding': {'source_id': 'fuyao', 'snapshot_id': auction['snapshot_id'], 'content_sha256': auction['content_sha256']}}
         except (ValueError, TypeError, KeyError, AttributeError):

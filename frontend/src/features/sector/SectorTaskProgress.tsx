@@ -2,6 +2,7 @@ import { useEffect } from "react";
 import { list, useApi } from "../../lib/api";
 import type { Row } from "../../lib/api";
 import { Spinner } from "../../components/UI";
+import { activityStage } from "../../components/taskActivityPresentation";
 
 export default function SectorTaskProgress({
   requestKey,
@@ -29,7 +30,12 @@ export default function SectorTaskProgress({
     <div className="sector-task-progress" role="status">
       <div>
         <Spinner />
-        <strong>{task?.stage || "正在创建板块计算任务"}</strong>
+        <strong>
+          {activityStage(
+            task?.stage,
+            task ? "正在核对板块进度" : "正在创建板块计算任务",
+          )}
+        </strong>
         {progress != null && <b>{progress}%</b>}
       </div>
       {progress != null && <progress max={100} value={progress} />}

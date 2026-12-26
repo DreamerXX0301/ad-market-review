@@ -706,7 +706,7 @@ console.log(
       data: path
         ? {
             instrument: { kind: "stock", instrument_id: selection.id },
-            data_date: path.split("as_of=")[1],
+            data_date: new URL(path, "http://test.local").searchParams.get("as_of"),
           }
         : null,
     }),

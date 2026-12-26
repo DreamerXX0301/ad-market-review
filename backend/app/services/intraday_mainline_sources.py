@@ -8,6 +8,7 @@ from fastapi import HTTPException
 
 from app.analytics.market_storage import safe_object, verify_immutable_file
 from app.core import connect, digest, published_dir
+from app.services import intraday_mainline_queries as queries
 from app.services import intraday_service as intraday
 from app.services.auction_topic_summary import _load_original_topics
 from app.services.intraday_board_changes import _pools, _record_payload, frame_quotes, sealed_heights
@@ -16,7 +17,7 @@ from app.services.noon_membership_context import GENERATION, MAX_TOPICS, MAX_MEM
 from app.services.noon_collection import CHINA, STOCK_CODE
 
 SLOTS = ('0935', '0945', '1000', '1030', '1100', 'noon', '1330', '1400', '1430', 'close')
-TERMINAL = "'succeeded','partial','no_change'"
+TERMINAL = queries.TERMINAL
 SHA = re.compile('[a-f0-9]{64}')
 TOPIC_CODE = re.compile(r'[0-9A-Za-z._-]{1,32}')
 MAX_STOCKS = 10000
@@ -65,15 +66,9 @@ def close_record(connection, day, *, generation=None, before=None):
 
 
 def capture_record(connection, day, slot):
-    table = 'market_noon_snapshot' if slot == 'noon' else 'market_intraday_capture'
-    slot_column = "'noon' AS slot,s.recorded_at_ms" if slot == 'noon' else 's.slot'
-    clause = '' if slot == 'noon' else ' AND s.slot=?'
-    args = (day,) if slot == 'noon' else (day, slot)
-    return connection.execute(f'''SELECT s.trade_date,s.snapshot_id,s.content_sha256,s.payload_json,s.job_id,
-        {slot_column},j.requested_by,j.status,j.parameters_hash,j.parameters_json,j.finished_at_ms
-        FROM {table} s JOIN job j ON j.job_id=s.job_id
-        WHERE s.trade_date=? AND s.snapshot_id IS NOT NULL AND j.target_date=s.trade_date
-          AND j.status IN ({TERMINAL})''' + clause, args).fetchone()
+    if slot == 'noon':
+        return connection.execute(queries.NOON, (day,)).fetchone()
+    return connection.execute(queries.CAPTURE, (day, slot)).fetchone()
 
 
 def capture_input(row):

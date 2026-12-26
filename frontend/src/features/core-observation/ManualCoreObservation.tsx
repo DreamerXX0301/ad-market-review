@@ -1,6 +1,9 @@
 import DeskCore from "../desk/DeskCore";
 import { inDesk } from "../desk/navigation";
 import { useEffect, useRef, useState } from "react";
+import { DayArchive, RosterHost, handPreset, useHub } from "./pulse/Hub";
+import { SessionBrief, useBriefSection } from "./pulse/Brief";
+import { ManualBridge, useConnections } from "./pulse/ManualLinks";
 import {
   ArrowLeft,
   Folder,
@@ -51,6 +54,7 @@ import type {
   ManualMember,
   ManualPool,
   ManualSession,
+  ManualSlot,
   ManualSettings,
 } from "./coreManualApi";
 import "./ManualCoreObservation.css";
@@ -91,26 +95,47 @@ function useManualWorkspace({
   onDate,
 }: Props) {
   const active = usePageActive();
+  const workspace = useHub();
   const location = useCoreReadingNavigation(date, active);
   const { page, root, go, back } = location;
   const alertPage = page.kind === "alerts" ? page : null;
   const pool = poolRead.error ? null : poolRead.data;
   const historical = !!today && date < today;
   const isToday = today === date;
+  const [section, setSection] = useBriefSection<Section>(active);
+  const locked =
+    !!workspace?.list &&
+    section === "members" &&
+    !["latest", "close"].includes(workspace.listSlot);
+  const roster =
+    inDesk() &&
+    !locked &&
+    !!(workspace?.body || (workspace?.list && section === "members"));
+  // A mainline date switch only needs the tab's original sampling cadence.
+  // The individual archive link loads its roster when that dialog is opened.
+  const cadenceOnly = !!workspace?.body && workspace.page === "main" && roster;
+  const cadenceRead = useApi<{
+    date: string;
+    slots: Pick<ManualSlot, "slot" | "interval_minutes">[];
+  }>(!alertPage && cadenceOnly ? manualDayPath("cadence", date) : null);
   const sessionRead = useApi<ManualSession>(
-    alertPage
+    alertPage || cadenceOnly
       ? null
-      : manualDayPath("session", date) + (inDesk() ? "&compact=true" : ""),
+      : manualDayPath("session", date) +
+          (inDesk() ? "&compact=true" : "") +
+          (roster ? "&roster=true" : ""),
   );
   const settingsRead = useApi<ManualSettings>(
     alertPage ? null : manualSettingsPath,
   );
   const settings = settingsRead.error ? null : settingsRead.data;
   const session =
-    sessionRead.data?.date === date && !sessionRead.error
+    !cadenceOnly &&
+    sessionRead.data?.date === date &&
+    Boolean(sessionRead.data.roster_only) === roster &&
+    !sessionRead.error
       ? sessionRead.data
       : null;
-  const [section, setSection] = useState<Section>("members");
   const [selection, select] = useState<ManualGroupSelection>(all);
   const [editor, setEditor] = useState<PoolEditor | null>(null);
   const [dialog, setDialog] = useState<"settings" | "suggestions" | null>(null);
@@ -229,18 +254,25 @@ function useManualWorkspace({
     (member) => chart && member.instrument_id === chart.symbol,
   )
     ? chartSource
-    : [...(session?.items || []), ...(editing ? pool?.items || [] : [])];
+    : Array.from(
+        new Map(
+          [...(session?.items || []), ...(pool?.items || [])].map((r) => [
+            r.instrument_id,
+            r,
+          ]),
+        ).values(),
+      );
   const canChart =
     chartDate &&
     chart &&
     chartMembers.some((member) => member.instrument_id === chart.symbol);
   const activeSlot = latestManualSlot(session?.slots);
-  const refreshSession = sessionRead.reload;
+  const refreshSession = cadenceOnly ? cadenceRead.reload : sessionRead.reload;
   const refreshPool = poolRead.reload;
   const refreshSettings = settingsRead.reload;
 
-  const minuteMode =
-    isToday && settings?.sampling_enabled && settings.interval_minutes === 1;
+  const minuteMode = isToday && !locked && !!settings?.sampling_enabled;
+  const cadence = settings?.interval_minutes;
   useEffect(() => {
     if (
       !active ||
@@ -257,7 +289,7 @@ function useManualWorkspace({
     const abort = new AbortController();
     const check = async () => {
       if (abort.signal.aborted) return;
-      let delay = 4_000;
+      let delay = cadence === 1 ? 4_000 : 12_000;
       try {
         if (document.visibilityState !== "visible") return;
         const reply = await api<{
@@ -275,7 +307,7 @@ function useManualWorkspace({
         seen = reply.version;
       } catch {
         delay = 30_000;
-        if (!abort.signal.aborted) refreshSession();
+        // A failed revision check is not evidence of a new batch.
       } finally {
         if (!abort.signal.aborted) timer = window.setTimeout(check, delay);
       }
@@ -295,6 +327,7 @@ function useManualWorkspace({
     section,
     date,
     settings?.revision,
+    cadence,
     refreshSettings,
     refreshSession,
   ]);
@@ -304,12 +337,25 @@ function useManualWorkspace({
     const refresh = () => {
       if (document.visibilityState !== "visible") return;
       refreshPool();
-      if (isToday && (!minuteMode || section === "settings")) refreshSession();
+      if (
+        isToday &&
+        !locked &&
+        !minuteMode &&
+        !roster &&
+        section !== "settings"
+      )
+        refreshSession();
     };
     const resume = () => {
       if (document.visibilityState !== "visible") return;
       refreshSettings();
-      if (minuteMode && section !== "settings") refreshSession();
+      if (
+        isToday &&
+        !locked &&
+        (roster || minuteMode) &&
+        section !== "settings"
+      )
+        refreshSession();
       refresh();
     };
     const timer = window.setInterval(refresh, 30_000);
@@ -324,6 +370,8 @@ function useManualWorkspace({
     active,
     isToday,
     minuteMode,
+    locked,
+    roster,
     section,
     alertPage,
     chart,
@@ -337,7 +385,7 @@ function useManualWorkspace({
   function setDay(day: string | null) {
     if ((day ?? defaultDate) !== date) {
       setNotice("");
-      setSection("members");
+      if (section !== "close") setSection("members");
     }
     onDate(day);
   }
@@ -361,6 +409,7 @@ function useManualWorkspace({
       default_date: next.default_date ?? pool?.default_date,
     });
     const removedGroup = editor?.kind === "delete-group";
+    if (created && workspace?.list) workspace.setHandGroup(created.id);
     if (created && isToday) {
       select({ kind: "group", id: created.id });
       setSection("members");
@@ -423,6 +472,10 @@ function useManualWorkspace({
     editing,
     session,
     sessionRead,
+    cadenceSlots:
+      cadenceOnly && cadenceRead.data?.date === date && !cadenceRead.error
+        ? cadenceRead.data.slots
+        : session?.slots,
     notice,
     setNotice,
     chartDate,
@@ -462,6 +515,19 @@ function useManualWorkspace({
 export type ManualWorkspace = ReturnType<typeof useManualWorkspace>;
 export default function ManualCoreObservation(props: Props) {
   const model = useManualWorkspace(props);
+  const hub = useHub();
+  const links = useConnections(
+    props.date,
+    !inDesk() && !hub && !model.alertPage && model.section === "members",
+  );
+  useEffect(() => {
+    if (inDesk() || !hub?.target) return;
+    model.select(all);
+    model.setSection("members");
+    links.filter("");
+    links.focus(hub.target.id || "");
+    hub.clearTarget();
+  }, [hub?.target]);
   if (inDesk() && !model.chart) return <DeskCore model={model} />;
   const {
     date,
@@ -518,7 +584,7 @@ export default function ManualCoreObservation(props: Props) {
             type="button"
             onClick={() => back({ kind: "work" })}
           >
-            <ArrowLeft size={15} /> 回到手动观察
+            <ArrowLeft size={15} /> 回到观察名单
           </button>
           <h2 tabIndex={-1} data-core-reading-heading>
             历史原提醒 · {date}
@@ -594,6 +660,36 @@ export default function ManualCoreObservation(props: Props) {
         </section>
       )}
       <div className="manual-core-workspace" hidden={!!alertPage || !!chart}>
+        {hub && (
+          <div
+            className="cp-workspace-switch"
+            role="group"
+            aria-label="观察工作区"
+          >
+            <button
+              type="button"
+              aria-pressed={!!hub.body}
+              onClick={() => hub.main()}
+            >
+              主线追踪
+            </button>
+            {tabs.map((tab) => (
+              <button
+                key={tab.id}
+                type="button"
+                aria-pressed={!hub.body && section === tab.id}
+                onClick={() => {
+                  if (hub.body) hub.manual();
+                  setSection(tab.id);
+                }}
+              >
+                {tab.id === "intraday"
+                  ? sessionCadence(session?.slots)
+                  : tab.label}
+              </button>
+            ))}
+          </div>
+        )}
         <div className="manual-core-toolbar">
           <MarketDatePicker
             value={date}
@@ -623,11 +719,11 @@ export default function ManualCoreObservation(props: Props) {
                 const existing = pool.items.find(
                   (item) => item.instrument_id === id,
                 );
-                const preset =
-                  group.kind === "group" &&
-                  pool.groups.some((entry) => entry.id === group.id)
-                    ? [group.id]
-                    : [];
+                const preset = handPreset(
+                  hub,
+                  pool,
+                  group.kind === "group" ? group.id : undefined,
+                );
                 setEditor(
                   existing
                     ? { kind: "membership", item: existing }
@@ -644,6 +740,16 @@ export default function ManualCoreObservation(props: Props) {
             />
           </div>
           <div className="manual-core-toolbar-actions">
+            {hub?.list && section === "members" && (
+              <button
+                type="button"
+                className="btn"
+                onClick={() => setDialog("suggestions")}
+              >
+                <Sparkles size={15} />
+                系统候选组
+              </button>
+            )}
             <button
               className="btn"
               type="button"
@@ -672,245 +778,312 @@ export default function ManualCoreObservation(props: Props) {
             </button>
           </div>
         </div>
-        <div className="manual-core-status">
-          <span className="manual-core-date-kind">
-            {isToday
-              ? "今日"
-              : historical
-                ? fixedDate
-                  ? "历史回放"
-                  : "最近交易日留档"
-                : "观察日"}
-          </span>
-          {isToday || !today ? (
-            <>
-              <span data-live={activeSlot?.status === "running"}>
-                <i />
-                {settings
-                  ? `${settings.interval_minutes}分钟${settings.sampling_enabled ? "已开启" : "已关闭"}`
-                  : settingsRead.error
-                    ? "盘中设置读取失败"
-                    : "正在读取采集设置"}
+        {hub?.body ? (
+          <DayArchive.Provider value={session ?? null}>
+            {hub.body}
+          </DayArchive.Provider>
+        ) : hub?.list && section === "members" ? (
+          <DayArchive.Provider value={session ?? null}>
+            {notice && (
+              <p className="manual-core-notice" role="status">
+                {notice}
+              </p>
+            )}
+            {sessionRead.error && (
+              <ErrorBox message={sessionRead.error} retry={refreshSession} />
+            )}
+            <RosterHost.Provider
+              value={{
+                loading: sessionRead.loading,
+                error: sessionRead.error,
+                reload: refresh,
+                settings: () => setDialog("settings"),
+                initialId: links.symbol,
+                stock: (member) => (
+                  <button
+                    className="cp-security"
+                    type="button"
+                    id={"cp-stock-" + member.instrument_id}
+                    disabled={!chartDate}
+                    onClick={() =>
+                      go(
+                        { kind: "manual-chart", symbol: member.instrument_id },
+                        "cp-stock-" + member.instrument_id,
+                      )
+                    }
+                  >
+                    <span>
+                      <b>{member.name}</b>
+                      <small>{member.instrument_id.slice(0, 6)}</small>
+                    </span>
+                  </button>
+                ),
+              }}
+            >
+              {hub.list}
+            </RosterHost.Provider>
+          </DayArchive.Provider>
+        ) : (
+          <>
+            <div className="manual-core-status">
+              <span className="manual-core-date-kind">
+                {isToday
+                  ? "今日"
+                  : historical
+                    ? fixedDate
+                      ? "历史回放"
+                      : "最近交易日留档"
+                    : "观察日"}
               </span>
-              <span>
-                {settings &&
-                  `竞价${settings.auction_enabled ? "已开启" : "已关闭"}`}
-              </span>
-              {session && (
-                <span className="manual-core-session-state">
-                  {activeSlot?.status === "running"
-                    ? "正在采集"
-                    : manualStatus(session.state)}
-                </span>
+              {isToday || !today ? (
+                <>
+                  <span data-live={activeSlot?.status === "running"}>
+                    <i />
+                    {settings
+                      ? `${settings.interval_minutes}分钟${settings.sampling_enabled ? "已开启" : "已关闭"}`
+                      : settingsRead.error
+                        ? "盘中设置读取失败"
+                        : "正在读取采集设置"}
+                  </span>
+                  <span>
+                    {settings &&
+                      `竞价${settings.auction_enabled ? "已开启" : "已关闭"}`}
+                  </span>
+                  {session && (
+                    <span className="manual-core-session-state">
+                      {activeSlot?.status === "running"
+                        ? "正在采集"
+                        : manualStatus(session.state)}
+                    </span>
+                  )}
+                </>
+              ) : (
+                <span>同日留档 · 搜索、建组及设置作用于当前池</span>
               )}
-            </>
-          ) : (
-            <span>同日留档 · 搜索、建组及设置作用于当前池</span>
-          )}
-          {activeSlot && (
-            <span className="manual-core-status-last">
-              最近档 {manualTime(activeSlot.slot) || activeSlot.slot} ·{" "}
-              {manualStatus(activeSlot.status)} ·{" "}
-              <ManualCoverageLine coverage={activeSlot.coverage} />
-            </span>
-          )}
-        </div>
-        {notice && (
-          <p className="manual-core-notice" role="status">
-            {notice}
-          </p>
-        )}
-        {poolRead.error && (
-          <ErrorBox message={poolRead.error} retry={refreshPool} />
-        )}
-        <div className="manual-core-board">
-          <aside className="manual-core-sidebar">
-            <div className="manual-core-sidebar-heading">
-              <Layers size={15} />
-              <h2>分组</h2>
-              {editing && pool && (
-                <span>
-                  {pool.items.length}/{pool.capacity}
+              {activeSlot && (
+                <span className="manual-core-status-last">
+                  最近档 {manualTime(activeSlot.slot) || activeSlot.slot} ·{" "}
+                  {manualStatus(activeSlot.status)} ·{" "}
+                  <ManualCoverageLine coverage={activeSlot.coverage} />
                 </span>
               )}
             </div>
-            <nav className="manual-core-group-list" aria-label="观察分组">
-              {choices.map((choice) => {
-                const selected =
-                  groupSelectionKey(choice.value) === groupSelectionKey(group);
-                return (
-                  <button
-                    type="button"
-                    key={groupSelectionKey(choice.value)}
-                    aria-current={selected ? "true" : undefined}
-                    onClick={() => select(choice.value)}
-                  >
-                    <Folder size={14} aria-hidden="true" />
-                    <span>{choice.name}</span>
-                    <small>{choice.count}</small>
-                  </button>
-                );
-              })}
-            </nav>
-            <label className="manual-core-mobile-groups">
-              <span>分组</span>
-              <select
-                aria-label="分组"
-                value={groupSelectionKey(group)}
-                onChange={(event) => {
-                  const key = event.currentTarget.value;
-                  select(
-                    choices.find(
-                      (entry) => groupSelectionKey(entry.value) === key,
-                    )?.value || all,
-                  );
-                }}
-              >
-                {choices.map((choice) => (
-                  <option
-                    key={groupSelectionKey(choice.value)}
-                    value={groupSelectionKey(choice.value)}
-                  >
-                    {choice.name}（{choice.count}）
-                  </option>
-                ))}
-              </select>
-            </label>
-            <button
-              className="manual-core-suggestion-entry"
-              type="button"
-              aria-haspopup="dialog"
-              onClick={(event) => {
-                event.currentTarget.focus({ preventScroll: true });
-                setDialog("suggestions");
-              }}
-            >
-              <Sparkles size={15} />
-              系统候选组
-            </button>
-          </aside>
-          <section className="manual-core-main" aria-label="分组观察">
-            <header className="manual-core-main-header">
-              <div>
-                <h2>
-                  {groupName}
-                  <span>{members.length} 只</span>
-                </h2>
-                <p>{editing ? "当前观察池" : `${date} 当日留档`}</p>
-              </div>
-              {editing && group.kind === "group" && (
-                <div className="manual-core-group-actions">
-                  <button
-                    type="button"
-                    className="btn"
-                    onClick={() =>
-                      setEditor({
-                        kind: "group",
-                        group: { id: group.id, name: groupName },
-                      })
-                    }
-                  >
-                    <Pencil size={14} />
-                    改名
-                  </button>
-                  <button
-                    type="button"
-                    className="btn"
-                    onClick={() =>
-                      setEditor({
-                        kind: "delete-group",
-                        group: { id: group.id, name: groupName },
-                      })
-                    }
-                  >
-                    <Trash2 size={14} />
-                    删组
-                  </button>
+            {notice && (
+              <p className="manual-core-notice" role="status">
+                {notice}
+              </p>
+            )}
+            {poolRead.error && (
+              <ErrorBox message={poolRead.error} retry={refreshPool} />
+            )}
+            <div className="manual-core-board">
+              <aside className="manual-core-sidebar">
+                <div className="manual-core-sidebar-heading">
+                  <Layers size={15} />
+                  <h2>分组</h2>
+                  {editing && pool && (
+                    <span>
+                      {pool.items.length}/{pool.capacity}
+                    </span>
+                  )}
                 </div>
-              )}
-            </header>
-            <nav className="manual-core-sections" aria-label="观察内容">
-              {tabs.map((tab) => (
+                <nav className="manual-core-group-list" aria-label="观察分组">
+                  {choices.map((choice) => {
+                    const selected =
+                      groupSelectionKey(choice.value) ===
+                      groupSelectionKey(group);
+                    return (
+                      <button
+                        type="button"
+                        key={groupSelectionKey(choice.value)}
+                        aria-current={selected ? "true" : undefined}
+                        onClick={() => select(choice.value)}
+                      >
+                        <Folder size={14} aria-hidden="true" />
+                        <span>{choice.name}</span>
+                        <small>{choice.count}</small>
+                      </button>
+                    );
+                  })}
+                </nav>
+                <label className="manual-core-mobile-groups">
+                  <span>分组</span>
+                  <select
+                    aria-label="分组"
+                    value={groupSelectionKey(group)}
+                    onChange={(event) => {
+                      const key = event.currentTarget.value;
+                      select(
+                        choices.find(
+                          (entry) => groupSelectionKey(entry.value) === key,
+                        )?.value || all,
+                      );
+                    }}
+                  >
+                    {choices.map((choice) => (
+                      <option
+                        key={groupSelectionKey(choice.value)}
+                        value={groupSelectionKey(choice.value)}
+                      >
+                        {choice.name}（{choice.count}）
+                      </option>
+                    ))}
+                  </select>
+                </label>
                 <button
-                  key={tab.id}
+                  className="manual-core-suggestion-entry"
                   type="button"
-                  aria-current={section === tab.id ? "true" : undefined}
-                  onClick={() => setSection(tab.id)}
+                  aria-haspopup="dialog"
+                  onClick={(event) => {
+                    event.currentTarget.focus({ preventScroll: true });
+                    setDialog("suggestions");
+                  }}
                 >
-                  {tab.id === "intraday"
-                    ? sessionCadence(session?.slots).replace(" ", "")
-                    : tab.label}
+                  <Sparkles size={15} />
+                  系统候选组
                 </button>
-              ))}
-            </nav>
-            {section === "members" && (
-              <>
-                {editing && sessionRead.error && (
-                  <ErrorBox
-                    message={`当日留档读取失败：${sessionRead.error}`}
-                    retry={refreshSession}
+              </aside>
+              <section className="manual-core-main" aria-label="分组观察">
+                <header className="manual-core-main-header">
+                  <div>
+                    <h2>
+                      {groupName}
+                      <span>{members.length} 只</span>
+                    </h2>
+                    <p>{editing ? "当前观察池" : `${date} 当日留档`}</p>
+                  </div>
+                  {editing && group.kind === "group" && (
+                    <div className="manual-core-group-actions">
+                      <button
+                        type="button"
+                        className="btn"
+                        onClick={() =>
+                          setEditor({
+                            kind: "group",
+                            group: { id: group.id, name: groupName },
+                          })
+                        }
+                      >
+                        <Pencil size={14} />
+                        改名
+                      </button>
+                      <button
+                        type="button"
+                        className="btn"
+                        onClick={() =>
+                          setEditor({
+                            kind: "delete-group",
+                            group: { id: group.id, name: groupName },
+                          })
+                        }
+                      >
+                        <Trash2 size={14} />
+                        删组
+                      </button>
+                    </div>
+                  )}
+                </header>
+                {!hub && (
+                  <nav className="manual-core-sections" aria-label="观察内容">
+                    {tabs.map((tab) => (
+                      <button
+                        key={tab.id}
+                        type="button"
+                        aria-current={section === tab.id ? "true" : undefined}
+                        onClick={() => setSection(tab.id)}
+                      >
+                        {tab.id === "intraday"
+                          ? sessionCadence(session?.slots).replace(" ", "")
+                          : tab.label}
+                      </button>
+                    ))}
+                  </nav>
+                )}
+                {section === "members" && (
+                  <>
+                    <ManualBridge links={links} rows={members} />
+                    {editing && sessionRead.error && (
+                      <ErrorBox
+                        message={`当日留档读取失败：${sessionRead.error}`}
+                        retry={refreshSession}
+                      />
+                    )}
+                    {editing && pool?.items.length === 0 ? (
+                      <ManualState
+                        title="当前观察池还是空的"
+                        reason="搜索本地 A 股加入观察池。可以先建分组，也可以在添加时选择已有分组。"
+                      >
+                        <button
+                          type="button"
+                          className="btn primary"
+                          onClick={focusSearch}
+                        >
+                          搜索添加
+                        </button>
+                        <button
+                          type="button"
+                          className="btn"
+                          onClick={() => setEditor({ kind: "group" })}
+                        >
+                          建分组
+                        </button>
+                      </ManualState>
+                    ) : (editing ? pool : session) ? (
+                      <ManualMembers
+                        links={links}
+                        members={members.filter(links.visible)}
+                        market={records}
+                        groups={groups}
+                        chartDate={chartDate}
+                        onChart={(id, origin) =>
+                          go({ kind: "manual-chart", symbol: id }, origin)
+                        }
+                        onEdit={editing ? setEditor : undefined}
+                        onStart={editing ? focusSearch : undefined}
+                      />
+                    ) : editing && poolRead.loading ? (
+                      <Loading />
+                    ) : null}
+                  </>
+                )}
+                {(!editing || section !== "members") &&
+                  !session &&
+                  (sessionRead.error ? (
+                    <ErrorBox
+                      message={sessionRead.error}
+                      retry={refreshSession}
+                    />
+                  ) : sessionRead.loading ? (
+                    <Loading />
+                  ) : (
+                    <ManualState title="尚未读到当日留档" />
+                  ))}
+                {session &&
+                  !editing &&
+                  section === "members" &&
+                  session.reason && (
+                    <p className="manual-core-session-note">{session.reason}</p>
+                  )}
+                {session && section === "intraday" && (
+                  <ManualIntraday session={session} group={group} />
+                )}
+                {section === "close" && (
+                  <SessionBrief key={date} date={date} today={today} />
+                )}
+                {session && section === "close" && (
+                  <ManualClose
+                    session={session}
+                    group={group}
+                    members={records}
                   />
                 )}
-                {editing && pool?.items.length === 0 ? (
-                  <ManualState
-                    title="当前观察池还是空的"
-                    reason="搜索本地 A 股加入观察池。可以先建分组，也可以在添加时选择已有分组。"
-                  >
-                    <button
-                      type="button"
-                      className="btn primary"
-                      onClick={focusSearch}
-                    >
-                      搜索添加
-                    </button>
-                    <button
-                      type="button"
-                      className="btn"
-                      onClick={() => setEditor({ kind: "group" })}
-                    >
-                      建分组
-                    </button>
-                  </ManualState>
-                ) : (editing ? pool : session) ? (
-                  <ManualMembers
-                    members={members}
-                    market={records}
-                    groups={groups}
-                    chartDate={chartDate}
-                    onChart={(id, origin) =>
-                      go({ kind: "manual-chart", symbol: id }, origin)
-                    }
-                    onEdit={editing ? setEditor : undefined}
-                    onStart={editing ? focusSearch : undefined}
-                  />
-                ) : editing && poolRead.loading ? (
-                  <Loading />
-                ) : null}
-              </>
-            )}
-            {(!editing || section !== "members") &&
-              !session &&
-              (sessionRead.error ? (
-                <ErrorBox message={sessionRead.error} retry={refreshSession} />
-              ) : sessionRead.loading ? (
-                <Loading />
-              ) : (
-                <ManualState title="尚未读到当日留档" />
-              ))}
-            {session && !editing && section === "members" && session.reason && (
-              <p className="manual-core-session-note">{session.reason}</p>
-            )}
-            {session && section === "intraday" && (
-              <ManualIntraday session={session} group={group} />
-            )}
-            {session && section === "close" && (
-              <ManualClose session={session} group={group} members={records} />
-            )}
-            {session && section === "auction" && (
-              <ManualAuction session={session} group={group} />
-            )}
-          </section>
-        </div>
+                {session && section === "auction" && (
+                  <ManualAuction session={session} group={group} />
+                )}
+              </section>
+            </div>
+          </>
+        )}
       </div>
       {editor && pool && (
         <ManualPoolDialog

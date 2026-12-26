@@ -2,6 +2,8 @@
 from __future__ import annotations
 import contextlib
 import fcntl
+from fnmatch import fnmatchcase
+import os
 from pathlib import Path
 import sqlite3
 import threading
@@ -38,11 +40,21 @@ def check_sqlite_runtime() -> None:
         raise RuntimeError(f"SQLite {sqlite3.sqlite_version}未达到WAL修复要求，请使用SQLite≥3.51.3的Python运行库")
 
 
+def _migration_signature():
+    """Re-enumerate on each guard. Read mtime and size from one stat per file."""
+    stamps = []
+    with os.scandir(MIGRATIONS_DIR) as entries:
+        for entry in entries:
+            if fnmatchcase(entry.name, '[0-9]*.sql'):
+                info = entry.stat()
+                stamps.append((entry.name, info.st_mtime_ns, info.st_size))
+    return tuple(sorted(stamps))
+
+
 def ensure_ready() -> None:
     """Apply each immutable migration exactly once under a cross-process lock."""
     path = sqlite_path()
-    files = sorted(MIGRATIONS_DIR.glob("[0-9]*.sql"))
-    signature = tuple((f.name, f.stat().st_mtime_ns, f.stat().st_size) for f in files)
+    signature = _migration_signature()
     with _ready_lock:
         if path.exists() and _ready.get(str(path)) == signature:
             return
@@ -56,7 +68,8 @@ def ensure_ready() -> None:
                 connection.execute("PRAGMA journal_mode=WAL")
                 connection.execute("CREATE TABLE IF NOT EXISTS _schema_migration (name TEXT PRIMARY KEY, sha256 TEXT NOT NULL, applied_at_ms INTEGER NOT NULL)")
                 connection.commit()
-                for file in files:
+                for name, _, _ in signature:
+                    file = MIGRATIONS_DIR / name
                     sha = hash_file(file)
                     old = connection.execute("SELECT sha256 FROM _schema_migration WHERE name=?", (file.name,)).fetchone()
                     if old:

@@ -1,0 +1,321 @@
+.watch-samples,
+.sample-timeline,
+.sample-player,
+.trend-trigger {
+  font-variant-numeric: tabular-nums;
+  font-size: 13px;
+  min-width: 0;
+}
+.watch-samples-status,
+.trend-trigger,
+.sample-details,
+.sample-player,
+.watch-sample-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 14px;
+}
+.watch-samples-status,
+.watch-sample-note,
+.sample-status {
+  padding: 12px 18px;
+  color: var(--subtle);
+  line-height: 1.6;
+}
+.watch-samples-status b,
+.sample-details strong,
+.trend-trigger strong,
+.sample-details b {
+  color: var(--text);
+}
+.watch-samples-status .icon {
+  margin-left: auto;
+}
+.watch-sample-row {
+  display: grid;
+  align-items: center;
+  gap: 8px 14px;
+  grid-template-columns:
+    minmax(125px, 1.1fr) minmax(85px, 0.65fr) minmax(220px, 1.7fr)
+    minmax(145px, 1fr) auto;
+  padding: 12px 18px;
+  border-top: 1px solid var(--border);
+}
+.watch-sample-row:hover {
+  background: var(--hover);
+}
+.watch-sample-time,
+.watch-sample-delta,
+.watch-sample-price {
+  display: grid;
+  line-height: 1.55;
+  align-content: center;
+}
+.watch-sample-price strong {
+  font-size: 15px;
+}
+.watch-sample-age {
+  display: inline-block;
+  margin-left: 5px;
+  padding: 0 5px;
+  border-radius: 4px;
+  font-size: 11px;
+  background: var(--sun-soft);
+  color: var(--sun-ink);
+}
+.sample-clock {
+  font-size: 12px;
+  color: var(--muted);
+  padding-block: 6px;
+  line-height: 1.6;
+}
+.sample-clock summary {
+  cursor: pointer;
+  color: var(--text);
+}
+.sample-clock div {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 16px;
+  padding: 6px 0;
+}
+.watch-sample-row small {
+  font-size: 12px;
+  color: var(--muted);
+}
+.watch-sample-actions {
+  gap: 8px;
+  justify-content: flex-end;
+}
+:root[data-layout="desk"]
+  .ui-watch
+  .watch-sample-actions
+  button.stock-trend-open {
+  min-height: 30px;
+  padding: 4px 10px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  color: var(--studio-blue);
+  font-weight: 500;
+}
+:root[data-layout="desk"]
+  .ui-watch
+  .watch-sample-actions
+  button.stock-trend-open:hover {
+  border-color: var(--studio-blue);
+  color: var(--studio-blue);
+}
+.watch-sample-missing {
+  grid-column: 2/5;
+  color: var(--muted);
+}
+.watch-sample-note {
+  font-size: 12px;
+  border-top: 1px solid var(--border);
+}
+.watch-sample-note a {
+  margin-inline: 3px;
+}
+.trend-trigger {
+  padding: 9px 12px;
+  margin-bottom: 6px;
+  border-radius: 7px;
+  background: var(--sun-soft);
+  color: var(--sun-ink);
+}
+.trend-trigger b {
+  font-size: 14px;
+}
+.trend-trigger span:last-child {
+  font-size: 12px;
+}
+.stock-trend-panel .sample-option,
+.sample-player button {
+  background: none;
+  color: var(--text);
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  font: inherit;
+  line-height: 1.3;
+  min-height: 30px;
+  min-width: 30px;
+  padding: 5px;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+.stock-trend-panel .sample-option {
+  font-size: 12px;
+  padding: 5px 9px;
+}
+.stock-trend-panel .sample-option[aria-pressed="true"]:enabled,
+.sample-player button:hover:enabled,
+.stock-trend-panel .sample-option:hover:enabled {
+  background: var(--sun-soft);
+  color: var(--sun-ink);
+  border-color: var(--sun-border);
+}
+.sample-player button:disabled,
+.stock-trend-panel .sample-option:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+.stock-trend-panel .trend-session-empty[data-with-samples="true"] {
+  min-height: 0;
+  padding-block: 12px;
+  gap: 6px;
+}
+.stock-trend-panel .trend-session-empty[data-with-samples="true"] p {
+  max-width: none;
+}
+.stock-trend-panel .trend-session-date .sample-option:last-of-type {
+  margin-right: auto;
+}
+.sample-timeline .trend-session-date .link {
+  margin-left: auto;
+}
+.sample-details {
+  min-height: 38px;
+  padding-block: 9px;
+  gap: 5px 16px;
+}
+.stock-sample-plot {
+  padding: 13px 16px 6px 54px;
+}
+.sample-surface {
+  position: relative;
+  color: var(--studio-blue);
+  height: clamp(165px, 31vh, 390px);
+  border-block: 1px solid var(--border);
+}
+.sample-surface svg {
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+  display: block;
+}
+.sample-surface i {
+  position: absolute;
+  width: 5px;
+  height: 5px;
+  background: currentColor;
+  border-radius: 50%;
+  transform: translate(-50%, -50%);
+}
+.sample-surface i[data-trigger="true"] {
+  width: 10px;
+  height: 10px;
+  background: var(--studio-amber);
+  outline: 2px solid var(--background);
+}
+.sample-axis {
+  font-size: 11px;
+  position: absolute;
+  right: calc(100% + 8px);
+  transform: translateY(-50%);
+  color: var(--muted);
+}
+.sample-axis-times {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 5px;
+  font-size: 11px;
+  padding-top: 6px;
+  color: var(--muted);
+}
+.sample-player {
+  gap: 6px;
+  padding: 9px 0;
+  display: flex;
+  align-items: center;
+  font-size: 12px;
+  border-top: 1px solid var(--border);
+}
+.sample-player input[type="range"] {
+  margin: 0;
+  cursor: pointer;
+  min-width: 54px;
+  flex: 1;
+  width: auto;
+  accent-color: var(--studio-amber);
+  height: 26px;
+  padding: 0;
+  border: none;
+}
+.sample-player span {
+  min-width: 4.5ch;
+}
+@media (max-width: 1100px) {
+  .watch-sample-row {
+    grid-template-columns:
+      minmax(105px, 1fr) minmax(64px, 0.6fr) minmax(180px, 1.5fr)
+      minmax(93px, 1fr);
+    gap: 6px 10px;
+  }
+  .watch-sample-actions {
+    grid-column: 1/-1;
+    justify-content: flex-start;
+  }
+}
+@media (max-width: 700px) {
+  .watch-samples-status,
+  .watch-sample-row,
+  .watch-sample-note,
+  .sample-status {
+    padding: 11px 12px;
+  }
+  .watch-sample-row {
+    grid-template-columns: minmax(0, 1.5fr) minmax(80px, 1fr);
+  }
+  .watch-sample-missing {
+    grid-column: auto;
+  }
+  .watch-sample-price,
+  .watch-sample-delta {
+    text-align: right;
+  }
+  .watch-sample-time small,
+  .watch-sample-delta small {
+    font-size: 11px;
+  }
+  .watch-sample-actions {
+    gap: 12px;
+  }
+  .watch-sample-actions .stock-trend-open {
+    min-height: 28px;
+  }
+}
+@media (max-width: 480px) {
+  .stock-trend-panel .sample-timeline .trend-session-date strong {
+    flex: 1 1 100%;
+  }
+  .sample-player {
+    gap: 4px;
+  }
+  .sample-player input[type="range"] {
+    flex-basis: 100%;
+    order: -1;
+  }
+  .sample-player button {
+    min-height: 32px;
+  }
+  .sample-player span {
+    margin-inline: auto;
+  }
+  .stock-sample-plot {
+    padding-inline: 54px 10px;
+  }
+  .sample-surface {
+    height: clamp(142px, 24vh, 260px);
+  }
+  .sample-details {
+    font-size: 12px;
+    min-height: 72px;
+  }
+  .trend-trigger {
+    gap: 4px 9px;
+  }
+}

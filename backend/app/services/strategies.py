@@ -132,6 +132,7 @@ def strategy_view(c,sid,*,run_context=None,facts=None):
     latest=facts.get('latest') if facts is not None else c.execute('SELECT run_id,business_date,status FROM selection_run WHERE strategy_id=? ORDER BY created_at_ms DESC,rowid DESC LIMIT 1',(sid,)).fetchone()
     following,custom=active_policy_scope(c,sid,facts=facts)
     result={**r,'version':v['version'],'period':v.get('signal_period') or v['period'],'price_basis':v.get('price_basis','none'),'price_basis_contract':PRICE_BASIS_CONTRACT if v.get('price_basis')=='forward' else None,'definition':obj(v['definition_json'],{}),'hot_universe':obj(v.get('hot_universe_json')),'trade_rules':obj(v['trade_rules_json'],{'entry':None,'exit':None}),'policy':policy_view(p),'latest_run':dict(latest) if latest else None,'tracking_count':len(following)+len(custom),'default_policy_tracking_count':len(following),'custom_policy_tracking_count':len(custom),**strategy_visibility(c,sid,facts=facts)}
+    result['edit_token']=strategy_edit_token(r)
     result['run_availability']=stock_daily_once.availability(c,result,context=run_context)
     return result
 
@@ -190,7 +191,9 @@ def update_strategy(sid,payload):
         c.execute("BEGIN IMMEDIATE")
         require_strategy_present(c,sid)
         run_context=stock_daily_once.read_context(c,strategy_ids=[sid],prepared_inputs=prepared_inputs)
-        old=strategy_view(c,sid,run_context=run_context);name=str(payload.get('name',old['name'])).strip()
+        old=strategy_view(c,sid,run_context=run_context)
+        require_current_strategy(payload,old)
+        name=str(payload.get('name',old['name'])).strip()
         if not name or len(name)>100:fail('策略名称需要1至100字')
         period=payload.get('period',old['period'])
         price_basis=normalized_price_basis(payload.get('price_basis',old.get('price_basis','none')))
@@ -302,7 +305,7 @@ def selection_history_batch(market,symbols,day):
     return method(symbols,end=day) if callable(method) else {symbol:market.bars(symbol,as_of=day) for symbol in symbols}
 
 
-def selection_metric_batch(market,symbols,day,plan,generation,*,include_default=True,require_history=False,price_basis='none',source_token=None,price_contexts=None,history_cached_symbols=None,history_trees=None,computed_histories=None):
+def selection_metric_batch(market,symbols,day,plan,generation,*,include_default=True,require_history=False,price_basis='none',source_token=None,price_contexts=None,history_cached_symbols=None,history_trees=None,computed_histories=None,followup=None):
     """Read original seeds only for cache misses, with at most 32 securities.
 
     Weekly/monthly entry still uses the observation day's own raw close. A
@@ -349,6 +352,9 @@ def selection_metric_batch(market,symbols,day,plan,generation,*,include_default=
     missing=[symbol for symbol in missing if ((require_history and symbol not in (history_cached_symbols or set()))
         or any(value is None for value in ready[symbol].values()) or needs_daily and not callable(daily_method))]
     cold=[symbol for symbol in missing if symbol not in restored]
+    if followup is not None:
+        followup.cold_histories+=len(cold)
+        followup.restored_histories+=len(restored)
     histories=selection_history_batch(market,cold,day) if cold else {}
     histories.update({symbol:context['raw_rows'] for symbol,context in restored.items()})
     if price_basis=='forward' and cold:
@@ -400,7 +406,9 @@ def selection_metric_batch(market,symbols,day,plan,generation,*,include_default=
 
 @compute_session()
 @disk_session()
-def run_strategy(sid,payload=None,*,queued_job=None,response_decision=None):
+def run_strategy(sid,payload=None,*,queued_job=None,response_decision=None,followup=None):
+    if followup is not None and (queued_job is not None or response_decision is not None):
+        raise ValueError('同步后回执仅供独立自动筛选使用')
     if response_decision not in (None,'matched','unmatched','unknown'):fail('结果筛选无效')
     payload=payload or {};key=str(payload.get('request_key') or new_id('selection-request'))
     if len(key)>200:fail('request_key过长')
@@ -444,6 +452,7 @@ def run_strategy(sid,payload=None,*,queued_job=None,response_decision=None):
         # Result hydration may read the small identity directory, so it must run
         # after the short write transaction has released its admission lock.
         saved=get_run(reused_run_id,response_decision)
+        if followup is not None:followup.reused+=1
         return {**saved,'result_reused':True,'reuse_reason':reuse_reason} if reuse_reason else saved
     stop_lease=(lambda:None) if queued_job else start_api_heartbeat(job_id,owner)
     def check_task(connection=None):
@@ -463,6 +472,7 @@ def run_strategy(sid,payload=None,*,queued_job=None,response_decision=None):
             check_task();next_compute_check=tick+.2
     current_session().check_cancel=check_compute_task
     try:
+        prepared_at=time.monotonic_ns()
         report('准备个股策略数据',0,'读取已发布行情、交易日历和策略依赖')
         market=get_market();calendar=market.calendar();master=identities(day);result=[];required=names(st['definition'])
         hot_evidence=None;hot_by_stock={}
@@ -516,6 +526,8 @@ def run_strategy(sid,payload=None,*,queued_job=None,response_decision=None):
         report('核验个股条件',0,f'准备核验 {len(ordered)} 只证券',{'actual_completed_batches':0,'actual_total_batches':len(ordered)})
         history_shared=prepare_shared(market,ordered,[st['definition']],calendar,day,**({'price_basis':price_basis} if price_basis=='forward' else {})) if event_nodes else None
         batch_bars={};batch_ready={};batch_daily={};batch_price_contexts={};batch_history_contexts={}
+        if followup is not None:followup.elapsed('setup',prepared_at)
+        evaluation_at=time.monotonic_ns()
         for sequence,ident in enumerate(ordered):
             if sequence%128==0:check_task()
             if (not fast or extra_periods) and sequence%metric_batch==0:
@@ -526,9 +538,11 @@ def run_strategy(sid,payload=None,*,queued_job=None,response_decision=None):
                 if price_basis=='forward' and event_nodes:
                     from app.services.history_events import cached_forward_contexts
                     batch_history_contexts=cached_forward_contexts(selected,[st['definition']],calendar,day,generation,source_token)
-                batch_bars,batch_ready,batch_daily=selection_metric_batch(market,selected,day,metric_plan,probe_generation,include_default=not fast,require_history=bool(event_nodes and history_shared is None and not fast),
+                batch_at=time.monotonic_ns()
+                batch_bars,batch_ready,batch_daily=selection_metric_batch(market,selected,day,metric_plan,probe_generation,followup=followup,include_default=not fast,require_history=bool(event_nodes and history_shared is None and not fast),
                     **({'price_basis':price_basis,'source_token':source_token,'price_contexts':batch_price_contexts,'history_cached_symbols':set(batch_history_contexts),
                         'history_trees':[st['definition']],'computed_histories':computed_histories} if price_basis=='forward' else {}))
+                if followup is not None:followup.elapsed('metric_batches',batch_at)
                 if limit_evidence and not needs_count and not prefetched_quotes:
                     limit_quotes=batch_quote_indexes(market,selected,day,calendar,batch_bars if len(batch_bars)==len(selected) else None)
             if trend_fields and sequence%metric_batch==0:
@@ -588,6 +602,8 @@ def run_strategy(sid,payload=None,*,queued_job=None,response_decision=None):
             year_watch = year_limit_up_watch(
                 market, [row['instrument_id'] for row in result if row['decision']=='matched'],
                 day, calendar, check_cancel=check_task)
+        if followup is not None:followup.elapsed('evaluation',evaluation_at)
+        saving_at=time.monotonic_ns()
         report('保存策略结果',97,'条件已核验，正在保存本次运行与候选依据')
         final_inputs=stock_daily_once.prepare_inputs([sid])
         with connect() as c:
@@ -615,6 +631,9 @@ def run_strategy(sid,payload=None,*,queued_job=None,response_decision=None):
             for snap in set(deps.values()):pin(c,snap,'selection',rid)
             c.execute("UPDATE job SET status='succeeded',phase='completed',finished_at_ms=?,accepted_batches=100,planned_batches=100,lease_owner=NULL,lease_expires_at_ms=NULL WHERE job_id=?",(now_ms(),job_id))
             counts={k:sum(r['decision']==k for r in result) for k in ('matched','unmatched','unknown')};log(c,job_id,'info','completed','策略运行完成',counts)
+        if followup is not None:
+            followup.elapsed('saving',saving_at)
+            return followup.receipt(rid,counts,result)
         return get_run(rid,response_decision)
     except Exception as e:
         with connect() as c:

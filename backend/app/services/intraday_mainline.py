@@ -9,8 +9,10 @@ from math import isfinite
 from fastapi import HTTPException
 
 from app.core import connect, dumps, now_ms
+from app.services import intraday_mainline_queries as queries
 from app.services import intraday_mainline_rules as rules, intraday_mainline_sources as sources
 from app.services import intraday_service as intraday
+from app.services.chart_read_cache import ChartReadCache
 from app.services.search_matching import normalized, phonetic_keys
 
 VERSION = rules.VERSION
@@ -59,10 +61,25 @@ def _unpack_blob(blob, digest):
     return json.loads(raw)
 
 
+# The current compressed bytes and declared SHA must both match a previously
+# verified decode. Identity columns, event selection and visibility are always
+# read from this transaction. Readers receive independent, mutable copies.
+# A tracked observation can walk both the current session and the qualifying
+# prior close. Keep both sets of verified bytes across adjacent selections.
+_direction_cache = ChartReadCache(entries=8192, bytes_limit=32 * 1024 * 1024)
+
+
 def _unpack_direction(row):
     if row is None:
         return None
-    value = _unpack_blob(row['payload_gzip'], row['content_sha256'])
+    blob, expected = row['payload_gzip'], row['content_sha256']
+    if blob is None or len(blob) > MAX_DIRECTION:
+        raise ValueError('主线压缩留存容量或引用待核')
+    key = (sha256(blob).digest(), expected)
+    value = _direction_cache.read(key)
+    if value is None:
+        value = _unpack_blob(blob, expected)
+        _direction_cache.remember(key, value)
     if ((value['topic']['key'], value['round']['round_id'], value['participants_sha256']) !=
             (row['topic_key'], row['round_id'], row['participants_sha256'])):
         raise ValueError('主线方向留存身份待核')
@@ -72,7 +89,7 @@ def _unpack_direction(row):
 def _participants(conn, sha):
     if sha is None:
         return {}
-    row = conn.execute('SELECT payload_gzip FROM intraday_mainline_participants WHERE content_sha256=?',
+    row = conn.execute(queries.PARTICIPANTS,
                        (sha,)).fetchone()
     if row is None:
         raise ValueError('主线参与者留存缺失')
@@ -479,11 +496,43 @@ def _read_frame(conn, day, slot, snapshot_id):
     if slot is None:
         return conn.execute('''SELECT * FROM intraday_mainline_frame WHERE version=? AND trade_date=?
                               ORDER BY ordinal DESC LIMIT 1''', (VERSION, day)).fetchone()
-    row = conn.execute('''SELECT * FROM intraday_mainline_frame WHERE version=? AND trade_date=? AND slot=?''',
+    row = conn.execute(queries.FRAME,
                        (VERSION, day, slot)).fetchone()
     if row is not None and row['source_id'] != snapshot_id:
         raise HTTPException(409, '主线留档与所选盘口身份不同，请核对原留档')
     return row
+
+
+def _visible(row, point):
+    # The tracking focus checks this same wall clock on a regular read.
+    try:
+        return max(sources.local_time(point['available_at']),
+                   sources.local_stamp(row['recorded_at_ms'])) <= intraday.now_china()
+    except (ValueError, TypeError, KeyError, OverflowError, OSError):
+        return False
+
+
+def _tracked_view(conn, row, value, *, bound, full_risks=False):
+    board_cache = {}
+    from app.services.intraday_mainline_activity import read_bound
+    from app.services.intraday_mainline_tracking import membership_catalog, summarize, _covered
+
+    # Same-slot turnover gates V2 ranking, but does not change a verified seal.
+    for_themes = bound and value.get('coverage', {}).get('market_ok') is True
+    catalog = membership_catalog(conn, value) if _covered(value) or for_themes else {}
+    # Only an explicitly bound intraday risk sheet needs all rows.
+    expand = bool(full_risks and bound)
+    value.update(summarize(conn, row, value, catalog=catalog, full_risks=expand))
+    value['activity'] = read_bound(conn, row, value['point'])
+    if bound:
+        from app.services import review_focus, review_stocks
+
+        value['focus'] = review_focus.build_slot(conn, row, value)
+        value['slot_stocks'], value['height'], value['themes'] = review_stocks.build_slot(
+            conn, row, value, board_cache, catalog)
+    if bound and value['items']:
+        _attach_representative_boards(conn, value['items'], value['point'], board_cache)
+    return value
 
 
 def read(day, slot=None, snapshot_id=None, *, tracking=False, full_risks=False):
@@ -491,7 +540,7 @@ def read(day, slot=None, snapshot_id=None, *, tracking=False, full_risks=False):
     base = {'version': VERSION, 'date': day, 'requested_slot': slot, 'requested_snapshot_id': snapshot_id}
     if slot is not None and snapshot_id is None:
         return {**base, 'state': 'empty', 'reason': '所选档位没有可绑定的盘口留档', 'items': [], 'singles': []}
-    board_cache = {}
+    bound = False
     with connect() as conn:
         if tracking:
             conn.execute('BEGIN')
@@ -503,23 +552,16 @@ def read(day, slot=None, snapshot_id=None, *, tracking=False, full_risks=False):
             try:
                 value, _ = _frame_point(row) if tracking else (_unpack(row, MAX_FRAME), None)
                 if tracking:
-                    from app.services.intraday_mainline_activity import read_bound
-                    from app.services.intraday_mainline_tracking import membership_catalog, summarize, _covered
+                    bound = bool(slot in sources.SLOTS[:-1] and snapshot_id)
 
-                    # Same-slot turnover gates V2 ranking, but does not change a verified seal.
-                    for_themes = (slot in sources.SLOTS[:-1] and snapshot_id
-                                  and value.get('coverage', {}).get('market_ok') is True)
-                    catalog = membership_catalog(conn, value) if _covered(value) or for_themes else {}
-                    # Only an explicitly bound intraday risk sheet needs all rows.
-                    expand = bool(full_risks and slot in sources.SLOTS[:-1] and snapshot_id)
-                    value.update(summarize(conn, row, value, catalog=catalog, full_risks=expand))
-                    value['activity'] = read_bound(conn, row, value['point'])
-                    if slot in sources.SLOTS[:-1] and snapshot_id:
-                        from app.services import review_focus, review_stocks
+                    def build(db):
+                        return _tracked_view(db, row, value, bound=bound, full_risks=full_risks)
 
-                        value['focus'] = review_focus.build_slot(conn, row, value)
-                        value['slot_stocks'], value['height'], value['themes'] = review_stocks.build_slot(
-                            conn, row, value, board_cache, catalog)
+                    if bound and _visible(row, value['point']):
+                        from app.services.intraday_mainline_cache import projection
+                        value = projection(conn, row, full_risks, build, day=day, slot=slot)
+                    else:
+                        value = build(conn)
             except (OSError, ValueError, KeyError, TypeError):
                 reason = '主线留存投影SHA或来源身份待核' if tracking else '主线留存投影SHA核验失败'
                 return {**base, 'state': 'unknown', 'reason': reason,
@@ -532,9 +574,9 @@ def read(day, slot=None, snapshot_id=None, *, tracking=False, full_risks=False):
                 'items': [], 'singles': []}
     value.pop('close_signals', None)
     value.pop('membership_catalog', None)
-    if value['items']:
+    if value['items'] and not bound:
         with connect() as conn:
-            _attach_representative_boards(conn, value['items'], value['point'], board_cache)
+            _attach_representative_boards(conn, value['items'], value['point'])
     return {**base, **value, 'recorded_at_ms': row['recorded_at_ms'],
             'replay': sources.local_stamp(row['recorded_at_ms']).date().isoformat() > day}
 
@@ -592,8 +634,7 @@ def _point_boards(conn, point, cutoff, cache):
             return {}, {}
         key = (day, slot, identity)
         if key not in cache:
-            row = conn.execute('''SELECT * FROM intraday_mainline_frame
-                WHERE version=? AND trade_date=? AND slot=? AND source_id=?''', (VERSION, *key)).fetchone()
+            row = conn.execute(queries.FRAME_BY_SOURCE, (VERSION, *key)).fetchone()
             body, original = _frame_point(row) if row is not None else ({}, None)
             evidence = (sources.read_frame_boards(conn, row, original, source=body.get('source'))
                         if original else ({}, {}))

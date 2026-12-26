@@ -4,9 +4,9 @@ from __future__ import annotations
 from copy import deepcopy
 from decimal import Decimal
 import math
-from app.analytics.chart_price_volume import _segment
+from app.analytics.chart_price_volume import _segment, _segment_pivots
 from app.analytics.chart_trendlines import VERSION as ZONE_ALGORITHM, _observation_zones
-from app.analytics.support_resistance import _day, confirmed_pivots
+from app.analytics.support_resistance import _day
 from app.core import digest
 from app.services.automatic_price_alerts import _quote, advance_short_baseline, build_baseline
 from app.services.intraday_monitor_rules import level_buffer
@@ -84,7 +84,7 @@ def _strict_segment(selected, calendar):
     bars = [row if positive(row.get('volume')) else {**row, 'close': None} for row in selected[-128:]]
     sessions = {day: index for index, day in enumerate(calendar)}
     segment, _ = _segment(bars, 'D', sessions, stock=True, basis='none', strict_daily_complete=True)
-    return segment, sessions
+    return segment
 
 
 def _previous_monitor(saved_baseline, configuration, symbol):
@@ -132,15 +132,22 @@ def automatic_baseline(symbol, rows, *, previous_day, calendar, snapshot,
         return {**result, 'reason': '前一市场交易日、已发布行情代际或真实交易日历未能核验'}
     if not isinstance(rows, list) or any(not isinstance(row, dict) or not _day(row.get('date')) for row in rows):
         return {**result, 'reason': '历史报价存在无效日期或记录'}
-    selected = [deepcopy(row) for row in rows if row['date'] <= previous_day]
+    # Only scalar quote fields are consumed. Nothing mutates historical
+    # metadata or transfers it into the new proof. Preserve the separate
+    # deep copies of the saved risk anchor and confirmed pivot evidence.
+    selected = [dict(row) for row in rows if row['date'] <= previous_day]
     dates = [row['date'] for row in selected]
     if dates != sorted(set(dates)):
         return {**result, 'reason': '前日历史报价存在重复或乱序，不能任取一条冻结'}
     sessions = set(calendar)
-    volumes = [row['volume'] for row in selected if row['date'] in sessions and _quote(row)
-               and row.get('noon_provisional') is not True and positive(row.get('volume'))][-5:]
-    if len(volumes) == 5:
-        result['prev_5d_avg_volume'] = math.fsum(volume / 5 for volume in volumes)
+    volumes = []
+    for row in reversed(selected):
+        if (row['date'] in sessions and _quote(row) and row.get('noon_provisional') is not True
+                and positive(row.get('volume'))):
+            volumes.append(row['volume'])
+            if len(volumes) == 5:
+                result['prev_5d_avg_volume'] = math.fsum(volume / 5 for volume in reversed(volumes))
+                break
     if (not selected or selected[-1]['date'] != previous_day or not _quote(selected[-1])
             or selected[-1].get('noon_provisional') is True or not positive(selected[-1].get('volume'))
             or selected[-1].get('corporate_action_coverage_known') is not True
@@ -152,12 +159,12 @@ def automatic_baseline(symbol, rows, *, previous_day, calendar, snapshot,
     except ValueError as error:
         return {**result, 'reason': str(error)}
     result['configuration'] = configuration
-    segment, sessions = _strict_segment(selected, calendar)
+    segment = _strict_segment(selected, calendar)
     if not segment or segment[-1]['date'] != previous_day:
         return {**result, 'previous_close': None, 'reason': '前一完整交易日没有连续可比的真实报价'}
     if len(segment) >= 10:
         result['ma10'] = math.fsum(row['close'] / 10 for row in segment[-10:])
-    pivots = list(confirmed_pivots(segment, 'D', sessions))
+    pivots = list(_segment_pivots(segment))
     positions = {bar['date']: index for index, bar in enumerate(segment)}
     for zone in _observation_zones(segment, pivots, positions):
         kind = zone['line_type']

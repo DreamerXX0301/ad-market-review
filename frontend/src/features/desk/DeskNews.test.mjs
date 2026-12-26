@@ -21,7 +21,15 @@ const bundle = await build({
           return [
             'export { default as DeskNews } from "./DeskNews"',
             'export * from "./DeskNewsData"',
+            'export { archiveSearchPath, SearchDistribution } from "./NewsArchiveSearch"',
+            'export { archiveMatch } from "./ArchiveMatch"',
+            'export * from "./newsSectors"',
+            'export { NewsSectorLinks } from "./NewsSectorLinks"',
             'export * from "./DeskNewsDetails"',
+            'export * from "./newsTimeline"',
+            'export { NewsCoverage } from "./DeskNewsCoverage"',
+            'export { DayFilters, StreamEmpty } from "./DeskNewsStream"',
+            'export { newsCalendarDates } from "../../components/marketViewDate"',
             'export { eventStatuses, timeLabel, SourceLink } from "../market/NewsEvents"',
             'export { classifyNews, selectFeaturedNews } from "../market/newsPresentation"',
           ].join("\n");
@@ -43,7 +51,25 @@ const code = bundle.output
   );
 const {
   DeskNews,
+  archiveSearchPath,
+  SearchDistribution,
+  archiveMatch,
+  NewsSectorLinks,
+  sectorMatcher,
+  isNewsDirectory,
   NewsDetails,
+  NewsCoverage,
+  DayFilters,
+  StreamEmpty,
+  newsCalendarDates,
+  newsLocation,
+  newsHash,
+  newsTitle,
+  recoveryQuery,
+  timelineRows,
+  updateCount,
+  groupByPublication,
+  readTimeline,
   EventDetails,
   eventStatuses: labels,
   timeLabel: stamp,
@@ -51,6 +77,8 @@ const {
   classifyNews,
   selectFeaturedNews,
   archivedNews,
+  defaultNewsStage,
+  timelineCollectionNotice,
   filterNews,
   initialNewsOptions,
   calendarFor,
@@ -60,6 +88,71 @@ const {
 );
 
 const date = "2026-12-29";
+test("跨日检索只传本次范围和关键词，翻页校验同一版本", () => {
+  const first = { offset: 0, revision: "" };
+  assert.equal(
+    archiveSearchPath(date, "5", "　 ", true, false, null, first),
+    null,
+  );
+  const path = archiveSearchPath(
+    date,
+    "5",
+    " 6 G & AI ",
+    true,
+    false,
+    null,
+    first,
+  );
+  const params = new URL(path, "https://example.test").searchParams;
+  assert.equal(params.get("days"), "5");
+  assert.equal(params.get("query"), "6 G & AI");
+  assert.equal(params.get("include_links"), "true");
+  assert.equal(params.has("on_day"), false);
+  assert.equal(params.has("revision"), false);
+  const more = archiveSearchPath(date, "7", "6G", false, true, date, {
+    offset: 50,
+    revision: "stable",
+  });
+  assert.match(more, /include_links=false&include_late=true/);
+  assert.match(more, /on_day=2026-12-29&offset=50&revision=stable/);
+});
+
+test("跨日高亮保留全角、空白与原文顺序，特殊符号按字面匹配", () => {
+  const render = (value, q) =>
+    renderToStaticMarkup(createElement("span", null, archiveMatch(value, q)));
+  assert.equal(
+    render("６ Ｇ、6g 与 6 级", "6 G"),
+    "<span><mark>６ Ｇ</mark>、<mark>6g</mark> 与 6 级</span>",
+  );
+  assert.equal(
+    render("⚡风力6级至 6 级", "6 级"),
+    "<span>⚡风力<mark>6级</mark>至 <mark>6 级</mark></span>",
+  );
+  assert.equal(render("😀 [AI]", "[AI]"), "<span>😀 <mark>[AI]</mark></span>");
+  assert.equal(render("普通标题", ""), "<span>普通标题</span>");
+});
+
+test("跨日统计区分文字出现次数、仅标签、未留档和实际零条", () => {
+  const summary = { archived: 21, matches: 3, occurrences: 5, linked_only: 1 };
+  const none = { archived: 0, matches: 0, occurrences: 0, linked_only: 0 };
+  const days = [
+    { ...summary, date, coverage: "partial" },
+    { ...none, date: "2026-12-28", coverage: "missing" },
+    { ...none, date: "2026-12-27", coverage: "verified" },
+  ];
+  const html = renderToStaticMarkup(
+    createElement(SearchDistribution, {
+      data: { summary, days, on_day: null },
+      filter() {},
+    }),
+  );
+  assert.match(html, /相关快讯 <strong>3<\/strong>/);
+  assert.match(html, /出现 <strong>5<\/strong>/);
+  assert.match(html, /1 条仅关联标签/);
+  assert.match(html, /2026-12-28 · 未留档"/);
+  assert.doesNotMatch(html, /未留档 · 0 条/);
+  assert.match(html, /已核验 · 0 条/);
+});
 const source = { source: "甲来源", url: "https://example.test/original" };
 function entryFor(id, title, published_at, patch = {}) {
   const item = {
@@ -81,6 +174,122 @@ function entryFor(id, title, published_at, patch = {}) {
   };
 }
 const overnight = entryFor("shared", "隔夜记录", "2026-12-28T15:59:59Z");
+const sectorSix = {
+  name: "6G概念",
+  topic_code: "886037.TI",
+  kind: "concept",
+  change_pct: -1.25,
+};
+const brain = {
+  name: "脑机接口",
+  topic_code: "886047.TI",
+  kind: "concept",
+  change_pct: 0,
+};
+const industryNews = (title, ...names) =>
+  entryFor("sector", title, "2026-12-27T18:59:30+08:00", {
+    topics: ["TMT行业观察", ...names].map((name) => ({
+      name,
+      basis: "原文标签",
+    })),
+  });
+
+test("行业快讯对照唯一板块，优先核对来源标签，标题直接提及可补充", () => {
+  const match = sectorMatcher([sectorSix, brain]);
+  const row = industryNews("6G工业场景技术试验在湖北武汉启动");
+  const original = structuredClone(row.item);
+  assert.deepEqual(match(row), [{ ...sectorSix, term: "6G", via: "标题提及" }]);
+  assert.deepEqual(row.item, original);
+  const multi = industryNews(
+    "湖北前瞻布局脑机接口、6G等未来产业",
+    "6g",
+    "６Ｇ",
+  );
+  assert.deepEqual(
+    match(multi).map((r) => [r.topic_code, r.via]),
+    [
+      [sectorSix.topic_code, "来源标签"],
+      [brain.topic_code, "标题提及"],
+    ],
+  );
+  assert.equal(match({ ...row, category: { filters: ["stocks"] } }).length, 0);
+  assert.deepEqual(match(industryNews("行业观察", "模糊6G话题")), []);
+  const query = { term: "6 G", count: 0, link: "6G" };
+  const linked = industryNews("通信和脑机接口", "脑机接口", "6G");
+  assert.equal(match(linked)[0].name, "脑机接口");
+  assert.equal(match({ ...linked, searchHit: query })[0].name, "6G概念");
+  assert.equal(
+    match({ ...industryNews("行业观察"), searchHit: query }).length,
+    0,
+  );
+});
+
+test("不将字符串片段、同名冲突、重复代码或不明确的来源当作行情", () => {
+  const ai = { ...brain, name: "人工智能" };
+  const news = industryNews("OpenAI 发布 16GB 规格与 6GHz 频段信息");
+  assert.deepEqual(sectorMatcher([sectorSix, ai])(news), []);
+  assert.deepEqual(
+    sectorMatcher([ai])(industryNews("新的AI安全研究"))[0].term,
+    "AI",
+  );
+  const row = industryNews("6G工业技术试验", "6G");
+  for (const items of [
+    [sectorSix, sectorSix],
+    [sectorSix, { ...brain, name: sectorSix.name }],
+    [{ ...sectorSix, topic_code: "BK1234" }],
+    [{ ...sectorSix, change_pct: NaN }],
+    [{ ...sectorSix, kind: "stock" }],
+  ])
+    assert.deepEqual(sectorMatcher(items)(row), []);
+  const missing = sectorMatcher([{ ...sectorSix, change_pct: null }])(row);
+  const html = renderToStaticMarkup(
+    createElement(NewsSectorLinks, {
+      rowKey: row.key,
+      active: true,
+      sectorLinks: missing,
+      quoteDate: "2026-12-25",
+    }),
+  );
+  assert.match(html, /涨跌幅待核验/);
+  assert.doesNotMatch(html, /0\.00%/);
+});
+
+test("列表保留收盘日期、涨跌和其他板块数量，拒绝日期错位或过期目录", () => {
+  const data = {
+    version: "news-sectors-v1",
+    source: "fuyao",
+    snapshot_id: "test",
+    as_of: "2026-12-25",
+    date,
+    previous: true,
+    items: [sectorSix, brain],
+  };
+  assert.equal(isNewsDirectory(data, date, true), true);
+  for (const patch of [
+    { date: "2026-12-27" },
+    { previous: false },
+    { as_of: date },
+    { as_of: "2026-12-32" },
+    { snapshot_id: "" },
+    { source: "other" },
+  ])
+    assert.equal(isNewsDirectory({ ...data, ...patch }, date, true), false);
+  const row = industryNews("脑机接口与6G", "6G");
+  const links = sectorMatcher(data.items)(row);
+  const html = renderToStaticMarkup(
+    createElement(NewsSectorLinks, {
+      rowKey: row.key,
+      active: true,
+      sectorLinks: links,
+      quoteDate: data.as_of,
+    }),
+  );
+  assert.match(html, /查看6G概念板块，2026-12-25收盘 -1\.25%，另有1个相关板块/);
+  assert.match(html, /data-news-sector="886037.TI"/);
+  assert.match(html, />12\/25</);
+  assert.match(html, /class="num dn"/);
+  assert.match(html, /\+1</);
+});
 const important = entryFor(
   "policy",
   "国务院：暂停加征24%的关税",
@@ -155,6 +364,121 @@ const reading = {
 };
 const render = (component, options) =>
   renderToStaticMarkup(createElement(component, options));
+
+const morning = {
+  date,
+  retention_days: 30,
+  latest_due_stage: "auction",
+  collection_state: "disabled",
+  trading_day: true,
+  stages: ["auction", "noon", "after_close"].map((stage, index) => ({
+    stage,
+    status: index ? "pending" : "missing",
+    reason: index ? "尚未到该档采集时间" : "盘前没有留存记录",
+    scheduled_window: [undefined, "12:30–12:35", "17:00–23:59"][index],
+    captured_at: null,
+    items: [],
+  })),
+};
+const show = (view) => render(DeskNews, { ...props, news: read(view) });
+
+test("09:15 先看盘前，独立日历不代表已开启快讯，旧接口和未知状态不猜开关", () => {
+  const disabled = show(morning);
+  assert.match(disabled, /<h2>盘前简报<\/h2>/);
+  assert.match(disabled, /快讯未开启/);
+  assert.match(disabled, /采购经理指数月度报告/);
+  assert.doesNotMatch(
+    disabled,
+    /<h2>盘后简报<\/h2>|已核验的来源区间内没有新增|快讯采集设置|等待留存/,
+  );
+  const unknown = show({ ...morning, collection_state: "unknown" });
+  assert.match(unknown, /快讯采集状态待核验/);
+  assert.doesNotMatch(unknown, /快讯未开启|快讯已开启|等待留存/);
+  const legacy = show({ ...day, stages: morning.stages });
+  assert.match(legacy, /<h2>盘前简报<\/h2>/);
+  assert.match(legacy, /盘前没有留存记录/);
+  assert.doesNotMatch(legacy, /快讯未开启|快讯已开启/);
+});
+
+test("已开启未留存、休市、交易日待核验与来源失败各自保留原因，回看需明确选择", () => {
+  const on = {
+    ...morning,
+    collection_state: "enabled",
+    recent_brief: "2026-12-28",
+  };
+  const before = show(on);
+  assert.match(before, /快讯已开启/);
+  assert.match(before, /今日尚未留存/);
+  assert.match(before, /href="#news-events\?date=2026-12-28&amp;scope=brief"/);
+  assert.doesNotMatch(before, /样本 A\+B|快讯未开启|没有新增快讯/);
+  const unknownDay = show({ ...on, trading_day: null });
+  assert.match(unknownDay, /交易日待核验/);
+  assert.match(unknownDay, /下一档为午间快讯（北京时间 12:30–12:35）/);
+  assert.match(unknownDay, /确认是交易日且采集服务空闲/);
+  assert.doesNotMatch(unknownDay, /等待留存/);
+  const closed = show({ ...on, trading_day: false });
+  assert.match(closed, /今日休市/);
+  assert.doesNotMatch(closed, /下一档|等待留存/);
+  const noon = { ...on, latest_due_stage: "noon" };
+  assert.match(show(noon), /当前为午间快讯/);
+  const afternoon = show({
+    ...noon,
+    stages: noon.stages.map((s) =>
+      s.stage === "noon" ? { ...s, status: "missing" } : s,
+    ),
+  });
+  assert.match(afternoon, /下一档为盘后快讯（北京时间 17:00–23:59）/);
+  assert.match(afternoon, /盘后增量发布并完成后/);
+  const failed = {
+    ...on,
+    stages: [
+      { ...morning.stages[0], status: "unavailable", reason: "来源超时" },
+      ...morning.stages.slice(1),
+    ],
+  };
+  assert.match(show(failed), /来源超时/);
+  assert.doesNotMatch(show(failed), /今日尚未留存/);
+});
+
+test("优先打开有去重快讯的最近一档，空盘后或重复记录不会遮住已有快讯", () => {
+  const auction = { ...slot, stage: "auction", items: [important.item] };
+  const noon = {
+    ...slot,
+    stage: "noon",
+    status: "partial",
+    items: [latest.item],
+  };
+  const saved = {
+    ...morning,
+    latest_due_stage: "after_close",
+    stages: [auction, noon, { ...slot, items: [] }],
+  };
+  assert.match(show(saved), /<h2>午间简报<\/h2>/);
+  assert.match(show(saved), /样本 A\+B/);
+  assert.doesNotMatch(show(saved), /快讯未开启|已核验的来源区间内没有新增/);
+  assert.match(
+    show({
+      ...saved,
+      stages: [auction, noon, { ...slot, items: [latest.item] }],
+    }),
+    /<h2>午间简报<\/h2>/,
+  );
+  assert.match(
+    show({ ...saved, stages: [auction, noon, slot] }),
+    /<h2>盘后简报<\/h2>/,
+  );
+  assert.equal(
+    defaultNewsStage(
+      {
+        ...morning,
+        latest_due_stage: null,
+        stages: morning.stages.map((s) => ({ ...s, status: "pending" })),
+      },
+      [],
+    ),
+    "auction",
+  );
+});
 
 test("先按来源和 ID 绑定首次留档，保留跨夜快讯并区分同 ID 的不同来源", () => {
   const data = {
@@ -442,7 +766,7 @@ test("详情保留精确时间、依据与安全原文，仅通过明确的事�
   const html = render(NewsDetails, { row: explicit, reading: linked });
   for (const text of [
     "2026-12-29 11:01:03",
-    "首次留存 未登记",
+    "首次观测 未登记",
     "无重要标记",
     "测试标签依据",
     "测试个股依据",
@@ -477,5 +801,419 @@ test("详情保留精确时间、依据与安全原文，仅通过明确的事�
     render(NewsDetails, { row: archive[2], reading }).includes(
       "标题载明正式政策或监管决定",
     ),
+  );
+});
+
+const captured = (item, phase, late = false) => ({
+  item,
+  archived_at: date + "T10:21:00+08:00",
+  phase,
+  late,
+  recovered: true,
+  batch_id: 23,
+  brief_date: null,
+  brief_stage: null,
+});
+const oldItem = captured(
+  { ...overnight.item, published_at: "2026-12-28T23:59:59+08:00" },
+  "after",
+  true,
+);
+const newItem = captured(important.item, "before");
+const firstPage = {
+  scope: "day",
+  date,
+  today: date,
+  revision: "a",
+  offset: 0,
+  next_offset: 1,
+  items: [newItem],
+  total: 2,
+  late_count: 0,
+  verified: [],
+  gaps: [],
+};
+const fullPage = { ...firstPage, next_offset: null, items: [newItem, oldItem] };
+
+test("选中的批次只属于对应补收，下一次开机不能沿用旧批次", () => {
+  const choice = { recovery: "first", id: 7 };
+  assert.deepEqual(recoveryQuery("first", choice), {
+    batch: 7,
+    suffix: "&recovery_id=first&batch_id=7",
+  });
+  assert.deepEqual(recoveryQuery("second", choice), {
+    batch: null,
+    suffix: "&recovery_id=second",
+  });
+  assert.deepEqual(recoveryQuery(null, choice), { batch: null, suffix: "" });
+});
+
+test("消息观察日补足周末和跨年日期，快讯链接保留观察日与 AI 返回标识", () => {
+  const published = ["2026-12-11", "2026-12-14"];
+  const dates = newsCalendarDates(published, "2027-01-10");
+  assert.equal(dates.length, 31);
+  assert.equal(dates.at(-1), "2027-01-10");
+  assert.ok(dates.includes("2026-12-13") && dates.includes("2027-01-01"));
+  assert.deepEqual(published, ["2026-12-11", "2026-12-14"]);
+  const base = "#news-events?date=" + date;
+  const link = newsHash(base, "overnight", true);
+  assert.equal(link, base + "&scope=overnight&late=1");
+  assert.deepEqual(newsLocation(link, date), { mode: "overnight", late: true });
+  assert.deepEqual(newsLocation(link, "2026-12-30"), {
+    mode: "day",
+    late: false,
+  });
+  assert.equal(newsHash(link, "day", false), base);
+  assert.equal(
+    newsHash(base + "&ai_news=news", "day", false),
+    base + "&ai_news=news",
+  );
+  assert.equal(
+    newsTitle("overnight", date, date, { kind: "weekend" }),
+    "周末消息面",
+  );
+  assert.equal(
+    newsTitle("overnight", date, date, { kind: "holiday" }),
+    "休市消息面",
+  );
+});
+
+test("按原文日期分组，先后顺序可切换，后补消息显示实际留存且不进入冻结版 AI", () => {
+  const rows = timelineRows(fullPage, stamp);
+  assert.deepEqual(
+    groupByPublication(rows, false).map(([d]) => d),
+    [date, "2026-12-28"],
+  );
+  assert.deepEqual(
+    groupByPublication(rows, true).map(([d]) => d),
+    ["2026-12-28", date],
+  );
+  assert.equal(rows[1].time, "23:59:59");
+  assert.equal(rows[0].featured, true);
+  const detail = render(NewsDetails, { reading, row: rows[1] });
+  assert.ok(
+    detail.includes("首次观测") &&
+      detail.includes("补收入库") &&
+      detail.includes("2026-12-29 10:21:00"),
+  );
+  assert.match(detail, /查看发布日/);
+  assert.doesNotMatch(detail, /ai_news=news/);
+  const daily = render(DayFilters, {
+    flow: { page: { ...fullPage, trading_day: true } },
+    rows,
+    value: "all",
+    choose() {},
+  });
+  assert.match(daily, /盘前.*盘中.*午间.*盘后/);
+  const closing = render(DayFilters, {
+    flow: { page: { ...fullPage, trading_day: null } },
+    rows,
+    value: "all",
+    choose() {},
+  });
+  assert.match(closing, /交易日待核验/);
+  assert.doesNotMatch(closing, /盘前|盘中/);
+});
+
+test("内容版本冲突从第一页重读一次，缺页、重复与跨日响应不冒充完整列表", async () => {
+  const paths = [];
+  const second = {
+    ...firstPage,
+    offset: 1,
+    items: [oldItem],
+    next_offset: null,
+  };
+  const read = async (path) => {
+    paths.push(path);
+    if (paths.length === 2)
+      throw Object.assign(new Error("冲突"), { status: 409 });
+    if (paths.length === 1) return firstPage;
+    return { ...(paths.length === 3 ? firstPage : second), revision: "b" };
+  };
+  const res = await readTimeline("?test", date, "day", read);
+  assert.equal(res.revision, "b");
+  assert.deepEqual(res.items, [newItem, oldItem]);
+  assert.equal(paths.length, 4);
+  assert.ok(
+    paths[1].endsWith("&offset=1&revision=a") &&
+      paths[3].endsWith("&offset=1&revision=b"),
+  );
+  assert.equal(paths[0], paths[2]);
+  for (const bad of [
+    { ...second, items: [newItem] },
+    { ...second, date: "2026-12-30" },
+    { ...second, items: [] },
+  ]) {
+    await assert.rejects(
+      readTimeline("?test", date, "day", async (path) =>
+        path.includes("offset=") ? bad : firstPage,
+      ),
+      /快讯/,
+    );
+  }
+  let n = 0;
+  await assert.rejects(
+    readTimeline("?test", date, "day", async () => {
+      n++;
+      throw Object.assign(new Error("busy"), { status: 409 });
+    }),
+    /busy/,
+  );
+  assert.equal(n, 2);
+});
+
+test("只提示实际内容变化，历史口径明确事后消息，缺少回执时不显示无新增", () => {
+  assert.equal(
+    updateCount(fullPage, { ...fullPage, revision: "new-proof" }),
+    null,
+  );
+  assert.equal(updateCount(firstPage, fullPage), 1);
+  assert.equal(
+    updateCount(fullPage, {
+      ...fullPage,
+      items: [newItem, { ...oldItem, archived_at: date + "T11:00:01+08:00" }],
+    }),
+    0,
+  );
+  const page = { ...firstPage, items: [], late_count: 3, total: 0 };
+  const history = render(NewsCoverage, {
+    info: { date, today: "2026-12-30" },
+    page,
+    late: false,
+    brief: false,
+  });
+  assert.match(history, /当时已知.*含事后补收.*回到今天/);
+  assert.match(history, /另有 3 条/);
+  const late = render(StreamEmpty, {
+    flow: { page, late: false },
+    phase: "all",
+  });
+  assert.match(late, /查看事后补收/);
+  const empty = render(StreamEmpty, {
+    flow: { page: { ...page, late_count: 0 } },
+    phase: "all",
+  });
+  assert.doesNotMatch(empty, /没有新增/);
+  assert.match(empty, /未核验时段/);
+});
+
+test("空白时段区分尚未到时、核验完毕和缺口，今天可跳转最近简报", () => {
+  const page = {
+    ...firstPage,
+    items: [],
+    total: 0,
+    trading_day: true,
+    as_of: date + "T10:18:00+08:00",
+    verified: [
+      { start: date + "T09:00:00+08:00", end: date + "T10:18:00+08:00" },
+    ],
+    coverage_complete: false,
+  };
+  const flow = { page, recentBrief: "2026-12-28" };
+  const future = render(StreamEmpty, { flow, phase: "after" });
+  assert.match(future, /尚未到盘后时段/);
+  assert.doesNotMatch(future, /没有新增|查看最近简报/);
+  const gap = render(StreamEmpty, { flow, phase: "all" });
+  assert.match(gap, /#news-events\?date=2026-12-28&amp;scope=brief/);
+  assert.doesNotMatch(gap, /没有新增/);
+  const covered = render(StreamEmpty, {
+    flow: { ...flow, page: { ...page, coverage_complete: true } },
+    phase: "all",
+  });
+  assert.match(covered, /已核验的范围内没有新增快讯/);
+});
+
+test("时间轴只在今天的未核验空列表说明三档状态，滚动、日历与来源开关相互独立", () => {
+  const page = {
+    ...firstPage,
+    scope: "day",
+    date,
+    today: date,
+    items: [],
+    total: 0,
+    trading_day: true,
+    as_of: date + "T10:18:00+08:00",
+    coverage_complete: false,
+    gaps: [],
+    verified: [],
+  };
+  for (const [state, granted, message, hint] of [
+    ["disabled", false, /快讯未开启/, /三档快讯采集未开启/],
+    ["unknown", null, /快讯采集状态待核验/, /三档快讯采集状态待核验/],
+    [
+      "enabled",
+      true,
+      /下一档为午间快讯（北京时间 12:30–12:35）/,
+      /三档快讯采集已开启/,
+    ],
+  ]) {
+    const settings = { enabled: false, source_authorized: granted };
+    const info = {
+      date,
+      today: date,
+      settings,
+      pending: [],
+      expired: [],
+      exhausted: [],
+    };
+    const view = { ...morning, collection_state: state };
+    const notice = timelineCollectionNotice(view, info, page);
+    const flow = { page, notice };
+    const output = render(StreamEmpty, { flow, phase: "all" });
+    assert.match(output, message);
+    assert.doesNotMatch(output, /已核验的范围内没有新增/);
+    const lead = render(NewsCoverage, {
+      info,
+      page,
+      brief: false,
+      late: false,
+    });
+    assert.match(lead, /滚动收录已关闭/);
+    assert.match(lead, hint);
+    const rolled = { ...info, settings: { ...settings, enabled: true } };
+    assert.equal(
+      timelineCollectionNotice(view, rolled, page) === null,
+      granted === true,
+    );
+    for (const outside of [
+      { ...page, scope: "overnight" },
+      { ...page, scope: "recovery" },
+      { ...page, date: "2026-12-28" },
+    ])
+      assert.equal(timelineCollectionNotice(view, info, outside), null);
+    assert.equal(timelineCollectionNotice(day, info, page), null);
+    const verified = {
+      ...page,
+      coverage_complete: true,
+      verified: [{ start: page.as_of, end: page.as_of }],
+    };
+    const done = render(StreamEmpty, {
+      flow: { ...flow, page: verified },
+      phase: "all",
+    });
+    assert.match(done, /已核验的范围内没有新增快讯/);
+    assert.doesNotMatch(done, message);
+    const part = render(StreamEmpty, { flow, phase: "after" });
+    assert.match(part, /尚未到盘后时段/);
+    assert.doesNotMatch(part, message);
+  }
+});
+
+test("历史页只标注与所选缺口重叠的续收状态，相邻区间不重复提示", () => {
+  const edge = date + "T08:00:00+08:00";
+  const gap = { start: edge, end: date + "T09:00:00+08:00" };
+  const prior = { start: date + "T07:00:00+08:00", end: edge };
+  const later = { start: gap.end, end: date + "T10:00:00+08:00" };
+  const info = {
+    date,
+    today: "2026-12-30",
+    expired: [gap],
+    exhausted: [prior],
+    pending: [later],
+  };
+  const show = (what) =>
+    render(NewsCoverage, {
+      info: what,
+      page: { ...firstPage, gaps: [gap] },
+      late: false,
+      brief: false,
+    });
+  assert.match(show(info), /已超出 7 天续收范围/);
+  assert.doesNotMatch(show(info), /已停止重试|仍待补收/);
+  assert.match(show({ ...info, expired: [], exhausted: [gap] }), /已停止重试/);
+  assert.match(show({ ...info, expired: [], pending: [gap] }), /仍待补收/);
+});
+
+test("本次补收可以直接看最近批次，有新一批时仍标明当前所选批次", () => {
+  const group = { count: 13, batch_id: 8, batch_count: 4 };
+  const info = {
+    date,
+    today: date,
+    settings: { enabled: true, source_authorized: true },
+    phase: "during",
+    interval_minutes: 5,
+    verified_until: date + "T10:20:25+08:00",
+    pending: [],
+    exhausted: [],
+    expired: [],
+    recovery: group,
+  };
+  const panel = render(NewsCoverage, {
+    info,
+    page: fullPage,
+    brief: false,
+    late: false,
+  });
+  assert.match(panel, /补收完成 · 13 条/);
+  assert.match(panel, /查看本批 4 条/);
+  const choices = render(DayFilters, {
+    flow: {
+      page: { ...fullPage, scope: "recovery" },
+      batch: 7,
+      latestBatch: 8,
+      batchCount: 4,
+    },
+    value: "all",
+    rows: [],
+    choose() {},
+  });
+  assert.match(choices, /本次全部.*已选批次 2.*最近一批 4/);
+});
+
+test("滚动关联沿用当前已知版本，日程标识有歧义时不推测，不把补收送入 AI", () => {
+  const row = timelineRows(fullPage, stamp)[1];
+  row.item = { ...row.item, event_id: event.id, title: "周末发布的已核验快讯" };
+  const linked = {
+    ...reading,
+    archive: [],
+    visibleNews: [row],
+    reviewStage() {},
+    stages: [
+      {
+        ...slot,
+        stage: "auction",
+        status: "missing",
+        cutoff_at: null,
+        captured_at: null,
+      },
+    ],
+  };
+  const detail = render(NewsDetails, { row, reading: linked });
+  assert.match(detail, /盘前简报未留存/);
+  assert.match(detail, /核对盘前简报/);
+  assert.doesNotMatch(detail, /ai_news=news/);
+  const related = render(EventDetails, { event, reading: linked });
+  assert.match(related, /相关快讯.*周末发布的已核验快讯/);
+  assert.doesNotMatch(related, /ai_news=news/);
+  const ambiguous = {
+    ...linked,
+    schedule: {
+      ...linked.schedule,
+      events: [event, { ...event, source: "另一来源" }],
+    },
+  };
+  assert.match(
+    render(NewsDetails, { row, reading: ambiguous }),
+    /多条同标识日程/,
+  );
+  assert.doesNotMatch(
+    render(EventDetails, { event, reading: ambiguous }),
+    /相关快讯 ·/,
+  );
+  const evening = {
+    ...row,
+    item: { ...row.item, published_at: date + "T19:00:00+08:00" },
+    capture: {
+      ...row.capture,
+      phase: "after",
+      archived_at: date + "T19:15:01+08:00",
+    },
+  };
+  assert.match(
+    render(NewsDetails, {
+      row: evening,
+      reading: { ...linked, stages: [slot] },
+    }),
+    /原文发布时，盘后简报已留存/,
   );
 });

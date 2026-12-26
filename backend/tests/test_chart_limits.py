@@ -600,3 +600,53 @@ def test_market_calendar_missing_a_known_quote_day_cannot_skip_to_an_older_close
     status=result['bars'][-1]['pattern_status']['earth_to_sky']
     assert status['state'] is None and '日历遗漏' in status['reason']
     assert not result['bars'][-1]['pattern_events']
+
+
+@pytest.mark.parametrize('period', ['D', 'W', 'M'])
+def test_source_reason_is_bound_to_the_verified_day_and_original_instrument(period):
+    market = LimitMarket()
+    day = market.days[1]
+    row = entry(market, 1, limit_up_reason='储能 + 液冷\n技术', pool_kind='limitup', source='fuyao')
+    history = {field: value for field, value in row.items() if field != 'date'}
+    market.ref = {'pool_history': {day: {'limitup': [history]}}, 'pool_trade_date': market.days[-1],
+                  'limitup': [entry(market, -1, limit_up_reason='今日题材')]}
+    chart = market.chart(period=period, as_of=market.days[4], price_basis='forward')
+    if period == 'M':
+        chart['bars'] = chart['bars'][-1:]
+        # The monthly series starts on the first available day in this fixture.
+        chart['bars'][0]['period_start'] = market.days[0]
+    result = enrich_chart_limits(market, chart, {'annual_pools': {day: annual(market, 1, members=[row])}})
+    event, = result['limit_events']
+    assert event['source_reason'] == {'source': 'fuyao', 'instrument_id': SYMBOL, 'trade_date': day,
+                                      'text': '储能 + 液冷 技术'}
+    assert event['raw_close'] == market.rows[1]['close']
+    assert event == next(e for bar in result['bars'] for e in bar['limit_events'])
+    assert '今日题材' not in str(result)
+
+
+@pytest.mark.parametrize('extra', [
+    {'source': 'eastmoney-public'}, {'pool_kind': 'breakpool'}, {'trade_date': '2026-01-09'},
+    {'date': None}, {'ticker': OTHER[:6]}, {'limit_up_reason': '暂无+--'}, {'limit_up_reason': 1},
+    {'limit_up_reason': 'x' * 2001}, {'limit_up_reason': None, 'industry': '当下行业', 'reason': '盘后消息'},
+])
+def test_missing_or_unverified_attribution_does_not_change_confirmed_marker(extra):
+    market = LimitMarket()
+    day = market.days[1]
+    row = {**entry(market, 1, limit_up_reason='存储'), **extra}
+    event, = enrich_chart_limits(market, market.chart(), {
+        'annual_pools': {day: annual(market, 1, members=[row])}
+    })['limit_events']
+    assert event['kind'] == 'limit_up' and 'source_reason' not in event
+
+
+def test_conflict_quarantine_public_pool_or_limit_down_never_invent_attribution():
+    market = LimitMarket()
+    d1, d2, d3, d4 = market.days[:4]
+    rows = [entry(market, i, limit_up_reason='当日原文') for i in range(4)]
+    market.ref = {'pool_history': {d1: {'limitup': [entry(market, 0, limit_up_reason='不同说法')]}}}
+    supp = {'annual_pools': {d1: annual(market, 0, members=[rows[0]]),
+                             d2: annual(market, 1, members=[rows[1]], rejected_codes=[SYMBOL[:6]])},
+            'public_pools': {d3: annual(market, 2, members=[rows[2]], source='eastmoney-public')},
+            'annual_down_pools': {d4: annual(market, 3, 'limitdown', [rows[3]])}}
+    events = enrich_chart_limits(market, market.chart(), supp)['limit_events']
+    assert len(events) == 4 and all('source_reason' not in event for event in events)

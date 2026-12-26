@@ -99,7 +99,10 @@ function memberLabels(member: ManualMember, names: Map<string, string>) {
 
 type StockAction = (id: string, origin: string) => void;
 
+import { ArchivePick } from "./pulse/Hub";
+import { MemberLink, type useConnections } from "./pulse/ManualLinks";
 export function ManualMembers({
+  links,
   members,
   market,
   groups,
@@ -108,6 +111,7 @@ export function ManualMembers({
   onEdit,
   onStart,
 }: {
+  links?: ReturnType<typeof useConnections>;
   members: ManualMember[];
   market?: ManualItem[];
   groups: ManualGroup[];
@@ -173,9 +177,13 @@ export function ManualMembers({
                 <div className="manual-core-stock">
                   <strong>{member.name}</strong>
                   <small>{member.instrument_id}</small>
+                  {links && (
+                    <MemberLink links={links} id={member.instrument_id} />
+                  )}
                 </div>
                 <span className="manual-core-member-groups">
                   {memberLabels(member, names) || "未分组"}
+                  {!onEdit && links && <ArchivePick member={member} />}
                 </span>
                 <div className="manual-core-stock-metric">
                   {conclusion && (

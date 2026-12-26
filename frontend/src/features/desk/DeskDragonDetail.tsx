@@ -1,3 +1,4 @@
+import { Institutions } from "../fuyao/StockSignals";
 import { hosted } from "../../lib/deployment";
 import { useEffect, useRef, useState } from "react";
 import { ChartCandlestick, ChevronRight } from "lucide-react";
@@ -245,6 +246,15 @@ export function FlowSeats({
               ]}
             />
           </div>
+          {r.instrument_id && (r.range_days === 1 || r.range_days === 3) && (
+            <Institutions
+              date={date}
+              symbol={r.instrument_id}
+              days={r.range_days}
+              reportedNet={r.org_net_value}
+              book={records.length === 1 ? records[0] : undefined}
+            />
+          )}
           {!!(r.source_concepts.length || r.tags.length) && (
             <div className="wrap">
               来源概念与游资标签

@@ -8,6 +8,10 @@ def main():
     if kind == 'flash':
         from app.adapters.news_flash import fetch_flash
         result = fetch_flash(*args)
+    elif kind == 'rolling_flash':
+        from app.adapters.news_flash import fetch_flash
+        start, cutoff, pages = args
+        result = fetch_flash(start, cutoff, page_limit=int(pages), receipt=True)
     elif kind == 'calendar':
         from app.adapters.news_event_calendar import fetch_official_calendar
         result = fetch_official_calendar(*args)

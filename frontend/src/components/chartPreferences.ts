@@ -42,6 +42,10 @@ export type ChartPreferences = {
   indexPanels: ChartPanel[];
   stockShowBoll: boolean;
   indexShowBoll: boolean;
+  stockMinuteBoll: boolean;
+  stockMinuteMacd: boolean;
+  stockMinuteKd: "KDJ" | null;
+  stockMinuteMetric: "volume" | "amount";
 };
 export type PreferenceStorage = {
   getItem: (key: string) => string | null;
@@ -72,6 +76,10 @@ const defaults = (): ChartPreferences => ({
   indexPanels: [...INDEX_CHART_PANELS],
   stockShowBoll: false,
   indexShowBoll: false,
+  stockMinuteBoll: false,
+  stockMinuteMacd: true,
+  stockMinuteKd: "KDJ",
+  stockMinuteMetric: "volume",
 });
 
 /** Validate the version and every field, and whitelist serialized properties. */
@@ -166,6 +174,15 @@ export function normalizeChartPreferences(value: unknown): ChartPreferences {
     ),
     stockShowBoll: input.version === 4 && input.stockShowBoll === true,
     indexShowBoll: input.version === 4 && input.indexShowBoll === true,
+    stockMinuteBoll: input.version === 4 && input.stockMinuteBoll === true,
+    stockMinuteMacd: input.version !== 4 || input.stockMinuteMacd !== false,
+    // The old KD and KDJ choices now share the daily chart's two-line pane.
+    stockMinuteKd:
+      input.version === 4 && input.stockMinuteKd === null ? null : "KDJ",
+    stockMinuteMetric:
+      input.version === 4 && input.stockMinuteMetric === "amount"
+        ? "amount"
+        : "volume",
   };
 }
 

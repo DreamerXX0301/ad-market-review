@@ -268,7 +268,8 @@
   }
   .sector-chart-layer .studio .desk-canvas-tools {
     display: grid;
-    grid-template-columns: repeat(7, minmax(0, 1fr));
+    grid-auto-flow: column;
+    grid-auto-columns: minmax(0, 1fr);
     gap: 3px;
     width: 100%;
     overflow: visible;
@@ -363,11 +364,6 @@
   }
 }
 @media (max-width: 380px) {
-  .sector-chart-layer
-    .studio
-    .desk-canvas-tools:has([data-control="range"][aria-pressed="true"]) {
-    grid-template-columns: repeat(6, minmax(0, 1fr)) 54px;
-  }
   .sector-chart-layer .studio .studio-pane-legend {
     white-space: nowrap;
     max-width: calc(100% - 14px);

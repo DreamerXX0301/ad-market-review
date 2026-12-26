@@ -1,4 +1,14 @@
 type Row = Record<string, any>;
+export function instrumentSearchDelay(
+  query: string,
+  hosted: boolean,
+  fallback = 200,
+) {
+  if (hosted) return fallback;
+  const text = query.trim();
+  if (/^\d{6}(?:\.(?:SH|SZ|BJ|TI))?$/i.test(text)) return 0;
+  return text.length >= 2 && !/^\d+$/.test(text) ? 100 : fallback;
+}
 export function instrumentSearchRequest(
   query: string,
   includeSectors = false,

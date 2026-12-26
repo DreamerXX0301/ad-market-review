@@ -21,6 +21,47 @@ const validDay = (value: string) => {
   );
 };
 
+type Observation = {
+  date: string;
+  slot: string;
+  snapshot_id: string;
+  available_at?: string | null;
+  observed_at?: string | null;
+};
+
+/** Only an explicitly selected formal close can add a same-day chart.
+ * Never infer it from the latest date in the app or change the source proof. */
+export function sameDayReviewClose<T extends Observation>(
+  origin: Observation,
+  selected?: T | null,
+): T | null {
+  if (
+    selected?.slot !== "close" ||
+    !validDay(selected.date) ||
+    origin.date !== selected.date ||
+    !/^(0935|0945|1000|1030|1100|noon|1330|1400|1430)$/.test(origin.slot) ||
+    !(origin.slot === "noon" ? /^noon_[\w-]+$/ : /^intraday_[\w-]+$/).test(
+      origin.snapshot_id,
+    ) ||
+    !/^[\w-]+$/.test(selected.snapshot_id || "") ||
+    /^(intraday|noon)_/.test(selected.snapshot_id) ||
+    !origin.available_at ||
+    !selected.available_at ||
+    !(Date.parse(origin.available_at) <= Date.parse(selected.available_at))
+  )
+    return null;
+  for (const p of [origin, selected]) {
+    if (
+      !p.available_at?.startsWith(p.date + "T") ||
+      (p.observed_at != null &&
+        (!p.observed_at.startsWith(p.date + "T") ||
+          !(Date.parse(p.observed_at) <= Date.parse(p.available_at))))
+    )
+      return null;
+  }
+  return selected;
+}
+
 /** 主线回放只叠加原档。普通表格仍优先打开观察日的正式收盘。 */
 export function intradayChartSelection(
   day: string,

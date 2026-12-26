@@ -7,15 +7,17 @@ from app.core import dumps
 def compact_prefix(result):
     summary, bindings = result['summary'], result['source_bindings']
     context = summary.get('close_context') or summary.get('noon_context') or {}
-    if not context.get('cutoff_at'):
+    if context.get('cutoff_at'):
+        # The same authoritative phase states already appear in the causal context.
+        summary.pop('phases', None)
+    elif result.get('tool_name') != 'read_intraday_data':
         return
-    # The same authoritative phase states already appear in the causal context.
-    summary.pop('phases', None)
     summary.pop('calendar_binding', None)  # Same binding remains in source_bindings.
     if not result['metrics']:
         summary.pop('metric_defaults', None)
         summary.pop('metric_semantics', None)
-    stages = bindings.get('close_intraday') or bindings.get('noon_morning') or {}
+    stages = (bindings if result.get('tool_name') == 'read_intraday_data'
+              else bindings.get('close_intraday') or bindings.get('noon_morning') or {})
     fingerprints = Counter(dumps(row['member_reference']) for row in stages.values() if 'member_reference' in row)
     shared = {}
     for row in stages.values():
@@ -105,3 +107,53 @@ def compact_prefix(result):
     summary['historical_metrics_state'] = 'not_in_snapshot'
     summary['fact_units'] = {'amount': 'CNY', 'delta': 'CNY', 'change_pct': '%', 'mean_pct': '%',
                              'median_pct': '%', 'change_pp': '百分点', 'counts': '家', 'price_basis': 'none'}
+
+def retain_core(result, limit):
+    """Last-resort bounded view. Keep each time, source identity and primary counts."""
+    from app.core import digest
+
+    def pick(row, keys):
+        return {k: row[k] for k in keys if k in row}
+
+    summary = result['summary']
+    summary['optional_rows_omitted'] = True
+    summary['bounded_notice'] = '容量内保留分档时间、来源指纹和核心统计。未提供的样本和明细不能用于推断。'
+    for row in result['evidence']:
+        data = row['data']
+        if row['kind'].startswith('intraday:'):
+            row['data'] = pick(data, ('breadth', 'turnover', 'ladder', 'interval_amount', 'baseline_slot',
+                                      'board_changes', 'previous_limit_up_feedback', 'same_day_limit_up_feedback'))
+        else:
+            row['data'] = pick(data, ('state', 'scope', 'summary', 'breadth', 'amount', 'turnover', 'height',
+                                      'pools', 'events', 'classification', 'afternoon', 'board_changes'))
+    if len(dumps(result).encode()) <= limit:
+        return
+
+    # Exact hashes are stronger than truncated metadata. Keep the target
+    # binding unchanged, deduplicate the prefix's optional reference proofs.
+    bindings = result['source_bindings']
+    identity = digest(bindings)
+    stages = (bindings if result.get('tool_name') == 'read_intraday_data'
+              else bindings.get('close_intraday') or bindings.get('noon_morning') or {})
+    for key, value in list(stages.items()):
+        if isinstance(value, dict) and 'snapshot_id' in value:
+            stages[key] = pick(value, ('snapshot_id', 'finished_at_ms', 'content_sha256', 'collected_end_at'))
+            stages[key]['proof_sha256'] = digest(value)
+    bindings.pop('member_reference_sources', None)
+    if 'intraday' in bindings:
+        bindings['intraday'] = {label: {key: pick(value, ('snapshot_id', 'content_sha256', 'source_sha256',
+                                                         'collected_end_at', 'recorded_at_ms', 'revision', 'review_id'))
+                                         for key, value in rows.items() if isinstance(value, dict)}
+                                  for label, rows in bindings['intraday'].items()}
+    summary['full_binding_sha256'] = identity
+    if len(dumps(result).encode()) <= limit:
+        return
+    for item in result['evidence']:
+        data = item['data']
+        if item['kind'].startswith('intraday:'):
+            data.pop('board_changes', None)
+            data.pop('same_day_limit_up_feedback', None)
+            data.pop('previous_limit_up_feedback', None)
+        else:
+            data.pop('board_changes', None)
+    summary['omitted_groups'] = ['board_changes', 'same_day_limit_up_feedback', 'previous_limit_up_feedback']

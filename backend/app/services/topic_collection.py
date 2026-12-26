@@ -53,7 +53,7 @@ def execute_topic_collection(job_id,progress=None):
             if not isinstance(members,list):raise ProviderError('题材成员响应格式未通过')
             definitions.append({'file':name+'.json','topic_code':code,'name':item['name'],'kind':item['kind'],'observed_date':plan['observed_date'],'complete':True})
         except ProviderError as error:
-            if error.status in (401,403):raise
+            if error.status in (401,403,429) or str(error.code) in ('2001','2003','2004','4001'):raise
             failures.append({'code':code,'name':item['name'],'reason':str(error)})
     if not definitions:raise ValueError('没有取得任何完整题材成员，不发布空题材库')
     if progress:progress('题材成员完成',73,f'已保存{len(definitions)}/{total}组题材成员',{'actual_completed_batches':total,'actual_total_batches':total})

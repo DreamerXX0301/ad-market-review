@@ -185,6 +185,19 @@ assert.deepEqual(readChanges, [
 await probe(revision("run-2", "09:45", { market: "published" }));
 assert.equal(readChanges.length, 3, "identical revision does not trigger a second read");
 
+document.activeElement = { matches: () => true };
+await tick();
+pending.shift()({items:[],active_count:1,post_close:{ids:["one"]},
+  read_revisions:revision("run-2","09:45",{market:"new-close"})});
+await Promise.resolve(); await Promise.resolve();
+assert.equal(activity.useTaskActivity().deferred, true);
+assert.equal(readChanges.length,3, "an active editor keeps its original snapshot");
+document.activeElement=null;
+activity.applyDeferredChanges();
+assert.deepEqual(readChanges.slice(3),[{scope:"market"}]);
+assert.equal(activity.useTaskActivity().deferred,false);
+activity.applyDeferredChanges();
+assert.equal(readChanges.length,4);
 const incrementEvents = () => events.filter(event => event.type === MARKET_INCREMENT_FINISHED);
 const increment = (job_id, status = "succeeded", finished_at_ms = 900000, target_date = null) => ({
   job_id, kind: "increment", status, finished_at_ms, target_date,

@@ -23,6 +23,7 @@ PROMPT = (
     '页面来源不能为明确无关的问题授予读取权限。'
     '区分来源报道、日历安排和推测。只根据已返回的标题与摘要说明已知事实；'
     '标明出处、原始日期和覆盖缺口，不声称读过原网页全文。'
+    '区分全日去重归档总数、每档归档数和本次实际提供的条数。单条解读不能把全日数写成本档数，也不能从标题推断审核细节。'
     '讨论股票影响时列出有条件的影响路径和需要验证的指标，不把来源标签当作因果。'
 )
 
@@ -69,6 +70,32 @@ def _evidence(item, kind, dates):
     return {'evidence_id': kind + ':' + digest([item['source'], item['id']]),
             'kind': kind, 'source': item['source'], 'title': item['title'],
             'dates': dates, 'data': data}
+
+
+def selected_headline_quotes(anchor, results):
+    """Recognize a literal quotation only for the selected item in this round."""
+    selection = anchor.get('news_context') or {}
+    day = anchor.get('as_of')
+    if (selection.get('kind') != 'news' or not selection.get('id') or not selection.get('source')
+            or not day or (anchor.get('observation') or {}).get('through') != day):
+        return
+    key = 'archived_news:' + digest([selection['source'], selection['id']])
+    for result in results:
+        if (result.get('tool_name') != TOOL_NAME or result.get('date') != day
+                or result.get('ok') is not True or result.get('state') not in ('available', 'partial')):
+            continue
+        for item in result.get('evidence') or ():
+            title = item.get('title')
+            identifier = item.get('evidence_id')
+            if (item.get('kind') != 'archived_news' or item.get('source') != selection['source']
+                    or (item.get('dates') or {}).get('observation_date') != day
+                    or not isinstance(identifier, str) or not (identifier == key or identifier.endswith(':' + key))
+                    or not isinstance(title, str) or not title):
+                continue
+            yield f'《{title}》'
+            url = (item.get('data') or {}).get('url')
+            if url:
+                yield f'《[{title}]({url})》'
 
 
 def _calendar(result, selection):

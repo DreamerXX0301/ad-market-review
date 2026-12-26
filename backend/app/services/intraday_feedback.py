@@ -36,6 +36,15 @@ def _counts(values):
     }
 
 
+def _breadth(quotes):
+    changes = [value for row in quotes.values() if (value := _change(row)) is not None]
+    return {**_counts(changes), 'valid': len(changes), 'observed': len(quotes)}
+
+
+def stock_breadth(stocks):
+    return _breadth(_by_symbol(stocks))
+
+
 def _market_pulse(quotes, indices):
     source_indices = _by_symbol(indices)
     index_rows = []
@@ -44,13 +53,12 @@ def _market_pulse(quotes, indices):
         index_rows.append({'instrument_id': code, 'name': name,
                            'latest_price': number(row.get('latest_price'), positive=True),
                            'change_pct': _change(row)})
-    changes = [value for row in quotes.values() if (value := _change(row)) is not None]
     amounts = [value for row in quotes.values()
                if row.get('currency') == 'CNY' and number(row.get('latest_price'), positive=True) is not None
                and (value := number(row.get('amount'), nonnegative=True)) is not None]
     return {
         'indices': index_rows,
-        'breadth': {**_counts(changes), 'valid': len(changes), 'observed': len(quotes)},
+        'breadth': _breadth(quotes),
         'turnover': {'amount': sum(amounts) if amounts else None, 'valid': len(amounts)},
     }
 

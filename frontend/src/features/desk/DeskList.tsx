@@ -92,6 +92,7 @@ export function StockName({
   row: r,
   date,
   asOf = date,
+  initialPriceBasis,
   snapshotId,
   rows,
   onStock,
@@ -104,6 +105,7 @@ export function StockName({
   row: Row;
   date: string;
   asOf?: string | null;
+  initialPriceBasis?: StockNavigation["initialPriceBasis"];
   snapshotId?: string;
   rows: readonly Row[];
   onStock?: OpenStock;
@@ -136,6 +138,7 @@ export function StockName({
                 label,
                 scopeKey: scope || date + "|" + label,
                 asOf,
+                initialPriceBasis,
               }),
             );
         }}

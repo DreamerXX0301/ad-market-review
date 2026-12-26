@@ -16,7 +16,12 @@ async function compile(file, mocks = {}) {
   const exports = {};
   runInNewContext(
     outputText,
-    { exports, require: (id) => mocks[id] || {}, URLSearchParams },
+    {
+      exports,
+      require: (id) => mocks[id] || {},
+      URLSearchParams,
+      requestAnimationFrame: (fn) => fn(),
+    },
     { filename: file },
   );
   return exports;
@@ -79,6 +84,7 @@ const jsx = (type, props) => ({ type, props });
 const { AIComposerNotice } = await compile("./AIContent.tsx", {
   "react/jsx-runtime": { jsx, jsxs: jsx },
 });
+let showLatest = false;
 const { default: Workspace } = await compile("./AIWorkspace.tsx", {
   "react/jsx-runtime": { jsx, jsxs: jsx },
   react: {
@@ -119,7 +125,7 @@ const { default: Workspace } = await compile("./AIWorkspace.tsx", {
   "./aiTabSync": { subscribeAIChanges: noop, publishAIChange: noop },
   "./useAIStream": { useAIStream: (id) => (id ? stream : {}) },
   "./useAIChatFollow": {
-    useAIChatFollow: () => ({ reset: noop, resume: noop }),
+    useAIChatFollow: () => ({ reset: noop, resume: noop, showLatest }),
   },
 });
 let elements;
@@ -144,7 +150,13 @@ function mount(props = route) {
   render(props);
 }
 const box = () => elements.find((e) => e.props.type === "checkbox")?.props;
-const choose = () => box().onChange({ target: { checked: true } });
+const authorize = () =>
+  elements.filter((e) => e.props.type === "checkbox").map((e) => e.props);
+const choose = () => {
+  assert.equal(authorize().length, 2);
+  for (const input of authorize())
+    input.onChange({ target: { checked: true } });
+};
 const field = (type) => elements.find((e) => e.type === type).props;
 const submit = async () => {
   const before = sent.length;
@@ -153,6 +165,25 @@ const submit = async () => {
   assert.equal(sent.length, before + 1);
   return sent.at(-1);
 };
+
+// Compact classic composers reserve a single line. Keep the accessible name
+// independent from short contextual hints, and do not truncate typed content.
+for (const context of [
+  { kind: "market", allHistory: true },
+  { kind: "market" },
+  { kind: "stock", instrumentId: "600001.SH" },
+]) {
+  mount(context);
+  const input = field("textarea");
+  assert.equal(input.rows, 1);
+  assert.equal(input["aria-label"], "你的问题");
+  assert.ok(input.placeholder && Array.from(input.placeholder).length <= 8);
+  const long = "合成".repeat(1001);
+  input.onChange({ target: { value: long } });
+  render(context);
+  assert.equal(field("textarea").value, long);
+  assert.equal(field("textarea")["aria-invalid"], true);
+}
 
 for (const props of [
   { marketScope: undefined },
@@ -169,6 +200,13 @@ mount();
 assert.equal(box().checked, false);
 const initial = await submit();
 assert.equal(initial.body.market_scope, "full_review");
+for (const index of [0, 1]) {
+  mount();
+  authorize()[index].onChange({ target: { checked: true } });
+  render();
+  assert.equal(authorize().filter((b) => b.checked).length, 1);
+  assert.ok(!("review_forecast" in (await submit()).body));
+}
 assert.ok(!("review_forecast" in initial.body));
 
 mount();
@@ -193,7 +231,9 @@ models.items[0].config_revision++;
 render();
 assert.equal(box().checked, false);
 choose();
-field("select").onChange({ target: { value: "deepseek" } });
+elements
+  .find((e) => e.type === "select" && e.props["aria-label"] === "对话模型")
+  .props.onChange({ target: { value: "deepseek" } });
 render();
 assert.equal(box().checked, false);
 choose();
@@ -222,6 +262,17 @@ messages.push({
   text: "测试回答",
 });
 render();
+assert.equal(field("textarea")["aria-label"], "继续提问");
+assert.equal(field("textarea").placeholder, "继续提问");
+// Reaching the bottom must not move the interrupted answer between pointer down and up.
+const jump = () =>
+  elements.find((e) => e.props.className === "ai-scroll-latest")?.props;
+for (showLatest of [true, false]) {
+  render();
+  assert.ok(jump());
+  assert.equal(jump().disabled, !showLatest);
+  assert.equal(jump()["aria-hidden"], !showLatest);
+}
 const followUp = await submit();
 assert.equal(followUp.path, "/sessions/older/messages");
 assert.ok(!("review_forecast" in followUp.body));
@@ -272,7 +323,11 @@ messages.splice(
 mount(deskProps);
 desk().openHistory(old);
 const before = sent.length;
+desk().startReading();
+assert.equal(desk().reading, true);
 desk().prepareContinuation(breakPoint);
+assert.equal(desk().reading, false, "续答草稿须退出只读模式");
+assert.equal(sent.length, before);
 assert.equal(desk().continuation, breakPoint);
 assert.match(desk().text, /补全断句/);
 desk().cancelContinuation();
@@ -449,3 +504,53 @@ assert.ok(!("market_scope" in fresh.body));
 console.log(
   "第 20 轮截断和排队取消均保留自写草稿，新对话不带入断点、不自动提交",
 );
+
+for (const stage of [
+  "auction",
+  "0935",
+  "0945",
+  "1000",
+  "1030",
+  "1100",
+  "noon",
+  "1330",
+  "1400",
+  "1430",
+  "close",
+]) {
+  const props = { ...route, marketScope: undefined, marketStage: stage };
+  mount(props);
+  const first = (await submit()).body;
+  assert.equal(first.market_stage, stage);
+  assert.equal(first.market_scope, undefined);
+}
+const indexProps = {
+  ...route,
+  marketScope: undefined,
+  indexId: "000001.SH",
+  indexPeriod: "M",
+  origin: { page: "research", surface: "page", period: "M" },
+};
+mount(indexProps);
+const indexBody = (await submit()).body;
+assert.equal(indexBody.index_id, "000001.SH");
+assert.equal(indexBody.index_period, "M");
+assert.equal(indexBody.origin.page, "research");
+assert.equal(indexBody.instrument_id, undefined);
+mount();
+const countBefore = sent.length;
+field("textarea").onChange({ target: { value: "🧭".repeat(2001) } });
+render();
+assert.equal(Array.from(field("textarea").value).length, 2001);
+field("form").onSubmit({ preventDefault: noop });
+assert.equal(sent.length, countBefore);
+field("textarea").onChange({ target: { value: "🧭".repeat(2000) } });
+render();
+field("textarea").onKeyDown({
+  key: "Enter",
+  ctrlKey: true,
+  nativeEvent: { isComposing: true },
+  preventDefault: noop,
+});
+assert.equal(sent.length, countBefore);
+assert.equal(Array.from((await submit()).body.text).length, 2000);

@@ -4,6 +4,7 @@ from fastapi.responses import JSONResponse
 from app.services import topics,strategies,tracking,topic_members as membership_service
 from app.services import sector_strategies,sector_tracking,strategy_batches
 from app.domain.conditions import specs
+from app.services.strategy_draft import writer_fields
 from app.services import workspace_deletion, workspace_purge
 
 router=APIRouter(prefix='/api/v1',tags=['workspace'])
@@ -23,7 +24,7 @@ def topic_members_associate(payload:dict=Body(...)):
 
 @router.get('/strategy-fields')
 def strategy_fields():
-    fields=specs()
+    fields=writer_fields(specs(), 'stock')
     return {'items':fields,'total':len(fields),'unknown_policy':'数据缺失/预热不足/复权不可核对为unknown，不触发提醒和结束；数值条件支持right_field'}
 
 @router.get('/hot-universe')
@@ -116,7 +117,7 @@ def tracking_events(strategy_id:str|None=None,event_type:str|None=None,business_
 
 @router.get('/sector-strategy-fields')
 def sector_strategy_fields():
-    fields=sector_strategies.specs()
+    fields=writer_fields(sector_strategies.specs(), 'sector')
     return {'items':fields,'total':len(fields),'target_type':'sector',
             'unknown_policy':'仅使用已核验本地板块指数；未收完周期、缺数和预热不足保持待核验'}
 @router.get('/sector-strategies')

@@ -432,19 +432,24 @@ def read_monitor_boards(day=None, mode='auto'):
     pools = _pools(current)
     earlier = _read_binding(previous, previous_row, read_cache) if previous else None
     resealed = set()
+    reseal_comparable = False
     if (earlier and earlier['slot'] == baseline and earlier['date'] == day
             and earlier['collected_end_at'] < binding['collected_start_at']):
-        prior_broken = _pools(previous)['limit_break'][0]
+        prior_broken, prior_exact = _pools(previous)['limit_break']
         current_quotes, old_quotes = frame_quotes(current, read_cache), frame_quotes(previous, read_cache)
-        resealed = {code for code in prior_broken.keys() & pools['limit_up'][0].keys()
+        candidates = prior_broken.keys() & pools['limit_up'][0].keys()
+        resealed = {code for code in candidates
                     if code in current_quotes and code in old_quotes
                     and current_quotes[code]['prev_close'] == old_quotes[code]['prev_close']}
+        reseal_comparable = prior_exact and pools['limit_up'][1] and resealed == candidates
     heights = sealed_heights(current, frame_quotes(current, read_cache), pools=pools)
     items = [{'instrument_id': code, 'type': 'resealed' if code in resealed else kind,
               'board_count': heights.get(code)}
              for pool, kind in (('limit_up', 'sealed'), ('limit_break', 'broken'), ('limit_down', 'limit_down'))
              for code in sorted(pools[pool][0])]
-    return {**body, 'snapshot_id': binding['snapshot_id'], 'observed_at': binding['collected_end_at'],
+    return {**body, 'slot': current['slot'], 'snapshot_id': binding['snapshot_id'], 'observed_at': binding['collected_end_at'],
+            'pools_complete': all(exact for _, exact in pools.values()),
+            'reseal_comparable': reseal_comparable,
             'items': items, 'notice': '显示该档来源池已核验样本。回封依据相邻两档；缺席不代表未触板。'}
 
 

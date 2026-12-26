@@ -1,3 +1,4 @@
+import MarketToolEntry from "../core-observation/MarketToolEntry";
 import DeskMood from "../desk/DeskMood";
 import DeskLadder from "../desk/DeskLadder";
 import DeskAbnormal from "../desk/DeskAbnormal";
@@ -66,6 +67,7 @@ import EmotionDashboard, {
 } from "./EmotionDashboard";
 import EmotionPageNavigation from "./EmotionPageNavigation";
 import MarketOutlook from "./MarketOutlook";
+import MarketCloseReturn from "./MarketCloseReturn";
 import { outlookStocks } from "./marketOutlookPresentation";
 import type { LadderView } from "../../components/marketViewDate";
 import LimitLadder from "./LimitLadder";
@@ -335,7 +337,6 @@ export function MarketOverview({
   if (deskMode && date)
     return (
       <DeskOverview
-        key={date}
         detailsRequested={!!path}
         loadDetails={() => setDetailsDate(date)}
         date={date}
@@ -474,7 +475,14 @@ export function MarketOverview({
         {...intradayReadingProps("indexChart")}
         className="market-overview-plot"
       >
-        <Panel title={selectedName}>
+        <Panel
+          title={selectedName}
+          actions={
+            !indicesOnly && (
+              <MarketToolEntry tool="replay" date={date} indexId={selected} />
+            )
+          }
+        >
           <CandleChart
             instrumentId={selected}
             instrumentKind="index"
@@ -501,6 +509,9 @@ export function MarketOverview({
           emotionHref={emotionHref}
           onStock={onStock}
         />
+      )}
+      {!indicesOnly && pageActive && (
+        <MarketCloseReturn key={date} date={date} onStock={onStock} />
       )}
     </IntradayPageNavigation>
   );

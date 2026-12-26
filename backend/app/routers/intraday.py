@@ -21,6 +21,13 @@ def view(date: str | None = None, view: Literal['full', 'timeline', 'frames'] = 
     return JSONResponse(content=result)
 
 
+@router.get('/progress')
+def progress(date: str):
+    from app.services.intraday_preview import read
+    return JSONResponse(content=read(intraday_service.day_value(date), intraday_service.now_china()),
+                        headers={'Cache-Control': 'no-store'})
+
+
 @router.get('/slot')
 @with_historical_cache
 def slot(date: str, slot: str = Query(min_length=1, max_length=30),
@@ -43,15 +50,16 @@ def mainline(date: str, slot: str | None = Query(None, max_length=30),
              risk_scope: Literal['summary', 'all'] = 'summary'):
     from app.services.intraday_mainline import read
 
-    return read(date, slot, snapshot_id, tracking=view == 'tracking', full_risks=risk_scope == 'all')
+    return JSONResponse(content=read(date, slot, snapshot_id, tracking=view == 'tracking',
+                                     full_risks=risk_scope == 'all'))
 
 
 @router.get('/mainline/review')
 def mainline_review(date: str, snapshot_id: str = Query(min_length=1, max_length=128),
-                    slot: Literal['close'] = 'close'):
+                    slot: Literal['close'] = 'close', view: Literal['full', 'desk'] = 'full'):
     from app.services.mainline_review import read
 
-    return JSONResponse(content=read(date, snapshot_id))
+    return JSONResponse(content=read(date, snapshot_id, desk=True) if view == 'desk' else read(date, snapshot_id))
 
 
 @router.get('/mainline/theme-windows')

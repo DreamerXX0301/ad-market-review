@@ -200,6 +200,7 @@ export function ResearchReader({
               )}
               {report.data_cutoff && (
                 <StudyAsk
+                  period={s.period}
                   id={id}
                   name={report.instrument.name || name}
                   day={report.data_cutoff}
@@ -311,6 +312,7 @@ export function ResearchReader({
           {id && (
             <div className="wrap">
               <StudyAsk
+                period={s.period}
                 id={id}
                 name={name}
                 day={day}

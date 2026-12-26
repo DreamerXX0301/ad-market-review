@@ -10,8 +10,10 @@ import threading
 import httpx
 from fastapi import HTTPException
 
+from app.services.queue_admission import foreground_pending
 from app.core import connect, dumps, get_market, now_ms
 from app.services import auction_followup
+from app.services.chart_read_cache import ChartReadCache
 from app.services.noon_collection import CHINA
 
 LOGGER = logging.getLogger('shixu.worker')
@@ -31,6 +33,7 @@ INDEX_IDS = ('000001.SH', '399001.SZ', '399006.SZ', '000688.SH')
 MAX_BRIEF_BYTES = 384 * 1024
 MAX_NOON_BYTES = 8 * 1024 * 1024
 MAX_NOON_POOL_ROWS = 2000  # Noon collection keeps at most ten 200-row pages per source pool.
+_noon_rotation = ChartReadCache(entries=4, bytes_limit=3 * 1024 * 1024)
 BRIEF_VERSION = 1
 LENSES = {
     'market': '市场广度与成交',
@@ -158,6 +161,10 @@ def _auction_anchor(row):
     from app.services.auction_integrity import validate_snapshot
     from app.services.auction_topic_summary import build_topic_summary
     payload = validate_snapshot(row)
+    return _auction_projection(row, payload, build_topic_summary(payload))
+
+
+def _auction_projection(row, payload, summary):
     quotes = payload['quotes']['summary']
     scope = '竞价仅覆盖冻结关注候选'
     market = {
@@ -166,7 +173,7 @@ def _auction_anchor(row):
         'median_change_pct': quotes.get('median_pct'),
     }
     candidates = {item['instrument_id']: item for item in payload['quotes']['items']}
-    groups = [item for item in build_topic_summary(payload)['groups']
+    groups = [item for item in summary['groups']
               if item['valid_count'] >= 3 and _number(item.get('average_auction_pct'))]
     groups.sort(key=lambda item: (-item['average_auction_pct'], -item['valid_count'], item['topic_code']))
     sectors = []
@@ -671,7 +678,7 @@ def _can_work(connection):
     from app.services.intraday_service import _automation_config
     if not _automation_config(connection)['enabled']:
         return False
-    return not connection.execute("SELECT 1 FROM job WHERE status IN ('queued','running') LIMIT 1").fetchone()
+    return not foreground_pending(connection)
 
 
 def _tick(now, stopping):
@@ -773,7 +780,13 @@ def read_brief_view(day, *, snapshots=None, include_sections=True, read_context=
     with connect() as connection:
         rows = connection.execute('SELECT slot,body_json FROM market_intraday_brief WHERE trade_date=?', (day,)).fetchall()
     result = {'briefs': [], 'anchors': []}
+    # Only a verified, selected intraday capture provides this prefix. Full
+    # views, timelines, anchors and a retry after a concurrent insert stay full.
+    slots = (read_context.get('brief_slots') if not include_sections and read_context
+             and read_context.get('date') == day else None)
     for row in sorted(rows, key=lambda value: ORDER.get(value['slot'], len(ORDER))):
+        if slots is not None and row['slot'] not in slots:
+            continue
         stored = json.loads(row['body_json'])
         result['briefs'].append(stored['brief'])
         if stored.get('anchor'):
@@ -834,6 +847,25 @@ def _restore_close_details(anchor, day, *, read_context=None):
         return None
 
 
+def _verified_noon_rotation(row, payload, shared):
+    """Reuse only the frozen price/member projection from a verified noon body.
+
+    Keep legacy external memberships and the raw event pool checks on their
+    regular paths. No restored pool, ladder or brief is part of this cache.
+    """
+    from app.services.intraday_rotation import noon_rotation_sectors
+
+    if not (shared and shared.get('brief_slots') and isinstance(payload.get('sector_memberships'), dict)):
+        return noon_rotation_sectors(payload, read_context=shared)
+    key = row['trade_date'], row['snapshot_id'], row['content_sha256']
+    sectors = _noon_rotation.read(key)
+    if sectors is None:
+        sectors = noon_rotation_sectors(payload, read_context=shared)
+        if sectors:
+            _noon_rotation.remember(key, sectors)
+    return sectors
+
+
 def _restore_noon_details(anchor, day, *, read_context=None):
     """Project original noon pool rows and amounts without modifying stored briefs."""
     from app.services.noon_service import retained_empty_event_pools
@@ -869,8 +901,7 @@ def _restore_noon_details(anchor, day, *, read_context=None):
                               if key in original})
     if ladder is not None:
         anchor['ladder'] = ladder
-    from app.services.intraday_rotation import noon_rotation_sectors
-    anchor['rotation_sectors'] = noon_rotation_sectors(payload, read_context=shared)
+    anchor['rotation_sectors'] = _verified_noon_rotation(row, payload, shared)
     sector_metadata = {row.get('topic_code') or row.get('instrument_id'): row for row in payload.get('sectors', [])}
     quotes = {row['instrument_id']: row for row in payload.get('stocks', [])}
     for sector in anchor.get('sectors', []):

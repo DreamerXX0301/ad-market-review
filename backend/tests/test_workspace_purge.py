@@ -352,7 +352,8 @@ def test_old_batch_replay_and_sync_followup_never_recreate_purged_strategy(works
     assert error.value.status_code==422
     workspace_automation.configure(normal['strategy_id'],{'refresh_after_sync':True})
     called=[]
-    def execute_normal(sid,payload):
+    def execute_normal(sid,payload,*,followup):
+        assert followup.attempts==1
         called.append(sid)
         return {'run_id':'fixture-sync-run','matched_count':0,'unknown_count':0,'items':[]}
     monkeypatch.setattr(strategies,'run_strategy',execute_normal)

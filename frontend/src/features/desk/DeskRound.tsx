@@ -221,9 +221,11 @@ export function roundMatches(
 type RoundEvent = Detail["events"][number];
 function EventLine({
   event: e,
+  selected,
   names,
 }: {
   event: RoundEvent;
+  selected: Point;
   names: Detail["event_names"];
 }) {
   const a = e.evidence;
@@ -244,6 +246,7 @@ function EventLine({
         {e.instrument_id && (
           <RoundStock
             at={e.at}
+            selected={selected}
             id={e.instrument_id}
             name={names?.[e.instrument_id] || e.instrument_id}
           />
@@ -344,7 +347,12 @@ export function Events({
                 </div>
                 <div className="dr-event-group">
                   {group.map((e, i) => (
-                    <EventLine key={i} event={e} names={d.event_names} />
+                    <EventLine
+                      key={i}
+                      selected={d.point}
+                      event={e}
+                      names={d.event_names}
+                    />
                   ))}
                 </div>
               </li>
@@ -362,14 +370,26 @@ export function Events({
   );
 }
 
-function RoundStock({ at, id, name }: { at: Point; id: string; name: string }) {
+function RoundStock({
+  at,
+  selected,
+  id,
+  name,
+}: {
+  at: Point;
+  selected: Point;
+  id: string;
+  name: string;
+}) {
   const session = useContext(DeskSessionContext);
   if (
     at.slot !== "close" ||
     !session ||
     !replaySelection(at, id, session.dates)
   )
-    return <ReplayLink point={at} id={id} name={name} compact />;
+    return (
+      <ReplayLink point={at} selected={selected} id={id} name={name} compact />
+    );
   const day = at.date;
   return (
     <span className="desk-stock-entry">
@@ -392,14 +412,31 @@ function RoundStock({ at, id, name }: { at: Point; id: string; name: string }) {
         {name}
         <ArrowUpRight size={13} aria-hidden />
       </button>
-      <ReplayChartButton point={at} id={id} name={name} compact />
+      <ReplayChartButton
+        point={at}
+        selected={selected}
+        id={id}
+        name={name}
+        compact
+      />
     </span>
   );
 }
-function MemberName({ member: m }: { member: Detail["members"][number] }) {
+function MemberName({
+  member: m,
+  selected,
+}: {
+  selected: Point;
+  member: Detail["members"][number];
+}) {
   return (
     <div className="ml-round-name">
-      <RoundStock at={m.last_at} id={m.instrument_id} name={m.name} />
+      <RoundStock
+        selected={selected}
+        at={m.last_at}
+        id={m.instrument_id}
+        name={m.name}
+      />
       <br />
       <small className="mono muted">{m.instrument_id}</small>
       <small className="ml-entry-time muted">
@@ -519,7 +556,7 @@ export function People({
             }),
         }}
         cells={(m) => {
-          const stock = <MemberName member={m} />;
+          const stock = <MemberName member={m} selected={d.point} />;
           return links
             ? [
                 stock,
@@ -823,6 +860,7 @@ export function RoundFacts({
                     <b>{x.name}</b>
                     <ReplayChartButton
                       point={x.at}
+                      selected={point}
                       id={x.instrument_id}
                       name={x.name}
                       compact
@@ -855,7 +893,7 @@ export function RoundFacts({
               align={{ 0: "left", 1: "left", 2: "right", 3: "right" }}
               rowKey={(m) => m.instrument_id}
               cells={(m) => [
-                <MemberName member={m} />,
+                <MemberName member={m} selected={d.point} />,
                 label(m, d),
                 when(m.last_at),
                 <Change value={m.change_pct} />,

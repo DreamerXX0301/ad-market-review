@@ -14,6 +14,8 @@ import time
 import httpx
 
 from fastapi import HTTPException
+from app.services.queue_admission import foreground_pending
+from app.infrastructure import worker_timing
 from app.core import connect, digest, dumps, new_id, now_ms
 from app.services import task_service as tasks
 from app.services import core_observation as domain
@@ -207,7 +209,7 @@ def prepare_calendar(payload):
         if prior and prior['status'] in ('queued', 'running') and auth.get('date') == day:
             identifier = prior['job_id']
         else:
-            if connection.execute("SELECT 1 FROM job WHERE status IN ('queued','running') LIMIT 1").fetchone():
+            if foreground_pending(connection):
                 raise HTTPException(409, '唯一worker已有任务，空闲后再显式准备；不叠加慢日历任务')
             attempted = monitor._json(connection, CALENDAR_ATTEMPT_KEY, {})
             if attempted.get('date') == day and attempted.get('attempted') and not _calendar(connection, day, include_closed=True):
@@ -405,7 +407,7 @@ def _tick_calendar_automatic(observed, *, manual_mode=False):
             if not config['enabled'] or _selection_mode(config) != 'automatic_focus':
                 return None
         require_business_unlocked(connection)
-        if connection.execute("SELECT 1 FROM job WHERE status IN ('queued','running') LIMIT 1").fetchone():
+        if foreground_pending(connection):
             return None
         if _calendar(connection, day, include_closed=True):
             return None
@@ -621,7 +623,7 @@ def register_due_sample(observed, *, manual_mode):
                     (day, slot['key'])).fetchone():
                 return None
             if plan['include_hot']:
-                if connection.execute("SELECT 1 FROM job WHERE status IN ('queued','running') LIMIT 1").fetchone():
+                if foreground_pending(connection):
                     return None
                 require_business_unlocked(connection)
                 try:
@@ -634,7 +636,7 @@ def register_due_sample(observed, *, manual_mode):
     with connect() as connection:
         connection.execute('BEGIN IMMEDIATE')
         config = manual.switch(connection, 'sampling') if manual_mode else _config(connection)
-        if not config['enabled'] or connection.execute("SELECT 1 FROM job WHERE status IN ('queued','running') LIMIT 1").fetchone():
+        if not config['enabled'] or foreground_pending(connection):
             return None
         require_business_unlocked(connection)
         if connection.execute('SELECT 1 FROM core_observation_sample_batch WHERE trade_date=? AND slot_key=?', (day, slot['key'])).fetchone():
@@ -767,6 +769,21 @@ def claim_rejection(connection, job, *, at_ms):
     return None
 
 
+def _prior_samples(connection, symbols, day, slot, version):
+    """One backwards index walk per frozen symbol, including invalid prior states.
+
+    Do not load every preceding batch on each minute. A re-added symbol still
+    needs its *own* last high-water mark even after many missed slots.
+    """
+    rows = connection.execute('''SELECT ids.value AS instrument_id, (
+        SELECT s.state_json FROM core_observation_sample_batch b
+        CROSS JOIN core_observation_sample s ON s.batch_id=b.batch_id AND s.instrument_id=ids.value
+        WHERE b.trade_date=? AND b.slot_key<? AND b.sampling_version=?
+        ORDER BY b.slot_key DESC LIMIT 1) AS state_json FROM json_each(?) ids''',
+        (day, slot, version, dumps(symbols)))
+    return {row['instrument_id']: row['state_json'] for row in rows if row['state_json'] is not None}
+
+
 def execute_capture(job):
     params = json.loads(job['parameters_json'])
     if params.get('operation') != OPERATION or params.get('version') not in (VERSION, *manual.SAMPLE_VERSIONS):
@@ -790,6 +807,7 @@ def execute_capture(job):
         started = time.monotonic()
         from app.services.source_service import client
         frozen_symbols = [member['instrument_id'] for member in params['members']]
+        worker_timing.mark('before_capture')
         result = collect_quotes(frozen_symbols, day=params['date'],
             scheduled_at=datetime.fromtimestamp(params['scheduled_at_ms'] / 1000, CHINA),
             deadline_at=datetime.fromtimestamp(params['deadline_at_ms'] / 1000, CHINA),
@@ -797,15 +815,10 @@ def execute_capture(job):
         provider_elapsed_ms = round((time.monotonic() - started) * 1000)
         if result['request_count'] > 1:
             raise ValueError('核心验证超过单批来源请求预算')
+        worker_timing.mark('quotes_ready')
         states = []
         with connect() as connection:
-            prior = {}
-            rows = connection.execute('''SELECT s.instrument_id,s.state_json FROM core_observation_sample_batch b
-                JOIN core_observation_sample s USING(batch_id) JOIN json_each(?) ids ON ids.value=s.instrument_id
-                WHERE b.trade_date=? AND b.slot_key<? AND b.sampling_version=? ORDER BY b.slot_key''',
-                (dumps(frozen_symbols), params['date'], params['slot_key'], params['version']))
-            for row in rows:
-                prior[row['instrument_id']] = row['state_json']
+            prior = _prior_samples(connection, frozen_symbols, params['date'], params['slot_key'], params['version'])
             for symbol in frozen_symbols:
                 previous = prior.get(symbol)
                 quote = {**result['quotes_by_id'][symbol], 'source_id': 'fuyao'}
@@ -821,8 +834,10 @@ def execute_capture(job):
             'provider_elapsed_ms': provider_elapsed_ms, 'persistence_elapsed_ms': None}
         if len(dumps(result).encode()) > (1048576 if manual_mode else 524288):
             raise ValueError('核心采样证据超过有界存储容量，未保存部分原件')
+        worker_timing.mark('before_save')
         with connect() as connection:
             connection.execute('BEGIN IMMEDIATE')
+            worker_timing.mark('write_locked')
             _guard(connection, job, params, window=False)
             for symbol, quote, state in states:
                 connection.execute('''INSERT INTO core_observation_sample(sample_id,batch_id,instrument_id,
@@ -834,6 +849,7 @@ def execute_capture(job):
                 reason = manual.DAY_STOP
             connection.execute('''UPDATE core_observation_sample_batch SET status=?,capture_json=?,completed_at_ms=?,reason=? WHERE batch_id=?''',
                 (status, dumps(result), now_ms(), reason, batch_id))
+        worker_timing.mark('committed')
         label = '核心观察采样' if manual_mode else '核心验证采样'
         tasks.finish(job['job_id'], status, f'{label}已保存：{valid}/{len(states)}只', lease_owner=job.get('lease_owner'))
     except (tasks.TaskPaused, tasks.TaskCancelled):

@@ -36,6 +36,7 @@ import PolicyScope from "../strategies/PolicyScope";
 import LevelPruneFields, { levelPrunePayload } from "./LevelPruneFields";
 import type { LevelPruneValue } from "./LevelPruneFields";
 import TrackingFilters from "./TrackingFilters";
+import { passesRoundFilters, type RoundFilters } from "./roundFilters";
 import StrategyPicker from "./StrategyPicker";
 import { trackingPriceContext } from "./trackingPricePresentation";
 import { trackingBrowseRows } from "./trackingBrowseView";
@@ -572,6 +573,7 @@ function useStockTracking({
     [substate, setSubstate] = useState<TrackingSubstate>("normal"),
     [listMode, setListMode] = useState<"stocks" | "rounds">("stocks"),
     [triggered, setTriggered] = useState(false),
+    [roundFilters, setRoundFilters] = useState<RoundFilters>({}),
     [topicIds, setTopicIds] = useState<string[]>([]),
     [topicMatch, setTopicMatch] = useState<"any" | "all">("any"),
     [stockQuery, setStockQuery] = useState(""),
@@ -636,6 +638,7 @@ function useStockTracking({
   if (tab === "active")
     records = records.filter(
       (row) =>
+        passesRoundFilters(row, roundFilters) &&
         (uncertain
           ? !!row.level_unknown_reason
           : (row.tracking_substate || "normal") === substate) &&
@@ -684,7 +687,8 @@ function useStockTracking({
     stockQuery.trim() ||
     topicIds.length ||
     hotFilter.enabled ||
-    (tab === "active" && triggered),
+    (tab === "active" &&
+      (triggered || roundFilters.change || roundFilters.pending)),
   );
   function resetFilters() {
     eventPages.clear();
@@ -694,6 +698,7 @@ function useStockTracking({
     }
     setStrategyId("");
     setTriggered(false);
+    setRoundFilters({});
     setTopicIds([]);
     setTopicMatch("any");
     setStockQuery("");
@@ -706,11 +711,25 @@ function useStockTracking({
     </button>
   ) : undefined;
   const toast = useToast();
+  const reviewing = useRef(false);
   async function review() {
+    if (reviewing.current || busy) return;
+    const day = browseData?.business_date;
+    if (
+      !day ||
+      browseResult.loading ||
+      browseResult.error ||
+      projection.invalid
+    ) {
+      setError("请先刷新跟踪列表，确认当前行情日。");
+      return;
+    }
+    reviewing.current = true;
     setBusy("review");
     setError("");
     try {
-      const r = await post("/tracking-rounds/review", {
+      const r = await post<Row>("/tracking-rounds/review", {
+        expected_business_date: day,
         ...(strategyId ? { strategy_id: strategyId } : {}),
         request_key: requestKey(),
       });
@@ -719,9 +738,11 @@ function useStockTracking({
       );
       result.reload();
       eventsResult.reload();
+      return r;
     } catch (e: any) {
       setError(e.message);
     } finally {
+      reviewing.current = false;
       setBusy("");
     }
   }
@@ -809,6 +830,7 @@ function useStockTracking({
           strategyId,
           navigationStrategyId: navigationStrategyId || null,
           triggered,
+          roundFilters,
           topicIds,
           topicMatch,
           stockQuery,
@@ -866,6 +888,8 @@ function useStockTracking({
     setListMode,
     triggered,
     setTriggered,
+    roundFilters,
+    setRoundFilters,
     topicIds,
     setTopicIds,
     topicMatch,

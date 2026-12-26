@@ -68,7 +68,8 @@ def build_block(connection, day, expected):
     record = records.get('1430')
     if record and record['status'] in ('succeeded', 'partial'):
         try:
-            previous, previous_row = _read_snapshot(connection, record, day, '1430', published, include_row=True)
+            observed = datetime.fromisoformat(context['source_binding']['collected_end_at'])
+            previous, previous_row = _read_snapshot(connection, record, day, '1430', min(published, observed), include_row=True)
         except (ValueError, TypeError, KeyError, HTTPException):
             pass
     frame['board_changes'] = build_changes(frame, previous, current_row=frame_row(frame), previous_row=previous_row)
@@ -92,6 +93,19 @@ def build_block(connection, day, expected):
         'height': {key: frame['ladder'].get(key) for key in ('highest_board', 'height_state', 'first_board_count',
                                                           'multi_board_count', 'unknown_height_count')},
         'board_changes': _change_summary(frame['board_changes'], '', False)}
+    market = anchor.get('market_pulse') or anchor.get('market') or {}
+    breadth = market.get('breadth') or {}
+    counts = [breadth.get(k) for k in ('up', 'down', 'flat')]
+    valid, observed = breadth.get('valid'), breadth.get('observed')
+    if (all(type(n) is int and n >= 0 for n in [*counts, valid, observed])
+            and sum(counts) == valid <= observed):
+        data['breadth'] = {k: breadth[k] for k in ('up', 'down', 'flat', 'valid', 'observed')}
+        data['breadth']['unknown'] = observed - valid
+    turnover = market.get('turnover') or {}
+    if (briefs._number(turnover.get('amount')) is not None and turnover['amount'] >= 0
+            and type(turnover.get('valid')) is int and turnover['valid'] > 0):
+        data['turnover'] = {'amount': turnover['amount'], 'valid': turnover['valid']}
+        data['units']['amount'] = 'CNY'
     while len(dumps(data).encode()) > briefs.MAX_BRIEF_DATA_BYTES:
         if _omit_sample(data):
             continue

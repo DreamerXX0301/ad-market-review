@@ -67,10 +67,6 @@
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
-.line-alert-notice-trigger > .line-alert-notice-badge.is-daily {
-  background: #285eb3;
-  color: #fff;
-}
 .line-alert-notice-popover {
   position: absolute;
   display: flex;

@@ -21,10 +21,12 @@ import { Modal } from "../../components/UI";
 import CopyStockCode from "../../components/CopyStockCode";
 import type { AppShellProps, navigation } from "../../components/AppShell";
 import {
+  instrumentSearchDelay,
   rememberRecentStock,
   loadRecentStocks,
   clearRecentStocks,
 } from "../../components/searchPresentation";
+import { hosted } from "../../lib/deployment";
 import { list, useApi, type Row } from "../../lib/api";
 import {
   deskPanels,
@@ -48,6 +50,7 @@ import {
   type Command,
   type SearchType,
 } from "./DeskSearchModel";
+import { workspaceDestination } from "../core-observation/pulse/routes";
 import "./DeskSearch.css";
 
 type Props = Pick<AppShellProps, "onStock" | "onSector" | "onNavigate"> & {
@@ -103,7 +106,34 @@ function deskCommands({
       else window.location.hash = hash;
     },
   }));
-  return [...pages, ...panels, ...strategy];
+  const views = [
+    ["main", "主线追踪", "观察", "核心观察 · 今日主线与个股梯队"],
+    [
+      "hand",
+      "观察名单",
+      "观察",
+      "核心观察 · 手动观察、当日名单、自动热点和分组",
+    ],
+    ["rotation", "热点轮动", "行情", "行业与概念排行 · 板块轮动和成交占比"],
+    ["replay", "大盘回顾", "复盘台", "盘面总览 · 指数、市场情绪与题材回放"],
+    ["crowd", "弱市抱团", "观察", "主线追踪 · 题材抱团、分歧核心与独立抱团"],
+    ["cases", "历史推演", "观察", "主线追踪 · 案例推演和历史判断"],
+  ] as const;
+  const observation = views.map(([page, label, group, hint]) => ({
+    id: "observation-" + page,
+    label,
+    group,
+    hint,
+    icon: ChartNoAxesCombined,
+    choose: () => {
+      window.location.hash = workspaceDestination(
+        page,
+        window.location.hash,
+        date,
+      );
+    },
+  }));
+  return [...pages, ...panels, ...observation, ...strategy];
 }
 
 export default function DeskSearch({
@@ -195,7 +225,10 @@ export default function DeskSearch({
   }, []);
   useEffect(() => {
     if (!lookup || term === text) return;
-    const token = setTimeout(() => setTerm(text), 180);
+    const token = setTimeout(
+      () => setTerm(text),
+      instrumentSearchDelay(text, hosted, 180),
+    );
     return () => clearTimeout(token);
   }, [lookup, term, text]);
 

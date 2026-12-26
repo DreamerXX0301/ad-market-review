@@ -281,12 +281,17 @@ def test_unregistered_source_labels_preserved_but_local_exclusion_not_reintroduc
     monkeypatch.setattr(market, 'topics', lambda: deepcopy(source))
     before = stock_memberships.current_memberships(market, ['600001.SH'], expected_day=market.entry, include_unregistered_provider=True)
     assert any(item['topic_id'] == 'source-a' for item in before['memberships']['600001.SH'])
+    assert not stock_memberships.stock_membership_fields(market, '600001.SH')['current_topics']
+    detail = stock_memberships.stock_membership_fields(market, '600001.SH', include_unregistered_provider=True)
+    assert detail['current_topics'][0]['source_observed_date'] == market.entry
     assert client.post('/api/v1/topics/initialize', json={}).status_code == 200
     definitions = client.get('/api/v1/topics').json()['items']
     selected = next(item for item in definitions if item['name'] == '来源概念')
     assert client.post('/api/v1/topics/'+selected['topic_id']+'/members', json={'instrument_id': '600001.SH', 'action': 'exclude'}).status_code == 200
     after = stock_memberships.current_memberships(market, ['600001.SH'], expected_day=market.entry, include_unregistered_provider=True)
     assert not any(item['name'] == '来源概念' for item in after['memberships']['600001.SH'])
+    detail = stock_memberships.stock_membership_fields(market, '600001.SH', include_unregistered_provider=True)
+    assert not any(item['name'] == '来源概念' for item in detail['current_topics'])
 
 
 def test_membership_factory_uses_only_readonly_connection_not_api_initialization(personal, monkeypatch):

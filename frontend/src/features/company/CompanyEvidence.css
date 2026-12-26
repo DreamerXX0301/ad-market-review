@@ -1,0 +1,508 @@
+/* Financial sign and evidence risk are separate cues, in both themes. */
+:is(.company-trigger, .company-panel) [data-tone="profit"] {
+  color: var(--red);
+}
+:is(.company-trigger, .company-panel) [data-tone="loss"] {
+  color: var(--green);
+}
+:is(.company-trigger, .company-panel)
+  :is([data-tone="risk"], [data-tone="caution"], [data-tone="highlight"]) {
+  color: var(--amber);
+}
+:is(.company-trigger, .company-panel) [data-tone="record"] {
+  color: var(--blue);
+}
+:root button.company-trigger,
+:root[data-layout="desk"] .ui-view button.company-trigger {
+  display: inline-flex;
+  justify-content: center;
+  align-items: center;
+  align-self: center;
+  flex: none;
+  gap: 5px;
+  height: 30px;
+  min-height: 0;
+  white-space: nowrap;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  color: var(--muted);
+  background: transparent;
+  font-size: 12px;
+  line-height: 1.25;
+  font-weight: 600;
+  vertical-align: middle;
+  font-variant-numeric: tabular-nums;
+}
+.company-short,
+.company-extra,
+.company-mark {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 7px;
+  border-radius: 5px;
+  white-space: nowrap;
+  background: color-mix(in srgb, currentColor 10%, transparent);
+}
+.company-mark {
+  line-height: 1.35;
+  font-size: 12px;
+  font-weight: 620;
+}
+.company-extra {
+  padding-inline: 5px;
+}
+.company-when {
+  font-weight: 450;
+  font-size: 11px;
+  margin-left: 2px;
+}
+.company-trigger:hover .company-short,
+.company-trigger:hover .company-extra {
+  background: color-mix(in srgb, currentColor 17%, transparent);
+}
+.company-trigger:hover .company-next {
+  color: var(--text);
+}
+.company-trigger:focus-visible {
+  outline: 2px solid var(--blue);
+  outline-offset: 2px;
+}
+.company-watch-links {
+  display: flex;
+  gap: 4px 6px;
+  flex-wrap: wrap;
+  align-items: center;
+}
+.company-watch-links:empty {
+  display: none;
+}
+:root[data-layout="desk"] .ui-view td button.company-trigger[data-compact] {
+  height: 23px;
+  font-size: 11px;
+  align-self: start;
+  gap: 2px;
+}
+.company-trigger[data-compact] .company-short {
+  padding: 3px 5px;
+}
+.company-trigger[data-compact]
+  :is(.company-when, .company-next, .company-extra span),
+.entry-header-identity:has(.entry-header-period)
+  :is(.company-extra span, .company-next, .company-when) {
+  display: none;
+}
+.company-trigger[data-compact] .company-extra {
+  padding-inline: 2px;
+  background: transparent;
+}
+/* Reserve the same space before and after the asynchronous receipt. */
+@media (min-width: 701px) {
+  [data-desk-frame="stock"] .entry-header-identity:has(.company-trigger) {
+    flex-wrap: nowrap;
+    max-width: none;
+  }
+  :root
+    [data-desk-frame="stock"]
+    .entry-header-identity
+    button.company-trigger {
+    width: 174px;
+    justify-content: flex-start;
+  }
+  .entry-header-identity .company-extra ~ :is(.company-when, .company-next) {
+    display: none;
+  }
+}
+@media (min-width: 701px) and (max-width: 1299px) {
+  :root
+    [data-desk-frame="stock"]
+    .entry-header-identity
+    button.company-trigger {
+    width: 105px;
+    font-size: 11px;
+  }
+  [data-desk-frame="stock"] .entry-header-identity .company-short {
+    padding-inline: 4px;
+  }
+}
+@media (max-width: 1299px) {
+  .entry-header-identity
+    .company-trigger
+    :is(.company-extra span, .company-next, .company-when) {
+    display: none;
+  }
+  .entry-header-identity .company-extra {
+    padding-inline: 2px;
+    background: transparent;
+  }
+  :root .entry-header-identity button.company-trigger {
+    gap: 2px;
+    font-size: 11px;
+  }
+}
+@media (max-width: 700px) {
+  .entry-page-bar .entry-header-identity:has(.company-trigger) {
+    flex-direction: row;
+    align-items: center;
+    gap: 4px 8px;
+  }
+  :root[data-layout="desk"]
+    [data-desk-frame="stock"]
+    .entry-page-bar
+    > .entry-header-identity:has(.company-trigger) {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+    grid-template-areas: "back name" "back evidence";
+    gap: 1px 4px;
+    align-items: center;
+  }
+  .entry-header-identity:has(.company-trigger) .desk-chart-back {
+    grid-area: back;
+  }
+  .entry-header-identity:has(.company-trigger) > strong {
+    grid-area: name;
+  }
+  [data-desk-frame="stock"] .entry-header-identity button.company-trigger {
+    grid-area: evidence;
+    justify-self: start;
+    font-size: 10.5px;
+    padding: 2px 4px;
+    gap: 0;
+    line-height: 1.3;
+  }
+  :root[data-layout="desk"]
+    [data-desk-frame="stock"]
+    .entry-page-bar
+    .entry-header-identity
+    button.company-trigger {
+    height: 22px;
+    width: 90px;
+    font-size: 10.5px;
+    gap: 2px;
+    padding: 0;
+    justify-content: flex-start;
+  }
+  .entry-header-identity .company-short {
+    padding: 3px 4px;
+  }
+  .entry-header-identity .company-extra {
+    padding: 0;
+  }
+}
+.modal-backdrop:has(> .modal > .company-panel) {
+  z-index: 1450;
+}
+.modal:has(> .company-panel) {
+  width: min(548px, 100%);
+  max-height: min(92dvh, 840px);
+}
+.modal-body.company-panel {
+  padding: 18px 22px;
+  gap: 14px;
+  color: var(--subtle);
+  font-size: 13px;
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+  overscroll-behavior: contain;
+  font-variant-numeric: tabular-nums;
+}
+.company-panel > * {
+  flex: none;
+}
+.company-panel p,
+.company-panel h3 {
+  margin: 0;
+}
+.company-check,
+.company-section-head,
+.company-summary,
+.company-risk {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.company-check,
+.company-section-head {
+  justify-content: space-between;
+}
+.company-check {
+  padding: 12px;
+  border-radius: 10px;
+  background: var(--surface2);
+  gap: 10px;
+}
+.company-check > div {
+  flex: 1 1 260px;
+}
+.company-check .btn {
+  font-size: 13px;
+  white-space: nowrap;
+  gap: 5px;
+}
+.company-check .btn:enabled {
+  color: #191d1e;
+  background: var(--sun, #ffcb36);
+  border-color: transparent;
+}
+.company-check .btn:enabled:hover {
+  background: var(--sun-hover, #ffbd18);
+}
+.company-check b,
+.company-section-head h3 {
+  color: var(--text);
+}
+.company-basis,
+.company-section {
+  display: grid;
+  gap: 7px;
+  min-width: 0;
+}
+.company-basis .segmented {
+  width: fit-content;
+}
+.company-section,
+.company-rules {
+  padding-top: 12px;
+  border-top: 1px solid var(--border);
+}
+.company-section-head h3 {
+  font-size: 15px;
+  font-weight: 650;
+}
+.company-source,
+.company-basis,
+.company-check p,
+.company-section-head > :is(a, span) {
+  font-size: 12px;
+  color: var(--muted);
+}
+.company-panel a {
+  color: var(--blue);
+}
+.company-panel a svg {
+  display: inline;
+  vertical-align: -2px;
+}
+.company-panel .company-risk {
+  flex-wrap: nowrap;
+  color: var(--muted);
+  margin-top: -7px;
+  font-size: 12px;
+}
+
+.company-wait {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 7px;
+  color: var(--text);
+  padding: 10px 0;
+}
+.company-wait svg {
+  color: var(--amber);
+}
+.company-wait span {
+  color: var(--muted);
+  font-size: 12px;
+}
+.company-highlight {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px 16px;
+  justify-content: space-between;
+}
+.company-highlight > div:first-child {
+  display: grid;
+  gap: 2px;
+  color: var(--muted);
+  font-size: 12px;
+}
+.company-highlight strong {
+  color: var(--text);
+  font-size: 24px;
+  line-height: 1.3;
+  font-weight: 660;
+  letter-spacing: -0.025em;
+}
+.company-years {
+  flex: 1 1 144px;
+  max-width: 224px;
+  display: flex;
+  padding-top: 3px;
+}
+.company-years > div {
+  display: grid;
+  flex: 1;
+  gap: 3px;
+  text-align: center;
+  font-size: 11px;
+  color: var(--muted);
+}
+.company-years span {
+  position: relative;
+  height: 36px;
+}
+.company-years i,
+.company-years b {
+  position: absolute;
+  left: 0;
+  width: 100%;
+  height: 1px;
+  background: var(--border);
+}
+.company-years b {
+  background: currentColor;
+  border-radius: 2px 2px 0 0;
+  width: 44%;
+  left: 28%;
+  opacity: 0.78;
+}
+.company-years b:not([data-tone="flat"]) {
+  min-height: 1px;
+}
+.company-years b[data-tone="loss"] {
+  border-radius: 0 0 2px 2px;
+}
+.company-years :last-child b {
+  opacity: 1;
+}
+.company-years em {
+  font-style: normal;
+  line-height: 36px;
+}
+.company-years small {
+  font-size: 10px;
+  line-height: 1.35;
+}
+.company-coverage {
+  font-size: 12px;
+  color: var(--muted);
+}
+.company-coverage summary {
+  cursor: pointer;
+}
+.company-coverage div {
+  margin-top: 6px;
+}
+.company-panel table {
+  width: 100%;
+  border-collapse: collapse;
+  border-spacing: 0;
+  font-size: 12px;
+}
+.company-panel :is(td, th) {
+  text-align: right;
+  padding: 6px 4px;
+  font-weight: 500;
+  border-bottom: 1px solid var(--border);
+  white-space: normal;
+}
+.company-panel thead th {
+  color: var(--muted);
+  background: var(--surface2);
+}
+.company-panel table.company-annual :is(th, td) {
+  position: static;
+  background: transparent;
+  box-shadow: none;
+  line-height: 1.5;
+}
+.company-panel .company-annual th:first-child {
+  text-align: left;
+}
+.company-panel .company-profit {
+  color: var(--text);
+  font-weight: 630;
+}
+:root
+  .modal-body.company-panel
+  .company-annual
+  td.company-profit[data-tone="loss"] {
+  color: var(--green);
+}
+:root
+  .modal-body.company-panel
+  .company-annual
+  td.company-profit[data-tone="profit"] {
+  color: var(--red);
+}
+:root
+  .modal-body.company-panel
+  .company-annual
+  tbody
+  tr:last-child
+  > :is(td, th) {
+  border-bottom: 0;
+}
+.company-panel td small {
+  display: block;
+  font-size: 11px;
+  color: var(--muted);
+}
+.company-panel ul {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.company-panel li + li {
+  margin-top: 9px;
+}
+.company-rules summary {
+  cursor: pointer;
+  color: var(--text);
+}
+.company-rules p {
+  margin-top: 7px;
+  color: var(--muted);
+}
+.company-research {
+  align-self: flex-start;
+}
+@media (max-width: 500px) {
+  .modal-backdrop:has(> .modal > .company-panel) {
+    padding: 8px;
+  }
+  .modal-body.company-panel {
+    padding: 12px;
+  }
+  .company-panel :is(th, td) {
+    padding-inline: 2px;
+    font-size: 11px;
+  }
+  .company-highlight strong {
+    font-size: 20px;
+  }
+  .company-highlight {
+    column-gap: 10px;
+  }
+  .company-years {
+    flex-basis: 128px;
+  }
+  .company-check .btn {
+    width: 100%;
+  }
+}
+@media (max-width: 360px) {
+  .company-highlight strong {
+    font-size: 18px;
+  }
+  .company-years {
+    flex-basis: 116px;
+  }
+  .company-years small {
+    font-size: 9px;
+  }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .company-spin {
+    animation: company-loading 1.2s linear infinite;
+  }
+}
+@keyframes company-loading {
+  to {
+    transform: rotate(360deg);
+  }
+}

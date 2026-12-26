@@ -100,6 +100,7 @@ const {
   firstGainersReadPath,
   prefetchHistoricalReads,
   prefetchMarketReads,
+  prepareDeskHome,
 } = await import(encode(source));
 ApiPageActivity.value = true;
 function render() {
@@ -529,6 +530,13 @@ render();
 await answer(requests.at(-1), nowProof);
 assert.equal(requests.length, beforeLatestMonitor + 1, "matching latest-monitoring scope consumes the current-day warm body");
 assert.equal(render().data.monitor_scope, "latest");
+const beforeAbnormal = requests.length;
+notifyReadChanges([{ scope: "abnormal_review" }]);
+render();
+assert.equal(requests.length, beforeAbnormal + 1, "a finished worker review refreshes an open monitoring page");
+assert.equal(requests.at(-1).url, "/api/v1" + monitorToday);
+await answer(requests.at(-1), { monitor_scope: "latest", abnormal_review: { revision: "new" } });
+assert.equal(render().data.abnormal_review.revision, "new");
 
 const nodePath = `/market/ladder/nodes?date=${today}&as_of=${today}`;
 const beforeNodeWarm = requests.length;
@@ -694,6 +702,80 @@ assert.equal(render().loading, true);
 await answer(resumed, { as_of: "2026-10-22" });
 assert.equal(render().data.as_of, "2026-10-22");
 assert.equal(render().loading, false);
+// A clock or worker-state transition updates today's status and briefs.
+// Historical reads, timeline pages, sector prices and calendar are independent.
+for (const [target, refresh] of [
+  [newsToday, true],
+  ["/market/news-events/status?date=" + today, true],
+  ["/market/news-events/status?date=" + recentDay, false],
+  ["/market/news-events?date=" + recentDay, false],
+  ["/market/news-events/timeline?date=" + today, false],
+  ["/market/news-events/sectors?date=" + today, false],
+  ["/market/news-events/calendar?date=" + today + "&days=7", false],
+]) {
+  path = target;
+  render();
+  await answer(requests.at(-1), { collection_state: "unknown" });
+  const before = requests.length;
+  notifyReadChanges([{ scope: "news_status", date: today }]);
+  render();
+  assert.equal(requests.length, before + Number(refresh), target);
+  if (refresh) {
+    await answer(requests.at(-1), { collection_state: "enabled" });
+    assert.equal(render().data.collection_state, "enabled");
+  }
+}
+globalThis.document = {hidden:false};
+const dayHome = "2026-10-27";
+const publication = (id) => proof(id,{[dayHome]:{node_topics:null,prior_node_topics:null,close_frame:"frozen"}});
+const warmHome = async () => {
+  const call = prepareDeskHome(dayHome,"snapshot-1","close-id",new AbortController().signal);
+  assert.match(requests.at(-1).url,/tasks\/activity/);
+  await answer(requests.at(-1), publication("current"));
+  const stage = requests.slice(-3);
+  for (const req of stage) {
+    const review = req.url.includes("mainline/review");
+    const summary = req.url.includes("desk/summary");
+    await answer(req, {
+      date:dayHome,snapshot_id:review ? "close-id":"snapshot-1",
+      version:review?"mainline-review-v1":summary?"market-desk-summary-v1":"market-desk-v1",
+      instrument_id:"000001.SH",period:"D",review_snapshot_id:"close-id",
+      point:{date:dayHome,snapshot_id:"close-id"},slot:"close",view:"desk"
+    });
+  }
+  await call;
+  return stage.map(r=>r.url.replace("/api/v1",""));
+};
+path = "/market/sectors?date=" + dayHome + "&limit=1000";
+render();
+const visibleRequest = requests.at(-1);
+assert.equal(visibleRequest.url, "/api/v1" + path);
+const beforeBusyHome = requests.length;
+await prepareDeskHome(dayHome, "snapshot-1", "close-id", new AbortController().signal);
+assert.equal(requests.length, beforeBusyHome, "visible data takes priority over idle home preparation");
+await answer(visibleRequest, { date: dayHome });
+const home = await warmHome();
+path = home[0];
+const beforeHome = requests.length;
+render();
+assert.equal(render().data, null);
+assert.match(requests.at(-1).url, /tasks\/activity/);
+await answer(requests.at(-1), publication("current"));
+assert.equal(render().data.period, "D");
+assert.equal(requests.length, beforeHome + 1);
+path = home[1];
+render();
+await answer(requests.at(-1), publication("switched"));
+assert.equal(render().data, null,"a different market revision cannot consume the speculative read");
+assert.equal(requests.at(-1).url,"/api/v1"+home[1]);
+await answer(requests.at(-1), {date:dayHome,snapshot_id:"snapshot-2"});
+assert.equal(render().data.snapshot_id,"snapshot-2");
+notifyReadChanges([{scope:"close_frame",date:dayHome}]);
+path=home[2];
+render();
+assert.equal(requests.at(-1).url,"/api/v1"+home[2]);
+await answer(requests.at(-1), {date:dayHome,slot:"close",snapshot_id:"close-id"});
+delete globalThis.document;
 effects.forEach((effect) => effect?.cleanup?.());
 delete globalThis.__pageHooks;
 delete globalThis.window;

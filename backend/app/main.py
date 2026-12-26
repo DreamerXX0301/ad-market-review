@@ -1,5 +1,6 @@
 """Application assembly; imports never launch data synchronization or workers."""
 from contextlib import asynccontextmanager
+import asyncio
 from urllib.parse import urlparse
 from fastapi import FastAPI,Request
 from fastapi.responses import FileResponse,JSONResponse
@@ -8,13 +9,15 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.gzip import GZipMiddleware
 from app.core import APP_NAME,APP_ID,APP_VERSION,PROJECT_ROOT,ensure_ready
 from app.routers import platform,workspace,backtests,watchlist,chart_annotations,market_mainlines,market_sentiment_snapshots,dragon_tiger,noon,auction,automatic_tasks
-from app.routers import intraday, news_events, zodiac
+from app.routers import intraday, news_events, zodiac, fuyao_review, stock_popularity
 from app.routers import ai
 from app.routers import ai_events
+from app.routers import company_evidence
 from app.routers import automatic_price_alerts, intraday_monitor, core_observation
 from app.services.supplement_access import SupplementWriteMiddleware
 from app.services.increment_access import IncrementWorkbenchMiddleware
 from app.services.ai_attachments import AIRequestSizeMiddleware
+from app.services.ai_credential_cleanup import maintain_revisions
 from app.startup_warmup import warmup_read_dependencies
 from app.hosted import hosted_site, public_index, restricted
 
@@ -22,7 +25,13 @@ from app.hosted import hosted_site, public_index, restricted
 async def lifespan(app):
     ensure_ready()
     warmup_read_dependencies()
-    yield
+    stopping = asyncio.Event()
+    cleanup = asyncio.create_task(maintain_revisions(stopping))
+    try:
+        yield
+    finally:
+        stopping.set()
+        await cleanup
 
 app=FastAPI(title=f'{APP_NAME} · A股研究工作台',version=APP_VERSION,lifespan=lifespan)
 app.state.hosted = hosted_site()
@@ -37,10 +46,13 @@ app.include_router(dragon_tiger.router)
 app.include_router(noon.router)
 app.include_router(intraday.router)
 app.include_router(news_events.router)
+app.include_router(fuyao_review.router)
+app.include_router(stock_popularity.router)
 app.include_router(auction.router)
 app.include_router(automatic_tasks.router)
 app.include_router(ai.router)
 app.include_router(ai_events.router)
+app.include_router(company_evidence.router)
 app.include_router(platform.router)
 app.include_router(workspace.router)
 app.include_router(backtests.router)

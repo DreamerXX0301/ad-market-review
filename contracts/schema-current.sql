@@ -62,6 +62,7 @@
 -- 059_workbench_read_indexes.sql sha256=e4bbe9b6b2f5549a2a5b62dff10e8bacdb7d538d5849324a9e8632f9879a2604
 -- 060_core_observation_cadence.sql sha256=84c43c7eb629574d008cbbc713c4e4daa4cf0ef5be03540d8742a4d0060abc43
 -- 061_manual_pin_owner.sql sha256=63b38b116b763c908b51ccdc7f2e8e253d41c656a4648fe00a34a656c995b253
+-- 062_news_timeline.sql sha256=daa644499022cc6cfccee4ca72efd88030d6c19399f6eca68cf218c1bde1e345
 PRAGMA foreign_keys=ON;
 PRAGMA recursive_triggers=ON;
 BEGIN IMMEDIATE;
@@ -912,6 +913,31 @@ CREATE TABLE market_news_calendar_archive (
         OR (coverage_start IS NOT NULL AND coverage_end IS NOT NULL AND coverage_start<=coverage_end))
 ) STRICT;
 
+CREATE TABLE market_news_check (
+    check_id INTEGER PRIMARY KEY AUTOINCREMENT,
+    revision INTEGER NOT NULL CHECK(revision>=0),
+    kind TEXT NOT NULL CHECK(kind IN ('live','repair')),
+    attempted_at INTEGER NOT NULL,
+    tracking_start INTEGER NOT NULL,
+    target_start INTEGER NOT NULL,
+    start_at INTEGER NOT NULL,
+    end_at INTEGER NOT NULL,
+    verified_from INTEGER,
+    recovery_id TEXT,
+    recovery_start INTEGER,
+    recovery_end INTEGER,
+    page_count INTEGER NOT NULL CHECK(page_count BETWEEN 0 AND 20),
+    state TEXT NOT NULL CHECK(state IN ('reserved','complete','partial','unavailable','interrupted')),
+    finished_at INTEGER,
+    reason TEXT,
+    CHECK(start_at<=target_start AND target_start<end_at AND end_at<=attempted_at),
+    CHECK(verified_from IS NULL OR (state IN ('complete','partial') AND verified_from>=start_at AND verified_from<end_at)),
+    CHECK((state='reserved')=(finished_at IS NULL)),
+    CHECK((recovery_id IS NULL AND recovery_start IS NULL AND recovery_end IS NULL)
+        OR (recovery_id IS NOT NULL AND recovery_start IS NOT NULL AND recovery_end IS NOT NULL
+            AND recovery_start<recovery_end))
+) STRICT;
+
 CREATE TABLE market_news_snapshot (
     trade_date TEXT NOT NULL CHECK(date(trade_date, '+0 days') IS trade_date),
     stage TEXT NOT NULL CHECK(stage IN ('auction','noon','after_close')),
@@ -928,6 +954,20 @@ CREATE TABLE market_news_snapshot (
         OR (window_group IS NOT NULL AND group_cutoff_at IS NOT NULL AND window_start_at IS NOT NULL
             AND window_start_at<group_cutoff_at AND group_cutoff_at<=cutoff_at)),
     PRIMARY KEY (trade_date, stage)
+) STRICT;
+
+CREATE TABLE market_news_version (
+    version_id INTEGER PRIMARY KEY AUTOINCREMENT,
+    check_id INTEGER NOT NULL REFERENCES market_news_check(check_id) ON DELETE CASCADE,
+    source TEXT NOT NULL,
+    source_id TEXT NOT NULL,
+    published_at INTEGER NOT NULL,
+    archived_at TEXT NOT NULL,
+    recovery_id TEXT,
+    payload_json TEXT NOT NULL CHECK(json_valid(payload_json) AND json_type(payload_json)='object'
+        AND length(CAST(payload_json AS BLOB))<=65536),
+    content_sha256 TEXT NOT NULL CHECK(length(content_sha256)=64 AND content_sha256 NOT GLOB '*[^0-9a-f]*'),
+    UNIQUE(check_id,source,source_id)
 ) STRICT;
 
 CREATE TABLE market_node_topic_override (
@@ -1731,7 +1771,17 @@ CREATE INDEX mainline_by_date_known ON market_mainline_revision(trade_date,recor
 
 CREATE INDEX manual_pin_owner ON retention_pin(owner_id) WHERE owner_kind='manual';
 
+CREATE INDEX market_news_check_recovery ON market_news_check(recovery_id,check_id);
+
+CREATE INDEX market_news_check_time ON market_news_check(attempted_at DESC);
+
 CREATE INDEX market_news_snapshot_cutoff ON market_news_snapshot(cutoff_at DESC);
+
+CREATE INDEX market_news_version_id ON market_news_version(source,source_id,version_id DESC);
+
+CREATE INDEX market_news_version_publish ON market_news_version(published_at DESC);
+
+CREATE INDEX market_news_version_recovery ON market_news_version(recovery_id,check_id);
 
 CREATE INDEX noon_close_by_date ON market_noon_close_review(trade_date DESC,revision DESC);
 
@@ -2195,6 +2245,9 @@ BEGIN SELECT RAISE(ABORT, '事件日历来源版本不可修改'); END;
 
 CREATE TRIGGER market_news_snapshot_no_update BEFORE UPDATE ON market_news_snapshot
 BEGIN SELECT RAISE(ABORT, '新闻快照归档后不可修改'); END;
+
+CREATE TRIGGER market_news_version_no_update BEFORE UPDATE ON market_news_version
+BEGIN SELECT RAISE(ABORT, '快讯修订留存后不可修改'); END;
 
 CREATE TRIGGER no_snapshot_id_replace BEFORE INSERT ON dataset_snapshot WHEN EXISTS(SELECT 1 FROM dataset_snapshot WHERE snapshot_id=NEW.snapshot_id) BEGIN SELECT RAISE(ABORT,'snapshot ID already exists; no replace'); END;
 

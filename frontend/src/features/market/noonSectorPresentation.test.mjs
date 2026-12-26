@@ -1,3 +1,4 @@
+import { fileURLToPath } from "node:url";
 import assert from "node:assert/strict";
 import fs from "node:fs/promises";
 import ts from "typescript";
@@ -75,11 +76,11 @@ const { createElement } = await import("react");
 const { renderToStaticMarkup } = await import("react-dom/server");
 const bundle = await build({
   configFile: false,
-  root: new URL("../../../", import.meta.url).pathname,
+  root: fileURLToPath(new URL("../../../", import.meta.url)),
   logLevel: "silent",
   build: {
     write: false,
-    ssr: new URL("./NoonSectorDialog.tsx", import.meta.url).pathname,
+    ssr: fileURLToPath(new URL("./NoonSectorDialog.tsx", import.meta.url)),
     minify: false,
   },
 });

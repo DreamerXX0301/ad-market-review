@@ -33,9 +33,39 @@ def day(value):
     except (ValueError,TypeError,OverflowError,OSError):return None
 
 
+class AnnouncementDataError(ProviderError):
+    """Only this security's identity or announcement page was unusable."""
+
+
+def announcement_rows(body, *, first_page):
+    """Validate a CNInfo page without changing the source payload used as evidence."""
+    total = body.get('totalAnnouncement')
+    rows = body.get('announcements')
+    if (type(total) is not int or total < 0 or body.get('success', True) is not True
+            or body.get('error') or body.get('errorCode') not in (None, 0, '0')
+            or body.get('code') not in (None, 0, '0', 200, '200')):
+        raise ProviderError('巨潮公告分页结构未通过核验')
+    if total == 0:
+        # CNInfo can return an explicit null, but a missing array alone is not
+        # evidence of an empty search. Older pages with [] remain supported.
+        empty = (first_page and 'announcements' in body and (rows is None or rows == [])
+                 and (rows is not None or ('totalRecordNum' in body and 'hasMore' in body))
+                 and body.get('hasMore', False) is False
+                 and all(type(body.get(k, 0)) is int and body.get(k, 0) == 0
+                         for k in ('totalRecordNum', 'totalpages'))
+                 and not body.get('classifiedAnnouncements'))
+        if empty:
+            return []
+        raise AnnouncementDataError('巨潮公告空页缺少一致的零条回执')
+    if (not isinstance(rows, list) or not rows or len(rows) > total
+            or any(not isinstance(row, dict) for row in rows)):
+        raise AnnouncementDataError('巨潮公告列表与声明总数不符')
+    return rows
+
+
 class ResearchPublicClient:
-    def __init__(self,transport=None,sleep=time.sleep,*,budget=None):
-        self.transport=transport;self.sleep=sleep;self.budget=budget
+    def __init__(self,transport=None,sleep=time.sleep,*,budget=None,retry=True):
+        self.transport=transport;self.sleep=sleep;self.budget=budget;self.retry=retry
 
     def request(self,host,path,*,params=None,data=None):
         if host not in BASES or not path.startswith('/') or '://' in path:raise ProviderError('研究公开来源路径不受支持')
@@ -64,6 +94,7 @@ class ResearchPublicClient:
                 return result
             except ProviderError:raise
             except (httpx.HTTPError,ValueError):
+                if not self.retry:raise ProviderError('公开研究来源连接或格式异常，未重试') from None
                 if attempt:self.sleep(0);raise ProviderError('公开研究来源连接或格式异常，已有限重试') from None
                 self.sleep(.25)
 
@@ -72,7 +103,7 @@ class ResearchPublicClient:
         code=symbol[:6]
         mapping=self.request('cninfo','/new/data/szse_stock.json')
         matches={row.get('orgId') for row in mapping.get('stockList',[]) if row.get('code')==code}
-        if len(matches)!=1 or None in matches:raise ProviderError('巨潮证券身份未唯一匹配，未按名称猜测公告')
+        if len(matches)!=1 or None in matches:raise AnnouncementDataError('巨潮证券身份未唯一匹配，未按名称猜测公告')
         org=next(iter(matches));records=[];raw=[];seen=set();declared=None;warnings=[]
         for page in range(1,max_pages+1):
             payload={'pageNum':str(page),'pageSize':'30','column':'szse','tabName':'fulltext','plate':'','stock':code+','+org,'searchkey':'','secid':'','category':'','trade':'','seDate':start+'~'+end,'sortName':'','sortType':'','isHLtitle':'false'}
@@ -81,8 +112,8 @@ class ResearchPublicClient:
                 if not raw:raise
                 warnings.append('后续公告分页未取得：'+str(error));break
             raw.append(body)
-            total=body.get('totalAnnouncement');items=body.get('announcements')
-            if isinstance(total,bool) or not isinstance(total,int) or total<0 or not isinstance(items,list):raise ProviderError('巨潮公告分页结构未通过核验')
+            items=announcement_rows(body,first_page=page==1)
+            total=body['totalAnnouncement']
             if declared is not None and total!=declared:raise ProviderError('巨潮公告分页总量变化，不能声明完整一年')
             declared=total
             for row in items:
@@ -95,7 +126,6 @@ class ResearchPublicClient:
                 adjunct=row.get('adjunctUrl');pdf='https://static.cninfo.com.cn/'+adjunct.lstrip('/') if isinstance(adjunct,str) and not adjunct.startswith(('http:', 'https:', '//')) and '..' not in adjunct and adjunct.lower().endswith('.pdf') else None
                 records.append({'announcement_id':ident,'instrument_id':symbol,'title':title,'published_at_ms':row['announcementTime'],'published_date':published,'source':'cninfo','url':url,'document_url':pdf,'official_document':True,'raw':row})
             if page*30>=total:break
-            if not items:raise ProviderError('巨潮公告后续页为空，未标记完整')
         complete=declared==len(records) and not warnings
         return {'items':sorted(records,key=lambda row:(row['published_at_ms'],row['announcement_id']),reverse=True),'coverage':{'complete':complete,'requested_start':start,'requested_end':end,'declared_total':declared,'accepted_count':len(records),'pages':len(raw),'max_pages':max_pages,'reason':None if complete else '公告窗口未完整取得：分页上限或隔离记录；不声称完整一年','warnings':warnings},'raw_pages':raw}
 

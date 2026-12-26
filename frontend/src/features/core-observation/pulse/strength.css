@@ -1,0 +1,502 @@
+.cp .cp-strength {
+  container: strength / inline-size;
+  min-width: 0;
+  font-variant-numeric: tabular-nums;
+}
+.cp .cp-st-controls {
+  gap: 10px;
+  margin: 2px 0 14px;
+}
+.cp .cp-strength .cp-lookup {
+  width: min(224px, 100%);
+  min-width: 0;
+}
+.cp .cp-st-live {
+  margin: 6px 0 12px;
+  color: var(--muted);
+}
+.cp .cp-st-live i {
+  display: inline-block;
+  vertical-align: middle;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--teal);
+  margin: 0 7px 1px 0;
+}
+.cp .cp-st-card {
+  min-width: 0;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--surface);
+  padding: 16px 20px 12px;
+  margin-bottom: 12px;
+}
+.cp .cp-st-key {
+  display: grid;
+  grid-template-columns: repeat(var(--series), minmax(0, 1fr));
+  gap: 12px;
+  align-items: center;
+  margin: 0 0 10px;
+}
+.cp .cp-st-key[style*="--series: 1"] {
+  grid-template-columns: minmax(150px, 252px) 1fr;
+}
+.cp .cp-st-key > div {
+  position: relative;
+  display: flex;
+  align-items: baseline;
+  gap: 3px 12px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+.cp .cp-st-key > div + div {
+  border-left: 1px solid var(--line);
+  padding-left: 16px;
+}
+.cp .cp-st-key .cp-st-name {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  opacity: 1;
+  font-size: 14px;
+  line-height: 24px;
+  text-align: left;
+  padding-right: 22px;
+}
+.cp .cp-st-name b {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.cp .cp-st-name i {
+  height: 3px;
+  flex: 0 0 15px;
+  border-radius: 1px;
+}
+.cp .cp-st-name small,
+.cp .cp-st-name svg {
+  color: var(--muted);
+  flex: none;
+  font-size: 11px;
+}
+.cp .cp-st-key .cp-st-remove {
+  position: absolute;
+  inset: -1px 0 auto auto;
+  display: grid;
+  place-items: center;
+  color: var(--muted);
+  width: 25px;
+  height: 25px;
+  border-radius: 6px;
+}
+.cp .cp-st-key .cp-st-remove:hover {
+  background: var(--hover);
+  color: var(--text);
+}
+.cp .cp-st-key strong {
+  font-size: 21px;
+  line-height: 1.25;
+}
+.cp .cp-strength-plot {
+  position: relative;
+  min-width: 0;
+  margin: 7px 0 4px;
+}
+.cp .cp-strength-plot > svg {
+  font-variant-numeric: tabular-nums;
+  cursor: crosshair;
+  touch-action: pan-y;
+  user-select: none;
+  display: block;
+  max-width: 100%;
+}
+.cp .cp-strength-plot text {
+  font-size: 11px;
+  fill: var(--muted);
+}
+.cp .cp-strength-plot .cp-cursor {
+  fill: var(--surface);
+  font-size: 12px;
+  font-weight: 600;
+}
+.cp .cp-st-scrub {
+  display: flex;
+  gap: 9px;
+  margin: 8px 0 0;
+}
+.cp .cp-st-scrub input {
+  min-width: 60px;
+  flex: 1;
+  height: 24px;
+  accent-color: var(--studio-amber);
+  padding: 0;
+  margin: 0;
+  border: 0;
+  background: none;
+  appearance: auto;
+  box-shadow: none;
+  cursor: pointer;
+}
+.cp .cp-st-scrub b {
+  font-size: 14px;
+}
+.cp .cp-st-scrub .cp-icon {
+  min-width: 25px;
+  width: 26px;
+  height: 27px;
+  padding: 0;
+  border: 0;
+  background: none;
+}
+.cp .cp-st-summary {
+  border-top: 1px solid var(--line);
+  gap: 5px;
+  margin-top: 10px;
+  padding-top: 10px;
+}
+.cp .cp-st-summary strong {
+  font-size: 13px;
+  color: var(--teal);
+}
+.cp .cp-st-caption {
+  gap: 7px;
+  margin: 12px 0 8px;
+}
+.cp .cp-st-caption h3 {
+  font-size: 14px;
+  margin: 0;
+}
+.cp .cp-st-no-data {
+  color: var(--muted);
+  padding: 25px 0;
+  text-align: center;
+}
+.cp .cp-st-notes {
+  font-size: 12px;
+  color: var(--muted);
+  margin: 10px 0 0;
+}
+.cp .cp-st-notes p {
+  margin: 4px 0;
+}
+.cp .cp-st-table {
+  min-width: 750px;
+}
+.cp .cp-st-table small {
+  display: block;
+  line-height: 1.5;
+}
+.cp .cp-st-table button:disabled {
+  opacity: 1;
+  color: var(--text);
+}
+.cp .cp-st-table td:first-child,
+.cp .cp-st-table th:first-child {
+  text-align: left;
+}
+.cp .cp-st-table td,
+.cp .cp-st-table th {
+  text-align: right;
+  white-space: nowrap;
+}
+.cp .cp-st-controls .cp-find {
+  width: 100%;
+}
+@container strength (min-width:711px) {
+  .cp .cp-st-controls .cp-lookup {
+    width: 224px;
+    max-width: 100%;
+  }
+}
+@container strength (max-width:710px) {
+  .cp .cp-st-key {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
+  }
+  .cp .cp-st-key > div + div {
+    padding-left: 8px;
+  }
+  .cp .cp-st-key > div:nth-child(3) {
+    border: 0;
+    padding-left: 0;
+  }
+  .cp .cp-st-key strong {
+    font-size: 18px;
+  }
+  .cp .cp-st-card {
+    padding: 12px;
+  }
+  .cp .cp-st-scrub {
+    gap: 4px 8px;
+    justify-content: flex-start;
+  }
+  .cp .cp-st-scrub input {
+    min-width: calc(100% - 135px);
+  }
+  .cp .cp-st-hint {
+    display: none;
+  }
+  .cp .cp-st-key .cp-st-name {
+    gap: 4px;
+    font-size: 12.5px;
+  }
+  .cp .cp-st-key .cp-st-name i {
+    flex-basis: 11px;
+  }
+  .cp .cp-st-name svg {
+    display: none;
+  }
+  .cp .cp-st-controls .cp-inline {
+    width: 100%;
+    gap: 6px 10px;
+  }
+  .cp .cp-strength .cp-lookup {
+    width: 100%;
+  }
+  .cp .cp-strength .cp-menu {
+    width: 100%;
+    min-width: 0;
+  }
+}
+@container strength (max-width:370px) {
+  .cp .cp-st-key > div {
+    column-gap: 5px;
+  }
+  .cp .cp-st-name small {
+    display: none;
+  }
+  .cp .cp-st-key strong {
+    font-size: 16px;
+  }
+  .cp .cp-st-card {
+    padding: 12px 9px;
+  }
+  .cp .cp-st-key .cp-st-name i {
+    flex-basis: 8px;
+  }
+  .cp .cp-st-key .cp-st-name {
+    padding-right: 14px;
+  }
+  .cp .cp-st-scrub .cp-btn {
+    font-size: 12px;
+    padding: 6px 8px;
+  }
+}
+.cp .cp-st-cost {
+  display: block;
+  padding: 4px 0 10px;
+  font-size: 12px;
+}
+.cp .cp-st-seals {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 16px;
+  font-size: 13px;
+  background: var(--soft);
+  padding: 10px 14px;
+  border-radius: 10px;
+  margin-top: 10px;
+}
+.cp .cp-st-seals span {
+  color: var(--subtle);
+  font-size: 12px;
+}
+.cp .cp-st-seals strong {
+  color: var(--red);
+}
+.cp .cp-st-controls .cp-find input:focus-visible {
+  outline: none;
+}
+.cp .cp-st-controls .cp-find:focus-within {
+  border-color: var(--blue);
+}
+
+/* The price and volume plots share one time axis and one pointer target. */
+.cp .cp-volume-tools {
+  display: grid;
+  grid-template-columns: auto 1fr auto;
+  align-items: center;
+  column-gap: 16px;
+  row-gap: 7px;
+  border-top: 1px solid var(--line);
+  padding-top: 10px;
+  margin-bottom: 7px;
+  font-size: 12px;
+  line-height: 18px;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+.cp .cp-volume-mode,
+.cp .cp-volume-symbol {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+.cp .cp-volume-mode .cp-seg {
+  flex: none;
+  padding: 2px;
+  border-radius: 7px;
+  background: var(--surface2);
+}
+.cp .cp-volume-mode .cp-seg button {
+  min-height: 25px;
+  padding: 2px 9px;
+  font-size: 12px;
+}
+.cp .cp-volume-symbol {
+  position: relative;
+  flex: 0 1 122px;
+}
+.cp .cp-volume-symbol i {
+  position: absolute;
+  left: 9px;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  pointer-events: none;
+  z-index: 1;
+}
+.cp .cp-volume-symbol .cp-drop {
+  min-height: 28px;
+  min-width: 0;
+  border-color: var(--line);
+  border-radius: 7px;
+}
+.cp .cp-volume-symbol .cp-drop select {
+  min-width: 0;
+  height: 27px;
+  font-size: 12px;
+  padding: 2px 23px 2px 22px;
+  text-overflow: ellipsis;
+}
+.cp .cp-volume-symbol .cp-drop svg {
+  right: 6px;
+}
+.cp .cp-volume-only {
+  color: var(--subtle);
+}
+.cp .cp-volume-read {
+  color: var(--muted);
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 3px 12px;
+  align-items: center;
+  max-width: 705px;
+}
+.cp .cp-volume-read:has(> :nth-child(2):last-child) {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  max-width: 390px;
+}
+.cp .cp-volume-read span {
+  display: flex;
+  gap: 5px;
+  align-items: baseline;
+}
+.cp .cp-volume-read b {
+  color: var(--text);
+  font-size: 12.5px;
+  font-weight: 550;
+}
+.cp .cp-volume-peak {
+  display: inline-flex;
+  align-items: center;
+  justify-self: end;
+  gap: 4px;
+  font-size: 12px;
+  min-height: 28px;
+}
+.cp .cp-volume-peak b {
+  font-weight: 550;
+}
+.cp .cp-volume-plot text {
+  font-size: 10.5px;
+}
+.cp .cp-volume-marker {
+  pointer-events: none;
+}
+.cp .cp-sample-head {
+  min-height: 24px;
+  font-size: 14px;
+}
+.cp .cp-st-table td b {
+  font-weight: 550;
+}
+@container strength (max-width:1050px) {
+  .cp .cp-volume-tools {
+    grid-template-columns: 1fr auto;
+  }
+  .cp .cp-volume-read {
+    grid-row: 2;
+    grid-column: 1/-1;
+  }
+}
+@container strength (max-width:710px) {
+  .cp .cp-st-card {
+    padding: 12px;
+  }
+  .cp .cp-volume-read {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    max-width: 410px;
+  }
+  .cp .cp-volume-tools {
+    gap: 6px;
+    padding-top: 8px;
+  }
+}
+@container strength (max-width:435px) {
+  .cp .cp-volume-mode {
+    gap: 6px;
+  }
+  .cp .cp-volume-tools:has(.cp-volume-symbol) .cp-volume-peak {
+    grid-column: 1/-1;
+    grid-row: 3;
+    justify-self: start;
+  }
+  .cp .cp-volume-tools:has(.cp-volume-symbol) .cp-volume-mode {
+    grid-column: 1/-1;
+    justify-content: space-between;
+  }
+  .cp .cp-volume-read span {
+    gap: 3px;
+  }
+  .cp .cp-volume-read {
+    font-size: 11px;
+    gap: 3px 6px;
+  }
+  .cp .cp-volume-read b {
+    font-size: 11.5px;
+  }
+  .cp .cp-volume-tools .cp-volume-peak {
+    font-size: 11.5px;
+  }
+  .cp .cp-volume-mode .cp-seg button {
+    padding: 3px 7px;
+  }
+  .cp .cp-volume-only {
+    font-size: 11px;
+  }
+}
+@container strength (max-width:370px) {
+  .cp .cp-st-card {
+    padding: 10px 9px;
+  }
+  .cp .cp-volume-read span {
+    flex-direction: column;
+    gap: 0;
+    line-height: 16px;
+  }
+  .cp .cp-volume-read b {
+    font-size: 12px;
+  }
+  .cp .cp-volume-mode .cp-seg button {
+    padding: 3px 6px;
+  }
+  .cp .cp-volume-tools .cp-volume-peak svg {
+    display: none;
+  }
+}

@@ -642,9 +642,41 @@ def test_event_date_is_independent_of_published_close_and_invalid_read_payload_i
     assert env.source.calls == [] and monitor_jobs() == []
 
 
+def test_observation_uses_only_the_retained_session_and_valid_quotes(monitored):
+    env = monitored
+    enable(env, setup_modes=[])
+    _, batch = run_slot(env, '09:30:05', 15)
+    trade_date = env.day
+    env.clock[0] = datetime.fromisoformat(env.market.days[72] + 'T09:29:59').replace(tzinfo=CHINA)
+    calls = list(env.source.calls)
+
+    def observe():
+        response = env.client.get(BASE + '?view=observation')
+        assert response.status_code == 200
+        data = response.json()
+        assert data['observation_date'] == trade_date
+        assert data['date'] == env.market.days[72]
+        assert data['last_batch']['batch_id'] == batch['batch_id']
+        assert data['last_batch']['trade_date'] == trade_date
+        return next(stock for stock in data['stocks'] if stock['instrument_id'] == SYMBOL)
+
+    assert observe()['latest_price'] == 15
+    assert env.client.get(BASE + '?view=full').json()['last_batch'] is None
+    with core.connect() as connection:
+        connection.execute("""UPDATE intraday_monitor_state
+            SET quote_json=json_set(quote_json,'$.trade_date',?),
+            state_json=json_set(state_json,'$.weakness.label','不可显示')
+            WHERE trade_date=? AND instrument_id=?""", (env.market.days[72], trade_date, SYMBOL))
+    rejected = observe()
+    assert rejected['latest_price'] is None and rejected['state'] == 'unknown'
+    assert not rejected['levels'] and not rejected['intraday_weakness']
+    assert env.source.calls == calls and len(monitor_jobs()) == 1
+
+
 def test_default_event_date_retains_archive_until_verified_open(monitored):
     env = monitored
-    env.head['business_date'] = '2026-12-03'
+    # The saved alert is newer than the clock of the published stock fixture.
+    assert env.head['business_date'] == env.market.entry < '2026-12-04'
     previous = '2026-12-04'
     next_day = '2026-12-07'
     days = ['2026-12-03', previous, next_day, '2026-12-08']
@@ -663,6 +695,16 @@ def test_default_event_date_retains_archive_until_verified_open(monitored):
         view = env.client.get(BASE + '?view=summary').json()
         assert result == {key: view[key] for key in ('date', 'default_event_date', 'revision')}
         assert result['date'] == at[:10] and result['default_event_date'] == expected
+        response = env.client.get(BASE + '?view=observation')
+        assert response.status_code == 200, response.text
+        observed = response.json()
+        assert observed['date'] == at[:10] and observed['observation_date'] == expected
+        assert observed['revision'] == view['revision']
+        assert observed['events']['total'] == int(expected == previous)
+        assert observed['counts']['stocks'] == len(observed['stocks'])
+        assert observed['settings'] == view['settings'] and observed['status'] == view['status']
+        assert view['events']['total'] == 0 and 'observation_date' not in view
+        assert env.client.get(BASE).json()['events']['total'] == 0
         return result['revision']
 
     probe('2026-12-05T00:00:00', previous)
@@ -674,7 +716,6 @@ def test_default_event_date_retains_archive_until_verified_open(monitored):
             **receipt, 'date': next_day, 'days': [day for day in days if day != next_day]})
     probe(next_day + 'T10:00:00', previous)
     assert env.client.get(BASE + '/events').json()['date'] == next_day
-    env.head['business_date'] = env.market.entry
     archive = env.client.get(BASE + '/events', params={'date': previous, 'scope': 'day'})
     assert archive.status_code == 200, archive.text
     assert archive.json()['total'] == 1

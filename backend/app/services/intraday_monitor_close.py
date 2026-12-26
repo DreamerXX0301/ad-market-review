@@ -93,10 +93,13 @@ def close_board_observations(closing):
         if evidence and evidence['board_type'] in _POOL_TYPES.values():
             items.append({'instrument_id': code, 'type': evidence['board_type'], 'close': evidence})
     notice = '显示正式收盘已核验的封板、炸板和跌停。首板须有收盘高度1板的证据。'
-    if not closing['all_pools_complete']:
+    complete = closing['all_pools_complete'] and not closing['conflicts'] and len(items) == len(closing['boards'])
+    if not complete:
         notice = ('正式收盘板况来源未完整核验，仅列出已核验条目。' if items
                   else '正式行情已发布，暂无可核验的收盘板况。')
     return {'date': closing['date'], 'phase': 'close', 'mode': 'auto',
             'snapshot_id': closing['generation'], 'observed_at': None,
+            'pools_complete': complete,
+            'reseal_comparable': False,
             'published_at': closing['published_at'], 'source_label': '扶摇 · 正式收盘', 'items': items,
             'notice': notice}

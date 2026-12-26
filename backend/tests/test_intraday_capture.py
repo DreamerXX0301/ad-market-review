@@ -144,6 +144,7 @@ def test_worker_only_slots_comparison_and_source_date(tmp_path, monkeypatch):
        instruments=lambda **_: [{'instrument_id': '000001.SZ', 'name': '测试股票'}])
     monkeypatch.setattr(service, 'get_market', lambda: market)
     requests = []
+    early = []
 
     def source(endpoint, params, before_attempt, **options):
         before_attempt()
@@ -159,6 +160,10 @@ def test_worker_only_slots_comparison_and_source_date(tmp_path, monkeypatch):
             return {'code': 0, 'data': {'item': [], 'timestamp': timestamp,
                                        'pagination': {'total': 0, 'page': 1, 'size': 200, 'pages': 0}}}
         if endpoint.endswith('limit-up-pool'):
+            if first_slot():
+                response = api.get(url + '/progress', params={'date': DAY}).json()
+                assert response['state'] == 'running' and not response['published']
+                early.append(response['preview']['breadth'])
             assert params['date_ms'] == int(datetime(2026, 10, 28, tzinfo=CHINA).timestamp() * 1000)
             sealed = ([{'thscode': '000001.SZ', 'last_price': 10.1, 'continue_day_cnt': 2}] if first_slot() else
                       [{'thscode': '000003.SZ', 'last_price': 10.1, 'continue_day_cnt': 1}])
@@ -205,6 +210,8 @@ def test_worker_only_slots_comparison_and_source_date(tmp_path, monkeypatch):
     assert not requests
     worker.dispatch(tasks.claim_next('test'))
     first = api.get(url).json()
+    assert early == [first['snapshots'][0]['market_pulse']['breadth']]
+    assert api.get(url + '/progress', params={'date': DAY}).json()['preview'] is None
     assert [row['instrument_id'] for row in first['snapshots'][0]['stocks']] == ['000001.SZ', '000003.SZ']
     assert first['snapshots'][0]['summary']['recent_listing_count'] == 1
     assert first['snapshots'][0]['summary']['recent_listings'][0]['instrument_id'] == '000002.SZ'

@@ -210,7 +210,7 @@ export function CycleColumn({
               <EvidenceStock
                 stock={r}
                 at={point}
-                selectedSlot={point.slot}
+                selected={point}
                 inspect={inspect}
               />
               <small className="ec-role">
@@ -251,7 +251,7 @@ export function CycleColumn({
             <EvidenceStock
               stock={r}
               at={r.at}
-              selectedSlot={point.slot}
+              selected={point}
               inspect={inspect}
             />{" "}
             {r.cause}
@@ -381,13 +381,17 @@ export default function DeskCycle({
       {error ||
         data?.reason ||
         focus?.reason ||
-        (loading ? "正在核对本档留档…" : "本档暂无可核对的主线证据。")}{" "}
-      <button className="link" disabled={loading} onClick={reload}>
-        重新读取
-      </button>{" "}
-      <button className="link" onClick={archive}>
-        查看档案
-      </button>
+        (loading ? "正在读取该时点的档案…" : "本档暂无可核对的主线证据。")}{" "}
+      {!loading && (
+        <button className="link" onClick={reload}>
+          重新读取
+        </button>
+      )}{" "}
+      {panel !== "archive" && point && data && (
+        <button className="link" onClick={archive}>
+          查看档案
+        </button>
+      )}
     </Note>
   );
   const pair =

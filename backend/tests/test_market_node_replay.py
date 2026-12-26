@@ -270,3 +270,20 @@ def test_missing_dated_identity_does_not_turn_other_tied_stock_into_a_complete_h
     assert result['state'] == 'partial'
     assert group['state'] == 'unknown'
     assert [row['instrument_id'] for row in group['anchors']] == [OLD_B]
+
+def test_ai_ladders_keep_daily_highest_separate_from_tracked_cohorts(market, monkeypatch):
+    from app.services.ai_read_tools import _node_projection
+    monkeypatch.setattr(market_node_replay, 'read_overrides', lambda *args, **kwargs: {})
+    result = market_node_replay.read_nodes.__wrapped__(NODE, DAYS[7], market=market, source_guard=lambda _:None)
+    assert market.reads == [(DAYS[4], DAYS[7])]
+    data = _node_projection(result)
+    assert [row['date'] for row in data['ladder_by_date']] == [PREVIOUS, NODE, DAYS[7]]
+    assert [row['highest_observed'] for row in data['ladder_by_date']] == [4, 5, 6]
+    assert data['ladder_by_date'][0]['leader_count'] == 2
+    assert data['ladder_by_date'][1]['leaders'][0]['instrument_id'] == OLD_B
+    assert [cohort['height'] for cohort in data['groups'][0]['cohorts']] == [1]
+    assert data['node_peak_followup']['height'] == 5
+    assert data['node_peak_followup']['feedback'][0]['advanced'] == 1
+    assert all(leader['instrument_id'] != GROWTH for row in data['ladder_by_date'] for leader in row['leaders'])
+    ordinary = market_node_replay.read_nodes.__wrapped__(NODE, DAYS[7], market=market)
+    assert 'ladder_by_date' not in ordinary and 'node_peak_followup' not in ordinary

@@ -17,6 +17,22 @@ def local_now(at=None):
     return value.astimezone(CHINA)
 
 
+def aligned_check_delay(observed, interval, slots):
+    """Only defer a redundant poll. Never shorten the existing cooldown.
+
+    A poll at 16:58:58 followed by the normal one at 16:59:58 would
+    block the 17:00 check. In this case make 17:00 the next poll.
+    A late start inside the cooldown still obeys the original limit.
+    """
+    local = local_now(observed)
+    for slot in slots:
+        target = datetime.combine(local.date(), time.fromisoformat(slot), CHINA)
+        left = (target - local).total_seconds()
+        if interval <= left < 2 * interval:
+            return left
+    return interval
+
+
 def safe_completion_date(at=None):
     value = local_now(at)
     return (value.date() if value.hour >= CUTOFF_HOUR else value.date() - timedelta(days=1)).isoformat()

@@ -189,12 +189,15 @@
     .core-sections
     > [aria-label="观察工作区"] {
     display: grid;
-    grid-template-columns: repeat(3, minmax(0, 1fr));
+    grid-template-columns: repeat(auto-fit, minmax(63px, 1fr));
     width: 100%;
     gap: 4px;
   }
   :root[data-layout="desk"] .ui-core .core-sections .pill {
-    flex-shrink: 0;
+    padding-inline: 3px;
+    min-width: 0;
+    white-space: normal;
+    line-height: 1.2;
   }
   :root[data-layout="desk"] .ui-core .core-summary {
     gap: 6px;
@@ -233,4 +236,23 @@
     overflow-wrap: anywhere;
     white-space: normal;
   }
+}
+
+:root[data-layout="desk"] .ui-core .core-delivery {
+  background: var(--soft);
+  border: 1px solid var(--softline);
+  border-radius: 8px;
+  padding: 9px 12px;
+  line-height: 1.6;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+:root[data-layout="desk"] .ui-core .core-delivery summary {
+  cursor: pointer;
+  color: var(--accentInk);
+}
+:root[data-layout="desk"] .ui-core .core-delivery p {
+  margin: 6px 0 0;
+  color: var(--dim);
 }

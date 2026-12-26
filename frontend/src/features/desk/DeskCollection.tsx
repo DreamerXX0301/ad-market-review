@@ -33,6 +33,7 @@ export default function DeskCollection({
   select,
   reload,
   reset,
+  resetLabel,
   close,
   canReset,
   capture,
@@ -46,6 +47,7 @@ export default function DeskCollection({
   select: (s: string) => void;
   reload: () => void;
   reset: () => void;
+  resetLabel: string;
   canReset: boolean;
   close: () => void;
   capture: () => void;
@@ -78,7 +80,7 @@ export default function DeskCollection({
                     reset();
                   }}
                 >
-                  回到今天
+                  {resetLabel}
                 </button>
               )}
               <button

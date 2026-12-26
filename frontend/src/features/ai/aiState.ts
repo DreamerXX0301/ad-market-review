@@ -260,6 +260,9 @@ export function safeHttpUrl(value: unknown) {
 export function nativeWebSources(message: AIItem): AIItem[] {
   const web = message.source_context?.web || message.web;
   if (
+    message.partial ||
+    message.state === "failed" ||
+    message.state === "cancelled" ||
     !["web_answer", "agent_answer"].includes(message.response_type) ||
     web?.validation !== "native_citations_only" ||
     web?.allowed !== true ||
@@ -371,16 +374,34 @@ export const modelChoices: Record<string, { id: string; name: string }[]> = {
     { id: "deepseek-v4-pro", name: "Pro" },
   ],
   openai: [
+    { id: "gpt-6.3-astra", name: "GPT-6.3 Astra" },
+    { id: "gpt-6.2-astra", name: "GPT-6.2 Astra" },
+    { id: "gpt-6.2-sol", name: "GPT-6.2 Sol" },
     { id: "gpt-6.1-sol", name: "GPT-6.1 Sol" },
-    { id: "gpt-6-astra", name: "GPT-6 Astra" },
     { id: "gpt-6.1-terra", name: "GPT-6.1 Terra" },
-    { id: "gpt-6-sol", name: "GPT-6 Sol" },
-    { id: "gpt-6-luna", name: "GPT-6 Luna" },
-    { id: "gpt-5.6-sol", name: "GPT-5.6 Sol" },
-    { id: "gpt-5.6-terra", name: "GPT-5.6 Terra" },
-    { id: "gpt-5.6-luna", name: "GPT-5.6 Luna" },
   ],
 };
+
+// Reuse the picker labels instead of repeating the provider twice in a
+// narrow composer. Keep unrecognized model IDs intact for manual setups.
+export function composerModelLabel(provider: AIProvider) {
+  const choice = modelChoices[provider.provider_id]?.find(
+    (item) => item.id === provider.model,
+  );
+  const name = choice
+    ? provider.provider_id === "openai"
+      ? choice.name
+      : `${provider.name} ${choice.name}`
+    : `${provider.name} · ${provider.model}`;
+  return (
+    name +
+    (canGenerate(provider)
+      ? ""
+      : provider.configured
+        ? " · 未启用"
+        : " · 未配置")
+  );
+}
 
 export function providerModelChoices(provider: AIProvider) {
   const choices = [...(modelChoices[provider.provider_id] || [])];
@@ -404,4 +425,403 @@ export function selectableModel(providerId: string, model: string) {
     (providerId !== "openai" ||
       modelChoices.openai.some((choice) => choice.id === model))
   );
+}
+
+export interface AIHistoryStatus {
+  session_id: string;
+  latest_task_id?: string;
+  latest_state?: string;
+  updated_at_ms: number;
+  keep: boolean;
+}
+export type HistoryView = "all" | "active" | "failed" | "kept";
+export const activeTask = (state?: string) =>
+  state === "queued" || state === "running";
+export function historyMatch(row: AISession, view: HistoryView, query: string) {
+  if (view === "active" && !activeTask(row.latest_state)) return false;
+  if (
+    view === "failed" &&
+    !(failedTask(row.latest_state) || row.latest_state === "cancelled")
+  )
+    return false;
+  if (view === "kept" && !row.keep) return false;
+  const text = query.toLowerCase().trim();
+  return (
+    !text ||
+    [
+      chatSessionTitle(row),
+      row.as_of,
+      row.instrument_id,
+      row.model,
+      row.provider_id,
+    ].some(
+      (value) =>
+        typeof value === "string" && value.toLowerCase().includes(text),
+    )
+  );
+}
+export function advanceTask(previous?: string, next?: string) {
+  if (
+    !next ||
+    terminalTask(previous) ||
+    (previous === "running" && next === "queued")
+  )
+    return previous;
+  return next;
+}
+export function historyProjection(
+  rows: AISession[],
+  statuses: AIHistoryStatus[],
+  current?: {
+    sessionId: string;
+    taskId: string;
+    state?: string;
+    stage?: string;
+  },
+) {
+  const byId = new Map(statuses.map((v) => [v.session_id, v]));
+  return rows.map((row) => {
+    const s = byId.get(row.session_id);
+    const live =
+      !!row.latest_task_id &&
+      row.session_id === current?.sessionId &&
+      row.latest_task_id === current.taskId;
+    const matches =
+      !!row.latest_task_id &&
+      row.latest_task_id === s?.latest_task_id &&
+      s.updated_at_ms >= row.updated_at_ms;
+    let state = advanceTask(
+      row.latest_state,
+      matches ? s?.latest_state : undefined,
+    );
+    if (live) state = advanceTask(state, current?.state);
+    return {
+      ...row,
+      latest_state: state,
+      stageLabel: live && activeTask(state) ? current?.stage : undefined,
+    };
+  });
+}
+export function shortHistoryTime(item: AISession) {
+  const t = item.created_at_ms;
+  // Use Beijing wall time, independent of the device's current zone.
+  const d = new Date(t + 8 * 3600000);
+  return t && Number.isFinite(d.valueOf())
+    ? d.toISOString().slice(5, 19).replace("T", " ")
+    : "";
+}
+
+const receiptStorage = "ad-market-review:pending-ack:v1";
+const opaqueKey = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
+/** One tab, one pending submission. Exclude signatures, text, files and grants. */
+export function pendingSubmission() {
+  try {
+    const value = JSON.parse(
+      window.sessionStorage.getItem(receiptStorage) || "null",
+    );
+    if (!value) return "";
+    if (
+      typeof value.key === "string" &&
+      opaqueKey.test(value.key) &&
+      Number.isSafeInteger(value.at) &&
+      Date.now() - value.at >= 0 &&
+      Date.now() - value.at < 86400000
+    )
+      return value.key as string;
+    window.sessionStorage.removeItem(receiptStorage);
+  } catch {
+    /* The in-memory key remains usable if storage is disabled. */
+  }
+  return "";
+}
+export function rememberSubmission(key: string) {
+  if (!opaqueKey.test(key)) return false;
+  try {
+    window.sessionStorage.setItem(
+      receiptStorage,
+      JSON.stringify({ key, at: Date.now() }),
+    );
+    return true;
+  } catch {
+    return false;
+  }
+}
+export function clearSubmission(key: string) {
+  try {
+    if (pendingSubmission() === key)
+      window.sessionStorage.removeItem(receiptStorage);
+  } catch {
+    /* Private browsing. */
+  }
+}
+export type SubmissionResult = {
+  session_id: string;
+  task_id: string;
+  state?: string;
+};
+export function validSubmission(value: unknown): value is SubmissionResult {
+  if (!value || typeof value !== "object") return false;
+  const row = value as Partial<SubmissionResult>;
+  return [row.session_id, row.task_id].every(
+    (v) => typeof v === "string" && /^[a-zA-Z0-9_-]{1,200}$/.test(v),
+  );
+}
+
+const phaseNames: Record<string, string> = {
+  before_send: "首次发送前",
+  planning: "查询规划",
+  validation: "校验工具参数",
+  tool: "工具资料回传",
+  intermediate: "追加查询或作答",
+  search: "网络检索",
+  final: "最终生成",
+  archive: "保存回答",
+  unknown: "历史请求",
+};
+export const requestPhase = (stage: unknown) =>
+  typeof stage === "string" && Object.hasOwn(phaseNames, stage)
+    ? phaseNames[stage]
+    : "阶段未知";
+const readNames: Record<string, string> = {
+  read_market_overview: "完整复盘",
+  read_market_data: "盘面资料",
+  read_market_detail: "盘面明细",
+  read_intraday_data: "盘中观察",
+  read_news_events: "消息与事件",
+  read_stock_research: "个股研究",
+  read_stock_trend: "个股 K 线",
+  read_index_trend: "指数 K 线",
+  read_stock_quote: "个股行情",
+  read_node_replay: "节点回放",
+  check_data_availability: "资料覆盖",
+  read_limit_up_data: "涨停数据",
+  web_search: "网页检索",
+};
+export const readLabel = (name: unknown) =>
+  typeof name === "string" && Object.hasOwn(readNames, name)
+    ? readNames[name]
+    : "本地资料";
+export const readState = (item: AIItem) => {
+  if (item.state === "reused") return "本轮复用";
+  if (item.state === "not_read" || item.state === "scope_denied") return "未读";
+  if (item.state === "error") return "读取失败";
+  if (item.state === "partial" || item.gaps?.length) return "有缺口";
+  return item.state === "available" || item.state === "completed"
+    ? "已读"
+    : "待核";
+};
+export const rejectedCitations = (m: AIItem) =>
+  [
+    "invalid_web_source",
+    "invalid_web_citation",
+    "web_citations_missing",
+    "web_limits_exceeded",
+  ].includes(m.reason_code);
+
+export const skippedSearch = (item: AIItem) =>
+  item.tool_name === "web_search" &&
+  ["not_read", "scope_denied"].includes(item.state);
+
+// The on-read projection affects display only. Never rewrite the saved review or history.
+// Only horizontal padding is allowed. Keep the original token and its offsets.
+export const localFactToken =
+  /[〔【\[][^\S\r\n]*(F\d{1,5})(?:[^\S\r\n]*[-–—至~～][^\S\r\n]*(F\d{1,5})|((?:[^\S\r\n]*[、,，][^\S\r\n]*F\d{1,5}){1,63}))?[^\S\r\n]*[〕】\]]/;
+
+export function answerReview(m: AIItem) {
+  const saved = m.source_context?.answer_review || {};
+  const readback = m.source_context?.readback_review;
+  const eligible =
+    m.role === "assistant" &&
+    m.state === "completed" &&
+    !m.partial &&
+    !rejectedCitations(m) &&
+    saved.version === "local-facts-v1" &&
+    Array.isArray(saved.issues) &&
+    saved.issues.length > 0 &&
+    saved.issues.every((issue: AIItem) => typeof issue?.code === "string") &&
+    ["conflict", "review"].includes(saved.state);
+  const metrics = ["close", "amount", "volume", "change_pct"];
+  const quote =
+    eligible &&
+    readback?.policy === "stock-quote-recheck-v1" &&
+    readback.state === "limited" &&
+    saved.issues.length === 1 &&
+    saved.issues[0].code === "reference" &&
+    saved.state === "conflict" &&
+    Array.isArray(saved.facts) &&
+    !saved.facts.length &&
+    Array.isArray(saved.referenced_ids) &&
+    !saved.referenced_ids.length &&
+    Array.isArray(readback.facts) &&
+    readback.facts.length === metrics.length &&
+    Array.isArray(readback.referenced_ids) &&
+    readback.referenced_ids.length === metrics.length &&
+    metrics.every((field, index) => {
+      const row = readback.facts[index];
+      return (
+        row?.kind === "stock_quote" &&
+        row.field === field &&
+        row.id === "F0" + (index + 1) &&
+        readback.referenced_ids[index] === row.id &&
+        typeof row.symbol === "string" &&
+        row.symbol === readback.facts[0].symbol &&
+        typeof row.evidence_id === "string" &&
+        row.evidence_id === readback.facts[0].evidence_id &&
+        typeof row.date === "string" &&
+        row.date === m.source_context?.page_anchor?.as_of
+      );
+    });
+  if (quote)
+    return {
+      ...saved,
+      state: readback.state,
+      issues: [],
+      rechecked: true,
+      quoteCheck: true,
+      facts: readback.facts,
+      referenced_ids: readback.referenced_ids,
+    };
+  const rechecked =
+    eligible &&
+    readback?.policy === "full-review-recheck-v1" &&
+    saved.issues.every((item: AIItem) =>
+      [
+        "amount_unit",
+        "amount_scope",
+        "amount_unmatched",
+        "later_day",
+        "causal",
+      ].includes(item.code),
+    ) &&
+    ["limited", "linked", "unverified"].includes(readback.state);
+  return rechecked
+    ? {
+        ...saved,
+        state: readback.state,
+        issues: [],
+        rechecked: true,
+        quoteCheck: false,
+      }
+    : { ...saved, rechecked: false, quoteCheck: false };
+}
+
+export function reviewWarning(m: AIItem) {
+  const { state, issues } = answerReview(m);
+  if (rejectedCitations(m))
+    return (
+      "回答未完成，网页来源或引用未通过核验。" +
+      (m.has_fragment === false ? "" : "以下片段仅供核对。")
+    );
+  if (m.partial || failedTask(m.state) || m.state === "cancelled")
+    return m.has_fragment === false
+      ? "回答未完成，没有可用片段。"
+      : "回答未完成，以下仅为片段，未经完整核验。";
+  if (state === "conflict") {
+    const flags = new Set(
+      Array.isArray(issues) ? issues.map((i) => i?.code) : [],
+    );
+    const topics = [
+      flags.has("later_day") && "资料日期",
+      flags.has("amount_scope") && "成交额口径",
+      flags.has("amount_sign") && "金额正负方向",
+      flags.has("amount_unit") && "金额或单位",
+      flags.has("cohort_total") && "晋级与断板家数",
+      flags.has("reference") && "引用编号",
+      flags.has("stock_quote") && "个股行情与引用",
+    ].filter(Boolean);
+    if (flags.size === 1 && flags.has("reference"))
+      return "引用编号在本轮资料中找不到，相关数字尚未核实。可展开原回答并对照本轮资料。";
+    if (topics.length)
+      return `请核对${topics.join("、")}。回答中的表述与本轮资料未能对应。`;
+    return "回答与本地证据存在冲突，请以原始资料为准。";
+  }
+  if (
+    state === "review" &&
+    issues?.length === 1 &&
+    issues[0]?.code === "causal"
+  )
+    return "因果关系待核。仅凭涨跌或同时出现的现象，无法确认带动关系或资金流向。";
+  if (state === "review") return "回答中有待核内容，请先核对资料。";
+  return "";
+}
+function sourceDate(value: unknown) {
+  if (
+    typeof value === "string" &&
+    /^\d{4}-\d{2}-\d{2}$/.test(value) &&
+    Number.isFinite(Date.parse(value)) &&
+    new Date(value).toISOString().slice(0, 10) === value
+  )
+    return value;
+  if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 0)
+    return;
+  const d = new Date(value + 8 * 3600_000);
+  if (Number.isFinite(d.valueOf()))
+    return d.toISOString().slice(0, 19).replace("T", " ") + "（北京）";
+}
+export function copyAnswer(m: AIItem, withSources = true) {
+  const warning = reviewWarning(m);
+  const web = nativeWebSources(m);
+  const body =
+    withSources && web.length
+      ? webAnswerParts(m)
+          .map((r) => r.text ?? `[${r.citation?.number}]`)
+          .join("")
+      : plainText(m.text, "").replace(modelMarkdownLink(), "$1");
+  const sections = [warning && `【${warning}】`, body];
+  if (!withSources && !warning) return body;
+  const context = m.source_context || {};
+  const refs = web.map(
+    (source: AIItem, i: number) =>
+      `[${i + 1}] ${plainText(source.title, "网页来源")} ${safeHttpUrl(source.url)} · ${sourceDate(source.published_at) ? "发布于 " + sourceDate(source.published_at) : "发布日期未知"} · 查询时间${sourceDate(source.accessed_at_ms) || "未知"}`,
+  );
+  const archive = archivedNewsSources(m).map(
+    (s) => `${s.title} · ${s.source} ${s.url}`,
+  );
+  const review = answerReview(m);
+  const rows: AIItem[] = review.facts || [];
+  const issues: AIItem[] = review.issues || [];
+  const cited = new Set([
+    ...(review.referenced_ids || []),
+    ...issues.flatMap((r) => r.fact_ids || []),
+  ]);
+  const facts = rows
+    .filter((r) => cited.has(r.id))
+    .map((r) =>
+      [r.id, r.date, r.stage, r.label, r.value, r.evidence_id]
+        .filter(Boolean)
+        .join(" · "),
+    );
+  const tools: AIItem[] = context.tool_results || [];
+  const searches = tools
+    .filter(skippedSearch)
+    .map((t) => plainText(t.summary, "本轮未检索网页。"));
+  const reads = tools
+    .filter((t) => !skippedSearch(t))
+    .map((t) =>
+      [
+        readLabel(t.tool_name),
+        t.date,
+        readState(t),
+        ...(t.evidence || [])
+          .slice(0, 3)
+          .map((e: AIItem) => e.title || e.evidence_id),
+      ]
+        .filter(Boolean)
+        .join(" · "),
+    );
+  if (issues.length)
+    sections.push("待核事项\n" + issues.map((r) => r.message).join("\n"));
+  if (review.quoteCheck)
+    sections.push(
+      "仅按留存报价补核了个股行情引用，其他分析未核实。原回答未改动。",
+    );
+  else if (review.rechecked) sections.push("已按原档复核，原回答未改动。");
+  if (review.state === "limited")
+    sections.push("本轮资料有缺口，请结合原档核对。");
+  if (facts.length) sections.push("原始资料核对\n" + facts.join("\n"));
+  if (reads.length || archive.length)
+    sections.push("站内资料\n" + [...reads, ...archive].join("\n"));
+  if (searches.length) sections.push("网页检索\n" + searches.join("\n"));
+  if (refs.length) sections.push("网页来源\n" + refs.join("\n"));
+  return sections.filter(Boolean).join("\n\n");
 }

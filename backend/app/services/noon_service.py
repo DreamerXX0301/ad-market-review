@@ -18,7 +18,7 @@ from app.services.noon_collection import (CHINA, VERSION, CAPTURE_START, CAPTURE
 from app.services.noon_analysis import (INDEX_NAMES, board_summary, build_analysis, build_summary,
     normalize_pool, normalize_quotes, sector_members)
 from app.services.noon_retention import WINDOW_DAYS
-from app.services.review_sessions import retained_session_state
+from app.services.review_sessions import retained_session_state, review_calendar
 
 RETENTION = {'calendar_days': WINDOW_DAYS, 'automatic': True, 'trigger': 'after_increment',
              'notice': f'保留{WINDOW_DAYS}个自然日，到期随成功盘后增量自动清理，未运行增量时暂留。'}
@@ -267,8 +267,10 @@ def _dates(connection):
 
 def list_dates():
     with connect() as connection:
+        connection.execute('BEGIN')
+        clock = review_calendar(connection, now_china().date().isoformat())
         rows = _dates(connection)
-    return {'today': now_china().date().isoformat(), 'items': rows,
+    return {**clock, 'items': rows,
             'dates': [row['date'] for row in rows], 'total': len(rows)}
 
 

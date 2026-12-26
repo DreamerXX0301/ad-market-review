@@ -1,6 +1,12 @@
+import { marketTool, hashParts, point } from "../core-observation/pulse/routes";
+import MarketToolEntry from "../core-observation/MarketToolEntry";
+import BackgroundMusic from "../music/BackgroundMusic";
+import { DeskSessionContext } from "./DeskSession";
+import { AIShell, Logo } from "./aiShell";
 import { hosted } from "../../lib/deployment";
 import {
   useCallback,
+  useContext,
   useEffect,
   useLayoutEffect,
   useRef,
@@ -29,11 +35,12 @@ import {
 import type { AppShellProps, navigation } from "../../components/AppShell";
 import MarketDatePicker from "../../components/MarketDatePicker";
 import MarketDateNotice from "../../components/MarketDateNotice";
+import PostCloseStatus from "../../components/PostCloseStatus";
 import ActiveTaskBanner from "../../components/ActiveTaskBanner";
 import AuthorContact from "../../components/AuthorContact";
 import { Modal } from "../../components/UI";
 import LineAlertNotice from "../watchlist/LineAlertNotice";
-import { aiLaunchLocation, aiMarketStage } from "../ai/aiNavigation";
+import { aiEntryLocation, aiMarketStage } from "../ai/aiNavigation";
 import { useAIIdentifier } from "../ai/useAIIdentifier";
 import {
   collectSections,
@@ -46,10 +53,15 @@ import {
 import type { Stage } from "./navigation";
 import { ReviewModePicker, ReviewModeProvider } from "./reviewMode";
 import DeskSearch from "./DeskSearch";
+import {
+  rotationTab,
+  sectorTabs,
+} from "../core-observation/pulse/SectorNavigation";
 import { DeskSlotContext, type SlotUpdate } from "./DeskSlotContext";
 
 type Shell = AppShellProps & {
   mainRef: RefObject<HTMLElement | null>;
+  selectedPage: string;
   entries: (typeof navigation)[number]["items"];
 };
 const icons = [
@@ -64,7 +76,49 @@ const reviewRoutes = ["market", "intraday", "noon", "auction"];
 type Dialog =
   "pages" | "search" | "outline" | "date" | "guide" | "sources" | null;
 
-function Timeline({ date, stage }: { date: string; stage?: string }) {
+// The shell owns the trading day. During replay its time axis changes the cutoff in place.
+function useReviewTool(date: string) {
+  const [state, set] = useState(() => ({ hash: location.hash, at: "" }));
+  useLayoutEffect(() => {
+    function read(e?: Event) {
+      const detail = e instanceof CustomEvent ? e.detail : null;
+      set({
+        hash: location.hash,
+        at: detail?.date === date ? detail.slot || "" : "",
+      });
+    }
+    read();
+    window.addEventListener("hashchange", read);
+    window.addEventListener("market-tool-position", read);
+    return () => {
+      window.removeEventListener("hashchange", read);
+      window.removeEventListener("market-tool-position", read);
+    };
+  }, [date]);
+  const tool = marketTool(state.hash);
+  return {
+    tool,
+    at: state.at || point(hashParts(state.hash).q),
+    hash: state.hash,
+  };
+}
+
+function Timeline({
+  date,
+  stage,
+  replay,
+}: {
+  date: string;
+  stage?: string;
+  replay?: string;
+}) {
+  const href = (slot: Stage) => {
+    if (!replay || slot === "auction" || !date) return stageHref(date, slot);
+    const { q } = hashParts(replay);
+    q.set("slot", slot);
+    q.set("date", date);
+    return "#market?" + q;
+  };
   const bar = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
     const current = bar.current?.querySelector<HTMLElement>(
@@ -92,7 +146,7 @@ function Timeline({ date, stage }: { date: string; stage?: string }) {
       {stages.map((slot, i) => (
         <a
           key={slot}
-          href={stageHref(date, slot) || undefined}
+          href={href(slot) || undefined}
           aria-disabled={!date || undefined}
           aria-current={stage === slot ? "step" : undefined}
           data-past={i < index}
@@ -110,7 +164,7 @@ function Timeline({ date, stage }: { date: string; stage?: string }) {
               event.shiftKey
             )
               return;
-            if (!date || window.location.hash === stageHref(date, slot)) {
+            if (!date || window.location.hash === href(slot)) {
               event.preventDefault();
               return;
             }
@@ -148,9 +202,13 @@ function ReviewBar({
   } = scope;
   const createId = useAIIdentifier();
   const selection = selected?.date === date ? selected : null;
+  const tool = useReviewTool(date);
+  const replay = route === "market" && tool.tool === "replay";
   const stage =
     route === "market"
-      ? "close"
+      ? replay
+        ? tool.at
+        : "close"
       : route === "intraday"
         ? selection?.slot
         : route;
@@ -159,17 +217,26 @@ function ReviewBar({
         new Date(date + "T12:00:00").getDay()
       ]
     : "";
+  const automaticReplay =
+    route !== "market" &&
+    date === scope.reviewDay &&
+    date < today &&
+    !dateFixed;
   const status = !date
     ? "读取中"
-    : route === "market"
-      ? !datePublished
-        ? "收盘未发布"
-        : date === dataDate
-          ? "收盘存档"
-          : "历史回看"
-      : date === today
-        ? "今日观察"
-        : "日内回放";
+    : replay
+      ? "大盘回顾"
+      : route === "market"
+        ? !datePublished
+          ? "收盘未发布"
+          : date === dataDate
+            ? "收盘存档"
+            : "历史回看"
+        : date === today
+          ? "今日观察"
+          : automaticReplay
+            ? "最近留档"
+            : "日内回放";
   const aiScope =
     route === "market"
       ? {
@@ -202,7 +269,11 @@ function ReviewBar({
           type="button"
           className="desk-asof"
           onClick={showDate}
-          title="查看日期口径或恢复默认日期"
+          title={
+            automaticReplay
+              ? `今天（${today}）休市，正在回看 ${date} 的留档。点击查看日期说明。`
+              : "查看日期口径或恢复默认日期"
+          }
         >
           {day}
           <i />
@@ -210,54 +281,64 @@ function ReviewBar({
           {dateFixed ? " · 已固定" : ""}
         </button>
       </div>
-      <Timeline date={date} stage={stage} />
-      <ReviewModePicker />
-      <div className="desk-time-actions">
-        {route === "intraday" && selection?.showStatus && (
-          <button
-            type="button"
-            className="desk-time-status"
-            onClick={selection.showStatus}
-            title="各档状态与留存时间 · 采集设置"
-            aria-label="盘中采集与状态"
-          >
-            <CalendarDays size={17} />
-          </button>
-        )}
-        <a
-          className="desk-ai"
-          href={canOpen ? aiLaunchLocation(aiScope) : undefined}
-          aria-disabled={!canOpen || undefined}
-          title={
-            canOpen
-              ? "带入所选日期和时点，不自动发送"
-              : "等待可核验的日期和时点"
-          }
-          onClick={(e) => {
-            if (!canOpen || e.metaKey || e.ctrlKey || e.altKey || e.shiftKey)
-              return;
-            e.preventDefault();
-            const id = createId();
-            if (id) window.location.hash = aiLaunchLocation(aiScope, id);
-          }}
-        >
-          <Sparkles size={17} />
-          AI 复盘
-        </a>
-      </div>
-    </section>
-  );
-}
-function Logo() {
-  return (
-    <svg viewBox="0 0 42 36" width="38" height="34" aria-hidden="true">
-      <circle cx="26.5" cy="12.5" r="11.3" fill="var(--sun)" />
-      <path
-        d="M1 29.5 13.5 9.7l5.05 8.23L23 10.6 37.3 32H15.2l-5.15-8.2-3.32 5.7H1Z"
-        fill="currentColor"
+      <Timeline
+        date={date}
+        stage={stage}
+        replay={replay ? tool.hash : undefined}
       />
-      <path d="m13.5 17 8.75 14.99h-4.5L11.4 20.7Z" fill="var(--surface)" />
-    </svg>
+      {!replay && (
+        <>
+          <ReviewModePicker />
+          <div className="desk-time-actions">
+            {route === "intraday" && selection?.slot && (
+              <MarketToolEntry
+                tool="replay"
+                date={date}
+                slot={selection.slot}
+                compact
+              />
+            )}
+            {route === "intraday" && selection?.showStatus && (
+              <button
+                type="button"
+                className="desk-time-status"
+                onClick={selection.showStatus}
+                title="各档状态与留存时间 · 采集设置"
+                aria-label="盘中采集与状态"
+              >
+                <CalendarDays size={17} />
+              </button>
+            )}
+            <a
+              className="desk-ai"
+              href={canOpen ? aiEntryLocation(aiScope) : undefined}
+              aria-disabled={!canOpen || undefined}
+              title={
+                canOpen
+                  ? "带入所选日期和时点，不自动发送"
+                  : "等待可核验的日期和时点"
+              }
+              onClick={(e) => {
+                if (
+                  !canOpen ||
+                  e.metaKey ||
+                  e.ctrlKey ||
+                  e.altKey ||
+                  e.shiftKey
+                )
+                  return;
+                e.preventDefault();
+                const id = createId();
+                if (id) window.location.hash = aiEntryLocation(aiScope, id);
+              }}
+            >
+              <Sparkles size={17} />
+              AI 复盘
+            </a>
+          </div>
+        </>
+      )}
+    </section>
   );
 }
 export default function DeskShell(props: Shell) {
@@ -281,6 +362,8 @@ export default function DeskShell(props: Shell) {
     onDate,
     onResetDate,
   } = props;
+  const session = useContext(DeskSessionContext);
+  const [musicSlot, mountMusic] = useState<HTMLDivElement | null>(null);
   const [dialog, setDialog] = useState<Dialog>(null);
   const [selected, setSelected] = useState<SlotUpdate | null>(null);
   const receiveSlot = useCallback(
@@ -300,7 +383,10 @@ export default function DeskShell(props: Shell) {
   const market = activeIndex <= 1;
   const review = reviewRoutes.includes(route);
   const entry = (id: string) => entries.find((item) => item.id === id)!;
-  const active = entry(route);
+  const selectedPage = props.selectedPage;
+  const pageEntry = (id: string) =>
+    id === "rotation" ? rotationTab : entry(id);
+  const active = pageEntry(selectedPage);
   const workspace = market
     ? "market"
     : activeIndex === 5
@@ -310,8 +396,9 @@ export default function DeskShell(props: Shell) {
         : "strategy";
   function go(id: string) {
     setDialog(null);
-    if (route === id) window.scrollTo({ top: 0, behavior: "instant" });
-    else onNavigate(id);
+    if (selectedPage === id) {
+      window.scrollTo({ top: 0, behavior: "instant" });
+    } else onNavigate(id);
   }
   const lastJump = useRef<{ node: HTMLElement; y: number } | null>(null);
   const readOutline = useCallback(() => {
@@ -366,7 +453,7 @@ export default function DeskShell(props: Shell) {
   const close = useCallback(() => setDialog(null), []);
   useEffect(() => {
     setDialog(null);
-  }, [route]);
+  }, [selectedPage]);
   useEffect(() => {
     setDialog((dialog) =>
       dialog === "date" || dialog === "outline" ? null : dialog,
@@ -394,7 +481,7 @@ export default function DeskShell(props: Shell) {
     if (item && subnav.current)
       subnav.current.scrollLeft =
         item.offsetLeft - (subnav.current.clientWidth - item.offsetWidth) / 2;
-  }, [route]);
+  }, [selectedPage]);
   useEffect(() => {
     function shortcut(event: KeyboardEvent) {
       const target = event.target as HTMLElement;
@@ -455,13 +542,13 @@ export default function DeskShell(props: Shell) {
   const currentDate =
     dataDate || (dataLoading ? "读取中…" : dataError ? "读取失败" : "未初始化");
   const pageButton = (id: string) => {
-    const item = entry(id);
+    const item = pageEntry(id);
     return (
       <button
         key={id}
         type="button"
         onClick={() => go(id)}
-        aria-current={route === id ? "page" : undefined}
+        aria-current={selectedPage === id ? "page" : undefined}
         title={pageHints[id]}
       >
         <item.icon size={17} />
@@ -472,10 +559,13 @@ export default function DeskShell(props: Shell) {
       </button>
     );
   };
+  const pageButtons = (ids: string[]) =>
+    sectorTabs(ids, (id) => id, rotationTab.id).map(pageButton);
   const dateNotice = (
     <MarketDateNotice
       date={date}
       today={today}
+      reviewDay={props.reviewDay}
       latest={dataDate || ""}
       intraday={route === "auction" || route === "noon" || route === "intraday"}
       fixed={dateFixed}
@@ -549,6 +639,15 @@ export default function DeskShell(props: Shell) {
                 >
                   <LayoutGrid size={18} />
                 </button>
+                <BackgroundMusic
+                  route={route}
+                  desk
+                  mount={
+                    route === "ai" && musicSlot && session
+                      ? (node) => session.createPortal(node, musicSlot)
+                      : undefined
+                  }
+                />
                 <button
                   type="button"
                   className="desk-icon"
@@ -574,6 +673,13 @@ export default function DeskShell(props: Shell) {
           </header>
           <div className="page-container desk-boundary">
             <h1 className="desk-sr">{active.name}</h1>
+            <PostCloseStatus
+              date={market && dateFixed ? date : undefined}
+              onLatest={onResetDate}
+              onTask={(id) => {
+                location.hash = "#data?task=" + encodeURIComponent(id);
+              }}
+            />
             <ActiveTaskBanner
               onNavigate={onNavigate}
               onTask={(id) => {
@@ -593,7 +699,7 @@ export default function DeskShell(props: Shell) {
               <>
                 <div className="desk-page-line">
                   <nav ref={subnav} aria-label={group.name + "页面"}>
-                    {group.ids.map(pageButton)}
+                    {pageButtons(group.ids)}
                   </nav>
                   {market ? (
                     <div className="desk-page-day">
@@ -603,13 +709,39 @@ export default function DeskShell(props: Shell) {
                         onClick={() => setDialog("date")}
                         aria-label="当前盘面日期说明"
                       >
-                        {!datePublished
-                          ? "收盘待核"
-                          : dateFixed || date < today
-                            ? "存档收盘"
-                            : "最新收盘"}
+                        {route === "stock-popularity"
+                          ? "热榜日期"
+                          : route === "news-events"
+                            ? "消息日期"
+                            : !datePublished
+                              ? "收盘待核"
+                              : dateFixed || date < today
+                                ? "存档收盘"
+                                : "最新收盘"}
                       </button>
                       <MarketDatePicker
+                        scope={
+                          route === "stock-popularity"
+                            ? "popularity"
+                            : route === "news-events"
+                              ? "news"
+                              : "market"
+                        }
+                        dateCopy={
+                          route === "stock-popularity"
+                            ? {
+                                title: "热榜观察日",
+                                label: "热榜观察日期",
+                                help: "按北京时间查看当日留档。股价和个股图截止到当时已收盘的交易日。",
+                              }
+                            : route === "news-events"
+                              ? {
+                                  label: "消息观察日期",
+                                  title: "消息观察日",
+                                  help: "最近 30 个自然日可选周末与休市日。按原文发布日期查看，盘面共用观察日。",
+                                }
+                              : undefined
+                        }
                         value={date}
                         dates={dates}
                         onChange={onDate}
@@ -626,12 +758,29 @@ export default function DeskShell(props: Shell) {
                 </div>
                 {market &&
                   route !== "news-events" &&
+                  route !== "stock-popularity" &&
                   !datePublished &&
                   dateNotice}
               </>
             )}
             <DeskSlotContext.Provider value={receiveSlot}>
-              {children}
+              <AIShell.Provider
+                value={
+                  route === "ai"
+                    ? {
+                        theme,
+                        onTheme,
+                        mountMusic,
+                        menu: () => setDialog("pages"),
+                        find: () => setDialog("search"),
+                        guide: () => setDialog("guide"),
+                        home: marketHref,
+                      }
+                    : null
+                }
+              >
+                {children}
+              </AIShell.Provider>
             </DeskSlotContext.Provider>
             {route !== "ai" && (
               <footer className="desk-footer">
@@ -768,7 +917,54 @@ export default function DeskShell(props: Shell) {
         {dialog === "date" && (
           <Modal title="观察日期" onClose={close}>
             <div className="modal-body desk-date-help">
-              {dateNotice}
+              {route === "stock-popularity" ? (
+                <>
+                  <p>
+                    热榜观察日为 {date}。启用计划后，交易日从 09:00 到 15:00
+                    各留一份整点榜。其他手动取样按采集时间单列。
+                  </p>
+                  <p>
+                    15:00
+                    前仅查看此前已经收盘的行情。缺档不跨时段或跨日计算涨分。
+                  </p>
+                  {dateFixed && (
+                    <button
+                      type="button"
+                      className="btn"
+                      onClick={() => {
+                        close();
+                        onResetDate();
+                      }}
+                    >
+                      回到今天
+                    </button>
+                  )}
+                </>
+              ) : route === "news-events" ? (
+                <>
+                  <p>
+                    当前消息日期为 {date}，按北京时间查看当天发布的快讯。最近 30
+                    个自然日可选周末与休市日。
+                  </p>
+                  <p>
+                    历史默认只显示当天结束前已留存的内容。「含事后补收」还会显示之后才收录的消息和更正。
+                  </p>
+                  {dateFixed && (
+                    <button
+                      type="button"
+                      className="btn"
+                      onClick={() => {
+                        close();
+                        onResetDate();
+                      }}
+                    >
+                      回到今天
+                    </button>
+                  )}
+                </>
+              ) : (
+                dateNotice
+              )}
               {route === "intraday" && selected?.showStatus && (
                 <button
                   className="btn"
@@ -781,9 +977,11 @@ export default function DeskShell(props: Shell) {
                   盘中采集与状态
                 </button>
               )}
-              <p>
-                沿时间轴切换会保留所选日期。竞价、午评和盘中各档只展示对应时点的留档。无留档的时点仍可打开核对原因。
-              </p>
+              {route !== "news-events" && route !== "stock-popularity" && (
+                <p>
+                  沿时间轴切换会保留所选日期。竞价、午评和盘中各档只展示对应时点的留档。无留档的时点仍可打开核对原因。
+                </p>
+              )}
               <p>
                 盘面共用观察日，观察池、策略、题材、研究、回测和配置各自保留日期。
               </p>
@@ -804,7 +1002,7 @@ export default function DeskShell(props: Shell) {
                       <Icon size={17} />
                       {g.name}
                     </h3>
-                    {g.ids.map(pageButton)}
+                    {pageButtons(g.ids)}
                   </section>
                 );
               })}
@@ -829,9 +1027,7 @@ export default function DeskShell(props: Shell) {
                   数据口径
                 </button>
               </div>
-              <div className="desk-index-group">
-                {group.ids.map(pageButton)}
-              </div>
+              <div className="desk-index-group">{pageButtons(group.ids)}</div>
               {route === "intraday" && selected?.showStatus && (
                 <button
                   type="button"

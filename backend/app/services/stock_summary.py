@@ -14,7 +14,8 @@ from app.domain.conditions import metrics_for
 from app.domain.universe import BOARDS, identity_flags
 from app.services import topic_member_metrics
 from app.services.chart_read_cache import recent_chart_day
-from app.services.market_supplement import load_supplement_with_fingerprint
+from app.services.market_supplement import load_supplement_with_fingerprint, verified_supplement_fingerprint
+from app.services.market_source_proof import verified_price_source
 from app.services.workspace_common import fail
 
 MAX_SUMMARIES = 128
@@ -131,13 +132,27 @@ def summary_for(market, identifier, as_of=None):
     # Returns and closing-limit statistics use the dated close pools only.
     # Keep every past retained session for the latest confirmed event search,
     # without decoding unrelated board-price and money-flow CAS histories.
-    supplement, fingerprint = load_supplement_with_fingerprint(status.get('snapshot_id'),
-        dates=[value for value in calendar if value <= day],
-        fields=('public_pools', 'annual_pools', 'annual_down_pools')) if status.get('snapshot_id') else ({}, None)
+    dates = [value for value in calendar if value <= day]
+    fields = ('public_pools', 'annual_pools', 'annual_down_pools')
+    recent = recent_chart_day(calendar, status.get('data_end'), day)
+    with _LOCK:
+        candidate = recent and any(v.get('instrument_id') == symbol and v.get('as_of') == day
+                                   and v.get('snapshot_id') == status.get('snapshot_id') for v in _CACHE.values())
+    if candidate and verified_price_source(market, status):
+        proof = verified_supplement_fingerprint(status['snapshot_id'], dates=dates, fields=fields)
+        if proof:
+            key = topic_member_metrics._cache_key(market, day, [symbol], quotes, {},
+                                                   supplement_fingerprint=proof)
+            with _LOCK:
+                if key in _CACHE:
+                    _CACHE.move_to_end(key)
+                    return deepcopy(_CACHE[key])
+    supplement, fingerprint = load_supplement_with_fingerprint(
+        status.get('snapshot_id'), dates=dates, fields=fields) if status.get('snapshot_id') else ({}, None)
     # Reuse the verified generation/candidate/quote/source-digest key. Fake or
     # mutable market objects have no reliable key and must never reuse results.
     key = topic_member_metrics._cache_key(market, day, [symbol], quotes, supplement,
-        supplement_fingerprint=fingerprint) if recent_chart_day(calendar, status.get('data_end'), day) else None
+        supplement_fingerprint=fingerprint) if recent else None
     with _LOCK:
         cached = _CACHE.get(key) if key is not None else None
         if cached is not None: _CACHE.move_to_end(key)

@@ -5,6 +5,7 @@ import {
   type Geometry,
   type Scene,
 } from "./studioGeometry";
+import type { BoardText } from "./studioEvents";
 
 type Box = { x: number; y: number; w: number; h: number };
 type Level = Scene["lines"][number];
@@ -16,10 +17,9 @@ type Pin = Anchor & {
   y: number;
 };
 type Caption = Box & { text: string };
-export type BoardMark = {
+export type BoardMark = BoardText & {
   index: number;
   high: boolean;
-  text: string;
   color: string;
 };
 type BoardLabel = BoardMark & { x: number; y: number; caption?: Caption };
@@ -118,7 +118,7 @@ export function studioLabels(
   // Check just the candles beneath a proposed label, even in the all-history view.
   // Wicks and already placed labels are hard exclusions. Curves are a secondary
   // constraint so the window extrema still fit at the edges of a short pane.
-  function fits(box: Box, clearLines: boolean) {
+  function fits(box: Box, clearLines: boolean, replacing?: Box) {
     const x1 = box.x - box.w / 2,
       x2 = box.x + box.w / 2;
     const y1 = box.y - box.h / 2,
@@ -128,7 +128,7 @@ export function studioLabels(
       x2 > right ||
       y1 < 2 ||
       y2 > mainH - 2 ||
-      occupied.some((b) => !spaced(b, box))
+      occupied.some((b) => b !== replacing && !spaced(b, box))
     )
       return false;
     if (clearLines && horizontal.some((y) => y > y1 - 2 && y < y2 + 2))
@@ -155,6 +155,8 @@ export function studioLabels(
   // Keep prices next to their own line where the left edge is clear. On a
   // crowded edge the entire key moves together into the unused top inset.
   const levelLabels: (Caption & { line: Level })[] = [];
+  const boardGap = 13;
+  const boardWidth = (text: string) => textWidth(text, size) - 4;
   const names = levels.map((l) => levelText(l, false));
   const width = Math.max(0, ...names.map((s) => textWidth(s, size)));
   let prev = 0;
@@ -187,8 +189,66 @@ export function studioLabels(
       x += w + (short ? 4 : 12);
     }
     if (overflow) occupied.push({ x: end - 25, y: 11, w: 50, h: 17 });
+    else if (levelLabels.length && boards.length) {
+      // A narrow key may be the only obstacle above a limit-up candle.
+      // Use either edge, moving the entire key only if more names fit.
+      const last = levelLabels.at(-1)!;
+      const shift = end - (last.x + last.w / 2);
+      const width = end - left - shift;
+      const key = { x: left + width / 2, y: 11, w: width, h: 17 };
+      const alternate = { ...key, x: key.x + shift };
+      let gain = 0;
+      for (const mark of boards) {
+        if (!mark.high) continue;
+        const caption = {
+          x: mark.x,
+          y: mark.y - boardGap,
+          w: boardWidth(mark.short ?? mark.text),
+          h: 14,
+        };
+        gain +=
+          Number(spaced(alternate, caption)) - Number(spaced(key, caption));
+      }
+      if (gain > 0) for (const label of levelLabels) label.x += shift;
+    }
   }
   occupied.push(...levelLabels);
+
+  // A board event is a dated fact. Reserve its short name before placing
+  // extrema, trend numbers or wave labels. Curves can pass under the text
+  // halo if needed, but no label can cover a wick or move to a different day.
+  function boardCaption(mark: BoardLabel, text: string) {
+    const w = boardWidth(text);
+    const nudge = Math.max(0, Math.min(g.gap / 2 - 1, w / 2 - 5));
+    for (const clear of [true, false]) {
+      for (const dx of nudge >= 3 ? [0, -nudge, nudge] : [0]) {
+        const x = clamp(mark.x + dx, left + w / 2, right - w / 2);
+        if (g.index(x) !== range.first + mark.index) continue;
+        for (let dy = boardGap; dy <= 52; dy += 3) {
+          const y = mark.y + (mark.high ? -dy : dy);
+          if (y < 9 || y > mainH - 9) break;
+          const box = { x, y, w, h: 14, text };
+          if (fits(box, clear, mark.caption)) return box;
+        }
+      }
+    }
+  }
+  for (const mark of boards) {
+    const short = mark.short ?? mark.text;
+    mark.caption = boardCaption(mark, short);
+    if (!mark.caption && mark.tiny && mark.tiny !== short)
+      mark.caption = boardCaption(mark, mark.tiny);
+    if (mark.caption) occupied.push(mark.caption);
+  }
+  // Expand only into spare space. "Detailed" must never evict a neighbour
+  // that already fit in auto mode, even in a run of consecutive limit-ups.
+  if (detailed) {
+    for (const mark of boards) {
+      if (!mark.caption || mark.caption.text === mark.text) continue;
+      const full = boardCaption(mark, mark.text);
+      if (full) Object.assign(mark.caption, full);
+    }
+  }
 
   function caption(
     ax: number,
@@ -234,6 +294,7 @@ export function studioLabels(
   const points: PointLabel[] = [];
   const covered = new Set<Turn>();
   for (const kind of ["high", "low"] as const) {
+    if (scene.clean) break;
     const high = kind === "high";
     const values = rows.map((b) => b[kind]).filter(finite);
     if (!values.length) continue;
@@ -332,30 +393,20 @@ export function studioLabels(
       (!scene.turning && caption(ax, ay, high, name, true));
     if (label) points.push({ ...label, ax, ay, high, extreme: false, turn });
   }
-  // No leader on board events. Keep text over its own date and close to
-  // the dot. Where candles or other labels leave no room, the dot remains.
-  function boardCaption(mark: BoardLabel) {
-    const { text, high } = mark;
-    if (!detailed && g.gap <= 7 && !/炸板|一字|回封|跌停/.test(text)) return;
-    const w = textWidth(text, size);
-    const nudge = Math.max(0, Math.min(g.gap / 2 - 1, w / 2 - 5));
-    for (const clear of detailed ? [true, false] : [true]) {
-      for (const dx of nudge >= 3 ? [0, -nudge, nudge] : [0]) {
-        const x = clamp(mark.x + dx, left + w / 2, right - w / 2);
-        if (g.index(x) !== range.first + mark.index) continue;
-        for (let dy = 13; dy <= 52; dy += 3) {
-          const y = mark.y + (high ? -dy : dy);
-          const box = { x, y, w, h: 14, text };
-          if (!fits(box, clear)) continue;
-          occupied.push(box);
-          return box;
-        }
-      }
-    }
-  }
-  for (const mark of boards) mark.caption = boardCaption(mark);
+  // Keep the day and price fixed. Only the caption can move or be omitted.
+  const maPoints = (scene.maOverlay?.points ?? []).flatMap((point) => {
+    const index = g.byDate.get(point.day);
+    if (index === undefined || !g.has(index)) return [];
+    const x = g.x(index),
+      y = main.y(point.price);
+    const label =
+      caption(x, y, point.top, point.text, true) ??
+      caption(x, y, !point.top, point.text, false);
+    return [{ ...point, x, y, label }];
+  });
   return {
     size,
+    maPoints,
     dense,
     boards,
     points,

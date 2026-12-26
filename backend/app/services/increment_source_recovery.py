@@ -146,7 +146,11 @@ def verified_wait_details(connection, job, receipt, *, at_ms=None):
             or type(details.get('code')) is not int or details['code'] not in (5002, 5003)
             or not isinstance(batch, str)):
         return None
-    if (batch not in ('master.json', 'daily-k-10d.parquet', 'daily-k.parquet', 'adjustment-factors.parquet')
+    from app.adapters.providers import INDEX_TAIL_BATCH_VERSION
+    from app.analytics.market import INDEX_NAMES
+    grouped = (parameters.get('index_tail_batch') == INDEX_TAIL_BATCH_VERSION
+               and batch in {'index-group-' + code + '.json' for code in INDEX_NAMES})
+    if (not grouped and batch not in ('master.json', 'daily-k-10d.parquet', 'daily-k.parquet', 'adjustment-factors.parquet')
             and not re.fullmatch(r'index-[0-9]{6}\.(?:SH|SZ|BJ)\.json', batch)):
         return None
     try:

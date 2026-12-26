@@ -30,6 +30,10 @@ const hooks = {
     if (!slots[i] || !same(slots[i].deps, deps)) slots[i] = { value: fn(), deps };
     return slots[i].value;
   },
+  useRef(initial) {
+    const i = cursor++;
+    return (slots[i] ??= { current: initial });
+  },
   useState(initial) {
     const i = cursor++;
     if (!(i in slots))
@@ -56,11 +60,12 @@ const hooks = {
 };
 globalThis.__dateHooks = hooks;
 globalThis.location = { hash: "#market" };
+const pageVisibility = new EventTarget();
 globalThis.document = {
   hidden: false,
   documentElement: { dataset: {} },
-  addEventListener() {},
-  removeEventListener() {},
+  addEventListener: pageVisibility.addEventListener.bind(pageVisibility),
+  removeEventListener: pageVisibility.removeEventListener.bind(pageVisibility),
 };
 globalThis.window = {
   history: {
@@ -127,7 +132,7 @@ let statusProbes = 0;
 globalThis.__dateStatusProbe = () => statusProbes++;
 const replacements = {
   react: encode(
-    "export const {memo,useState,useEffect,useCallback,useMemo}=globalThis.__dateHooks;",
+    "export const {memo,useState,useRef,useEffect,useCallback,useMemo}=globalThis.__dateHooks;export const useLayoutEffect=useEffect;",
   ),
   "./features/desk/DeskSession": encode("export default 'desk-session';"),
   "./components/MarketDatePicker": encode(
@@ -137,15 +142,17 @@ const replacements = {
     "export const WorkspacePageVisibility={Provider:'workspace-page-visibility'};",
   ),
   "./lib/api": encode(
-    "export const useApi=globalThis.__dateApi;export const ApiPageActivity={Provider:'activity'};",
+    "export const useApi=globalThis.__dateApi;export const prepareDeskHome=async()=>{};export const ApiPageActivity={Provider:'activity'};",
   ),
   "./components/UI": encode(
     "export const ToastProvider='toast',Toast='message';export const Empty='empty',ErrorBox='error',Loading='loading',Panel='panel';",
   ),
   "./components/AppShell": encode(
-    `export default 'shell';export const marketRoutes=new Set(${JSON.stringify(routes)});export const routeTitles=Object.fromEntries(${JSON.stringify([...routes, "topics", "strategy", "tracking", "data", "sources", "research", "backtest", "zodiac", "watchlist", "core-observation"])}.map(key=>[key,key]));`,
+    `export default 'shell';export const marketRoutes=new Set(${JSON.stringify(routes)});export const routeTitles=Object.fromEntries(${JSON.stringify([...routes, "topics", "strategy", "tracking", "data", "sources", "research", "backtest", "zodiac", "watchlist", "core-observation", "ai", "monitor"])}.map(key=>[key,key]));`,
   ),
-  "./components/LazyView": encode("export const lazyView=()=> 'page';"),
+  "./features/core-observation/pulse/ChartBridge": encode("export const ChartBridge={Provider:'chart-bridge'};"),
+  "./features/core-observation/MarketToolHost": encode("export default 'market-tool-host';"),
+  "./components/LazyView": encode("export const lazyView=()=> Object.assign(()=> null, {testType:'page', preload:async()=>{}});"),
   "./components/taskActivity": encode("export function refreshTaskActivity(){globalThis.__dateStatusProbe()};export function setTaskActivityReviewDate(){};"),
   "./components/IncrementProgressDialog": encode("export default 'progress';"),
   "./components/ReadonlyPreviewBanner": encode("export default 'preview';"),
@@ -213,7 +220,8 @@ function render() {
 function elements(node) {
   if (Array.isArray(node)) return node.flatMap(elements);
   if (!node || typeof node !== "object" || !node.props) return [];
-  return [node, ...elements(node.props.children)];
+  const element = node.type?.testType === "page" ? { ...node, type: "page" } : node;
+  return [element, ...elements(node.props.children)];
 }
 const shell = () => elements(tree).find((node) => node.type === "shell").props;
 const progress = () =>
@@ -463,9 +471,11 @@ for (const fn of timers.values()) fn();
 render();
 assert.equal(
   shell().date,
-  "2026-10-31",
-  "default review follows the refreshed server date on a weekend, without inventing a trade day",
+  "2026-10-29",
+  "midnight on Saturday returns to the latest actual publication, not an assumed Friday",
 );
+assert.equal(shell().today, "2026-10-31");
+assert.ok(!shell().dates.includes("2026-10-31"));
 assert.equal(navigate("market").date, "2026-10-29");
 assert.ok(reloads.includes("/market/auction/dates"));
 packets["/market/noon/dates"] = { today: "2026-10-30", dates: ["2026-10-29"] };
@@ -524,9 +534,86 @@ shell().onResetDate();
 render();
 assert.equal(searchStock()?.asOf, "2026-11-13");
 for (const route of ["news-events", "auction", "noon", "intraday"]) {
-  assert.equal(navigate(route).date, "2026-11-14");
+  assert.equal(navigate(route).date, route === "news-events" ? "2026-11-14" : "2026-11-13");
   assert.equal(searchStock()?.asOf, "2026-11-13", `today's ${route} uses the latest verified close when pending`);
 }
+const setReviewClock = (today, today_session, latest_review_date) => {
+  for (const route of ["auction", "noon"]) {
+    packets[`/market/${route}/dates`] = {
+      today, today_session, latest_review_date, dates: [today, "2026-11-13", "2026-11-06"],
+    };
+  }
+};
+setReviewClock("2026-11-14", "weekend", "2026-11-13");
+for (const route of ["auction", "intraday", "noon", "market"]) {
+  reset(`#${route}?date=2026-11-14`);
+  assert.equal(shell().date, "2026-11-13");
+  assert.equal(shell().today, "2026-11-14");
+  assert.equal(shell().dateFixed, false);
+  assert.equal(location.hash, "#" + route, "a plain link pinned to the closed day is repaired in place");
+  assert.equal(shell().dates.at(-1), "2026-11-13", "a task record does not offer the closed day as next");
+  shell().onDate("2026-11-06");
+  render();
+  assert.equal(shell().date, "2026-11-06");
+  shell().onResetDate();
+  render();
+  assert.equal(shell().date, "2026-11-13");
+}
+packets["/market/noon/dates"] = null;
+reset("#intraday?date=2026-11-14&slot=0935");
+assert.equal(shell().date, "", "an unverified stage must not issue an empty weekend read");
+setReviewClock("2026-11-14", "weekend", "2026-11-13");
+render();
+assert.equal(location.hash, "#intraday?date=2026-11-13&slot=0935");
+assert.equal(shell().date, "2026-11-13");
+assert.equal(shell().dateFixed, true);
+for (const hash of [
+  "#intraday?date=2026-11-14&slot=0935&snapshot_id=frozen",
+  "#intraday?date=2026-11-14&slot=0935&event=trace",
+  "#intraday?date=2026-11-14&slot=0935&slot=0945",
+  "#market?date=2026-11-14&pulse=replay&slot=close",
+  "#news-events?date=2026-11-14",
+]) {
+  goToHash(hash);
+  assert.equal(location.hash, hash);
+  assert.equal(shell().date, "2026-11-14", "evidence and news links keep their original day");
+}
+reset("#noon?date=2026-11-07");
+assert.equal(shell().date, "2026-11-07", "explicit earlier history is never shifted");
+packets["/bootstrap?scope=navigation"] = {
+  data_date: "2026-11-06", market_dates: ["2026-11-05", "2026-11-06"],
+};
+setReviewClock("2026-11-15", "weekend", "2026-11-13");
+reset("#auction");
+assert.equal(shell().date, "2026-11-13", "a newer retained session wins over the last published close");
+assert.equal(shell().datePublished, false);
+assert.equal(navigate("market").date, "2026-11-06");
+assert.equal(navigate("news-events").date, "2026-11-15");
+assert.equal(navigate("noon").date, "2026-11-13");
+document.hidden = true;
+pageVisibility.dispatchEvent(new Event("visibilitychange"));
+render();
+const beforeReopening = reloads.length;
+document.hidden = false;
+pageVisibility.dispatchEvent(new Event("visibilitychange"));
+render();
+assert.deepEqual(reloads.slice(beforeReopening), ["/market/noon/dates"],
+  "a tab reactivated after a break checks its directory without waiting a minute or reloading the market");
+setReviewClock("2026-11-16", "unverified", "2026-11-13");
+for (const fn of timers.values()) fn();
+render();
+assert.equal(shell().date, "2026-11-16", "an uncollected Monday is not a holiday");
+setReviewClock("2026-11-18", "non_trading", "2026-11-13");
+render();
+assert.equal(shell().date, "2026-11-13", "confirmed closures use the latest retained date across a long break");
+packets["/market/auction/dates"] = null;
+assert.equal(navigate("auction").date, "2026-11-13", "the verified calendar survives changing stages");
+setReviewClock("2026-11-19", "trading", "2026-11-13");
+render();
+assert.equal(shell().date, "2026-11-19", "resume automatic observation on reopening");
+setReviewClock("2026-11-21", "trading", "2026-11-21");
+render();
+assert.equal(shell().date, "2026-11-21", "real evidence takes priority over the weekday");
 packets["/bootstrap?scope=navigation"] = { data_date: "2026-10-29", market_dates: days };
 packets["/market/noon/dates"] = { today: "2026-10-30", dates: ["2026-10-29"] };
 const { default: Notice } = await import(
@@ -622,6 +709,11 @@ const markup = (extra) =>
 assert.match(markup({}), /正在查看历史数据/);
 assert.match(markup({}), /is-history/);
 assert.match(markup({}), /回到今天/);
+const weekend = {today: "2026-10-31", reviewDay: "2026-10-29"};
+assert.match(markup({...weekend, fixed: false}), /最近交易日回看.*休市/);
+assert.doesNotMatch(markup({...weekend, fixed: false}), /回到今天|回到最新/);
+assert.match(markup({...weekend, date: "2026-10-27"}), /回到最新/);
+assert.doesNotMatch(markup({...weekend, date: "2026-10-27"}), /回到今天/);
 assert.match(markup({ intraday: false }), /正在查看历史数据/);
 assert.match(markup({ intraday: false }), /回到最新/);
 assert.match(markup({ intraday: false, fixed: false }), /最新已发布行情/);
@@ -689,6 +781,9 @@ assert.equal(location.hash, "#core-observation");
 packets[corePoolPath] = { today: "2026-11-02", default_date: "2026-11-02" };
 render();
 assert.equal(corePage().date, "2026-11-02");
+const coreDrawer = searchStock();
+assert.equal(coreDrawer.sourceDate, "2026-11-02", "来源页面使用核心池的日期");
+assert.equal(coreDrawer.asOf, "2026-10-29", "图表仍只使用已发布日");
 assert.equal(navigate("market").date, "2026-10-29");
 reset("#core-observation?date=2026-10-30");
 assert.equal(corePage().date, "2026-10-30");
@@ -699,6 +794,10 @@ window.dispatchEvent(new Event("hashchange"));
 render();
 assert.equal(location.hash, "#core-observation?date=2026-10-30");
 assert.equal(corePage().fixedDate, true);
+reset("#core-observation?topic=886123.TI&slot=1030");
+corePage().onDate("2026-10-30");
+render();
+assert.equal(location.hash, "#core-observation?date=2026-10-30&topic=886123.TI&slot=1030");
 reset("#core-observation");
 location.hash = "#core-observation?date=2026-10-30&view=manual-chart&instrument_id=603366.SH";
 window.dispatchEvent(new Event("hashchange"));
@@ -738,6 +837,7 @@ const firstVisit = researchPage().key;
 assert.equal(researchPage().props.origin.instrumentId, "603366.SH");
 assert.equal(researchPage().props.origin.observationDate, "2026-10-28");
 assert.equal(researchPage().props.origin.chartDate, chartView.date);
+assert.equal(researchPage().props.origin.chartPeriod, chartView.period);
 navigate("tracking");
 navigate("research");
 assert.equal(researchPage().key, firstVisit);
@@ -753,10 +853,121 @@ render();
 assert.notEqual(researchPage().key, firstVisit);
 assert.equal(researchPage().props.origin.instrumentId, "603366.SH");
 
+// An AI link survives a reload without the row cache. The event day caps
+// the available calendar, while the selected quote is only the starting point.
+const { stockChartDates } = await import(await moduleUrl(new URL("./stockNavigation.ts", import.meta.url)));
+const sampleId = "603366.SH";
+const backFromMonitor = (day, quote, period, surface) =>
+  `#monitor?date=${day}&ai_drawer=${sampleId}&ai_quote=${quote}&ai_period=${period}&ai_surface=${surface}`;
+const monitorDays = ["2026-12-15","2026-12-16","2026-12-17","2026-12-18"];
+const savedBootstrap = packets["/bootstrap?scope=navigation"];
+packets["/bootstrap?scope=navigation"] = { data_date: monitorDays.at(-1), market_dates: [...monitorDays].reverse() };
+const candidates = ["2026-12-14", ...monitorDays, "2026-12-19"];
+let legal = 0, blocked = 0;
+for (const day of [...candidates, "2026-12-20"]) {
+  for (const quote of candidates) {
+    for (const period of ["D", "W", "M"]) {
+      for (const surface of ["profile", "chart"]) {
+        const link = backFromMonitor(day, quote, period, surface);
+        reset(link);
+        const allowed = monitorDays.filter((d) => d <= day);
+        const drawer = stockDrawer();
+        assert.equal(location.hash, "#monitor?date=" + day);
+        if (!allowed.includes(quote)) {
+          assert.equal(drawer, undefined, link);
+          assert.ok(elements(tree).some((n) => n.props.kind === "error" && n.props.message?.includes("超出观察范围")));
+          blocked++;
+          continue;
+        }
+        assert.equal(drawer.sourceDate, day);
+        assert.deepEqual(drawer.initialView, {date: quote, period, profile: surface === "profile"});
+        assert.deepEqual(stockChartDates(monitorDays, drawer.navigation, sampleId, drawer.latestMarketDate), allowed, link);
+        assert.deepEqual(drawer.navigation.items.map((row) => row.id), [sampleId]);
+        legal++;
+      }
+    }
+  }
+}
+assert.deepEqual([legal, blocked], [108, 144]);
+// A warm return must keep the original list, including a tighter source ceiling.
+for (const ceiling of ["2026-12-15", "2026-12-16", undefined]) {
+  const observed = "2026-12-16";
+  const source = `#monitor?date=${observed}&stock=${sampleId}`;
+  const items = [{id: "000001.SZ"}, {id:sampleId}, {id:"600002.SH"}];
+  const original = {
+    source:"market", scopeKey:"synthetic-monitor", label:"历史提醒",
+    asOf:ceiling || "2026-12-18", maxChartDate:ceiling, items,
+  };
+  reset(source);
+  const row = elements(tree).find((n) => n.props.ordinaryVisit !== undefined);
+  row.props.onStock(sampleId, original);
+  render();
+  stockDrawer().onClose();
+  render();
+  goToHash("#ai");
+  goToHash(backFromMonitor(observed, "2026-12-15", "W", "profile"));
+  const restored = stockDrawer();
+  assert.equal(location.hash, source);
+  assert.equal(restored.navigation.items, items);
+  if (ceiling) assert.equal(restored.navigation, original);
+  assert.equal(restored.navigation.maxChartDate, ceiling || observed);
+  assert.deepEqual(stockChartDates(monitorDays, restored.navigation, sampleId, restored.latestMarketDate),
+    monitorDays.filter((day) => day <= (ceiling || observed)));
+  restored.onStep(1);
+  render();
+  assert.ok(elements(tree).some((node) => node.props.id === "600002.SH" && node.props.navigation?.items === items));
+}
+packets["/bootstrap?scope=navigation"] = { data_date: "2026-12-16", market_dates: monitorDays };
+reset(backFromMonitor("2026-12-20", "2026-12-17", "W", "chart"));
+assert.equal(stockDrawer(), undefined);
+reset(backFromMonitor("2026-12-20", "2026-12-15", "D", "chart"));
+assert.equal(stockDrawer().navigation.maxChartDate, "2026-12-16");
+packets["/bootstrap?scope=navigation"] = savedBootstrap;
+
 // The public shell must not suggest initialization, drop a loaded page or
 // synthesize navigation on any background release (including failed jobs).
 const navigationPath = "/bootstrap?scope=navigation";
 const publication = packets[navigationPath];
+// A native selector can commit a choice without a fresh pointer/key event.
+// Each selection must reset the pending home read, never schedule a second one.
+{
+  const warm = new Map();
+  window.setTimeout = (fn, delay) => {
+    warm.set(++timerId, { fn, delay });
+    return timerId;
+  };
+  window.clearTimeout = (id) => warm.delete(id);
+  document.documentElement.dataset.layout = "desk";
+  packets[navigationPath] = { ...publication, market_snapshot_id: "snapshot" };
+  reset("#sectors?pulse=rotation&date=2026-10-29");
+  assert.equal(warm.size, 0, "no home reads before the update status is known");
+  progress().onBlockedChange(false);
+  render();
+  for (const type of ["pointerdown", "change", "change", "keydown"]) {
+    assert.equal(warm.size, 1);
+    const [previous] = warm.keys();
+    assert.equal(warm.get(previous).delay, 2500);
+    window.dispatchEvent(new Event(type));
+    assert.equal(warm.has(previous), false, type + " must postpone the home read");
+  }
+  assert.equal(warm.size, 1);
+  const [scheduled] = warm.values();
+  warm.clear();
+  scheduled.fn();
+  window.dispatchEvent(new Event("change"));
+  assert.equal(warm.size, 0, "no extra read after the timer fires");
+  reset("#intraday");
+  progress().onBlockedChange(false);
+  render();
+  assert.equal(warm.size, 1);
+  reset("#market");
+  window.dispatchEvent(new Event("change"));
+  assert.equal(warm.size, 0, "leaving the tool cancels the delayed home read");
+  packets[navigationPath] = publication;
+  delete document.documentElement.dataset.layout;
+  delete window.setTimeout;
+  delete window.clearTimeout;
+}
 const routeEvents = [];
 window.addEventListener("workbench-route", (event) => routeEvents.push(event.detail));
 reset("#market");

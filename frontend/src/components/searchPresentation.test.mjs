@@ -14,6 +14,7 @@ const compiled = ts.transpileModule(
   },
 ).outputText;
 const {
+  instrumentSearchDelay,
   instrumentSearchRequest,
   searchResultView,
   globalSectorSelection,
@@ -23,6 +24,15 @@ const {
 } = await import(
   "data:text/javascript;base64," + Buffer.from(compiled).toString("base64")
 );
+assert.equal(instrumentSearchDelay(" 600519 ", false), 0);
+assert.equal(instrumentSearchDelay("600519.sh", false), 0);
+assert.equal(instrumentSearchDelay("60051", false), 200);
+assert.equal(instrumentSearchDelay("半", false), 200);
+assert.equal(instrumentSearchDelay("半导体", false), 100);
+assert.equal(instrumentSearchDelay("600519", true), 200);
+assert.equal(instrumentSearchDelay("600519", true, 180), 180);
+assert.equal(instrumentSearchDelay("600519", false, 180), 0);
+assert.equal(instrumentSearchDelay("60", false, 180), 180);
 assert.equal(
   instrumentSearchRequest("出版"),
   "/instruments?query=%E5%87%BA%E7%89%88&limit=12&fuzzy=true",

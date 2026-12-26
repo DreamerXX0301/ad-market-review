@@ -27,13 +27,13 @@
 
 竞价是独立时点证据。主阅读路径为“前日已留存判断 → 本日终态竞价 → 开盘观察 → 盘后核对”。不改变盘后发布头、业务日期、策略、跟踪或回测。盘面页共享观察日，历史只读已经冻结的内容。
 
-前端未主动选日时竞价默认服务端今天，基础行情默认最新已发布日；手动历史选择仍共享并保留，醒目显示历史日期。当日缺失不回退。跨页、默认恢复与任务完成边界见[页面与日期域](frontend-needs.md#页面与日期域)。
+前端竞价交易日默认查看服务端今天，休市时沿用复盘台最近有记录的交易日。手动历史日期保持固定，缺采时不以其他日期替代。跨页、默认恢复与任务完成边界见[页面与日期域](frontend-needs.md#页面与日期域)。
 
 ## HTTP
 
 - `GET /api/v1/market/auction?date=YYYY-MM-DD`：默认北京时间今天。只读 SQLite，返回 `date,today,now,capture_window,can_capture,can_retry,can_resume,capture_reason,locked_for_day,state,task,snapshot,available_dates,preparation,stock_boards,scope`。`state` 为 `not_collected/queued/running/paused/failed/cancelled/available/purged`；`can_capture/can_retry/can_resume`保持false，仅保留兼容字段。未留存时 `snapshot=null`。GET 不创建任务或联网，不打开 worker 活动 DuckDB。
 - `session_state=trading|non_trading|unverified` 反映已留存快照或已通过来源核验的本地交易日历回执；缺失或冲突保持待核验。`now` 和 `capture_window` 用于展示尚未到点和错过窗口。历史缺档保留所选日期，可显式跳转最近留存日。
-- `GET /api/v1/market/auction/dates`：小台账日期与任务状态，用于合并盘面观察日期，不读来源正文或全历史目录。
+- `GET /api/v1/market/auction/dates`：小台账日期与任务状态，附带 `today`、`today_session` 和 `latest_review_date`，按[共享选日规则](frontend-needs.md#页面与日期域)使用。不读来源正文或全历史目录。
 - `POST /api/v1/market/auction/jobs`：已拒绝手动创建，返回403且不登记job；通用任务入口也不能绕过。新任务仅由唯一worker的每日调度上下文创建，范围由系统自动冻结，不接受手填名单。
 - 竞价任务的`POST /api/v1/tasks/{id}/retry`及`resume`均返回403且不重排原任务；`pause/cancel`返回409以防误触中断；此前已经停止的记录不手动或自动复活。成功后不重复采集，失败后只允许原有效自动授权按下述not_ready规则重试。
 - `GET /api/v1/market/auction/close-review?date=YYYY-MM-DD`：独立盘后只读核对，用户展开时读取。没有竞价留存不倒造；未到当日15:00或同日盘后数据未发布时`pending`。仅读取已发布的同日未复权Parquet，不联网、不写回原竞价。见下文。
@@ -227,3 +227,15 @@ GET验正文SHA及每份来源原件SHA、大小、参数、时窗和sources闭�
 左侧分类、排序和共振前15组；右侧按原组成员筛选名称/代码/标签、上市板别及昨日精确板高/炸板。局部条件取交集，原组统计与前20名单不随右侧筛选改变；换组重置局部条件。K线仍截止竞价日前已发布日，原始一字证据缺失说明保留。
 
 运行中竞价与午评的任务小回执增加estimate：最近最多12条同operation成功/partial/no_change历史，至少3条正耗时才给历史区间；包括排队，过期或不足时显示无法估计，来源自动重试倒计时与整任务预计时间分开。
+
+## 竞价执行中的主结果
+
+既有 `GET /api/v1/tasks/{task_id}` 的完整回执可在 `running` 时附 `auction_primary`，只限同日、同任务、同冻结名单、原有效窗、原持有者且已提交主快照的普通竞价。独立核心竞价不复用。服务端核原件闭包、内容 SHA，并用原报价重算摘要。只展示原名单的请求数、有效数、未知数、高低平开及中位竞价涨幅，附主结果质量、批次接收时刻和本地记录时刻。不含独立发现名单、原件或凭据。缺证或终态时不展示此临时摘要。
+
+前端按原任务轮询，不新增采集或解锁。独立发现、当日有限重试和终态转页沿用原流程。浏览器仅在前台视口获得绘制机会时本地标记 `shixu.visible.auction`，按原计划起点和本次响应起止时刻估算范围。
+
+### 引用核验用时
+
+`auction_retention` 事件附带 `reference_check`。`scans` 统计检查次数，`scanned_rows` 统计逐行检查次数，`elapsed_ms` 为扫描用时，`minimum_rows` 在能够证明下界时提供。既有 10 万行、256 MiB 等限制不变。若仅 `retention_pin` 中所有者类型为文本的记录就超过行数上限，可以直接返回 `reference_row_limit`，不因此授予删除权限。逐行检查中触及字节预算返回 `reference_byte_limit`。
+
+扫描中额外查询独立只读连接自己的 `data_version`，与同一连接的起点相比变化时提前退出并记录 `external_commit`。原读事务前后、删除边界及写事务内的守卫仍有效。任何一次无法完成核验均保留未经授权删除的资料，已发布行情不回滚。

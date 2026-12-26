@@ -1,0 +1,254 @@
+.market-repair {
+  --repair-ink: var(--sun-ink, var(--accent));
+  --repair-ok: var(--dn, var(--fall, var(--text)));
+  background: var(--surface2);
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  padding: 15px 16px;
+  min-width: 0;
+  color: var(--text);
+  font-variant-numeric: tabular-nums;
+  container-type: inline-size;
+  container-name: repair;
+}
+.market-repair-top,
+.market-repair-footer {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 12px;
+}
+.market-repair-intro small {
+  margin-top: 3px;
+  overflow-wrap: anywhere;
+}
+.market-repair-icon {
+  border-radius: 9px;
+  width: 34px;
+  height: 34px;
+  display: grid;
+  place-items: center;
+  color: var(--repair-ink);
+  background: color-mix(in srgb, currentColor 10%, transparent);
+}
+.market-repair h3 {
+  flex-wrap: wrap;
+  gap: 6px 10px;
+}
+.market-repair h3 span {
+  color: var(--muted);
+  font-weight: 500;
+  font-size: 12px;
+}
+.market-repair h3 .market-repair-state,
+.market-repair-verified {
+  display: inline-flex;
+  gap: 3px;
+  align-items: center;
+  font-size: 11.5px;
+  font-weight: 550;
+  color: var(--repair-ok);
+  background: color-mix(in srgb, currentColor 9%, transparent);
+  border-radius: 5px;
+  padding: 1px 6px;
+}
+.market-repair h3 .market-repair-state[data-status="cancelled"] {
+  color: var(--muted);
+}
+.market-repair
+  h3
+  .market-repair-state:is(
+    [data-status="paused"],
+    [data-status="retry"],
+    [data-status="partial"],
+    [data-status="failed"]
+  ) {
+  color: var(--repair-ink);
+}
+.market-repair-buttons,
+.market-repair-row,
+.market-repair-records {
+  display: flex;
+  gap: 6px 12px;
+  flex-wrap: wrap;
+  align-items: center;
+}
+.market-repair .btn {
+  min-height: 32px;
+  gap: 6px;
+  white-space: normal;
+}
+.market-repair .btn.market-repair-preview {
+  color: var(--repair-ink);
+  background: color-mix(in srgb, currentColor 8%, transparent);
+  border-color: color-mix(in srgb, currentColor 32%, transparent);
+}
+.market-repair .btn.market-repair-preview:hover:not(:disabled) {
+  background: color-mix(in srgb, currentColor 15%, transparent);
+}
+.market-repair-row {
+  justify-content: space-between;
+}
+.market-repair-detail {
+  margin-top: 14px;
+  border-top: 1px solid var(--line);
+  padding-top: 14px;
+  display: grid;
+  gap: 13px;
+}
+.market-repair-days {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(160px, 100%), 1fr));
+  gap: 8px;
+}
+.market-repair-days li {
+  min-width: 0;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  display: grid;
+  align-content: start;
+  padding: 10px 13px;
+  gap: 5px;
+}
+.market-repair-days time {
+  font-weight: 600;
+}
+.market-repair-days li > span,
+.market-repair-records,
+.market-repair-meter > .market-repair-row > span {
+  font-size: 12.5px;
+  color: var(--muted);
+}
+.market-repair-days b,
+.market-repair-records b,
+.market-repair-meter strong {
+  color: var(--text);
+  font-weight: 620;
+}
+.market-repair-days b {
+  font-size: 15px;
+}
+.market-repair-meter strong {
+  font-size: 20px;
+}
+.market-repair-meter > progress {
+  margin-top: 6px;
+}
+.market-repair-days progress::-webkit-progress-value {
+  background: var(--repair-ok);
+}
+.market-repair-days progress::-moz-progress-bar {
+  background: var(--repair-ok);
+}
+.market-repair-footer > svg {
+  align-self: start;
+  margin-top: 3px;
+  color: var(--muted);
+}
+.market-repair-footer .btn {
+  min-height: 36px;
+  padding-inline: 14px;
+}
+.market-repair-gaps {
+  background: var(--surface);
+  padding: 12px;
+  border-radius: 7px;
+  display: grid;
+  gap: 8px;
+}
+.market-repair-gap {
+  display: grid;
+  grid-template-columns: 95px 1fr;
+  padding-top: 7px;
+  border-top: 1px solid var(--line);
+  gap: 6px;
+}
+.market-repair-gap span {
+  color: var(--muted);
+}
+.market-repair-sources {
+  font-size: 12.5px;
+  line-height: 1.65;
+}
+.market-repair-sources > summary {
+  font-weight: 550;
+  cursor: pointer;
+}
+.market-repair-sources[open] > :not(summary) {
+  margin-top: 6px;
+}
+.market-repair [role="alert"] {
+  margin-top: 10px;
+}
+.market-repair :focus-visible,
+.market-repair-sources summary:focus-visible {
+  outline: 2px solid var(--repair-ink, var(--accent));
+  outline-offset: 3px;
+}
+@container repair (max-width:720px) {
+  .market-repair-top,
+  .market-repair-footer {
+    grid-template-columns: auto minmax(0, 1fr);
+    gap: 10px;
+  }
+  .market-repair-buttons,
+  .market-repair-footer > .btn {
+    grid-column: 1/-1;
+  }
+  .market-repair-intro {
+    display: contents;
+  }
+  .market-repair-intro small {
+    grid-column: 1/-1;
+    margin-top: 0;
+  }
+  .market-repair-days {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .market-repair-days li {
+    padding: 9px;
+  }
+  .market-repair .btn {
+    min-height: 38px;
+  }
+  .market-repair-gap {
+    grid-template-columns: 1fr;
+  }
+}
+@container repair (max-width:340px) {
+  .market-repair-icon {
+    display: none;
+  }
+  .market-repair-top {
+    display: grid;
+    grid-template-columns: 1fr;
+  }
+  .market-repair h3 {
+    gap: 6px;
+  }
+  .market-repair-buttons {
+    gap: 6px;
+  }
+  .market-repair-days li > span {
+    font-size: 12px;
+  }
+  .market-repair-days b {
+    font-size: 13px;
+  }
+  .market-repair-days .market-repair-row {
+    gap: 4px;
+  }
+  .market-repair-row time {
+    font-size: 12px;
+  }
+  .market-repair-records {
+    gap: 4px 10px;
+  }
+  .market-repair-buttons .btn {
+    flex-grow: 1;
+  }
+}

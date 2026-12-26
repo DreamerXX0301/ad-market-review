@@ -15,13 +15,16 @@ def _latin(value):
 
 
 @lru_cache(maxsize=20000)
-def phonetic_keys(name):
-    # Cache only immutable name transforms, not catalog rows, policies or results.
-    # Renames and deleted identities are taken from the current catalog each call.
+def _phonetic_key(name, style):
+    # One shared budget for both immutable transforms. A Chinese homophone
+    # lookup needs the spelling, never the initials of the entire catalog.
     if len(name) > 200:
-        return '', ''
-    return tuple(_latin(''.join(lazy_pinyin(name, style=style)))
-                 for style in (Style.NORMAL, Style.FIRST_LETTER))
+        return ''
+    return _latin(''.join(lazy_pinyin(name, style=style)))
+
+
+def phonetic_keys(name):
+    return _phonetic_key(name, Style.NORMAL), _phonetic_key(name, Style.FIRST_LETTER)
 
 
 def phonetic_index(names):
@@ -62,15 +65,16 @@ def identity_match(query, name, *codes, allow_short_leading_typo=True):
     latin = _latin(term)
     is_latin = re.fullmatch(r'[a-z]+', latin) is not None
     is_chinese = re.fullmatch(r'[\u3400-\u9fff]{3,40}', term) is not None
-    if not is_latin and not is_chinese:
+    if not is_chinese and (not is_latin or len(latin) < 2):
         return None
-    full, initials = phonetic_keys(str(name))
-    if is_latin and len(latin) >= 2:
+    full = _phonetic_key(str(name), Style.NORMAL)
+    if is_latin:
         if latin == full or full.startswith(latin):
             return (3 if latin == full else 4), {'match_type': 'pinyin', 'match_label': '拼音匹配', 'is_suggestion': False}
+        initials = _phonetic_key(str(name), Style.FIRST_LETTER)
         if latin == initials or initials.startswith(latin):
             return (3 if latin == initials else 4), {'match_type': 'initials', 'match_label': '首字母匹配', 'is_suggestion': False}
-    if is_chinese and phonetic_keys(term)[0] == full:
+    if is_chinese and _phonetic_key(term, Style.NORMAL) == full:
         return 5, {'match_type': 'homophone', 'match_label': '可能想找 · 同音', 'is_suggestion': True}
     name_text = normalized(name)
     # A three-character display name sharing only its suffix can identify a

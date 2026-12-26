@@ -258,7 +258,7 @@ export function CycleArchive({
                         <EvidenceStock
                           stock={x}
                           at={x.at}
-                          selectedSlot={point.slot}
+                          selected={point}
                           inspect={(id) => inspect(id, data.slot_stocks?.[id])}
                         />{" "}
                         {x.cause}

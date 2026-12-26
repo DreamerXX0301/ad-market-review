@@ -124,17 +124,21 @@ def prior_ladder_feedback(market,reference,day,indexed,*,evidence=None,dated_mem
     return sorted(decorated,key=feedback_order)
 
 
-def stock(row, reference=None):
+def stock(row, reference=None, *, monitor_by_symbol=None):
     result = dict(row)
     result["change_30d_pct"] = row.get("return_30d")
     result["turnover_rate"] = row.get("turnover_ratio_pct")
     result["limit_up_ytd"] = row.get("year_limit_up_count")
     result["board_count"] = row.get("continue_day_cnt")
     result["risk_labels"] = []
-    if reference:
+    if monitor_by_symbol is not None:
+        found = monitor_by_symbol.get(row.get("instrument_id"))
+    elif reference:
         found = next((r for r in reference.get("abnormal", []) if r.get("thscode") == row.get("instrument_id")), None)
-        if found:
-            result["risk_labels"].append(found.get("monitor_label", "来源监控标签"))
+    else:
+        found = None
+    if found:
+        result["risk_labels"].append(found.get("monitor_label", "来源监控标签"))
     observations = []
     ratio = row.get("volume_ratio")
     if number(ratio):
@@ -149,17 +153,36 @@ def stock(row, reference=None):
     return result
 
 
-def panel(day=None, *, supplement_fields=None, market=None, supplement_dates=None):
+def panel(day=None, *, supplement_fields=None, market=None, supplement_dates=None, sector_quotes=False):
     market, status, day = context(day) if market is None else context(day, market=market)
     # Ordinary pages retain the wider dates needed by annual/event measures.
     # Internal projections may select explicit dates when they omit those fields.
     projection={} if supplement_fields is None else {'fields':supplement_fields}
+    read_quotes = getattr(market, 'sector_quotes', None) if sector_quotes else None
+    if callable(read_quotes) and supplement_fields == _SECTOR_SUPPLEMENT_FIELDS:
+        # Keep the entire sector date index for the selector and activity
+        # windows. Only the chosen day's pools enter the ranking.
+        projection['pool_date'] = day
     if supplement_dates is not None:
         projection['dates'] = supplement_dates
     supplement,fingerprint=load_supplement_with_fingerprint(status["snapshot_id"],**projection)
     reference = {**market.reference(), "_supplement":supplement,
                  "_supplement_cache_source":(supplement,fingerprint) if fingerprint is not None else None}
-    result=[stock(r, reference if day == status["data_end"] else None) for r in market.panel(day)]
+    if callable(read_quotes):
+        rows = read_quotes(day)
+        events = dated_events(reference, day)
+        up = {r['thscode'] for r in events.get('limitup', ())}
+        for row in rows:
+            if row['instrument_id'] in up:
+                row['limit_up'] = True
+        return market, status, day, reference, rows
+    # Preserve the first matching label and keep today's list off past dates.
+    monitor_by_symbol = {}
+    if day == status["data_end"]:
+        for item in reference.get("abnormal", []):
+            monitor_by_symbol.setdefault(item.get("thscode"), item)
+    from app.services.market_display_panel import display_panel
+    result = [stock(r, monitor_by_symbol=monitor_by_symbol) for r in display_panel(market, status, day)]
     events=dated_events(reference,day)
     if 'limitup' in events:
         pool={r['thscode']:r for r in events['limitup']}
@@ -209,7 +232,10 @@ def overview(day=None):
     shsz = [r for r in rows if r["instrument_id"].endswith((".SH", ".SZ"))]
     three = [r for r in rows if r['instrument_id'].endswith(('.SH','.SZ','.BJ'))]
     amount = sum(r['amount'] for r in three if number(r.get('amount')))
-    history = market.turnover_history(day) if hasattr(market,'turnover_history') else []
+    turnover = getattr(market, 'session_turnover', None) or getattr(market, 'turnover_history', None)
+    # Index-only input has no stock turnover to compare. It must still render
+    # without opening an absent stock-price artifact.
+    history = turnover(day) if three and callable(turnover) else []
     comparison = amount_change_metadata(amount if three and all(number(r.get('amount')) and not isinstance(r.get('amount'),bool) and r['amount'] >= 0 for r in three) else None, day, market.calendar(), history)
     top = lambda key, reverse=True, count=10: sorted((r for r in rows if number(r.get(key))), key=lambda r: r[key], reverse=reverse)[:count]
     indexed = {r["instrument_id"]: r for r in rows}
@@ -249,7 +275,7 @@ def overview(day=None):
 @supplement_reader
 def market_topic_members(day=None, *, topic_id=None, source_code=None, kind=None, source_name=None):
     from app.services.market_topic_members import list_members
-    market, status, day, reference, rows = panel(day,supplement_fields=_POOL_SUPPLEMENT_FIELDS)
+    market, status, day, reference, rows = panel(day,supplement_fields=_POOL_SUPPLEMENT_FIELDS,sector_quotes=True)
     return list_members(market, status, day, reference, rows, topic_id=topic_id, source_code=source_code, kind=kind, source_name=source_name)
 
 
@@ -290,7 +316,8 @@ def market_page(kind, day=None, limit=100, *, query="", page=1, page_size=None, 
     # sector views additionally need their retained index history.
     fields=None if kind=='flow' else _SECTOR_SUPPLEMENT_FIELDS if kind=='sectors' else _POOL_SUPPLEMENT_FIELDS
     market, status, day, reference, rows = panel(None if kind == 'abnormal' and monitor_scope == 'latest' else day,
-        supplement_fields=fields, **({'market': market} if market is not None else {}),
+        supplement_fields=fields, **({'sector_quotes': True} if kind == 'sectors' else {}),
+        **({'market': market} if market is not None else {}),
         **({'supplement_dates': supplement_dates} if supplement_dates is not None else {}))
     indexed = {r["instrument_id"]: r for r in rows}
     latest = day == reference.get("pool_trade_date")
@@ -369,6 +396,8 @@ def market_page(kind, day=None, limit=100, *, query="", page=1, page_size=None, 
         from app.services.market_abnormal import monitor_view
         base.update(monitor_view(day, status, reference, indexed, scope=monitor_scope,
                                  requested_date=requested_date, market=market))
+        from app.services.abnormal_review.read import enrich
+        enrich(base, market, status, day)
     elif kind == "broken-boards":
         from app.services.market_broken_boards import build_analysis
         base['broken_board_analysis'] = build_analysis(market,status,day,reference,rows,
@@ -376,7 +405,8 @@ def market_page(kind, day=None, limit=100, *, query="", page=1, page_size=None, 
                                                       **({'evidence':evidence} if evidence is not None else {}))
     elif kind == "emotion":
         from app.services.emotion import describe_emotion
-        history=market.breadth_history(day)
+        from app.services.market_display_panel import emotion_histories
+        history, turnover_history = emotion_histories(market, status, day)
         current=next((item for item in history if item.get('date')==day),None)
         previous=None;previous_day=None
         # Use the same Shanghai/Shenzhen universe even when this date has no
@@ -425,6 +455,7 @@ def market_page(kind, day=None, limit=100, *, query="", page=1, page_size=None, 
         base['market_outlook']=build_market_outlook(market,status,day,reference,rows,breadth,emotion,
                                                      base['sentiment'],history,previous_breadth=previous,
                                                      universe_upper_bound=universe_upper_bound,
+                                                     turnover_history=turnover_history,
                                                      ladder_evidence=evidence)
         base["summary"] = {"temperature":emotion['temperature'],"cycle":emotion['phase'],'breadth_state':emotion['breadth_state'],'comparable_count':emotion['comparable_count'],'comparable_coverage_pct':emotion['comparable_coverage']*100,'temperature_delta':emotion['temperature_delta'],"model":emotion['model'],"formula":emotion['formula']}
         base["items"] = [{"name": "上涨家数", "value": breadth["up"], "reference": "普涨参考3000"}, {"name": "下跌家数", "value": breadth["down"], "reference": "已留存可比样本"}, {"name": "收盘涨停", "value": len(events["limitup"]) if "limitup" in events else None}, {"name": "收盘跌停", "value": len(events["limitdown"]) if "limitdown" in events else None}, {"name": "炸板池", "value": len(events["breakpool"]) if "breakpool" in events else None}]
@@ -501,6 +532,10 @@ def market_page(kind, day=None, limit=100, *, query="", page=1, page_size=None, 
                 else:
                     matched_rows.append(row)
         base['items'] = matched_rows or suggestions
+    elif search and kind == 'abnormal':
+        fields = ('code', 'name', 'instrument_id', 'event_type', 'risk_marker', 'trigger_label', 'trigger_date')
+        base['items'] = [row for row in base['items']
+                         if search in ' '.join(str(row.get(key) or '') for key in fields).casefold()]
     elif search:
         base['items'] = [r for r in base['items'] if search in (' '.join(str(r.get(k,'')) for k in ('code','name','instrument_id'))+' '+' '.join(str(t.get('name',''))+' '+str(t.get('topic_id','')) for t in r.get('topics',[]) if isinstance(t,dict))).casefold()]
     base["total"] = len(base["items"])

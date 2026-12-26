@@ -66,6 +66,22 @@ export function sectorChartTarget(row: Entry, candidates: Entry[] = []) {
   };
 }
 
+/** A stock membership can have a local ID or an unrelated provider code.
+ * Admit only an explicit source index from the published Fuyao category. */
+export function membershipChartTarget(row: Entry): SectorChartSelection | null {
+  if (
+    row.source !== "fuyao" ||
+    (row.kind !== "concept" && row.kind !== "industry") ||
+    !validCode(row.source_code)
+  )
+    return null;
+  const target = sectorChartTarget({
+    topic_code: row.source_code,
+    name: row.name,
+  });
+  return { ...target, topicCode: row.source_code };
+}
+
 export function sectorChartRequest(
   topicCode: string,
   date: string,

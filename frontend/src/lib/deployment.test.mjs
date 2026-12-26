@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { fileURLToPath } from "node:url";
 import { build } from "vite";
 
-test("公开部署保留数据中心和行情，只从导航中移除数据源", async () => {
+test("公开部署保留数据中心和常规行情，隐藏数据源与本机个股热榜", async () => {
   const result = await build({
     root: fileURLToPath(new URL("../../", import.meta.url)),
     configFile: false,
@@ -31,7 +31,10 @@ test("公开部署保留数据中心和行情，只从导航中移除数据源",
   const local = await pages("0", false);
   assert.ok(local.includes("sources"));
   assert.ok(local.includes("data"));
-  const publicPages = local.filter((id) => id !== "sources");
+  assert.equal(local[local.indexOf("gainers") + 1], "stock-popularity");
+  const publicPages = local.filter(
+    (id) => !["sources", "stock-popularity"].includes(id),
+  );
   assert.deepEqual(await pages("1", false), publicPages);
   assert.deepEqual(await pages("", true), publicPages);
 });
@@ -49,7 +52,7 @@ test("公开数据中心和 AI 对话不依赖被禁止访问的配置分包", a
       .map((item) => [item.fileName, item]),
   );
   const privateAsset =
-    /^assets\/(?:Sources|DeskSources|DeskProviders|AIProviderSettings)-/;
+    /^assets\/(?:Sources|DeskSources|DeskProviders|AIProviderSettings|StockPopularity)-/;
   assert.ok(Array.from(chunks.keys()).some((name) => privateAsset.test(name)));
   const seen = new Set();
   function visit(name) {
@@ -63,7 +66,7 @@ test("公开数据中心和 AI 对话不依赖被禁止访问的配置分包", a
     for (const module of Object.keys(chunk.modules)) {
       assert.doesNotMatch(
         module,
-        /\/(Sources|DeskSources|DeskProviders|AIProviderSettings)\.tsx$/,
+        /\/(Sources|DeskSources|DeskProviders|AIProviderSettings|StockPopularity)\.tsx$/,
       );
     }
     chunk.imports.forEach(visit);

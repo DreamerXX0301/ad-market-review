@@ -13,6 +13,7 @@ from math import isfinite
 import duckdb
 import pandas as pd
 
+from app.infrastructure import worker_timing
 from app.core import connect,data_dir,raw_dir,get_market,setting,now_ms,new_id,dumps,digest,hash_file,atomic_json
 from app.analytics.market import MarketData,INDEX_NAMES,MEMBERS,date_ms,fsync_directory,fsync_file,pool_coverage
 from app.services import source_service, increment_source_recovery
@@ -91,6 +92,9 @@ class Collector:
 
     def tick(self,stage,pct):
         if self.progress:self.progress(stage,pct)
+        self.check_running()
+
+    def check_running(self):
         with connect() as c:row=c.execute('SELECT status FROM job WHERE job_id=?',(self.job_id,)).fetchone()
         if not row or row[0]=='cancelled':raise TaskCancelled()
         if row[0]=='paused':raise TaskPaused()
@@ -170,15 +174,19 @@ class Collector:
         self._clear_prepared(name)
         return path
 
-    def request(self,name,path,params=None,pct=10):
+    def request(self,name,path,params=None,pct=10,*,validate=None):
         self.tick('同步'+name,pct);signature=digest({'path':path,'params':params or {}})
         cached=self._existing(name,signature)
         if cached:return json.loads(cached.read_text())
         # Eligibility starts only after the current trading date and full
         # request plan are frozen. Auxiliary feeds have independent policies.
-        market_batch = path in ('/api/meta/tickers/list', '/api/a-share-index/prices/historical')
+        market_batch = path in ('/api/meta/tickers/list', '/api/a-share-index/prices/historical',
+                                '/api/a-share-index/prices/historical-batch')
         with increment_source_recovery.classify_request(name, self.retry_target if market_batch else None):
             payload=safe_payload(self.adapter.request(path,params or {}))
+        if validate is not None:
+            self.check_running()
+            validate(payload)
         rows=len(payload.get('data',{}).get('item',[])) if isinstance(payload.get('data'),dict) else 0
         with TemporaryDirectory(dir=self.root, prefix='.batch-') as staging:
             target = Path(staging) / name
@@ -431,7 +439,14 @@ def execute_sync(job_id,progress=None):
     accepted_bound=params.get('sync_completion_date') if has_accepted_bound else None
     if params.get('index_tail_policy') not in (None, INDEX_TAIL_PLAN):
         raise ValueError('指数尾部请求版本无法核验')
+    from . import index_tail_groups
+    grouped_indices = 'index_tail_batch' in params
+    if grouped_indices and (kind != 'increment' or params.get('index_tail_policy') != INDEX_TAIL_PLAN
+            or params['index_tail_batch'] != index_tail_groups.INDEX_TAIL_BATCH_VERSION):
+        raise ValueError('大盘指数批量增量版本或范围不符')
     if plan:
+        if grouped_indices != ('index_groups' in plan):
+            raise ValueError('大盘指数批量开关与冻结计划不一致')
         if plan.get('kind')!=kind:raise ValueError('恢复任务检查点类型与任务不符')
         validate_frozen_target(plan.get('target'),now_china())
         frozen_master_request_params(plan)
@@ -477,6 +492,8 @@ def execute_sync(job_id,progress=None):
             # Keep the target window intact for the calendar coverage check.
             plan['index_request_begin']=max(wanted,window_start(observed_at.date().isoformat(),window)) if kind=='initialise' else max(begin,source_calendar[0])
         plan['completion_cutoff']='17:00 Asia/Shanghai'
+        if grouped_indices:
+            plan['index_groups'] = index_tail_groups.groups(plan['index_tail_windows'])
         plan['storage_layout']='market-partitions-v1'
         collector.state['plan']=plan;atomic_json(collector.state_path,collector.state)
     target,begin=plan['target'],plan['begin']
@@ -504,6 +521,10 @@ def execute_sync(job_id,progress=None):
                                           provenance=verified_reference.get('coverage', {}).get('calendar_provenance'))
         if plan.get('index_tail_windows') != tail_windows:
             raise ValueError('指数尾部冻结范围与已核验交易日历不一致')
+        if grouped_indices and plan.get('index_groups') != index_tail_groups.groups(tail_windows):
+            raise ValueError('大盘指数分组与冻结尾部不一致')
+    elif grouped_indices:
+        raise ValueError('大盘指数分组缺少已验收尾部')
     master_params=frozen_master_request_params(plan)
     master_payload=collector.request('master.json','/api/meta/tickers/list',master_params,5)
     master=response_items(master_payload)
@@ -527,16 +548,21 @@ def execute_sync(job_id,progress=None):
         needed={d for d in cal if d>plan['previous_end']}
         if not needed.issubset(incoming_dates):downloaded=collector.download('daily-k',20)
     index_payloads={}
+    index_receipts=[]
     def collect_indices(index_window_begin,pct):
         tail = prior is not None and plan.get('index_request_plan') == INDEX_TAIL_PLAN
         previous_indices = prior_reference.get('indices', {}) if prior else {}
+        grouped = {}
+        if tail and grouped_indices:
+            grouped, receipts = index_tail_groups.collect(collector, plan['index_groups'], pct)
+            index_receipts.extend(receipts)
         for i,symbol in enumerate(INDEX_NAMES):
             bounded=plan.get('index_request_plan')==INDEX_REQUEST_PLAN
             requested_start = (tail_windows[symbol]['start'] if tail else
                                plan['index_request_begin'] if bounded else index_window_begin)
             effective_begin = index_history_begin(symbol, requested_start) if requested_start else None
-            payload = None
-            if effective_begin:
+            payload = grouped.get(symbol)
+            if effective_begin and payload is None:
                 index_begin = (date.fromisoformat(effective_begin)-timedelta(days=140)).isoformat() if symbol=='000001.SH' and not (tail or bounded) else effective_begin
                 payload=collector.request('index-'+symbol+'.json','/api/a-share-index/prices/historical',{'thscode':symbol,'interval':'1d','start':midnight_ms(index_begin),'end':midnight_ms(target)+86400000-1},pct+i)
             if (tail or bounded) and prior:
@@ -597,6 +623,8 @@ def execute_sync(job_id,progress=None):
     if plan.get('index_request_plan') == INDEX_TAIL_PLAN:
         coverage['index_tail_windows'] = tail_windows
         coverage['index_tail_reference_sha256'] = plan['index_reference_sha256']
+        if grouped_indices:
+            coverage['index_tail_batches'] = index_receipts
     coverage['initial_window']=prior.reference().get('coverage',{}).get('initial_window','inherited') if prior else plan.get('window','near-one-year')
     if kind=='increment':
         new_dates=[value for value in cal if plan['previous_end']<value<=target]
@@ -616,6 +644,9 @@ def execute_sync(job_id,progress=None):
     actions=collector.download('adjustment-factors',52)
     shutil.copyfile(actions,collector.root/'raw/fuyao_bulk_adjustments.parquet')
     if not index_payloads:collect_indices(begin,55)
+    if index_receipts:
+        codes = sum(len(r['codes']) for r in index_receipts)
+        collector.tick(f'大盘指数已核对 {codes} 个代码，共用 {len(index_receipts)} 份批量原件',59)
     for name,tag in [('fuyao_concept_catalog.json','cn_concept'),('fuyao_industry_catalog.json','industry')]:
         payload=collector.request(name,'/api/a-share-index/catalog/ths-index-list',{'tag':tag},60)
         if not response_items(payload):raise ValueError('题材/行业目录为空')
@@ -639,8 +670,13 @@ def execute_sync(job_id,progress=None):
     ladder=collector.request('ladder.json','/api/a-share/special-data/limit-up-ladder',pct=72)
     if target not in [r.get('date') for r in response_items(ladder)]:raise ValueError('连板梯队不含目标交易日，不能把当前梯队冒充历史')
     collector.canonical_json('fuyao_ladder_30d.json',ladder)
-    abnormal=paged(collector,'fuyao_abnormal_current.json','/api/a-share/special-data/abnormal-monitor-list',{'state':'current'},73,size=30)
-    abnormal_observed=collector.state['files']['fuyao_abnormal_current.json.page-1.json']['observed_at']
+    from .close_plan import PLAN as split_plan
+    if params.get('close_plan') == split_plan:
+        # Never date an absent supplier observation. Evening checks have their own receipts.
+        abnormal_observed = None
+    else:
+        paged(collector,'fuyao_abnormal_current.json','/api/a-share/special-data/abnormal-monitor-list',{'state':'current'},73,size=30)
+        abnormal_observed=collector.state['files']['fuyao_abnormal_current.json.page-1.json']['observed_at']
     sector_codes=list(dict.fromkeys(t['topic_code'] for t in topic_specs))
     sector_items=[]
     for offset in range(0,len(sector_codes),50):
@@ -689,20 +725,25 @@ def execute_sync(job_id,progress=None):
     atomic_json(collector.root/'raw/fuyao_pool_history.json',event_history)
     missing_notice=(f"{coverage['identity_unknown_count']}只证券上市日期未知，总预期记录缺口待核验；已知身份中至少{coverage['confirmed_missing_lower_bound']}条缺口未分类。" if coverage['identity_unknown_count'] else f"{coverage['unexplained_missing']}条预期记录缺口未分类（可能包括停牌）；不填0、不判定全市场历史完整。")
     warnings=[missing_notice,'退市/历史ST身份、完整历史题材和换手率覆盖不足。','原始未复权价格；公司行动附近技术指标重启预热，未经验证不伪造完整复权。',f"当前留存{len(topic_specs)}组题材成员，各组观察日独立；板块快照{coverage['sector_observed']}/{coverage['sector_expected']}组，不冒称未采集板块的全市场排名。",'异动监控是本次抓取的current标签，非历史正式监管披露；监管原文与盘中资金时序未随本任务取得。']
+    if not abnormal_observed:
+        warnings[-1] = '供应商异动名单由晚间计划独立核验，交易所监管原文未接入。'
     if calendar_provenance and calendar_provenance.get('basis')=='source_derived_cross_checked':warnings.append('较早交易日期由全市场行情包与长历史指数交叉推导，科创50仅核验可用后缀，近期与官方日历一致；不冒称交易所官方完整历史日历。')
     if coverage['revised_overlap_rows']:warnings.append(f"重叠窗口{coverage['revised_overlap_rows']}条源修订已生成新版本，旧快照保留。")
     if sum(coverage.get('pool_quarantine_counts',{}).values()):warnings.append('事件池存在身份或价格缺失记录已隔离；未知不等于未涨停，详见pool_quarantine。')
     sector_observed=[collector.state['files'][f'sectors-{offset}.json']['observed_at'] for offset in range(0,len(sector_codes),50)]
-    bundle={'source':'fuyao','price_basis':'none','daily_file':'year.parquet','collected_at':collector.state['collected_at'],'pool_trade_date':target,'pool_history_file':'fuyao_pool_history.json','abnormal_observed_date':str(abnormal_observed)[:10],'abnormal_fetched_at':abnormal_observed,'sectors_snapshot_observed_at':max(sector_observed) if sector_observed else None,'sectors_snapshot_date_semantics':'current_unverified_trade_date','quality_warnings':warnings,'unexplained_missing':coverage['unexplained_missing'],'coverage':coverage,'topic_files':topic_specs,'topic_coverage':f'{len(topic_specs)}组已请求或复用的真实当前成员，各组采集日独立；不是全题材历史成员库'}
+    bundle={'source':'fuyao','price_basis':'none','daily_file':'year.parquet','collected_at':collector.state['collected_at'],'pool_trade_date':target,'pool_history_file':'fuyao_pool_history.json','abnormal_observed_date':str(abnormal_observed)[:10] if abnormal_observed else None,'abnormal_fetched_at':abnormal_observed,'sectors_snapshot_observed_at':max(sector_observed) if sector_observed else None,'sectors_snapshot_date_semantics':'current_unverified_trade_date','quality_warnings':warnings,'unexplained_missing':coverage['unexplained_missing'],'coverage':coverage,'topic_files':topic_specs,'topic_coverage':f'{len(topic_specs)}组已请求或复用的真实当前成员，各组采集日独立；不是全题材历史成员库'}
     if plan.get('storage_layout'):bundle['storage_layout']=plan['storage_layout']
     atomic_json(collector.root/'bundle.json',bundle)
     collector.tick('发布前核验数据包',76)
     validate_frozen_target(target,now_china())
     reuse=getattr(coverage,'partition_reuse',None)
+    worker_timing.mark('before_import')
     status=MarketData(data_dir()).import_audit(collector.root,lambda stage,pct:collector.tick(stage,76+int(pct*.05)),**({'partition_reuse':reuse} if reuse is not None else {}))
     collector.tick('登记并原子切换全部模块',81)
     validate_frozen_target(target,now_china())
+    worker_timing.mark('before_publish')
     registration=register_market(status,job_id,lambda stage,pct:collector.tick(stage,pct))
+    worker_timing.mark('registered')
     from app.services.market_derived_cleanup import release_after_publication
     cleanup=release_after_publication(job_id,collector.root,status,collector.state,source_kind='sync')
     return {'status':'partial','quality':'partial','message':'真实同步已发布；缺口与功能覆盖见数据质量','data_status':status,'registration':registration,'coverage':coverage,'derived_cleanup':cleanup}

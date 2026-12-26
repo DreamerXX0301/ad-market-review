@@ -129,11 +129,21 @@ def _read_reference(path, signature, *, parts=None):
     document = json.loads(raw)
     if not isinstance(document, dict):
         raise ValueError('历史参考文件结构无效')
-    value = _subset(load_reference(path, document=document, parts=parts))
     sources = ()
     if document.get('storage_version') in ('market-reference-parts-v1', REFERENCE_VERSION):
+        # Catalog dates and the selected membership never consume stock master
+        # columns or monthly index bars. Verify the signed descriptor above,
+        # then the same field objects on a cold read and on a cache hit.
+        fields = document.get('fields')
+        if not isinstance(fields, dict) or 'indices' in fields or not isinstance(document.get('indices'), dict):
+            raise ValueError('历史参考资料轻清单结构无效')
+        selected = {key: fields[key] for key in _FIELDS if key in fields}
+        document = {'storage_version': document['storage_version'], 'fields': selected, 'indices': {}}
+        value = _subset(load_reference(path, document=document, parts=parts))
         sources = tuple((item['object_key'], item['sha256'], item['bytes'])
-                        for key, item in document['fields'].items() if key in _FIELDS)
+                        for item in selected.values())
+    else:
+        value = _subset(document)
     with _lock:
         _references[signature] = (value, sources)
         _references.move_to_end(signature)
@@ -178,6 +188,55 @@ def _topics_for_day(reference, snapshot_day, day):
             and _day(topic.get('observed_date')) is not None
             and topic['observed_date'] <= day
             and (snapshot_day == day or topic['observed_date'] == day)]
+
+
+def _copy_reference(selected):
+    """Return private containers without recursively copying every immutable ID."""
+    result = {}
+    for key, value in selected.items():
+        if key != 'topics' or not isinstance(value, list):
+            result[key] = deepcopy(value)
+            continue
+        copied = []
+        for topic in value:
+            members = topic.get('instrument_ids') if isinstance(topic, dict) else None
+            if isinstance(members, list) and all(type(symbol) is str for symbol in members):
+                copied.append(deepcopy(topic, {id(members): members.copy()}))
+            else:
+                copied.append(deepcopy(topic))
+        result[key] = copied
+    return result
+
+
+def retained_monitors_for_market_days(days):
+    """Use only signed monitor fields for the selected trading sessions, never later lists."""
+    days = tuple(dict.fromkeys(days))
+    if not days:
+        return {}
+    rows, _ = _catalog(snapshot_days=days)
+    root = published_dir().resolve()
+    result = {}
+    for row in rows:
+        day = row['data_end']
+        if day in result:
+            continue
+        artifact = _artifact(row, root)
+        if not artifact:
+            continue
+        generation, path, signature = artifact
+        try:
+            record = _read_monitor_reference(path, signature)
+            if record.get('abnormal_observed_date') == day and isinstance(record.get('abnormal'), list):
+                result[day] = {**record, 'generation': generation}
+        except (OSError, ValueError, TypeError):
+            continue
+    if sqlite_path().is_file():
+        from .close_sources import monitors
+        for day, record in monitors(days).items():
+            if day not in result or (_fetched_order(record['abnormal_fetched_at']) >
+                                     _fetched_order(result[day].get('abnormal_fetched_at'))):
+                result[day] = record
+    return result
 
 
 def retained_topics_for_market_day(day):
@@ -332,13 +391,34 @@ def resolve_reference(kind, day, market_status, current_reference, *, latest=Fal
             elif selected.get('abnormal_observed_date') != (entry['abnormal_date'] if latest else day) or not isinstance(selected.get('abnormal'), list):
                 continue
             chosen = entry
-            reference = {key: deepcopy(value) for key, value in selected.items()}
+            reference = _copy_reference(selected)
             break
         except (ValueError, OSError, TypeError):
             unreadable.add(entry.get('signature'))
     available = sorted({value for entry in entries if entry.get('signature') not in unreadable
                         for value in (entry['topic_dates'] if kind == 'sectors' else [entry['abnormal_date']])
                         if value and (latest or value <= market_status['data_end'])})
+    if kind == 'abnormal' and sqlite_path().is_file():
+        from .close_sources import monitor, monitor_dates
+        dates = [d for d in monitor_dates() if latest or d <= market_status['data_end']]
+        observed = reference.get('abnormal_observed_date') or ''
+        skipped = set()
+        for anchor in dates:
+            if not latest and anchor != day:
+                continue
+            if anchor < observed:
+                break
+            newer = monitor(anchor)
+            if not newer:
+                skipped.add(anchor)
+                unreadable.add(('evening', anchor))
+                continue
+            if (observed, _fetched_order(reference.get('abnormal_fetched_at'))) < (
+                    anchor, _fetched_order(newer['abnormal_fetched_at'])):
+                chosen = {'generation': newer['generation'], 'snapshot_day': anchor}
+                reference = _subset(newer)
+            break
+        available = sorted(set(available) | (set(dates) - skipped))
     if kind == 'sectors':
         notice = '仅使用选择日已有留存、当日所知的成员样本；成员采集日期可能早于盘面日，须不晚于观察日。日增量沿用成员，完整成员需手动刷新；这不是当日新采集或完整历史时点成分。存档日期是离散日期，不保证中间每日连续；未确认交易日的行业指数快照不冒充指数涨跌幅。'
         label = '行业与题材成员存档'

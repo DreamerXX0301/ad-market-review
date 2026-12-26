@@ -560,7 +560,7 @@ test("午间原件显式接收回放与行情截止日，延迟表沿用同一�
           assert.equal(typeof actions.onSector, "function");
           return createElement(
             "div",
-            null,
+            { key: "fixture" },
             original(actions),
             createElement(sample, { table: () => original(actions) }),
           );

@@ -1,5 +1,19 @@
 import { useRef, useState } from "react";
-import { Copy, FilePenLine, Plus, RefreshCw, Trash2 } from "lucide-react";
+import { splitUniverse } from "../strategies/Universe";
+import {
+  describeDraftRule,
+  examples,
+  newWriterDraft,
+  scopeText,
+} from "../strategies/strategyDraft";
+import {
+  Copy,
+  FilePenLine,
+  Plus,
+  RefreshCw,
+  Sparkles,
+  Trash2,
+} from "lucide-react";
 import type { Row } from "../../lib/api";
 import { ErrorBox, Loading } from "../../components/UI";
 import { deletionReason } from "../../components/recyclePresentation";
@@ -192,6 +206,23 @@ function DraftList({
 function Directory({ model: m, navigate, replace, copy, page }: Props) {
   const stock = "runGate" in m;
   const batchMode = page === "batch";
+  const rulePreview = (strategy: Row) => {
+    const { universe, definition } = stock
+      ? splitUniverse(strategy.definition)
+      : { universe: null, definition: strategy.definition };
+    const scope =
+      universe && (universe.mode !== "all" || universe.st !== "all")
+        ? scopeText({ universe })
+        : "";
+    const rules: Row[] =
+      definition.all ||
+      definition.any ||
+      (Object.keys(definition).length ? [definition] : []);
+    const description = rules
+      .map((rule) => describeDraftRule(rule, m.fields ?? [], strategy))
+      .join(definition.any ? " 或 " : " 且 ");
+    return [scope, description].filter(Boolean).join(" · ");
+  };
   const { strategies, batchSelection: batch } = m;
   const toolbar = useRef<HTMLDivElement>(null);
   const [query, search] = useState(""),
@@ -229,7 +260,7 @@ function Directory({ model: m, navigate, replace, copy, page }: Props) {
             </small>
           }
         >
-          <div className="elastic">
+          <div className={"elastic" + (batchMode ? "" : " sw-library-tools")}>
             <FindInput
               value={query}
               change={search}
@@ -246,13 +277,15 @@ function Directory({ model: m, navigate, replace, copy, page }: Props) {
               />
             </div>
             <button
-              className="btn small"
+              className="btn small sw-refresh"
               type="button"
+              aria-label="刷新策略列表"
+              title="刷新策略列表"
               onClick={refresh}
               disabled={m.result.loading}
             >
               <RefreshCw size={14} />
-              刷新
+              <span>刷新</span>
             </button>
             {batchMode ? (
               <button
@@ -266,14 +299,25 @@ function Directory({ model: m, navigate, replace, copy, page }: Props) {
                 批量操作 · 已选 {batch.selected.size} 个
               </button>
             ) : (
-              <button
-                type="button"
-                className="btn gold"
-                onClick={() => replace("新建策略")}
-              >
-                <Plus size={15} />
-                新建策略
-              </button>
+              <>
+                <button
+                  type="button"
+                  className="btn sw-manual"
+                  title="用可视化编辑器新建"
+                  onClick={() => replace("新建策略")}
+                >
+                  <Plus size={15} />
+                  新建策略
+                </button>
+                <button
+                  type="button"
+                  className="btn gold sw-launch"
+                  title="用自然语言新建策略"
+                  onClick={() => replace("AI 写策略", newWriterDraft())}
+                >
+                  <Sparkles size={16} /> AI 写策略
+                </button>
+              </>
             )}
           </div>
         </Head>
@@ -286,6 +330,30 @@ function Directory({ model: m, navigate, replace, copy, page }: Props) {
         )}
         {m.result.loading && !m.result.data ? (
           <Loading />
+        ) : !batchMode && !m.result.error && !strategies.length && !query ? (
+          <section className="sw-empty">
+            <div className="sw-empty-copy">
+              <span>
+                <Sparkles size={20} />
+              </span>
+              <div>
+                <h3>写下你的第一条{stock ? "选股" : "板块"}策略</h3>
+                <p>选个例子带入编辑器，也可以从「新建策略」手动设置。</p>
+              </div>
+            </div>
+            <div className="sw-starters">
+              {examples[stock ? "stock" : "sector"].map(([label, text]) => (
+                <button
+                  key={label}
+                  type="button"
+                  onClick={() => replace("用示例写策略", newWriterDraft(text))}
+                >
+                  <b>{label}</b>
+                  <span>{text}</span>
+                </button>
+              ))}
+            </div>
+          </section>
         ) : (
           <DataRows
             key={JSON.stringify([query, sort])}
@@ -316,12 +384,17 @@ function Directory({ model: m, navigate, replace, copy, page }: Props) {
                   onClick={() => pick(r)}
                   title={"查看运行结果 · " + summary(r)}
                 >
-                  <b>{r.name}</b>
-                  <small>
-                    {stock
-                      ? requestedPriceBasisLabel(r.price_basis)
-                      : sectorKindLabel(r.sector_kind)}
-                  </small>
+                  <span className="sw-name-line">
+                    <b>{r.name}</b>
+                    <small className="sw-scope">
+                      {stock
+                        ? requestedPriceBasisLabel(r.price_basis)
+                        : sectorKindLabel(r.sector_kind)}
+                    </small>
+                  </span>
+                  {!batchMode && (
+                    <small className="sw-directory">{rulePreview(r)}</small>
+                  )}
                   <small className="strategy-mobile-meta">
                     V{r.version} · {sectorPeriodLabel(r.period)} ·{" "}
                     {r.definition?.any ? "任一" : "全部"}{" "}

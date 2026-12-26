@@ -29,7 +29,8 @@ const strengthText = {
   unknown: "待核验",
 };
 export default function MonitorHeatView({ model: m }: { model: Model }) {
-  const closing = m.data?.close_date === m.day && m.day ? m.day : undefined;
+  const closing =
+    m.data?.close_date === m.stockDay && m.stockDay ? m.stockDay : undefined;
   const [period, setPeriod] = useState<HeatPeriod>(() => {
     const k = monitorRouteParams(location.hash).get("period");
     return (
@@ -58,13 +59,13 @@ export default function MonitorHeatView({ model: m }: { model: Model }) {
     () =>
       buildMonitorHeat(source, m.allEvents, {
         topicDate: m.chartAsOf,
-        tradeDate: m.day,
+        tradeDate: m.stockDay,
         closeDate: closing,
         period,
         kind: kind === "industry" ? "industry" : "concept",
         minSamples: min,
       }),
-    [source, m.allEvents, m.chartAsOf, m.day, closing, period, kind, min],
+    [source, m.allEvents, m.chartAsOf, m.stockDay, closing, period, kind, min],
   );
   const list = selectMonitorHeatGroups(result.groups, {
     query: q,
@@ -83,7 +84,17 @@ export default function MonitorHeatView({ model: m }: { model: Model }) {
   return (
     <section className="card pad stack">
       <div className="spread wrap">
-        <h2>池内方向与成员</h2>
+        <div className="elastic">
+          <h2>池内方向与成员</h2>
+          {m.stockDay && (
+            <span
+              className={"mon-day" + (m.stockDay < m.day ? " archive" : "")}
+            >
+              {m.stockDay < m.day && "回看 "}
+              {m.stockDay}
+            </span>
+          )}
+        </div>
         <span className="tag">
           跟随监控范围 · {integer(result.stock_count)} 只
         </span>
@@ -155,7 +166,7 @@ export default function MonitorHeatView({ model: m }: { model: Model }) {
         </small>
       </div>
       {period === "close" && !closing ? (
-        <Note warm>{m.day} 尚无可核验的正式收盘，盘中采样单独保留。</Note>
+        <Note warm>{m.stockDay} 尚无可核验的正式收盘，盘中采样单独保留。</Note>
       ) : !result.valid_stock_count ? (
         <Note>{label}暂无可比涨幅。可查看已发布的近 30 日或年内表现。</Note>
       ) : (
@@ -257,7 +268,7 @@ export default function MonitorHeatView({ model: m }: { model: Model }) {
       )}
       <p className="sub">
         按监控池已知成员计算{label}，未用板块指数替代。归属截至{" "}
-        {m.chartAsOf || "待核验"}，盘中和收盘观察日 {m.day}。
+        {m.chartAsOf || "待核验"}，盘中和收盘观察日 {m.stockDay}。
         {result.alert_scope === "loaded_events" && "提醒股只统计已加载记录。"}
       </p>
       <div className="elastic">
@@ -267,7 +278,10 @@ export default function MonitorHeatView({ model: m }: { model: Model }) {
         <button
           type="button"
           className="btn solid"
-          onClick={() => m.setView("events")}
+          onClick={() => {
+            m.resetFilters();
+            m.selectEventDate(m.stockDay < m.day ? m.stockDay : "");
+          }}
         >
           回到监控提醒
         </button>

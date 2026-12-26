@@ -13,13 +13,13 @@ import { boundSummary } from "./deskData";
 export function evidencePath(c: AILaunchContext) {
   const day = c.asOf;
   if (!day || c.newsContext) return null;
-  if (c.kind === "stock")
-    return c.instrumentId
+  if (c.kind === "stock" || c.indexId)
+    return c.instrumentId || c.indexId
       ? "/market/desk/instrument-chart?" +
           new URLSearchParams({
-            instrument_id: c.instrumentId,
+            instrument_id: (c.instrumentId || c.indexId)!,
             date: day,
-            period: "D",
+            period: c.indexPeriod || c.origin?.period || "D",
           })
       : null;
   if (c.marketStage === "auction") return "/market/auction?date=" + day;
@@ -35,18 +35,19 @@ export function aiFacts(c: AILaunchContext, d: Row | null): React.ReactNode[] {
     s = d?.snapshot,
     slot = c.marketStage;
   if (!d || !day || d.date !== day || c.newsContext) return [];
-  if (c.kind === "stock") {
+  if (c.kind === "stock" || c.indexId) {
     const chart = studyPlot(
       d as Parameters<typeof studyPlot>[0],
-      c.instrumentId || "",
+      c.instrumentId || c.indexId || "",
       day,
-      "D",
+      c.indexPeriod || c.origin?.period || "D",
     );
     const quote = chart?.quote;
     return quote
       ? [
           <>
-            {chart?.name} · {c.instrumentId}　收盘 {num(quote.close)} 元
+            {chart?.name} · {c.instrumentId || c.indexId}　收盘{" "}
+            {num(quote.close)} {c.indexId ? "点" : "元"}
             {Number.isFinite(quote.amount) &&
               "　成交额 " + amount(quote.amount)}
           </>,
@@ -107,7 +108,7 @@ export function EvidenceLink({ context: c }: { context: AILaunchContext }) {
   return c.asOf || c.instrumentId || c.reportId ? (
     <a className="btn small" href={questionSource(c)}>
       <ArrowUpRight size={14} />
-      返回出处
+      返回原位置
     </a>
   ) : (
     <a className="link" href="#market">
@@ -146,7 +147,7 @@ export function QuestionEvidence({ context: c }: { context: AILaunchContext }) {
       {read.error ? (
         <ErrorBox message={read.error} retry={read.reload} />
       ) : path && read.loading && !read.data ? (
-        <span className="sub">正在核对本机留存…</span>
+        <span className="sub">正在核对留存资料…</span>
       ) : facts.length ? (
         facts.map((v, i) => (
           <div className="row" key={i}>
@@ -159,7 +160,7 @@ export function QuestionEvidence({ context: c }: { context: AILaunchContext }) {
       ) : null}
       {c.marketStage && (
         <p className="sub">
-          上方读数供本机核对。时点要求写在问题中，发送前可修改。
+          上方读数只供你核对。查询绑定所选时点，后续时段不会带入。要换时点，请返回原位置重新发起。
         </p>
       )}
     </div>

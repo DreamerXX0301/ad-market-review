@@ -216,6 +216,7 @@ const formatterFactory = new Function(
   "showDivergences",
   "showMacd",
   "showKdj",
+  "maOverlay",
   transpile("return (" + formatters[0].getText(ast) + ");"),
 );
 const bar = {
@@ -285,6 +286,16 @@ assert.doesNotMatch(tooltip(true,true,false),/KDJ 顶背离/);
 assert.match(tooltip(true,false,true),/KDJ 顶背离/);
 assert.doesNotMatch(tooltip(false,true,true),/顶背离/);
 assert.ok(!html.includes("999") && !html.includes("WRONG_MARKER"));
+assert.doesNotMatch(html, /价托首踩/);
+const withZone = formatterFactory(...args, {
+  notes: new Map([
+    [bar.date, ["价托首踩 · 下刺收回"]],
+    ["2099-01-01", ["未来才发生的反弹"]],
+  ]),
+})(params);
+assert.match(withZone, /BOLL副图 中轨　12.44/);
+assert.match(withZone, /价托首踩 · 下刺收回/);
+assert.doesNotMatch(withZone, /未来才发生的反弹/);
 console.log(
   "BOLL independent OHLC pane, theme-aware three bands, readable dynamic layout and same-date tooltip passed",
 );

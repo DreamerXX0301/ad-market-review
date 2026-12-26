@@ -304,7 +304,7 @@ def _missing_state(record, day, slot, now, calendar):
     return 'unknown', '无该时点记录，且没有覆盖该日的已核验交易日历'
 
 
-def fill_intraday(result, day, slot, query, now, *, allowed_slots=None, cutoff=None, source_paths=None):
+def fill_intraday(result, day, slot, query, now, *, allowed_slots=None, cutoff=None, source_paths=None, strict_window=False, cutoff_label='所选'):
     from app.services.ai_intraday_evidence import prepare_frame
     from app.services.ai_read_tools import MAX_RESULT_BYTES
     slots = tuple(allowed_slots) if allowed_slots is not None else tuple(_SLOTS) if slot == 'all' else (slot,)
@@ -338,7 +338,7 @@ def fill_intraday(result, day, slot, query, now, *, allowed_slots=None, cutoff=N
             for key in slots:
                 record = records.get(key)
                 if cutoff is not None and record and (record.get('finished_at_ms') or 0) > int(cutoff.timestamp() * 1000):
-                    source_phases[key] = ('not_collected', '截至午评实际时点尚未完成留存，不补入后来资料')
+                    source_phases[key] = ('not_collected', '截至' + cutoff_label + '实际时点尚未完成留存，不补入后来资料')
                     continue
                 if not record or not record['snapshot_id'] or record['status'] not in ('succeeded', 'partial'):
                     if record:
@@ -346,17 +346,25 @@ def fill_intraday(result, day, slot, query, now, *, allowed_slots=None, cutoff=N
                     continue
                 try:
                     value, raw_row = read_frame(record, key)
+                    current_end = _clock(value['collected_end_at'], day)
+                    if strict_window and datetime.fromtimestamp(record['finished_at_ms'] / 1000, CHINA) >= datetime.combine(
+                            current_end.date(), time.fromisoformat(_SLOTS[key]['end']), CHINA):
+                        source_phases[key] = ('not_collected', '该档留存迟于采集窗口，未用于本次回放')
+                        continue
                     previous = previous_row = None
                     baseline = baseline_for_slot(key, value['version'])
                     if baseline == 'noon':
                         previous_row = read_noon_row(connection, day)
                         previous = noon_frame(previous_row)
                         if previous and (not model_input_allowed({**previous, 'source_checks': previous.get('sources', ())})
-                                         or _clock(previous['collected_end_at'], day) > now):
+                                         or _clock(previous['collected_end_at'], day) > min(current_end, effective_now)
+                                         or (dict(previous_row).get('recorded_at_ms') or 0) > current_end.timestamp() * 1000):
                             previous = previous_row = None
                     elif baseline in records and records[baseline]['status'] in ('succeeded', 'partial'):
                         try:
                             previous, previous_row = read_frame(records[baseline], baseline)
+                            if records[baseline]['finished_at_ms'] > current_end.timestamp() * 1000:
+                                previous = previous_row = None
                         except (ValueError, TypeError, KeyError, HTTPException):
                             pass
                     value['board_changes'] = build_changes(value, previous, current_row=raw_row, previous_row=previous_row)

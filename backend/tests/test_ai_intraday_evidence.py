@@ -63,7 +63,10 @@ def test_original_reference_enriches_query_outside_rankings_and_stock_labels_wit
     monkeypatch.delenv('SHIXU_AI_READ_SQLITE_PATH', raising=False)
     monkeypatch.setattr(tools, 'local_now', lambda: datetime.fromisoformat(DAY + 'T16:00:00+08:00'))
     monkeypatch.setattr(tools, '_market', lambda *args: pytest.fail('AI must not follow a current head'))
+    # Import before patching so this lazy module never caches the test double.
+    from app.services import intraday_members
     monkeypatch.setattr(core, 'connect', lambda: pytest.fail('AI must use its selected read-only connection'))
+    monkeypatch.setattr(intraday_members, 'connect', core.connect)
     result = tools.execute_read_tool('read_intraday_data', {'date': DAY, 'slot': '1030', 'query': '合成原行业'})
     row = result['evidence'][0]['data']['sector_samples'][0]
     assert row['name'] == '合成原行业' and row['up_ratio'] == 50

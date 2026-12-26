@@ -46,6 +46,7 @@ const replacements = {
   "../lib/format": encode("export const dateTime=String,duration=String,statusText={};"),
   "./incrementSession": sessionProbe,
   "./WorkspaceTaskSummary": encode("export default function Summary(){return null;}"),
+  "./IncrementDailyPreview": encode("export default function Preview(){return null;}"),
   "./incrementProgress": encode(progressSource),
   "./NoonProgressContent": encode("export default function Noon(){return '午评采集分支';}export const useNoonRunProgress=()=>globalThis.__noonGate||({session:null,data:null,error:\"\",retry(){}});"),
   "./AuctionProgressContent": encode(`export default function Auction(){return "竞价采集分支";}export const useAuctionRunProgress=()=>globalThis.__auctionGate||({session:null,data:null,error:"",retry(){}});`),

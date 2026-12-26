@@ -91,7 +91,7 @@ def _row(raw, published_at, observed):
             'topics': list(topics.values())}
 
 
-def collect(client, start, cutoff, *, now=lambda: datetime.now(CHINA)):
+def collect(client, start, cutoff, *, now=lambda: datetime.now(CHINA), page_limit=MAX_PAGES, receipt=False):
     """Only promise a complete query when the source cursor reaches the window start."""
     first_cursor = int(cutoff.timestamp()) + 1
     cursor = first_cursor
@@ -99,12 +99,17 @@ def collect(client, start, cutoff, *, now=lambda: datetime.now(CHINA)):
     reached_start = False
     gap = None
     deadline = time.monotonic() + PAGING_SECONDS
-    for _ in range(MAX_PAGES):
+    if type(page_limit) is not int or not 1 <= page_limit <= MAX_PAGES:
+        raise ValueError('快讯分页预算无效')
+    pages, boundary, limited = 0, None, False
+    for _ in range(page_limit):
         if time.monotonic() >= deadline:
             break
         try:
+            pages += 1
             rows = _page(client, cursor, deadline)
-        except (httpx.HTTPError, ValueError):
+        except (httpx.HTTPError, ValueError) as error:
+            limited = isinstance(error, httpx.HTTPStatusError) and error.response.status_code == 429
             gap = '消息源请求或字段核验失败，已保留成功页'
             break
         observed = now()
@@ -130,6 +135,12 @@ def collect(client, start, cutoff, *, now=lambda: datetime.now(CHINA)):
             elif any(existing[key] != record[key] for key in ('title', 'url', 'published_at')):
                 gap = '消息源分页返回了相互冲突的同一记录'
         oldest = stamps[-1]
+        # Even on budget exhaustion prove only the strictly newer tail.
+        # Equal-second rows at the boundary still belong to the next query.
+        if gap:
+            boundary = None
+        elif oldest < int(cutoff.timestamp()):
+            boundary = max(oldest, int(start.timestamp()))
         if oldest <= int(start.timestamp()) or len(rows) < PAGE_SIZE:
             reached_start = True
             break
@@ -143,11 +154,15 @@ def collect(client, start, cutoff, *, now=lambda: datetime.now(CHINA)):
     items = sorted(seen.values(), key=lambda item: (item['published_at'], item['id']), reverse=True)
     if not reached_start and gap is None:
         gap = '已达到消息采集预算，较早内容覆盖待核验'
-    return {'status': ('partial' if items else 'unavailable') if gap else 'complete',
-            'items': items, 'reason': gap}
+    result = {'status': ('partial' if items else 'unavailable') if gap else 'complete',
+              'items': items, 'reason': gap}
+    if receipt:
+        result.update(pages=pages, limited=limited, verified_from=boundary if gap else int(start.timestamp()))
+    return result
 
 
-def fetch_flash(start_at, cutoff_at):
+def fetch_flash(start_at, cutoff_at, *, page_limit=MAX_PAGES, receipt=False):
     headers = {'User-Agent': 'Mozilla/5.0', 'Referer': 'https://www.cls.cn/telegraph'}
     with httpx.Client(headers=headers, timeout=2.0, trust_env=False, follow_redirects=False) as client:
-        return collect(client, datetime.fromisoformat(start_at), datetime.fromisoformat(cutoff_at))
+        return collect(client, datetime.fromisoformat(start_at), datetime.fromisoformat(cutoff_at),
+                       page_limit=page_limit, receipt=receipt)

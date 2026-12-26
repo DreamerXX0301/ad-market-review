@@ -1,6 +1,11 @@
+import { StockTrendButton } from "./StockTrendButton";
+import { BatchMembership, Membership } from "../fuyao/Membership";
+import { CompanyTrigger } from "../company/CompanyEvidence";
+import { useCompanyEvidence } from "../company/useCompanyEvidence";
 /** 10-watch. Real independent watchlist baselines, recorded reminders and current tags. */
 import RelatedTags from "./RelatedTags";
-import { useEffect, useState } from "react";
+import { lazy, Suspense, useEffect, useState } from "react";
+import { hosted } from "../../lib/deployment";
 import {
   Bell,
   BellRing,
@@ -43,6 +48,7 @@ import {
 import {
   Field,
   Destination,
+  Pills,
   Sheet,
   usePageIndex,
   type Read,
@@ -74,6 +80,7 @@ type WatchProps = AlertProps & {
   hotFilter: ReturnType<typeof useHotBrowseFilter>;
 };
 type Pick = "add" | "filters" | "check" | "detail" | "history" | "";
+const WatchSamples = lazy(() => import("./WatchSamples"));
 const sources = [
   ["all", "全部来源"],
   ["stock", "个股或提醒"],
@@ -107,6 +114,7 @@ export default function DeskWatch(p: WatchProps) {
     column: -2,
     direction: "desc",
   });
+  const [samples, showSamples] = useState(false);
   const rows = watchRows(
     hotFilter.rows.filter((r) => matchesTags(r, tags)),
     day,
@@ -158,6 +166,13 @@ export default function DeskWatch(p: WatchProps) {
     : ranked;
   const visible = ordered.slice(offset, offset + 9),
     picked = ordered.find((r) => r.instrument_id === id);
+  const companies = useCompanyEvidence(
+    day,
+    snapshot,
+    active && view !== "alerts" && !samples
+      ? visible.map((r) => r.instrument_id)
+      : [],
+  );
   const sheet = view === "alerts" ? "history" : tab;
   const open = (name: Pick) => {
     show(name === "history" ? "" : name);
@@ -195,6 +210,7 @@ export default function DeskWatch(p: WatchProps) {
     alerts.result.reload();
     summary.reload();
     history.reload();
+    companies.reload();
   };
 
   const filtered =
@@ -250,7 +266,18 @@ export default function DeskWatch(p: WatchProps) {
               </span>
             }
           >
-            <div className="wrap">
+            <div className="wrap watch-toolbar">
+              {!hosted && all.length > 0 && (
+                <Pills
+                  label="自选行情"
+                  items={[
+                    ["close", "收盘行情"],
+                    ["samples", "盘中留样"],
+                  ]}
+                  value={samples ? "samples" : "close"}
+                  change={(v) => showSamples(v === "samples")}
+                />
+              )}
               {!!all.length && (
                 <FindInput
                   label="筛选已加入的股票"
@@ -258,15 +285,17 @@ export default function DeskWatch(p: WatchProps) {
                   change={setQuery}
                 />
               )}
-              <button
-                type="button"
-                className="icon small"
-                onClick={refresh}
-                aria-label="刷新自选"
-                disabled={result.loading}
-              >
-                <RefreshCw size={15} />
-              </button>
+              {!samples && (
+                <button
+                  type="button"
+                  className="icon small"
+                  onClick={refresh}
+                  aria-label="刷新自选"
+                  disabled={result.loading}
+                >
+                  <RefreshCw size={15} />
+                </button>
+              )}
             </div>
           </Head>
           {filtered && (
@@ -309,45 +338,20 @@ export default function DeskWatch(p: WatchProps) {
                   retry={hotFilter.result.reload}
                 />
               )}
-              {byHistory && history.loading && (
+              {!samples && byHistory && history.loading && (
                 <p className="padx sub" role="status">
                   正在核对全部匹配股票的近 30 日涨幅…
                 </p>
               )}
-              {history.error && (
+              {!samples && history.error && (
                 <ErrorBox message={history.error} retry={refresh} />
               )}
-              <DataRows
-                caption="我的自选"
-                related={(r) => (
-                  <RelatedTags row={r} date={day} scope="current" compact />
-                )}
-                sortBy={fields}
-                sortRelated={topic}
-                sortControl={{
-                  ...sort,
-                  onChange: (column, direction) =>
-                    setSort({ column, direction }),
-                }}
-                align={{ 7: "center" }}
-                heads={[
-                  "股票",
-                  "当日涨跌",
-                  "收盘价",
-                  "加入来源",
-                  "查看日期",
-                  "加入后",
-                  "近 30 日",
-                  "自选",
-                ]}
-                rows={visible}
-                rowKey={(r) => r.instrument_id}
-                reset={reset}
-                cells={(r) => {
-                  const perf = r.performance,
-                    s = evidence(r);
-                  return [
-                    <div className="ui-kv left">
+              {samples ? (
+                <Suspense fallback={<Loading />}>
+                  <WatchSamples
+                    rows={visible}
+                    enabled={active && !sheet}
+                    stock={(r) => (
                       <StockName
                         row={r}
                         date={day}
@@ -358,57 +362,116 @@ export default function DeskWatch(p: WatchProps) {
                         scope={key}
                         showHeight={false}
                       />
-                      <HotBrowseBadge row={r} />
-                    </div>,
-                    <Change value={r.daily} />,
-                    num(r.quote),
-                    <div className="ui-kv end">
-                      <span className="ui-caption" title={r.source_name}>
-                        {sourceLabel(r)}
-                      </span>
-                      <button
-                        className="link"
-                        type="button"
-                        onClick={() => choose(r)}
-                        aria-label={r.name + "加入基准与归属"}
+                    )}
+                  />
+                </Suspense>
+              ) : (
+                <DataRows
+                  caption="我的自选"
+                  related={(r) => (
+                    <RelatedTags row={r} date={day} scope="current" compact />
+                  )}
+                  sortBy={fields}
+                  sortRelated={topic}
+                  sortControl={{
+                    ...sort,
+                    onChange: (column, direction) =>
+                      setSort({ column, direction }),
+                  }}
+                  align={{ 7: "center" }}
+                  heads={[
+                    "股票",
+                    "当日涨跌",
+                    "收盘价",
+                    "加入来源",
+                    "查看日期",
+                    "加入后",
+                    "近 30 日",
+                    "自选",
+                  ]}
+                  rows={visible}
+                  rowKey={(r) => r.instrument_id}
+                  reset={reset}
+                  cells={(r) => {
+                    const perf = r.performance,
+                      s = evidence(r);
+                    return [
+                      <div className="ui-kv left">
+                        <StockName
+                          row={r}
+                          date={day}
+                          onStock={onStock}
+                          rows={ordered}
+                          source="watchlist"
+                          label="我的自选"
+                          scope={key}
+                          showHeight={false}
+                        />
+                        <div className="company-watch-links">
+                          <StockTrendButton
+                            symbol={r.instrument_id}
+                            name={r.name}
+                          />
+                          <CompanyTrigger
+                            key={[r.instrument_id, day, snapshot].join("|")}
+                            name={r.name || r.instrument_id}
+                            item={companies.at(r.instrument_id)}
+                            compact
+                          />
+                        </div>
+                        <HotBrowseBadge row={r} />
+                      </div>,
+                      <Change value={r.daily} />,
+                      num(r.quote),
+                      <div className="ui-kv end">
+                        <span className="ui-caption" title={r.source_name}>
+                          {sourceLabel(r)}
+                        </span>
+                        <button
+                          className="link"
+                          type="button"
+                          onClick={() => choose(r)}
+                          aria-label={r.name + "加入基准与归属"}
+                        >
+                          基准与归属
+                        </button>
+                      </div>,
+                      <div className="ui-kv end">
+                        {r.observed_date || "—"}
+                        <small>加入 {perf.entryDate}</small>
+                      </div>,
+                      <div
+                        className="ui-kv end"
+                        title={perf.reason || "按自选加入日的独立收盘基准计算"}
                       >
-                        基准与归属
-                      </button>
-                    </div>,
-                    <div className="ui-kv end">
-                      {r.observed_date || "—"}
-                      <small>加入 {perf.entryDate}</small>
-                    </div>,
-                    <div
-                      className="ui-kv end"
-                      title={perf.reason || "按自选加入日的独立收盘基准计算"}
-                    >
-                      <Change value={perf.value} />
-                      <small>
-                        {perf.entryPrice == null
-                          ? "待核验"
-                          : "基准 " + num(perf.entryPrice)}
-                      </small>
-                    </div>,
-                    <span
-                      title={
-                        s?.change_30d_reason ||
-                        history.error ||
-                        (!s ? "同日行情代际待核验" : "精确 30 个交易日")
-                      }
-                    >
-                      <Change value={s?.change_30d_pct} />
-                    </span>,
-                    action(r),
-                  ];
-                }}
-              />
+                        <Change value={perf.value} />
+                        <small>
+                          {perf.entryPrice == null
+                            ? "待核验"
+                            : "基准 " + num(perf.entryPrice)}
+                        </small>
+                      </div>,
+                      <span
+                        title={
+                          s?.change_30d_reason ||
+                          history.error ||
+                          (!s ? "同日行情代际待核验" : "精确 30 个交易日")
+                        }
+                      >
+                        <Change value={s?.change_30d_pct} />
+                      </span>,
+                      action(r),
+                    ];
+                  }}
+                />
+              )}
               {pages > 1 && (
                 <div className="table-more">
                   共 {ordered.length} 只
                   <Pager page={page} total={pages} onChange={change} />
                 </div>
               )}
+              <BatchMembership rows={visible} />
               <div className="footnote ui-links">
                 <span>
                   加入后涨幅按自选基准计算。移出自选保留独立提醒和策略跟踪。
@@ -437,10 +500,10 @@ export default function DeskWatch(p: WatchProps) {
           </div>
           <div className="card go-card">
             <Destination
-              href="#core-observation"
-              title="核心观察"
+              href="#core-observation?pulse=hand"
+              title="核心观察 · 观察名单"
               icon={<Target size={18} />}
-              sub="分组管理更小的观察名单。"
+              sub="按手选分组对照主线、个股角色和当日记录。"
             />
           </div>
         </div>
@@ -638,6 +701,9 @@ function WatchBasis({
             t.source_observed_date,
           ]}
         />
+        <div className="padx pb">
+          <Membership symbol={r.instrument_id} known={currentTags(r)} />
+        </div>
       </section>
       <p className="sub">{data?.current_topics_scope}</p>
     </>

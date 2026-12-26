@@ -1,3 +1,4 @@
+import { fileURLToPath } from "node:url";
 import assert from "node:assert/strict";
 import { build } from "vite";
 
@@ -26,7 +27,7 @@ globalThis.__noonDirectionHooks = {
   useRef() { return { current: null }; },
 };
 const output = await build({
-  configFile: false, root: new URL("../../../", import.meta.url).pathname, logLevel: "silent",
+  configFile: false, root: fileURLToPath(new URL("../../../", import.meta.url)), logLevel: "silent",
   plugins: [{
     name: "noon-direction-interaction-hooks", enforce: "pre",
     resolveId(source, importer) {
@@ -36,7 +37,7 @@ const output = await build({
       if (id === "\0noon-direction-hooks") return "export const {useState,useRef}=globalThis.__noonDirectionHooks;";
     },
   }],
-  build: { write: false, ssr: new URL("./NoonWorkbenchAnalysis.tsx", import.meta.url).pathname, minify: false },
+  build: { write: false, ssr: fileURLToPath(new URL("./NoonWorkbenchAnalysis.tsx", import.meta.url)), minify: false },
 });
 const entry = output.output.find((item) => item.type === "chunk" && item.isEntry);
 const code = entry.code.replace(/from "([^".][^"]*)"/g,

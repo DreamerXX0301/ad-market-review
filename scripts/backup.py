@@ -169,6 +169,53 @@ def core_observation_files(connection,published):
     from core_observation_archive import inventory
     return inventory(connection,published,safe_path=safe_path,sha=sha)
 
+def close_monitor_files(connection, published):
+    """Follow acknowledged supplier observations, never scan the archive tree."""
+    if not connection.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='job_event'").fetchone():
+        return {}
+    required = {}
+    for row in connection.execute("""SELECT details_json FROM job_event
+            WHERE stage='close_supplier_monitor'"""):
+        proof = json.loads(row[0])
+        key = proof.get('sha256')
+        if not isinstance(key, str) or len(key)!=64 or set(key)-set('0123456789abcdef'):
+            raise ValueError('Invalid close observation receipt')
+        relative = 'split-close-v1/' + key + '.json'
+        path = safe_path(published, relative)
+        if not path.is_file() or path.stat().st_size > 1024**2 + 1:
+            raise ValueError('Missing or oversized close observation')
+        content = path.read_bytes()
+        if not content.endswith(b'\n') or hashlib.sha256(content[:-1]).hexdigest()!=key:
+            raise ValueError('Close observation differs from saved receipt')
+        required[relative] = hashlib.sha256(content).hexdigest()
+    return required
+
+
+def stock_popularity_files(connection, published):
+    """Include only the hourly and manual snapshots pinned by this SQLite copy."""
+    if not connection.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='platform_setting'").fetchone():
+        return {}
+    required = {}
+    for key, value in connection.execute("""SELECT key,value_json FROM platform_setting
+            WHERE key GLOB 'stock-popularity-v1:????-??-??:*'"""):
+        pointer = json.loads(value)
+        digest = pointer.get('sha') if isinstance(pointer, dict) else None
+        if not isinstance(digest, str) or len(digest) != 64 or set(digest) - set('0123456789abcdef'):
+            raise ValueError('Invalid stock popularity receipt')
+        relative = 'stock-popularity-v1/' + digest + '.json'
+        path = safe_path(published, relative)
+        if not path.is_file() or path.stat().st_size > 512 * 1024:
+            raise ValueError('Missing or oversized stock popularity archive')
+        content = path.read_bytes()
+        if not content.endswith(b'\n') or hashlib.sha256(content[:-1]).hexdigest() != digest:
+            raise ValueError('Stock popularity archive differs from saved receipt')
+        doc = json.loads(content)
+        if not isinstance(doc, dict) or doc.get('key') != key:
+            raise ValueError('Stock popularity archive belongs to another slot')
+        required[relative] = hashlib.sha256(content).hexdigest()
+    return required
+
+
 def needed_files(c,published):
     required={};snapshots=retained_snapshots(c)
     for r in snapshots:
@@ -198,6 +245,8 @@ def needed_files(c,published):
     for key,expected in core_observation_files(c,published).items():
         if key in required and required[key] not in (None,expected):raise ValueError('Conflicting core observation artifact hashes')
         required[key]=expected
+    required.update(close_monitor_files(c,published))
+    required.update(stock_popularity_files(c,published))
     return required,snapshots
 
 def perform_backup(data_dir,output,sqlite_path=None,published_dir=None,credential_dir=None):
@@ -277,7 +326,7 @@ def _perform_backup(data_dir,output,sqlite_path=None,published_dir=None,credenti
         finally:copied.close()
         # A read-only connection to a WAL-mode backup can leave empty -wal/-shm sidecars.
         # Materialize a standalone checkpointed database; runtime re-enables WAL on start.
-        standalone=sqlite3.connect(stage/'business/app.sqlite3')
+        standalone=connect_sqlite(stage/'business/app.sqlite3')
         try:
             standalone.execute('PRAGMA wal_checkpoint(TRUNCATE)')
             standalone.execute('PRAGMA journal_mode=DELETE')

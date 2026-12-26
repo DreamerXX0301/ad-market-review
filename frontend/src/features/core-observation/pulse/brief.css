@@ -1,0 +1,300 @@
+.cp-brief {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  padding: clamp(14px, 1.6vw, 24px);
+}
+.cp-brief .cp-brief-lede {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 14px 0;
+}
+.cp-brief .cp-brief-lede strong {
+  font-size: clamp(15px, 1.35vw, 19px);
+}
+.cp-brief-lede span {
+  color: var(--subtle);
+}
+.cp-brief-lede b {
+  color: var(--text);
+  margin: 0 6px;
+}
+.cp-brief .cp-chapters {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 0 0 16px;
+  border-bottom: 1px solid var(--line);
+}
+.cp-root .cp.cp-brief .cp-chapters button {
+  flex: 0 0 auto;
+  min-height: 38px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  white-space: nowrap;
+  border-radius: 9px;
+  padding: 7px 11px;
+  color: var(--subtle);
+  background: var(--soft);
+  border: 1px solid transparent;
+}
+.cp-root .cp.cp-brief .cp-chapters button[aria-pressed="true"] {
+  background: var(--selected);
+  border-color: var(--blue);
+  color: var(--text);
+}
+.cp-brief-body {
+  display: grid;
+  grid-template-columns: minmax(0, 0.9fr) minmax(0, 1.2fr);
+  padding: 16px 0;
+  gap: clamp(16px, 2vw, 32px);
+}
+.cp-brief-call {
+  min-width: 0;
+}
+.cp-brief-call h2 {
+  font-size: 18px;
+}
+.cp-brief-call > p {
+  font-size: 14px;
+  margin: 10px 0 16px;
+}
+.cp-brief .cp-brief-next {
+  padding: 13px 16px;
+  border-radius: 10px;
+  background: var(--soft);
+  margin-bottom: 14px;
+}
+.cp-brief-next > b {
+  color: var(--blue);
+  font-size: 14px;
+}
+.cp-brief-next p {
+  margin: 4px 0 0;
+}
+.cp-brief-roles {
+  display: grid;
+  align-content: start;
+  gap: 0;
+  border-left: 1px solid var(--line);
+  padding-left: clamp(16px, 2vw, 32px);
+}
+.cp-brief-roles > div {
+  display: grid;
+  grid-template-columns: 90px minmax(0, 1fr);
+  gap: 5px;
+  align-items: baseline;
+  padding: 8px 0;
+}
+.cp-brief-roles > div + div {
+  border-top: 1px solid var(--line);
+}
+.cp-brief-roles > div:first-child {
+  padding-top: 0;
+}
+.cp-brief-roles small {
+  display: block;
+  margin-top: 3px;
+}
+.cp-brief-roles .cp-inline {
+  gap: 12px;
+}
+.cp-brief-foot {
+  display: block;
+  border-top: 1px solid var(--line);
+  padding-top: 12px;
+}
+.cp-anchor {
+  border-block: 1px solid var(--line);
+  margin: 12px 0;
+  padding: 10px 0;
+}
+.cp-anchor > summary {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  font-size: 12px;
+  cursor: pointer;
+  color: var(--subtle);
+  list-style: none;
+}
+.cp-anchor > summary span:first-of-type {
+  font-weight: 600;
+  color: var(--text);
+  margin-right: auto;
+}
+.cp-anchor > summary::-webkit-details-marker {
+  display: none;
+}
+.cp-anchor[open] > summary > svg:last-child {
+  transform: rotate(180deg);
+}
+.cp-anchor-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 150px), 1fr));
+  gap: 6px;
+  margin: 10px 0;
+}
+.cp-root .cp .cp-anchor-grid button {
+  display: block;
+  min-width: 0;
+  white-space: normal;
+  background: var(--soft);
+  border-radius: 7px;
+  padding: 8px;
+  text-align: left;
+}
+.cp-anchor-grid button > span {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  margin-bottom: 3px;
+}
+.cp .cp-anchor p {
+  font-size: 12px;
+  line-height: 1.6;
+}
+.cp-brief .cp-anchor-grid {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+@container desk (max-width:840px) {
+  .cp-brief-body {
+    grid-template-columns: 100%;
+  }
+  .cp-brief-roles {
+    border-left: 0;
+    border-top: 1px solid var(--line);
+    padding: 12px 0 0;
+  }
+  .cp-brief .cp-chapters {
+    flex-wrap: nowrap;
+    overflow: auto;
+    scrollbar-width: thin;
+  }
+  .cp-brief-roles > div {
+    grid-template-columns: 75px minmax(0, 1fr);
+  }
+}
+@container desk (max-width:380px) {
+  .cp-brief .cp-anchor-grid {
+    grid-template-columns: 1fr;
+  }
+}
+.cp-next-check {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  color: var(--subtle);
+  padding: 4px 0;
+}
+.cp-next-check b {
+  color: var(--text);
+}
+.cp-root .cp.cp-brief .cp-link {
+  color: var(--blue);
+  padding: 1px 0;
+}
+.cp-root .cp.cp-brief .cp-link:hover {
+  text-decoration: underline;
+}
+.cp-root .cp.cp-brief .cp-link:disabled {
+  color: var(--text);
+  opacity: 1;
+}
+
+.cp-brief .cp-brief-lede strong {
+  flex: 1 1 500px;
+  min-width: 0;
+  line-height: 1.6;
+}
+.cp-brief-trail {
+  overflow: auto;
+  margin: 15px 0;
+  scrollbar-width: thin;
+}
+.cp-root .cp.cp-brief .cp-brief-trail table {
+  border-collapse: collapse;
+  width: 100%;
+  min-width: 0;
+  table-layout: fixed;
+  font-size: 12px;
+  line-height: 1.5;
+  font-variant-numeric: tabular-nums;
+}
+.cp-root .cp.cp-brief .cp-brief-trail tr > :is(td, th) {
+  white-space: nowrap;
+  text-align: center;
+  padding: 6px 2px;
+  border: 0;
+  min-width: 0;
+  position: static;
+  font-size: inherit;
+  height: 32px;
+  background: transparent;
+}
+.cp-root .cp.cp-brief .cp-brief-trail th {
+  color: var(--subtle);
+  font-weight: 500;
+}
+.cp-root .cp.cp-brief .cp-brief-trail tr > :last-child {
+  background: var(--soft);
+  font-weight: 600;
+}
+.cp-root .cp.cp-brief .cp-brief-trail th[scope="row"],
+.cp-root .cp.cp-brief .cp-brief-trail th:first-child {
+  text-align: left;
+  width: 13%;
+  padding-right: 1px;
+}
+.cp-root .cp.cp-brief .cp-brief-trail thead th:last-child {
+  border-radius: 8px 8px 0 0;
+  color: var(--blue);
+}
+.cp-root .cp.cp-brief .cp-brief-trail tr:last-child td:last-child {
+  border-radius: 0 0 8px 8px;
+}
+.cp-brief-copy {
+  margin-top: 14px;
+}
+.cp-brief-copy textarea {
+  display: block;
+  width: 100%;
+  margin-top: 8px;
+  padding: 10px;
+  background: var(--soft);
+  color: var(--text);
+  font: inherit;
+  line-height: 1.65;
+  resize: vertical;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+}
+.cp-brief .cp-brief-roles button > span {
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+@container desk (max-width:420px) {
+  .cp-root .cp.cp-brief .cp-brief-trail table {
+    font-size: 11px;
+    letter-spacing: -0.12px;
+  }
+  .cp-root .cp.cp-brief .cp-brief-trail tr > :is(td, th) {
+    padding-inline: 0;
+  }
+}
+
+@container desk (max-width: 340px) {
+  .cp-root .cp.cp-brief {
+    padding-inline: 9px;
+  }
+  .cp-root .cp.cp-brief .cp-brief-trail tr > :is(td, th) {
+    font-size: 10.5px;
+    letter-spacing: -0.25px;
+  }
+}

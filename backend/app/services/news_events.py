@@ -6,13 +6,14 @@ from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo
 
 from app.core import connect, dumps
+from app.services import news_plan, news_scheduler
 from app.services.pane_read_cache import MAX_BLOCK_BYTES, read_block
 
 CHINA = ZoneInfo('Asia/Shanghai')
 RETENTION_DAYS = 30
 STAGES = ('auction', 'noon', 'after_close')
-STAGE_TIMES = {'auction': time(9), 'noon': time(12, 30)}
-STAGE_GRACE_END = {'auction': time(9, 2), 'noon': time(12, 35)}
+STAGE_TIMES = {'auction': news_scheduler.AUCTION_START, 'noon': news_scheduler.NOON_START,
+               'after_close': news_scheduler.CLOSE_START}
 STATUSES = ('complete', 'partial', 'unavailable')
 EVENT_STATUSES = ('confirmed', 'tentative', 'postponed', 'cancelled')
 MAX_ITEMS = 500
@@ -145,6 +146,11 @@ def _check_deadline(deadline):
         raise TimeoutError('消息归档已到写入截止时间')
 
 
+def _write_guard(connection, guard):
+    if guard is not None and not guard(connection):
+        raise TimeoutError('本次滚动收录的授权或任务窗口已变化')
+
+
 def get_snapshot_meta(day, stage):
     day = _day(day).isoformat()
     if stage not in STAGES:
@@ -179,7 +185,7 @@ def last_snapshot(stage=None, *, before_at=None, statuses=None):
 
 
 def publish_snapshot(day, stage, *, cutoff_at, status, items, window_start_at=None, captured_at=None,
-                     reason=None, latest_write_at=None, window_group=None, group_cutoff_at=None):
+                     reason=None, latest_write_at=None, window_group=None, group_cutoff_at=None, write_guard=None):
     day = _day(day)
     if stage not in STAGES or status not in STATUSES:
         raise ValueError('消息档位或归档状态无效')
@@ -204,6 +210,7 @@ def publish_snapshot(day, stage, *, cutoff_at, status, items, window_start_at=No
     reason = _text(reason, '归档说明', 600, optional=True)
     with connect() as connection:
         _begin_write(connection, deadline)
+        _write_guard(connection, write_guard)
         result = connection.execute('''INSERT INTO market_news_snapshot
             (trade_date,stage,status,cutoff_at,window_start_at,captured_at,reason,payload_json,content_sha256,
              window_group,group_cutoff_at)
@@ -213,11 +220,12 @@ def publish_snapshot(day, stage, *, cutoff_at, status, items, window_start_at=No
         retained = connection.execute(f'''SELECT {_SNAPSHOT_META} FROM market_news_snapshot
             WHERE trade_date=? AND stage=?''', (day.isoformat(), stage)).fetchone()
         _check_deadline(deadline)
+        _write_guard(connection, write_guard)
     return {**dict(retained), 'inserted': result.rowcount == 1}
 
 
 def publish_calendar(events, *, source, source_url, captured_at=None, coverage_start=None, coverage_end=None,
-                     latest_write_at=None):
+                     latest_write_at=None, write_guard=None):
     source = _text(source, '日历来源标识', 120)
     source_url = _url(source_url)
     now = now_china()
@@ -233,6 +241,7 @@ def publish_calendar(events, *, source, source_url, captured_at=None, coverage_s
                            sort_key=lambda item: (item['event_date'], item['id']))
     with connect() as connection:
         _begin_write(connection, deadline)
+        _write_guard(connection, write_guard)
         previous = connection.execute('''SELECT captured_at,source_url,coverage_start,coverage_end,content_sha256
             FROM market_news_calendar_archive WHERE source=? ORDER BY captured_at DESC LIMIT 1''',
             (source,)).fetchone()
@@ -244,6 +253,7 @@ def publish_calendar(events, *, source, source_url, captured_at=None, coverage_s
             (source,captured_at,source_url,coverage_start,coverage_end,payload_json,content_sha256)
             VALUES(?,?,?,?,?,?,?)''', (source, capture.isoformat(), source_url, start, end, body, proof))
         _check_deadline(deadline)
+        _write_guard(connection, write_guard)
     return {'source': source, 'captured_at': capture.isoformat(), 'inserted': True}
 
 
@@ -255,6 +265,12 @@ def prune_snapshots(anchor):
     as_of = datetime.combine(cutoff, time(), CHINA).isoformat()
     with connect() as connection:
         _begin_write(connection)
+        # Versions are retained by archive day, even when their original
+        # publication was much earlier than recovery. Receipts own the FK.
+        connection.execute('DELETE FROM market_news_version WHERE archived_at<?', (as_of,))
+        connection.execute('''DELETE FROM market_news_check WHERE attempted_at<?
+            AND NOT EXISTS (SELECT 1 FROM market_news_version v WHERE v.check_id=market_news_check.check_id)''',
+            (int(_time(as_of).timestamp()),))
         snapshots = connection.execute('DELETE FROM market_news_snapshot WHERE trade_date<?',
                                        (cutoff.isoformat(),)).rowcount
         # Preserve the immediately preceding version per source as the basis
@@ -288,18 +304,35 @@ def _news_payload(row):
     return _read_payload(body)
 
 
+def current_status(connection, now):
+    """Only the running collector can confirm its opt-in. Never infer past settings."""
+    grant = news_plan.worker_info(connection, int(now.timestamp() * 1000))['source_authorized']
+    state = 'unknown' if grant is None else ('enabled' if grant else 'disabled')
+    due = next((stage for stage in reversed(STAGES) if now.time() >= STAGE_TIMES[stage]), None)
+    return {'collection_state': state, 'latest_due_stage': due}
+
+
+def recent_brief(connection, today):
+    """A link must lead to a non-empty prior brief, without reading payloads in status polls."""
+    start = today - timedelta(days=RETENTION_DAYS - 1)
+    return connection.execute("""SELECT max(trade_date) FROM market_news_snapshot
+        WHERE trade_date>=? AND trade_date<? AND status IN ('complete','partial')
+        AND content_sha256<>?""", (start.isoformat(), today.isoformat(), sha256(b'[]').hexdigest())).fetchone()[0]
+
+
 def _missing_stage(stage, day, now):
+    window = f'{STAGE_TIMES[stage]:%H:%M}–{news_scheduler.ADMISSION_END[stage]:%H:%M}'
     if not _retained(day, now.date()):
         status, reason = 'expired', '该日期已超出 30 个自然日留存范围'
-    elif day > now.date() or (day == now.date() and now.time() < STAGE_TIMES.get(stage, time(17))):
-        status, reason = 'pending', '尚未到该档采集时间'
-    elif day == now.date() and stage == 'after_close':
-        status, reason = 'pending', '等待当天盘后增量发布后归档'
-    elif day == now.date() and now.time() < STAGE_GRACE_END[stage]:
-        status, reason = 'pending', '正在等待本档归档'
+    elif day > now.date() or (day == now.date() and now.time() < STAGE_TIMES[stage]):
+        status, reason = 'pending', f'尚未到该档采集时间（北京时间 {window}）'
+    elif day == now.date() and now.time() < news_scheduler.ADMISSION_END[stage]:
+        status, reason = 'pending', ('盘后快讯在当天增量发布后归档' if stage == 'after_close'
+                                     else f'当前在该档采集时间内（北京时间 {window}）')
     else:
-        status, reason = 'missing', '该日期没有该档的留存记录'
+        status, reason = 'missing', '本实例没有该档的留存记录，无法确认来源是否有新增快讯'
     return {'stage': stage, 'status': status, 'cutoff_at': None, 'window_start_at': None,
+            **({'scheduled_window': window} if status == 'pending' else {}),
             'captured_at': None, 'reason': reason, 'items': []}
 
 
@@ -308,8 +341,16 @@ def read_view(day=None):
     day = _day(day) if day is not None else now.date()
     stamp = day.isoformat()
     with connect() as connection:
+        connection.execute('BEGIN')
+        current = current_status(connection, now) if day == now.date() else {}
         saved = {row['stage']: row for row in connection.execute(f'''SELECT {_SNAPSHOT_META}
             FROM market_news_snapshot WHERE trade_date=?''', (stamp,))} if _retained(day, now.date()) else {}
+        if current and not saved:
+            # A retained event calendar is independent of the trading calendar.
+            close_ready = (now.time() >= news_scheduler.CLOSE_START
+                           and news_scheduler._published_increment(connection, stamp))
+            current['trading_day'] = True if close_ready else news_scheduler._verified_trade_day(connection, stamp)
+            current['recent_brief'] = recent_brief(connection, day)
     stages = []
     for stage in STAGES:
         row = saved.get(stage)
@@ -325,7 +366,7 @@ def read_view(day=None):
             stages.append({**fields, 'status': 'unavailable', 'reason': '留存归档无法通过校验', 'items': []})
         else:
             stages.append({**fields, 'items': items})
-    return {'date': stamp, 'retention_days': RETENTION_DAYS, 'stages': stages}
+    return {'date': stamp, 'retention_days': RETENTION_DAYS, 'stages': stages, **current}
 
 
 def _calendar_revisions(as_of):

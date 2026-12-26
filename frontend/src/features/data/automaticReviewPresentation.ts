@@ -1,6 +1,11 @@
 import type { Row } from "../../lib/api";
 
-export type AutomaticPlan = { enabled: boolean; time: string };
+export const splitPlan = "split-close-v1" as const;
+export type AutomaticPlan = {
+  enabled: boolean;
+  time: string;
+  plan?: typeof splitPlan;
+};
 export type AutomaticAuctionPlan = {
   enabled: boolean;
   revision: number;
@@ -52,7 +57,12 @@ export function beijingPlanTime(value: unknown, fallback = "—") {
 export function automaticTimeError(
   kind: "noon" | "after_close",
   value: string,
+  plan?: unknown,
 ): string {
+  if (plan !== undefined)
+    return plan === splitPlan && kind === "after_close" && value === "15:30"
+      ? ""
+      : "分批更新从北京时间 15:30 开始核验。";
   if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(value))
     return "时间需要填写为有效的24小时制 HH:mm。";
   if (kind === "noon" && (value < "11:31" || value >= "13:00"))
@@ -80,7 +90,7 @@ export function automaticReviewSettings(
       !record(plan) ||
       typeof plan.enabled !== "boolean" ||
       typeof plan.time !== "string" ||
-      automaticTimeError(kind, plan.time)
+      automaticTimeError(kind, plan.time, plan.plan)
     )
       return null;
   }
@@ -117,7 +127,9 @@ export function automaticSettingsChanged(
     a.auction_discovery?.enabled !== b.auction_discovery?.enabled ||
     (["noon", "after_close"] as const).some(
       (kind) =>
-        a[kind].enabled !== b[kind].enabled || a[kind].time !== b[kind].time,
+        a[kind].enabled !== b[kind].enabled ||
+        a[kind].time !== b[kind].time ||
+        a[kind].plan !== b[kind].plan,
     )
   );
 }
@@ -142,6 +154,7 @@ export function automaticSettingsRequest(value: AutomaticReviewSettingsValue) {
     after_close: {
       enabled: value.after_close.enabled,
       time: value.after_close.time,
+      ...(value.after_close.plan === splitPlan && { plan: splitPlan }),
     },
     auction: { enabled: value.auction.enabled },
     ...(value.auction_discovery && {
@@ -171,7 +184,8 @@ export function automaticSavedResponse(
   const reviewChanged = (["noon", "after_close"] as const).some(
     (kind) =>
       baseline[kind].enabled !== submitted[kind].enabled ||
-      baseline[kind].time !== submitted[kind].time,
+      baseline[kind].time !== submitted[kind].time ||
+      baseline[kind].plan !== submitted[kind].plan,
   );
   if (reviewChanged && saved.revision !== baseline.revision + 1) return null;
   if (

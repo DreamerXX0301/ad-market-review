@@ -98,7 +98,11 @@ def list_members(market, status, day, reference, rows, *, topic_id=None, source_
     supplement = reference.get('_supplement', {})
     turnover = turnover_index(reference, supplement, day)
     valid_quotes = {symbol: row for symbol, row in quotes.items() if symbol not in duplicates and _number(row.get('close')) is not None and row['close'] > 0}
-    historical = member_metrics(market, day, members, master, valid_quotes, supplement)
+    verified = reference.get('_supplement_cache_source')
+    # Only the exact document returned by this read has passed CAS checks.
+    proof = verified[1] if isinstance(verified, tuple) and len(verified) == 2 and verified[0] is supplement else None
+    historical = member_metrics(market, day, members, master, valid_quotes, supplement,
+                                supplement_fingerprint=proof)
     quoted_members = [valid_quotes[symbol] for symbol in members
                       if symbol in valid_quotes and not historical.get(symbol, {}).get('suspension')]
     board_views = {}

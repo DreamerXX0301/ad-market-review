@@ -4,7 +4,8 @@ from fastapi import APIRouter, Query
 from fastapi.responses import Response
 from urllib.parse import quote
 from pydantic import BaseModel, ConfigDict, Field
-from app.services import ai_service as service
+from app.services import ai_service as service, ai_strategy_draft
+from app.services.strategy_draft import DraftInput
 
 router = APIRouter(prefix='/api/v1/ai', tags=['ai'])
 
@@ -27,6 +28,18 @@ class Verification(Request):
     expected_revision: Annotated[int, Field(ge=0)]
     request_key: Annotated[str, Field(min_length=1,max_length=200)]
 
+class SubmissionLookup(Request):
+    request_key: Annotated[str, Field(min_length=1,max_length=200)]
+
+class StrategySubmission(DraftInput):
+    consent: bool
+    strategy_source: Annotated[str | None, Field(pattern=r'^[0-9a-f]{64}$')] = None
+    provider_id: Literal['deepseek', 'openai']
+    expected_model: Annotated[str, Field(min_length=1, max_length=100)]
+    expected_config_revision: Annotated[int, Field(ge=0)]
+    request_key: Annotated[str, Field(min_length=1, max_length=200)]
+
+
 class Attachment(Request):
     name: Annotated[str, Field(min_length=1,max_length=160)]
     media_type: Annotated[str, Field(min_length=1,max_length=120)]
@@ -46,7 +59,25 @@ class NewsEventContext(Request):
     id: Annotated[str, Field(min_length=1,max_length=200)]
     days: Literal[7,30]
 
-class SessionCreate(Request):
+class Origin(Request):
+    """Local return position. No URL, text, filter content or provider permission."""
+    page: Literal['market','indices','auction','intraday','noon','emotion','news-events','sectors',
+                  'ladder','gainers','dragon-tiger','abnormal','watchlist','monitor','core-observation',
+                  'zodiac','strategy','tracking','backtest','research','topics','data']
+    surface: Literal['page','profile','chart','report','forecast']
+    return_index: Annotated[str | None, Field(pattern=r'^[0-9]{6}\.(SH|SZ|BJ)$')] = None
+    period: Literal['D','W','M'] | None = None
+    date: Annotated[str | None, Field(max_length=10)] = None
+    slot: Literal['0935','0945','1000','1030','1100','noon','1330','1400','1430','close'] | None = None
+    panel: Literal['chart','focus','branches','themes','height','compare','ledger','rotation',
+                   'learning','forecast','coverage'] | None = None
+    scroll: Annotated[int | None, Field(ge=0,le=10000000)] = None
+
+class SessionMaterials(Request):
+    local_sources_only: bool = False
+    origin: Origin | None = None
+    index_id: Annotated[str | None, Field(pattern=r'^[0-9]{6}\.(SH|SZ|BJ)$')] = None
+    index_period: Literal['D','W','M'] | None = None
     attachments: Annotated[list[Attachment], Field(max_length=3)] = []
     allow_web: bool = False
     expected_config_revision: Annotated[int | None, Field(ge=0)] = None
@@ -56,19 +87,34 @@ class SessionCreate(Request):
     report_id: Annotated[str | None, Field(max_length=200)] = None
     as_of: Annotated[str | None, Field(max_length=10)] = None
     market_scope: Literal['full_review'] | None = None
+    market_stage: Literal['auction','0935','0945','1000','1030','1100','noon','1330','1400','1430','close'] | None = None
     review_forecast: bool | None = None
     news_context: Annotated[NewsDayContext | NewsItemContext | NewsEventContext, Field(discriminator='kind')] | None = None
     provider_id: Literal['deepseek','openai']
     instrument_id: Annotated[str | None, Field(max_length=30)] = None
     context_digest: Annotated[str | None, Field(max_length=100)] = None
+
+class SessionCreate(SessionMaterials):
     consent: bool
     request_key: Annotated[str, Field(min_length=1,max_length=200)]
 
-class MessageCreate(Request):
+class HistoryFile(Request):
+    message_id: Annotated[str, Field(min_length=1, max_length=200)]
+    attachment_id: Annotated[str, Field(pattern=r'^attachment_[0-9a-f]{32}$')]
+
+class MessageMaterials(Request):
+    local_sources_only: bool = False
+    expected_config_revision: Annotated[int | None, Field(ge=0)] = None
+    expected_model: Annotated[str | None, Field(min_length=1,max_length=100)] = None
+    only_current: bool = False
+    history_files: Annotated[list[HistoryFile], Field(max_length=3)] = []
+    expected_last_message_id: Annotated[str | None, Field(min_length=1,max_length=200)] = None
     attachments: Annotated[list[Attachment], Field(max_length=3)] = []
     continue_from_message_id: Annotated[str | None, Field(min_length=1, max_length=200)] = None
     allow_web: bool | None = None
     text: Annotated[str, Field(max_length=2000)] = ''
+
+class MessageCreate(MessageMaterials):
     consent: bool
     request_key: Annotated[str, Field(min_length=1,max_length=200)]
 
@@ -76,7 +122,10 @@ class SessionUpdate(Request):
     keep: bool
 
 @router.get('/providers')
-def providers(): return service.providers()
+def providers(purpose: Literal['strategy'] | None = None):
+    if purpose == 'strategy':
+        return ai_strategy_draft.providers()
+    return service.providers()
 
 @router.put('/providers/{provider_id}')
 def save_provider(provider_id: Literal['deepseek','openai'], body: ProviderUpdate):
@@ -90,9 +139,35 @@ def delete_credential(provider_id: Literal['deepseek','openai'], expected_revisi
 def verify(provider_id: Literal['deepseek','openai'], body: Verification):
     return service.verify_provider(provider_id, body.model_dump())
 
+@router.post('/strategy-drafts/preview')
+def strategy_preview(body: DraftInput):
+    return ai_strategy_draft.preview(body)
+
+
+@router.post('/strategy-drafts', status_code=202)
+def strategy_submit(body: StrategySubmission, response: Response):
+    result = ai_strategy_draft.submit(body)
+    if 'proposal' in result:
+        response.status_code = 200
+    return result
+
+
+@router.post('/strategy-drafts/lookup')
+def strategy_lookup(body: SubmissionLookup):
+    return ai_strategy_draft.lookup(body.request_key)
+
+
 @router.get('/context-preview')
 def context_preview(kind: Literal['stock','market'], report_id: str | None=None, as_of: str | None=None):
     return service.context_preview(kind, report_id, as_of)
+
+@router.post('/materials')
+def opening_materials(body: SessionMaterials):
+    return service.create_session(body.model_dump(exclude_none=True), preview=True)
+
+@router.post('/sessions/{session_id}/materials')
+def followup_materials(session_id: str, body: MessageMaterials):
+    return service.send_message(session_id, body.model_dump(exclude_none=True), preview=True)
 
 @router.post('/sessions', status_code=202)
 def create_session(body: SessionCreate): return service.create_session(body.model_dump(exclude_none=True))
@@ -101,6 +176,14 @@ def create_session(body: SessionCreate): return service.create_session(body.mode
 def sessions(kind: Literal['stock','market'] | None=None, instrument_id: str | None=None, as_of: str | None=None,
              limit: int=Query(20, ge=1, le=50), cursor: str | None=None):
     return service.list_sessions(kind, instrument_id, as_of, limit, cursor)
+
+@router.get('/sessions/status')
+def session_statuses():
+    return service.session_statuses()
+
+@router.post('/submissions/lookup')
+def lookup(body: SubmissionLookup):
+    return service.lookup_submission(body.request_key)
 
 @router.get('/sessions/{session_id}')
 def session(session_id: str): return service.get_session(session_id)

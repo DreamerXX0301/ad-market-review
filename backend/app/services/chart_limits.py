@@ -13,6 +13,7 @@ from zoneinfo import ZoneInfo
 
 from app.services.market_supplement import load_supplement
 from app.services.chart_patterns import attach_chart_patterns
+from app.services.market_mainline_synthesis import MAX_REASON_LENGTH, has_source_reason
 
 KINDS = {'up': ('limitup', 'limit_up', '收盘涨停'), 'down': ('limitdown', 'limit_down', '收盘跌停')}
 POOL_KINDS = {**KINDS, 'broken': ('breakpool', 'broken_board', '收盘炸板')}
@@ -78,7 +79,32 @@ def _pattern_dates_match(row, day):
     return True
 
 
-def _evidence(record, symbol, day, raw_close, *, source, path, kind, allow_absence=True, granular=False):
+def _source_reasons(record, matched, symbol, day, source, identity_valid, dates_valid):
+    """Only an explicit reason on a verified, same-day Fuyao row may travel with a marker."""
+    if source != 'fuyao':
+        return set()
+    if (not identity_valid or not dates_valid or _quarantined(record, symbol)
+            or record.get('pool_kind', 'limitup') != 'limitup'):
+        return {None}
+    reasons = set()
+    for row, _ in matched:
+        # Some dated pool_history buckets carry the date only on the parent.
+        # Any explicit row date was already checked by _pattern_dates_match.
+        if (row.get('source', 'fuyao') != 'fuyao' or row.get('pool_kind', 'limitup') != 'limitup'
+                or day not in (record.get('date'), row.get('date'), row.get('trade_date'))):
+            return {None}
+        text = row.get('limit_up_reason')
+        if text is None:
+            continue
+        if not isinstance(text, str) or len(text) > MAX_REASON_LENGTH:
+            return {None}
+        text = ' '.join(text.split())
+        if has_source_reason(text):
+            reasons.add(text)
+    return reasons
+
+
+def _evidence(record, symbol, day, raw_close, *, source, path, kind, allow_absence=True, granular=False, reasons=None):
     base = {'source': source, 'path': path, 'scope': record.get('scope') or SCOPE}
     base.update({key: record[key] for key in ('raw_artifact', 'raw_sha256', 'fetched_at', 'validated_at', 'normalization_version', 'validation_version', 'validation_context_id') if key in record})
     if raw_close is None: return {**base, 'state': None, 'status': 'unknown', 'reason': '该日原始收盘缺失，无法核验收盘涨跌停'}
@@ -115,6 +141,8 @@ def _evidence(record, symbol, day, raw_close, *, source, path, kind, allow_absen
                     opening_counts_invalid = True
             pattern_identity_valid = pattern_identity_valid and _pattern_identity_matches(row, symbol)
             pattern_dates_valid = pattern_dates_valid and _pattern_dates_match(row, day)
+        if reasons is not None and kind == 'up':
+            reasons.update(_source_reasons(record, matched, symbol, day, source, pattern_identity_valid, pattern_dates_valid))
         return {**base, 'state': True, 'status': 'confirmed', 'reason': None, 'observed_prices': observed_prices,
                 'opening_counts': opening_counts, 'opening_counts_invalid': opening_counts_invalid,
                 'pattern_validation': {'instrument_id': symbol, 'trade_date': day,
@@ -198,19 +226,20 @@ def enrich_chart_limits(market, chart, supplement=None, *, focus_day=None):
     daily = {}; events = []
     for day in calendar:
         states = {}
+        reasons = set()
         history = reference.get('pool_history', {}).get(day, {})
         for kind, (pool, event_kind, label) in KINDS.items():
             proofs = []
             if pool in history:
                 record = {'items': history[pool], 'complete': history.get('coverage', {}).get(pool, {}).get('complete', False), 'quarantine': history.get('quarantine', {}).get(pool, []), 'date': day}
-                proofs.append(_evidence(record, symbol, day, raw_prices.get(day), source='fuyao', path='reference.pool_history.' + day + '.' + pool, kind=kind))
+                proofs.append(_evidence(record, symbol, day, raw_prices.get(day), source='fuyao', path='reference.pool_history.' + day + '.' + pool, kind=kind, reasons=reasons))
             if reference.get('pool_trade_date') == day and pool in reference:
                 record = {'items': reference[pool], 'complete': reference.get('pool_coverage', {}).get(pool, {}).get('complete', False), 'quarantine': reference.get('pool_quarantine', {}).get(pool, []), 'date': day}
-                proofs.append(_evidence(record, symbol, day, raw_prices.get(day), source='fuyao', path='reference.' + pool, kind=kind))
+                proofs.append(_evidence(record, symbol, day, raw_prices.get(day), source='fuyao', path='reference.' + pool, kind=kind, reasons=reasons))
             annual_key = 'annual_pools' if kind == 'up' else 'annual_down_pools'
             annual = supplement.get(annual_key, {}).get(day)
             if annual is not None:
-                proofs.append(_evidence(annual, symbol, day, raw_prices.get(day), source=annual.get('source') or 'fuyao', path=annual_key + '.' + day, kind=kind, granular=True))
+                proofs.append(_evidence(annual, symbol, day, raw_prices.get(day), source=annual.get('source') or 'fuyao', path=annual_key + '.' + day, kind=kind, granular=True, reasons=reasons))
             public = supplement.get('public_pools', {}).get(day) if kind == 'up' else None
             if public is not None:
                 proofs.append(_evidence(public, symbol, day, raw_prices.get(day), source=public.get('source') or 'eastmoney-public', path='public_pools.' + day, kind=kind, allow_absence=False))
@@ -225,6 +254,9 @@ def enrich_chart_limits(market, chart, supplement=None, *, focus_day=None):
             positives = [proof for proof in states[kind]['evidence'] if proof['state'] is True]
             sources = list(dict.fromkeys(proof['source'] for proof in positives))
             event = {'date': day, 'kind': event_kind, 'label': label, 'source': ' + '.join(sources), 'sources': sources, 'basis': 'verified-source-close-pool', 'raw_close': raw_prices[day], 'chart_price': None, 'bar_date': None, 'evidence': positives}
+            if kind == 'up' and len(reasons) == 1 and None not in reasons:
+                event['source_reason'] = {'source': 'fuyao', 'trade_date': day, 'instrument_id': symbol,
+                                          'text': next(iter(reasons))}
             day_events.append(event); events.append(event)
         daily[day] = {'up': states['up'], 'down': states['down'], 'events': day_events}
         broken_proofs = []

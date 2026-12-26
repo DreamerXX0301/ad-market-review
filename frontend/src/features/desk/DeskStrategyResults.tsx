@@ -14,6 +14,10 @@ import {
 import { HotUniverseReceipt } from "../strategies/HotUniverse";
 import { strategyDecisionCounts } from "../strategies/strategyResultPresentation";
 import RuleEvidence from "../strategies/RuleEvidence";
+import StrategyWhy, { ResultBreakdown } from "../strategies/StrategyWhy";
+import { SelectSample } from "../strategies/StrategySample";
+import { runSample } from "../strategies/sampleReference";
+import { emptyDecisionReason } from "../strategies/strategyEvidence";
 import StrategyZoneWatch, {
   ZoneWatchAnnualLimitEvidence,
   ZoneWatchEvidence,
@@ -323,6 +327,14 @@ export default function StrategyResults({
                 )}
               </div>
             )}
+            {current && !zone && decision !== "matched" && (
+              <ResultBreakdown
+                key={active.run_id + decision}
+                rows={base}
+                fields={m.fields}
+                sector={!stock}
+              />
+            )}
           </div>
           {current ? (
             zone && (!stock || !zoneWatch) ? (
@@ -492,16 +504,25 @@ export default function StrategyResults({
                         className="link"
                         onClick={() => show({ id, run: active.run_id })}
                       >
-                        查看依据
+                        {decision === "matched"
+                          ? "为何入选"
+                          : decision === "unknown"
+                            ? "为何待核"
+                            : "为何未入选"}
                       </button>,
                     ];
                   }}
                   empty={
                     <div className="padx pb">
                       <Note>
-                        {query
-                          ? "没有匹配的结果。"
-                          : "本次选择范围没有该类结果。"}
+                        {zone
+                          ? "当前价区筛选没有匹配的结果。"
+                          : emptyDecisionReason(
+                              decision,
+                              counts,
+                              query,
+                              base.length,
+                            )}
                       </Note>
                     </div>
                   }
@@ -516,6 +537,19 @@ export default function StrategyResults({
                       {active.business_date} · 规则 V{active.strategy_version} ·{" "}
                       {symbol(item)}
                     </p>
+                    <StrategyWhy
+                      title={
+                        decision === "matched"
+                          ? "为什么入选"
+                          : decision === "unknown"
+                            ? "哪些依据待核验"
+                            : "为什么未入选"
+                      }
+                      value={item.checks}
+                      fields={m.fields}
+                      sector={!stock}
+                    />
+                    <SelectSample sample={runSample(active, item, !stock)} />
                     {stock ? (
                       <>
                         <div className="ui-links">
@@ -529,14 +563,10 @@ export default function StrategyResults({
                             instrumentId={symbol(item)}
                           />
                         )}
-                        <RuleEvidence value={item.checks} expanded />
+                        <RuleEvidence value={item.checks} />
                       </>
                     ) : (
-                      <SectorEvidence
-                        checks={item.checks}
-                        fields={m.fields}
-                        expanded
-                      />
+                      <SectorEvidence checks={item.checks} fields={m.fields} />
                     )}
                   </Sheet>
                 )}

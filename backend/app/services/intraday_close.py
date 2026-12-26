@@ -99,17 +99,30 @@ def _action_days(root, generation, summary, symbols):
         cached = _source_projections.read(key)
         if cached is not None:
             return cached, digest
-        rows = pq.read_table(path, columns=['thscode', 'ex_date_ms'],
-                             filters=[('thscode', 'in', wanted)]).to_pylist()
-        if len(rows) > 100000:
+        columns = ['thscode', 'ex_date_ms']
+        # Avoid building a many-thousand-name Parquet filter for an entire
+        # market close. Larger files keep the existing filtered read budget.
+        if len(wanted) > 512 and pq.ParquetFile(path).metadata.num_rows <= 100000:
+            import pyarrow.compute as pc
+            import pyarrow as pa
+            table = pq.read_table(path, columns=columns)
+            table = table.filter(pc.is_in(table['thscode'], value_set=pa.array(wanted)))
+        else:
+            table = pq.read_table(path, columns=columns, filters=[('thscode', 'in', wanted)])
+        if table.num_rows > 100000:
             raise ValueError('公司行动资料超过读取预算')
+        # Many securities share the same ex-date. Convert it once in this
+        # verified projection, retaining invalid dates as unknown per symbol.
         blocked = defaultdict(set)
-        for row in rows:
+        converted = {}
+        for symbol, stamp in zip(table['thscode'].to_pylist(), table['ex_date_ms'].to_pylist(), strict=True):
             try:
-                day = date_ms(row.get('ex_date_ms'))
+                if stamp not in converted:
+                    converted[stamp] = date_ms(stamp)
+                day = converted[stamp]
             except (ValueError, TypeError, OverflowError, OSError):
                 day = None
-            blocked[row['thscode']].add(day)
+            blocked[symbol].add(day)
         _file(root, generation, summary, 'corporate-actions.parquet', ('corporate-actions.parquet',), MAX_ACTIONS)
         _source_projections.remember(key, blocked)
         return blocked, digest

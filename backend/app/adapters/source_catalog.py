@@ -83,7 +83,18 @@ def require_collection_source(kind, parameters):
     identifier = parameters['source_id']
     if kind == 'source_check':
         operation = parameters.get('operation')
-        if ((operation == 'local_coverage_check' and identifier == 'local-files')
+        if ((operation == 'abnormal_review' and identifier == 'abnormal-public')
+                or (operation == 'stock_popularity' and identifier == 'popularity-public')
+                or (operation in ('stock_tape', 'stock_focus', 'stock_today') and identifier == 'eastmoney-stock-public')
+                or (operation == 'stock_session' and identifier in ('eastmoney-stock-public', 'sina-stock-five-v1', 'baostock-public'))
+                or (operation == 'stock_study' and identifier == 'sina-stock-five-v1')
+                or (operation == 'stock_notices' and identifier == 'cninfo')
+                or (operation == 'stock_cache_clear' and identifier == 'local-files')
+                or (operation == 'stock_turnover' and identifier == 'baostock-public')
+                or (operation == 'stock_close_turnover' and identifier == 'tencent-stock-close')
+                or (operation == 'stock_day_turnover' and identifier == 'eastmoney-valuation-close')
+                or (operation == 'stock_market_turnover' and identifier == 'akshare-sina-history')
+                or (operation == 'local_coverage_check' and identifier == 'local-files')
                 or (operation == 'market_supplement' and identifier in ('local-cache', 'akshare-public'))):
             return
     if not (isinstance(identifier, str) and free_source(identifier) and CATALOG[identifier]['sync_supported']):

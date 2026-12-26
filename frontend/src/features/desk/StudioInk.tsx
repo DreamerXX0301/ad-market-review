@@ -1,11 +1,11 @@
+import { MaStudioBands, MaStudioMarks } from "./MaStudioInk";
 import { memo, useId, type ReactNode } from "react";
 import { iceLabels } from "./studioBreadth";
 import { studioLabels, type BoardMark } from "./studioLabels";
-import { boardCaption } from "./studioEvents";
+import { boardLabels, type BoardText } from "./studioEvents";
 import { candleChange } from "../../components/candleChange";
 import { compactQuantity, integer } from "../../lib/format";
 import type { Row } from "../../lib/api";
-import { barLimitDownPriceReference } from "../../components/CandleLimitEvents";
 import {
   clamp,
   colors as c,
@@ -532,31 +532,40 @@ function boardMarks({ rows }: Geometry, scene: Scene) {
   const marks: BoardMark[] = [];
   if (!scene.marks) return marks;
   for (let i = rows.length - 1; i >= 0; i--) {
-    const b = rows[i],
-      events = scene.marksByBar.get(b.date) || [];
-    const reference = scene.period === "D" && barLimitDownPriceReference(b);
-    if (!events.length && !reference) continue;
-    for (const positive of [true, false]) {
-      const group = events.filter((e) =>
-        positive ? e.side !== "down" : e.side === "down",
-      );
-      const ref = !positive && reference;
-      if (!group.length && !ref) continue;
-      const price = positive ? b.high : b.low;
+    const b = rows[i];
+    for (const label of boardLabels(
+      b,
+      scene.marksByBar.get(b.date),
+      scene.period,
+    )) {
+      const price = label.high ? b.high : b.low;
       if (!finite(price)) continue;
-      const label = ref ? "跌?" : boardCaption(group, scene.period);
-      const col = group.some((e) => e.side === "broken")
-        ? c.amber
-        : ref
-          ? c.violet
-          : positive
-            ? "var(--red)"
-            : "var(--green)";
-      marks.push({ index: i, high: positive, text: label, color: col });
+      const col =
+        label.symbol === "broken" || label.symbol === "mixed"
+          ? c.amber
+          : label.symbol === "reference"
+            ? c.violet
+            : label.high
+              ? "var(--red)"
+              : "var(--green)";
+      marks.push({ index: i, ...label, color: col });
     }
   }
   return marks;
 }
+
+// When even a single character would cover a neighbour, use shape as well
+// as colour. The centre stays on that bar, clear of the actual wick.
+const boardSymbols: Record<BoardText["symbol"], string> = {
+  up: "M0 -4L4 3H-4Z",
+  down: "M0 4L4 -3H-4Z",
+  resealed: "M0 -4L4 0 0 4 -4 0Z",
+  broken: "M-4 -3L-3 -4 0 -1 3 -4 4 -3 1 0 4 3 3 4 0 1 -3 4 -4 3 -1 0Z",
+  "one-price": "M-3 -3H3V3H-3Z",
+  reversal: "M0 -4L1 -1 4 -1 2 1 3 4 0 2 -3 4 -2 1 -4 -1 -1 -1Z",
+  mixed: "M-4 -3H4L-4 3H4Z",
+  reference: "M0 4L4 -3H-4Z",
+};
 
 // A vertical annotation can be mistaken for a candle wick. Only connect
 // labels offset to the side, and leave the endpoint itself unobstructed.
@@ -787,10 +796,7 @@ function MainPlot({ g, scene, detailed, clip }: MainProps & { clip: string }) {
           fill={turnColor(t)}
           stroke="var(--surface)"
         >
-          <title>
-            {t.date} · {t.kind === "high" ? "高点" : "低点"} {dollar(t.price)} ·{" "}
-            {t.confirmed_at} 确认
-          </title>
+          <title>{`${t.date} · ${t.kind === "high" ? "高点" : "低点"} ${dollar(t.price)} · ${t.confirmed_at} 确认`}</title>
         </circle>,
       );
     }
@@ -801,22 +807,44 @@ function MainPlot({ g, scene, detailed, clip }: MainProps & { clip: string }) {
     x: cx,
     y: cy,
     text,
+    symbol,
     color,
     caption,
   } of layout.boards) {
     const date = rows[index].date;
     marks.push(
       <g key={"event" + index + high} data-board-mark={date}>
-        <circle
-          r={clamp(g.gap * 0.4, 1.8, 3.2)}
-          cx={cx}
-          cy={cy}
-          fill={color}
-          stroke="var(--surface)"
-          strokeWidth={g.gap < 7 ? 0.8 : 1.3}
-        >
-          {!caption && <title>{text}</title>}
-        </circle>
+        <title>{date + " · " + text}</title>
+        {/* Include the spaces and stroke halo, which are not consistently
+            hit-tested as SVG text by browsers. Use only the reserved box. */}
+        {caption && (
+          <rect
+            x={caption.x - caption.w / 2}
+            y={caption.y - caption.h / 2}
+            width={caption.w}
+            height={caption.h}
+            fill="transparent"
+          />
+        )}
+        {caption ? (
+          <circle
+            r={clamp(g.gap * 0.4, 1.8, 3.2)}
+            cx={cx}
+            cy={cy}
+            fill={color}
+            stroke="var(--surface)"
+            strokeWidth={g.gap < 7 ? 0.8 : 1.3}
+          />
+        ) : (
+          <path
+            data-board-symbol={symbol}
+            transform={`translate(${cx},${cy}) scale(${clamp(g.gap / 8, 0.7, 1)})`}
+            d={boardSymbols[symbol]}
+            fill={symbol === "reference" ? "var(--surface)" : color}
+            stroke={symbol === "reference" ? color : "var(--surface)"}
+            strokeWidth={symbol === "reference" ? 1.2 : 0.65}
+          />
+        )}
         {caption && (
           <text
             x={caption.x}
@@ -827,7 +855,7 @@ function MainPlot({ g, scene, detailed, clip }: MainProps & { clip: string }) {
             fontWeight={630}
             style={markStyle}
           >
-            {text}
+            {caption.text}
           </text>
         )}
       </g>,
@@ -845,8 +873,9 @@ function MainPlot({ g, scene, detailed, clip }: MainProps & { clip: string }) {
     <>
       <g clipPath={clip}>
         {zones}
+        {scene.maOverlay && <MaStudioBands g={g} overlay={scene.maOverlay} />}
         {paths}
-        {last && y != null && (
+        {!scene.clean && last && y != null && (
           <line
             x1={left}
             x2={right}
@@ -893,6 +922,13 @@ function MainPlot({ g, scene, detailed, clip }: MainProps & { clip: string }) {
         ))}
         <Candles g={g} s={s} />
         {marks}
+        {scene.maOverlay && (
+          <MaStudioMarks
+            g={g}
+            overlay={scene.maOverlay}
+            points={layout.maPoints}
+          />
+        )}
         {layout.points.map((p) => {
           const color =
             p.turn && !scene.turning

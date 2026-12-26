@@ -146,6 +146,23 @@
   color: var(--blue);
   font-size: 0.75rem;
 }
+.mainline-proof-replay {
+  padding: 3px 6px;
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1.5;
+  font-variant-numeric: tabular-nums;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  color: var(--muted);
+  background: transparent;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.mainline-proof-replay:is(:hover, :focus-visible) {
+  color: var(--blue);
+  border-color: currentColor;
+}
 
 .mainline-stock:hover,
 .mainline-more:hover,

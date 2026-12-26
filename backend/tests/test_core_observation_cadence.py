@@ -22,6 +22,13 @@ def _view(env, **params):
     return call(env, 'GET', '/manual-session', params={'date': env.day, **params})
 
 
+def _assert_header(env, original):
+    result = call(env, 'GET', '/manual-cadence', params={'date': env.day})
+    assert result == {'date': original['date'], 'slots': [
+        {'slot': r['slot'], 'interval_minutes': r['interval_minutes']} for r in original['slots']
+    ]}
+
+
 def _enable(env, revision=0, minute=1, auto=False):
     return settings(env, revision, sampling_enabled=True, interval_minutes=minute, include_hot=auto)
 
@@ -86,6 +93,19 @@ def test_minute_path_boundaries_and_slot_detail(manual_env, monkeypatch):
     compact = _view(env, compact=True)
     assert compact['slots'][2]['compact'] and 'observation' not in compact['slots'][2]['items'][0]
     assert compact['items'] == view['items']
+    roster = _view(env, roster=True)
+    _assert_header(env, roster)
+    _assert_header(env, roster)
+    call(env, 'GET', '/manual-cadence', params={'date': 'not-a-day'}, expect=422)
+    assert roster['roster_only'] and roster['delivery'] == view['delivery']
+    assert [s['slot'] for s in roster['slots'] if s['items']] == ['11:29', '13:00']
+    assert 'session_reading' not in roster['items'][0]
+    for projected, original in zip(roster['slots'], view['slots'], strict=True):
+        assert projected['coverage'] == original['coverage'] and projected['status'] == original['status']
+    assert compact['slots'][4]['items'][0]['continuity'] == 'reseeded'
+    assert _view(env, roster=True, proof=A_STOCK)['items'] == view['items']
+    for invalid in ({'roster': True, 'slot': '09:30'}, {'proof': A_STOCK}, {'roster': True, 'proof': 'bad'}):
+        call(env, 'GET', '/manual-session', params={'date': env.day, **invalid}, expect=422)
     assert _view(env, slot='09:32')['slot'] == slots['09:32']
     assert _view(env, slot='12:00')['slot'] is None
     with core.connect() as connection:
@@ -99,8 +119,10 @@ def test_change_cadence_revokes_queued_job_keeps_original_evidence(manual_env, m
     add_stock(env, A_STOCK, [], 0)
     settings(env, 0, sampling_enabled=True)
     sample(env, '09:30:02', monkeypatch, {A_STOCK: 16})
+    _assert_header(env, _view(env, roster=True))
     _enable(env, 1)
     sample(env, '09:31:02', monkeypatch, {A_STOCK: 16})
+    _assert_header(env, _view(env, roster=True))
     assert _register(env, '09:32:03')
     _enable(env, 2, minute=5)
     assert tasks.claim_next('isolated-worker') is None
@@ -111,6 +133,11 @@ def test_change_cadence_revokes_queued_job_keeps_original_evidence(manual_env, m
     assert slots['09:31']['interval_minutes'] == slots['09:32']['interval_minutes'] == 1
     assert slots['09:35']['items'][0]['continuity'] == 'reseeded'
     assert '09:33' not in slots and len(env.source.calls) == 3
+    mini = _view(env, roster=True)
+    _assert_header(env, mini)
+    assert [(x['slot'], x['interval_minutes']) for x in mini['slots'] if x['items']] == [('09:31', 1), ('09:35', 5)]
+    assert mini['slots'][-1]['items'] == []
+    assert _view(env, roster=True, proof=A_STOCK)['items'] == _view(env)['items']
 
 
 @pytest.mark.parametrize('status', [401, 403, 429])
@@ -285,3 +312,21 @@ def test_revision_only_changes_on_new_evidence_or_missing_slot(manual_env, monke
     assert stamp() == accepted
     set_clock(env, '09:31:23')
     assert stamp() != accepted and len(env.source.calls) == 1
+
+
+def test_revision_tracks_only_expired_five_minute_windows(manual_env):
+    env = manual_env
+    add_stock(env, A_STOCK, [], 0)
+    _enable(env, minute=5)
+
+    def version(when):
+        set_clock(env, when)
+        return call(env, 'GET', '/manual-session-revision', params={'date': env.day})['version']
+
+    missed = version('09:30:20')
+    assert version('09:30:19') != missed
+    assert version('09:31:50') == version('09:35:19') == missed
+    assert version('09:35:20') != missed
+    assert version('11:25:20') == version('11:52:00') == version('13:00:19')
+    assert version('13:00:20') != version('12:59:00')
+    assert not env.source.calls

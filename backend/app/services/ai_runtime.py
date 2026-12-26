@@ -5,14 +5,15 @@ an immutable bounded request and decrypted credential, and performs HTTP only.
 """
 from concurrent.futures import ThreadPoolExecutor
 import json
+import logging
+import sqlite3
 import threading
-import time
 from pydantic import ValidationError
 from app.core import connect, now_ms, new_id, dumps
 from app.infrastructure.credentials import CredentialStore
 from app.adapters.ai_responses import perform, ProviderError
 from app.services import ai_service as service
-from app.services import ai_web
+from app.services import ai_web, ai_strategy_draft, strategy_model_source as source
 from app.services.ai_catalog import estimated_nusd, request_max_output
 from app.services.ai_validation import validate_response
 from app.services.ai_agent_runtime import AgentRuntimeMixin
@@ -36,7 +37,7 @@ class AIRuntime(AgentRuntimeMixin):
             # Sent attempts are never re-issued, even if there is no HTTP receipt.
             db.execute("UPDATE ai_task SET state='interrupted_manual_retry',reason_code='interrupted_manual_retry',finished_at_ms=?,cost_state='pending',request_json='{}',credential_ref='' WHERE state='running' AND sent_at_ms IS NOT NULL", (now_ms(),))
             db.execute("UPDATE ai_task SET state='queued',owner=NULL,started_at_ms=NULL WHERE state='running' AND sent_at_ms IS NULL AND cancel_requested=0")
-            db.execute("UPDATE ai_task SET state='cancelled',reason_code='cancelled',finished_at_ms=? WHERE state='running' AND sent_at_ms IS NULL AND cancel_requested=1", (now_ms(),))
+            db.execute("UPDATE ai_task SET state='cancelled',reason_code='cancelled',finished_at_ms=?,request_json='{}',credential_ref='',reservation_nusd=0 WHERE state='running' AND sent_at_ms IS NULL AND cancel_requested=1", (now_ms(),))
             # A verifying spinner must not outlive a terminal interrupted probe.
             for row in db.execute("SELECT provider_id,verification_json FROM ai_provider_config"):
                 verification = json.loads(row['verification_json'])
@@ -58,23 +59,27 @@ class AIRuntime(AgentRuntimeMixin):
             else:
                 with connect() as db:
                     task = db.execute('SELECT * FROM ai_task WHERE task_id=?', (task_id,)).fetchone()
-                    row = service._provider(db, task['provider_id']) if task else None
-                    limits = service._limits(db)
+                    if task:
+                        row, limits = source.settings(db, task, source.resolve(task))
                 if not task or task['cancel_requested'] or service.config_signature(row, limits) != task['config_signature'] or (task['operation'] == 'message' and not row['enabled']):
                     cancel.set()
                 return
         if now_ms() - self.last_cleanup > 300000:
-            with connect() as db:
-                service._purge_expired(db)
-                self._cleanup_agent_events(db)
-            self._cleanup_credentials()
             self.last_cleanup = now_ms()
+            try:
+                with connect() as db:
+                    service._purge_expired(db)
+                    self._cleanup_agent_events(db)
+            except (OSError, sqlite3.Error) as exc:
+                # Maintenance must not starve task admission or retry on every tick.
+                logging.getLogger('shixu.worker').warning(
+                    'AI 历史清理延后 type=%s errno=%s', type(exc).__name__, getattr(exc, 'errno', None))
         if not allow_start: return
         claimed = self._claim(owner)
         if claimed is None: return
         task, request = claimed
         try:
-            api_key = CredentialStore().get(task['credential_ref'])
+            api_key = source.worker_key(task) if source.linked(task) else CredentialStore().get(task['credential_ref'])
             if not api_key: raise ValueError()
         except (ValueError, OSError):
             self._fail_unsent(task, 'credential_unavailable')
@@ -82,10 +87,11 @@ class AIRuntime(AgentRuntimeMixin):
         if request.get('agent'):
             self._start_agent(task,request,api_key)
             return
+        binding = source.resolve(task)
         with connect() as db:
             db.execute('BEGIN IMMEDIATE')
             latest = db.execute('SELECT cancel_requested FROM ai_task WHERE task_id=?', (task['task_id'],)).fetchone()
-            row, limits = service._provider(db, task['provider_id']), service._limits(db)
+            row, limits = source.settings(db, task, binding)
             reason = ('cancelled' if latest['cancel_requested'] else 'configuration_changed'
                       if service.config_signature(row, limits) != task['config_signature'] or (task['operation']=='message' and not row['enabled']) else None)
             if reason:
@@ -100,26 +106,37 @@ class AIRuntime(AgentRuntimeMixin):
 
     def _claim(self, owner):
         with connect() as db:
+            pending = binding = None
+            if source.enabled():
+                pending = source.peek(db)
+                if pending is None:
+                    return None
+                binding = source.resolve(pending)
             db.execute('BEGIN IMMEDIATE')
             if db.execute("SELECT 1 FROM ai_task WHERE state='running'").fetchone(): return None
             raw = db.execute("SELECT * FROM ai_task WHERE state='queued' ORDER BY created_at_ms,rowid LIMIT 1").fetchone()
-            if raw is None: return None
+            if raw is None or (pending and pending['task_id'] != raw['task_id']): return None
             task = dict(raw)
-            row, limits = service._provider(db, task['provider_id']), service._limits(db)
+            row, limits = source.settings(db, task, binding)
             reason = None
             if service.config_signature(row, limits) != task['config_signature'] or (task['operation'] == 'message' and (not row['enabled'] or service._verification(row, limits)['state'] != 'passed')):
                 reason = 'configuration_changed'
-            if task['operation'] == 'message' and not task['session_id']: reason = 'session_deleted'
+            request = json.loads(task['request_json'])
+            receipt = json.loads(task['result_json'] or '{}')
+            strategy = receipt.get('purpose') == ai_strategy_draft.KIND
+            if task['operation'] == 'message' and not task['session_id'] and not strategy: reason = 'session_deleted'
+            if strategy and (task['session_id'] or task['operation'] != 'message' or 'strategy_draft' not in request
+                             or request.get('agent') or request.get('allow_web')):
+                reason = 'invalid_output'
             if task['session_id']:
                 session = db.execute('SELECT keep,expires_at_ms FROM ai_session WHERE session_id=?', (task['session_id'],)).fetchone()
                 if session is None or (not session['keep'] and session['expires_at_ms'] <= now_ms()): reason = 'session_deleted'
-            request = json.loads(task['request_json'])
+            request.pop('strategy_draft', None)  # The IO thread only needs the outbound projection.
             input_bytes = service._input_size(task, request, task['operation'])
-            if input_bytes > service.input_limit(request): reason = 'invalid_output'
+            if input_bytes > service.input_limit(request): reason = 'input_too_large' if request.get('agent') else 'invalid_output'
             # A UTF-8 byte is a conservative token upper bound for these bounded
             # prompts. Tokenizer differences cannot bypass the preflight reserve.
             try:
-                receipt=json.loads(task['result_json'] or '{}')
                 reservation = estimated_nusd(task['provider_id'], task['model'], input_bytes, request_max_output(task['provider_id'],request,probe=task['operation']=='verify'), rates=receipt.get('price_rates'))
                 if request.get('allow_web'):
                     if not ai_web.supported(task['provider_id'],task['model']): raise ValueError('web_search_unavailable')
@@ -130,6 +147,9 @@ class AIRuntime(AgentRuntimeMixin):
             used=service.budget_state(db,day,include_queued=False)
             if used['requests'] >= limits['daily_request_limit'] or used['amount']+reservation > limits['daily_budget_nusd']:
                 reason = 'budget_exceeded'
+            # A frozen price is still valid for old receipts, not a new send.
+            if task['provider_id'] == 'openai' and task['model'] not in service.OPENAI_MODEL_IDS:
+                reason = 'unsupported_model'
             if reason:
                 db.execute("UPDATE ai_task SET state='failed',reason_code=?,finished_at_ms=?,request_json='{}',credential_ref='' WHERE task_id=?", (reason,now_ms(),task['task_id']))
                 self._probe_failure(db, task, row, limits, reason)
@@ -161,12 +181,13 @@ class AIRuntime(AgentRuntimeMixin):
             reason, response = error.reason_code, {'usage': error.usage, 'web_accounting': error.web_accounting}
         except Exception: reason = 'internal_error'
         with connect() as db:
+            binding = source.resolve(source.peek(db, identifier)) if source.enabled() else None
             db.execute('BEGIN IMMEDIATE')
             raw = db.execute('SELECT * FROM ai_task WHERE task_id=?', (identifier,)).fetchone()
             if raw is None: return
             task = dict(raw)
             if task['state'] != 'running': return
-            row, limits = service._provider(db, task['provider_id']), service._limits(db)
+            row, limits = source.settings(db, task, binding)
             if task['cancel_requested']: reason = 'configuration_changed' if task['reason_code']=='configuration_changed' else 'cancelled'
             elif service.config_signature(row, limits) != task['config_signature'] or (task['operation']=='message' and not row['enabled']):
                 reason = 'configuration_changed'
@@ -198,6 +219,8 @@ class AIRuntime(AgentRuntimeMixin):
                 try:
                     if task['operation'] == 'verify':
                         if output != {'probe': 'ok', 'missing': None}: raise ValueError('invalid_output')
+                    elif receipt.get('purpose') == ai_strategy_draft.KIND:
+                        receipt['proposal'] = ai_strategy_draft.finish(task['request_json'], output)
                     else:
                         session = db.execute('SELECT * FROM ai_session WHERE session_id=?', (task['session_id'],)).fetchone()
                         if session is None: raise ValueError('session_deleted')
@@ -229,16 +252,6 @@ class AIRuntime(AgentRuntimeMixin):
                 # Completion is explicit activity; merely browsing never extends TTL.
                 db.execute('INSERT INTO ai_message VALUES(?,?,?,?,?,?,?,?)', (new_id('ai-message'),task['session_id'],identifier,'assistant',(output['text'] if web_output else dumps(output)) if reason is None else service.MESSAGES.get(reason,'本次请求未完成'),dumps(output) if reason is None else None,state,stamp))
                 db.execute('UPDATE ai_session SET updated_at_ms=?,expires_at_ms=? WHERE session_id=?', (stamp,stamp+service.SESSION_TTL,task['session_id']))
-
-    def _cleanup_credentials(self):
-        store = CredentialStore()
-        if not store.directory.exists(): return
-        with connect() as db:
-            referenced = {row[0] for row in db.execute('SELECT credential_ref FROM ai_provider_config WHERE credential_ref IS NOT NULL')}
-            referenced.update(row[0] for row in db.execute("SELECT credential_ref FROM ai_task WHERE state IN ('queued','running')"))
-        for path in list(store.directory.glob('ai-*.enc'))[:100]:
-            if path.stem not in referenced and time.time()-path.stat().st_mtime > 300:
-                path.unlink(missing_ok=True)
 
     def shutdown(self):
         """Bounded cooperative shutdown; uncertain sent receipts remain pending."""

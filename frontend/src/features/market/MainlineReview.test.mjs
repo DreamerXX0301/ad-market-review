@@ -1,13 +1,14 @@
+import { fileURLToPath } from "node:url";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { build } from "vite";
 
-const entry = new URL(import.meta.url).pathname;
+const entry = fileURLToPath(import.meta.url);
 const result = await build({
   configFile: false,
-  root: new URL("../../../", import.meta.url).pathname,
+  root: fileURLToPath(new URL("../../../", import.meta.url)),
   logLevel: "silent",
   plugins: [
     {
@@ -46,7 +47,7 @@ const result = await build({
           'export {findingLabel, heightChange, nextCheck} from "/src/features/market/themeRoleData.ts"',
           'export {boundPayoff, flags} from "/src/features/market/themePayoffData.ts"',
           'export {default as Renewal} from "/src/features/market/ReviewThemeRenewal.tsx"',
-          'export {readThemeTarget, setLinkedTheme} from "/src/features/market/reviewNavigation.ts"',
+          'export {readThemeTarget, setLinkedTheme, readMarketChapter} from "/src/features/market/reviewNavigation.ts"',
           ...[
             "Focus",
             "Ledger",
@@ -96,6 +97,31 @@ const data = {
 };
 const show = (changes) =>
   render(modules.ReviewContent, { ...scope, data: { ...data, ...changes } });
+{
+  const destination = `#market?date=${scope.date}&panel=forecast`;
+  const chapter = (hash) => modules.readMarketChapter(scope.date, hash);
+  assert.equal(chapter(destination), "forecast");
+  assert.equal(chapter(destination + "&ai_scroll=108"), "forecast");
+  assert.equal(chapter(destination.replace("forecast", "compare")), "focus");
+  for (const hash of [
+    destination.replace("09&", "08&"),
+    destination.replace("forecast", "chart"),
+    destination.replace("market", "indices"),
+    destination + "&panel=focus",
+    destination + "&date=" + scope.date,
+    destination + "&snapshot_id=untrusted",
+    destination + "&slot=close",
+  ]) assert.equal(chapter(hash), undefined);
+  globalThis.window = { location: { hash: destination } };
+  try {
+    const view = show({forecast:{as_of:scope.date,state:"empty",models:[]}});
+    assert.match(view, /section aria-label="AI 判断复核"/);
+    assert.match(view, /如何留下可复核的预测/);
+    assert.doesNotMatch(show({snapshot_id:"other"}), /如何留下可复核的预测/);
+  } finally {
+    delete globalThis.window;
+  }
+}
 {
   const points = ["03", "04", "05", "06", "09"].map((day) => ({
     ...data.point,
@@ -1934,7 +1960,7 @@ for (const sample of [
         html.includes("ai_scope=full_review"),
     );
   } else assert.doesNotMatch(html, /ai_scope=full_review/);
-  assert.match(html, /AI 完整复盘.*预测并记录下一交易日的主线延续概率/);
+  assert.match(html, /AI 完整复盘.*正式收盘榜和匿名汇总两项授权.*预测并记录下一交易日的主线延续概率.*已登记/);
   assert.match(html, /30 天.*保留对话.*退出统计/);
   assert.doesNotMatch(html, /<table|NaN|Infinity/);
   if (sample?.unverified) assert.ok(html.includes(sample.reason));
@@ -2019,7 +2045,9 @@ const waiting = {
   base_brier: null,
 };
 const pending = forecast({ ...report, state: "pending", models: [waiting] });
-assert.match(pending, /暂无可评价的 AI 预测/);
+assert.match(pending, /1 条 AI 判断待核.*切换到核验日/);
+assert.doesNotMatch(pending, /暂无可评价的 AI 预测/);
+assert.ok(pending.indexOf("测试服务 · 乙") < pending.indexOf("如何留下可复核的预测"));
 assert.match(pending, /60% · 预期延续 → .*待核/);
 assert.doesNotMatch(pending, /<table|NaN|Infinity/);
 const mixed = forecast({ ...report, models: [model, waiting] });

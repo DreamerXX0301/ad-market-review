@@ -5,6 +5,17 @@ export type AINewsContext =
   | { kind: "news"; source: string; id: string }
   | { kind: "event"; source: string; id: string; days: 7 | 30 };
 export type AIItem = Record<string, any>;
+export interface AIModel {
+  id: string;
+  name?: string;
+  native_search?: boolean;
+  standard_text_usd_per_million?: {
+    input: string;
+    cached: string;
+    cache_write: string;
+    output: string;
+  };
+}
 export interface AIProvider {
   provider_id: string;
   name: string;
@@ -12,16 +23,18 @@ export interface AIProvider {
   enabled: boolean;
   model: string;
   config_revision: number;
+  strategy_source?: string;
   verification?: {
     state: string;
     items?: AIItem[];
     checked_at_ms?: number;
     task_id?: string;
   };
-  models?: (string | { id: string; name?: string })[];
+  models?: (string | AIModel)[];
   discovered_models?: (string | { id: string; name?: string })[];
   capabilities?: {
     images: boolean;
+    native_search?: boolean;
     pdf: boolean;
     text_files: boolean;
     max_files: number;
@@ -55,6 +68,39 @@ export interface AIAttachment {
   text_only?: boolean;
   page_count?: number;
 }
+export interface HistoryFileRef {
+  message_id: string;
+  attachment_id: string;
+}
+export type PastAttachment = AIAttachment &
+  HistoryFileRef & { eligible: boolean };
+export interface MaterialOptions {
+  last_message_id: string;
+  recent_messages: number;
+  excerpted: boolean;
+  files: PastAttachment[];
+}
+export interface MaterialPreview {
+  as_of?: string | null;
+  through?: string | null;
+  input_bytes: number;
+  limit_bytes: number;
+  fits: boolean;
+  remaining_requests: number;
+  budget_available_usd: string;
+  initial_reservation_usd: string;
+  budget_fits: boolean;
+  included_messages: number;
+  history_excluded_by_date: boolean;
+  excerpted: boolean;
+  new_file_count: number;
+  historical_file_count: number;
+  excluded_history_file_bytes: number;
+  max_model_requests: number;
+  max_output_tokens: number;
+  native_search: boolean;
+  model: string;
+}
 export interface AIContext extends AIItem {
   kind?: AIKind | "stock_research" | "market_review";
   subject?: string | AIItem;
@@ -68,6 +114,10 @@ export interface AIContext extends AIItem {
 }
 export interface AISession extends AIItem {
   session_id: string;
+  instrument_id?: string;
+  as_of?: string;
+  report_id?: string;
+  round_count?: number;
   kind: AIKind;
   provider_id: string;
   model: string;
@@ -80,6 +130,7 @@ export interface AISession extends AIItem {
   mode?: "local" | "web";
   allow_web?: boolean;
   latest_state?: string;
+  latest_task_id?: string;
   message_count?: number;
 }
 export interface AIWebSource {

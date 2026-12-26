@@ -262,6 +262,15 @@ def run(root_id):
     after_sync(dict(root))
     from .automatic_price_alerts import after_sync as automatic_after_sync
     automatic_after_sync(dict(root))
+    from . import stock_prepare
+    if stock_prepare.MARKER in json.loads(root['parameters_json']):
+        try:
+            stock_prepare.deliver(dict(root))
+        except Exception as error:
+            # Data/strategy receipts have already been confirmed. Optional
+            # chart preparation never downgrades their status or retries sync.
+            import logging
+            logging.getLogger(__name__).warning('本次免费图表预备未启动 %s', type(error).__name__)
     return {'state': 'completed'}
 
 
@@ -280,6 +289,8 @@ def recover(limit=20):
                 ORDER BY e.seq DESC LIMIT 1),'')!='increment_chain_stop_requested'
             AND NOT EXISTS(SELECT 1 FROM job_event e WHERE e.job_id=j.job_id AND e.stage='workspace_followup_blocked')
             AND (NOT EXISTS(SELECT 1 FROM job_event e WHERE e.job_id=j.job_id AND e.stage='workspace_followup_completed')
+                OR json_extract(parameters_json,'$.stock_chart_preparation.version')='stock-focus-v1'
+                AND NOT EXISTS(SELECT 1 FROM job_event e WHERE e.job_id=j.job_id AND e.stage='stock_chart_preparation_checked')
                 OR json_extract(parameters_json,'$.line_alert_check_version') IS NOT NULL
                 AND NOT EXISTS(SELECT 1 FROM job_event e WHERE e.job_id=j.job_id AND e.stage='line_alert_check_queued')
                 OR json_extract(parameters_json,'$.automatic_price_alert_check_version') IS NOT NULL

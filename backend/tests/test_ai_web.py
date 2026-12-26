@@ -209,7 +209,7 @@ def test_proven_total_input_bills_search_once_without_content_double_count(isola
     finally:runtime.shutdown()
 
 
-@pytest.mark.parametrize('model',['gpt-6-luna','gpt-6-astra'])
+@pytest.mark.parametrize('model',['gpt-6.1-terra','gpt-6.3-astra','gpt-6.2-astra','gpt-6.2-sol'])
 def test_web_does_not_silently_upgrade_another_openai_model(isolated,model):
     client=isolated;runtime=AIRuntime(fake)
     try:

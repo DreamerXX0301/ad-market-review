@@ -1,4 +1,6 @@
+import { activityStage } from "../../components/taskActivityPresentation";
 import { hosted } from "../../lib/deployment";
+import { readCloseReturn } from "./reviewNavigation";
 import DeskNoon from "../desk/DeskNoon";
 import type { NoonMaterialActions } from "../desk/DeskNoonArchive";
 import { inDesk } from "../desk/navigation";
@@ -1152,6 +1154,7 @@ function NoonNotes({ snapshotId }: { snapshotId: string }) {
 
 export default function NoonReview({
   date,
+  reviewDay,
   latestDate,
   prefetchDates,
   onDate,
@@ -1163,6 +1166,7 @@ export default function NoonReview({
   onCloseSector,
 }: {
   date: string;
+  reviewDay?: string;
   latestDate?: string;
   prefetchDates?: string[];
   onDate: (value: string) => void;
@@ -1177,6 +1181,11 @@ export default function NoonReview({
   const [closeEvidenceDay, setCloseEvidenceDay] = useState("");
   const [tab, setTab] = useState<"overview" | "previous" | "close">("overview");
   const tabs = useTabList(tab, setTab);
+  useEffect(() => {
+    if (!active || !readCloseReturn(date)) return;
+    if (inDesk()) setCloseEvidenceDay(date);
+    else setTab("close");
+  }, [active, date]);
   // A close-tab date change reads only its small API until the original noon is opened.
   const noonReadDate = useRef(date);
   if (tab !== "close" || inDesk()) noonReadDate.current = date;
@@ -1856,14 +1865,10 @@ export default function NoonReview({
   const noonActions = (
     <div className="noon-head-actions" hidden={tab === "close"}>
       {selected && <AIEntry kind="market" asOf={selected} marketStage="noon" />}
-      {view?.today && (
-        <button
-          className="btn"
-          disabled={selected === view.today}
-          onClick={() => onDate(view.today)}
-        >
+      {view?.today && selected !== (reviewDay || view.today) && (
+        <button className="btn" onClick={() => onDate(reviewDay || view.today)}>
           <CalendarDays size={14} />
-          今天
+          {reviewDay && reviewDay < view.today ? "回到最新" : "今天"}
         </button>
       )}
       <button
@@ -1892,7 +1897,10 @@ export default function NoonReview({
           <div>
             <Badge tone="warn">{noonStateText[view.state]}</Badge>
             <span>
-              {view.task.stage || view.task.message || "等待唯一工作进程"}
+              {activityStage(
+                view.task.stage,
+                view.task.message || "等待工作进程",
+              )}
             </span>
           </div>
           <div className="noon-task-track">
@@ -1986,6 +1994,7 @@ export default function NoonReview({
               )}
               <details
                 key={selected}
+                open={closeEvidenceDay === selected}
                 onToggle={(e) =>
                   setCloseEvidenceDay(e.currentTarget.open ? selected : "")
                 }

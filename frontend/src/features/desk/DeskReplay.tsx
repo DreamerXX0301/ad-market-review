@@ -12,6 +12,7 @@ import {
   replayBars,
   replayFrames,
   replaySelection,
+  reviewCloseSelection,
   type ReplayAnchor,
   type ReplaySelection,
 } from "./replayData";
@@ -25,6 +26,7 @@ import "./DeskReplay.css";
 
 type Props = {
   point: ReplayAnchor;
+  selected?: ReplayAnchor;
   id: string;
   name: string;
   compact?: boolean;
@@ -41,16 +43,35 @@ function FullChartButton({
   name,
   compact,
   chart,
-}: Omit<Props, "point"> & { chart: ReplaySelection }) {
+  caption,
+  secondary,
+}: Pick<Props, "id" | "name" | "compact"> & {
+  chart: ReplaySelection;
+  caption?: string;
+  secondary?: boolean;
+}) {
   const session = useContext(DeskSessionContext)!;
-  const label = compact ? "K 线" : "完整 K 线";
+  const label = caption ?? (compact ? "K 线" : "完整 K 线");
   const { date, time } = chart.replayPoint;
   return (
     <button
       type="button"
-      className={"rp-open" + (compact ? " rp-open-compact" : "")}
+      className={
+        "rp-open" +
+        (compact ? " rp-open-compact" : "") +
+        (secondary ? " rp-proof" : "")
+      }
       aria-label={label + " · " + name + " · " + date + " " + time}
-      title={name + " · " + date + " " + time + " · 日周月、缩放与指标"}
+      title={
+        name +
+        " · " +
+        date +
+        " " +
+        time +
+        (time === "收盘"
+          ? " · 正式 K 线与指标"
+          : " · 回看当时快照，末根临时柱不计入正式指标")
+      }
       onClick={(event) => {
         rememberTrigger(event);
         session.onReplay(id, chart);
@@ -72,6 +93,7 @@ export default function ReplayLink(props: Props) {
 
 function ReplayEntry({
   point,
+  selected,
   id,
   name,
   compact,
@@ -103,8 +125,34 @@ function ReplayEntry({
       </span>
     );
   }
+  const closing = reviewCloseSelection(point, selected, id, session.dates);
+  const inReview = selected?.slot === "close";
   const full = (
-    <FullChartButton id={id} name={name} compact={compact} chart={chart} />
+    <>
+      {closing && (
+        <FullChartButton
+          id={id}
+          name={name}
+          compact={compact}
+          chart={closing}
+          caption="收盘 K 线"
+        />
+      )}
+      <FullChartButton
+        id={id}
+        name={name}
+        compact={compact}
+        chart={chart}
+        caption={
+          inReview
+            ? point.slot === "close"
+              ? "收盘 K 线"
+              : stageLabel(point.slot) + " 回放"
+            : undefined
+        }
+        secondary={!!closing}
+      />
+    </>
   );
   if (!withReplay) return full;
   const key = JSON.stringify([id, point.date, point.slot, point.snapshot_id]);

@@ -25,7 +25,7 @@ export default function MarketDatePicker({
   onLatest?: () => void;
   latestDate?: string;
   fixed?: boolean;
-  scope?: "market" | "chart";
+  scope?: "market" | "chart" | "news" | "popularity";
   headline?: boolean;
   stepKeys?: boolean;
   dateCopy?: { label: string; title: string; help: string };
@@ -38,6 +38,7 @@ export default function MarketDatePicker({
         ? latestDate
         : retained.at(-1) || "";
   const chart = scope === "chart";
+  const news = scope === "news" || scope === "popularity";
   return (
     <div
       className={`market-date-picker${chart ? " chart-date-picker" : ""}`}
@@ -71,13 +72,19 @@ export default function MarketDatePicker({
       <button
         type="button"
         className="market-date-step"
-        aria-label={chart ? "图表前一交易日" : "前一交易日"}
+        aria-label={
+          news ? "前一观察日" : chart ? "图表前一交易日" : "前一交易日"
+        }
         title={
-          previous
-            ? `前一交易日 ${previous}`
-            : retained.includes(value)
-              ? "已到最早留存交易日"
-              : "当前日期不在可选交易日内"
+          news
+            ? previous
+              ? "前一观察日 " + previous
+              : "没有更早的可选日期"
+            : previous
+              ? `前一交易日 ${previous}`
+              : retained.includes(value)
+                ? "已到最早留存交易日"
+                : "当前日期不在可选交易日内"
         }
         disabled={!previous}
         onClick={() => previous && onChange(previous)}
@@ -98,7 +105,7 @@ export default function MarketDatePicker({
             ? "选择已发布交易日，仅切换当前图表"
             : "仅改变盘面研究，策略与跟踪保持独立")
         }
-        shortcut={{ label: "回到最新", date: newest }}
+        shortcut={{ label: news ? "回到今天" : "回到最新", date: newest }}
         onShortcut={onLatest}
         shortcutActive={fixed}
         selectCurrent
@@ -106,13 +113,19 @@ export default function MarketDatePicker({
       <button
         type="button"
         className="market-date-step"
-        aria-label={chart ? "图表后一交易日" : "后一交易日"}
+        aria-label={
+          news ? "后一观察日" : chart ? "图表后一交易日" : "后一交易日"
+        }
         title={
-          next
-            ? `后一交易日 ${next}`
-            : retained.includes(value)
-              ? "已到最新留存交易日"
-              : "当前日期不在可选交易日内"
+          news
+            ? next
+              ? "后一观察日 " + next
+              : "没有更晚的可选日期"
+            : next
+              ? `后一交易日 ${next}`
+              : retained.includes(value)
+                ? "已到最新留存交易日"
+                : "当前日期不在可选交易日内"
         }
         disabled={!next}
         onClick={() => next && onChange(next)}
@@ -122,8 +135,22 @@ export default function MarketDatePicker({
       <button
         type="button"
         className="market-date-step market-date-latest"
-        aria-label={chart ? "图表回到最新交易日" : "回到最新交易日"}
-        title={newest ? `回到最新交易日 ${newest}` : "暂无已留存交易日"}
+        aria-label={
+          news
+            ? scope === "popularity"
+              ? "热榜回到今天"
+              : "消息回到今天"
+            : chart
+              ? "图表回到最新交易日"
+              : "回到最新交易日"
+        }
+        title={
+          news
+            ? "回到今天 " + newest
+            : newest
+              ? `回到最新交易日 ${newest}`
+              : "暂无已留存交易日"
+        }
         disabled={!newest || (value === newest && !fixed)}
         onClick={() => newest && (onLatest ? onLatest() : onChange(newest))}
       >

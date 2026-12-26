@@ -309,7 +309,7 @@ test("two tabs merge both sources on one card and display both date scopes", (t)
   assert.equal(window.location.hash, "#watchlist?alerts=today");
 });
 
-test("badge units stay in stocks and the daily badge appears only with both switches off", (t) => {
+test("only unread stocks have a number and the daily label appears only with both switches off", (t) => {
   const s = fixture(t, {
     ...live,
     unread_stock_count: 0,
@@ -318,9 +318,10 @@ test("badge units stay in stocks and the daily badge appears only with both swit
     stock_items: [],
   });
   let html = renderToStaticMarkup(s.render());
-  assert.match(html, /has-daily.*is-daily[^>]*>2只/);
+  assert.match(html, /has-daily.*line-alert-notice-label[^>]*>盘后/);
+  assert.doesNotMatch(html, /line-alert-notice-badge/);
   assert.doesNotMatch(html, /has-unread|is-unread|7条/);
-  button(s.render(), "行情提醒 · 盘后日报 2 只").onClick();
+  button(s.render(), "行情提醒 · 盘后日报").onClick();
   assert.equal(button(s.render(), "盘后日报")["aria-pressed"], true);
   button(s.render(), "关闭行情提醒").onClick();
   s.data[BELL] = { ...s.data[BELL], core_sampling_enabled: true };
@@ -334,6 +335,33 @@ test("badge units stay in stocks and the daily badge appears only with both swit
     renderToStaticMarkup(s.render()),
     /line-alert-notice-label[^>]*>未读<\/span><b class="line-alert-notice-badge is-unread"[^>]*>99\+只/,
   );
+});
+
+test("marking every stock read removes the number while retaining the day and future alerts", async (t) => {
+  const all = {
+    ...live, monitor_enabled: true, core_sampling_enabled: true,
+    stock_total: 90, record_stock_total: 127, record_unread_stock_count: 127,
+  };
+  const s = fixture(t, all);
+  const icon = () => find(s.render(), (n) => n?.props?.className?.includes("line-alert-notice-trigger"));
+  assert.match(renderToStaticMarkup(icon()), /99\+只/);
+  icon().props.onClick();
+  s.response = { updated: 146, stale: 0, missing: 0 };
+  await button(s.render(), "全部标已读").onClick();
+  assert.deepEqual(s.calls[0].body, { scope: "all_day_records", date: day });
+  // Wait for the authoritative readback. A successful write can race a new event.
+  assert.match(renderToStaticMarkup(icon()), /99\+只/);
+  s.data[BELL] = { ...all, record_unread_stock_count: 0, unread_stock_count: 0, unread_stock_ids: [] };
+  const html = renderToStaticMarkup(icon());
+  assert.doesNotMatch(html, /99\+|127|留档|has-daily|has-unread|line-alert-notice-badge/);
+  assert.match(renderToStaticMarkup(s.render()), /盘中曾确认 127 只 · 留档未读 0 只/);
+  assert.equal(button(s.render(), "全部标已读").disabled, true);
+  icon().props.onClick();
+  assert.doesNotMatch(renderToStaticMarkup(icon()), /line-alert-notice-badge/);
+  s.data[BELL] = { ...all, record_unread_stock_count: 1 };
+  assert.match(renderToStaticMarkup(icon()), /is-unread[^>]*>1只/);
+  s.data[BELL] = { ...live, monitor_enabled: true, unread_stock_count: 0, stock_total: 127 };
+  assert.doesNotMatch(renderToStaticMarkup(icon()), /99\+|line-alert-notice-badge/);
 });
 
 test("the trigger reserves inline space for the badge and the popover aligns the read action", async (t) => {
@@ -498,7 +526,8 @@ test("bell previews the prior session with its actual date and opens a stock's a
       ],
     },
   });
-  button(s.render(), `行情提醒 · ${businessDay} 留档 2 只`).onClick();
+  assert.doesNotMatch(renderToStaticMarkup(s.render()), /line-alert-notice-badge|line-alert-notice-label|has-daily|has-unread/);
+  button(s.render(), `行情提醒 · ${businessDay} 历史留档`).onClick();
   const tree = s.render();
   assert.equal(button(tree, "全部标已读").disabled, true);
   button(tree, "合成留档股").onClick();

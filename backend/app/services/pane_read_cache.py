@@ -10,11 +10,14 @@ from pathlib import Path
 import re
 from sqlite3 import OperationalError
 from threading import RLock
+from time import monotonic
 from zoneinfo import ZoneInfo
 
 from app.infrastructure.config import published_dir, sqlite_path
 from app.infrastructure.storage import atomic_json, digest, hash_file, json_clean, now_ms
+from app.services.chart_read_cache import ChartReadCache
 from app.services.market_source_proof import verified_price_source
+from app.services.read_dependencies import stamp
 
 VERSION = 'pane-read-cache-v1'
 SESSIONS = 7
@@ -30,7 +33,7 @@ _DATE = re.compile(r'\d{4}-\d{2}-\d{2}\Z')
 _NAME = re.compile(r'[a-z][a-z0-9-]{0,47}\Z')
 _CLOSED_BLOCKS = ('index-summary', 'gainers-price-rank-v1', 'gainers-full-events-v1', 'gainers-overview',
                   'overview-breadth', 'emotion-facts', 'closing-ladder', 'sector-overview')
-_CLOSED_OPTIONAL_BLOCKS = ('monitor-historical', 'monitor-latest', 'emotion-broken-board-facts',
+_CLOSED_OPTIONAL_BLOCKS = ('daily-panel-quotes-v1', 'emotion-histories-v1', 'monitor-historical', 'monitor-latest', 'emotion-broken-board-facts',
                            'emotion-ladder-feedback-facts', 'emotion-first-board-facts',
                            'broken-board-day-facts')
 _CLOSED_RECEIPT = 'closed-day-warm'
@@ -39,6 +42,7 @@ _history_requested = ContextVar('historical_pane_cache_requested', default=False
 _lock = RLock()
 _memory = OrderedDict()
 _memory_bytes = 0
+_pulse_memory = ChartReadCache(entries=24, bytes_limit=12 * 1024 * 1024)
 
 
 def _root():
@@ -127,7 +131,7 @@ def _folder_files(directory):
             if file.suffix == '.json' and _NAME.fullmatch(file.stem) and file.is_file() and not file.is_symlink()]
 
 
-def _prune_files(root, days=None, *, newest=None, historical=False):
+def _prune_files(root, days=None, *, newest=None, historical=False, prefer_recent=False):
     records = []
     folders = _date_folders(root)
     for folder in folders:
@@ -137,7 +141,11 @@ def _prune_files(root, days=None, *, newest=None, historical=False):
                     file.unlink(missing_ok=True)
                     continue
                 stat = file.stat()
-                records.append((file == newest, stat.st_mtime_ns, stat.st_size, file))
+                # The worker visits recent dates first. In a busy week,
+                # backfilling older slots must not evict the latest close.
+                priority = ((folder.name, file.stem == 'slot-close') if prefer_recent
+                            else (file == newest,))
+                records.append((priority, stat.st_mtime_ns, stat.st_size, file))
             except OSError:
                 continue
     file_limit, byte_limit = (MAX_HISTORY_FILES, MAX_HISTORY_BYTES) if historical else (MAX_FILES, MAX_DISK_BYTES)
@@ -185,7 +193,7 @@ def _write_record(path, token, body):
     atomic_json(path, {'key': token, 'sha256': sha256(body).hexdigest(), 'body': body.decode()})
 
 
-def _save(root, path, token, body):
+def _save(root, path, token, body, *, days=None, prefer_recent=False):
     # A late request can finish with an older proof. The saved token always
     # belongs to that proof, so it cannot be used for a newer publication.
     try:
@@ -193,10 +201,64 @@ def _save(root, path, token, body):
         with (root / '.write-lock').open('a') as lock:
             fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
             _write_record(path, token, body)
-            _prune_files(root, newest=path)
+            _prune_files(root, days, newest=path, prefer_recent=prefer_recent)
     except OSError:
         # Disk caches are optional, including on read-only deployments.
         pass
+
+
+def pulse_path(day, slot, *, replay=False):
+    """Separate file budget so an optional projection cannot evict pane receipts."""
+    if not _DATE.fullmatch(day) or not _NAME.fullmatch('slot-' + slot):
+        raise ValueError('无效的时点缓存位置')
+    root = _root() / ('replay' if replay else 'pulse')
+    path = root / day / ('slot-' + slot + '.json')
+    if path.resolve() != path:
+        raise ValueError('时点缓存位置无法核验')
+    return path
+
+
+def pulse_block(path, token):
+    # Each projection is replaced atomically. Only reuse a verified decode
+    # while both the live proof and the particular file are still identical.
+    try:
+        key = path, token, stamp(path)
+    except OSError:
+        return None
+    value = _pulse_memory.read(key)
+    if value is not None:
+        return value
+    body = _on_disk(path, token)
+    if body is None:
+        return None
+    value = json.loads(body)
+    try:
+        if stamp(path) != key[-1]:
+            return None
+    except OSError:
+        return None
+    _pulse_memory.remember(key, value)
+    return value
+
+
+def pulse_marker_fits(value, key):
+    """Avoid restarting an idle upgrade when even its empty marker cannot fit."""
+    return len(_encode({**value, key: None})) <= MAX_BLOCK_BYTES
+
+
+def save_pulse_block(day, slot, token, value, days, *, max_bytes=MAX_BLOCK_BYTES, replay=False,
+                     optional_key=None):
+    path = pulse_path(day, slot, replay=replay)
+    body = _encode(value)
+    limit = min(max_bytes, MAX_BLOCK_BYTES)
+    if len(body) > limit and optional_key and optional_key in value:
+        # Keep the original view. A null marker prevents a futile rebuild
+        # every time the worker scans an unusually large, unchanged archive.
+        body = _encode({**value, optional_key: None})
+        if len(body) > limit:
+            body = _encode({k: v for k, v in value.items() if k != optional_key})
+    if len(body) <= limit and day in days:
+        _save(path.parent.parent, path, token, body, days=days, prefer_recent=replay)
 
 
 def _record_warm_file(name, path, token):
@@ -413,7 +475,58 @@ def closed_day_warm_steps(day=None):
     yield from _pane_warm_steps(market, status, day)
 
 
-def recent_pane_warm_steps():
+def _idle_rotation(market, generation, day, days):
+    # These projections are optional. Bound the lifetime of a paused replay
+    # to the head that was current when the worker selected this date.
+    try:
+        from app.services.core_pulse.dashboard import warm_steps
+        from app.services.intraday_saved_reference import prepare_sectors
+        from app.services.intraday_mainline_cache import prepare_tracking
+        if market.status().get('snapshot_id') != generation:
+            return
+        if day == days[-1]:
+            for _ in prepare_sectors(market, day, days):
+                yield
+                if market.status().get('snapshot_id') != generation:
+                    return
+        for _ in warm_steps(day, days):
+            yield
+            if market.status().get('snapshot_id') != generation:
+                return
+        # Bound tracking uses the same three-session window as the date
+        # shortcuts. Keep sector expansion limited to the newest date above.
+        for _ in prepare_tracking(day, days):
+            yield
+            if market.status().get('snapshot_id') != generation:
+                return
+    except (ValueError, OSError, KeyError, TypeError, AttributeError, IndexError,
+            OverflowError, OperationalError, RuntimeError):
+        return
+
+
+def _idle_replay(market, generation, day, days, *, phase="all"):
+    """Optional worker work, outside job completion and trading deadlines."""
+    from app.services.core_pulse import replay_cache
+
+    if market.status().get('snapshot_id') != generation:
+        return
+    try:
+        # Give the queue a turn after the closing lookup. Group only short
+        # operations after that, so a verified file doesn't cost an entire
+        # worker polling interval each time.
+        deadline = 0
+        for _ in replay_cache.warm_steps(day, days, phase=phase):
+            if monotonic() < deadline:
+                continue
+            yield
+            if market.status().get('snapshot_id') != generation:
+                return
+            deadline = monotonic() + 0.15
+    except replay_cache.CACHE_ERRORS:
+        return
+
+
+def recent_pane_warm_steps(*, live_only=False):
     """Fill the rolling window, yielding between readers for scheduled work."""
     from functools import partial
 
@@ -426,11 +539,41 @@ def recent_pane_warm_steps():
     dates = retained_days(market, status=status)
     if not generation or not dates:
         return
+    rotation_days = dates[-3:]
+    replay_days = dates
+    if status.get('files'):
+        today = datetime.now(ZoneInfo('Asia/Shanghai'))
+        current = today.date().isoformat()
+        if current > dates[-1]:
+            from app.services.core_pulse.sources import available
+            if available(current, today):
+                # An actually published intraday receipt, never a fabricated
+                # weekend or a synthetic close for the current day.
+                rotation_days = [*dates[-2:], current]
+                replay_days = [*dates, current][-SESSIONS:]
+                yield from _idle_rotation(market, generation, current, rotation_days)
+                yield from _idle_replay(market, generation, current, replay_days)
+    if live_only:
+        return
+    # A new close should be ready before extended rotation histories and
+    # older intraday slots. Keep capture-day work ahead of this short pass.
+    first_close = dates[-1] if status.get('files') and replay_days[-1] == dates[-1] else None
+    if first_close:
+        yield from _idle_replay(market, generation, first_close, replay_days, phase="close")
+        if market.status().get('snapshot_id') != generation:
+            return
     _prune_recent(dates)
     for day in reversed(dates):
         if get_market().status().get('snapshot_id') != generation:
             return
         yield from _pane_warm_steps(market, status, day)
+        # This runs only in the existing idle pass, never inside completion
+        # of a market job. A changed head aborts further preparation.
+        if day in rotation_days and status.get('files'):
+            yield from _idle_rotation(market, generation, day, rotation_days)
+        if day in replay_days and status.get('files'):
+            yield from _idle_replay(market, generation, day, replay_days,
+                                    phase="intraday" if day == first_close else "all")
         for read in (partial(news_events.read_view, day),
                      partial(news_events.read_calendar, day, 30),
                      partial(news_events.read_calendar, day, 7)):

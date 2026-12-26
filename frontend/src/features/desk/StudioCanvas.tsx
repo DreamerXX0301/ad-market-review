@@ -27,7 +27,7 @@ import {
   barBrokenMarker,
   barLimitMarker,
 } from "../../components/CandleLimitEvents";
-import { boardCaption } from "./studioEvents";
+import { boardLabels } from "./studioEvents";
 import { StudioInk } from "./StudioInk";
 import { PaneLegend, PriceStrip, StudioProbe } from "./StudioQuote";
 import { textWidth } from "./studioLabels";
@@ -42,7 +42,9 @@ import {
   incomplete,
   labels,
   sceneGeometry,
+  studioInkScene,
   type Geometry,
+  type Pane,
   type Range,
   type Scene,
   type StudioCommands,
@@ -51,9 +53,47 @@ import {
 } from "./studioGeometry";
 import type { ToolView } from "./DeskChartBar";
 import "./Studio.css";
+import { StockChips } from "./StockChips";
+import type { StockTapeState } from "./useStockTape";
 
 type Selection = { start?: string; end?: string; invalid?: boolean };
-type Reading = { index: number; y?: number; fixed: boolean; example?: boolean };
+type Reading = {
+  index: number;
+  y?: number;
+  fixed: boolean;
+  example?: boolean;
+  anchor?: { pane: Pane; value: number };
+};
+
+// A sidebar or fullscreen change can move and resize every pane. Pin the
+// value on the original axis, not the pixel that happened to contain it.
+function pin(g: Geometry, reading: Reading): Reading {
+  const y = reading.y;
+  if (y !== undefined) {
+    const scale = [g.main, ...g.scales].find(
+      (s) => s.available && y >= s.top && y <= s.bottom,
+    );
+    if (scale)
+      return {
+        ...reading,
+        fixed: true,
+        anchor: { pane: scale.key, value: scale.value(y) },
+      };
+  }
+  return { ...reading, fixed: true };
+}
+
+function projectReading(g: Geometry, reading: Reading | null) {
+  if (!reading || !g.has(reading.index)) return null;
+  const anchor = reading.anchor;
+  if (!anchor) return reading;
+  const scale = [g.main, ...g.scales].find((s) => s.key === anchor.pane);
+  if (!scale?.available) return { ...reading, y: undefined };
+  const y = scale.y(anchor.value);
+  return reading.y !== undefined && Math.abs(y - reading.y) < 1e-6
+    ? reading
+    : { ...reading, y };
+}
 type Point = { index: number; x: number; y: number };
 type Touch = Point & {
   pointer: number;
@@ -63,9 +103,11 @@ type Touch = Point & {
   touch: boolean;
   timer?: number;
   hit?: number;
-  locked: boolean;
+  board?: number;
+  pinned?: number;
 };
 type Params = {
+  chipTape?: StockTapeState;
   scene: Scene;
   controller: RefObject<StudioCommands | null>;
   focused: boolean;
@@ -78,6 +120,7 @@ type Params = {
   measure: (v: Selection) => void;
   selectTrend: (i: number) => void;
   toggleMA: (n: number) => void;
+  toggleClean?: () => void;
   togglePane: (key: Subplot) => void;
   open: (v: ToolView) => void;
   showTable: (range: Range) => void;
@@ -96,29 +139,22 @@ function Cursor({ g, scene: s, read, dates, markHold }: CursorProps) {
   const b = read ? s.bars[read.index] : null;
   const x = read ? g.x(read.index) : 0,
     y = read?.y ?? (b && finite(b.close) ? g.main.y(b.close) : 0);
-  const anchor = clamp(x, 48, g.width - 48);
+  let anchor = clamp(x, 48, g.width - 48);
   const selected = dates
     .map((d) => g.byDate.get(d))
     .filter(finite)
     .map(g.x);
   const w = g.small ? 57 : 64;
   const events: string[] = [];
-  if (b && s.marks) {
-    if (s.period === "D") {
-      const marker =
-        barLimitMarker(b, "limit_up") ||
-        barLimitMarker(b, "limit_down") ||
-        barBrokenMarker(b);
-      if (marker) events.push(marker.name);
-    } else {
-      const rows = s.marksByBar.get(b.date) || [];
-      for (const down of [false, true]) {
-        const group = rows.filter((e) => (e.side === "down") === down);
-        if (group.length) events.push(boardCaption(group, s.period));
-      }
-    }
+  const boards =
+    b && s.marks ? boardLabels(b, s.marksByBar.get(b.date), s.period) : [];
+  if (b?.noon_provisional && s.marks && s.period === "D") {
+    const marker = barLimitMarker(b, "limit_up") || barBrokenMarker(b);
+    if (marker) events.push(marker.name);
   }
   if (b) {
+    for (const point of s.maOverlay?.points ?? [])
+      if (point.day === b.date) events.unshift(point.text);
     if (s.trendEvents)
       s.trend.events.forEach((event, i) => {
         if (event.date === b.date) events.push("穿线 " + (i + 1));
@@ -154,8 +190,25 @@ function Cursor({ g, scene: s, read, dates, markHold }: CursorProps) {
   }
   // Date and signals share the time axis. Neither covers the price legend.
   const onLeft = anchor > g.width / 2;
-  const space = (onLeft ? anchor : g.width - anchor) - 58;
+  let space = (onLeft ? anchor : g.width - anchor) - 58;
   let eventText = "";
+  if (boards.length) {
+    const names = (["text", "short", "tiny"] as const).map((key) =>
+      boards.map((event) => event[key]).join(" · "),
+    );
+    // A fixed cursor, wave or crossing must not displace the trading fact.
+    // On the narrowest plots shift the date pill, never the cursor itself.
+    eventText =
+      names.find((name) => textWidth(name, 11) + 8 <= space) ??
+      names.find((name) => textWidth(name, 11) + 8 <= g.width - 106) ??
+      (s.period === "D" ? "" : s.period === "W" ? "周" : "月") +
+        boards.map((event) => event.tiny.replace(/[周月内0-9]/g, "")).join("");
+    const need = textWidth(eventText, 11) + 8;
+    if (need > space) {
+      space = need;
+      anchor = onLeft ? space + 58 : g.width - space - 58;
+    }
+  }
   for (const event of events.slice(0, g.small ? 2 : 4)) {
     const next = eventText ? eventText + " · " + event : event;
     if (textWidth(next, 11) + 8 > space) break;
@@ -535,11 +588,13 @@ export default function StudioCanvas({
   measure,
   selectTrend,
   toggleMA,
+  toggleClean,
   togglePane,
   open,
   showTable,
   selected,
   onWindow,
+  chipTape,
 }: Params) {
   const shell = useRef<HTMLDivElement>(null);
   const [size, resize] = useState({ width: 0, height: 0 });
@@ -592,11 +647,13 @@ export default function StudioCanvas({
       ),
     [scene, range, size, focused, enlarged],
   );
-  const read = probe && g.has(probe.index) ? probe : null;
+  const read = projectReading(g, probe);
+  const ink = useMemo(() => studioInkScene(scene), [scene]);
   const at = read?.index ?? range.first + range.count - 1,
     b = scene.bars[at];
   const mode = drawing || !!measurement;
-  const showProbe = (readout || read?.example) && !mode && view !== "quote";
+  const showProbe =
+    !scene.clean && (readout || read?.example) && !mode && view !== "quote";
   const dates =
     preview ||
     [measurement?.start, measurement?.end].filter((d): d is string => !!d);
@@ -628,6 +685,9 @@ export default function StudioCanvas({
     if (size.width > 0) onWindow(range);
   }, [range, size.width]);
   useEffect(() => {
+    if (probe?.fixed && !activeRange) setRange(range);
+  }, [probe?.fixed, activeRange, range]);
+  useEffect(() => {
     if (!mode) return;
     point(null);
     notify("");
@@ -636,13 +696,26 @@ export default function StudioCanvas({
   useEffect(() => {
     if (view && !probe?.fixed && !probe?.example) point(null);
   }, [view]);
-  useEffect(
-    () => () => {
+  useEffect(() => {
+    const zone = content.current;
+    // Pointer capture keeps drags on the plot but cannot stop native pan-y
+    // from cancelling a read. Leave ordinary one-finger scrolling native.
+    function keepReading(e: TouchEvent) {
+      const d = drag.current;
+      if (
+        e.cancelable &&
+        (pinch.current ||
+          (d?.touch && (d.mode === "read" || d.pinned !== undefined)))
+      )
+        e.preventDefault();
+    }
+    zone?.addEventListener("touchmove", keepReading, { passive: false });
+    return () => {
+      zone?.removeEventListener("touchmove", keepReading);
       window.clearTimeout(drag.current?.timer);
       contacts.current.clear();
-    },
-    [],
-  );
+    };
+  }, []);
   function move(next: Range) {
     setRange((r) =>
       r && r.first === next.first && r.count === next.count ? r : next,
@@ -665,7 +738,7 @@ export default function StudioCanvas({
       ),
     );
   }
-  function locate(date: string, other?: string) {
+  function locate(date: string, other?: string, pin = true) {
     const i = g.byDate.get(date),
       j = g.byDate.get(other || date);
     if (i === undefined || j === undefined) {
@@ -673,11 +746,15 @@ export default function StudioCanvas({
       return;
     }
     move(fitDates(n, i, j, size.width));
-    point({ index: i, fixed: true });
+    // Review the entire formation without a pinned quote blocking its crossings.
+    point(pin ? { index: i, fixed: true } : null);
     shell.current?.scrollTo({ top: 0 });
   }
   useImperativeHandle(controller, () => ({
     zoom,
+    // Keep even the untouched, width-dependent default window when a
+    // neighbouring panel changes size. A manual zoom can still replace it.
+    keepWindow: () => setRange(range),
     locate,
     showRange: (from, to) => {
       const i = g.byDate.get(from),
@@ -766,14 +843,31 @@ export default function StudioCanvas({
       ?.dataset.trendHit;
     if (hit !== undefined) return Number(hit);
   }
+  function boardHit(e: Pointer<HTMLDivElement>) {
+    if (mode) return;
+    const day = (e.target as Element).closest<SVGElement>("[data-board-mark]")
+      ?.dataset.boardMark;
+    if (day) return g.byDate.get(day);
+  }
   // A displaced diamond still reads its event bar. Drags, measurements and
   // price picking always use the literal pointer coordinates.
-  function reading(p: Point, hit?: number): Reading {
+  function reading(p: Point, hit?: number, board?: number): Reading {
     const event = hit === undefined ? undefined : scene.trend.events[hit];
     const index = event && g.byDate.get(event.date);
     return event && index !== undefined
       ? { index, y: g.main.y(event.price), fixed: false }
-      : { index: p.index, y: p.y, fixed: false };
+      : { index: board ?? p.index, y: p.y, fixed: false };
+  }
+  function touchReading(p: Point, hit?: number, board?: number): Reading {
+    // The plot can resize while the long-press timer is pending. Keep both
+    // the bar and the horizontal line on the visible axes at the edges.
+    const chart = geometry.current;
+    const y = clamp(
+      p.y,
+      chart.main.top,
+      (chart.scales.at(-1) ?? chart.main).bottom,
+    );
+    return reading({ x: p.x, y, index: chart.index(p.x) }, hit, board);
   }
   function press(e: Pointer<HTMLDivElement>) {
     const p = pointer(e),
@@ -807,14 +901,17 @@ export default function StudioCanvas({
       mode: "tap",
       touch,
       hit: trendHit(e),
-      locked: !!read?.fixed,
+      board: boardHit(e),
+      pinned: !mode && read?.fixed ? read.index : undefined,
     };
     drag.current = d;
     if (touch && !mode)
       d.timer = window.setTimeout(() => {
         if (drag.current !== d || d.mode !== "tap") return;
         d.mode = "read";
-        point(reading(p, d.hit));
+        point(
+          touchReading(contacts.current.get(d.pointer) ?? p, d.hit, d.board),
+        );
       }, 310);
   }
   function slide(e: Pointer<HTMLDivElement>) {
@@ -844,7 +941,7 @@ export default function StudioCanvas({
         return;
       }
       if (!read?.example || p.index !== read.index)
-        point(reading(p, trendHit(e)));
+        point(reading(p, trendHit(e), boardHit(e)));
       return;
     }
     if (d.pointer !== e.pointerId || d.mode === "cancel") return;
@@ -852,19 +949,23 @@ export default function StudioCanvas({
       dy = p.y - d.y;
     const withinTap = Math.max(Math.abs(dx), Math.abs(dy)) < (d.touch ? 7 : 5);
     if (d.mode === "tap") {
-      if (withinTap) return;
+      const resume = d.touch && d.pinned !== undefined;
+      if (withinTap) {
+        if (resume) point({ ...touchReading(p, d.hit, d.board), fixed: true });
+        return;
+      }
       window.clearTimeout(d.timer);
-      if (d.touch && Math.abs(dy) > Math.abs(dx)) {
+      if (!resume && d.touch && Math.abs(dy) > Math.abs(dx)) {
         d.mode = "cancel";
         return;
       }
-      d.mode = d.touch && d.locked && !mode ? "read" : "pan";
+      d.mode = resume ? "read" : "pan";
     }
     if (d.mode === "read") {
       // A little finger drift on a long press should not jump from the
       // event bar to the unrelated candle underneath its displaced number.
-      if (!withinTap) d.hit = undefined;
-      point(reading(p, d.hit));
+      if (!withinTap) d.hit = d.board = undefined;
+      point(touchReading(p, d.hit, d.board));
       return;
     }
     if (measurement) {
@@ -916,13 +1017,16 @@ export default function StudioCanvas({
     window.clearTimeout(d.timer);
     drag.current = null;
     previewRange(null);
+    if (d.mode === "read") {
+      // A cancelled pointer may report (0, 0). Pin the last sampled bar;
+      // on a real lift g.index already clamps to the visible window.
+      if (cancel) point((last) => last && pin(g, last));
+      else point(pin(g, touchReading(pointer(e), d.hit, d.board)));
+      return;
+    }
     const p = pointer(e);
     if (cancel || d.mode === "cancel" || !inside(p)) {
       if (!read?.fixed) point(null);
-      return;
-    }
-    if (d.mode === "read") {
-      point({ ...reading(p, d.hit), fixed: true });
       return;
     }
     if (measurement) {
@@ -940,11 +1044,8 @@ export default function StudioCanvas({
       selectTrend(d.hit);
       return;
     }
-    point(
-      read?.fixed && read.index === p.index
-        ? null
-        : { index: p.index, y: p.y, fixed: true },
-    );
+    const index = d.board ?? p.index;
+    point(d.pinned === index ? null : pin(g, { index, y: p.y, fixed: true }));
   }
   function keydown(e: React.KeyboardEvent<HTMLDivElement>) {
     if (
@@ -969,6 +1070,8 @@ export default function StudioCanvas({
         "-",
         "i",
         "I",
+        "c",
+        "C",
         "l",
         "L",
       ].includes(e.key)
@@ -977,6 +1080,10 @@ export default function StudioCanvas({
     e.preventDefault();
     e.stopPropagation();
     switch (e.key) {
+      case "c":
+      case "C":
+        if (!e.repeat && !mode) toggleClean?.();
+        return;
       case "l":
       case "L":
         if (!e.repeat) setDetailed((value) => !value);
@@ -1028,7 +1135,7 @@ export default function StudioCanvas({
         role="region"
         tabIndex={0}
         data-entry-anchor={size.width > 0 ? "positioned" : "waiting"}
-        aria-label="联动行情图，悬停或长按滑动查看，左右键移动，回车固定或选择，按 I 打开本根行情，按 L 切换主图标注。数据表可逐行阅读"
+        aria-label="联动行情图，悬停或长按滑动查看，左右键移动，回车固定或选择，按 C 切换净图，按 I 打开本根行情，按 L 切换主图标注。数据表可逐行阅读"
         onKeyDown={keydown}
       >
         <div
@@ -1045,8 +1152,9 @@ export default function StudioCanvas({
           onContextMenu={(e) => {
             if (drag.current?.touch || pinch.current) e.preventDefault();
           }}
-          onPointerLeave={() => {
+          onPointerLeave={(e) => {
             if (
+              e.pointerType !== "touch" &&
               !drag.current &&
               !pinch.current &&
               !read?.fixed &&
@@ -1055,7 +1163,7 @@ export default function StudioCanvas({
               point(null);
           }}
         >
-          <StudioInk scene={scene} g={g} detailed={detailed} />
+          <StudioInk scene={ink} g={g} detailed={detailed} />
           {g.scales.map(
             (s) =>
               s.key !== "main" && (
@@ -1076,7 +1184,7 @@ export default function StudioCanvas({
           )}
           <Cursor
             g={g}
-            scene={scene}
+            scene={ink}
             read={read}
             dates={dates}
             markHold={!showProbe}
@@ -1103,6 +1211,18 @@ export default function StudioCanvas({
           )}
         </div>
       </div>
+      {/* 先挂载主图，确保切回日 K 时筹码栏能在布局阶段读到两个容器。 */}
+      {chipTape && b && (
+        <StockChips
+          state={chipTape}
+          showGuides={!scene.clean && !chipTape.sidebarsFolded}
+          cursor={b.date}
+          g={g}
+          chart={scene.data}
+          scrollRef={shell}
+          plotRef={content}
+        />
+      )}
       <Brush range={range} scene={scene} move={move} zoom={zoom} />
       <footer className="studio-foot">
         <div className="studio-panes" role="group" aria-label="联动副图">

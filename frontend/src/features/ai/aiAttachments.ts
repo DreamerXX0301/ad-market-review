@@ -98,13 +98,18 @@ export async function readAttachmentFiles(
   files: File[],
   existing: AIDraftAttachment[],
   provider?: AIProvider,
-): Promise<AIDraftAttachment[]> {
+): Promise<{ added: AIDraftAttachment[]; duplicates: string[] }> {
   for (const file of files) {
     if (!attachmentType(file.name))
       throw new Error(
         `暂不支持 ${file.name}。请在附件面板核对当前模型支持的格式。`,
       );
     if (!file.size) throw new Error(`${file.name} 是空文件。`);
+    const problem = attachmentIssue(
+      [{ size: file.size, input: { media_type: attachmentType(file.name) } }],
+      provider,
+    );
+    if (problem) throw new Error(file.name + " · " + problem);
   }
   // Drag/drop and clipboard input bypass the file picker's accept list.
   const issue = attachmentIssue(
@@ -119,7 +124,7 @@ export async function readAttachmentFiles(
   );
   if (issue) throw new Error(issue);
   const ids = files.map(() => requestKey());
-  return Promise.all(
+  const added = await Promise.all(
     files.map(async (file, index) => {
       const data = await new Promise<string>((resolve, reject) => {
         const reader = new FileReader();
@@ -142,6 +147,21 @@ export async function readAttachmentFiles(
       };
     }),
   );
+  const all = [...existing];
+  const duplicates: string[] = [];
+  for (const item of added) {
+    const match = all.find(
+      (file) =>
+        file.size === item.size &&
+        file.input.data_base64 === item.input.data_base64,
+    );
+    if (match) {
+      duplicates.push(
+        `${item.input.name} 与 ${match.input.name} 内容相同，已跳过重复文件。`,
+      );
+    } else all.push(item);
+  }
+  return { added: all.slice(existing.length), duplicates };
 }
 export function safeAttachmentUrl(url?: string) {
   return url &&

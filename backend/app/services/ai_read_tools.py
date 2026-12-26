@@ -22,18 +22,17 @@ from app.core import digest, dumps
 from app.infrastructure.config import data_dir, sqlite_path
 from app.services import ai_contexts as contexts
 from app.services import ai_market_brief as briefs
-from app.services.ai_tool_budget import DETAIL_SECTIONS, GAINERS_LOOKUP_MODES, INTRADAY_SLOTS, TREND_PERIODS, TREND_WINDOWS, classify_tool
+from app.services.ai_tool_budget import MARKET_SECTIONS as SECTIONS, DETAIL_SECTIONS, GAINERS_LOOKUP_MODES, INTRADAY_SLOTS, TREND_PERIODS, TREND_WINDOWS, classify_tool
 from app.services.sync_clock import CHINA, local_now
 
 MAX_RESULT_BYTES = 24 * 1024
 MAX_REPORT_BYTES = 8 * 1024 * 1024
-SECTIONS = ('availability', 'auction', 'noon', 'close', 'overview', 'fund_flow')
 PHASES = {'auction': ('09:25', '竞价结束'), 'noon': ('11:30', '午盘'), 'close': ('15:00', '收盘')}
 _BRIEF_KIND = {'auction': 'auction', 'noon': 'noon', 'close': 'noon_close'}
 MAX_DETAIL_ROWS = 30
 
 
-def tool_schemas(*, include_news=False, include_full_review=False):
+def tool_schemas(*, include_news=False, include_full_review=False, include_index=False):
     """Responses function tools; names/arguments never accept filesystem/SQL."""
     specs = [
         ('read_market_data', '读取本地已保存的指定日盘面；today按服务器北京时间解析。overview优先完成日广度/指数/成交额及各时点可用性；无完成日行情时附最新已存时点摘要。比较竞价/午间/收盘应分别读auction/noon/close。noon自动串同日竞价、截至午评实际结束已完成的上午观察与午评本体；close串联截至原正式收盘的竞价、盘中各档、午评及正式封板/炸板池，缺档保持未知。密集累计按phase_fact_columns解析values/rows和省略计数数组，null未知。auction包含已核验竞价发现和10:00同股开盘对照（如已保存），覆盖只限异动样本。未到时点与已到但未采集分开；成交额不是净流入。',
@@ -68,6 +67,9 @@ def tool_schemas(*, include_news=False, include_full_review=False):
           'section': {'type': 'string', 'enum': list(DETAIL_SECTIONS)},
           'query': {'type': 'string', 'description': '最多80字符。gainers_related传分类名称关键词，如电池；gainers_topic传真实topic_id。其他分区不筛选传空串。'}}, ['date', 'section', 'query']),
     ]
+    if include_index:
+        specs.append(('read_index_trend', '仅按页面所选指数、日期和周期，读取已发布指数点位、成交额和技术指标，不读取个股。',
+                      {'scope': {'type': 'string', 'enum': ['selected_index']}}, ['scope']))
     if include_news:
         from app.services.ai_news_context import TOOL_DESCRIPTION, TOOL_NAME
         specs.append((TOOL_NAME, TOOL_DESCRIPTION,
@@ -545,6 +547,32 @@ def _stock_identity(result, market, status, identifier, day, page):
     return identity
 
 
+def _index_trend(result, anchor, now):
+    from app.services.ai_stock_trend import project_stock_trend
+    from app.services.ai_observation import valid_day
+    symbol, period, day = (anchor.get(key) for key in ('index_id','index_period','as_of'))
+    if (anchor.get('kind')!='market' or not isinstance(symbol, str)
+            or not re.fullmatch(r'[0-9]{6}\.(SH|SZ|BJ)', symbol)
+            or period not in ('D','W','M') or not valid_day(day)
+            or any(anchor.get(k) for k in ('market_stage','market_scope','news_context','report_id'))):
+        raise ValueError('缺少独立的指数、周期与观察日')
+    result['date'] = day
+    available = _completed_market(result, day, now)
+    if available is None:
+        return
+    market, status, heads, supplement = available
+    identities = [row for row in market.instruments(query=symbol,limit=10000)
+                  if row.get('instrument_id')==symbol and row.get('kind')=='index']
+    if len(identities)!=1 or _denied(identities[0]):
+        _gap(result, 'index_identity', '没有可核验的唯一指数名录记录，或其来源不允许处理')
+        return
+    project_stock_trend(result, market, status, day, identities[0], period, 30 if period=='D' else 12,
+                        reference=market.reference())
+    _bind_detail(result, day, {'date':day, 'snapshot_id':status.get('snapshot_id'),
+                 'summary':result['summary'], 'evidence':result['evidence'], 'gaps':result['gaps']},
+                 heads, supplement)
+
+
 def _stock_trend(result, args, day, page, now):
     from app.services.ai_stock_trend import project_stock_trend
     available = _completed_market(result, day, now)
@@ -850,6 +878,10 @@ def _node_projection(data):
         topics.append({**_pick_fields(item, ('topic_id', 'name', 'kind', 'basis', 'observed_date', 'members_complete', 'manual_count')),
                        'buckets': buckets})
     return {'groups': groups,
+            'ladder_scope': '普通主板10%已核验样本。ladder_by_date按前日、节点日、后续交易日分列。partial仅为下界。'
+                            'cohorts只跟踪节点日一至三板，不能推断最高板。断板后不再晋级，股价上涨不代表封板。',
+            'ladder_by_date': data.get('ladder_by_date', []),
+            'node_peak_followup': data.get('node_peak_followup'),
             'topic_ladders': {**_pick_fields(topic_ladders, ('state', 'reason', 'coverage')),
                               'items': _table(topics, maximum=16)},
             'sessions': data['sessions'], 'notice': data['notice'],
@@ -883,6 +915,10 @@ def _node_replay(result, day, cutoff, now):
         raise ValueError('节点资料截止日期或代际与请求不符')
     result['summary'].update(_pick_fields(data, ('previous_date', 'as_of', 'sessions', 'reason')))
     result['summary']['node_state'] = data['state']
+    if any(item.get('coverage') != 'complete' for item in data.get('ladder_by_date', ())):
+        _gap(result, 'node_ladder', '部分日期的普通主板全梯队不完整，最高只代表已核验样本', 'partial')
+    if cutoff and cutoff > (data.get('sessions') or [day])[-1]:
+        _gap(result, 'node_window', '仅跟踪节点后最多五个交易日，未覆盖请求的全部反馈期', 'partial')
     topic = data['topic_ladders']
     if data['state'] != 'observed':
         _gap(result, 'node_replay', data.get('reason') or '节点回放资料存在缺口')
@@ -1090,10 +1126,15 @@ def _research(result, instrument_id, page, fallback, now):
         try:
             if connection.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='research_report'").fetchone():
                 preferred = page.get('source_report_id') or page.get('report_id') or ''
+                until = (page.get('observation') or {}).get('through') or '9999-12-31'
+                # A bound report must never silently turn into a newer report
+                # when the selected revision expires between enqueue and read.
+                bound = preferred if page.get('instrument_id') == instrument and page.get('report_id') else ''
                 row = connection.execute('SELECT report_id,report_json,data_cutoff,expires_at_ms FROM research_report '
                     'WHERE instrument_id=? AND expires_at_ms>? AND length(CAST(report_json AS BLOB))<=? '
+                    "AND data_cutoff<=? AND (?='' OR report_id=?) "
                     'ORDER BY CASE WHEN report_id=? THEN 0 ELSE 1 END,created_at_ms DESC LIMIT 1',
-                    (instrument, int(now.timestamp()*1000), MAX_REPORT_BYTES, preferred)).fetchone()
+                    (instrument, int(now.timestamp()*1000), MAX_REPORT_BYTES, until, bound, bound, preferred)).fetchone()
         finally:
             connection.close()
     if row is None:
@@ -1220,7 +1261,8 @@ def _bounded(result):
     for row in result['metrics']:
         row['metric_id'] = namespace + row['metric_id']
         row['evidence_ids'] = [ids[value] for value in row.get('evidence_ids', []) if value in ids]
-    if result['summary'].get('noon_context') or result['summary'].get('close_context'):
+    if (result['summary'].get('noon_context') or result['summary'].get('close_context')
+            or result['tool_name'] == 'read_intraday_data'):
         from app.services.ai_intraday_read import _omit_sample
 
         while len(dumps(result).encode()) > MAX_RESULT_BYTES:
@@ -1258,8 +1300,10 @@ def _bounded(result):
                 continue
             break
         if len(dumps(result).encode()) > MAX_RESULT_BYTES:
-            from app.services.ai_prefix_budget import compact_prefix
+            from app.services.ai_prefix_budget import compact_prefix, retain_core
             compact_prefix(result)
+            if len(dumps(result).encode()) > MAX_RESULT_BYTES:
+                retain_core(result, MAX_RESULT_BYTES)
         if len(dumps(result).encode()) > MAX_RESULT_BYTES:
             error = _result(result['tool_name'], result['date'])
             error.update(ok=False, state='error')
@@ -1303,15 +1347,24 @@ def _bounded(result):
 
 def execute_read_tool(name, args, *, page_context=None, fallback_context=None, include_auction_opening=True):
     """Execute declared local reads; always return bounded JSON, never collect."""
-    contextual = ('read_news_events', 'read_market_overview')
+    contextual = ('read_news_events', 'read_market_overview', 'read_index_trend')
     result = _result(name if name in contextual or name in {r['name'] for r in tool_schemas()} else 'unknown')
     try:
         if not isinstance(args, dict):
             raise ValueError('工具参数须为对象')
         if page_context is not None and not isinstance(page_context, dict) or fallback_context is not None and not isinstance(fallback_context, dict):
             raise ValueError('页面或回退资料格式无效')
+        from app.services import ai_observation
         now = local_now()
-        if name == 'read_news_events':
+        anchor = page_context or {}
+        if anchor.get('observation'):
+            classify_tool(name, args)
+            if ai_observation.excluded({'page_anchor': anchor, 'request_time': {'request_date_bj': now.date().isoformat()}}, name, args):
+                return ai_observation.gap(name, anchor['observation'])
+        if name == 'read_index_trend':
+            classify_tool(name, args)
+            _index_trend(result, anchor, now)
+        elif name == 'read_news_events':
             from app.services.ai_news_context import fill_news_context
             classify_tool(name, args)
             fill_news_context(result, page_context or {})
@@ -1334,7 +1387,8 @@ def execute_read_tool(name, args, *, page_context=None, fallback_context=None, i
             day = _day(args['date'], now)
             result['date'] = day
             from app.services.ai_intraday_read import fill_intraday
-            fill_intraday(result, day, args['slot'], args['query'].strip(), now)
+            fill_intraday(result, day, args['slot'], args['query'].strip(), now,
+                          **ai_observation.intraday_options(anchor, day, args['slot']))
         elif name == 'read_node_replay':
             classify_tool(name, args)
             day = _day(args['date'], now)
@@ -1377,7 +1431,7 @@ def execute_read_tool(name, args, *, page_context=None, fallback_context=None, i
                 raise ValueError('盘面分区无效')
             result['date'] = day
             availability, selected, before = (_availability(day, now, allow_market_calendar=False)
-                                                if section in ('noon', 'close') else _availability(day, now))
+                                                if section in ('noon', 'close') or anchor.get('market_stage') else _availability(day, now))
             result['summary'] = availability
             result['source_bindings']['intraday'] = before if include_auction_opening else {
                 label: {key: value for key, value in source.items() if key != 'auction_opening'}
@@ -1395,6 +1449,8 @@ def execute_read_tool(name, args, *, page_context=None, fallback_context=None, i
                 elif section == 'close':
                     from app.services.ai_noon_context import add_close_context
                     add_close_context(result, day, selected, before, now)
+                elif section == 'auction' and anchor.get('market_stage') and day == anchor.get('as_of'):
+                    ai_observation.limit_auction(result, day, anchor, selected, before)
                 elif section != 'overview':
                     _add_blocks(result, day, selected, kinds, include_auction_opening=include_auction_opening)
                 for phase in kinds:
@@ -1415,7 +1471,7 @@ def execute_read_tool(name, args, *, page_context=None, fallback_context=None, i
                 raise HTTPException(409, '读取期间时点来源变化，请重试')
         else:
             raise ValueError('工具名称不在允许范围')
-        return _bounded(result)
+        return ai_observation.projected_result(_bounded(result), anchor)
     except (ValueError, TypeError, KeyError, OSError, sqlite3.Error, HTTPException):
         error = _result(result['tool_name'], result['date'])
         error.update(ok=False, state='error')

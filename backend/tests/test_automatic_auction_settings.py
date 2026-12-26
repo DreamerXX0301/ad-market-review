@@ -43,8 +43,8 @@ def test_get_is_local_and_preserves_three_default_off_settings(configured, monke
     response = configured.client.get('/api/v1/settings/automatic-tasks')
     assert response.status_code == 200
     view = response.json()
-    assert view['revision'] == 0 and view['policy']['after_close_not_before'] == '17:00'
-    assert view['after_close'] == {'enabled': False, 'time': '17:00'}
+    assert view['revision'] == 0 and view['policy']['after_close_not_before'] == '15:30'
+    assert view['after_close'] == {'enabled': False, 'time': '15:30', 'plan': 'split-close-v1'}
     assert view['auction_discovery'] == {'enabled': False, 'revision': 0}
     assert view['auction'] == {'enabled': False, 'revision': 0, 'mode': 'off',
         'fixed_time': '09:26:00', 'window_end': '09:30:00', 'can_enable': True, 'reason': None,

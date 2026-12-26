@@ -19,6 +19,34 @@ def digest(value):return hashlib.sha256(js(value).encode()).hexdigest()
 
 def fail(message,status=422):raise HTTPException(status_code=status,detail=message)
 
+
+def strategy_edit_token(strategy):
+    """Only editable state participates. Runs and live tracking are independent."""
+    return digest([strategy['strategy_id'], strategy['name'], strategy['current_version'],
+                   strategy.get('current_policy_version'), bool(strategy.get('archived'))])
+
+
+def require_current_strategy(payload, strategy):
+    if 'expected_edit_token' in payload and payload['expected_edit_token'] != strategy['edit_token']:
+        fail('策略名称、规则或跟踪政策已经更新。请重新打开最新版本，或将本次修改另存为副本。', 409)
+
+
+def require_review_day(payload, day):
+    """A confirmation made on the previous business date must not claim new work."""
+    if 'expected_business_date' not in payload:
+        return
+    from datetime import date
+
+    value = payload['expected_business_date']
+    try:
+        valid = isinstance(value, str) and date.fromisoformat(value).isoformat() == value
+    except ValueError:
+        valid = False
+    if not valid:
+        fail('核对日期须为 YYYY-MM-DD。')
+    if value != day:
+        fail('行情日已更新，请刷新跟踪列表并确认新的核对日期。', 409)
+
 def one(c,sql,args=(),message='记录不存在'):
     r=c.execute(sql,args).fetchone()
     if r is None:fail(message,404)

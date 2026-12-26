@@ -3,6 +3,7 @@ import { Clock3, RefreshCw, Save } from "lucide-react";
 import { api, useApi, usePageActive } from "../../lib/api";
 import type { Row } from "../../lib/api";
 import { Badge, ErrorBox, Panel, Spinner, Status } from "../../components/UI";
+import ClosePlanChoice from "./ClosePlanChoice";
 import IntradayAutomationSettings from "./IntradayAutomationSettings";
 import {
   automaticReviewSettings,
@@ -31,8 +32,8 @@ const PLANS = [
   },
   {
     kind: "after_close",
-    title: "自动盘后复盘",
-    subtitle: "默认17:00 · 当天有效",
+    title: "自动盘后更新",
+    subtitle: "仅已核验交易日执行",
     min: "17:00",
     max: "23:59",
   },
@@ -84,11 +85,15 @@ export function useAutomaticSettings({
     (value.auction.enabled || saved?.auction.can_enable === true);
   const validation = value
     ? automaticTimeError("noon", value.noon.time) ||
-      automaticTimeError("after_close", value.after_close.time)
+      automaticTimeError(
+        "after_close",
+        value.after_close.time,
+        value.after_close.plan,
+      )
     : "";
   const change = (
     kind: "noon" | "after_close" | "auction",
-    patch: { enabled?: boolean; time?: string },
+    patch: Partial<AutomaticPlan>,
   ) => {
     if (!value || unavailable || pending || !active) return;
     setDraft({ ...value, [kind]: { ...value[kind], ...patch } });
@@ -366,21 +371,31 @@ export default function AutomaticReviewSettings(
                   <small>{plan.subtitle}</small>
                 </span>
               </label>
-              <label className="automatic-review-time">
-                北京时间
-                <input
-                  type="time"
-                  step="60"
-                  min={plan.min}
-                  max={plan.max}
-                  value={value?.[plan.kind].time || ""}
-                  disabled={!value || unavailable || pending || !active}
-                  onChange={(event) =>
-                    change(plan.kind, { time: event.target.value })
-                  }
-                  aria-label={plan.title + "执行时间（北京时间）"}
+              {plan.kind === "after_close" && value && (
+                <ClosePlanChoice
+                  value={value.after_close}
+                  saved={saved?.after_close}
+                  disabled={unavailable || pending || !active}
+                  change={(patch) => change("after_close", patch)}
                 />
-              </label>
+              )}
+              {!value?.[plan.kind]?.plan && (
+                <label className="automatic-review-time">
+                  北京时间
+                  <input
+                    type="time"
+                    step="60"
+                    min={plan.min}
+                    max={plan.max}
+                    value={value?.[plan.kind].time || ""}
+                    disabled={!value || unavailable || pending || !active}
+                    onChange={(event) =>
+                      change(plan.kind, { time: event.target.value })
+                    }
+                    aria-label={plan.title + "执行时间（北京时间）"}
+                  />
+                </label>
+              )}
               {checked(plan.kind)}
             </section>
           ))}
@@ -390,7 +405,7 @@ export default function AutomaticReviewSettings(
           仅交易日且服务运行时执行，浏览器可关闭。错过竞价、午评窗口或盘后跨零点不补跑。
         </p>
         <p className="automatic-review-policy">
-          同日已有任务不重复创建，暂停或取消不自动继续；盘后完成需确认结果才解锁。首次初始化仍需手动操作。
+          同日已有任务不重复创建，暂停或取消不自动继续。首次初始化仍需手动操作。
         </p>
         {(stale || needsReload) && (
           <p className="automatic-review-error" role="alert">

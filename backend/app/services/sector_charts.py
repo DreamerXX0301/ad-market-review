@@ -101,7 +101,7 @@ def _source_today():
     return datetime.now(CHINA).date().isoformat()
 
 
-def _source_request(plan, observed_on=None):
+def _source_request(plan, observed_on=None, *, batch_codes=None):
     """Freeze the provider's rolling boundary without changing the chart plan.
 
     A saved response is always revalidated against its original request receipt,
@@ -117,6 +117,11 @@ def _source_request(plan, observed_on=None):
                'earliest_supported_date': earliest, 'expected_start': plan['start'],
                'expected_end': plan['as_of'], 'clipped': start > plan['start'],
                'basis': 'provider-recent-five-years-at-collection-date'}
+    if batch_codes is not None:
+        from app.adapters.providers import SECTOR_TAIL_BATCH_PATH
+        from .sector_chart_groups import validate_codes
+        validate_codes(batch_codes, plan['topic_code'])
+        request.update(batch_codes=list(batch_codes), endpoint=SECTOR_TAIL_BATCH_PATH)
     request['signature'] = digest({'chart_request_signature': plan['request_signature'], **request})
     return request
 
@@ -168,12 +173,16 @@ def _validated_chart_rows(payload, plan, dates_by_stamp, source_request):
     if not isinstance(payload, dict) or type(payload.get('code')) is not int or payload['code'] != 0:
         raise ValueError('板块K线来源业务响应未通过')
     data = payload.get('data')
+    batch_codes = source_request.get('batch_codes') if isinstance(source_request, dict) else None
+    if batch_codes is not None:
+        from .sector_chart_groups import select_group
+        data = select_group(data, batch_codes, plan['topic_code'])
     if (not isinstance(data, dict) or data.get('thscode') != plan['topic_code']
             or data.get('interval') != '1d' or data.get('adjust') is not None):
         raise ValueError('板块K线响应身份、日线或指数原始点位口径不符')
     if source_request is not None:
         if (not isinstance(source_request, dict)
-                or source_request != _source_request(plan, source_request.get('observed_on'))):
+                or source_request != _source_request(plan, source_request.get('observed_on'), batch_codes=batch_codes)):
             raise ValueError('板块K线实际请求窗口依据或签名不符')
     actual_start = source_request['start'] if source_request else plan['start']
     source = data.get('item')
@@ -181,6 +190,7 @@ def _validated_chart_rows(payload, plan, dates_by_stamp, source_request):
     if not source: raise ValueError('板块K线来源返回空列表，未当作完整结果；请核对来源近五年滚动边界')
     if len(source) > MAX_DAILY_BARS: raise ValueError('板块K线超过五年有界行数，未当作完整结果')
     days = set()
+    previous_stamp = None
     code, start, end = plan['topic_code'], plan['start'], plan['as_of']
     for row in source:
         if not isinstance(row, dict): raise ValueError('板块K线行结构无效')
@@ -197,6 +207,9 @@ def _validated_chart_rows(payload, plan, dates_by_stamp, source_request):
         if declared is not None and declared != day and declared != day.replace('-', ''):
             raise ValueError('板块K线显式日期与时间戳冲突')
         if day in days: raise ValueError('板块K线存在重复日线，拒绝按最后一条覆盖')
+        if batch_codes is not None and previous_stamp is not None and stamp < previous_stamp:
+            raise ValueError('批量指数日线未按交易日升序返回')
+        previous_stamp = stamp
         days.add(day)
         opening = _number(row.get('open_price'), positive=True)
         high = _number(row.get('high_price'), positive=True)
@@ -526,7 +539,7 @@ def _read_chart_cache(market, plan, calendar, *, cache_projection=False, verify_
     return None
 
 
-def collect_sector_chart(market, plan, adapter, guard=None, progress=None):
+def collect_sector_chart(market, plan, adapter, guard=None, progress=None, *, group=None):
     """Worker-only single-code collection; ProviderClient owns bounded retries."""
     if guard: guard()
     frozen = _validate_plan(market, plan)
@@ -541,13 +554,13 @@ def collect_sector_chart(market, plan, adapter, guard=None, progress=None):
                 'coverage': record['coverage'], 'quality': 'complete' if record['complete'] else 'partial',
                 'message': '指定板块K线已从原始SHA缓存复验'}, cached)
     if guard: guard()
-    source_request = _source_request(frozen)
+    source_request = group.receipt(frozen) if group else _source_request(frozen)
     message = source_request['start']+' 至 '+source_request['end']
     if source_request['clipped']:
         message += '；原计划起点'+frozen['start']+'超出来源滚动范围，缺口保持未知'
     if progress: progress('下载板块历史日K', 15, message)
     if callable(getattr(adapter, 'set_chart_request_kind', None)): adapter.set_chart_request_kind('full')
-    payload = adapter.request('/api/a-share-index/prices/historical', {
+    payload = group.fetch(adapter, source_request) if group else adapter.request('/api/a-share-index/prices/historical', {
         'thscode': frozen['topic_code'], 'interval': '1d',
         'start': _midnight(source_request['start']), 'end': _midnight(source_request['end'])+86400000-1})
     if progress: progress('核验板块历史报价', 65, '逐日核验日期、身份、OHLC与留存市场日历')
@@ -593,6 +606,39 @@ def _previous_cache(plan, calendar, *, minimum_day=None, verify_identity=False):
     return None
 
 
+@dataclass
+class _Increment:
+    plan: dict
+    calendar: list
+    exact: tuple | None = None
+    previous: tuple | None = None
+    tail_plan: dict | None = None
+    tail_key: str | None = None
+    tail_cached: tuple | None = None
+
+
+def prepare_increment(market, plan, guard=None):
+    """Check every base and tail before deciding which dates need a request."""
+    if guard: guard()
+    frozen = _validate_plan(market, plan); calendar = market.calendar()
+    exact = _read_cached(frozen, calendar)
+    if exact is not None:
+        return _Increment(frozen, calendar, exact=exact)
+    previous = _previous_cache(frozen, calendar)
+    if previous is None:
+        return _Increment(frozen, calendar)
+    base = previous[0]
+    following = next((day for day in calendar if day > base['as_of']), None)
+    if following is None or following > frozen['as_of']:
+        raise ValueError('板块增量尾部缺少有效交易日窗口')
+    tail_plan = {**frozen, 'start': following,
+                 'request_signature': _signature(frozen['topic_code'], following, frozen['as_of'])}
+    tail_key = _cache_key(frozen)+'-'+following
+    tail_cached = _read_cached(tail_plan, calendar, 'sector-chart-tail', tail_key)
+    return _Increment(frozen, calendar, previous=previous, tail_plan=tail_plan,
+                      tail_key=tail_key, tail_cached=tail_cached)
+
+
 def collect_sector_chart_incremental(market, plan, adapter, guard=None, progress=None):
     """Append only (last verified cache day,T]; retain one full immutable base.
 
@@ -600,9 +646,14 @@ def collect_sector_chart_incremental(market, plan, adapter, guard=None, progress
     artifact. Each leaf remains independently SHA-verifiable in backup's normal
     accepted namespaces; old source gaps are retained rather than re-fetched.
     """
+    return finish_increment(market, prepare_increment(market, plan, guard), adapter, guard, progress)
+
+
+def finish_increment(market, prepared, adapter, guard=None, progress=None, *, group=None):
+    """Publish one verified leaf and one merge receipt even with a shared raw response."""
     if guard: guard()
-    frozen = _validate_plan(market, plan); calendar = market.calendar()
-    exact = _read_cached(frozen, calendar)
+    frozen, calendar = prepared.plan, prepared.calendar
+    exact, previous = prepared.exact, prepared.previous
     if exact is not None:
         record, pointer = exact
         if guard: guard()
@@ -611,30 +662,26 @@ def collect_sector_chart_incremental(market, plan, adapter, guard=None, progress
                 'quality': 'complete' if record['complete'] else 'partial', 'request_kind': 'cache',
                 'reused_rows': len(record['bars']), 'downloaded_rows': 0,
                 'message': '该目标日板块K线已从原始链复验，未新增请求'}, exact)
-    previous = _previous_cache(frozen, calendar)
     if previous is None:
         result = collect_sector_chart(market, frozen, adapter, guard, progress)
         return _Collected({**result, 'request_kind': 'cache' if result['cache_hit'] else 'full',
                 'reused_rows': 0, 'downloaded_rows': 0 if result['cache_hit'] else len(result['record']['bars'])},
                 getattr(result, 'verified', None))
     base, base_pointer = previous
-    following = next((day for day in calendar if day > base['as_of']), None)
-    if following is None or following > frozen['as_of']:
-        raise ValueError('板块增量尾部缺少有效交易日窗口')
-    tail_plan = {**frozen, 'start': following,
-                 'request_signature': _signature(frozen['topic_code'], following, frozen['as_of'])}
-    tail_key = _cache_key(frozen)+'-'+following
-    tail_cached = _read_cached(tail_plan, calendar, 'sector-chart-tail', tail_key)
+    tail_plan, tail_key, tail_cached = prepared.tail_plan, prepared.tail_key, prepared.tail_cached
     tail_cache_hit = tail_cached is not None
     from app.services.market_supplement import SupplementCache
     if tail_cached is None:
         if guard: guard()
-        receipt = _source_request(tail_plan)
+        receipt = _source_request(tail_plan) if group is None else group.receipt(tail_plan)
         if progress: progress('下载板块新增日K', 25, receipt['start']+' 至 '+receipt['end'])
         if callable(getattr(adapter, 'set_chart_request_kind', None)): adapter.set_chart_request_kind('tail')
-        raw = adapter.request('/api/a-share-index/prices/historical', {
-            'thscode': frozen['topic_code'], 'interval': '1d', 'start': _midnight(receipt['start']),
-            'end': _midnight(receipt['end'])+86400000-1})
+        if group is not None:
+            raw = group.fetch(adapter, receipt)
+        else:
+            raw = adapter.request('/api/a-share-index/prices/historical', {
+                'thscode': frozen['topic_code'], 'interval': '1d', 'start': _midnight(receipt['start']),
+                'end': _midnight(receipt['end'])+86400000-1})
         tail = normalize_sector_chart(raw, tail_plan, calendar, receipt)
         if guard: guard()
         cache = SupplementCache(_root())

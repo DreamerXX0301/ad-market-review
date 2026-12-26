@@ -29,6 +29,8 @@ def test_explicit_hosted_mode(monkeypatch):
     ("POST", "/api/v1/sync/tasks"),
     ("POST", "/api/v1/sync/session/acknowledge"),
     ("POST", "/api/v1/sync/session/control"),
+    ("GET", "/api/v1/sync/session/daily-preview"),
+    ("HEAD", "/api/v1/sync/session/daily-preview/"),
     ("POST", "/api/v1/sync/sector-charts"),
     ("POST", "/api/v1/sync/topics"),
     ("POST", "/api/v1/sync/market-supplement"),
@@ -42,11 +44,17 @@ def test_explicit_hosted_mode(monkeypatch):
     ("PUT", "/api/v1/core-observation/sampling/settings"),
     ("POST", "/api/v1/core-observation/sampling/prepare"),
     ("PUT", "/api/v1/intraday-monitor/settings"),
+    ("GET", "/api/v1/market/stock-tape/prepare"),
+    ("POST", "/api/v1/market/stock-tape/prepare"),
+    ("POST", "/api/v1/market/stock-tape/settings"),
+    ("GET", "/api/v1/market/stock-tape/today"),
+    ("POST", "/api/v1/market/stock-tape/today"),
+    *((method, f"/api/v1/market/stock-tape/{name}") for name in ("session", "cache", "studies") for method in ("GET", "POST")),
     *(("POST", f"/api/v1/market/{kind}/jobs") for kind in
-      ("noon", "auction", "intraday", "dragon-tiger", "sector-chart")),
+      ("noon", "auction", "intraday", "dragon-tiger", "sector-chart", "stock-tape")),
     *(("POST", f"/api/v1/tasks/demo/{action}") for action in ("retry", "resume", "pause", "cancel")),
     *(("GET", f"/assets/{name}-Ab-0_X.{ext}") for name in
-      ("Sources", "DeskSources", "DeskProviders", "AIProviderSettings") for ext in ("js", "css")),
+      ("Sources", "DeskSources", "DeskProviders", "AIProviderSettings", "StockPopularity") for ext in ("js", "css")),
 ])
 def test_public_denies_before_dispatch(monkeypatch, method, path):
     monkeypatch.setattr(main.app.state, "hosted", True)

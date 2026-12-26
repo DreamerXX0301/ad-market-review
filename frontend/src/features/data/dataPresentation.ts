@@ -9,6 +9,41 @@ export function dataTaskTitle(task: DataRow) {
   )
     return "新增题材同步";
   const operation = task.parameters?.operation || task.operation;
+  if (task.kind === "source_check" && operation === "company_verification")
+    return (
+      "公司资料核对" +
+      (task.parameters?.instrument_id
+        ? " · " + task.parameters.instrument_id
+        : "")
+    );
+  if (task.kind === "source_check" && operation === "stock_notices")
+    return "个股近期公告";
+  if (task.kind === "source_check" && operation === "stock_study")
+    return "分钟指标预热";
+  if (task.kind === "source_check" && operation === "stock_today")
+    return (
+      "今日分时" +
+      (task.parameters?.instrument_id
+        ? " · " + task.parameters.instrument_id
+        : "")
+    );
+  if (task.kind === "source_check" && operation === "stock_turnover")
+    return "沪深筹码 · 日换手";
+  if (task.kind === "source_check" && operation === "stock_day_turnover")
+    return "沪深换手 · 当日批量核对";
+  if (task.kind === "source_check" && operation === "stock_market_turnover")
+    return "沪深换手 · 批量补缺";
+  if (task.kind === "source_check" && operation === "stock_close_turnover")
+    return "重点股收盘换手";
+  if (task.kind === "source_check" && operation === "stock_focus")
+    return "重点股图表准备";
+  if (task.kind === "source_check" && operation === "stock_tape")
+    return (
+      "个股图表" +
+      (task.parameters?.instrument_id
+        ? " · " + task.parameters.instrument_id
+        : "与公告")
+    );
   if (task.kind === "source_check" && operation === "noon_snapshot")
     return "午评快照采集";
   if (task.kind === "source_check" && operation === "local_coverage_check")
@@ -87,14 +122,27 @@ export function dataNoonTaskControls(task: DataRow) {
  * flag. In particular a time-bounded capture must not offer a dead retry. */
 export function taskCommands(row: DataRow) {
   const op = row.operation || row.parameters?.operation;
-  const noReplay = [
-    "auction_snapshot",
-    "noon_snapshot",
-    "intraday_snapshot",
-    "intraday_monitor",
-    "core_observation_sample",
-    "core_observation_calendar",
-  ].includes(op);
+  const marketRepair =
+    op === "stock_market_turnover" || op === "stock_day_turnover";
+  const scheduledChart =
+    ["stock_turnover", "stock_focus", "stock_close_turnover"].includes(op) &&
+    !!(row.parameters?.chart_slot || row.parameters?.grant?.schedule);
+  const scheduledReview =
+    op === "abnormal_review" &&
+    !!(row.parameters?.scheduled_slot || row.parameters?.scheduled_review);
+  const noReplay =
+    scheduledReview ||
+    [
+      "auction_snapshot",
+      "noon_snapshot",
+      "intraday_snapshot",
+      "intraday_monitor",
+      "stock_today",
+      "stock_notices",
+      "company_verification",
+      "core_observation_sample",
+      "core_observation_calendar",
+    ].includes(op);
   const child = ["strategy_batch_item", "strategy_batch_tracking"].includes(op);
   const local = ["selection", "tracking_review"].includes(row.kind);
   const purge = row.kind === "cleanup" && op === "workspace_purge";
@@ -109,6 +157,8 @@ export function taskCommands(row: DataRow) {
   const mayResume = !local && !noReplay && !maintenance && !child && !purge;
   const canRetry =
     mayResume &&
+    !scheduledChart &&
+    !marketRepair &&
     op !== "strategy_batch" &&
     [
       "initialise",
@@ -121,25 +171,36 @@ export function taskCommands(row: DataRow) {
   return {
     pause: canStop && mayResume,
     cancel: canStop,
-    resume: mayResume,
+    resume: mayResume && !marketRepair,
     retry: canRetry,
-    notice:
-      op === "auction_snapshot"
-        ? "竞价只在原窗口由自动计划按授权重试，不能手动复制或继续。"
-        : op === "intraday_monitor" || op === "intraday_snapshot"
-          ? "盘中每个时段只提交一次，未完成时请等待下一时段。"
-          : op === "core_observation_sample" ||
-              op === "core_observation_calendar"
-            ? "核心采样与日历准备不能手动重跑或继续。"
-            : local
-              ? "本地即时计算请回策略或跟踪页重新运行。"
-              : op === "strategy_batch" || child
-                ? "策略批次请在策略页核对，内部步骤不可单独重试。"
-                : maintenance
-                  ? "请使用离线维护工具核对存储。"
-                  : row.kind === "backtest"
-                    ? "重新回测需在回测页确认新的参数和范围。"
-                    : null,
+    notice: scheduledReview
+      ? "盘后异动按时段核对。需要补缺时，请在异动与监管页手动核对。"
+      : marketRepair
+        ? "已核对的个股会保留。继续补缺或重新查看范围，请到个股图表资料。"
+        : scheduledChart
+          ? "盘后图表按时段核对。需要补缺时，请到个股图表资料查看。"
+          : op === "auction_snapshot"
+            ? "竞价只在原窗口由自动计划按授权重试，不能手动复制或继续。"
+            : op === "intraday_monitor" || op === "intraday_snapshot"
+              ? "盘中每个时段只提交一次，未完成时请等待下一时段。"
+              : op === "company_verification"
+                ? "仅可取消，需要时回到个股资料核对缺项。"
+                : op === "stock_notices"
+                  ? "近期公告仅可取消，可回个股资料手动加载近 90 日公告。"
+                  : op === "stock_today"
+                    ? "今日分时仅支持取消。请在个股图表中重新查看当前分钟。"
+                    : op === "core_observation_sample" ||
+                        op === "core_observation_calendar"
+                      ? "核心采样与日历准备不能手动重跑或继续。"
+                      : local
+                        ? "本地即时计算请回策略或跟踪页重新运行。"
+                        : op === "strategy_batch" || child
+                          ? "策略批次请在策略页核对，内部步骤不可单独重试。"
+                          : maintenance
+                            ? "请使用离线维护工具核对存储。"
+                            : row.kind === "backtest"
+                              ? "重新回测需在回测页确认新的参数和范围。"
+                              : null,
   };
 }
 

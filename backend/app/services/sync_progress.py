@@ -16,6 +16,7 @@ STOPPED = {'failed', 'cancelled', 'paused'}
 LINK_STAGES = ('followup_queued', 'line_alert_check_queued', 'automatic_price_alert_check_queued', 'listing_status_check_queued', 'increment_retry_queued')
 LOCK_VERSION = 'increment-workbench-lock-v1'
 LOCK_SETTING = 'increment-workbench-session'
+BACKGROUND_HEAD = 'recent-background-close-v1'
 _history_cache = {}
 
 
@@ -149,6 +150,8 @@ def bind_session(connection, root, *, attempt_task_id=None):
     from app.services.task_service import append_event
     saved = lock_record(connection)
     if saved and saved['root_task_id'] != root['job_id']:
+        if saved.get('background'):
+            require_unlocked(connection)
         raise HTTPException(409, {'message': '已有盘后增量尚待确认，请先查看进度和结果', 'increment_session': saved})
     if saved:
         return saved
@@ -156,16 +159,25 @@ def bind_session(connection, root, *, attempt_task_id=None):
              'created_at_ms': now_ms(), 'root_created_at_ms': root['created_at_ms'],
              'epoch': new_id('increment_session'),
              **({'attempt_task_id': attempt_task_id} if attempt_task_id and attempt_task_id != root['job_id'] else {})}
+    params = json.loads(root['parameters_json'])
+    if params.get('interaction') == 'background-v1':
+        value['background'] = True
+        connection.execute('INSERT INTO platform_setting(key,value_json,updated_at_ms) VALUES(?,?,?) '
+                           'ON CONFLICT(key) DO UPDATE SET value_json=excluded.value_json,updated_at_ms=excluded.updated_at_ms',
+                           (BACKGROUND_HEAD, dumps({'id': root['job_id'], 'day': params['sync_completion_date']}), now_ms()))
     connection.execute('INSERT INTO platform_setting(key,value_json,updated_at_ms) VALUES(?,?,?) '
                        'ON CONFLICT(key) DO UPDATE SET value_json=excluded.value_json,updated_at_ms=excluded.updated_at_ms',
                        (LOCK_SETTING, dumps(value), now_ms()))
-    append_event(connection, root['job_id'], 'increment_session_opened', '本次盘后增量锁定工作台，完整结果确认后解锁',
+    append_event(connection, root['job_id'], 'increment_session_opened',
+                 '盘后更新在后台运行，继续使用已发布的数据' if value.get('background') else '本次盘后增量锁定工作台，完整结果确认后解锁',
                  details={'epoch': value['epoch'], 'attempt_task_id': value.get('attempt_task_id')})
     return value
 
 
 def require_unlocked(connection):
     saved = lock_record(connection)
+    if saved and saved.get('background'):
+        raise HTTPException(409, {'code': 'post_close_busy', 'message': '盘后更新正在后台运行，请稍后再提交冲突的任务'})
     if saved:
         raise HTTPException(409, {'message': '盘后增量期间工作台已锁定，请先查看进度并确认完整结果', 'increment_session': saved})
 
@@ -241,7 +253,7 @@ def _chain_state(connection, root):
     items, waiting, problems = _chain(connection, root)
     saved = lock_record(connection)
     current = saved if saved and saved['root_task_id'] == root['job_id'] else None
-    previous = connection.execute("SELECT details_json FROM job_event WHERE job_id=? AND stage='increment_session_acknowledged' ORDER BY seq DESC LIMIT 1", (root['job_id'],)).fetchone() if current is None else None
+    previous = connection.execute("SELECT details_json FROM job_event WHERE job_id=? AND stage IN ('increment_session_acknowledged','post_close_settled') ORDER BY seq DESC LIMIT 1", (root['job_id'],)).fetchone() if current is None else None
     attempt_id = (current or (json.loads(previous[0]) if previous else {})).get('attempt_task_id')
     effective = items; attempt = None
     if attempt_id and attempt_id != root['job_id']:
@@ -307,11 +319,13 @@ def _history(connection, root):
     return result
 
 
-def session(*, task_id=None, request_key=None):
+def session(*, task_id=None, request_key=None, include_daily=False):
     if not task_id and not request_key:
         with connect() as connection:
             saved = lock_record(connection)
-        active = session(task_id=saved['root_task_id']) if saved else None
+        if saved and saved.get('background'):
+            return {'active': None}
+        active = session(task_id=saved['root_task_id'], include_daily=include_daily) if saved else None
         return {'active': active if active and active['locked'] else None}
     with connect() as connection:
         connection.execute('BEGIN')
@@ -326,7 +340,11 @@ def session(*, task_id=None, request_key=None):
         workspace = summary(connection, root, items)
         saved = lock_record(connection)
         current = saved if saved and saved['root_task_id'] == root['job_id'] else None
-        ack_row = connection.execute("SELECT details_json FROM job_event WHERE job_id=? AND stage='increment_session_acknowledged' ORDER BY seq DESC LIMIT 1", (root['job_id'],)).fetchone()
+        daily_publication = None
+        if include_daily and current and not current.get('attempt_task_id'):
+            from .increment_daily_preview import header
+            daily_publication = header(connection, root)
+        ack_row = connection.execute("SELECT details_json FROM job_event WHERE job_id=? AND stage IN ('increment_session_acknowledged','post_close_settled') ORDER BY seq DESC LIMIT 1", (root['job_id'],)).fetchone()
         acknowledged = ack_row is not None
         scope = current or (json.loads(ack_row[0]) if ack_row else {})
         source_wait = any(item['status'] == 'queued' and item['stage'] == SOURCE_RETRY_WAIT
@@ -349,15 +367,19 @@ def session(*, task_id=None, request_key=None):
                             reason=None)
         else:
             estimate['reason'] = '本次耗时已超过历史参考区间，剩余时间暂无法估计'
+    background = json.loads(root['parameters_json']).get('interaction') == 'background-v1'
     return {'root_task_id': root['job_id'], 'request_key': root['request_key'], 'status': status,
-            'locked': current is not None, 'session_epoch': current.get('epoch') if current else None,
+            **({'background': True} if background else {}),
+            **({'daily_publication': daily_publication} if include_daily else {}),
+            'locked': current is not None and not current.get('background'), 'session_epoch': current.get('epoch') if current else None,
             'attempt_task_id': scope.get('attempt_task_id'),
-            'acknowledged': acknowledged and current is None, 'draining_task_ids': draining,
-            'can_acknowledge': done, 'created_at_ms': started, 'root_created_at_ms': root['created_at_ms'], 'observed_at_ms': observed,
+            'acknowledged': not background and acknowledged and current is None, 'draining_task_ids': draining,
+            'can_acknowledge': done and not background, 'created_at_ms': started, 'root_created_at_ms': root['created_at_ms'], 'observed_at_ms': observed,
             'finished_at_ms': finished if done else None, 'elapsed_ms': elapsed,
             'tasks': items, 'workspace': workspace, 'waiting_followup': bool(waiting), 'issues': problems, 'estimate': estimate,
             'message': '本次任务链记录尚未核验完整，请核查服务端任务存档' if status == 'unknown' else
                        '正在等待工作进程安全停止，已发布数据保留' if draining else
+                       '后台更新已收尾，详情可在任务记录中查看' if done and background else
                        '本次数据链已结束，请确认结果后继续操作' if done else
                        '等待行情源恢复，到期后由工作进程继续本次任务' if source_wait else
                        workspace['message'] if workspace['state'] == 'running' else
@@ -365,7 +387,16 @@ def session(*, task_id=None, request_key=None):
                        '本次增量数据链正在运行'}
 
 
-def acknowledge(*, request_key, task_id=None, epoch=None):
+def settle_background():
+    """Worker only, after dispatch or recovery under the exclusive worker lock."""
+    with connect() as db:
+        saved = lock_record(db)
+    if saved and saved.get('background'):
+        return acknowledge(request_key=saved['request_key'], task_id=saved['root_task_id'],
+                           epoch=saved['epoch'], worker=True)
+
+
+def acknowledge(*, request_key, task_id=None, epoch=None, worker=False):
     """Recheck the same root and complete chain atomically before unlocking."""
     from app.services.task_service import append_event
     if not isinstance(request_key, str) or not 1 <= len(request_key) <= 200:
@@ -374,6 +405,10 @@ def acknowledge(*, request_key, task_id=None, epoch=None):
         connection.execute('BEGIN IMMEDIATE')
         saved = lock_record(connection)
         root = connection.execute("SELECT * FROM job WHERE request_key=? AND kind='increment'", (request_key,)).fetchone()
+        if worker and (not saved or not saved.get('background') or saved['epoch'] != epoch):
+            return
+        if saved and saved.get('background') and not worker:
+            raise HTTPException(409, '后台更新由工作进程核验收尾，无需手动确认')
         if saved and (saved['request_key'] != request_key or task_id and saved['root_task_id'] != task_id or epoch and saved['epoch'] != epoch):
             raise HTTPException(409, {'message': '增量会话已变化，请读取当前任务后再确认', 'increment_session': saved})
         if root is None:
@@ -388,16 +423,19 @@ def acknowledge(*, request_key, task_id=None, epoch=None):
         if task_id and root['job_id'] != task_id:
             raise HTTPException(409, '任务标识与请求不一致')
         items, waiting, problems, status, done, draining = _chain_state(connection, root)
+        if not done and worker:
+            return
         if not done:
             raise HTTPException(409, '整条增量数据链尚未安全结束，暂不能确认解锁')
         if saved:
             scope_id = saved.get('attempt_task_id') or root['job_id']
             scope_row = connection.execute('SELECT * FROM job WHERE job_id=?', (scope_id,)).fetchone()
             if status in ('failed', 'paused', 'cancelled', 'blocked') and not chain_stop_action(connection, scope_row):
-                append_event(connection, root['job_id'], 'increment_chain_stop_requested', '用户已确认未完整结果，未执行的后续阶段须手动处理',
-                             details={'action': 'pause' if status == 'paused' else 'cancel', 'reason': 'acknowledged_incomplete_result',
+                append_event(connection, root['job_id'], 'increment_chain_stop_requested', '后台更新未完整结束，剩余阶段须手动处理' if worker else '用户已确认未完整结果，未执行的后续阶段须手动处理',
+                             details={'action': 'pause' if status == 'paused' else 'cancel', 'reason': 'background_incomplete' if worker else 'acknowledged_incomplete_result',
                                       'scope_task_id': saved.get('attempt_task_id') or root['job_id']})
-            append_event(connection, root['job_id'], 'increment_session_acknowledged', '用户已确认本次完整结果，工作台解锁',
+            append_event(connection, root['job_id'], 'post_close_settled' if worker else 'increment_session_acknowledged',
+                         '后台更新已完成收尾，释放同类任务占用' if worker else '用户已确认本次完整结果，工作台解锁',
                          details={'epoch': saved['epoch'], 'status': status, 'task_ids': [item['job_id'] for item in items],
                                   'attempt_task_id': saved.get('attempt_task_id'), 'created_at_ms': saved['created_at_ms']})
             connection.execute('DELETE FROM platform_setting WHERE key=?', (LOCK_SETTING,))

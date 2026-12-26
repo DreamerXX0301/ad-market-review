@@ -152,6 +152,26 @@ const scene = (tool, model = sync) =>
   render(DeskSync, { tool, model, open: fail, selectJob: fail });
 assert.match(scene("init"), /主行情已发布范围/);
 assert.match(scene("delta"), /旧任务沿用原范围/);
+const withBatch = (tool, counts = {}) =>
+  scene(tool, {
+    ...sync,
+    data: {
+      ...sync.data,
+      sector_charts: {
+        batch_enabled: { initial: false, increment: true },
+        ...counts,
+      },
+    },
+  });
+for (const tool of ["init", "delta", "extra"]) {
+  assert.doesNotMatch(scene(tool), /批量统计/);
+  assert.match(withBatch(tool), /首次未开启，增量已开启。该观察日暂无批量统计/);
+  assert.match(withBatch(tool, { grouped_request_count: 0 }), /未使用批量请求/);
+  assert.match(
+    withBatch(tool, { grouped_request_count: 2, grouped_code_count: 18 }),
+    /2 次批量请求，涉及 18 个板块/,
+  );
+}
 assert.doesNotMatch(
   scene("delta", {
     ...sync,

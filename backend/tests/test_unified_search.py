@@ -172,11 +172,38 @@ def test_short_typo_not_widened_and_multisyllable_place_names(local):
 
 
 def test_matching_cache_is_bounded_and_results_are_not_shared(local):
-    from app.services.search_matching import phonetic_keys
-    assert phonetic_keys.cache_info().maxsize == 20000
+    from app.services.search_matching import _phonetic_key
+    assert _phonetic_key.cache_info().maxsize == 20000
     rows = unified_search.search('zwcm')['items']
     rows[0]['name'] = 'caller mutation'
     assert unified_search.search('zwcm')['items'][0]['name'] == '中文传媒'
+
+
+def test_spelling_and_initials_share_one_budget_and_are_computed_on_demand(local, monkeypatch):
+    from app.services import search_matching as match
+    calls = []
+    convert = match.lazy_pinyin
+
+    def observe(name, *, style):
+        calls.append((name, style))
+        return convert(name, style=style)
+
+    monkeypatch.setattr(match, 'lazy_pinyin', observe)
+    match._phonetic_key.cache_clear()
+    try:
+        unified_search.search('600373')
+        unified_search.search('z')
+        assert not calls
+        assert unified_search.search('中文传煤')['items'][0]['match_type'] == 'homophone'
+        assert calls and all(style == match.Style.NORMAL for _, style in calls)
+        calls.clear()
+        assert unified_search.search('zwcm')['items'][0]['name'] == '中文传媒'
+        assert calls and all(style == match.Style.FIRST_LETTER for _, style in calls)
+        calls.clear()
+        assert match.phonetic_keys('中文传媒') == ('zhongwenchuanmei', 'zwcm')
+        assert not calls
+    finally:
+        match._phonetic_key.cache_clear()
 
 
 @pytest.mark.parametrize('query,symbol,kind,match_type', [

@@ -6,6 +6,12 @@ import { finite, type Scene, type Subplot } from "./studioGeometry";
 /** Use the BOLL window actually returned to the browser. The oscillator
  * warm-up counter can include earlier closes that are absent from this chart. */
 export function paneIndicatorGap(scene: Scene, bar: Row, pane: Subplot) {
+  if (
+    (bar.noon_provisional || bar.intraday_provisional) &&
+    (pane === "boll" || pane === "kdj" || pane === "macd")
+  ) {
+    return { label: "快照", reason: "正式行情截至 " + scene.data.as_of };
+  }
   if (pane === "boll") {
     const point = scene.boll.get(bar.date);
     if (!point || [point.upper, point.middle, point.lower].every(finite))

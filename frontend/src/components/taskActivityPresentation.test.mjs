@@ -17,6 +17,9 @@ for (const progress of [null, undefined, "20", NaN, Infinity, -1, 101]) assert.e
 assert.equal(view({ status: "running", progress: 33, title: "板块策略筛选", strategy_name: "周线金叉" }).title, "板块策略筛选 · 周线金叉");
 assert.equal(view({ status: "running", stage: "核验个股条件", actual_completed_batches: 0, actual_total_batches: 5574 }).countLabel, "0 / 5574");
 assert.equal(view({ status: "running", stage: "evaluating" }).stage, "核验策略条件");
+assert.equal(view({ status: "running", phase: "starting" }).stage, "准备任务数据");
+assert.equal(view({ status: "running", phase: "stock-focus-v1:600410.SH" }).stage, "等待服务端回报阶段");
+assert.equal(view({ status: "running", phase: "constructor" }).stage, "等待服务端回报阶段");
 for (const status of ["succeeded", "no_change", "partial"]) assert.equal(view({ status }).progress, 100);
 assert.equal(view({ status: "failed", progress: 33 }).progress, 33);
 assert.equal(view({ status: "failed" }).tone, "danger");

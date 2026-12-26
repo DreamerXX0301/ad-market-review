@@ -82,6 +82,38 @@ def sample(env, when, monkeypatch, prices):
     monkeypatch.setattr(env.source, 'request', default)
 
 
+def test_collect_is_additive_atomic_and_does_not_grant_sampling(manual_env, monkeypatch):
+    env = manual_env
+    path = '/manual-pool/collect'
+    group = add_group(env, '原有观察', 0)['groups'][0]['id']
+    before = add_stock(env, A_STOCK, [group], 1)
+    request = {'instrument_ids': [A_STOCK, B_STOCK], 'group_id': None, 'new_group': '新方向', 'revision': 2}
+    for extra, status in [
+        ({'revision': 0}, 409), ({'revision': True}, 422), ({'instrument_ids': [A_STOCK, A_STOCK]}, 422),
+        ({'instrument_ids': [B_STOCK, '999999.SH']}, 422), ({'instrument_ids': []}, 422),
+        ({'new_group': '原有观察'}, 409), ({'new_group': ' '}, 422), ({'group_id': group}, 422),
+        ({'new_group': None, 'group_id': 'missing'}, 422), ({'automatic': True}, 422),
+    ]:
+        call(env, 'POST', path, json={**request, **extra}, expect=status)
+    with monkeypatch.context() as limits:
+        limits.setattr(manual, 'CAPACITY', 2)
+        call(env, 'POST', path, json={**request, 'instrument_ids': [B_STOCK, C_STOCK]}, expect=409)
+    original = call(env, 'GET', '/manual-pool')
+    assert all(original[key] == before[key] for key in ('revision', 'groups', 'items'))
+    added = call(env, 'POST', path, json=request)
+    new_group = added['groups'][-1]['id']
+    assert added['revision'] == 3
+    assert [i['instrument_id'] for i in added['items']] == [A_STOCK, B_STOCK]
+    assert [i['group_ids'] for i in added['items']] == [[group, new_group], [new_group]]
+    call(env, 'POST', path, json=request, expect=409)
+    repeat = dict(request, revision=3, group_id=new_group, new_group=None)
+    assert call(env, 'POST', path, json=repeat)['revision'] == 3
+    more = call(env, 'POST', path, json=dict(repeat, group_id=None, instrument_ids=[A_STOCK, C_STOCK]))
+    assert more['items'][0] == added['items'][0] and more['items'][2]['group_ids'] == []
+    state = call(env, 'GET', '/manual-settings')
+    assert not state['auction_enabled'] and not state['sampling_enabled']
+
+
 def test_frozen_groups_order_ties_missing_and_official_close(manual_env, monkeypatch):
     env = manual_env
     config = call(env, 'GET', '/manual-settings')

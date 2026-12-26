@@ -4,6 +4,8 @@
 
 根路径 `/api/v1`。成功直接返回业务对象；列表通常为 `{items,total}`，错误为 HTTP 4xx/5xx 与 `{detail}`。数值未知为 null，条件为 true/false/null；百分比 `3.2` 表示 `3.2%`。所有 GET 只读本地已发布数据，不触发来源取数。工作区写接口见 [Workspace API](workspace-api.md)。
 
+本机的 [个股热榜](stock-popularity.md) 用 `GET /market/stock-popularity` 读取指定自然日已留档的榜单，用 `POST /market/stock-popularity/jobs` 提交当天的手动采集，用 `PUT /market/stock-popularity/plan` 独立控制每天 24 档的整点计划。周末、节假日和日历未知时也按北京时间整点采集。零点档从 00:01 开始自动采集，留出一分钟换日。收盘行情和异动仍按已发布交易日截止。
+
 ## 日期、身份与覆盖
 
 `GET /data/status` 的 `summary` 与 `/bootstrap` 的 `data_summary` 保留 `storage_bytes`，含义为本实例 `published` 中已计量普通文件的逻辑字节，新增 `storage_accounting` 明细。`scope=active_published_root`；`logical_bytes/allocated_bytes/file_count/complete` 与六个 `categories`（`current_market/old_market/shared_market/supplement/backtests/metadata_other`）使用同一遍只读文件遍历，分类逻辑字节与文件数严格加总，`storage_bytes=logical_bytes`。当前行情按本实例SQLite主行情head识别，其他已有行情代际单列，旧代际不表示可删除。`shared_market` 单独计量 `market-objects` 的跨版本共享对象，一个对象只按文件计量一次；代际自身的清单与独有文件仍计入 current/old。前端兼容旧API的五类构成，但不能遗漏共享对象后声称总量完整。统计排除staging、符号链接及特殊文件；扫描失败时 `complete=false`，数值只是已计量小计。`allocated_bytes` 为可取得的每文件 `st_blocks*512` 之和，未知为null，不去重硬链接或共享块，不等于独占占用或可释放空间。界面默认十进制GB，详情列GiB与字节；业务库、raw、work、其他运行版本及备份不在此统计内。页面读取不递归统计其他实例或备份，不进行内容SHA重算或清理。
@@ -65,7 +67,7 @@
 
 统一检索支持名称/代码、全拼、拼音首字母及有界轻度错字建议。去空格后 query 最多 100 字，原始最多 512 字；按准确、前缀、包含、拼音/首字母、同音、近似名称排序，同层按类型平衡截取。名称和代码支持Unicode NFKC归一化；拼音不区分大小写，可含空格/分词连接符。拼音/首字母至少2字母；中文同音/错字至少3汉字，拼音错字至少5字母；近似仅允许一处插入、删除、替换或相邻交换，不模糊猜短首字母，不对数字代码纠错。
 
-返回 `items/total/matched_by_kind/scope/current_catalog/historical_membership`。股票/指数有 `instrument_id/kind/target_type`；板块另有 `topic_code/topic_id/sector_kind`，`target_type=sector`。各行附`match_type/match_label/is_suggestion`，同音或错字结果必须标示“可能想找”，保留原名称、代码、类型，由用户明确选择；不自动修改查询、标的身份或输入框。空白不读目录；搜索不读行情面板、不联网。只缓存至多20000个不可变名称的拼音变换，每次重新取当前证券及已核验板块目录；更名、删除、目录冲突立即影响结果。当前目录只说明身份，不证明历史目录或成员。个股/研究专用`/instruments`入口与类型范围保持原契约。
+返回 `items/total/matched_by_kind/scope/current_catalog/historical_membership`。股票/指数有 `instrument_id/kind/target_type`；板块另有 `topic_code/topic_id/sector_kind`，`target_type=sector`。各行附`match_type/match_label/is_suggestion`，同音或错字结果必须标示“可能想找”，保留原名称、代码、类型，由用户明确选择；不自动修改查询、标的身份或输入框。空白不读目录；搜索不读行情面板、不联网。中文同音匹配只生成全拼，首字母按需计算。全拼和首字母共用至多20000条不可变名称变换的缓存，每次重新取当前证券及已核验板块目录；更名、删除、目录冲突立即影响结果。当前目录只说明身份，不证明历史目录或成员。个股/研究专用`/instruments`入口与类型范围保持原契约。
 
 总览指数的自身涨跌幅与 `amount_change` 分开：金额差按 T 与前一精确市场交易日金额（元）相减；缺前期或非法金额为 null。沪深总成交额不能将四个指数相加得到。
 
@@ -134,9 +136,19 @@
 
 `abnormal` 当前接入供应商的严重异动与重点监控 `state=current` 名单。首次主行情同步按每页30条读取完整分页，并分别保留名单 `abnormal_observed_date/abnormal_fetched_at`；后续题材库重发只复用已留存名单，必须保留原观察日与获取时间，缺失仍为未知，不得改成题材任务本次 `collected_at`。板块K线及盘面补充完成不代表另行取得监管历史全集或官方函件。
 
-`GET /market/abnormal?date=&monitor_scope=historical|latest` 默认 `historical`，保持指定日精确匹配。`latest` 只从已登记且通过SHA核验的发布存档，按名单观察日、名单获取时间选择最新可读名单；不会联网或创建任务，不按较晚题材重发时间更新名单时点。页面默认显示明确标注的最新已留存名单，可切换指定日历史，不修改盘面共享日期。返回 `monitor_scope/requested_date/monitor_observed_date/monitor_fetched_at/quote_as_of`，名单日期与报价日期分开；例如周六24日首次采集、行情截至周五23日时，最新名单可为24日，股票报价与打开K线仍截至23日，23日历史名单仍未知。latest的顶层 `date` 为报价日，`requested_date` 保留原盘面选择日；其 `data_coverage` 可列非交易日观察日期，不冒称交易日历史档案。无合法观察日期的名单不可用，已核验空名单才返回已知空；损坏存档跳过并提示，降级旧档须披露旧观察日。其他分支不接受latest范围。
+`GET /market/abnormal?date=&monitor_scope=historical|latest` 默认 `historical`，保持指定日精确匹配。`latest` 只从已登记且通过SHA核验的发布存档，按名单观察日、名单获取时间选择最新可读名单；不会联网或创建任务，不按较晚题材重发时间更新名单时点。新版默认指定日，旧版默认显示明确标注的最新已留存名单，可切换指定日历史，不修改盘面共享日期。返回 `monitor_scope/requested_date/monitor_observed_date/monitor_fetched_at/quote_as_of`，名单日期与报价日期分开；例如周六24日首次采集、行情截至周五23日时，最新名单可为24日，股票报价与打开K线仍截至23日，23日历史名单仍未知。latest的顶层 `date` 为报价日，`requested_date` 保留原盘面选择日；其 `data_coverage` 可列非交易日观察日期，不冒称交易日历史档案。无合法观察日期的名单不可用，已核验空名单才返回已知空；损坏存档跳过并提示，降级旧档须披露旧观察日。其他分支不接受latest范围。
 
 名单记录标识 `evidence_type=provider_monitor`、`official_document=null`。供应商记录的起止区间不等于交易所正式监管起止或解除证明；无匹配观察日保持“未留存/未知”，不表示没有发生监管。正式监管结束日没有权威材料时保持未知，不由来源标签、停复牌日期或预计期限补齐。
+
+异动页另返回 `abnormal_review`，与分页的供应商名单分开。按报价日向前至多30个市场交易日读取 `recent`（交易公开信息，按证券、交易日、规则去重）、`coverage`（各来源已核验交易日和缺口）、`rolling`（指定日未重置的向上偏离参考）、`job`、`can_collect` 和 `revision`。未留存名单不影响独立的交易公开信息。`job` 可含 `finished_at_ms` 和 `scheduled_slot`，手动任务无档位，盘后自动任务为分批时间或 `fixed`。名单行 `risk_marker` 只来自当次来源简称。仅严重异动且同证券、区间起日前一交易日有明确公开规则时，提供 `trigger_rules/trigger_direction/trigger_date/trigger_label/trigger_match`。规则含 `source/source_type/trigger_date/rule/window/direction/threshold_pct/label`，同日可有多条，方向不明时保留 unknown。匹配截止名单观察日和报价日较早者，不根据 ST、单日涨跌或测算推断原因，供应商原始证据不变。
+
+`POST /market/abnormal/jobs` 仅本机手动提交 `date, request_key`，唯一 worker 按冻结的主行情代际和交易日读取行情、核对上交所交易公开信息与缺少的对应指数，使用已有龙虎榜公开原因并补充独立的东方财富公开披露。北交所双向原因最多核对8条同日巨潮公告，日期、证券、方向和数值一致才补充 `measured_pct/document_url`。正文不进 API，公告不会改变供应商名单的 `official_document`。GET、翻页、自动预读只读。部分来源失败保留已核验结果，缺口逐项标出。滚动测算仅按截至报价日的不复权收盘价与同期基准，已披露事件与测算始终分列。详细口径见[收盘测算](../docs/盘面使用与数据核验.md#收盘测算)。
+
+`abnormal_review.rolling.items[]` 的向上偏离差按 `threshold_pct − deviation_pct` 展示，单位为百分点。已有的 `gap_pp` 只表示当日涨幅差，等于 `(reference_price − close) ÷ prev_close × 100`，单位同为百分点。参考价已向上取到分。两个差额均使用展示取整前的数值，字段缺失时不互相替代。接口字段、留存格式与按 `gap_pp` 排序的规则不变。
+
+每个 `recent[]` 的 `monitor_window` 独立于触发原因。仅读取截至报价日的同日留存及已核验晚间名单，按证券和监控起日前一交易日匹配严重异动，优先最近的匹配观察。可核验时含 `source=fuyao, observed_date, start_date, end_date, state`。在开始前、区间内、止日、止日之后分别为 `pending, active, last_day, ended`。没有依据、同日区间或方向冲突返回 `state=unknown` 和 `reason`。不推算官方解除日期。已结束的排后，在止日的次月对应日之后退出列表，短月取月末。`expired_count` 只统计当前 30 交易日窗口内因此移出的披露。原始事件继续用于名单匹配和收盘测算的重算提醒，旧日期按其当时信息独立判断。
+
+已开启的本机盘后计划通过[自动任务](automatic-review-tasks.md#盘后异动提醒)在 worker 内登记核对，复用手动采集和读取逻辑。`GET /tasks/activity` 中 `read_revisions.domains.abnormal_review` 变化通知异动页刷新并失效对应预读。手动提交不能指定自动授权字段。
 
 `sectors` 行包含 `quote_available/quote_source/quote_basis/members_available`。`quote_basis` 为 `provider_index` 或 `archived_member_sample`；没有成员时成员数、涨跌停家数为 null，但真实指数行情继续显示。顶层 `quote_coverage` 与 `membership_coverage` 分别返回，当前目录数量不称历史目录完整。
 
@@ -169,6 +181,8 @@
 成员、个股摘要与涨幅榜的年内已确认次数下界，包含逐股同日原始收盘核验通过的 reference 历史池、年度池及公开补充池正例，跨源按日期去重，仅计观察日之前本年事件。补充正例不能把来源池缺席变为否定证据，也不能将不完整年度总数变成精确次数。
 
 `sentiment.market/short_term` 含状态、范围、指标、样本与缺口。`sample_count` 为有效可比数，`observed_count` 为观察候选数，`unknown_count` 为差额；收益样本覆盖不等于来源全集完整。晋级率证据不全时为 null，已知价格反馈不冒充接力晋级结论。
+
+日线 `sentiment.market` 及 AI 的 `market_distribution` 提供 `up_count`、`down_count` 和 `flat_count`。按当日唯一证券、有成交、前收可比且公司行动覆盖已核实的沪深京报价，以原始涨幅大于、小于、等于零分类。三项之和为 `sample_count`，加 `unknown_count` 后为 `observed_count`。可比样本为空时三项均为 null。旧留存缺字段时保留未知，不从显示百分比倒推。
 
 ### 情绪三轴上下文
 
@@ -243,6 +257,13 @@ match接受latest、earliest、any。any仅投影整体result=true时已冻结�
 
 `GET /instruments/{id}/chart?period=D|W|M&as_of=&price_basis=none|forward&indicator_continuity=quotes|market_sessions`。
 
+普通个股、指数及已有缓存的 `/market/sector-chart` 可返回只读的 `ma_zones`。行式和两种列式传输保留相同结果。旧响应可缺省，冻结报告、策略、回测、自动提醒和盘中监控均不依赖此字段。
+
+- `algorithm=ma-cross-zones-v1` 绑定 `instrument_id/snapshot_id/period/as_of/price_basis`。最近 `lookback=250` 根内的确认记录另取最多30根预热，不改变原 `bars` 和指标显示参数。`window_start` 是确认窗口起点，`reference_date` 是最近可核验完整柱，`observed_bars` 为当前有界连续段长度。日线严格按市场交易日，周月使用已收完且报价覆盖完整的聚合柱。形成中末周或末月不参与。`state=unknown` 附 `reason`，历史完整段可以保留，不能沿用更早的活动价带。前复权要求观察日锚点吻合。个股未复权公司行动柱、未知覆盖、无效量或缺报价会中断。
+- `pending[]` 仅表示两对有序交叉尚未收口。`zones[]` 按确认时间升序，`kind=support|resistance`，`crosses[]` 包含 `fast/slow/date/price/fraction`，其中 `fraction` 是自前一柱到确认柱的插值比例，范围为 `[0,1]`。相邻两根均线差插值得到价格，`date` 为后一根收盘日。`low/high/span/confirmed_on` 为三交点边界、首尾间隔和可用日。`end_date` 含末次可观察柱，`status=active|broken|expired|superseded|interrupted|invalid` 依次表示有效、收盘越界、满20期、同向新带接替、证据中断、确认时已越界。确认日不计自身首触。
+- `touch_count/first_touch/last_touch` 保留次数、首次和有重复时的末次触及。触及含 `date/volume/state`，`recovered|pierced_recovered|inside|broken` 按方向区分收回或回落、穿过远端后收回、收在带内、收盘越界。价托的 `rebound` 另记缩量首踩收回后3期内首次放量收过首踩最高价的日期和量能。各时点 `volume` 含 `ratio/state/mean_start/mean_end/reason`，沿用前20期均量及0.8、1.5倍阈值，量能未知时不推断放缩量。
+- `spiders[]` 为独立金蜘蛛形态，返回相同交点证据和 `spread/body_pct/long_body`（三线最大间距、相对开盘涨跌百分比、阳线实体是否至少4%）。价带从首触、金蜘蛛从确认收盘起计算 `follow_up`，未触带为空。`state=complete|pending|interrupted`、`observed/through` 记录随后5根可比完整柱的进度。仅完整时给出 `change_pct` 收盘涨跌百分比，价带同时给出 `held`（此后5次收盘均未越过原远端），金蜘蛛的 `held` 为空。未满5期两值均为空。该统计不模拟订单、费用或持仓收益。详见[均线价托与价压](../docs/自动支撑压力线.md#均线价托与价压)。
+
 - 返回 `instrument/period/as_of/bars/snapshot_id/quality/warnings`、价格/量额单位、实际与请求价格口径、`adjustment/indicator_gaps/quote_gaps/waves` 及涨跌停事件覆盖。
 - `price_volume_levels` 为普通个股、指数和已留存板块图表的量价参考，算法为 `structure-volume-levels-v1`。绑定同份图表的证券、行情代际、观察日、周期及实际价格口径，含 `reference_date/reference_price/support/resistance/stop/breakout/volume/atr/signal`。只用最近120根内连续可比的完整柱和左右各2根确认的拐点。参考止损基准取尚有效支撑与近5周期仍守住的原突破位中较高者，下留0.5倍ATR14；待突破参考在确认压力上方留0.2倍ATR14。最近突破的压力及缓冲按突破前一完整周期冻结，不能用当日形成的拐点反推当日突破。价位附形成日、确认日、基准价及波动缓冲，突破/回踩证据单列 `recent_breakout`。量能为本完整周期相对其此前20周期均量，本周期不进入均值；达到1.5倍标放量，不高于0.8倍标缩量，其他为正常。缺量、非正量或跨公司行动不可比时量能保持未知，仍可独立展示有效价格结构。
 - 普通个股日K的 `price_volume_levels.short_term` 为独立短线投影，`algorithm=short-week-risk-levels-v1/profile=short_week_v1/max_risk_pct=5`，外层历史结构算法和字段保持兼容。复用同份证券、代际、观察日、实际价格口径与可比完整报价；ATR14/量能预热不缩短，结构候选仅形成于最近20根完整日K，确认仍左右各2根。用于原短线计算及提醒的`support`距参考收盘超过短线距离上限时仍为null，`support_reason`保留近端规则原因，不改变旧冻结基准或信号。新增独立观察字段`display_support/display_scope/display_distance_state`：`display_support`使用同份严格连续可比报价，优先保留近20日已确认且仍有效的真实支撑（不按5%风险距离隐藏），没有时在同一最多120根区间寻找有效历史支撑；`display_scope=recent_20|historical_120`明确范围，`display_distance_state=far|within_risk_distance`只标记相对风险距离，不推断有效性。无真实候选则`display_support=null`。这些观察字段不参与风险线、支撑触发或事件判定。UI显示真实价格、距参考收盘距离与形成/确认日期，较远标注“距离较远，不能替代短线风险线”，历史候选标注“历史结构支撑（120根）”；支撑类提醒仍以设置中已保存近端基准为准。前端核验观察支撑的同图身份、已知日期、正价格、支撑类型及范围，不能以无效观察字段回退另一个价位。`stop.source=short_risk_boundary`独立计算为近端有效结构基准减0.25ATR、参考收盘减1ATR、参考收盘乘(1-max_risk_pct/100)中最高有效价；缺ATR/完整报价保留unknown。此日期为收盘公式基准，不能冒称确认拐点。风险距离及ATR系数为未经最优性回测的观察参数，非个人成本止损或保证成交损失。UI个股日K默认一周短线，可切历史结构；新增图层默认隐藏且模式切换清空本组可见状态，不改手工线、波段或其他偏好。图表短线参考是静态重算，自动提醒规则可逐股另配上限并保存只上移的监控基准，实际监控价位在提醒设置展示，不能把本图默认5%价位冒充为所有规则的触发线。
@@ -270,6 +291,8 @@ match接受latest、earliest、any。any仅投影整体result=true时已冻结�
 
 收盘涨跌停通过 `limit_events` 与逐方向 `limit_event_coverage` 返回；日 bar 的状态和证据区分 confirmed/source_absent/unknown/conflict。正事件必须通过来源身份、日期及原始收盘核验，不按涨幅 9.9% 猜，不用炸板触价当收盘涨停。空池、隔离、错价不能证明 false。周/月只汇总确切日事件，不称整周/整月涨停；指数不适用个股标记。显式前复权只改变图上锚点，不改变原始事件日期和核验价格。
 
+已确认收盘涨停可选带 `source_reason={source:"fuyao",instrument_id,trade_date,text}`。只读取同一证券、原事件日和原始收盘价通过核验的扶摇涨停池 `limit_up_reason`。跨记录归因不一致、标识冲突、隔离、空值或占位时省略，归因缺失不改变事件判定。周月 K 保留逐日归因。该文字仅为来源解释，不能由现有题材、公告或盘后新闻推断，也不参与信号。
+
 个股正式日K的 bar 可附 `limit_down_price_reference={price,rate_pct,previous_raw_close}`，数值为原价人民币元与百分比。严格前一市场交易日的有效未复权收盘价按当日可用的常规板块档位计算，应用分价取整与最小价差，须与同日未复权收盘和最低成交价精确一致。要求已核验上市日期且至少5个先前上市后市场日、当日无公司行动证据明确及无板况冲突。候选档位舍入歧义、当日明确特别处理或已有确证板况时省略该字段。来源池未收录或覆盖不足时可独立展示「跌?」，原事件状态、计数、策略与回测口径照常。仅日K提供，图表以当日显示低点放置标记。
 
 个股成交日形态另外使用 `pattern_events/pattern_coverage`，日 bar 带 `pattern_events/pattern_status`，与收盘池状态分开；不会将地天板同时记为收盘跌停，也不新增选股、提醒或回测信号。原kind为 `earth_to_sky/one_price_limit_up/one_price_limit_down`，沿用basis `verified-source-close-pool-and-raw-ohlc-v1`；新增展示kind `broken_board/resealed_board`使用basis `verified-dated-close-pool-board-events-v1`。事件包含具体 `date/bar_date/snapshot_id/raw_ohlc/raw_low/raw_close/raw_volume/raw_price_basis:"none"/chart_price/sources/evidence`。状态分别为 confirmed、not_matched、unknown，指数为not_applicable；来源不足、身份或价格矛盾时不补猜。
@@ -281,6 +304,106 @@ match接受latest、earliest、any。any仅投影整体result=true时已冻结�
 - 炸板/回封：炸板只用指定日`reference.breakpool`或`pool_history[day].breakpool`的同证券原事件，并精确对账同日未复权有效成交收盘；最高价触及参考涨停价不构成证据。回封须独立确认同日收盘封板，且已核验来源`open_times`为明确正整数；缺失/非法/0与正数冲突不补猜。封板与炸板正向来源同时冲突时两种新标记保持unknown，不改变原涨跌停字段或任何策略定义。新kind沿原已加载图表窗口与as_of截止，不扩大历史采集；周/月仅聚合周期内具体日事件，复权只改变`chart_price`放置，证据仍用原价。
 - 盘中/午评单股quote的已校验`quote`增`limit_up_state/limit_down_state/pattern_events/board_transition?`。同快照正向来源池与报价核验后才标“盘中炸板”；回封须同档`open_times>0`，或严格相邻且在本档前已可知的原SHA快照证明先炸后封。同档冲突或缺档不回填，单纯封板不等于回封，零成交不画事件。临时事件`basis=verified-intraday-snapshot-board-events-v1/is_intraday=true`，附原快照ID/SHA/实际采集时刻；`chart_price:null`由前端按临时K线当前显示口径放置。临时K不写正式日线或策略/跟踪/回测。
 - `GET /instruments/{id}` 的 `pattern_as_of/pattern_date/pattern_events/pattern_status/pattern_coverage`仅核验观察日，与日K一致；无当日报价时pattern_date为空且不沿用最近报价日。头部不受悬停及日周月切换影响。图上沿用涨跌停标记开关，头部仍显示所选日期已确认形态。使用与规则详见[成交形态标记](../docs/个股成交形态标记.md)。
+
+### 普通个股首屏与图表复验
+
+- `GET /instruments/{id}/chart` 新增可选 `view=full|prices`。缺省 `full` 与原协议一致。`prices` 仅支持个股日 K，返回同一投影的 `instrument/period/snapshot_id/as_of/price_basis/requested_price_basis/requested_indicator_continuity/indicator_continuity/view`，以及最近至多 98 根报价的日期、OHLC、量额、涨幅和 MA5/10/20/30/60/250。支持原传输编码，未预热值为空。此响应不含收盘事件、个人资料或完整技术指标，使用 `no-store`。
+- 只在普通个股首次开日 K 时先请求价格速览。身份、日期、复权与连续性口径匹配后临时绘制，完整数据到达后切换为正式图表。超时或速览失败仍会读取正式图表。前端只在内存中保留最近 8 个图表地址及证券、交易日、行情代际标识。重开同证券、同明确交易日时，可以同时读取正式图和本机个股图表资料。标识不包含报价或授权，须等正式图确认当前证券、日期和代际后才能展示资料或提交补齐请求。冻结报告、板块、指数、分时快照回放沿用原读取路径。
+- 对主行情最近 7 个已发布交易日的个股完整图表，`encoding=columns-v1` 支持条件请求。进程内响应缓存上限为 12 项且不超过 24 MiB。命中时重新验证主行情代际、实际文件身份、引用的收盘事件索引与对应日期的完整对象及子对象，复验通过后才可返回 `ETag` 和 `Cache-Control: private, no-cache`。请求头 `If-None-Match` 与弱标签一致才返回 304。证据变化或损坏即丢弃旧响应，重新按原契约计算或显示缺口。个人标注、偏好、任务、题材、提醒均独立读取。五项统计命中时仍执行相同来源校验。
+- `GET /instruments/{id}?include_source_memberships=true` 在现有本地归属之外列出已留存、尚未注册为可编辑题材的来源成员事实。已注册题材仍遵循人工排除和归档。缺省关闭。只出现在当前归属字段，业务日与来源采集日分别返回。
+
+## 个股分时、日换手与公告
+
+### 免费资料准备与复用
+
+- `GET /market/stock-tape/prepare` 只读本机的开关、最近行情日、最近 420 个交易日中沪深日换手原件的覆盖、重点股去重数量和准备任务摘要。常规请求读取轻量回执，显式刷新传 `?verify=true` 复核沪深换手原件。新增 `focus_progress={planned,checked,complete}`，分别表示本期最多 100 只的计划数、同日同代际同名单内去重的已核对数、其中图表资料完整数。覆盖天数为主源与逐股达标回执去重后的交易日数，每只股票仍独立验收。新安装和恢复副本默认关闭。公开站禁止管理。设置使用 `POST /market/stock-tape/settings {on_open,after_close,recent_notices?,company_evidence?}`，均为布尔值。`recent_notices` 为按需公告子开关，随 `on_open` 生效，未配置时默认允许，旧客户端保存时保留现值。`company_evidence` 控制[财报与立案核对](company-evidence.md)，同样随 `on_open` 生效，默认关闭。只读准备摘要返回其布尔值。旧客户端未传时沿用原值。关闭再启用会更新对应授权标识。
+- `POST /market/stock-tape/prepare {scope,request_key?}` 由本地用户选择 `turnover`（最近最多 420 个已发布交易日的沪深日换手）、`turnover_probe`（用户确认解限后单日核验，成功后续补）、`close_turnover`（按当日重点股名单核对沪深收盘换手）或 `focus`（按当前核心观察、自选、跟踪中顺序去重，冻结前 100 只个股）。已核对数来自通过计划校验的逐股回执，包含取消前已核对的部分，名单变动只计算交集。再次准备仅提交未核对的股票，全部核对过则命中缓存。已备齐或核对结束后无重复准备按钮。自动盘后准备仅随授权后新提交的盘后增量，为当日已发布交易日补换手及重点股。同一授权经主行情代际、后置计算完成回执和交易日复核后，按[盘后图表时段与来源保护](stock-evening.md)执行。新增量根任务持有独立的准备回执，异常中断沿原请求键续办。旧冻结任务、初始化、补历史和显式取消的任务均不扩展范围。关闭后重新开启会更换授权编号。
+- 另有[沪深换手批量补缺](stock-market-turnover.md)。本机通过 `GET /market/stock-tape/market-turnover` 核对范围，再由用户确认 `POST /market/stock-tape/prepare {scope:"market_turnover",request_key,plan_hash}`。唯一 worker 执行 `stock_market_turnover`，不随其他计划创建。进度在 `GET /market/stock-tape/prepare` 的 `market_turnover`，待核分页在 `GET /market/stock-tape/market-turnover/gaps`。
+- `stock_close_turnover` 是本机唯一 worker 执行的独立来源检查。任务冻结 `stock-rate-close-v1`、主行情代际、最近已发布收盘日、名单和授权，不接受客户端指定股票或日期。自动创建还须具备[盘后图表时段与来源保护](stock-evening.md)中的备用授权。先复核本机未复权日线及已存换手，剔除无可核对报价、已有有效换手或已有活动及已停止任务的股票。按每批至多 40 只请求腾讯证券，要求原始代码、交易日、15:00 及以后的时刻、价量金额均可核对。成交量只能在股和手中唯一匹配。若来源请求失败或所查股票全批不合格，登记一次停止原因，后续未核对股票不记作已查。批间归还 worker，已提交的原件逐股复用。仅整日核验通过才能增加全市场计数。
+- `stock_turnover` 为唯一 worker 执行的免费来源任务。冻结主代际、日期、匿名 BaoStock 日线接口及窗口，先近后远，仅请求缺少的交易日。已核验批次独立提交不可变 Parquet 与摘要回执，停止时保留已交付的批次。整日返回的沪深代码交集和量价换手通过数均须覆盖至少 90% 的本地样本，均不能缺交易所。对账通过的只数单独记录。手动缺档仅在另外四日核验成功后可再试一次，连续四次失败停止。自动档仅按当日补查规则执行。每 20 个已验收交易日可另存一份按证券排序的不可变查询索引。命中仍逐日复核原件身份、摘要与回执，索引缺失或损坏时回到原件，不以索引代替来源。读取按交易所、代码和日期筛选，核对原件摘要、原价、股数、人民币金额和公司行动。换手率使用流通股本口径的百分数，停牌、空值、未通过对账及北交所缺档不得填零。
+- 打开本机个股时，仅已开启 `on_open` 才允许前台提交显式 `POST /market/stock-tape/jobs`，`scope=chart`、`trigger=open`、`snapshot_id` 为所见代际。手动入口仍然可用。该任务只补图表。近 90 日公告仍手动，近期公告另有独立的按需请求。停牌或观察日没有可核验的未复权日线时，打开个股和重点股准备均不自动请求该股。读取、光标移动、切换周期和回放均不隐式创建任务。活动任务共用，暂停、取消、失败与已尝试过的缺项不循环投递。近五个交易日的沪深个股可在打开时另行核验重点股批次尚缺的换手与分钟资料，仍按当日首次自动请求去重。
+- 同一证券分时、5 分钟柱和换手率可跨观察日复用，先裁剪至当前交易窗口再重新对账，1 分钟柱只用当日原件。若合并多份原件，用 `sources[]` 标出来源、起止日、天数、原件数量、摘要及取数日期。多个文件的摘要取排序去重后的 SHA-256 列表摘要。不同来源的合并摘要按来源记录计算。资料缺少时保留原因，历史图表禁止借用之后的行情和公告。免费来源均不写入策略、跟踪信号、回测或 AI 证据。
+
+- `420/210/20/5` 分别约束日换手查找、光标测算、原始 5 分钟柱和分时的交易日窗口。收盘图表、手动公告及沪深日换手在本机按回执留存。上述窗口不触发原件淘汰，盘面补充和龙虎榜的独立清理规则不适用于这些目录。
+
+### 个股资料栏的近期公告
+
+- 最新收盘日的个股有可核验原始日线、且没有手动留存的当期公告时，个股资料响应可带 `recent_notices`。按唯一请求键读取当期回执。当期尚无有效结果时，首屏另按同股请求键索引最多读取一个较早的成功回执，不扫描目录。仅在原件、SHA、代际、有效期和窗口仍可核验时返回独立的 `previous`，仅含仍落在本次 30 日内的条目，沿用实际截止日。前次资料不能抵扣本期检查，也不能替换本期已核实的空结果。与 `notices`（手动、近 90 个自然日、最多两页）分开。历史观察日、公开站、停牌缺日、列表和收盘批处理均不创建近期公告任务。
+- `GET /market/stock-tape/recent-notices?instrument_id=&date=` 只读小回执，返回 `stock-notices-v1`，含证券、观察日、代际、任务、可否自动提交、来源及覆盖。已取得的条目仅返回公告 ID、日期、标题、巨潮详情地址，校验证券、机构、日期和公告编号。部分覆盖列出核验条数及来源总数。标题标签限展示用途，不认定涨跌原因或交易结果。巨潮首页明确返回 `announcements: null` 时，须同时核实 `totalAnnouncement` 和 `totalRecordNum` 均为整数零、`hasMore` 为假且没有冲突的分页或错误标志。核验通过才按空列表展示。保留来源原始空值，读暂存时执行同一检查。缺字段、空值与总数矛盾、异常响应均保留未知。
+- `POST /market/stock-tape/recent-notices` 只接受 `{instrument_id,date,snapshot_id,trigger:"open"}`。图表切换和后台页取消待发请求。可见个股页停留约 1.4 秒后，核对证券、交易日、行情代际和授权。无需等待分时或分钟 K 补齐。同股同收盘日最多登记一次，允许排在同股同日同代际的打开图表补齐或自动财报核对之后，由唯一 worker 依次执行。有其他前台任务或来源正在冷却且没有登记任务时，返回 `retry_after_ms`。页面仍可见、当前股票与代际仍一致时，至少等回执指定时长，按 3、6、12、24 秒的递增下限最多再检查四次。已登记任务、取消、切股或转入后台不重投。排队后只读当前股票的小回执，连续一次前台核验最多检查 24 次，轮询间隔从 850 毫秒增加到 4 秒。唯一 worker 复核主行情、租约、授权、原始窗口和手动留档。只查截至该日近 30 个自然日的第一页（30 条），机构目录仅在唯一 worker 内存中保存一份，最多一小时。单次网络连接超时 2 秒，总时间预算 4 秒，最多两次 HTTP 请求，不重试，不下载 PDF。来源级拒绝和网络失败触发 15 分钟冷却，单一证券的数据核验失败不影响其他股票。来源的 `announcements=null` 仅在两项整数总数均明确为 0 且 `hasMore=false` 时按空页验收。任务被中断或取消后不自动恢复。
+- `GET /market/stock-tape/prepare` 另返只读 `notice_fallback={enabled,ready,reason}`。本机服务开关、扶摇凭据和当日额度决定备用是否就绪。打开个股和晚间分批仍各自受原授权约束。请求体不能传入备用来源、额度、游标或凭据。
+- 本机 API 和唯一 worker 启用 `SHIXU_NOTICE_FALLBACK=1` 后，新建任务可冻结 `notice_fallback={version:"notice-fallback-v1",credential_hash}`。仅在巨潮请求失败、处于冷却或未取得可核验窗口时补查。已有正式结果（含核实零条或有可用记录的部分页）优先。冷却期间可办理单独的备用查询，不能因此延长巨潮冷却。旧任务、过时任务、已取消任务和手动 90 日留存不扩大范围。
+- 近期公告响应的顶层 `source/available/complete/items` 始终描述巨潮，原文未核实仍是 `available=false,complete=false,items=[]`。仅在备用有命中时附上 `fallback`，含 `version,instrument_id,as_of,snapshot_id,start,end,source="同花顺",available=true,complete=false,official_document=false,items,reused,fetched_at,expires_ms,sha256,reason`。条目沿用 `title,published_date,announcement_id,url`，这里的 ID 为同花顺序号。只允许日期及序号匹配的同花顺公告页，缺少可信链接时 URL 为空，标题以纯文本展示。无命中、响应异常或缓存损坏时可给出 `fallback_reason`，不能宣告没有公告。当前巨潮恢复后，包括确认零条，都不再展示备用。上次可核验的巨潮记录仍用独立 `previous`。
+- 巨潮与备用共用 `stock-view-notices-v1` 的清理预算，最长 7 天，最多 8 MiB 或 512 份。备用按股票和收盘日使用独立缓存键、SHA 及事件，不覆盖巨潮正式回执和同花顺手动资料。文件到期、损坏、被清理或代际不符时停止展示，手动留存原件和交易任务不受影响。调用约束见[同花顺公告备用](fuyao-review.md#近期公告自动备用)。
+
+### 当前个股的盘中分时
+
+- 本机最新收盘日的普通个股图和前台单股分时浮层可进入「今日分时」。用户本次主动进入才请求，页面隐藏、切换股票、关闭或退出该视图时停止发新请求。此选择不持久化，不开启盘中观察计划。公开站拒绝下列读写。
+- `GET /market/stock-tape/today?instrument_id=&date=` 只读本地今日回执，`date` 固定为所见主行情的最新收盘日。返回证券、收盘日、主代际、北京时间交易日、服务器分钟、可请求状态、下一次检查间隔、当前任务与已验分时点。分时点带来源、时间、摘要、截至时刻和滞后标记，尚无报价时不借用收盘价。 任务检索先限定最近 24 小时，再核验当日证券、主代际和交易时段。仅临时文件被清理或损坏时，本分钟不重取，下一交易分钟可在日历、原请求和采集时间均核验通过后重新查询。原件与日历复核失败时不放行。
+- `POST /market/stock-tape/today` 接受 `instrument_id/date/snapshot_id/trade_date/minute`。这是当前可见个股的即时查询请求，同一证券、主代际、交易日与分钟共享一次。只接受北京时间 09:30–11:30、13:00–15:00 的当前分钟。独立工作进程核对当日日历回执、前一交易日和主行情代际，通过后取东方财富当日分时。未核验日历、休市、越过有效期、任务中断或来源返回错日时均不补采。等待中的查询仍须复核时间。该请求排在现有定时工作之后。
+- 单日盘中响应的 `trendsTotal` 须为实际点数或全天容量 241 的整数。只按实际返回的数组核对当日从 09:30 起的完整连续序列，至多允许末尾一条尚未结束的下一分钟，展示时剔除。原始响应及摘要保持不变。缺点或错位不能补造。此规则不放宽收盘留档校验。
+- 最近任务因传输中断失败、当前交易时段与日历仍有效时，允许额外查一条同日、同股、同代际的成功回执。复核两次请求身份和先后顺序、先前采集时钟、日历及原件后，`task` 仍返回失败，`quote` 保留原采集时间和实际末点，`lag` 随当前交易分钟计算。失败分钟仍不可重复请求。已覆盖的指定时点只返回不晚于该时点的部分，不带采集时间和滞后。格式错误、错日、缺档、主动暂停或取消不触发这次额外读取。
+- 分时不推算逐分钟开盘价，不提供行情延迟保证。盘中快照独立留存，不作为正式收盘档案、筹码、策略、提醒、跟踪、回测或 AI 输入。
+- 查询历史收盘分时时，滚动来源可能附带尚未收盘的较晚交易日。只有整段报数等于实际行数，或等于本次请求的天数乘以 241 且仅最后一天未满，才接受这种结构。逐行核对证券、时间、量价，前面每个交易日须有全部 241 点，末日须为晚于请求截止日且从开盘起连续的序列。仅将目标窗口内的已收盘行送去日线对账，保留 `rolling_source` 记录原始响应的规范化 SHA-256、报数和实收行数。未结束交易日的报价及元数据不随之留存。这种裁切的分时资料只供折线与指标预热，不能替代 1 分钟 K 明细。原收盘资料和单日暂存各自的清理规则不变。
+
+### 盘中留样与提醒回放
+
+- 本机 `GET /market/stock-tape/samples?instrument_ids=&date=&detail=&through=&until_ms=` 只读，禁 HTTP 缓存，公开站拒绝。沿用业务库和已发布的不可变监控文件。一次接受 1 至 20 个不重复的六位沪深京证券代码，带交易所后缀、以半角逗号分隔。可见页默认按原顺序返回最近 6 个核心观察批次和 2 个盘中监控批次中的已核验报价。单股 `detail=true` 最多查所选日的 240 个手选批次和 25 个监控批次。
+- `date` 使用上海自然日，不得晚于今天。未指定时，有当日采样批次或处于工作日查看时段优先选今天，其他时候选已发布收盘日。无记录保持空数组，不能退到另一日充当今日价格。按指定日期查单股时可用 `through=HH:MM` 截到这一分钟起点。提醒另带首次接收毫秒 `until_ms`，须与日期、分钟一致，收盘档允许原计划两分钟内的接收。来源批次、接收时间均不得超过截止和服务器当前时刻。晚于该界限的整批完成时间不交付。
+- `stock-samples-v1` 返回 `date/today/as_of/snapshot_id/through/until_ms/detail/read_at_ms/refresh_ms/issues/items`。每项为 `instrument_id`、`core`、`monitor`。每个点带计划档 `slot`、采样间隔分钟 `interval`、来源批次和本机接收毫秒、未复权价、昨收、百分数涨幅、累计成交额（元）、累计量（股）和 `connected`。单股另附可核验的登记、启动、完成毫秒。来源只有批次时间。连续点必须同源、同档距、同依据和同昨收，时间前进，量额不回退，无跨午休或缺档。两档成交额差不能当成逐笔大单。
+- 先在短只读事务中取得计划与回执，事务外核对计划摘要、采样指纹或已发布文件的实际字节、证券集合和时间。今日未收盘时只用当前依据代际。读中代际变化返回 409。可丢弃的进程内缓存仅存校验后的监控计划与投影，各最多 32 项，序列化值分别限 2 和 8 MiB。命中仍检查文件。无新增留存表、文件、任务、外部请求或策略输入。数据为空和部分核验失败分别说明。
+- 仅可见、未锁时点的当日页在查看时段按 `refresh_ms=20000` 核对本机。隐藏、离开、出错停止轮询。回放滑动不再请求。浏览器 `shixu.visible.watch-samples` 和 `shixu.visible.stock-samples` 各保留最近一次本地请求的可见耗时界限，不用历史批次时刻推断实时延迟。
+- 单股今日分时遇到同证券、同交易日、同主代际的后续请求已排队或运行中，复核在先的成功回执、日历与原件，保留原报价末点并明确等待状态。若单日分时已覆盖所选截止时刻，省略随后任务，停止轮询。未通过核验或已过期的原件不能用于补画。
+
+### 单日分时与临时文件
+
+- 早期安装开启「打开个股时补齐」但没有独立授权标识时，指标任务明确冻结 `open_id=null`。执行时仍须开启且标识相同，关掉或关后再开均不能继续旧任务。手动提交的参数不带该字段。
+
+- 本机 `GET /market/stock-tape/studies?instrument_id=&date=` 返回 `stock-study-v1`，只读同一证券、收盘日、主行情代际的额外 5 分钟日、完整交易日序列、可补日期、任务状态及能否按开关补缺。显示窗口仍为最多 20 个交易日，另向前取最多 9 日，仅用于分钟指标预热。收盘档案优先，已核验的单日 5 分钟查询和指标临时文件可相互复用。无有效行情的日期保留缺口。首次进入单日 5 分钟 K 同样只读此接口，与其他 5/15/30/60 分钟视图共用同一份预热，单日 5 分钟不触发补算 POST。 图表保持可见时，切出再切回可复用同一份行情对象下已完成且无待补日期的结果。窗口限 30 秒，且不超过任一临时文件有效期。切换回执、重新打开或从后台恢复时复核。
+- 本机 `POST /market/stock-tape/studies` 接收 `{instrument_id,date,snapshot_id,trigger}`。手动为 `manual`。仅用户已授权打开时补齐、前台停留在 15/30/60 分钟或多日 5 分钟视图时可以 `open` 提交，冻结授权标识。只在同一代际同一股同一收盘日尚未提交时自动尝试。失败、暂停和取消后不自动重提。旧任务、列表、普通日 K 和盘后增量不触发该请求。
+- 唯一 worker 执行 `stock_study`，复核工作租约、授权、主代际与原范围。只从沪深近 40 个交易日中冻结仍缺且有日线的日期，最多一次新浪财经 5 分钟请求，含当日余量最多 1968 根，不重试。逐日复核 48 个结束时点、未复权 OHLC、股数和人民币金额。合格日期按批压缩，保留原响应摘要和实际窗口，复用时校验旧参数和现行日线。与单日查询共享 15 天、32 MiB、2048 份的容量及清理，收盘原件不改动。分钟指标从第一根开始递推，满 35 根显示。预热日不计入可见根数。断档、除权或前收不可核实时重新预热。两接口均禁用于公开站。
+- 1 分钟 K 的预热可复用同份资料内的上个市场交易日分时，要求 `minute_dates` 与当天一致、该日前一交易日只有一组通过日线核验的 241 点、未复权、常规分时且摘要有效，竞价点价格唯一，前日末价等于当日可比前收。09:30 的高低并入 09:31，以后按每分钟最高、最低、收盘价递推。只为前端提供指标初值，不生成开盘价、历史 1 分钟 K 或当日量额。无完整前日资料、除权或前收不可比均从当天重新累计。不会拆分 5 分钟柱或访问新来源。
+- 分钟 BOLL 单独占一幅副图，含同周期缩小的真实蜡烛图，共用横轴，价格纵轴与主图各自计算。与日 K 共用连续 20 根收盘均价及上下 2 倍总体标准差。KDJ 只显示 K 和 D，与 MACD 均满 35 根才显示。量额和三个指标副图可并存，回放的坐标及读数只取截至所选时刻的信息。v4 偏好保留 `stockMinuteBoll`、`stockMinuteMacd`、`stockMinuteKd`、`stockMinuteMetric`。旧 `KD` 和 `KDJ` 均视为开启 KDJ，关闭仍用 `null`，不包含行情。无新增交易请求、信号或指标落表。
+
+- 本机 `GET /market/stock-tape/session?instrument_id=&date=&through=` 禁缓存，只读。明确日期只返回这一天。省略日期时，优先可查看的今日分时，否则明确返回最新收盘日。锁定时点必须带日期，`through` 为北京时间 HH:MM。响应以 `stock-session-v1` 标明证券、日期、收盘锚点、当前主代际、截止限制、实际末点、来源、周期及数据。按收盘分时、当日 1 分钟、5 分钟原件的顺序复核。未返回完整柱的时刻留空，锁定时服务端不交付后续点或整日汇总。盘中仅在前台明确进入后复用原 `today` 的本分钟任务。
+- 本机 `POST /market/stock-tape/session` 接收 `{instrument_id,date,snapshot_id}`，只对当前主行情中具有可核验日线的单日缺口创建 `stock_session`。先查收盘留档和已验临时文件。旧的成功回执对应文件已清理、到期或失效时，继续核验同股同日的指标历史。任务在队列中等待时若指标历史已经补到，执行前复查并跳过下载。复用 5 分钟历史仍只返回不晚于截止时刻的整根柱。新任务冻结 `stock-session-history-v2`。近 5 个交易日可取东方财富滚动分时，沪深近 40 个交易日可取新浪财经 5 分钟。只为已选单日允许多留一日请求余量（最多 1968 根），超出范围只读已核验留档。早期未标策略的任务沿用原冻结范围和来源，已验收回执仍可复核。每种来源至多请求一次。只落所选日，日线对账与正式分钟图一致。新收盘日发布后，已成功的查询须校验旧任务参数、原始请求范围、证券、日期及摘要，再对当前日线和前收重新核验。活动任务、盘中数据仍锁定原代际。
+- `GET /market/stock-tape/cache` 仅在查看占用时统计三类临时文件、收盘与换手目录大小（含索引）、临时查询相关任务和事件条数。`POST /market/stock-tape/cache {checked_at_ms,include_notices?}` 接受 6 分钟内的统计截止时刻，经唯一 worker 执行 `stock_cache_clear`，只删除截至该时刻的合规临时文件，不删除收盘原件和任务回执。仅当 `include_notices=true` 时清理近期公告暂存，旧任务仍只清理盘中和历史分时。两接口及单日接口在公开站均禁用。
+- 新盘中报价在工作目录 `stock-view-live-v1` 中每股每日最多保留两份，48 小时、8 MiB 或 256 份先到为准。原有收盘和旧版已发布文件不搬迁。单日查询用 `stock-view-history-v1`，每股每日一份，15 天、32 MiB 或 2048 份先到为准。压缩文件按原始内容摘要及证券日期键读取，读取不续期。过期即失效，写入时淘汰旧项。唯一 worker 在北京时间 09:00–15:30 以外的空闲时段按小时小批清理。任务、回执、日历和收盘文件另计。临时数据不进入收盘、策略、提醒或回测。
+
+### 单股图表
+
+- 只读图表另附 `minute_dates`，只含截至观察日最近最多 20 个市场交易日，作为跨日窗口和缺口依据。分钟与多日分时在客户端重用原件。
+- v4、v5 手动 `minutes/all` 的沪深 5 分钟补齐，在窗口内有可核验的缺口时，可额外读取一次新浪财经滚动 5 分钟原价。最长 960 根，无重试。记录请求代码、原始响应摘要和目标交易日，仅保存所需日期行。逐日复核 48 个结束时刻、未复权价格、股数量和人民币金额。旧任务、自动打开、重点股准备和盘后增量不扩大请求范围。
+- `stock-tape-gaps-v5` 手动补已有部分 5 分钟档案的沪深股票时，若存在历史缺口，优先用上述一次滚动请求覆盖最近 20 个交易日内所有缺失日期。只保留缺日，已验收日不重复写入。仍缺少时按原规则选择最近 4 段补取，同一任务不再发第二次滚动请求。首次加载或只有观察日缺失，保留先取原来源再补缺的顺序。既有 v4 回执继续按各自选定窗口复核。
+
+- 后端只读函数 `stock_tape.read_minutes(market, symbol, day)` 接受交易所后缀个股代码和已发布交易日，仅返回 `instrument_id/as_of/snapshot_id/intraday/m1/m5`。读取前后核对主代际，三项复用收盘分时的来源和完整性校验，不取筹码、公告和盘中数据，不创建任务。返回的完整交易日仅供内部复核，锁定时点的调用方须先裁切至截止时间并重新累计量额，再向页面交付。
+
+当日可回看的图表和来源文件的完整性分别展示。`intraday/m1/m5.complete` 描述各自来源窗口。图表可用天数按对应回放选择器实际接纳的 `sessions` 去重，包含当日已核验的 1 分钟柱可提供的分时收盘线。只允许完整的 240 根 1 分钟柱提供 5 分钟合成柱。历史缺口按 `rejected` 的日期及原因分组，排除已有可用图表的日期。无来源回执也无可确认窗口时，保留未知。手动核对分钟资料的新增结果比较同一证券、日期、主代际和本次任务完成前后的各周期可用日期及根数。公告任务独立显示。
+
+- `GET /market/stock-tape?instrument_id=&date=` 只读指定交易所后缀的个股和正式收盘日。返回 `{version:"stock-tape-v1",instrument_id,as_of,snapshot_id,latest,task,opening,intraday,m1,m5,chips,notices}`。`latest` 表示最新已发布收盘日，`opening={enabled,missing}` 表示是否允许按需补齐和本次允许请求的缺项。每项独立返回 `available/complete/source/reason`。通过复核的来源另含 `sha256/fetched_at/source_snapshot_id`。任务摘要只列最近或活动任务的标识、状态、阶段、进度和错误摘要。未留存、部分可用和来源错误必须区分。读取不联网、不创建任务。
+- `POST /market/stock-tape/jobs` 手动请求接受 `instrument_id/date/scope?/request_key?`。手动范围 `all`（默认）、`minutes`、`chips` 或 `notices`。打开时的专用请求按上节另传 `scope=chart,trigger=open,snapshot_id`，服务端按证券、观察日及行情代际生成幂等键。返回标准 `source_check` 任务或已完成的 `{cache_hit:true,instrument_id,as_of}`。公开站禁止写入。固定 `operation=stock_tape` 的唯一 worker 任务冻结证券、交易日、主代际、来源参数和访问上限。只请求未通过完整复验的项目。已有活动任务遵循请求键与逻辑键去重，暂停和取消不会自动继续。
+- 明细按内容摘要保存到发布目录 `stock-tape-v1`。原响应对象与主行情分离，巨潮原始分页及规范化结果一并保存。工作进程在阶段边界核验任务持租人、状态与行情代际，在短事务中登记 `job_event` 回执。单股任务仅读取 `succeeded/partial` 且参数、请求和版本匹配的回执。沪深换手按交易日、重点股按证券独立验收，已完成部分可先读。不由暂存文件推断已发布。读取时核验对象摘要，并与当次行情原价、交易日及公司行动重新对账。重试可对损坏对象另存验证副本，保留原件。缺少单项不能抹去其他有效项目。
+- `stock-tape-v1` 按内容摘要或修复对象编号精确读取 `.json` 和 `.json.gz`，旧 `.json` 优先，不扫描目录或用另一份掩盖损坏。新原件在 gzip 能减少至少 4 KiB 时压缩，原有对象不转码。序列化正文使用相同的规范 JSON 和结尾换行，回执 SHA-256 仍取不含结尾换行的未压缩正文。单文件和解压后内容分别限 12 MiB，拒绝额外流、尾随数据或截断。唯一 worker 完整写入并同步后发布，重读验证通过才可登记回执。占用统计包含两种文件，均不属于临时清理。
+- `minutes` 优先请求东方财富的三项独立证据。五日滚动分时 `intraday`（`trends2`，最多 1,205 点）严格限制在不晚于观察日的 5 个市场交易日。盘中每个完整交易日含 09:30 及 240 个分钟结束时刻，`line_only=true`，开盘点的价格与当日原价开盘核对，逐点 `open=null`。禁用分时点构造分钟 K。未复权 K 线 `m1/m5` 分别为 `klt=1/5,fqt=0`，最多 240/960 根。1 分钟要求整日匹配指定日，5 分钟按观察日及之前最多 20 个交易日逐日验收。
+- 分时与分钟输出 `sessions[]`，每个交易日含 `date/bars/previous_close/line_only/ohlc_match/volume_delta/amount_delta`。拒收日列在 `rejected[]` 或整项的 `reason` 中。北京时间柱末覆盖 09:31–11:30、13:01–15:00，5 分钟按对应半天第五分钟开始。东方财富以整手乘 100 得股，BaoStock 直接使用股，金额单位为元。原始开高低收按日完全核对。单点量额按高低价折股后允许一手或该点股数的 0.5% 中较大者的偏差。整日量额必须为正，股数允许偏差为每点一手与日股数 0.5% 的较大者，且不超过日股数 5%。金额允许偏差为每点 2 元与日金额 0.5% 的较大者。差额始终按来源减日线返回。前收疑似除权或不可验证时置空。切换回放周期只能显示截至所选时间已完成的柱，禁止拆柱或跨午休补点。
+- 独立 `m1` 可用时始终优先。仅当它缺档，且同观察日已验收的收盘原件另含从 09:30 到 15:00 的完整逐分钟开高低收和量额字段时，可以独立解析这组原始字段。必须核对同一证券、请求日、原件末日、241 个时点、全部真实开盘价、单一竞价价、分钟量额和未复权日线。开盘集合竞价并入 09:31，生成 240 根柱后再次对账。此时 `m1.format` 和对应 `session.format` 均为 `eastmoney-minute-detail-v1`，`primary_reason` 保留独立接口缺口，前端复核同日同摘要。历史明细没有开盘价时不推算。`line_only` 对象仍不可转 K，盘中暂存或未验收的原件不能参与。
+- `stock-tape-gaps-v2` 至 `stock-tape-gaps-v5` 的 5 分钟和个股日换手按未验收的连续区间取数，每项一次最多 4 段。东方财富缺档、访问失败或无法对账时，允许仅对原请求窗口内的沪深 5 分钟柱及日换手改用 BaoStock 未复权历史数据。已有可用 5 分钟日但缺观察日时单独补观察日。旧的 `stock-tape-gaps-v1` 不新增备用日换手请求，更早无策略标记的任务使用原请求范围。分时仅接受滚动个数参数，查询后按实际目标日期裁切。
+- 旧版打开补齐、重点股和普通任务沿用 `stock-tape-gaps-v5` 及 v3 的重连规则。收盘图表和前台今日分时访问东方财富遇超时、读写中断或对端断连，最多在同一任务内按原参数重连一次。重连前复核任务状态、持租人、授权和原有时间限制。HTTP 拒绝、限流、内容无效等不触发重连。既有收盘任务维持冻结请求预算。
+- 本机新建的沪深股票手动 `minutes/all` 冻结 `stock-tape-gaps-v6`。记录主代际交易日历中的 `distance`，从观察日到最新已发布日，含两端。5 分钟沿用 v5 的分段和资料复用规则，新浪滚动请求最多增加一天余量，上限 1008 根，仍只留所需的至多 20 天。近 5 个已发布交易日的东财分时、1 分钟分别请求一次，留给备用来源的请求各至多一次，无循环重试。已有可用收盘日不重复取备用原件。历史冻结任务、盘后准备、重点股、今日分时及临时单日查询不增加来源。
+- 本机已授权的新 `trigger=open,scope=chart` 任务，仅最近五个已发布交易日内的沪深个股使用 `stock-tape-open-v7`。任务冻结交易日距离、行情代际与授权，按代码、日期、代际的 v2 请求键幂等。缺观察日分时或 1 分钟 K 时，允许核对腾讯分时和新浪原始分钟柱，复用经核验的原件。手动 v6 和自动 v7 分别检查范围。打开图表后直接切到分时与分钟 K 仍可完成这次补齐，切周期不额外创建任务。原档回放、停牌、显式取消和暂停保持原限制。
+- 观察日分时仍缺时，请求腾讯证券近五日，按缺日保留通过复核的整日。每个 `session.format="tencent-stock-trend-v1"` 仅含 241 个常规分时点，`line_only=true,ohlc_match=false`，`open/high/low=null`。校验市场、代码、日序、时序、09:30 和 15:00 价格、当日价格区间及累计量额。手转股，累计金额按分差分后以元返回。13:00 重复值需与 11:30 价量额一致，15:06–15:30 盘后报价排除。收盘总量差不超过 100 股，总额差不超过 2 元和日最高价乘 100 的较大值。不能作为分钟高低收预热、K 线、交易信号或逐笔数据。
+- 独立 1 分钟和完整明细均不可用时，可请求新浪财经 `scale=1`，请求上限为 `(distance+2)×240`。保留观察日和可用于预热的前一日，按当日真实开高低收、成交股数和人民币金额复核。首尾柱必须是 09:31 与 15:00，时刻严格递增且均属合法分钟。除收盘竞价的 14:58、14:59 外若有缺柱，要求日股数完全相等且日金额差不超过 2 元。按实返回 `session.format="sina-stock-one-v1"` 与 `missing_times[]`，缺柱日 `available=true,complete=false`，禁止合成长周期。可选 `seed={date,bars:[{time,high,low,close}]}` 仅来自同源可比前日，240 根或仅缺上述两根的 238 根。收盘竞价按实际柱递推一次，其余盘中缺口重新预热。时轴保留缺口，光标和回放只读已出现的真实柱。
+- 备用原件记录来源、目标日期、查询参数及原始响应摘要，按原有内容摘要、压缩、任务和回执规则长期保存。每次读取复核本机日线，原来源的完整记录优先。同日同一序列禁止逐点拼接。`GET /market/stock-tape/session` 读取新收盘原件时透传相同 `format` 和截止点内的 `points`，不返回预热、后续缺口或后续报价。
+- 新建本机沪深单股 `chips/chart/all` 任务另冻 `turnover_policy=stock-rate-history-v1`。近五个交易日的首次展开用 `stock-open-v3` 请求键，旧单股任务或重点股批次缺少的换手可按新口径补查一次。旧任务恢复和重试保持原计划。该策略不应用于整日任务、批量重点股图表、北交所、分钟专用请求和公开站。
+- 单股任务的 worker 先对缺少换手日期的原始量价与公司行动作检查，再在最多 420 个交易日范围内将一只股票的历史缺日合并为一次 AKShare 新浪查询。固定 `stock_zh_a_hist_sina(period="daily",adjust="")`，只留所需日期的原始返回字段。新浪换手比值须与成交股数除以该日流通股本一致，乘 100 转为百分数。搜狐按交易日新到旧分段，最多 90、90、30 日。对最近有缺口的一段做交叉核对，之前两段只查询新浪不能核实的日期。搜狐用原始百分数，手数乘 100，万元乘 10000。空响应或来源异常停止翻段。两者独立通过本地核验且差异超过 0.005 个百分点和数值容差时保留待核。仅一方有效可用该方。均无可用记录且无冲突时沿用原单股补缺流程，BaoStock 拒绝记录全程生效。
+- 日期、股票、原件摘要、接纳日期集及未复权量价在读取时重新核验。单股留存复核有效时直接复用。仅由全市场逐股补缺提供的日值，在同股同日的 BaoStock 整日记录核对通过后优先显示后者，保留原件。个股 `chips.days[]` 的缺口记录增加 `needs_turnover`，区分换手来源缺失与本机行情、公司行动或均价问题。旧客户端仍可读原因文字。换手来源按日标明，新浪和搜狐一致时附 `confirmed_by`。换手及确认来源仅用于图表。单股来源不会写入整日表，亦不恢复已暂停来源。软件许可见[第三方组件说明](../docs/第三方组件说明.md)。
+- 日换手 `chips` 在东方财富最多请求 420 条 `klt=101,fqt=0`。来源与本地未复权 OHLC 必须一致，整手取整后股数差不超过 50 股，金额差不超过 1 元与日金额百万分之一的较大者。换手以百分数返回，范围 0 至 100。按市场交易日给出 `days[]`，有效字段 `date/low/high/close/vwap/turnover_pct/source?/confirmed_by?/action?`。普通缺口给出 `date/reason/needs_turnover`。`action` 使用现有已核验除权事件，`(价格+offset)/divisor`。
+- 筹码从光标日（含）向前取 210 个应交易日，只跳过已核实的全天停牌。保留原 420 个市场交易日的查询边界与逐日顺序。停牌行带 `suspended=true`、`needs_turnover=false`、`date/reason/source`，不提供量价、换手率或公司行动。停牌不占样本、不衰减权重，不能触发换手补缺。普通缺口仍占一个位置，不能继续前移绕过。日期不足、停牌与成交冲突、公司行动未核实或任一输入不合格时不测算。光标日自身停牌时不能借用前一日收盘。分时日历、整日覆盖、涨跌幅、策略、跟踪和回测口径不变。
+- 停牌证据可来自已验收的沪深整日或单股 [BaoStock 日线](https://baostock.com/mainContent?file=pythonAPI.md)，须同证券、同市场、同日、未复权，`tradestatus=0` 且无矛盾量价，附原件 `sha256`。旧证券索引缺行时只对候选日复核原件，缺行或零量本身不能证明停牌。已有 `market-suspensions-v1` 归档支持 `exchange` 和 `eastmoney_choice`，须匹配同股、有效日期和全天范围，附 `source_url`。不根据公告关键词、推测复牌日或缺口长度判断。读取不联网，不重建已发布原件。
+- `chips.verified/needed/complete` 按响应末日的上述样本计算。`window_start` 为实际取样起日，末日停牌时为 `null`。`skipped_suspensions` 表示此次向前取样跳过的市场交易日数。历史光标在 `days[]` 内截至选中日独立重算起日、跳过天数、来源和缺口，不套用末日摘要。旧响应未明确标记的日期一律不跳过。任务完成判定、按需补缺和光标测算共用同一口径，原有请求总量和来源限制不变。
+- `notices` 为当前证券截至观察日近 90 个自然日的巨潮公开公告，最多 2 页共 60 条。证券、机构、公告编号、日期和原文地址需核验。仅返回日期范围和 `items[{announcement_id,title,published_date,url}]`，不将原始分页发往前端。分页不足独立标为部分可用。
+
+界面操作与计算公式见[个股分时与筹码](../docs/个股分时与筹码.md)。
 
 ## 统一个股统计
 
@@ -314,15 +437,20 @@ match接受latest、earliest、any。any仅投影整体result=true时已冻结�
 
 ## 板块 K 线与成员
 
+- 新建首次初始化或独立补齐在本机显式开启 `SHIXU_SECTOR_INITIAL_BATCH=1` 时冻结 `sector_initial_batch=sector-initial-batch-v1`。版本随主任务、题材任务传至首次板块任务，进入批次签名。不得向缺少此标记的原任务补授。只合并同窗、同日、同来源的未命中计划，每组最多 10 个，每板核对身份及行情，原始 SHA 共用。权限撤销后仅复验已留存数据。失败不自动拆单。
+- 数据中心 `sector_charts.batch_enabled.initial/increment` 表示当前新任务配置。摘要提供可空的 `grouped_request_count/grouped_code_count`。当前成员反查及其他后补资料见[同花顺补充资料](fuyao-review.md)。
+
 - `GET /market/sector-chart?topic_code=&date=&period=D|W|M` 返回通用 chart shape 加 `available/task/unavailable_reason`。已缓存且核验通过的板块行情支持 `automatic_trendlines`，按指定来源代码的指数点位计算，独立于历史成员可用性。周/月只使用完整可比的柱。未缓存时 bars 为空，读取不联网。
 - 板块看图弹窗按来源代码、观察日和所选周期持有一次读取结果。图表、工具、缓存状态和重试共用此结果。切换或刷新不沿用原日线响应，不附加个股复权和连续报价选项。较早请求即使后返回也不能覆盖新选择。独立午评图及冻结研究图保留各自的读取边界。
 - 展示前核对 `instrument.instrument_id/kind`、来源代码、`as_of`、`period`、非空 `snapshot_id` 与 `price_basis=none`。K 线须有序且处于计划窗口内，末根日期须等于观察日。较晚缓存须已按观察日截取并标明 `projected_from_later_cache`。错配只允许重新读取，不回退其他日期、标的或个股接口。未收完周月可以预览，区间测量端点只取已完成且覆盖完整的报价。
 - `coverage.requested_start/requested_end` 和 `coverage.start/end` 分别描述计划日行情窗口与实际日行情首尾。日、周、月共用该日行情覆盖，缺日及量额未知分别读取 `missing_count/missing_dates`、`volume_unknown_count`、`amount_unknown_count`，缺少统计时保留未知。指标预热另看 `indicator_gaps`。成员档案、个股事件和市场广度均不作为板块点位的前置条件。
 - `POST /market/sector-chart/jobs {topic_code,date?,request_key?}` 手动加载单板块；返回标准任务或 `{cache_hit:true}`，随后重读 GET。只加载该来源代码，不扫描全库。
 - 历史缓存须先复验原始全段与 SHA，再按目标日截断重算聚合和指标；不得从未来已聚合结果切片。板块是原始指数点位，不做个股复权/涨跌停标记。
-- 新手动盘后增量额外冻结 `sector_tail_request_policy_version=sector-tail-pacing-v2`，沿父任务传给板块增量子任务，并进入批次 `request_signature`；逐板来源窗口、身份、缓存签名与来源SHA不因节奏变化而改变。旧父/子任务缺省该字段，恢复、重试与后续创建子任务仍沿用旧节奏，不自动补版本。首次全库、单板块加载、主行情和盘面补充不启用该策略。
-- 新节奏在唯一worker中保持串行，同批次扶摇历史指数端点的所有实际HTTP发起至少相隔0.6秒；最多800个逻辑请求，每个逻辑请求仍最多3次传输尝试。HTTP 401/403/429 或业务2001/2003/4001立即停止新增请求，不连续重试；后续缓存仍复验，未请求及失败各自保留。其他暂时错误保留有限退避；节奏等待与退避期间检查暂停、取消和代际guard，作用域退出还原默认策略。旧任务保持来源请求完成后1.2秒间隔。
+- 默认新建盘后增量额外冻结 `sector_tail_request_policy_version=sector-tail-pacing-v2`，沿父任务传给板块增量子任务，并进入批次 `request_signature`；逐板来源窗口、身份、缓存签名与来源SHA不因节奏变化而改变。旧父/子任务缺省该字段，恢复、重试与后续创建子任务仍沿用旧节奏，不自动补版本。首次全库、单板块加载、主行情和盘面补充不启用该策略。
+- `sector-tail-pacing-v2` 在唯一worker中保持串行，同批次扶摇历史指数端点的所有实际HTTP发起至少相隔0.6秒；最多800个逻辑请求，每个逻辑请求仍最多3次传输尝试。HTTP 401/403/429 或业务2001/2003/4001立即停止新增请求，不连续重试；后续缓存仍复验，未请求及失败各自保留。其他暂时错误保留有限退避；节奏等待与退避期间检查暂停、取消和代际guard，作用域退出还原默认策略。旧任务保持来源请求完成后1.2秒间隔。
 - 新批次报告保留 `sector_tail_request_policy_version`，coverage增加 `request_policy_version/request_interval_seconds/request_interval_anchor/maximum_inflight/provider_transport_attempts`；状态读取兼容新旧签名，仅读小清单。此为0.1.9新增契约；短来源样本不构成710板块整链耗时承诺。
+- 自建环境显式配置 `SHIXU_SECTOR_TAIL_BATCH=1` 后，新增量冻结 `sector-tail-batch-v1`。沿父任务传给子任务并进入批次请求签名，恢复和重试不切换版本。按原目录顺序每 10 只为上限，只合并同一来源、原尾部起止、获取日、周期和指数点位口径。单只、无已验收基线的新板块、当日及尾部缓存各走原规则。批量策略下所有指数历史请求串行，以上次传输结束后至少 1.2 秒为准。逻辑请求数与传输重试上限、拒绝后停止、暂停取消检查均保留。开关默认关闭，撤销后仍允许只读核验。
+- 按[扶摇指数批量历史日线](https://fuyao.aicubes.cn/docs/api-reference/a-share-index/)以 `thscodes`、`interval=1d`、毫秒 `start/end` 请求。板块尾部的 `source_request` 同时签入 `batch_codes` 和 `endpoint`。共享完整原始响应及 SHA，逐个重验响应身份、日期、OHLC、成交量额和选中日覆盖。省略、空组与单组错误保留缺档，越界或冲突身份拒绝整组，不追加补发。批次摘要 `grouped_request_count` 和 `grouped_code_count` 分别为成组请求数与覆盖到的请求代码数，`request_count` 仍为逻辑请求总次数。
 - `GET /sectors/{topic_code}/members?as_of=&membership_scope=latest|historical` 无需跟踪轮次。latest 仅用当前业务日报价，显示真实成员采集日；historical 严格查历史留存。无档保持未知，不按名称猜成员。
 - 成员返回 `membership_as_of/quote_as_of/members_complete`、board 和上述收益/事件字段；`stock_entry_baseline=null`。展开成员不会创建个股跟踪，也不会把板块入池点位套给股票。
 
@@ -385,6 +513,10 @@ match接受latest、earliest、any。any仅投影整体result=true时已冻结�
 标准backup/restore包含龙虎榜head→CAS索引→逐日对象→来源对象闭包，以及六类可恢复组件指针；文件SHA、内容身份、日期、版本与稳定引用均核验。备份不遍历全历史CAS目录，恢复除文件清单外再检查来源依赖闭包。主密钥仍外置，原始响应、真实验收截图和运行数据不进入公开Git提交。
 
 ## 盘中观察快照
+
+时间线及单档按当前可用原件读取。单档只在当日没有累计简报且目标已留档时简化为本档和原比较档，午后首档仍按版本使用午间基准。其余留档的身份和原文摘要仍核验。期间出现新简报或锚点则重建完整前缀。原始快照身份失效仍返回 409。板块读数仅在原快照和原代际的实际成员、目录均相同时复用。配置、任务状态、当前时钟、来源缺口及可采集条件继续即时判断。
+
+选定已有盘中原件且当日有累计简报时，按简报顺序保留目标及以前的全部档位和锚点，仍按采集时间、可知时间和证据编号逐段核验。后续档不参与本档简报，不为它还原收盘明细。旧档序、混合档序、整日查询、时间线和单独打开锚点沿用完整路径。午后档的午评板块读数只对已核验的同日、同一快照编号和同一原文摘要且成员已冻结的午评复用，进程内最多 4 份、序列化共 3 MiB。旧版外部成员资料及可能补回的空池回执继续实时核对。
 
 板块成分单股没有当日可核验报价、且同日有明确全天停牌证据时返回 `trading_status='suspended'` 及 `suspension`（日期范围、证券、来源和链接），当日行情字段保持空。午评和竞价提供同日 `stock_suspensions` 投影，午评成分明细逐行附 `suspension`；源行情快照及 SHA 保持不变。有真实成交的证券不标为停牌。唯一 worker 在已授权的新竞价、午评或盘中快照留存后，同日有界读取一次公开停复牌表并保留原始回执与摘要；旧冻结任务、普通 GET 不联网。来源日期区间、证券代码或全天时间不能核验时继续显示未知。
 
@@ -484,3 +616,13 @@ match接受latest、earliest、any。any仅投影整体result=true时已冻结�
 - 成员存档只有选择日快照成立时才给 `membership.count` 及按原采集日分组的 `dates`，不使用未来名单。缺档时保留原因，不修改同日行业或概念指数报价。
 - 竞价、午评与收盘取该日累计简报原有锚点，其他时段核验已完成任务的快照 SHA 与原日期、档位、标识，按当日适用时段给出留存质量与采集截至时间。无档或未通过核验的时段带原因，不当作零。
 - `mainline.available_at` 和主线扫描覆盖只绑定同一档位的同一快照和观察时间。原帧 SHA、日期、序号、来源标识、可知时间和留存时间均须成立。只有可比口径有效时给出 `topics_comparable / topics_scanned`，竞价单列。采集截至和主线可知各自展示。此接口不补拉、不创建计划或任务，不加载成分股详情、逐只盘口或主线各面板的展开结果。
+
+## 盘中观察的股票概况
+
+`GET /api/v1/market/intraday/progress?date=YYYY-MM-DD` 仅返回当前时点的采集头、服务时钟和建议的下次本地检查间隔。`preview` 默认空，只在当日 v7 已登记、正在运行、尚未发布且仍在原窗口内时，读取和核对一条 `intraday_stock_breadth` 事件。所有股票页枚举通过，分页身份、来源时间、响应 SHA、接收时刻、任务参数摘要、持有者、恢复次数与自动授权均须匹配。涨跌平及可核分母和最终 `market_pulse.breadth` 共用口径，包含新股。概况不进入选股、方向、AI 或正式证据，缺项不补零。锁竞争时允许不展示，正式快照延续原流程。响应不缓存，读取不联网。来源时刻只精确到批次。
+
+v7 每个普通请求的传输阶段上限为 8 秒，发送前按实际剩余窗口再次收紧，回包后复核。末尾跌停池保持单次、至多 8 秒，过窗不接收。仅日历和股票页遇瞬时网络或网关故障且余窗充足时可以再试一次。来源认证、权限或限流拒绝及连续两次传输或网关异常停止该轮余下的同源请求。沿用原限频与总预算。`intraday_receipt` 登记域、传输前准备（含本地节拍）、请求至解析返回的耗时及停止类别。无逐证券成交时刻时不推算。
+
+板块仍从原有目录中取最多 800 个唯一代码，按原顺序每批 50 个，主要指数单独请求。`intraday_receipt.board_batches` 按完成批的顺序登记请求数、唯一返回数、缺少的代码数、重复的代码数和非本批记录数。`unique + missing + duplicate = requested`，唯一返回仅表示身份核对通过，能入榜还须核对价格。接收顺序可变，只采用本批明确请求且恰好出现一次的代码。缺项、重复、畸形或越界响应均降级，保留已核实部分。发送、接收时分别验窗，不拆单补取，不改变旧任务冻结的范围与请求预算。
+
+前台可交互页按服务器时点读取小回执，窗口内最多每 2.5 秒一次，转入后台停止。发布时刷新时间线，采集中另保留 10 秒完整读取兜底。可见测量在本机浏览器 `performance` 记录 `shixu.visible.intraday`，仅保留本页最近一条。计时范围用服务器取时与前端发出、接收的间隔给出上下界，只表示进入视口且前台有绘制机会，不推定用户看过。

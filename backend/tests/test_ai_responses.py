@@ -74,6 +74,16 @@ def test_total_deadline_includes_wait_before_first_byte(monkeypatch):
 
 @pytest.mark.parametrize('body,status,expected',[
     ({'error':{'code':'insufficient_quota','message':'fixture-private'}},429,'quota_exhausted'),
+    ({'error':{'type':'insufficient_quota','code':None,'message':'fixture-private'}},429,'quota_exhausted'),
+    ({'error':{'type':'insufficient_quota','code':'other'}},429,'quota_exhausted'),
+    ({'error':{'code':'project_spend_limit_exceeded'}},429,'quota_exhausted'),
+    ({'error':{'code':'organization_spend_limit_exceeded'}},429,'quota_exhausted'),
+    ({'error':{'code':'organization_usage_limit_exceeded'}},429,'quota_exhausted'),
+    ({'error':{'code':'api_key_spend_limit_exceeded'}},429,'quota_exhausted'),
+    ({'error':{'type':'rate_limit_error','code':'slow_down'}},429,'rate_limited'),
+    ({'error':{'message':'insufficient_quota','code':[]}},429,'rate_limited'),
+    ({'error':{'type':'insufficient_quota'}},401,'authentication_failed'),
+    ({'status':'failed','error':{'type':'insufficient_quota'}},200,'quota_exhausted'),
     ({'status':'incomplete','usage':{'input_tokens':2,'output_tokens':1}},200,'incomplete_response'),
     ({'status':'completed','output':[{'content':[{'type':'refusal','refusal':'private'}]}]},200,'refusal'),
     ({'status':'completed','output':[{'content':[{'type':'output_text','text':'bad json'}]}]},200,'invalid_output'),

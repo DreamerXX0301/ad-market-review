@@ -21,7 +21,7 @@ const result = await build({
             'export { FocusCard } from "./DeskReview"',
             'export { DeskSessionContext } from "./DeskSession"',
             'export { ReplayChartButton } from "./DeskReplay"',
-            'export { replaySelection } from "./replayData"',
+            'export { replaySelection, reviewCloseSelection } from "./replayData"',
           ].join("\n");
       },
     },
@@ -39,7 +39,7 @@ const source = result.output
     /from "([^".][^"]*)"/g,
     (_, id) => "from " + JSON.stringify(import.meta.resolve(id)),
   );
-const { FocusCard, ReplayChartButton, DeskSessionContext, replaySelection } =
+const { FocusCard, ReplayChartButton, DeskSessionContext, replaySelection, reviewCloseSelection } =
   await import(
     "data:text/javascript;base64," + Buffer.from(source).toString("base64")
   );
@@ -127,13 +127,19 @@ function render(primary, challenger, published = dates, frame = point) {
   };
 }
 
-test("代表股按最近角色证据、风险股按风险档开图，整卡保留原题材跳转", () => {
+test("代表股和风险股先开当日正式收盘图，仍可独立回放角色档与风险档", () => {
   const second = { ...row, topic: { ...row.topic, key: "b" }, core_risks: [] };
   const { charts, directions, calls, text } = render(row, second);
   assert.match(
     text,
-    /成员采集日与历史口径待核.*代表 样例甲.*风险 样例乙 价格走弱.*代表 14:30 K 线.*风险 午评 K 线/,
+    /成员采集日与历史口径待核.*代表 样例甲 收盘 K 线 14:30 回放.*风险 样例乙 价格走弱 收盘 K 线 午评 回放/,
   );
+  for (const c of charts) {
+    assert.deepEqual(reviewCloseSelection(c.point, c.selected, c.id, dates), {
+      asOf: date,
+      replayPoint: { date, time: "收盘" },
+    });
+  }
   assert.deepEqual(
     charts.map((c) => [c.id, c.point]),
     [
@@ -166,7 +172,7 @@ test("同方向同证券同来源时点才合并入口，风险说明与其余�
   };
   const primary = { ...row, core_risks: [same] };
   const combined = render(primary);
-  assert.match(combined.text, /价格走弱.*代表及风险 14:30 K 线/);
+  assert.match(combined.text, /代表及风险 样例甲 价格走弱 收盘 K 线 14:30 回放/);
   assert.equal(combined.charts.length, 1);
   for (const change of [
     { instrument_id: risk.instrument_id },
@@ -187,7 +193,8 @@ test("跨日显示实际日期，缺少锚点、身份或前收不借复盘日�
     roles: [{ ...rep, last_at: prior, role_at: prior }],
     core_risks: [{ ...risk, at: prior }],
   });
-  assert.match(previous.text, /2026-03-06 14:30 K 线/);
+  assert.match(previous.text, /2026-03-06 14:30 回放/);
+  assert.doesNotMatch(previous.text, /收盘 K 线/);
   assert.equal(previous.charts.length, 1);
   assert.equal(
     replaySelection(previous.charts[0].point, rep.instrument_id, dates).asOf,
@@ -223,6 +230,21 @@ test("跨日显示实际日期，缺少锚点、身份或前收不借复盘日�
     roles: [{ ...rep, last_at: point }],
     core_risks: [],
   });
-  assert.match(closing.text, /代表 收盘 K 线/);
+  assert.match(closing.text, /代表 样例甲 收盘 K 线/);
+  assert.doesNotMatch(closing.text, /回放/);
   assert.equal(closing.charts[0].point, point);
+});
+
+test("切日、未发布、未绑定或盘中入口不追加正式收盘图", () => {
+  for (const [origin, selected, calendar] of [
+    [late, point, dates.slice(0, -1)],
+    [late, { ...point, snapshot_id: "intraday_wrong" }, dates],
+    [late, { ...point, available_at: undefined }, dates],
+    [late, { ...point, available_at: early.available_at }, dates],
+    [late, undefined, dates],
+    [early, late, dates],
+    [at("1430", "14:30", dates[1]), point, dates],
+    [point, point, dates],
+  ]) assert.equal(reviewCloseSelection(origin, selected, rep.instrument_id, calendar), null);
+  assert.doesNotMatch(render(row, undefined, dates, { ...point, slot: "1430" }).html, /rp-open/);
 });

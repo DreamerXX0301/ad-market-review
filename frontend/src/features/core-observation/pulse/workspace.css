@@ -1,0 +1,1033 @@
+/* 手选池与机器追踪共用日期和页面，不给原工作台重置字体或控件。 */
+.cp-root {
+  min-width: 0;
+  max-width: 100%;
+}
+.cp-root .cp-test-hint {
+  color: var(--muted);
+  font-size: 11px;
+  text-align: right;
+  margin-bottom: 6px;
+}
+.cp-root .cp-workspace-switch,
+.cp-tool-nav,
+.cp-save-notice,
+.cp-rel-head,
+.cp-direction,
+.cp-direction > button,
+.cp-rel-head > strong,
+.cp-rel-head > button,
+.cp-replay-link,
+.cp-watch-btn,
+.cp-open-tool,
+.cp-collect-note,
+.cp-collect fieldset label {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+.cp-root .cp-workspace-switch,
+.cp-rel-head {
+  flex-wrap: wrap;
+}
+.cp-root .cp-workspace-switch {
+  padding: 5px 0 11px;
+}
+.cp-workspace-switch button,
+.cp-open-tool {
+  font: inherit;
+  border: 1px solid var(--border-soft);
+  background: var(--surface);
+  border-radius: 9px;
+  padding: 6px 12px;
+  min-height: 32px;
+  color: var(--subtle);
+  text-decoration: none;
+  cursor: pointer;
+}
+.cp-workspace-switch [aria-pressed="true"],
+.cp-root .core-sections button.btn[aria-pressed="true"] {
+  color: var(--blue);
+  border-color: color-mix(in srgb, var(--blue) 40%, var(--border));
+  background: color-mix(in srgb, var(--blue) 9%, var(--surface));
+}
+.cp-root .cp-relations {
+  display: grid;
+  gap: 10px;
+  min-width: 0;
+  border: 1px solid var(--border-soft);
+  background: var(--surface);
+  padding: 14px 17px;
+  border-radius: 14px;
+  font-size: 13px;
+}
+.cp-rel-head {
+  color: var(--muted);
+  gap: 8px 14px;
+  font-size: 12px;
+}
+.cp-rel-head strong {
+  color: var(--text);
+  font-size: 14px;
+  line-height: 1.3;
+}
+.cp-rel-head strong svg {
+  color: var(--blue);
+}
+.cp-rel-head button,
+.cp-rel-note button,
+.cp-root .cp-member-link,
+.cp-direction button {
+  appearance: none;
+  border: none;
+  padding: 0;
+  box-shadow: none;
+  background: none;
+  font: inherit;
+  color: var(--blue);
+  min-height: 0;
+  cursor: pointer;
+  line-height: 1.45;
+}
+.cp-rel-head .cp-open-main {
+  margin-left: auto;
+  font-weight: 600;
+}
+.cp-rel-note {
+  font-size: 12px;
+  color: var(--muted);
+}
+.cp-rel-track {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.cp-direction {
+  max-width: 100%;
+  background: var(--surface2);
+  border-radius: 9px;
+  gap: 0;
+  padding: 0 2px;
+  border: 1px solid transparent;
+}
+.cp-direction[data-chosen="true"] {
+  border-color: var(--blue);
+  background: color-mix(in srgb, var(--blue) 7%, var(--surface));
+}
+.cp-direction > button {
+  color: var(--text);
+  min-height: 34px;
+  padding: 6px 10px;
+  white-space: nowrap;
+}
+.cp-direction > button:hover:not(:disabled),
+.cp-root .cp-member-link:hover {
+  color: var(--blue);
+}
+.cp-direction button + button {
+  min-height: 18px;
+  color: var(--blue);
+  border-radius: 0;
+  border-left: 1px solid var(--border);
+  font-size: 12px;
+  padding: 0 10px;
+}
+.cp-direction button + button[disabled] {
+  color: var(--muted);
+  cursor: default;
+}
+.cp-direction small,
+.cp-direction svg,
+.cp-root .cp-member-link small {
+  font-size: 11.5px;
+  color: var(--muted);
+}
+.cp-direction .cp-up {
+  color: var(--red);
+}
+.cp-direction .cp-down {
+  color: var(--green);
+}
+.cp-root .cp-member-link {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  column-gap: 5px;
+  font-size: 12px;
+  text-align: left;
+  max-width: 15em;
+  white-space: normal;
+}
+.cp-root .cp-member-link:hover span {
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+.cp-stock-with-role {
+  display: grid;
+  gap: 4px;
+  justify-items: start;
+}
+.cp-root .cp-market .cp-replay-link {
+  color: var(--blue);
+  gap: 3px;
+}
+.cp-root .cp-watch-shelf {
+  padding-top: 15px;
+  margin-top: 15px;
+  border-top: 1px solid var(--line);
+}
+.cp-watch-shelf .cp-shelf-title {
+  width: 100%;
+  margin-bottom: 8px;
+  font-size: 14px;
+  font-weight: 600;
+}
+.cp-watch-shelf .cp-shelf-title b {
+  color: var(--blue);
+}
+.cp-watch-shelf > .cp-list-item {
+  min-height: 31px;
+  font-size: 13px;
+}
+.cp-watch-shelf > .cp-list-item small {
+  overflow: hidden;
+  white-space: nowrap;
+  max-width: 52%;
+  text-overflow: ellipsis;
+  text-align: right;
+}
+.cp-watch-shelf > small {
+  display: block;
+  font-size: 11.5px;
+  color: var(--muted);
+  line-height: 1.6;
+}
+.cp-watch-shelf > .cp-link {
+  margin-top: 6px;
+}
+.cp .cp-watch-btn,
+.cp .cp-take {
+  background: var(--selected);
+  color: var(--blue);
+  border: 1px solid transparent;
+  border-radius: 8px;
+}
+.cp .cp-watch-btn {
+  display: inline-flex;
+  gap: 4px;
+  align-items: center;
+  min-height: 30px;
+  padding: 4px 9px;
+  font-size: 12px;
+  font-weight: 560;
+  vertical-align: middle;
+}
+.cp .cp-watch-btn.in-list {
+  background: color-mix(in srgb, var(--teal) 10%, var(--surface));
+  color: var(--teal);
+}
+.cp .cp-watch-btn > span {
+  max-width: 16em;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.cp .cp-watch-btn.is-short {
+  padding: 4px;
+  min-height: 25px;
+  border-radius: 7px;
+}
+.cp .cp-watch-btn:hover:not(:disabled) {
+  border-color: currentColor;
+}
+.cp .cp-collect {
+  display: grid;
+  gap: 16px;
+}
+.cp-collect .cp-collect-note {
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: var(--soft);
+  color: var(--subtle);
+  font-size: 12px;
+}
+.cp-collect-note svg {
+  flex-shrink: 0;
+  color: var(--blue);
+}
+.cp-collect-rows {
+  max-height: min(38vh, 380px);
+  overflow: auto;
+  scrollbar-width: thin;
+}
+.cp-collect-row {
+  display: grid;
+  align-items: center;
+  grid-template-columns: auto minmax(95px, 1fr) minmax(65px, 1fr) auto minmax(
+      76px,
+      1fr
+    );
+  gap: 12px;
+  padding: 11px 10px;
+  cursor: pointer;
+  border-bottom: 1px solid var(--line);
+}
+.cp-collect-row > span:first-child {
+  grid-column: span 2;
+}
+.cp-collect-row small {
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+.cp-collect-row small:last-child {
+  text-align: right;
+}
+.cp-collect-row[data-selected="true"] {
+  background: var(--hover);
+}
+.cp .cp-collect input[type="checkbox"] {
+  appearance: auto;
+  width: 16px;
+  height: 16px;
+  min-height: 0;
+  margin: 0;
+  accent-color: var(--blue);
+}
+.cp .cp-collect input[type="text"] {
+  min-width: 100px;
+  flex: 1;
+  border-radius: 8px;
+  padding: 7px 10px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  color: var(--text);
+}
+.cp .cp-collect fieldset {
+  display: flex;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 14px;
+  border-radius: 12px;
+  border: 1px solid var(--border);
+}
+.cp-collect fieldset label {
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+.cp .cp-collect-actions {
+  justify-content: flex-end;
+  border-top: 1px solid var(--line);
+  padding-top: 14px;
+}
+.cp .cp-collect .cp-confirm {
+  background: var(--blue);
+  color: var(--surface);
+  font-weight: 600;
+}
+.cp-collect [role="alert"] {
+  color: var(--red);
+}
+.cp-save-notice {
+  position: fixed;
+  z-index: 10000;
+  bottom: 28px;
+  left: 50%;
+  transform: translateX(-50%);
+  padding: 13px 16px;
+  border: 1px solid var(--border-soft);
+  border-radius: 12px;
+  max-width: 92vw;
+  background: var(--surface);
+  box-shadow: 0 5px 25px #00122826;
+  color: var(--text);
+  font-size: 13px;
+}
+.cp-save-notice > svg {
+  color: var(--green);
+}
+.cp-save-notice button {
+  display: inline-flex;
+  align-items: center;
+  border: none;
+  background: none;
+  color: var(--blue);
+  font-size: 13px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.cp-tool-host .cp-tool-nav {
+  margin-bottom: 16px;
+  gap: 10px;
+  font-size: 14px;
+  color: var(--muted);
+  flex-wrap: wrap;
+}
+.cp-tool-nav a {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  text-decoration: none;
+  color: var(--blue);
+  font-weight: 550;
+}
+.cp-tool-nav strong {
+  color: var(--text);
+}
+.cp-tool-nav .cp-tool-back {
+  margin-left: auto;
+}
+.cp-tool-nav a:hover {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.cp-open-tool.btn {
+  text-decoration: none;
+  white-space: nowrap;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+}
+.cp-open-tool.btn:hover {
+  color: var(--blue);
+}
+@media (max-width: 1000px) {
+  .cp-root .cp-watch-shelf {
+    margin-top: 0;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px 12px;
+    padding: 10px 0;
+  }
+  .cp-root .cp-watch-shelf .cp-shelf-title {
+    margin: 0;
+    width: auto;
+  }
+  .cp-watch-shelf > .cp-list-item,
+  .cp-watch-shelf > small {
+    display: none;
+  }
+  .cp-watch-shelf > .cp-link {
+    margin: 0;
+  }
+}
+@media (max-width: 760px) {
+  .cp-root .cp-test-hint {
+    text-align: left;
+    margin: 0 0 8px;
+  }
+  .cp-root .cp-relations {
+    padding: 12px;
+  }
+  .cp-rel-track {
+    display: grid;
+  }
+  .cp-direction {
+    width: 100%;
+    justify-content: space-between;
+  }
+  .cp-direction > button:first-child {
+    flex-wrap: wrap;
+    min-width: 0;
+    white-space: normal;
+    text-align: left;
+  }
+  .cp-direction > button:last-child {
+    flex-shrink: 0;
+  }
+  .cp-collect-row {
+    grid-template-columns: auto 1fr auto;
+    gap: 4px 10px;
+  }
+  .cp-collect-row input {
+    grid-row: span 2;
+  }
+  .cp-collect-row > span:first-child {
+    grid-column: span 1;
+  }
+  .cp-collect-row > small:last-child {
+    grid-column: span 1;
+  }
+  .cp-save-notice {
+    width: max-content;
+    bottom: 65px;
+  }
+  .cp-root .cp-market .cp-replay-link {
+    grid-column: -2;
+    justify-self: end;
+  }
+  .cp-tool-host .cp-tool-nav {
+    font-size: 12.5px;
+  }
+}
+
+.cp-root .cp-embedded {
+  margin-top: 14px;
+  min-width: 0;
+  container-type: inline-size;
+}
+:root[data-layout="desk"] .ui-core .cp-relations button,
+:root[data-layout="desk"] .ui-core button.cp-member-link {
+  min-height: 0;
+  border: 0;
+  background: transparent;
+  padding: 0;
+  color: var(--blue);
+  border-radius: 0;
+  line-height: 1.45;
+  text-align: left;
+  justify-content: flex-start;
+}
+:root[data-layout="desk"] .ui-core .cp-rel-head .cp-open-main {
+  margin-left: auto;
+  font-weight: 600;
+}
+:root[data-layout="desk"] .ui-core button.cp-member-link {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 6px;
+  font-size: 12px;
+  max-width: 15em;
+}
+:root[data-layout="desk"] .ui-core .cp-direction button {
+  padding: 7px 10px;
+  color: var(--text);
+  gap: 7px;
+}
+:root[data-layout="desk"] .ui-core .cp-direction button + button {
+  padding: 0 11px;
+  font-size: 12px;
+  border-left: 1px solid var(--border);
+  color: var(--blue);
+}
+:root[data-layout="desk"] .ui-core .cp-direction button:disabled {
+  color: var(--muted);
+}
+:root[data-layout="desk"] .ui-core .cp-direction button:hover:not(:disabled) {
+  color: var(--blue);
+}
+:root[data-layout="desk"]
+  .ui-core
+  .core-sections
+  button.btn[aria-pressed="true"] {
+  color: var(--accentInk);
+  background: var(--soft);
+  border-color: var(--softline);
+}
+
+.cp-hand .cp-hand-head {
+  margin-top: 20px;
+}
+.cp .cp-hand-copy {
+  margin: -4px 0 14px;
+  color: var(--muted);
+  font-size: 12px;
+}
+.cp .cp-hand .cp-hand-groups {
+  margin-bottom: 14px;
+}
+.cp-hand .cp-seg {
+  max-width: 100%;
+  overflow: auto;
+  scrollbar-width: thin;
+}
+.cp-hand .cp-relations button {
+  color: var(--blue);
+}
+.cp-hand .cp-relations .cp-direction > button:first-child {
+  padding: 8px 11px;
+  color: var(--text);
+  font-size: 13px;
+}
+.cp-hand .cp-relations .cp-direction > button:last-child {
+  padding: 0 10px;
+  border-left: 1px solid var(--border);
+}
+.cp .cp-hand-table :is(th, td):nth-child(3) {
+  text-align: left;
+}
+.cp-hand-roles {
+  display: grid;
+  justify-items: start;
+  gap: 5px;
+}
+.cp .cp-hand-roles > button,
+.cp .cp-hand-group {
+  display: inline-flex;
+  gap: 6px;
+  align-items: center;
+  font-size: 12px;
+  min-height: 26px;
+  color: var(--subtle);
+}
+.cp .cp-hand-group {
+  text-align: left;
+  max-width: 16em;
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+.cp-hand-group svg {
+  flex-shrink: 0;
+}
+.cp .cp-hand-roles small {
+  display: inline;
+  color: var(--muted);
+}
+.cp-hand-table .cp-hand-roles b {
+  font-weight: 570;
+  color: var(--blue);
+}
+.cp-hand-table .cp-hand-roles > button:hover b {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.cp .cp-hand-table .cp-hand-roles svg {
+  color: var(--muted);
+}
+.cp-hand .cp-relations .cp-rel-head .cp-open-main {
+  color: var(--blue);
+  font-weight: 590;
+  margin-left: auto;
+}
+.cp .cp-hand-table .cp-security {
+  text-align: left;
+}
+
+.cp-root button.cp-archive-save,
+:root[data-layout="desk"] .ui-core button.cp-archive-save {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  width: fit-content;
+  background: none;
+  padding: 0;
+  min-height: 20px;
+  font: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1.45;
+  white-space: nowrap;
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
+  color: var(--blue);
+}
+.cp-root .cp-archive-save:hover {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.cp-root .cp-archive-save:has(.lucide-check) {
+  color: var(--muted);
+}
+.cp-hand .cp-archive-row {
+  white-space: nowrap;
+}
+
+@media (max-width: 600px) {
+  .cp .cp-clock .cp-subtools {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    width: 100%;
+    gap: 5px;
+  }
+  .cp .cp-clock .cp-subtools .cp-btn {
+    gap: 4px;
+    padding: 6px 3px;
+    justify-content: center;
+    width: 100%;
+    min-width: 0;
+    font-size: 12px;
+    white-space: nowrap;
+  }
+  .cp .cp-clock .cp-subtools .cp-btn svg {
+    width: 13px;
+    flex-shrink: 0;
+  }
+  .cp .cp-clock .cp-subtools:has(> :only-child) {
+    display: flex;
+    width: auto;
+  }
+  .cp-hand .cp-hand-copy {
+    margin: 6px 0 10px;
+  }
+}
+@media (max-width: 357px) {
+  .cp .cp-clock .cp-subtools .cp-btn svg {
+    display: none;
+  }
+}
+
+/* Size for the available pane, including the classic shell's sidebar. */
+.cp .cp-unified {
+  container: roster / inline-size;
+  min-width: 0;
+}
+@container roster (max-width:929px) {
+  .cp .cp-hand-table,
+  .cp .cp-hand-table tbody {
+    display: block;
+    width: 100%;
+    min-width: 0;
+  }
+  .cp .cp-hand-table thead {
+    display: none;
+  }
+  .cp .cp-hand-table tbody {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(min(310px, 100%), 1fr));
+    gap: 10px;
+  }
+  .cp .cp-hand-table tbody tr {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    grid-template-areas: "name name gain" "group group state" "roles roles roles" "price cash quantity" "actions actions actions";
+    gap: 6px 10px;
+    align-items: center;
+    padding: 13px 14px;
+    background: var(--surface);
+    border-radius: 12px;
+    border: 1px solid var(--line);
+    margin: 0;
+  }
+  .cp .cp-hand-table tbody tr td {
+    display: block;
+    min-width: 0;
+    height: auto;
+    padding: 0;
+    border: 0;
+    background: transparent;
+    white-space: normal;
+    text-align: left;
+    position: static;
+  }
+  .cp .cp-hand-table td:nth-child(1) {
+    grid-area: name;
+  }
+  .cp .cp-hand-table td:nth-child(2) {
+    grid-area: group;
+  }
+  .cp .cp-hand-table td:nth-child(3) {
+    grid-area: roles;
+  }
+  .cp .cp-hand-table tbody tr td:nth-child(4) {
+    grid-area: state;
+    text-align: right;
+  }
+  .cp .cp-hand-table td:nth-child(5) {
+    grid-area: price;
+  }
+  .cp .cp-hand-table tbody tr td:nth-child(6) {
+    grid-area: gain;
+    font-size: 17px;
+    text-align: right;
+  }
+  .cp .cp-hand-table td:nth-child(7) {
+    grid-area: cash;
+  }
+  .cp .cp-hand-table td:nth-child(8) {
+    grid-area: quantity;
+  }
+  .cp .cp-hand-table tbody tr td:nth-child(9) {
+    grid-area: actions;
+    padding-top: 7px;
+    border-top: 1px solid var(--line);
+  }
+  .cp .cp-hand-table td:nth-child(9) > div {
+    justify-content: flex-start;
+    gap: 16px;
+  }
+  .cp .cp-hand-table td:nth-child(9) .cp-icon {
+    margin-left: auto;
+  }
+  .cp .cp-hand-table td[data-label]::before {
+    content: attr(data-label);
+    display: block;
+    font-size: 11px;
+    color: var(--muted);
+  }
+  .cp .cp-hand-table .cp-hand-roles {
+    display: flex;
+    gap: 5px 12px;
+    flex-wrap: wrap;
+  }
+  .cp .cp-hand-table .cp-hand-roles button {
+    flex-wrap: wrap;
+  }
+  .cp .cp-hand-table .cp-hand-group {
+    max-width: 100%;
+  }
+}
+
+/* A single row always keeps its two independent sources and timestamps visible. */
+.cp .cp-roster-title {
+  margin: 0;
+  gap: 12px;
+}
+.cp .cp-roster-meta {
+  margin: 8px 0 14px;
+  gap: 5px 14px;
+}
+.cp .cp-roster-hint,
+.cp .cp-read-state,
+.cp .cp-read-summary {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 3px 10px;
+  font-size: 12px;
+  color: var(--dim);
+}
+.cp .cp-roster-hint {
+  gap: 3px 4px;
+}
+.cp .cp-read-state > span,
+.cp .cp-read-state button {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 12px;
+}
+.cp .cp-roster-tools {
+  margin: 15px 0 11px;
+  gap: 10px;
+}
+.cp .cp-roster-tools .cp-find {
+  width: 225px;
+  max-width: 100%;
+}
+.cp .cp-roster-tools .cp-drop {
+  max-width: 18em;
+}
+.cp .cp-unified .cp-origin {
+  display: grid;
+  justify-items: start;
+  gap: 4px;
+}
+.cp .cp-origin .cp-hand-group,
+.cp .cp-origin .cp-origin-archive {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 15em;
+  white-space: normal;
+  text-align: left;
+  overflow-wrap: anywhere;
+  color: var(--subtle);
+  font-size: 12px;
+}
+.cp .cp-origin-label {
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+  line-height: 20px;
+  border-radius: 5px;
+  padding: 0 6px;
+  background: color-mix(in srgb, var(--blue) 11%, transparent);
+  color: var(--blue);
+  font-size: 11.5px;
+  font-weight: 560;
+  white-space: nowrap;
+}
+.cp .cp-origin-label.is-hot {
+  color: var(--teal);
+  background: color-mix(in srgb, var(--teal) 10%, transparent);
+}
+.cp .cp-origin-label.is-past {
+  color: var(--subtle);
+  background: var(--surface2);
+}
+.cp .cp-unified .cp-sort-by {
+  min-height: 0;
+  padding: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  background: none;
+  border: 0;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+.cp .cp-unified .cp-sort-by span {
+  font-size: 11px;
+  opacity: 0.45;
+}
+.cp .cp-unified th[aria-sort] > .cp-sort-by,
+.cp .cp-unified .cp-sort-by:hover,
+.cp .cp-unified .cp-sort-by:focus-visible {
+  color: var(--blue);
+}
+.cp .cp-unified th[aria-sort] .cp-sort-by span {
+  opacity: 1;
+}
+.cp .cp-unified .cp-roster-industry {
+  white-space: normal;
+  max-width: 14em;
+}
+.cp .cp-unified .cp-hand-table :is(th, td) > small {
+  display: block;
+}
+.cp .cp-unified .cp-hand-table th small {
+  font-weight: 400;
+  font-size: 11px;
+}
+.cp .cp-unified .cp-hand-table .cp-venue {
+  display: inline-flex;
+  background: transparent;
+  color: var(--muted);
+  line-height: 1.5;
+  padding: 0;
+  margin-left: 5px;
+  font-size: 11.5px;
+}
+.cp .cp-unified .cp-hand-table :is(.s-name, .cp-security) {
+  display: inline;
+  text-align: left;
+  line-height: 1.5;
+}
+.cp .cp-unified .cp-hand-table :is(.s-name, .cp-security) b {
+  display: block;
+  font-size: 14px;
+}
+.cp .cp-unified .cp-hand-table :is(.s-name, .cp-security) small {
+  display: inline;
+  font-size: 11.5px;
+}
+.cp .cp-unified .cp-hand-table td:first-child {
+  min-width: 107px;
+}
+.cp .cp-unified .cp-hand-table tbody tr:hover {
+  background: var(--hover);
+}
+.cp .cp-unified .cp-hand-roles {
+  gap: 2px;
+}
+.cp .cp-unified .cp-hand-roles > button {
+  min-height: 22px;
+}
+.cp .cp-unified .cp-hand-roles > small {
+  font-size: 11.5px;
+}
+.cp .cp-unified .cp-hand-table td:nth-child(6) b {
+  font-size: 14px;
+}
+.cp .cp-unified .cp-actions {
+  justify-content: flex-end;
+  gap: 7px 12px;
+}
+.cp .cp-unified .cp-actions button {
+  font-size: 12px;
+  min-height: 26px;
+}
+.cp .cp-unified .cp-actions .cp-icon {
+  color: var(--muted);
+}
+.cp .cp-unified .cp-actions .cp-icon:hover {
+  color: var(--red);
+}
+.cp .cp-read-summary {
+  margin-top: 10px;
+  gap: 4px 20px;
+}
+.cp .cp-unified .cp-relations {
+  padding: 12px 15px;
+}
+.cp .cp-unified .cp-relations .cp-direction > button:first-child {
+  padding: 7px 9px;
+}
+.cp .cp-unified .cp-relations .cp-direction > button:last-child {
+  font-size: 12px;
+}
+@container roster (min-width:930px) and (max-width:1199px) {
+  .cp .cp-unified .cp-hand-table :is(td, th) {
+    padding-inline: 7px;
+  }
+  .cp .cp-unified .cp-hand-table td:first-child {
+    min-width: 95px;
+  }
+  .cp .cp-unified .cp-origin .cp-hand-group,
+  .cp .cp-unified .cp-origin .cp-origin-archive {
+    max-width: 115px;
+  }
+  .cp .cp-unified .cp-actions {
+    max-width: 11em;
+    margin-left: auto;
+    gap: 2px 6px;
+  }
+}
+@container roster (max-width:929px) {
+  .cp .cp-unified .cp-actions {
+    justify-content: flex-start;
+    gap: 5px 16px;
+  }
+  .cp .cp-unified .cp-actions button {
+    min-height: 32px;
+  }
+  .cp .cp-unified .cp-roster-title {
+    gap: 8px;
+  }
+  .cp .cp-unified .cp-seg {
+    max-width: 100%;
+  }
+  .cp .cp-unified .cp-seg button {
+    padding-inline: 8px;
+  }
+  .cp .cp-unified .cp-roster-meta {
+    gap: 4px;
+    margin: 6px 0 10px;
+  }
+  .cp .cp-unified .cp-relations {
+    gap: 7px;
+    padding: 10px;
+  }
+  .cp .cp-unified .cp-rel-head {
+    gap: 5px 10px;
+  }
+  .cp .cp-unified .cp-rel-track {
+    display: flex;
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    scroll-snap-type: x proximity;
+    scrollbar-width: thin;
+  }
+  .cp .cp-unified .cp-direction {
+    flex: none;
+    width: auto;
+    scroll-snap-align: start;
+  }
+  .cp .cp-unified .cp-roster-tools {
+    margin: 10px 0;
+    gap: 6px;
+  }
+  .cp .cp-unified .cp-roster-tools > .cp-inline {
+    flex: 1 1 316px;
+    gap: 6px;
+  }
+  .cp .cp-unified .cp-roster-tools .cp-find {
+    flex: 1;
+    min-width: 120px;
+  }
+  .cp .cp-unified .cp-roster-tools .cp-drop {
+    max-width: 49%;
+  }
+  .cp .cp-unified .cp-roster-tools select {
+    width: 100%;
+    text-overflow: ellipsis;
+  }
+  .cp .cp-unified .cp-roster-tools input {
+    min-width: 0;
+  }
+  .cp .cp-unified .cp-origin .cp-hand-group,
+  .cp .cp-unified .cp-origin .cp-origin-archive {
+    max-width: 100%;
+  }
+  .cp .cp-unified .cp-hand-table td:first-child {
+    min-width: 0;
+  }
+  .cp .cp-unified .cp-hand-table td:nth-child(6) b {
+    font-size: 17px;
+  }
+}

@@ -5,6 +5,21 @@ def trading_age(calendar,entry_date,observed_date):
     if entry_date not in calendar or observed_date not in calendar:return None
     return calendar.index(observed_date)-calendar.index(entry_date)
 
+def review_evidence(review, valuation, pending):
+    """Keep the rule check separate from price coverage and the most recent event."""
+    if review and review['business_date'] > valuation:
+        review = None
+    day = review['business_date'] if review else None
+    reason = None
+    if pending:
+        reason = 'no_record' if not day else 'date_behind' if day < valuation else 'policy_changed'
+    return {
+        'last_review_date': day,
+        'last_review_outcome': review['outcome'] if review else None,
+        'review_pending_reason': reason,
+    }
+
+
 def condition_decisions(policy,metrics,age,history=None):
     def group(conditions,logic):
         return evaluate({'all' if logic=='AND' else 'any':conditions},metrics,history) if conditions else {'result':False,'checks':[],'logic':logic}

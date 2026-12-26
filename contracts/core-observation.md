@@ -1,5 +1,7 @@
 # 独立核心观察
 
+主线、手选关联、轮动、回顾、推演和抱团共用[只读分析接口](core-pulse.md)。用户确认加入时使用下方的手动池写入接口。手选、自动判断与已冻结留档各自保留。
+
 ## 手动股票池、当日热点与分档观察
 
 前缀 `/api/v1/core-observation`。日期默认上海服务日期。手动池只接收本地证券主表可核验的 A 股，兼容沪深北证券 ID。同一股票可以跨组，报价只请求一次。池内最多 100 只、最多 100 个分组。组名去掉首尾空白后 1—80 字，不区分大小写去重。股票删除只影响随后冻结，组删除只解除归属。空组、未分组、超限与缺档分别保留。
@@ -8,17 +10,27 @@
 | --- | --- |
 | `GET /manual-pool` | `{revision,capacity,group_capacity,today,default_date,items:[{instrument_id,name,group_ids}],groups:[{id,name,origin?}]}` |
 | `POST /manual-pool` | `{revision,instrument_id,group_ids}` |
+| `POST /manual-pool/collect` | `{revision,instrument_ids,group_id,new_group}` 四键必填。选 1 至 100 个互不重复的证券 ID。已有组 ID、新组名至多一项非空，两项均为 `null` 时只补新股票。成功返回完整当前池。 |
 | `PATCH /manual-pool/{instrument_id}` | `{revision,group_ids}` |
 | `DELETE /manual-pool/{instrument_id}?revision=` | 删除活跃池成员 |
 | `POST /manual-groups`、`PATCH /manual-groups/{id}` | `{revision,name}` |
 | `DELETE /manual-groups/{id}?revision=` | 解除归属并保留仍在池内的股票 |
 | `GET /manual-settings`、`PUT /manual-settings` | PUT `{revision,sampling_enabled?,auction_enabled?,interval_minutes?,include_hot?}`，至少提交一个布尔项。返回 `{revision,sampling_enabled,auction_enabled,interval_minutes,include_hot,hot_capacity,max_quote_requests_per_day,capacity,pool_count,selection_state,selection_reason,sampling_state,sampling_reason,auction_state,auction_reason,auction_scope}` |
 | `GET /manual-session?date=` | `{date,state,reason,as_of,groups,items,slots,summary,auction,hot_scope}` |
+| `GET /manual-cadence?date=` | 指定独立观察日，返回 `{date,slots:[{slot,interval_minutes}]}`。主线页标题只需要每档原节奏。留样档按核验通过的冻结版本，其他档按对应时刻的设置修订。缺少该档的价格或成员不推断为零。完整留样、手选留档及个股证明仍按需读 `manual-session`。 |
 | `GET /manual-session?date=&compact=true` | 最近有效档保留完整内容，其他有记录的档标记 `compact=true`，仅保留原股票、分组、价格和涨幅。逐股、竞价和完整档附原归属 `related` |
+| `GET /manual-session?date=&roster=true` | 名单读法，`roster_only=true`。保留逐档覆盖、状态、原始时点、有效成员的最新证据和可比口径。只读核验所需的近期明细，省略逐股整日路径、竞价和分组汇总，不可把省略字段当作缺报。 |
+| `GET /manual-session?date=&roster=true&proof=证券代码` | 在同一份名单里仅为指定个股还原完整逐档核验。`proof` 必须为合法 A 股代码且带 `roster=true`。名单读法与 `slot` 互斥，非法组合返回 422。 |
 | `GET /manual-session?date=&slot=HH:MM` | 只返回对应完整档 `{date,slot}`，不存在时 `slot=null` |
 | `GET /manual-session-revision?date=` | `{date,settings_revision,version}`，轻量核对名单、终态回执、竞价、缺档时间和发布版本变化 |
 | `GET /manual-suggestions?date=&cutoff=` | `{date,cutoff,state,reason,items}`，可选截止时点为所选日北京时间 `HH:MM`，仅显示当时已可知的证据。建议附 `id,name,topic_id,round_id,source_id,source_sha256,observed_at,available_at,stage,reason,members` |
 | `POST /manual-suggestions/adopt` | `{date,cutoff?,suggestion_id,name,instrument_ids,revision}`，按同一可知截止核对原建议后在同一短事务建组并只加所选股票 |
+
+`collect` 用本地证券目录在事务外核验身份。短事务内校验业务锁、当前版本、组名与容量。新股添加一条，已有股票只追加尚未加入的目标组。重复提交相同归属不递增版本。任何一项失败整批回滚，版本或容量冲突返回 409，调用端重读后由用户再次确认。此操作不修改自动热点、历史名单、采集设置或自选。
+
+「观察名单」取 `manual-pool` 当前手选与所选日 `manual-session` 的并集，按 `instrument_id` 去重。手选分组始终取当前池，历史来源按原日冻结的身份与归属显示。同股可以同时属于手选和自动热点。历史独有成员不占当前手选容量。无留样时仍可查看手选，不能推断过去已入池。
+
+跟随最新时，观察池按自身留样周期更新。显式固定盘中档位时，只从已收到的成功或部分成功档重建当时可见的成员和分组 ID，截止到北京时间所选分钟结束，午间截止 11:30。行内证据使用同一范围。较上档变化需要同一时段、相同采样间隔、相邻且都有报价。对应的 [`pulse/hand`](core-pulse.md) 只补充行情与角色，不决定名单归属。
 
 增删改和采纳成功均返回刷新后的原对象。池版本与采集设置版本分别比较，冲突返回 409 并重读；两个采集开关各有独立执行版本，修改其中一项不会撤销另一项。新安装和恢复副本默认关闭两项，旧五股授权不继承；池、分组和历史留存保留。建议来自按当时原归属和独立多股响应核验的 V2 盘中主线初现或复核事件，同名、已采纳与高度重叠建议去重。建议本身只读，采纳不会打开采集开关。分组的来源、轮次与当时证据随采纳写入后续冻结。
 
@@ -289,3 +301,9 @@ list与summary包含 `date/today/server_now_ms/stream_id/latest_sequence/total/u
 历史已存在的 `membership_reconciled` 继续通过 `evidence.supersedes_event_ids` 附加 `superseded_by`，按旧日读取更正内容、时间和原已读状态。
 
 五分钟原档的 `observation.level_references[]` 描述采样时已经知道的价位。自动位使用本档登记前已经完成、原授权池包含该股的最近十分钟监控批次，在相同未复权代际、前收、配置和原件下重算对账；`batch_id/monitor_slot/available_at_ms` 标明出处。只有连续、同口径、参考区未变的两档报价才描述越过上沿、跌破下沿、受压回落或从支撑区回升；两次折返且连续四档始终在已验证支撑与压力之间才描述该区间的震荡。档间没有逐笔路径。某侧缺自动位时仅在来源与前收可比时显示已发布的昨高或昨低（`basis=previous_session`），不能升级为自动支撑/压力。缺报价、不可比、日内停采或者较晚才授权的监控，不用后面的结果回填。每档、最近档和重点档共用该档原有的 `label/detail`。
+
+## 原档接收统计
+
+手动核心观察会话的 `delivery` 在压缩明细前按原始全池统计。排除未来、未授权、空池、待热点、日历待核、休市和仍在 20 秒有效窗内的未完成档。`due` 为分母，有至少一只有效报价才计接收，用本地有效回执的最晚时刻减计划时刻，0 至 5000 毫秒含边界计 `within_5s`，更迟但仍在有效窗内计 `late`，无可信接收时刻计 `no_receipt_time`。来源时间另列。其余分为 `unregistered`、`blocked`、`pending`、`invalid`。另列累计有效与应采股次，不把单只有效当作全池齐全。连续缺口在午休、停用等非应采区间断开，两档起提示。请求失败仅留固定类别，禁止写入异常正文。
+
+每个证券沿相同交易日、同一冻结采样版本向前找上一条真实记录，包括无效档和断开后的最近记录，保留原先的水位与防倒序判定。不可用其他证券、日期、频率或后来的报价补缺。

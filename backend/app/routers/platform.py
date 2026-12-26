@@ -8,6 +8,7 @@ from app.infrastructure.config import topic_adjustments_enabled
 from app.services import platform_service,market_service,task_service,source_service,research_service,workspace_automation
 from app.adapters.public_fund_budget import FUND_REQUEST_BUDGET_VERSION
 from app.services.pane_read_cache import with_historical_cache
+from app.services.abnormal_review import jobs as abnormal_jobs
 
 router=APIRouter(prefix='/api/v1',tags=['platform'])
 
@@ -37,8 +38,189 @@ def overview(date:str|None=None):return JSONResponse(market_service.overview(dat
 def market_topic_members(date:str|None=None,topic_id:str|None=Query(None,max_length=200),source_code:str|None=Query(None,max_length=200),kind:str|None=Query(None,pattern='^(industry|concept)$'),source_name:str|None=Query(None,max_length=200)):
     return market_service.market_topic_members(date,topic_id=topic_id,source_code=source_code,kind=kind,source_name=source_name)
 
+@router.post('/market/abnormal/jobs')
+def abnormal_review_job(payload: abnormal_jobs.Request):
+    return json_clean(abnormal_jobs.create(payload))
+
+
+@router.post('/market/company-evidence/jobs')
+def company_verification_job(payload: dict = Body(...)):
+    from app.services.company_verification import create
+    market, _, _ = market_service.context()
+    return json_clean(create(market, payload))
+
+
+@router.get('/market/stock-tape')
+def stock_tape(instrument_id: str = Query(..., pattern=r'^[0-9]{6}\.(?:SH|SZ|BJ)$'),
+               date: str = Query(..., pattern=r'^[0-9]{4}-[0-9]{2}-[0-9]{2}$')):
+    from app.services.stock_tape import read
+    market, _, day = market_service.context(date)
+    return JSONResponse(json_clean(read(market, instrument_id, day)))
+
+
+@router.get('/market/stock-tape/prepare')
+def stock_prepare_status(verify: bool = False):
+    from app.core import get_market
+    from app.services.stock_prepare import view
+    return view(get_market(), verify=verify)
+
+
+@router.get('/market/stock-tape/samples')
+def stock_sample_read(instrument_ids: Annotated[str, Query(max_length=200)], date: str | None = None,
+                      through: str | None = None, until_ms: int | None = None, detail: bool = False):
+    from app.services.stock_samples import read
+    market, _, _ = market_service.context()
+    result = read(market, instrument_ids, day=date, through=through, until=until_ms, detail=detail)
+    return JSONResponse(json_clean(result), headers={'Cache-Control': 'no-store'})
+
+
+@router.get('/market/stock-tape/session')
+def stock_session_read(instrument_id: str, date: str | None = None, through: str | None = None):
+    from app.services.stock_session import read
+    market, _, _ = market_service.context()
+    return JSONResponse(json_clean(read(market, instrument_id, date, through)), headers={'Cache-Control':'no-store'})
+
+
+@router.post('/market/stock-tape/session')
+def stock_session_request(payload: dict = Body(...)):
+    from app.services.stock_session import create
+    market, _, _ = market_service.context()
+    return json_clean(create(market, payload))
+
+
+@router.get('/market/stock-tape/studies')
+def stock_minute_studies(instrument_id: str, date: str):
+    from app.services.stock_study import read
+    market, _, day = market_service.context(date)
+    return JSONResponse(json_clean(read(market, instrument_id, day)), headers={'Cache-Control':'no-store'})
+
+
+@router.post('/market/stock-tape/studies')
+def stock_minute_studies_request(payload: dict = Body(...)):
+    from app.services.stock_study import create
+    market, _, _ = market_service.context()
+    return json_clean(create(market, payload))
+
+
+@router.get('/market/stock-tape/recent-notices')
+def stock_recent_notices(instrument_id: str, date: str):
+    from app.services.stock_notices import read
+    market, _, day = market_service.context(date)
+    return JSONResponse(json_clean(read(market, instrument_id, day)), headers={'Cache-Control':'no-store'})
+
+
+@router.post('/market/stock-tape/recent-notices')
+def stock_recent_notices_request(payload: dict = Body(...)):
+    from app.services.stock_notices import create
+    market, _, _ = market_service.context()
+    return json_clean(create(market, payload))
+
+
+@router.get('/market/stock-tape/cache')
+def stock_cache_usage():
+    from app.services.stock_view_cache import usage
+    return JSONResponse(usage(), headers={'Cache-Control':'no-store'})
+
+
+@router.post('/market/stock-tape/cache')
+def stock_cache_clear(payload: dict = Body(...)):
+    from app.services.stock_session import request_clear
+    market, _, _ = market_service.context()
+    return json_clean(request_clear(market, payload))
+
+
+@router.get('/market/stock-tape/today')
+def stock_today(instrument_id: str, date: str):
+    from app.services.stock_today import read
+    market, _, day = market_service.context(date)
+    return JSONResponse(json_clean(read(market, instrument_id, day)), headers={'Cache-Control':'no-store'})
+
+
+@router.post('/market/stock-tape/today')
+def stock_today_request(payload: dict = Body(...)):
+    from app.core import get_market
+    from app.services.stock_today import create
+    return json_clean(create(get_market(),payload))
+
+
+@router.post('/market/stock-tape/settings')
+def stock_prepare_settings(payload: dict = Body(...)):
+    from app.services.stock_prepare import save
+    return save(payload)
+
+
+@router.get('/market/stock-tape/day-turnover')
+def stock_day_turnover_preview():
+    from app.services.stock_day_turnover import preview
+    return json_clean(preview(market_service.context()[0]))
+
+
+@router.get('/market/stock-tape/day-turnover/gaps')
+def stock_day_turnover_gaps(job_id: Annotated[str, Query(min_length=1, max_length=200)],
+                            after: Annotated[int, Query(ge=0, le=10000)] = 0):
+    from app.services.stock_day_turnover import gap_rows
+    return gap_rows(job_id, after)
+
+
+@router.get('/market/stock-tape/market-turnover')
+def stock_market_turnover_preview():
+    from app.services.stock_market_turnover import preview
+    return json_clean(preview(market_service.context()[0]))
+
+
+@router.get('/market/stock-tape/market-turnover/gaps')
+def stock_market_turnover_gaps(job_id: Annotated[str, Query(min_length=1, max_length=200)],
+                               after: Annotated[int, Query(ge=0, le=2147483647)] = 0):
+    from app.services.stock_market_turnover import gap_rows
+    return gap_rows(job_id, after)
+
+
+@router.post('/market/stock-tape/prepare')
+def stock_prepare_create(payload: dict = Body(...)):
+    from app.services import stock_prepare, stock_turnover
+    key = payload.get('request_key')
+    if payload.get('scope') in ('market_turnover', 'day_turnover'):
+        from app.services.stock_market_ledger import HASH
+        if payload['scope'] == 'day_turnover':
+            from app.services.stock_day_turnover import create
+        else:
+            from app.services.stock_market_turnover import create
+        token = payload.get('plan_hash')
+        if (set(payload) != {'scope', 'request_key', 'plan_hash'} or not isinstance(key, str)
+                or not 1 <= len(key) <= 200 or not isinstance(token, str) or not HASH.fullmatch(token)):
+            raise HTTPException(422, '请先查看沪深补缺范围，不能指定数据源、股票或日期')
+        return json_clean(create(market_service.context()[0], key, token))
+    if (set(payload) - {'scope', 'request_key'} or payload.get('scope') not in ('turnover', 'turnover_probe', 'focus', 'close_turnover')
+            or key is not None and (not isinstance(key, str) or not 1 <= len(key) <= 200)):
+        raise HTTPException(422, '仅支持准备沪深换手或本机重点股，不能指定数据源或名单')
+    market, _, _ = market_service.context()
+    if payload['scope'] == 'close_turnover':
+        from app.services.stock_close_turnover import create
+        return json_clean(create(market, key))
+    if payload['scope'] == 'turnover_probe':
+        return json_clean(stock_turnover.create(market, key, verify_access=True))
+    creator = stock_turnover.create if payload['scope'] == 'turnover' else stock_prepare.focus
+    return json_clean(creator(market, key))
+
+
+@router.post('/market/stock-tape/jobs')
+def stock_tape_create(payload: dict = Body(...)):
+    from app.services.stock_tape import create
+    if set(payload) - {'instrument_id', 'date', 'scope', 'request_key', 'trigger', 'snapshot_id'}:
+        raise HTTPException(422, '个股资料仅接受证券、观察日、补齐范围和请求标识')
+    if not isinstance(payload.get('date'), str) or not payload['date']:
+        raise HTTPException(422, '请选择明确的收盘交易日')
+    key = payload.get('request_key')
+    if key is not None and (not isinstance(key, str) or not 1 <= len(key) <= 200):
+        raise HTTPException(422, '请求标识须为 1 至 200 字符')
+    market, _, day = market_service.context(payload['date'])
+    return json_clean(create(market, payload.get('instrument_id'), day, payload.get('scope', 'all'), key,
+                             trigger=payload.get('trigger'), snapshot=payload.get('snapshot_id')))
+
+
 @router.get('/market/sector-chart')
 def sector_chart(topic_code:str=Query(...,max_length=30),date:str|None=None,period:str=Query('D',pattern='^(D|W|M)$'),encoding:str=Query('rows',pattern='^(rows|columns-v1|columns-v2)$')):
+    from app.analytics.chart_ma_zones import chart_ma_zones
     from app.analytics.chart_trendlines import automatic_trendlines
     from app.analytics.chart_price_volume import price_volume_profiles
     from app.services.sector_chart_jobs import chart_view
@@ -46,10 +228,12 @@ def sector_chart(topic_code:str=Query(...,max_length=30),date:str|None=None,peri
     market,status,day=market_service.context(date)
     result=chart_view(market,topic_code,day,period)
     if result['available']:
+        calendar = market.calendar()
         result['automatic_trendlines'] = automatic_trendlines(
-            result, market.calendar(), expected_snapshot=status.get('snapshot_id'))
+            result, calendar, expected_snapshot=status.get('snapshot_id'))
         result['price_volume_levels'] = price_volume_profiles(
-            result, market.calendar(), expected_snapshot=status.get('snapshot_id'))
+            result, calendar, expected_snapshot=status.get('snapshot_id'))
+        result['ma_zones'] = chart_ma_zones(result, calendar, expected_snapshot=status.get('snapshot_id'))
     return JSONResponse(chart_payload(result,encoding))
 
 @router.post('/market/sector-chart/jobs')
@@ -197,26 +381,32 @@ def topic_hotspots(limit:int=Query(8,ge=1,le=20)):
     return json_clean(list_hot_topics(limit=limit))
 
 @router.get('/instruments/{instrument_id}/chart')
-def chart(instrument_id:str,period:str='D',as_of:str|None=None,price_basis:str='none',indicator_continuity:str=Query('quotes',pattern='^(quotes|market_sessions)$'),encoding:str=Query('rows',pattern='^(rows|columns-v1|columns-v2)$')):
+def chart(instrument_id:str,period:str='D',as_of:str|None=None,price_basis:str='none',indicator_continuity:str=Query('quotes',pattern='^(quotes|market_sessions)$'),encoding:str=Query('rows',pattern='^(rows|columns-v1|columns-v2)$'),request:Request=None, view:str='full'):
     from app.analytics.market import canonical
+    from app.analytics.chart_ma_zones import chart_ma_zones
     from app.analytics.chart_trendlines import automatic_trendlines
     from app.analytics.chart_price_volume import price_volume_profiles
-    from app.services.chart_limits import enrich_chart_limits
-    from app.services.chart_read_cache import instrument_projection
-    from app.services.chart_transport import chart_payload
+    from app.services.chart_response import chart_response
     market,status,day=market_service.context(as_of)
 
     def build():
         result=market.chart(instrument_id,period,as_of,price_basis,indicator_continuity=indicator_continuity)
         if not result['bars']:raise HTTPException(404,'该标的没有已留存K线')
         expected_snapshot = market.status().get('snapshot_id') if status.get('snapshot_id') else None
-        result['automatic_trendlines'] = automatic_trendlines(result, market.calendar(), expected_snapshot=expected_snapshot)
-        result['price_volume_levels'] = price_volume_profiles(result, market.calendar(), expected_snapshot=expected_snapshot)
+        calendar = market.calendar()
+        result['automatic_trendlines'] = automatic_trendlines(result, calendar, expected_snapshot=expected_snapshot)
+        result['price_volume_levels'] = price_volume_profiles(result, calendar, expected_snapshot=expected_snapshot)
+        result['ma_zones'] = chart_ma_zones(result, calendar, expected_snapshot=expected_snapshot)
         return result
 
     variant = ('chart', canonical(instrument_id), period.upper(), price_basis, indicator_continuity)
-    result = instrument_projection(market, status, day, variant, build)
-    return JSONResponse(chart_payload(enrich_chart_limits(market,result),encoding))
+    if view == 'prices' and period.upper() == 'D':
+        from app.services.chart_response import price_preview
+        return price_preview(market, status, day, variant, build, encoding)
+    if view != 'full':
+        raise HTTPException(422, '价格速览仅用于日 K')
+    return chart_response(market, status, day, variant, build, encoding,
+                          request.headers.get('if-none-match') if request else None)
 
 @router.get('/instruments/{instrument_id}/summary')
 def instrument_summary(instrument_id:str,as_of:str|None=None):
@@ -229,7 +419,7 @@ def instrument_tracking_baselines(instrument_id:str,as_of:str|None=None):
     return json_clean(tracking_baselines(instrument_id,as_of))
 
 @router.get('/instruments/{instrument_id}')
-def instrument_detail(instrument_id:str,as_of:str|None=None):
+def instrument_detail(instrument_id:str,as_of:str|None=None,include_source_memberships:bool=False):
     from app.services.chart_read_cache import instrument_projection
     from app.services.stock_memberships import stock_membership_fields
     from app.services.stock_chart_patterns import stock_pattern_fields
@@ -244,7 +434,10 @@ def instrument_detail(instrument_id:str,as_of:str|None=None):
     current=day==status['data_end']
     row.update(instrument_id=symbol,topics=[{'topic_id':t['topic_id'],'name':t['name']} for t in market.topics_data() if current and symbol in t['instrument_ids']],turnover_ratio_pct=None)
     identity=market.instrument(symbol)
-    memberships=stock_membership_fields(market,symbol) if identity.get('kind',identity.get('asset_type','stock')) in ('stock','equity','a_share','A') else {}
+    memberships = {}
+    if identity.get('kind', identity.get('asset_type', 'stock')) in ('stock', 'equity', 'a_share', 'A'):
+        memberships = (stock_membership_fields(market, symbol, include_unregistered_provider=True)
+                       if include_source_memberships else stock_membership_fields(market, symbol))
     return JSONResponse(json_clean({**identity,**market_service.stock(row,market.reference() if current else None),**memberships,**patterns,'instrument':identity,'data_date':day,'snapshot_id':status['snapshot_id'],'warnings':status.get('warnings',[])+([] if current else ['历史题材与监管标签未留存；当前归属单独列示，不使用当前分类回填历史'])}))
 
 @router.get('/data/status')
@@ -313,9 +506,22 @@ def task_activity(date:str|None=Query(None,pattern=r'^\d{4}-\d{2}-\d{2}$'), hist
     return task_service.task_activity(date,historical=historical)
 
 @router.get('/sync/session')
-def sync_session(task_id:str|None=Query(None,max_length=200),request_key:str|None=Query(None,max_length=200)):
+def sync_session(request:Request,task_id:str|None=Query(None,max_length=200),request_key:str|None=Query(None,max_length=200)):
     from app.services.sync_progress import session
-    return json_clean(session(task_id=task_id,request_key=request_key))
+    return json_clean(session(task_id=task_id,request_key=request_key,
+                              include_daily=not getattr(request.app.state, 'hosted', False)))
+
+@router.get('/sync/session/daily-preview')
+def sync_daily_preview(task_id:str=Query(min_length=1,max_length=200),
+                       request_key:str=Query(min_length=1,max_length=200),
+                       session_epoch:str=Query(min_length=1,max_length=128),
+                       token:str=Query(pattern='^[a-f0-9]{64}$'),
+                       query:str=Query('',max_length=40),instrument_id:str=Query('',max_length=12)):
+    from app.services.increment_daily_preview import read
+    value = read(task_id=task_id, request_key=request_key, session_epoch=session_epoch,
+                 token=token, query=query, instrument_id=instrument_id)
+    return JSONResponse(content=value, headers={'Cache-Control':'no-store'})
+
 
 @router.post('/sync/session/acknowledge')
 def sync_session_acknowledge(payload:dict=Body(...)):
@@ -329,6 +535,11 @@ def sync_session_control(payload:dict=Body(...)):
 @router.get('/tasks/{task_id}')
 def task(task_id:str,after_seq:int=Query(0,ge=0),view:str=Query('full',pattern='^(full|workbench)$')):
     result=task_service.task_view(task_id,after_seq,view=view) if view=='workbench' else task_service.task_view(task_id,after_seq)
+    if (view == 'full' and result.get('status') == 'running'
+            and result.get('parameters', {}).get('operation') == 'auction_snapshot'):
+        from app.services.auction_progress import primary
+        if summary := primary(result):
+            result['auction_primary'] = summary
     if view!='workbench' and result['kind']=='research' and result['status'] in ('succeeded','partial'):
         try:result['report']=research_service.get_report(task_id,touch=False)
         except HTTPException as error:

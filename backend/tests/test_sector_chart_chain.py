@@ -232,3 +232,17 @@ def test_guard_during_collection_prevents_summary_publication(local,monkeypatch,
     assert called==[True] and local.adapter.calls==[]
     assert not list((local.root/'published/market-supplement/accepted').rglob('*.json'))
     assert supplement_jobs()==[]
+
+
+def test_new_initial_grant_is_frozen_through_topic_refresh(http, local, monkeypatch):
+    from app.adapters.providers import SECTOR_INITIAL_BATCH_VERSION
+    monkeypatch.setenv('SHIXU_SECTOR_INITIAL_BATCH', '1')
+    start = http.post('/api/v1/sync/tasks', json={'mode': 'initialise', 'request_key': 'initial-group'}).json()
+    assert start['parameters']['sector_initial_batch'] == SECTOR_INITIAL_BATCH_VERSION
+    monkeypatch.delenv('SHIXU_SECTOR_INITIAL_BATCH')
+    parent = finish_claimed(start)
+    worker._chain_target(parent, {'business_date': DAY})
+    topic = worker.recover_followups()[0]
+    assert topic['parameters']['sector_initial_batch'] == SECTOR_INITIAL_BATCH_VERSION
+    finish_claimed(topic)
+    assert worker.recover_followups()[0]['parameters']['sector_initial_batch'] == SECTOR_INITIAL_BATCH_VERSION

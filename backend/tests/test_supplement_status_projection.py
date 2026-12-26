@@ -88,8 +88,7 @@ def test_warm_metadata_survives_bulk_byte_eviction_without_decoding_old_rows(pub
     root, _, _ = published
     expected = source_service.supplement_status(); historical = old_payload(root)
     unused = unused_current_payload(root)
-    with storage._lock:
-        storage._cache.clear(); storage._cache_bytes = 0
+    monkeypatch.setattr(storage, '_cache', storage.ChartReadCache(entries=1, bytes_limit=0))
     calls = []; original = storage._object_value
     def read(path, key): calls.append(path); return original(path, key)
     monkeypatch.setattr(storage, '_object_value', read)

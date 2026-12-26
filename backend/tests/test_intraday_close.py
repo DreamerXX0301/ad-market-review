@@ -160,6 +160,31 @@ def test_partial_pool_missing_height_and_conflicts_stay_unknown_not_zero(source)
     assert output['board_changes']['groups']['new_sealed']['state'] == 'partial'
 
 
+@pytest.mark.parametrize('market_wide', [False, True])
+def test_close_converts_shared_ex_dates_once_and_preserves_unknowns(source, monkeypatch, market_wide):
+    from app.analytics import market
+    root, directory, _, publish = source
+    actions = directory / 'corporate-actions.parquet'
+    stamp = 16 * 3600 * 1000  # 00:00 on January 2 in Shanghai.
+    table = pa.table({'thscode': [A, A, B, B, C, '688888.SH'],
+                      'ex_date_ms': [stamp, stamp, stamp, None, 0, 123]})
+    pq.write_table(table, actions)
+    publish()
+    summary = json.loads((directory/'manifest.json').read_bytes())['summary']
+    symbols = {A, B, C}
+    if market_wide:
+        symbols.update(f'{i:06d}.SZ' for i in range(600))
+    seen = []
+    convert = market.date_ms
+    monkeypatch.setattr(market, 'date_ms', lambda value: seen.append(value) or convert(value))
+    result, proof = closing._action_days(root, GENERATION, summary, symbols)
+    assert seen.count(stamp) == 1 and 123 not in seen
+    assert result == {A: {'1970-01-02'}, B: {'1970-01-02', None}, C: {'1970-01-01'}}
+    assert proof == sha256(actions.read_bytes()).hexdigest()
+    actions.unlink()
+    assert closing._action_days(root, GENERATION, summary, symbols) == (None, None)
+
+
 def test_missing_action_evidence_preserves_closing_prices_but_does_not_guess_change(source):
     _, directory, _, _ = source
     original = closing.closing_data(DAY, GENERATION)

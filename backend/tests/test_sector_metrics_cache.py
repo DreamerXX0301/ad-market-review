@@ -228,3 +228,69 @@ def test_prewarm_reports_unwritable_persistent_cache_without_losing_verified_pri
     assert result['persistent_available_count'] == 0
     assert result['persistent_failures'][0]['topic_code'] == CODE
     assert strategies.metrics_for_sector(workspace.market, CODE, DAY)['close_price'] > 0
+
+
+def test_full_cache_reclaims_headroom_once_and_preserves_recent_pair(tmp_path, monkeypatch):
+    import os
+
+    root = tmp_path / 'sector-strategy-metrics-v1'
+    shard = root / '00'
+    shard.mkdir(parents=True)
+    monkeypatch.setattr(strategies, 'MAX_PERSISTED_CACHE_BYTES', 3200)
+    scans = []
+    inventory = strategies._summary_inventory
+
+    def scan(folder):
+        scans.append(folder)
+        return inventory(folder)
+
+    monkeypatch.setattr(strategies, '_summary_inventory', scan)
+
+    def save(n):
+        pair = tuple(shard / (f'{n:064x}' + suffix) for suffix in ('.json', '.receipt.json'))
+        for path in pair:
+            path.write_bytes(b'1' * 25)
+            os.utime(path, (n, n))
+        return pair
+
+    pairs = [save(n) for n in range(1, 65)]
+    strategies._prune_summaries(root, pairs[-1])
+    # Reading an old receipt makes its pair recent without rewriting content.
+    os.utime(pairs[0][1], (100, 100))
+    for n in range(65, 70):
+        new = save(n)
+        strategies._prune_summaries(root, new)
+        assert all(p.exists() for p in new)
+    assert len(scans) == 2
+    assert all(p.exists() for p in pairs[0])
+    assert all(not p.exists() for p in pairs[1])
+    assert all(a.exists() == b.exists() for a, b in pairs)
+    assert sum(p.stat().st_size for p in shard.iterdir()) <= strategies.MAX_PERSISTED_CACHE_BYTES
+    # Overwriting an existing key must subtract its previous size.
+    strategies._prune_summaries(root, save(69))
+    assert len(scans) == 2
+
+
+def test_cache_pressure_only_unlinks_owned_pairs_and_ignores_symlinks(tmp_path, monkeypatch):
+    root = tmp_path / 'sector-strategy-metrics-v1'
+    shard = root / '00'
+    shard.mkdir(parents=True)
+    elsewhere = tmp_path / 'source'
+    elsewhere.mkdir()
+    source = elsewhere / ('ab' * 32 + '.json')
+    source.write_bytes(b'evidence')
+    (root / 'ab').symlink_to(elsewhere, target_is_directory=True)
+    alias = shard / ('0' * 64 + '.json')
+    alias.symlink_to(source)
+    unrelated = shard / 'notes.json'
+    unrelated.write_bytes(b'not a derivative')
+    newest = [shard / ('00' + 'f' * 62 + ext) for ext in ('.json', '.receipt.json')]
+    for path in newest:
+        path.write_bytes(b'new')
+    old = shard / ('00' + 'c' * 62 + '.json')
+    old.write_bytes(b'orphan')
+    monkeypatch.setattr(strategies, 'MAX_PERSISTED_CACHE_BYTES', 6)
+    strategies._prune_summaries(root, newest)
+    assert not old.exists() and all(pair.is_file() for pair in newest)
+    assert alias.is_symlink() and source.read_bytes() == b'evidence'
+    assert unrelated.read_bytes() == b'not a derivative'

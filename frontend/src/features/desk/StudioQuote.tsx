@@ -23,6 +23,7 @@ import {
 import { chartIndicatorAvailability } from "../../components/chartIndicatorPresentation";
 import { MA_WINDOWS } from "../../components/chartPreferences";
 import { axisPosition } from "../../components/chartDivergence";
+import { StockTrendButton } from "./StockTrendButton";
 import {
   clamp,
   colors as c,
@@ -38,6 +39,8 @@ import {
 } from "./studioGeometry";
 
 type QuoteProps = { bar: Row; scene: Scene };
+const isSnapshot = (b: Row) =>
+  Boolean(b.noon_provisional || b.intraday_provisional);
 function ratio(n: number | null | undefined) {
   if (!finite(n)) return "—";
   const rounded = Number(n.toFixed(2));
@@ -88,7 +91,7 @@ function priceReadings(b: Row, s: Scene) {
   // The reference date, when verified, names a close on this chart's basis.
   // Never take the adjacent visible row or mix raw and adjusted prices.
   const reference =
-    finite(ext.high.value) && finite(ext.low.value)
+    !isSnapshot(b) && finite(ext.high.value) && finite(ext.low.value)
       ? s.bars.find((bar) => bar.date === b.chart_extreme_change_reference_date)
           ?.close
       : null;
@@ -97,8 +100,8 @@ function priceReadings(b: Row, s: Scene) {
       finite(reference) && reference > 0 && finite(b.open)
         ? b.open - reference
         : null,
-    high: ext.high.value,
-    low: ext.low.value,
+    high: isSnapshot(b) ? null : ext.high.value,
+    low: isSnapshot(b) ? null : ext.low.value,
     close: delta.value,
   };
   const price = (key: keyof typeof moves) => (
@@ -141,6 +144,21 @@ export function PriceStrip({
     <header className="studio-quote">
       <div className="studio-ohlc">
         <time>{b.date}</time>
+        {s.compactFit &&
+          s.period === "D" &&
+          !s.isIndex &&
+          !s.sector &&
+          !isSnapshot(b) &&
+          s.data.instrument?.kind === "stock" &&
+          b.date <= s.data.as_of && (
+            <StockTrendButton
+              symbol={s.data.instrument.instrument_id}
+              name={s.data.instrument.name}
+              date={b.date}
+              caption="看分时"
+              kind="candle"
+            />
+          )}
         <div className="studio-prices">
           {(
             [
@@ -184,7 +202,7 @@ export function PriceStrip({
             >
               <i style={{ background: "var(--ma" + n + ")" }} />
               MA{n}
-              {active && (
+              {active && !isSnapshot(b) && (
                 <span className={status.label ? "studio-ma-gap" : undefined}>
                   {reading}
                 </span>
@@ -193,7 +211,11 @@ export function PriceStrip({
           );
         })}
       </div>
-      <StudioLabelMode detailed={detailed} setDetailed={setDetailed} />
+      <StudioLabelMode
+        clean={s.clean}
+        detailed={detailed}
+        setDetailed={setDetailed}
+      />
     </header>
   );
 }
@@ -249,9 +271,15 @@ export function PaneLegend({
       ) : pane === "volume" ? (
         <>
           <strong>成交量</strong>
-          <span>{volume(b, s)}</span>
-          <span>额 {amount(b.amount)}</span>
-          {finite(marker?.averageRatio) && (
+          {isSnapshot(b) && !finite(b.volume) ? (
+            <span className="studio-slot">快照未提供</span>
+          ) : (
+            <span>{volume(b, s)}</span>
+          )}
+          {(!isSnapshot(b) || finite(b.amount)) && (
+            <span>额 {amount(b.amount)}</span>
+          )}
+          {!isSnapshot(b) && finite(marker?.averageRatio) && (
             <span className="studio-slot">
               较均量 {ratio(marker.averageRatio)}
             </span>
@@ -313,13 +341,13 @@ function Evidence({
   bar: b,
   all = false,
 }: QuoteProps & { all?: boolean }) {
-  const notes =
-    s.isIndex || b.noon_provisional
-      ? []
-      : [
-          ...describeBarLimits(b, s.period),
-          ...describeBarPatterns(b, s.period, true),
-        ];
+  if (isSnapshot(b)) return null;
+  const notes = s.isIndex
+    ? []
+    : [
+        ...describeBarLimits(b, s.period),
+        ...describeBarPatterns(b, s.period, true),
+      ];
   const extras: ReactNode[] = [];
   for (const k of ["macd", "kdj"] as const) {
     if (!all && !s.panes.includes(k)) continue;
@@ -381,13 +409,23 @@ function Evidence({
           · {t.confirmed_at} 确认
         </div>,
       );
-  if (!extras.length && !notes.length && !b.noon_provisional) return null;
+  if (!extras.length && !notes.length) return null;
   return (
     <div className="studio-notes">
       {extras}
-      {b.noon_provisional && (
-        <div>仅为当档快照，未计入正式收盘、均线、完整周期与策略信号。</div>
-      )}
+      {!s.isIndex &&
+        s.marksByBar?.get(b.date)?.map((event) => (
+          <div key={event.sourceDay}>
+            <b>
+              {event.sourceDay} · {event.name}
+            </b>
+            <p>
+              {event.sourceReason
+                ? "扶摇当日归因 · " + event.sourceReason
+                : "暂无可核验的当日归因"}
+            </p>
+          </div>
+        ))}
       {notes.map((n, i) => (
         <div key={i}>
           <b className={n.tone}>{n.text}</b> · {n.source}
@@ -418,22 +456,18 @@ function readings(s: Scene, b: Row) {
     const message = gap.label + " · " + gap.reason;
     gaps.set(message, [...(gaps.get(message) || []), labels[pane]]);
   }
-  const reasons = b.noon_provisional
-    ? []
-    : [
-        distance.days === null && distance.reason,
-        ret.value === null && ret.reason,
-        delta.value == null && delta.reason,
-        ext.high.value == null && ext.high.reason,
-        ext.low.value == null && ext.low.reason,
-        quality.reason &&
-          quality.missing.map((field) => field.toUpperCase()).join("、") +
-            " · " +
-            quality.reason,
-        ...[...gaps].map(
-          ([message, names]) => names.join(" / ") + " · " + message,
-        ),
-      ].filter(Boolean);
+  const reasons = [
+    distance.days === null && distance.reason,
+    ret.value === null && ret.reason,
+    delta.value == null && delta.reason,
+    ext.high.value == null && ext.high.reason,
+    ext.low.value == null && ext.low.reason,
+    quality.reason &&
+      quality.missing.map((field) => field.toUpperCase()).join("、") +
+        " · " +
+        quality.reason,
+    ...[...gaps].map(([message, names]) => names.join(" / ") + " · " + message),
+  ].filter(Boolean);
   const previous = p === "D" ? "较前一交易日" : "较前一完整" + unit;
   const endLabel = "至 " + (ret.end || data.as_of) + " 涨跌幅";
   return {
@@ -451,7 +485,61 @@ function readings(s: Scene, b: Row) {
     boll: s.boll.get(b.date),
   };
 }
+function SnapshotReadings({
+  scene: s,
+  bar: b,
+  pinned,
+}: QuoteProps & { pinned?: boolean }) {
+  const { price, delta } = priceReadings(b, s);
+  return (
+    <>
+      <div className="studio-point-title">
+        <strong>{b.date}</strong>
+        <span>
+          {incomplete(b, s.period)} · {s.isIndex ? "点位" : s.basis}
+        </span>
+        {pinned && <b>已固定</b>}
+      </div>
+      <div className="studio-distance studio-snapshot-clock">
+        {b.snapshot_clock && <span>采集 {b.snapshot_clock}</span>}
+        <span>正式行情截至 {s.data.as_of}</span>
+      </div>
+      <div className="studio-block studio-values">
+        <div>开盘{price("open")}</div>
+        <div>现价{price("close")}</div>
+        <div>最高{price("high")}</div>
+        <div>最低{price("low")}</div>
+      </div>
+      <div className="studio-block studio-point-move">
+        {finite(delta.value) && (
+          <div>
+            {delta.label}
+            <Delta n={delta.value} />
+          </div>
+        )}
+        {finite(b.volume) && (
+          <div>
+            成交量<b>{volume(b, s)}</b>
+          </div>
+        )}
+        {finite(b.amount) && (
+          <div>
+            成交额<b>{amount(b.amount)}</b>
+          </div>
+        )}
+      </div>
+      <div className="studio-notes">临时柱不计入正式收盘、指标和策略信号。</div>
+    </>
+  );
+}
+
 export function StudioBarDetails({ scene: s, bar: b }: QuoteProps) {
+  if (isSnapshot(b))
+    return (
+      <div className="desk-tool-stack">
+        <SnapshotReadings scene={s} bar={b} />
+      </div>
+    );
   const {
     flag,
     unit,
@@ -490,7 +578,7 @@ export function StudioBarDetails({ scene: s, bar: b }: QuoteProps) {
       </div>
       {detail([
         [
-          "开盘 / " + (b.noon_provisional ? "现价" : "收盘"),
+          "开盘 / 收盘",
           <>
             {price("open")} / {price("close")}
           </>,
@@ -546,19 +634,13 @@ export function StudioBarDetails({ scene: s, bar: b }: QuoteProps) {
         ],
         [endLabel, <Delta n={ret.value} />],
       ])}
-      {!b.noon_provisional && (
-        <>
-          <p>
-            {distance.label}。{ret.value !== null && ret.reason}
-          </p>
-          {(ext.high.value != null || ext.low.value != null) && (
-            <p>
-              高低涨幅基准 · {b.chart_extreme_change_reference_date} 同口径收盘
-            </p>
-          )}
-          {reason && <p>{reason}</p>}
-        </>
+      <p>
+        {distance.label}。{ret.value !== null && ret.reason}
+      </p>
+      {(ext.high.value != null || ext.low.value != null) && (
+        <p>高低涨幅基准 · {b.chart_extreme_change_reference_date} 同口径收盘</p>
       )}
+      {reason && <p>{reason}</p>}
       {s.panes.includes("breadth") && b.breadth_reason && (
         <p>冰点未判定 · {b.breadth_reason}</p>
       )}
@@ -630,20 +712,10 @@ export function StudioProbe({
   shell: HTMLDivElement | null;
 } & QuoteProps) {
   const box = useRef<HTMLDivElement>(null);
-  const {
-    flag,
-    unit,
-    distance,
-    ret,
-    delta,
-    ext,
-    price,
-    marker,
-    previous,
-    endLabel,
-    reason,
-    boll,
-  } = useMemo(() => readings(s, b), [s, b]);
+  const official = useMemo(
+    () => (isSnapshot(b) ? null : readings(s, b)),
+    [s, b],
+  );
   useLayoutEffect(() => {
     const tip = box.current;
     if (!tip || !shell) return;
@@ -688,6 +760,27 @@ export function StudioProbe({
     shell.addEventListener("scroll", place, { passive: true });
     return () => shell.removeEventListener("scroll", place);
   }, [g, x, y, b, s, held, shell]);
+  if (!official) {
+    return (
+      <div ref={box} className="studio-probe" role="tooltip">
+        <SnapshotReadings scene={s} bar={b} pinned={held} />
+      </div>
+    );
+  }
+  const {
+    flag,
+    unit,
+    distance,
+    ret,
+    delta,
+    ext,
+    price,
+    marker,
+    previous,
+    endLabel,
+    reason,
+    boll,
+  } = official;
   function trail(
     label: string,
     n: number | null | undefined,
@@ -725,17 +818,10 @@ export function StudioProbe({
           example && <b>{g.small ? "长按滑读" : "移动查看"}</b>
         )}
       </div>
-      <div className="studio-distance">
-        {b.noon_provisional
-          ? "临时柱 · 正式截止 " + s.data.as_of
-          : distance.label}
-      </div>
+      <div className="studio-distance">{distance.label}</div>
       <div className="studio-block studio-point-ohlc">
         <div>开{price("open")}</div>
-        <div>
-          {flag.includes("快照") ? "现" : "收"}
-          {price("close")}
-        </div>
+        <div>收{price("close")}</div>
         <div>高{price("high")}</div>
         {move(ext.high.label, ext.high.value)}
         <div>低{price("low")}</div>
@@ -743,7 +829,7 @@ export function StudioProbe({
       </div>
       <div className="studio-block studio-point-move">
         {move(delta.label, delta.value)}
-        {!b.noon_provisional && move(endLabel, ret.value)}
+        {move(endLabel, ret.value)}
       </div>
       {s.panes.includes("breadth") &&
         (s.data.breadth_scope || finite(b.advancers ?? b.up_count)) && (

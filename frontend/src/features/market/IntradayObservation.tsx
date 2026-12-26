@@ -1,4 +1,8 @@
+import MarketToolEntry from "../core-observation/MarketToolEntry";
+import { StockTrendButton } from "../desk/StockTrendButton";
+import { slotCutoff } from "../desk/stockTrendTarget";
 import RelatedTags from "../desk/RelatedTags";
+import IntradayStockPreview from "./IntradayStockPreview";
 import { inDesk } from "../desk/navigation";
 import DeskObservation from "../desk/DeskObservation";
 import DeskCollection from "../desk/DeskCollection";
@@ -2230,6 +2234,22 @@ export function Ranking({
                           row.name || row.instrument_id
                         )}
                         <div className="intraday-stock-meta">
+                          {!sector &&
+                            historyScope &&
+                            slotCutoff(
+                              historyScope.date,
+                              historyScope.slot,
+                            ) && (
+                              <StockTrendButton
+                                symbol={row.instrument_id}
+                                name={row.name}
+                                date={historyScope.date}
+                                through={slotCutoff(
+                                  historyScope.date,
+                                  historyScope.slot,
+                                )!}
+                              />
+                            )}
                           {sector ? (
                             row.instrument_id
                           ) : (
@@ -4219,6 +4239,7 @@ export default function IntradayObservation({
   latestDate,
   prefetchDates,
   today,
+  reviewDay = today,
   dateFixed,
   onResetDate,
   onStock,
@@ -4227,6 +4248,7 @@ export default function IntradayObservation({
   latestDate?: string;
   prefetchDates?: string[];
   today: string;
+  reviewDay?: string;
   dateFixed: boolean;
   onResetDate: () => void;
   onStock?: OpenStock;
@@ -4476,7 +4498,9 @@ export default function IntradayObservation({
     if (!active || date !== view?.today || closingDate) return;
     const timer = window.setInterval(
       reload,
-      running || submitted ? 2500 : 30000,
+      // The compact receipt reader refreshes this full tree on publication.
+      // Keep a slower fallback if its request fails or the worker disappears.
+      submitted ? 2500 : running ? 10000 : 30000,
     );
     return () => window.clearInterval(timer);
   }, [active, date, view?.today, closingDate, running, submitted, reload]);
@@ -4734,6 +4758,15 @@ export default function IntradayObservation({
       {extraContent}
     </div>
   ) : undefined;
+  const earlyStocks =
+    active &&
+    date === view?.today &&
+    !closingDate &&
+    !view?.preview_notice &&
+    !result.error &&
+    view.session_state !== "non_trading" ? (
+      <IntradayStockPreview key={date} date={date} reload={reload} />
+    ) : null;
   if (reportSlot)
     return (
       <div className="desk-pulse">
@@ -4743,6 +4776,7 @@ export default function IntradayObservation({
         {job?.error_summary && !running && (
           <Warning>{job.error_summary}</Warning>
         )}
+        {earlyStocks}
         {sheetError && <ErrorBox message={sheetError} retry={refresh} />}
         {deskSlot ? (
           mainline
@@ -4885,7 +4919,8 @@ export default function IntradayObservation({
             close={() => setCollection(false)}
             select={selectSlot}
             reset={onResetDate}
-            canReset={!!today && (historical || dateFixed)}
+            canReset={!!today && (date !== reviewDay || dateFixed)}
+            resetLabel={reviewDay < today ? "回到最新" : "回到今天"}
             capture={capture}
             entries={slots.map((s) => {
               const r = samples.get(s.key);
@@ -4941,17 +4976,25 @@ export default function IntradayObservation({
             )}
           </div>
           <div className="intraday-actions">
+            {selectedSlot && (
+              <MarketToolEntry
+                tool="replay"
+                date={date}
+                slot={selectedSlot}
+                compact
+              />
+            )}
             {date && aiStage && (
               <AIEntry kind="market" asOf={date} marketStage={aiStage} />
             )}
             <IntradayAutomation />
-            {(historical || dateFixed) && (
+            {(date !== reviewDay || dateFixed) && (
               <button
                 className="btn small"
                 onClick={onResetDate}
                 disabled={!today}
               >
-                回到今天
+                {reviewDay < today ? "回到最新" : "回到今天"}
               </button>
             )}
             <button
@@ -4980,6 +5023,7 @@ export default function IntradayObservation({
         {view?.preview_notice && <Warning>{view.preview_notice}</Warning>}
         {error && <ErrorBox message={error} />}
         {result.error && <ErrorBox message={result.error} retry={reload} />}
+        {earlyStocks}
         {!sample && view?.reason && (
           <p className="intraday-intro">{view.reason}</p>
         )}

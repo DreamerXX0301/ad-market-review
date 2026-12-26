@@ -1,0 +1,78 @@
+.increment-daily {
+  margin: 12px 0;
+  border: 1px solid color-mix(in srgb, var(--blue) 38%, var(--border));
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--blue) 4%, var(--surface));
+  padding: 12px 14px;
+  font-size: var(--workbench-type-body, 13px);
+  font-variant-numeric: tabular-nums;
+}
+.increment-daily summary {
+  cursor: pointer;
+  line-height: 1.7;
+}
+.increment-daily summary > span {
+  color: var(--blue);
+  margin-left: 12px;
+  white-space: nowrap;
+}
+.increment-daily p {
+  margin: 6px 0;
+}
+.increment-daily form,
+.daily-choices {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin: 10px 0;
+}
+.increment-daily input {
+  flex: 1;
+  min-width: 100px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface);
+  color: var(--text);
+  padding: 7px 10px;
+  font: inherit;
+}
+.increment-daily [role="alert"] {
+  color: var(--amber);
+}
+.daily-prices {
+  padding-top: 10px;
+  border-top: 1px solid var(--border);
+}
+.daily-prices svg {
+  display: block;
+  width: 100%;
+  margin: 10px 0;
+  color: var(--muted);
+}
+.daily-prices svg text {
+  fill: currentColor;
+  font-size: 12px;
+}
+.daily-prices [role="region"] {
+  overflow: auto;
+  max-height: 208px;
+  margin-top: 8px;
+}
+.daily-prices table {
+  white-space: nowrap;
+  min-width: 100%;
+  border-collapse: collapse;
+}
+.daily-prices th,
+.daily-prices td {
+  padding: 6px 8px;
+  text-align: right;
+  border-bottom: 1px solid var(--border);
+  font-size: 12px;
+}
+.daily-prices thead th {
+  position: sticky;
+  top: 0;
+  background: var(--surface2);
+  z-index: 1;
+}

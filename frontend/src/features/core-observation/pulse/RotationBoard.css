@@ -1,0 +1,148 @@
+.cp .cp-rotation-board {
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+  grid-template-columns: minmax(0, 1fr);
+}
+.cp .cp-board-head {
+  padding-bottom: 14px;
+  border-bottom: 1px solid var(--line);
+}
+.cp .cp-board-rank {
+  display: inline-flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 4px 7px;
+}
+.cp .cp-board-rank > span {
+  font-size: 16px;
+  font-variant-numeric: tabular-nums;
+}
+.cp .cp-board-rank small {
+  font-weight: 500;
+}
+.cp .cp-board-list {
+  max-height: 49dvh;
+  overflow: auto;
+  scrollbar-width: thin;
+  overscroll-behavior: contain;
+}
+.cp .cp-board-grid {
+  display: grid;
+  grid-template-columns:
+    minmax(0, 1.55fr) minmax(0, 1fr) minmax(0, 0.9fr)
+    repeat(2, minmax(0, 1fr)) minmax(0, 1.12fr) 14px;
+  gap: 8px;
+  font-variant-numeric: tabular-nums;
+  scroll-margin-block-start: 36px;
+  align-items: center;
+  text-align: right;
+  width: 100%;
+  padding: 7px 8px;
+  border-bottom: 1px solid var(--line);
+}
+.cp .cp-board-grid .cp-board-recent {
+  display: flex;
+  justify-content: center;
+}
+.cp .cp-board-grid .cp-spark {
+  width: 68px;
+  height: 23px;
+}
+.cp .cp-board-grid > span:first-child {
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+.cp .cp-board-grid small {
+  display: block;
+  font-size: 11px;
+}
+.cp .cp-board-grid b + .cp-tag {
+  margin-left: 6px;
+}
+.cp .cp-board-grid > svg {
+  color: var(--muted);
+  max-width: 100%;
+  justify-self: end;
+}
+.cp .cp-board-grid .cp-board-limit {
+  display: none;
+}
+.cp .cp-board-list > div:first-child {
+  position: sticky;
+  top: 0;
+  background: var(--surface2);
+  color: var(--muted);
+  font-size: 12px;
+}
+.cp button.cp-board-grid:is(:hover, :focus-visible) {
+  background: var(--hover);
+}
+.cp .cp-board-caption .cp-find {
+  max-width: 100%;
+}
+@media (max-width: 760px) {
+  .cp .cp-board-grid {
+    grid-template-columns:
+      minmax(0, 1.5fr) minmax(0, 0.95fr) minmax(0, 1fr)
+      minmax(0, 1.2fr) 14px;
+  }
+  .cp .cp-board-grid :is(.cp-board-recent, .cp-board-return) {
+    display: none;
+  }
+}
+@media (max-width: 550px) {
+  .cp .cp-dialog:has(.cp-rotation-board) :is(.cp-dialog-body, .cp-dialog-top) {
+    padding: 12px;
+  }
+  .cp .cp-board-head .cp-inline {
+    gap: 6px 10px;
+  }
+  .cp .cp-board-caption .cp-inline {
+    gap: 3px 8px;
+  }
+  .cp .cp-rotation-board .cp-seg button {
+    padding-inline: 7px;
+    min-height: 32px;
+  }
+  .cp .cp-board-grid {
+    font-size: 12px;
+    grid-template-columns:
+      minmax(0, 1.4fr) minmax(0, 0.89fr) minmax(0, 1fr)
+      minmax(0, 1.2fr) 10px;
+    gap: 4px;
+    padding: 8px 0;
+  }
+  .cp .cp-board-grid b + .cp-tag {
+    display: none;
+  }
+  .cp .cp-board-grid .cp-board-limit {
+    display: block;
+    color: var(--muted);
+    line-height: 1.4;
+    margin-top: 2px;
+  }
+  .cp .cp-board-grid .cp-board-limit[data-counted="true"] {
+    color: var(--red);
+  }
+  .cp .cp-board-grid small {
+    font-size: 10px;
+  }
+  .cp .cp-board-list > div:first-child {
+    font-size: 11px;
+  }
+  .cp .cp-board-caption .cp-find {
+    flex: 1 1 100%;
+    width: 100%;
+  }
+}
+@media (max-width: 359px) {
+  .cp .cp-board-grid {
+    gap: 3px;
+    font-size: 11px;
+  }
+  .cp .cp-rotation-board .cp-seg button {
+    padding-inline: 5px;
+    font-size: 11px;
+  }
+}

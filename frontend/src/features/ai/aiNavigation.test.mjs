@@ -406,3 +406,64 @@ assert.equal(
 console.log(
   "AI hub navigation: contextual entry, shared history links, refresh identity, legacy redirect and unsafe anchor rejection passed",
 );
+
+const {readDrawerReturn,validOrigin,readNewsReturn,withoutReturnParams}=await load("./aiNavigation.ts");
+const indexContext={kind:"market",indexId:"000001.SH",indexPeriod:"W",asOf:"2026-12-18",origin:{page:"research",surface:"page",period:"W",scroll:307}};
+const indexURL=aiLaunchLocation(indexContext);
+const selectedIndex=readAILaunch(indexURL);
+assert.equal(selectedIndex.indexId,"000001.SH");
+assert.equal(selectedIndex.indexPeriod,"W");
+assert.equal(selectedIndex.instrumentId,undefined);
+assert.equal(selectedIndex.origin.scroll,307);
+assert.match(aiLaunchQuestion(selectedIndex),/000001\.SH 指数周线/);
+assert.doesNotMatch(aiLaunchQuestion(selectedIndex),/净利润|涨停梯队/);
+assert.equal(readAILaunch(indexURL.replace("ai_period=W","ai_period=Y")).indexId,undefined);
+assert.equal(validOrigin({page:"https://example.invalid",surface:"profile"}),undefined);
+assert.equal(validOrigin({page:"market",panel:"__proto__",surface:"page"}).panel,undefined);
+assert.equal(validOrigin({page:"market",date:"2026-02-31",surface:"profile"}).date,undefined);
+const selectedProfile="#core-observation?date=2026-12-18&ai_surface=profile&ai_drawer=600001.SH&ai_quote=2026-12-17&ai_period=M&ai_scroll=63";
+assert.deepEqual(readDrawerReturn(selectedProfile,"core-observation"),{id:"600001.SH",quote:"2026-12-17",period:"M",date:"2026-12-18",profile:true});
+assert.equal(readDrawerReturn(selectedProfile,"monitor"),undefined);
+assert.equal(readDrawerReturn(selectedProfile.replace("600001.SH","_invalid"),"core-observation"),undefined);
+assert.equal(withoutReturnParams(selectedProfile),"#core-observation?date=2026-12-18");
+assert.equal(readNewsReturn("#news-events?date=2026-12-18&ai_news=event&ai_item=test&ai_source=s&ai_days=30","2026-12-17"),undefined);
+assert.equal(readNewsReturn("#news-events?date=2026-12-18&ai_news=event&ai_item=test&ai_source=s&ai_days=30","2026-12-18").days,30);
+assert.doesNotMatch(chatLocation(indexURL,{pageRoute:"ai",kind:"market"},"s"),/ai_index=|ai_from=|ai_scroll=/);
+assert.match(aiLaunchQuestion({...selected,asOf:"2026-12-18",origin:{period:"M"}}),/月线走势/);
+assert.doesNotMatch(aiLaunchQuestion({...selected,asOf:"2026-12-18"}),/主营业务|营收利润/);
+
+const { readResearchReturn } = await load("./aiNavigation.ts");
+const historicalIndex = "#research?instrument_id=000001.SH&as_of=2026-12-16&index=1&period=M&ai_scroll=503";
+assert.deepEqual(readResearchReturn(historicalIndex), {
+  id: "000001.SH", day: "2026-12-16", period: "M", index: true, report: undefined,
+});
+const historicalReport = "#research?instrument_id=600001.SH&as_of=2026-12-15&report_id=report-1&period=W";
+assert.equal(readResearchReturn(historicalReport).report, "report-1");
+for (const invalid of [
+  historicalIndex + "&report_id=report-1", historicalIndex.replace("12-16", "02-30"),
+  historicalIndex.replace("period=M","period=Y"), historicalIndex.replace("#research", "#market"),
+  historicalReport.replace("report-1", "%2Fother"),historicalReport.replace("600001.SH", "600001"),
+]) assert.equal(readResearchReturn(invalid), undefined);
+
+const { drawerListLocation } = await load("./aiNavigation.ts");
+const { monitorEventFilter } = await load("../monitor/monitorTypes.ts");
+const listOnReturn = (hash, route = "monitor") =>
+  drawerListLocation(hash, route, "600001.SH", "2026-12-16", monitorEventFilter);
+for (const hash of [
+  "#monitor?date=2026-12-16&stock=600001.SH",
+  "#monitor?view=events&type=support_reclaim",
+  "#monitor?view=stocks",
+  "#monitor?view=heat&period=30d",
+  "#monitor?view=boards",
+  "#monitor?view=pressure",
+]) assert.equal(listOnReturn(hash), hash);
+assert.equal(listOnReturn("#monitor?date=2026-12-15&stock=600001.SH"), undefined);
+assert.equal(listOnReturn("#monitor?stock=000002.SZ&query=private&type=bogus&view=bogus"), "#monitor");
+assert.equal(listOnReturn("#monitor?stock=600001.SH&stock=600001.SH"), undefined);
+assert.equal(listOnReturn("#ai?ai_from=monitor"), undefined);
+assert.equal(listOnReturn("#ladder?view=nodes&untrusted=1", "ladder"), "#ladder?date=2026-12-16&view=nodes");
+assert.equal(listOnReturn("#ladder?view=not_a_view", "ladder"), undefined);
+for (const suffix of ["&date=2026-12-17", "&ai_period=W", "&ai_drawer=000002.SZ", "&ai_surface=chart", "&ai_quote=2026-12-18"]) {
+  assert.equal(readDrawerReturn(selectedProfile + suffix, "core-observation"), undefined);
+}
+assert.equal(readDrawerReturn(selectedProfile.replace("12-18", "12-32"), "core-observation"), undefined);

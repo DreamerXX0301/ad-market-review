@@ -1,6 +1,6 @@
 {
   "name": "ad-market-review",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "private": true,
   "type": "module",
   "scripts": {
@@ -8,6 +8,7 @@
     "build": "tsc -b && vite build",
     "preview": "vite preview --host 127.0.0.1",
     "check:api": "node scripts/check-api.mjs",
+    "perf": "node scripts/performance/run.mjs",
     "format:check": "prettier --check \"src/**/*.{ts,tsx,css}\""
   },
   "dependencies": {
@@ -24,6 +25,7 @@
     "@types/node": "^22.0.0",
     "@types/react": "^19.1.0",
     "@types/react-dom": "^19.1.0",
+    "playwright-core": "1.66.1",
     "prettier": "^3.9.10"
   }
 }

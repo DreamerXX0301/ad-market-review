@@ -8,6 +8,7 @@ import sqlite3
 
 from fastapi import HTTPException
 
+from app.infrastructure import worker_timing
 from app.core import connect, digest, dumps, get_market, new_id
 from app.services import core_observation_manual as manual_core, core_observation_manual_auction as manual_auction
 from app.services import task_service as tasks
@@ -75,11 +76,14 @@ def _dates(connection):
 
 
 def list_dates():
+    from app.services.review_sessions import review_calendar
+    from app.services.auction_retention import retention_status
     with connect() as connection:
+        connection.execute('BEGIN')
+        clock = review_calendar(connection, now_china().date().isoformat())
         rows = _dates(connection)
-        from app.services.auction_retention import retention_status
         retention = retention_status(connection)
-    return {'today': now_china().date().isoformat(), 'items': rows,
+    return {**clock, 'items': rows,
             'dates': [row['date'] for row in rows], 'total': len(rows), 'retention': retention}
 
 
@@ -667,8 +671,10 @@ def _execute_capture(job, callback=None):
     if not symbols:
         raise ValueError('没有可冻结的自选或严格前日已核验事件样本，请在原窗口前准备观察名单')
     from app.services.auction_analysis import FINAL_SOURCE_STATES, normalize_snapshot, normalize_benchmark, build_analysis
+    worker_timing.mark('before_capture')
     body = collector.request('auction', '/api/a-share/auction/snapshot', {'thscodes': ','.join(symbols), 'stage': 'final'})
     received = collector.sources[-1]['received_at']
+    worker_timing.mark('quotes_ready')
     quotes = normalize_snapshot(body, symbols, day, received)
     if not (quotes.get('summary') or {}).get('valid'):
         data = body.get('data') if isinstance(body, dict) and body.get('code') == 0 else None
@@ -716,8 +722,10 @@ def _execute_capture(job, callback=None):
     quality = 'complete' if quotes.get('state') == 'observed' and benchmark.get('state') == 'observed' and not collector.gaps else 'partial'
     identifier = new_id('auction')
     _guard_job(job)
+    worker_timing.mark('before_save')
     with connect() as connection:
         connection.execute('BEGIN IMMEDIATE')
+        worker_timing.mark('write_locked')
         state = connection.execute('SELECT status,lease_owner FROM job WHERE job_id=?', (job['job_id'],)).fetchone()
         if not state or state['status'] != 'running' or state['lease_owner'] != job.get('lease_owner'):
             raise tasks.TaskCancelled()
@@ -736,4 +744,5 @@ def _execute_capture(job, callback=None):
         tasks.append_event(connection, job['job_id'], 'auction_saved', '盘前竞价终态与有界来源原件已独立留存',
                            details={'snapshot_id': identifier, 'date': day, 'quality': quality,
                                     'requested': len(symbols), 'valid': quotes['summary']['valid']})
+    worker_timing.mark('committed')
     return {'quality': quality, 'snapshot_id': identifier, 'message': '盘前竞价已留存；名单范围与来源缺口见详情'}

@@ -1319,3 +1319,25 @@ assert.equal(feeds.matchedFeeds(src, "denied")[0][0], "daily");
     undefined,
   );
 }
+
+for (const slot of ["0935","0945","1000","1030","1100","noon","1330","1400","1430","close"]) {
+  const origin={page:"intraday",surface:"page",slot,date:day,scroll:129};
+  assert.equal(questions.questionSource({kind:"market",asOf:day,marketStage:slot,origin}),
+    "#intraday?date="+day+"&slot="+slot+"&ai_scroll=129");
+  const context={as_of:day,market_stage:slot,origin};
+  assert.equal(questions.questionSource(questions.questionAnchor(q0935,{kind:"market",context})),
+    "#intraday?date="+day+"&slot="+slot+"&ai_scroll=129");
+}
+for (const panel of ["focus","compare","ledger","rotation","forecast"]) {
+  for (const page of ["market","noon","intraday"]) {
+    const origin={page,surface:panel==="forecast"?"forecast":"page",date:day,panel,slot:page==="intraday"?"close":undefined};
+    const launch=panel==="forecast"?{marketScope:"full_review"}:{marketStage:"close"};
+    assert.equal(questions.questionSource({kind:"market",asOf:day,origin,...launch}),
+      "#"+page+"?date="+day+(page==="intraday"?"&slot=close":"")+"&panel="+panel);
+  }
+}
+assert.equal(questions.questionSource({kind:"market",asOf:day,origin:{page:"news-events",surface:"page",scroll:141},
+  newsContext:{kind:"event",id:"sample",source:"S",days:30}}),
+  "#news-events?date="+day+"&ai_news=event&ai_source=S&ai_item=sample&ai_days=30&ai_scroll=141");
+assert.equal(questions.questionSource({kind:"market",asOf:day,indexId:"000001.SH",indexPeriod:"M"}),
+  "#research?instrument_id=000001.SH&as_of="+day+"&index=1&period=M");

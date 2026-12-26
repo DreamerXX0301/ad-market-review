@@ -25,6 +25,7 @@ import { publishAIChange, subscribeAIChanges } from "./aiTabSync";
 import type { AIChange } from "./aiTabSync";
 import {
   aiReason,
+  canGenerate,
   plainText,
   selectableModel,
   taskLabel,
@@ -242,6 +243,7 @@ function ProviderEditor(props: Parameters<typeof useProviderEditor>[0]) {
                 <input
                   type="number"
                   min="0.01"
+                  max="100"
                   step="0.01"
                   required
                   value={budget}
@@ -255,7 +257,7 @@ function ProviderEditor(props: Parameters<typeof useProviderEditor>[0]) {
                   min="1"
                   max="200"
                   required
-                  value={count}
+                  value={count || ""}
                   onChange={(e) => setCount(Number(e.target.value))}
                 />
               </label>
@@ -273,15 +275,15 @@ function ProviderEditor(props: Parameters<typeof useProviderEditor>[0]) {
                 </select>
               </label>
               <p className="muted">
-                两家服务共用本实例预算，验证计入用量。实际账单以供应商为准。
+                两家服务共用预算、请求次数和等待上限。验证计入用量，实际账单以供应商为准。
               </p>
             </div>
           </details>
           <div className="settings-dialog-note">
             <ShieldCheck size={15} aria-hidden="true" />
             <p>
-              Key 仅由本机后端加密保存。更换
-              Key、模型或等待上限后，需重新验证并手动启用。
+              Key 由当前实例的后端加密保存。更换 Key
+              或模型后需重新验证并手动启用。更改等待上限会使两家的旧验证失效。
             </p>
           </div>
           {error && <ErrorBox message={error} />}
@@ -308,13 +310,15 @@ function ProviderEditor(props: Parameters<typeof useProviderEditor>[0]) {
           <button
             type="button"
             className="btn primary"
-            disabled={!!busy || !modelAllowed}
+            disabled={
+              !!busy || !modelAllowed || (!provider.configured && !key.trim())
+            }
             onClick={(event) => {
               if (event.currentTarget.form?.reportValidity()) void save(true);
             }}
           >
             {busy === "verify" ? <Spinner /> : <ShieldCheck size={14} />}
-            保存并验证
+            保存并验证（付费）
           </button>
         </div>
       </form>
@@ -528,11 +532,11 @@ export default function AIProviderSettings() {
       <div className="ai-heading">
         <div>
           <span className="sources-eyebrow">AI 推理服务</span>
-          <p>分别配置、逐项验证，再手动启用。仅在确认发送后调用官方模型。</p>
+          <p>验证会向所选模型发送小额付费请求。通过后需手动启用。</p>
         </div>
         <Badge>
           <KeyRound size={12} />
-          凭据只写入本机后端
+          凭据由当前实例的后端加密保存
         </Badge>
       </div>
       <section className="ai-provider-usage" aria-label="本实例今日用量">
@@ -569,7 +573,7 @@ export default function AIProviderSettings() {
           <div>
             {task.pending && <Spinner />}
             <strong>{taskLabel(task.data?.state)}</strong>
-            <span>固定小请求验证会产生少量费用</span>
+            <span>已发出的验证请求可能计费，实际以供应商账单为准</span>
           </div>
           {task.error && <ErrorBox message={task.error} retry={task.reload} />}
           {task.pending && (
@@ -587,7 +591,7 @@ export default function AIProviderSettings() {
             <section
               className={
                 "sources-connection ai-provider" +
-                (provider.enabled ? " is-active" : "")
+                (canGenerate(provider) ? " is-active" : "")
               }
               key={provider.provider_id}
             >
@@ -599,8 +603,12 @@ export default function AIProviderSettings() {
                   <h2>{provider.name}</h2>
                   <span>官方 API · 独立凭据</span>
                 </div>
-                <Badge tone={provider.enabled ? "good" : "neutral"}>
-                  {provider.enabled ? "已启用" : "已关闭"}
+                <Badge tone={canGenerate(provider) ? "good" : "neutral"}>
+                  {canGenerate(provider)
+                    ? "已启用"
+                    : provider.enabled
+                      ? "开关已开，暂不可用"
+                      : "已关闭"}
                 </Badge>
               </div>
               <p className="ai-model-id">{provider.model}</p>
@@ -609,8 +617,11 @@ export default function AIProviderSettings() {
                   {provider.configured ? "Key 已配置" : "Key 尚未配置"}
                 </Badge>
                 <span>
-                  {stateLabels[provider.verification?.state || "unverified"] ||
-                    "待核验"}
+                  {selectableModel(provider.provider_id, provider.model)
+                    ? stateLabels[
+                        provider.verification?.state || "unverified"
+                      ] || "待核验"
+                    : "请重新选择模型"}
                 </span>
               </div>
               <ul className="ai-checks">
@@ -670,7 +681,7 @@ export default function AIProviderSettings() {
                   onClick={() => verify(provider)}
                 >
                   <ShieldCheck size={13} />
-                  验证所选模型
+                  验证模型（付费）
                 </button>
                 <button
                   className={"btn small" + (provider.enabled ? "" : " primary")}
@@ -711,7 +722,7 @@ export default function AIProviderSettings() {
       )}
       <Warning>
         验证只证明本次认证、调用与格式兼容，不证明内容正确。关闭或清除 Key
-        后仍可阅读本地历史会话；历史默认保留 30 天，可手动保留或删除。
+        后仍可阅读历史会话。当前实例默认保留 30 天，可手动保留或删除。
       </Warning>
       {editor}
       {clearing && (

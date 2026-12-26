@@ -52,3 +52,17 @@ def test_bounded_input_never_reads_directory(monkeypatch):
     monkeypatch.setattr(focus, '_heads', unexpected)
     for value in ('', 'a', None, 'x' * 2001):
         assert focus.resolve_scope_focus(value) == {}
+
+def test_page_focus_fills_pronoun_but_does_not_hide_other_targets_or_denial(directory):
+    anchor = {'kind':'stock','instrument_id':'600001.SH'}
+    def resolve(text):
+        return focus.resolve_page_focus(text,anchor,{'validated_stock_focus':directory[0]})
+    assert resolve('这只股票的量价呢？')['name']=='测试甲公司'
+    assert resolve('还是改看测试乙公司吧')['name']=='测试乙公司'
+    assert resolve('测试甲公司和测试乙公司谁更强')=={}
+    assert resolve('这两只股票６００００１．ＳＨ 和 ０００００２．ＳＺ 怎么样')=={}
+    assert resolve('换这只９９９９９９．ＳＺ吧')=={}
+    directory.append({'instrument_id':'600002.SH','name':'测试乙公司','kind':'stock'})
+    assert resolve('测试乙公司')=={}
+    directory[0]['ai_processing_allowed'] = False
+    assert resolve('这只股票')=={}

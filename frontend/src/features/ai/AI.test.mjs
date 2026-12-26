@@ -31,6 +31,7 @@ const {
   aiModelSetupGuide,
   aiReason,
   canGenerate,
+  composerModelLabel,
   sessionMatches,
   terminalTask,
   chatMetricValue,
@@ -48,6 +49,13 @@ const provider = {
   verification: { state: "passed" },
 };
 assert.equal(canGenerate(provider), true);
+assert.equal(composerModelLabel(provider), "GPT-6.1 Sol");
+const flash = {...provider, provider_id:"deepseek", name:"DeepSeek", model:"deepseek-flash"};
+assert.equal(composerModelLabel(flash), "DeepSeek Flash");
+assert.equal(composerModelLabel({...flash, model:"deepseek-v4-pro"}), "DeepSeek Pro");
+assert.equal(composerModelLabel({...flash, model:"other-version"}), "DeepSeek · other-version");
+assert.match(composerModelLabel({...flash, configured:false}), /未配置/);
+assert.match(composerModelLabel({...flash, enabled:false}), /未启用/);
 assert.equal(
   chatSessionTitle({
     kind: "stock",
@@ -165,6 +173,30 @@ for (const change of [{ metric_refs: [] }, { evidence_ids: ["other"] }])
     !chatAnswerText({ ...block, ...change }, context).includes("-1.32%"),
   );
 const runtime = import.meta.resolve("react/jsx-runtime");
+let scopeCode = await compile("./AIMaterials.tsx");
+for (const [name,url] of Object.entries({
+  react: import.meta.resolve("react"),
+  "react/jsx-runtime": runtime,
+  "lucide-react": import.meta.resolve("lucide-react"),
+  "../../components/UI": encode("export const Modal=()=>null;"),
+  "./aiAttachments": attachmentUrl,
+})) scopeCode = scopeCode.replaceAll('from "' + name + '"', "from " + JSON.stringify(url));
+const { default: Scope } = await import(encode(scopeCode));
+const scope = (names, extra = {}) => renderToStaticMarkup(createElement(Scope, {
+  model: {
+    materials: { files: [{}], recent_messages: 4 },
+    attachments: names.map((name) => ({input: {name, data_base64: "NEVER_EMBED_BYTES"}})),
+    chosenFiles: [],
+    ...extra,
+  },
+}));
+const withFiles = scope(["a<b>.txt", "合成证据.csv"], {chosenFiles:[{}]});
+assert.match(withFiles, /aria-label="资料范围 · 最多 4 条历史文字 · 新文件 2 · 旧文件 1\/1 · a&lt;b&gt;\.txt、合成证据\.csv"/);
+assert.match(withFiles, /历史 4 · 新 2 · 旧 1/);
+assert.match(withFiles, /class="ai-current-filenames">a&lt;b&gt;\.txt、合成证据\.csv/);
+assert.doesNotMatch(withFiles, /NEVER_EMBED_BYTES/);
+assert.match(scope(["合成资料.txt"], {onlyCurrent:true}), /仅当前 · 新 1 · 旧 0/);
+assert.doesNotMatch(scope([]), /ai-current-filenames/);
 let answerCode = await compile("./AIAnswerText.tsx");
 for (const [name, url] of Object.entries({
   react: import.meta.resolve("react"),
@@ -177,6 +209,12 @@ for (const [name, url] of Object.entries({
   );
 const answerUrl = encode(answerCode);
 const { default: AIAnswerText } = await import(answerUrl);
+let receipt = await compile("./AIReceipt.tsx");
+for(const [name,url] of Object.entries({
+  "react/jsx-runtime":runtime,
+  "../../lib/format":encode("export const dateTime=value=>String(value);"),
+  "./aiState":helperUrl,"./aiNavigation":encode(await compile("./aiNavigation.ts")),
+}))receipt=receipt.replaceAll('from "' + name + '"',"from "+JSON.stringify(url));
 let content = await compile("./AIContent.tsx");
 for (const [name, url] of Object.entries({
   react: import.meta.resolve("react"),
@@ -185,13 +223,19 @@ for (const [name, url] of Object.entries({
   "../../lib/format": encode("export const dateTime=value=>String(value);"),
   "./aiState": helperUrl,
   "./AIAnswerText": answerUrl,
+  "./AIReceipt":encode(receipt),
+  "../../components/UI":encode("export const Modal=()=>null;"),
   "./aiAttachments": attachmentUrl,
 }))
   content = content.replaceAll(
     'from "' + name + '"',
     "from " + JSON.stringify(url),
   );
-const { AIMessageView, AIComposerNotice } = await import(encode(content));
+const { AIMessageView, AIComposerNotice, AIComposerError } = await import(encode(content));
+const rejection = (message) =>
+  renderToStaticMarkup(createElement(AIComposerError, { message }));
+assert.equal(rejection(""), "");
+assert.match(rejection("本次未入队"), /role="alert".*tabindex="0".*本次未入队/i);
 const attachmentMessage = renderToStaticMarkup(createElement(AIMessageView, {
   context, message: {
     message_id: "m-attachment", role: "user", text: "研究这份财报", state: "completed", created_at_ms: 1,
@@ -471,7 +515,7 @@ const archiveAnswer = renderToStaticMarkup(
     },
   }),
 );
-assert.match(archiveAnswer, /本机归档原文/);
+assert.match(archiveAnswer, /站内归档原文/);
 assert.match(archiveAnswer, /href="https:\/\/www\.cls\.cn\/detail\/123"/);
 assert.match(archiveAnswer, /一条已留存消息/);
 assert.doesNotMatch(archiveAnswer, /无效消息|example.org\/ignored/);
@@ -955,3 +999,185 @@ assert.doesNotMatch(missing, /复制片段|准备续答|已生成的片段/);
 console.log(
   "AI long answer, wide table, visible break, preflight and archive status passed",
 );
+
+const { proofLink, observationCutoff } = await import(encode(receipt));
+assert.equal(observationCutoff("2026-12-16T09:35:30+08:00","2026-12-16"),"09:35:30（北京时间）");
+assert.equal(observationCutoff("2026-12-16T09:35:30+08:00","2026-12-18"),"2026-12-16 09:35:30（北京时间）");
+assert.equal(observationCutoff("2026-12-16T01:35:30Z","2026-12-16"),"2026-12-16T01:35:30Z");
+assert.equal(observationCutoff(null,"2026-12-16"),"");
+const {
+  copyAnswer, reviewWarning, historyProjection, advanceTask, pendingSubmission,
+  rememberSubmission, clearSubmission, validSubmission,
+} = await import(helperUrl);
+const actualDay = "2026-12-16";
+const validRead = {date:actualDay, state:"partial"};
+const intraRead = { ...validRead, tool_name:"read_intraday_data", proof:{slot:"all"},
+  evidence:[{kind:"intraday:0945"},{kind:"intraday:0935"},
+    {kind:"intraday:1430",dates:{trade_date:"2026-12-18"}},{kind:"intraday:9999"}] };
+assert.equal(proofLink(intraRead, {market_stage:"1430"}),"#intraday?date=2026-12-16&slot=0945");
+assert.equal(proofLink({...intraRead,proof:{slot:"0935"}},{}),"#intraday?date=2026-12-16&slot=0935");
+for (const rejected of [{state:"not_read"},{state:"unknown"},{proof:{slot:"1430"}},{evidence:[]},{date:"2026-02-30"}]) {
+  assert.equal(proofLink({...intraRead,...rejected},{}),undefined);
+}
+for(const [section,target] of Object.entries({auction:"auction",noon:"noon",indices:"indices",dragon_tiger:"dragon-tiger",gainers_related:"gainers",broken_boards:"ladder"})){
+  assert.equal(proofLink({...validRead,tool_name:"read_market_detail",proof:{section}},{}),"#"+target+"?date="+actualDay);
+}
+assert.equal(proofLink({...validRead,tool_name:"read_market_data",proof:{section:"close"}},{market_stage:"noon"}),"#market?date="+actualDay);
+assert.equal(proofLink({...validRead,tool_name:"read_index_trend", summary:{instrument_id:"000001.SH",period:"W"}},{}),
+  "#research?instrument_id=000001.SH&as_of=2026-12-16&index=1&period=W");
+assert.equal(proofLink({...validRead,tool_name:"read_node_replay"},{}),"#ladder?date=2026-12-16&view=nodes");
+assert.equal(proofLink({...validRead,tool_name:"web_search"},{}),undefined);
+assert.equal(proofLink({...validRead,tool_name:"read_market_data"},{}),undefined);
+assert.match(copyAnswer(agent), /\[1\].*合成原生来源.*发布日期未知.*查询时间1970-01-01/);
+assert.doesNotMatch(copyAnswer(agent,false),/合成原生来源/);
+const failedWeb = {...agent, state:"failed", partial:true, reason_code:"invalid_web_citation"};
+assert.match(copyAnswer(failedWeb,false), /网页来源或引用未通过核验/);
+assert.doesNotMatch(copyAnswer(failedWeb),/www.cninfo.com.cn/);
+assert.doesNotMatch(reviewWarning({...failedWeb,has_fragment:false}),/片段/);
+const contradicted = {...agent,source_context:{answer_review:{
+  state:"conflict", issues:[{fact_ids:["F01"],message:"合成核验异常"}],
+  facts:[{id:"F01",label:"合成金额",value:"-2亿元",date:actualDay},{id:"F02",label:"未引用"}]
+}}};
+assert.match(copyAnswer(contradicted),/数据|证据存在冲突/);
+assert.match(copyAnswer(contradicted),/F01.*合成金额.*-2亿元/);
+assert.doesNotMatch(copyAnswer(contradicted),/未引用/);
+const previousCheck = {
+  ...contradicted, state:"completed", role:"assistant", partial:false,
+  source_context:{answer_review:{...contradicted.source_context.answer_review,
+    version:"local-facts-v1", issues:[{code:"later_day", message:"合成日期异常", fact_ids:[]}]
+  }},
+};
+const readback = {
+  ...previousCheck, source_context:{...previousCheck.source_context,
+    readback_review:{policy:"full-review-recheck-v1", state:"limited"}},
+};
+assert.match(reviewWarning(previousCheck),/资料日期/);
+assert.match(renderMessage(previousCheck),/展开待核原回答/);
+assert.equal(reviewWarning(readback),"");
+assert.doesNotMatch(renderMessage(readback),/展开待核原回答|数据冲突/);
+assert.match(renderMessage(readback),/已按原档复核.*初次提示[\s\S]*合成日期异常/);
+assert.match(copyAnswer(readback),/已按原档复核[\s\S]*资料有缺口/);
+assert.doesNotMatch(copyAnswer(readback),/合成日期异常/);
+assert.doesNotMatch(copyAnswer(readback,false),/已按原档复核/);
+assert.match(reviewWarning({...readback,partial:true}),/回答未完成/);
+assert.match(reviewWarning({...readback,reason_code:"invalid_web_citation"}),/网页来源/);
+assert.match(reviewWarning({...readback,source_context:{
+  ...readback.source_context, readback_review:{policy:"unknown",state:"linked"}
+}}),/资料日期/);
+assert.equal(previousCheck.source_context.answer_review.state,"conflict");
+for(const issues of [undefined, [], [null]]) {
+  const draft = {...readback,source_context:{...readback.source_context,
+    answer_review:{...readback.source_context.answer_review, issues}}};
+  assert.match(reviewWarning(draft),/证据存在冲突/);
+}
+const equityRows = ["close","amount","volume","change_pct"].map((field,i)=>({
+  id:"F0"+(i+1),kind:"stock_quote",symbol:"600001.SH",field,
+  label:"合成行情"+i,value:"合成数值"+i,evidence_id:"synthetic-quote",date:actualDay,
+}));
+const equityRecheck = {
+  ...previousCheck,
+  text:"收盘价 10.30 元〔F01〕",
+  source_context:{
+    page_anchor:{as_of:actualDay},
+    answer_review:{version:"local-facts-v1",state:"conflict",issues:[{code:"reference",message:"旧提示编号未分配"}],
+      gap_count:2,facts:[],referenced_ids:[]},
+    readback_review:{policy:"stock-quote-recheck-v1",state:"limited",facts:equityRows,referenced_ids:equityRows.map(r=>r.id)},
+  },
+};
+assert.equal(reviewWarning(equityRecheck),"");
+assert.doesNotMatch(renderMessage(equityRecheck),/展开待核原回答/);
+assert.match(renderMessage(equityRecheck),/仅补核个股行情引用[\s\S]*未补取走势或公司资料[\s\S]*旧提示编号未分配/);
+assert.match(copyAnswer(equityRecheck),/仅按留存报价补核[\s\S]*资料有缺口[\s\S]*F04.*合成行情3/);
+assert.doesNotMatch(copyAnswer(equityRecheck,false),/仅按留存报价补核/);
+for(const alteration of [{facts:[]},{state:"linked"},{policy:"full-review-recheck-v1"},{referenced_ids:["F01"]}]) {
+  const broken = structuredClone(equityRecheck);
+  Object.assign(broken.source_context.readback_review,alteration);
+  assert.match(reviewWarning(broken),/引用编号/);
+  assert.match(renderMessage(broken),/展开待核原回答/);
+  assert.doesNotMatch(copyAnswer(broken),/合成行情/);
+}
+assert.match(reviewWarning({...equityRecheck,source_context:{answer_review:{
+  state:"conflict",issues:[{code:"stock_quote"}]}}}),/个股行情与引用/);
+const paired = ["A","B"].map(session_id=>({session_id,title:"同题",latest_state:"queued",latest_task_id:"t"+session_id,updated_at_ms:11}));
+const updates = [{...paired[0],latest_state:"completed",updated_at_ms:10},{...paired[1],latest_task_id:"other",latest_state:"cancelled"}];
+const shown = historyProjection(paired, updates,{sessionId:"B",taskId:"tB",state:"running",stage:"合成查询"});
+assert.deepEqual(shown.map(r=>[r.latest_state,r.stageLabel]),[["queued",undefined],["running","合成查询"]]);
+assert.equal(historyProjection(paired,[],{sessionId:"A",taskId:"tB",state:"running"})[0].latest_state,"queued");
+assert.equal(advanceTask("running","queued"),"running");
+for (const terminal of ["completed","failed","cancelled","interrupted_manual_retry"])assert.equal(advanceTask(terminal,"running"),terminal);
+const tabStorage = new Map();
+const savedWindow = globalThis.window;
+try {
+  globalThis.window = {sessionStorage:{getItem:k=>tabStorage.get(k),setItem:(k,v)=>tabStorage.set(k,v),removeItem:k=>tabStorage.delete(k)}};
+  assert.equal(rememberSubmission("合成问题"),false);
+  const opaque="de4f86d2-fc4c-4d84-a081-32914758f7b9";
+  assert.equal(rememberSubmission(opaque),true);
+  assert.equal(pendingSubmission(),opaque);
+  const k=Array.from(tabStorage.keys())[0];
+  assert.deepEqual(Object.keys(JSON.parse(tabStorage.get(k))).sort(),["at","key"]);
+  clearSubmission("other");
+  assert.equal(pendingSubmission(),opaque);
+  tabStorage.set(k,JSON.stringify({key:opaque,at:Date.now()-86400000}));
+  assert.equal(pendingSubmission(),"");
+  assert.equal(tabStorage.size,0);
+  assert.equal(validSubmission({session_id:"s",task_id:"t"}),true);
+  assert.equal(validSubmission({session_id:"s",task_id:"../t"}),false);
+  globalThis.window={get sessionStorage(){throw new Error("unavailable")}};
+  assert.equal(rememberSubmission(opaque),false);
+  assert.equal(pendingSubmission(),"");
+} finally {globalThis.window=savedWindow;}
+
+const forecastReceipt = (state, message, scope = "full_review") =>
+  renderMessage({
+    state: "completed",
+    partial: false,
+    receipt: { forecast: { state, message }, requests: [], sent_count: 0 },
+    source_context: { page_anchor: { market_scope: scope, as_of: actualDay } },
+  });
+assert.match(
+  forecastReceipt("not_requested", "本轮未申请登记预测"),
+  /本轮未申请登记预测/,
+);
+assert.doesNotMatch(
+  forecastReceipt("not_requested", "本轮未申请登记预测", ""),
+  /本轮未申请登记预测/,
+);
+assert.doesNotMatch(
+  forecastReceipt("invalid_format", "末行未通过"),
+  /panel=forecast/,
+);
+assert.match(forecastReceipt("registered", "已登记"), /panel=forecast/);
+
+const onlyWeb = {
+  materials: { queried: 0, read: 0, not_read: 0, with_gaps: 0 },
+  requests: [{ ordinal: 1, stage: "search", usage: { input_tokens: 5, output_tokens: 3 } }],
+  sent_count: 1,
+};
+for (const reason_code of [
+  "invalid_web_source",
+  "invalid_web_citation",
+  "web_citations_missing",
+  "web_limits_exceeded",
+]) {
+  const view = renderMessage({ ...failedWeb, reason_code, receipt: onlyWeb });
+  assert.match(view, /网页引用未通过核验/);
+  assert.match(view, /<details class="ai-review-original"><summary>展开未通过引用核验的片段/);
+  assert.match(view, /复制片段（含提示）/);
+  assert.doesNotMatch(view, /cninfo\.com|仅复制正文|带来源复制|展开待核原回答/);
+}
+const validWeb = renderMessage({ ...agent, state: "completed", receipt: onlyWeb });
+assert.match(validWeb, /未查站内资料 · 网页来源 1 条/);
+assert.match(validWeb, /金额待核/);
+const noWeb = {
+  ...agent, state: "completed", sources: [], citations: [],
+  source_context: {
+    tool_results: [{ tool_name: "web_search", state: "not_read", summary: "本轮已选择仅用本地材料。" }],
+  },
+  receipt: { ...onlyWeb, materials: { queried: 0, read: 0, not_read: 1, with_gaps: 0 } },
+};
+assert.match(renderMessage(noWeb), /未查站内资料 · 未检索网页/);
+assert.doesNotMatch(renderMessage(noWeb), /日期待核/);
+assert.match(renderMessage(noWeb), /带资料说明复制/);
+assert.doesNotMatch(renderMessage(noWeb), /带来源复制/);
+assert.match(copyAnswer(noWeb), /网页检索\n本轮已选择仅用本地材料/);
+assert.doesNotMatch(copyAnswer(noWeb), /站内资料\n网页检索/);

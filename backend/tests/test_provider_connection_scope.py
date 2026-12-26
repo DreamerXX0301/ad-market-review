@@ -236,3 +236,24 @@ def test_legacy_policy_and_late_copied_scope_cannot_gain_new_pacing(transport):
     for version in ('future',False,0,{},[]):
         with pytest.raises(ValueError):
             with providers.sector_tail_request_scope(version):pass
+
+
+@pytest.mark.parametrize('status', [429, 200])
+def test_daily_limit_bypasses_retries_across_scope_and_expires(transport, monkeypatch, status):
+    _, _, calls, responses = transport
+    responses.append((status, {'code': 4001, 'message': 'daily_limited', 'data': None}))
+    first = providers.ProviderClient('fuyao', 'fixture')
+    recorded = []
+    first.record_daily_limit = recorded.append
+    with providers.provider_connection_scope():
+        for client in [first, providers.ProviderClient('fuyao', 'fixture')]:
+            with pytest.raises(providers.ProviderError) as exc:
+                client.request('/sample')
+            assert exc.value.status == 429 and exc.value.failure_kind == 'daily_limited'
+        assert len(calls) == 1 and recorded == [providers.quota_day()]
+        assert providers.ProviderClient('fuyao', 'another-fixture').request('/sample')['code'] == 0
+    with pytest.raises(providers.ProviderError):
+        first.request('/sample')
+    monkeypatch.setattr(providers, 'quota_day', lambda: '2099-01-01')
+    assert first.request('/sample')['code'] == 0
+    assert len(calls) == 3

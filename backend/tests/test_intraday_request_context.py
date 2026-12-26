@@ -369,6 +369,51 @@ def test_noon_detail_reuses_only_the_same_request_row_and_exact_anchor_identity(
     assert len(reads) == 1
 
 
+def test_frozen_noon_rotation_checks_actual_body_and_never_freezes_raw_pools(monkeypatch):
+    from app.services import intraday_brief as brief, noon_service
+    from app.services.chart_read_cache import ChartReadCache
+
+    value, row = _frozen_noon()
+    value['indices'] = []
+    anchor = {'id': row['snapshot_id'], 'slot': 'noon', 'sectors': [],
+              'collected_start_at': row['collected_start_at'], 'collected_end_at': row['collected_end_at']}
+    builds, pools = [], []
+    original = rotation.noon_rotation_sectors
+
+    def project(payload, **kwargs):
+        builds.append(1)
+        return original(payload, **kwargs)
+
+    def read(body, digest=None, *, selected=True):
+        text = json.dumps(body, ensure_ascii=False)
+        source = {**row, 'payload_json': text, 'content_sha256': digest or sha256(text.encode()).hexdigest()}
+        ctx = {'date': row['trade_date'], 'noon_row': source}
+        if selected:
+            ctx['brief_slots'] = frozenset(['noon', '1330'])
+        current = deepcopy(anchor)
+        brief._restore_noon_details(current, row['trade_date'], read_context=ctx)
+        return current.get('rotation_sectors')
+
+    monkeypatch.setattr(brief, '_noon_rotation', ChartReadCache(entries=3, bytes_limit=65536))
+    monkeypatch.setattr(rotation, 'noon_rotation_sectors', project)
+    monkeypatch.setattr(noon_service, 'retained_empty_event_pools', lambda *_: pools.append(1) or {})
+    expected = read(value)
+    result = read(value)
+    assert result == expected and len(builds) == 1 and len(pools) == 2
+    result[0].clear()
+    assert read(value) == expected and len(builds) == 1 and len(pools) == 3
+    damaged = deepcopy(value)
+    damaged['sectors'][0].update(latest_price=102, change_pct=2)
+    assert read(damaged, sha256(json.dumps(value, ensure_ascii=False).encode()).hexdigest()) is None
+    assert read(damaged)[0]['latest_price'] == 102 and len(builds) == 2
+    assert read(value, selected=False) == expected and len(builds) == 3
+    legacy = deepcopy(value)
+    del legacy['sector_memberships']
+    read(legacy)
+    read(legacy)
+    assert len(builds) == 5
+
+
 def test_close_detail_checks_original_previous_row_cutoff_without_another_database_read(monkeypatch):
     from app.services import intraday_brief as brief, intraday_close as closing
     from test_intraday_board_changes import frame, raw_row

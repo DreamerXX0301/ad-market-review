@@ -156,17 +156,17 @@ def build(conn, frame, body, tracking):
 def preflight(conn, date, model, stamp):
     """Bounded lookup before enqueue. The worker still verifies the exact published frame."""
     if _local_day(stamp) != date:
-        return '所选日期仅供回看。请取消预测或选择当天已留档的正式收盘。'
+        return '所选日期仅供回看。次日预测只开放给当天已留档的正式收盘。'
     try:
         row = conn.execute('''SELECT * FROM review_ledger_day
             WHERE version=? AND archive_version=? AND trade_date=?''', (*ledger._scope(), date)).fetchone()
         if not row or not _eligible(ledger._day(row), stamp):
-            return '当天尚无可预测的非回放收盘榜。请稍后再试或取消预测。'
+            return '当天尚无可预测的非回放收盘榜。'
         if conn.execute('SELECT 1 FROM review_ai_forecast WHERE trade_date=? AND provider_id=? AND model=?',
                         (date, *model)).fetchone():
-            return '该模型今天已有记录。取消预测后仍可正常复盘。'
+            return '该模型今天已有预测记录。'
     except INVALID:
-        return '无法核验当天的收盘榜。请取消预测后重试。'
+        return '无法核验当天的收盘榜。'
     return None
 
 
@@ -203,16 +203,16 @@ def remember(conn, task, message_id, text, stamp, runtime, response_model=None):
                 or scope.get('semantic_purpose') != 'market_review' or anchor.get('market_scope') != 'full_review'
                 or task['cancel_requested'] or not task['sent_at_ms'] or not task['sent_at_ms'] <= stamp
                 or _local_day(task['sent_at_ms']) != day or _local_day(stamp) != day):
-            return
+            return 'not_eligible'
         tools = [r for r in runtime['tool_results'] if r.get('tool_name') == 'read_market_overview'
                  and r.get('ok') and r['date'] == day]
         if len(tools) != 1:
-            return
+            return 'missing_overview'
         raw = tools[0]
         cards = [e['data']['forecast_card'] for e in raw['evidence']
                  if e['kind'] == 'ladder' and e['data'].get('forecast_card')]
         if len(cards) != 1:
-            return
+            return 'no_card'
         issued = cards[0]
         provider, model = task['provider_id'], task['model']
         row = conn.execute('''SELECT * FROM review_ledger_day
@@ -224,22 +224,23 @@ def remember(conn, task, message_id, text, stamp, runtime, response_model=None):
                 or binding['module_sources']['ladder']['forecast_sha256'] != digest(issued)
                 or issued['binding'] != digest([VERSION, provider, model, row['content_sha256']])[:24]
                 or issued['targets'] != _targets(original) or issued['template'] != _template(original)):
-            return
+            return 'binding_changed'
         pred = _parse(text, original)
         if pred is None:
-            return
+            return 'invalid_format'
         hist = issued['history']
         if (not all(type(hist[k]) is int and hist[k] >= 0 for k in ('met', 'scored', 'missed', 'false_positive'))
                 or not hist['missed'] <= hist['met'] <= hist['scored'] <= 180
                 or hist['false_positive'] > hist['scored'] - hist['met']):
-            return
+            return 'unverified'
         base = (hist['met'] + 1) / (hist['scored'] + 2)
         receipt = {'version': VERSION, 'ledger': row['content_sha256'], 'issued_at_ms': stamp,
                    'message_id': message_id, 'provider': provider, 'model': model,
                    'response_model': response_model, 'probabilities': pred, 'base': base}
-        conn.execute('''INSERT INTO review_ai_forecast VALUES (?,?,?,?,?,?)
+        inserted = conn.execute('''INSERT INTO review_ai_forecast VALUES (?,?,?,?,?,?)
             ON CONFLICT(trade_date,provider_id,model) DO NOTHING''',
                      (day, provider, model, message_id, *archive._pack(receipt, 4096)))
+        return 'registered' if inserted.rowcount == 1 else 'duplicate'
     except INVALID:
         # An unverified forecast must not break the original conversation or its accounting.
-        return
+        return 'unverified'

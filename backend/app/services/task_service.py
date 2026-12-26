@@ -12,6 +12,7 @@ from fastapi import HTTPException
 from app.adapters.source_catalog import CATALOG, require_collection_source
 from app.core import connect, digest, dumps, new_id, now_ms, raw_dir
 from . import increment_source_recovery
+from .queue_admission import DAY_REPAIR, MARKET_REPAIR, REPAIRS, REPAIR_READY_SQL
 
 TERMINAL = {"succeeded", "no_change", "partial", "failed", "cancelled"}
 CORE_OPERATIONS = ('core_observation_sample', 'core_observation_calendar')
@@ -62,6 +63,9 @@ def append_event(connection, job_id: str, stage: str, message: str, level="info"
 
 
 def create_task(kind: str, parameters: dict, target_date: str | None = None, request_key: str | None = None, retry_of: str | None = None, *, chain_parent_id: str | None = None) -> dict:
+    if (parameters.get('operation') == 'post_close_check'
+            or parameters.get('operation') == 'abnormal_review' and 'scheduled_review' in parameters):
+        raise HTTPException(403, '盘后查新仅限唯一工作进程按当天授权创建')
     if parameters.get('operation') in CORE_OPERATIONS:
         raise HTTPException(403, '核心分钟或日历准备只能经独立显式授权登记，不接受通用创建或复制')
     if kind == 'source_check' and parameters.get('operation') == 'auction_snapshot':
@@ -101,11 +105,36 @@ def create_task(kind: str, parameters: dict, target_date: str | None = None, req
                 from .sync_completion import require_available
                 require_available(connection, kind, parameters)
             _guard_initialization(connection, kind)
+            if kind == 'source_check' and parameters.get('operation') == 'stock_popularity':
+                from .stock_popularity.jobs import guard_creation as guard_popularity
+                guard_popularity(connection, parameters, target_date, retry_of)
+            if kind == 'source_check' and parameters.get('operation') == 'fuyao_review':
+                from .fuyao_review.jobs import guard_creation as guard_review
+                guard_review(connection, parameters)
+            if kind == 'source_check' and parameters.get('operation') == DAY_REPAIR:
+                from .stock_day_turnover import guard_start
+                guard_start(connection, parameters)
+            if kind == 'source_check' and parameters.get('operation') == MARKET_REPAIR:
+                from .stock_market_turnover import guard_start
+                guard_start(connection, parameters)
+            if (kind == 'source_check' and parameters.get('operation') in ('stock_turnover', 'stock_focus', 'stock_close_turnover', DAY_REPAIR)
+                    and isinstance(parameters.get('grant'), dict) and parameters['grant'].get('schedule')):
+                from .stock_evening import guard_creation as guard_chart_creation
+                guard_chart_creation(connection, parameters, target_date, request_key)
             if kind == 'initialise':
                 initial = connection.execute("SELECT job_id,logical_key FROM job WHERE kind='initialise' AND status IN ('queued','running','paused') LIMIT 1").fetchone()
                 if initial and initial['logical_key'] != logical_key:
                     raise HTTPException(409, '已有首次初始化任务，请查看、继续或取消原任务后再操作')
             active = connection.execute("SELECT job_id FROM job WHERE logical_key=? AND status IN ('queued','running','paused')", (logical_key,)).fetchone()
+            if not active and kind == 'source_check' and parameters.get('operation') == 'abnormal_review':
+                # A verified calendar can be shorter than the published one. The automated
+                # plan still owns this date and generation while its review is in flight.
+                active = connection.execute("""SELECT job_id FROM job WHERE kind='source_check'
+                    AND target_date=? AND status IN ('queued','running','paused')
+                    AND json_extract(parameters_json,'$.operation')='abnormal_review'
+                    AND json_extract(parameters_json,'$.snapshot_id')=?
+                    AND json_type(parameters_json,'$.scheduled_review')='object' LIMIT 1""",
+                    (target_date, parameters.get('snapshot_id'))).fetchone()
             if active:
                 if kind == 'increment' and parameters.get('increment_session_version') == sync_progress.LOCK_VERSION:
                     sync_progress.bind_session(connection, connection.execute('SELECT * FROM job WHERE job_id=?', (active[0],)).fetchone())
@@ -350,6 +379,20 @@ def list_tasks(limit=50,summary=False):
 
 def _task_title(kind, parameters):
     operation = parameters.get('operation')
+    if operation == 'abnormal_review':
+        return ('盘后自动 · ' if 'scheduled_review' in parameters else '') + '核对严重异动与偏离参考价'
+    if operation == 'stock_popularity':
+        slot = parameters.get('slot', '')
+        return '个股热榜 · ' + ('手动取样' if slot.startswith('manual-') else slot)
+    if operation == 'fuyao_review':
+        from .fuyao_review.store import ACTIONS, LABELS
+        scope, section = ACTIONS.get(parameters.get('action'), (None, None))
+        title = LABELS.get(section) or {'feed':'快讯与专题','day':'当日异动与竞价','stock':'个股异动与机构',
+                                        'current':'公告与板块归属','boards':'批量核对板块'}.get(scope,'补充资料')
+        return title + (' · ' + parameters['instrument_id'] if parameters.get('instrument_id') else '')
+    if operation == 'post_close_check':
+        from .close_plan import LABELS
+        return LABELS.get(parameters.get('stage'), '盘后查新')
     target = parameters.get('target_type')
     preparing_price_baseline = operation == 'automatic_price_alert_check' and parameters.get('origin') == 'configuration'
     return {
@@ -358,7 +401,7 @@ def _task_title(kind, parameters):
         'topic_refresh': '新增题材同步' if parameters.get('scope') == 'catalog-additions-v1' else '题材库同步',
         'tracking_review': '板块跟踪核对' if target == 'sector' else '个股跟踪核对',
         'selection': '板块策略筛选' if target == 'sector' else '个股策略选股',
-        'source_check': {'sector_chart': '单板块历史K线', 'sector_charts': '板块K线尾部增量' if parameters.get('mode') == 'increment' else '全库板块历史K线',
+        'source_check': {'stock_session': '个股单日分时', 'stock_study': '分钟指标历史', 'stock_notices': '个股近期公告', 'company_verification': '公司资料核对', 'stock_cache_clear': '清理个股临时资料', 'stock_today': '今日个股分时', 'stock_focus': '重点股图表准备', 'stock_turnover': '沪深筹码 · 日换手', 'stock_close_turnover': '重点股收盘换手', 'stock_market_turnover': '沪深换手 · 批量补缺', 'stock_day_turnover': '沪深换手 · 当日批量核对', 'stock_tape': '个股分时、筹码与公告', 'sector_chart': '单板块历史K线', 'sector_charts': '板块K线尾部增量' if parameters.get('mode') == 'increment' else '全库板块历史K线',
                          'market_supplement': '盘面补充', 'dragon_tiger':'龙虎榜补齐', 'local_storage_conversion':'本地存储升级', 'local_coverage_check':'本地数据核验','line_alert_check':'个股划线提醒核验','automatic_price_alert_check':'准备自动提醒参考位' if preparing_price_baseline else '自动量价提醒核验','listing_status_check':'上市身份核验','quote_gap_source_check':'报价缺口来源核验', 'strategy_batch': '板块策略批量筛选' if target == 'sector' else '个股策略批量选股',
                          'strategy_batch_tracking': '板块命中自动入池' if target == 'sector' else '个股命中自动入池',
                          'noon_snapshot': '午评快照采集', 'intraday_snapshot': '盘中快照采集', 'intraday_monitor': '关注池盘中监控', 'core_observation_sample': '核心分钟采样验证', 'core_observation_calendar': '准备今日核心验证日历', 'auction_snapshot': '盘前竞价终态采集'}.get(operation, '数据来源任务'),
@@ -446,6 +489,12 @@ def _public_parameters(parameters):
     public={key:value[:200] if isinstance(value,str) else value
             for key,value in parameters.items() if key in _SUMMARY_PARAMETERS and
             (value is None or isinstance(value,(str,bool,int,float)))}
+    if parameters.get('operation') == 'abnormal_review' and isinstance(parameters.get('scheduled_review'), dict):
+        public['scheduled_slot'] = parameters['scheduled_review'].get('slot')
+    if parameters.get('operation') in ('stock_turnover', 'stock_focus', 'stock_close_turnover', DAY_REPAIR):
+        grant = parameters.get('grant')
+        if isinstance(grant, dict) and grant.get('schedule'):
+            public['chart_slot'] = grant.get('slot')
     instrument=parameters.get('instrument')
     if isinstance(instrument,dict):
         public['instrument']={key:value[:120] for key,value in instrument.items()
@@ -477,7 +526,10 @@ def task_activity(observation_date=None, *, historical=False):
         active = connection.execute('SELECT * FROM job WHERE '+active_filter+" ORDER BY CASE status WHEN 'running' THEN 0 ELSE 1 END,created_at_ms,rowid LIMIT 200").fetchall()
         recent = connection.execute("SELECT * FROM job WHERE status NOT IN ('running','queued') AND NOT ("+auction_waiting+") ORDER BY coalesce(finished_at_ms,created_at_ms) DESC,created_at_ms DESC,rowid DESC LIMIT 5").fetchall()
         active_count = connection.execute('SELECT count(*) FROM job WHERE '+active_filter).fetchone()[0]
+        from .close_status import progress
+        close = progress(connection)
         return {'items': [_activity_view(connection, row) for row in active+recent],
+                **({'post_close': close} if close else {}),
                 'active_count': active_count,
                 'read_revisions': read_revisions(connection, day, historical=historical and active_count == 0),
                 'observed_at_ms': now_ms()}
@@ -513,7 +565,29 @@ def change_task(identifier: str, action: str):
     with connect() as batch_check:
         batch = batch_check.execute("SELECT kind,parameters_json FROM job WHERE job_id=?", (identifier,)).fetchone()
     if batch and action in ('retry', 'resume'):
-        _guard_collection_source(batch['kind'], json.loads(batch['parameters_json']))
+        parameters = json.loads(batch['parameters_json'])
+        _guard_collection_source(batch['kind'], parameters)
+        if parameters.get('operation') in REPAIRS and action == 'retry':
+            raise HTTPException(409, '请回到个股图表资料，按最新缺口重新核对范围')
+        if (batch['kind'] == 'source_check' and parameters.get('operation') in ('stock_turnover', 'stock_focus', 'stock_close_turnover', DAY_REPAIR)
+                and isinstance(parameters.get('grant'), dict) and parameters['grant'].get('schedule')
+                and action == 'retry'):
+            raise HTTPException(409, '分时段准备不复制旧档，请到个股图表按实际缺口补齐')
+        if batch['kind'] == 'source_check' and parameters.get('operation') == 'stock_turnover':
+            from app.adapters import baostock_access
+            if baostock_access.restriction():
+                raise HTTPException(409, baostock_access.MESSAGE)
+    if (batch and action != 'cancel' and json.loads(batch['parameters_json']).get('operation') == 'abnormal_review'
+            and 'scheduled_review' in json.loads(batch['parameters_json'])):
+        raise HTTPException(422, '盘后异动自动核对仅可取消，需补缺时请在异动与监管页手动核对')
+    if batch and json.loads(batch['parameters_json']).get('operation') == 'post_close_check' and action != 'cancel':
+        raise HTTPException(422, '限时查新仅可取消，不复制、暂停或恢复过期批次')
+    if batch and json.loads(batch['parameters_json']).get('operation')=='company_verification' and action in ('pause','retry','resume'):
+        raise HTTPException(409, '公司核对仅支持取消，请回个股页重新核对缺项')
+    if batch and json.loads(batch['parameters_json']).get('operation')=='stock_notices' and action in ('pause','retry','resume'):
+        raise HTTPException(409, '近期公告自动查询仅支持取消，需要时可手动加载近 90 日公告')
+    if batch and json.loads(batch['parameters_json']).get('operation')=='stock_today' and action in ('pause','retry','resume'):
+        raise HTTPException(409, '今日分时仅支持取消，请在个股图表中重新查看当前分钟')
     if batch and json.loads(batch['parameters_json']).get('operation') in CORE_OPERATIONS and action in ('pause', 'retry', 'resume'):
         raise HTTPException(409, '核心分钟或日历准备仅支持取消；不可暂停后继续、复制或自动重试，请回独立入口核验')
     if batch and json.loads(batch['parameters_json']).get('operation')=='auction_snapshot' and action in ('pause','cancel'):
@@ -576,7 +650,10 @@ def change_task(identifier: str, action: str):
             mark_stop(connection, identifier, row['status'] == 'running')
             connection.execute("UPDATE job SET status='cancelled',finished_at_ms=?,lease_owner=NULL,lease_expires_at_ms=NULL WHERE job_id=?", (now_ms(), identifier))
             append_event(connection, identifier, "cancelled", "用户取消任务，已发布数据保持有效")
-            if json.loads(row['parameters_json']).get('operation') == 'core_observation_sample':
+            if json.loads(row['parameters_json']).get('operation') == 'stock_popularity':
+                from .stock_popularity.jobs import discard_checkpoint
+                discard_checkpoint(connection, identifier)
+            elif json.loads(row['parameters_json']).get('operation') == 'core_observation_sample':
                 connection.execute("""UPDATE core_observation_sample_batch SET status='skipped',completed_at_ms=?,reason='用户取消，本分钟不恢复或重采'
                     WHERE job_id=? AND status IN ('queued','running')""", (now_ms(), identifier))
             elif json.loads(row['parameters_json']).get('operation') == 'core_observation_calendar':
@@ -595,6 +672,15 @@ def change_task(identifier: str, action: str):
                 if root is not None:
                     bind_session(connection, root, attempt_task_id=identifier)
             _guard_initialization(connection, row['kind'])
+            if row['kind'] == 'source_check' and json.loads(row['parameters_json']).get('operation') == 'stock_popularity':
+                from .stock_popularity.jobs import validate_grant
+                validate_grant(connection, json.loads(row['parameters_json']), row['target_date'])
+            if row['kind'] == 'source_check' and json.loads(row['parameters_json']).get('operation') == DAY_REPAIR:
+                from .stock_day_turnover import guard_start
+                guard_start(connection, json.loads(row['parameters_json']), resume=True)
+            if row['kind'] == 'source_check' and json.loads(row['parameters_json']).get('operation') == MARKET_REPAIR:
+                from .stock_market_turnover import guard_start
+                guard_start(connection, json.loads(row['parameters_json']), resume=True)
             if row['kind']=='increment':
                 from .sync_clock import require_resume
                 try:require_resume(frozen_target)
@@ -618,6 +704,8 @@ def change_task(identifier: str, action: str):
             from .sync_progress import LOCK_VERSION
             parameters = {**parameters, 'increment_session_version': LOCK_VERSION}
         return create_task(kind, parameters, target, retry_of=identifier)
+    if batch and json.loads(batch['parameters_json']).get('operation') in REPAIRS:
+        return task_view(identifier, view='workbench', log_limit=10)
     return task_view(identifier)
 
 
@@ -648,7 +736,7 @@ def _close_core_sample(connection, job, reason):
     append_event(connection, job['job_id'], phase, message, 'warning')
 
 
-def claim_next(owner: str, *, source_check_operation: str | None = None):
+def claim_next(owner: str, *, source_check_operation: str | None = None, defer_preparation=False):
     """Claim existing work, optionally restricted to one source-check operation."""
     # Cheap admission hint only. The existing write transaction still checks
     # the current lease, queue policy and exact operation before changing state.
@@ -659,8 +747,10 @@ def claim_next(owner: str, *, source_check_operation: str | None = None):
         ) SELECT CASE WHEN EXISTS(SELECT 1 FROM running)
             THEN EXISTS(SELECT 1 FROM running WHERE lease_expires_at_ms < ? OR
                 (lease_expires_at_ms IS NULL AND kind='source_check' AND json_extract(parameters_json,'$.operation') IN ('core_observation_sample','core_observation_calendar')))
-            ELSE EXISTS(SELECT 1 FROM job j WHERE status='queued' AND {increment_source_recovery.READY_SQL}) END""",
-            (at_ms, at_ms, at_ms)).fetchone()[0]
+            ELSE EXISTS(SELECT 1 FROM job j WHERE status='queued' AND {increment_source_recovery.READY_SQL} AND {REPAIR_READY_SQL}
+                AND (?=0 OR coalesce(json_extract(j.parameters_json,'$.operation'),'')
+                    NOT IN ('stock_session','stock_study','stock_cache_clear','stock_turnover','stock_focus','stock_close_turnover','stock_day_turnover','stock_market_turnover','stock_notices','company_verification','stock_today'))) END""",
+            (at_ms, at_ms, at_ms, at_ms, int(defer_preparation))).fetchone()[0]
     if not candidate:
         return None
     with connect() as connection:
@@ -675,14 +765,24 @@ def claim_next(owner: str, *, source_check_operation: str | None = None):
                 recoverable_selection = running['kind']=='selection' and json.loads(running['parameters_json']).get('operation')=='strategy_batch_item'
                 if core_sample:
                     _close_core_sample(connection, running, '核心验证或日历准备租约中断，不重领或联网重试')
+                elif json.loads(running['parameters_json']).get('operation') in ('stock_today','stock_notices','company_verification'):
+                    reason = ('盘中请求已中断，请在个股图表中重新查看当前分时'
+                              if json.loads(running['parameters_json']).get('operation') == 'stock_today'
+                              else '公司资料核对中断，不自动重试' if json.loads(running['parameters_json']).get('operation') == 'company_verification'
+                              else '近期公告请求中断，不自动重试')
+                    connection.execute("""UPDATE job SET status='failed',phase='interrupted',finished_at_ms=?,
+                        error_summary=?,lease_owner=NULL,lease_expires_at_ms=NULL WHERE job_id=?""",
+                        (now_ms(),reason,running['job_id']))
+                    append_event(connection,running['job_id'],'interrupted',reason,'warning')
                 elif increment_source_recovery.expire_on_claim(connection, running, now_ms()):
                     pass
                 elif running['kind'] in ('selection','tracking_review') and not recoverable_selection:
                     connection.execute("UPDATE job SET status='failed',phase='interrupted',finished_at_ms=?,error_summary='API计算进程中断，请手动重跑',lease_owner=NULL,lease_expires_at_ms=NULL WHERE job_id=?",(now_ms(),running['job_id']))
                     append_event(connection,running['job_id'],'interrupted','API计算租约已过期，请在原模块手动重跑','error')
                 else:
-                    if (increment_source_recovery.enabled(running['kind'], json.loads(running['parameters_json']))
-                            or recoverable_selection or (running['kind']=='source_check' and json.loads(running['parameters_json']).get('operation') in ('strategy_batch','strategy_batch_tracking','line_alert_check','automatic_price_alert_check','listing_status_check','quote_gap_source_check','noon_snapshot','auction_snapshot','intraday_snapshot','intraday_monitor'))):
+                    if (json.loads(running['parameters_json']).get('operation') in ('fuyao_review', 'stock_popularity', 'abnormal_review')
+                            or increment_source_recovery.enabled(running['kind'], json.loads(running['parameters_json']))
+                            or recoverable_selection or (running['kind']=='source_check' and json.loads(running['parameters_json']).get('operation') in ('strategy_batch','strategy_batch_tracking','line_alert_check','automatic_price_alert_check','listing_status_check','quote_gap_source_check','stock_tape','stock_session','stock_study','stock_cache_clear','stock_turnover','stock_focus','stock_close_turnover','stock_day_turnover','stock_market_turnover','noon_snapshot','auction_snapshot','intraday_snapshot','intraday_monitor'))):
                         owner = owner+':'+new_id('attempt')
                     if recoverable_selection:
                         connection.execute("UPDATE job SET accepted_batches=0,phase='recovery' WHERE job_id=?", (running['job_id'],))
@@ -690,7 +790,7 @@ def claim_next(owner: str, *, source_check_operation: str | None = None):
                     append_event(connection, running["job_id"], "recovery", "恢复已授权的中断任务，复用原任务与幂等批次")
                     return dict(connection.execute("SELECT * FROM job WHERE job_id=?", (running["job_id"],)).fetchone())
             else:return None
-        queued = _next_queued(connection, source_check_operation)
+        queued = _next_queued(connection, source_check_operation, defer_preparation)
         # A legacy queue may predate the creation guard. Do not let a second
         # initialization replace an already published main dataset, and do not
         # block unrelated queued work behind that obsolete request.
@@ -710,24 +810,27 @@ def claim_next(owner: str, *, source_check_operation: str | None = None):
                 _close_core_sample(connection, queued, reason)
             else:
                 break
-            queued = _next_queued(connection, source_check_operation)
+            queued = _next_queued(connection, source_check_operation, defer_preparation)
         if not queued:
             return None
         parameters = json.loads(queued['parameters_json'])
-        if increment_source_recovery.enabled(queued['kind'], parameters) or parameters.get('operation') in ('strategy_batch','strategy_batch_item','strategy_batch_tracking','line_alert_check','automatic_price_alert_check','listing_status_check','quote_gap_source_check','noon_snapshot','auction_snapshot','intraday_snapshot','intraday_monitor','core_observation_sample','core_observation_calendar'):
+        if increment_source_recovery.enabled(queued['kind'], parameters) or parameters.get('operation') in ('fuyao_review','stock_popularity','abnormal_review','strategy_batch','strategy_batch_item','strategy_batch_tracking','line_alert_check','automatic_price_alert_check','listing_status_check','quote_gap_source_check','stock_tape','stock_session','stock_study','stock_cache_clear','stock_turnover','stock_focus','stock_close_turnover','stock_day_turnover','stock_market_turnover','stock_notices','company_verification','stock_today','noon_snapshot','auction_snapshot','intraday_snapshot','intraday_monitor','core_observation_sample','core_observation_calendar'):
             owner = owner+':'+new_id('attempt')
         connection.execute("UPDATE job SET status='running',phase='starting',lease_owner=?,lease_expires_at_ms=? WHERE job_id=?", (owner, now_ms() + 60_000, queued["job_id"]))
-        append_event(connection, queued["job_id"], "starting", "工作进程已领取任务")
+        if parameters.get('operation') not in REPAIRS or queued['phase'] == 'queued':
+            append_event(connection, queued["job_id"], "starting", "工作进程已领取任务")
         return dict(connection.execute("SELECT * FROM job WHERE job_id=?", (queued["job_id"],)).fetchone())
 
 
-def _next_queued(connection, source_check_operation=None):
+def _next_queued(connection, source_check_operation=None, defer_preparation=False):
     # Batch parents summarize only after their persisted children are terminal.
     # Explicit rowid ordering keeps siblings ordered even within one millisecond.
     at_ms = now_ms()
     return connection.execute(f"""SELECT j.* FROM job j WHERE j.status='queued'
-        AND {increment_source_recovery.READY_SQL}
+        AND {increment_source_recovery.READY_SQL} AND {REPAIR_READY_SQL}
         AND (? IS NULL OR (j.kind='source_check' AND json_extract(j.parameters_json,'$.operation')=?))
+        AND (?=0 OR coalesce(json_extract(j.parameters_json,'$.operation'),'')
+            NOT IN ('stock_session','stock_study','stock_cache_clear','stock_turnover','stock_focus','stock_close_turnover','stock_day_turnover','stock_market_turnover','stock_notices','company_verification','stock_today'))
         AND NOT (j.kind='source_check' AND json_extract(j.parameters_json,'$.operation')='strategy_batch'
             AND EXISTS (SELECT 1 FROM json_each(j.parameters_json,'$.items') i
                 LEFT JOIN job child ON child.job_id=json_extract(i.value,'$.job_id')
@@ -745,7 +848,18 @@ def _next_queued(connection, source_check_operation=None):
         AND (coalesce(json_extract(j.parameters_json,'$.operation'),'')!='strategy_batch_tracking'
             OR EXISTS (SELECT 1 FROM job selected WHERE selected.job_id=json_extract(j.parameters_json,'$.selection_job_id')
                 AND selected.status IN ('succeeded','no_change','partial','failed','cancelled')))
-        ORDER BY j.created_at_ms,j.rowid LIMIT 1""", (at_ms, at_ms, source_check_operation, source_check_operation)).fetchone()
+        ORDER BY CASE json_extract(j.parameters_json,'$.operation')
+                     WHEN 'post_close_check' THEN -1
+                     WHEN 'abnormal_review' THEN
+                         CASE WHEN json_type(j.parameters_json,'$.scheduled_review')='object' THEN 1 ELSE 0 END
+                     WHEN 'stock_turnover' THEN
+                         CASE WHEN json_extract(j.parameters_json,'$.grant.root') IS NOT NULL THEN 1 ELSE 3 END
+                     WHEN 'stock_close_turnover' THEN 1
+                     WHEN 'stock_day_turnover' THEN 3
+                     WHEN 'stock_market_turnover' THEN 4
+                     WHEN 'stock_focus' THEN 2 ELSE 0 END,
+                 j.created_at_ms,j.rowid LIMIT 1""", (at_ms, at_ms, at_ms, source_check_operation, source_check_operation,
+                                                        int(defer_preparation))).fetchone()
 
 
 def progress(identifier: str, stage: str, percent: int, message=None, details=None, *, lease_owner=None):
@@ -763,13 +877,20 @@ def progress(identifier: str, stage: str, percent: int, message=None, details=No
         append_event(connection, identifier, stage, message or stage, details=details or {"weighted_stage_progress": percent})
 
 
-def finish(identifier: str, status="succeeded", message="任务完成", error=None, *, lease_owner=None):
+def finish(identifier: str, status="succeeded", message="任务完成", error=None, *, lease_owner=None, on_finish=None):
     with connect() as connection:
         connection.execute('BEGIN IMMEDIATE')
-        row = connection.execute("SELECT status,lease_owner FROM job WHERE job_id=?", (identifier,)).fetchone()
+        row = connection.execute("SELECT status,lease_owner,request_key FROM job WHERE job_id=?", (identifier,)).fetchone()
         if lease_owner is not None and (not row or row['status']!='running' or row['lease_owner']!=lease_owner):
             return
         if not row or row["status"] in TERMINAL or row['status']=='paused':
             return
+        if on_finish is not None:
+            on_finish(connection)  # Commit the verified local pointer and terminal task state together.
+        elif status == 'failed' and (row['request_key'] or '').startswith('stock-popularity-v1:'):
+            from .stock_popularity.jobs import discard_checkpoint
+            discard_checkpoint(connection, identifier)
         connection.execute("UPDATE job SET status=?,phase=?,accepted_batches=CASE WHEN ? IN ('succeeded','no_change','partial') THEN 100 ELSE accepted_batches END,finished_at_ms=?,error_summary=?,lease_owner=NULL,lease_expires_at_ms=NULL WHERE job_id=?", (status, status, status, now_ms(), error, identifier))
-        append_event(connection, identifier, status, message, "error" if status == "failed" else "warning" if status == "partial" else "info")
+        from app.infrastructure import worker_timing
+        append_event(connection, identifier, status, message, "error" if status == "failed" else "warning" if status == "partial" else "info",
+                     details=worker_timing.details(identifier))

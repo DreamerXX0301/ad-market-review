@@ -1,3 +1,4 @@
+import TaskTimeline, { stageLabel } from "../data/TaskTimeline";
 import { useRef, useState } from "react";
 import { RefreshCw } from "lucide-react";
 import { ErrorBox, Loading, Status } from "../../components/UI";
@@ -29,7 +30,7 @@ import {
 } from "./centerData";
 import { Destination, Field } from "./DeskControls";
 import { taskProgress as pct } from "./coverageData";
-import { DataRows, FindInput, Fold, Head, Metrics, Note } from "./Prototype";
+import { DataRows, FindInput, Head, Metrics, Note } from "./Prototype";
 
 type Props = {
   model: DataCenterModel;
@@ -137,8 +138,7 @@ function TaskDetail({
           />
         )}
         <p>
-          {retry?.title || statusText[r.stage] || r.stage || "阶段待读取"} ·{" "}
-          {r.message || "等待任务回报"}
+          {retry?.title || stageLabel(r.stage)} · {r.message || "等待任务回报"}
         </p>
       </div>
       {m.selectedActive && r.estimate && (
@@ -215,41 +215,12 @@ function TaskDetail({
       {(r.error || r.error_summary) && (
         <ErrorBox message={textValue(r.error || r.error_summary)} />
       )}
-      <Fold
-        title="阶段日志"
-        expanded={m.selectedActive}
-        meta={
-          "最近 " +
-          Math.min(100, logs.length) +
-          " 条 / 共 " +
-          (r.log_count ?? logs.length) +
-          " 条"
-        }
-      >
-        <ol className="ui-job-logs">
-          {logs.slice(-100).map((log, i) => (
-            <li key={log.seq || i}>
-              <div className="spread wrap">
-                <b>{log.stage || "记录"}</b>
-                <time className="meta">
-                  {dateTime(
-                    log.time ||
-                      log.created_at ||
-                      log.recorded_at ||
-                      log.occurred_at_ms,
-                  )}
-                </time>
-              </div>
-              <p>
-                {typeof log === "string"
-                  ? log
-                  : log.message || log.content || textValue(log)}
-              </p>
-            </li>
-          ))}
-        </ol>
-        {!logs.length && <p className="sub">当前阶段尚无已记录日志。</p>}
-      </Fold>
+      <TaskTimeline
+        key={r.job_id}
+        active={m.selectedActive}
+        logs={logs}
+        total={r.log_count}
+      />
       {cancel && m.selectedActive && (
         <div role="alert" className="report-chunk ui-plan">
           <h3>确认取消此任务？</h3>

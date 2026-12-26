@@ -15,7 +15,7 @@ LOCAL_TOOL_BUDGET = {
     'max_availability_reads': 2,
     'max_reads': 5,
 }
-_SECTIONS = ('availability', 'auction', 'noon', 'close', 'overview', 'fund_flow')
+MARKET_SECTIONS = ('availability', 'auction', 'noon', 'close', 'overview', 'fund_flow')
 GAINERS_LOOKUP_MODES = {'gainers_topic': 'topic_id', 'gainers_related': 'related_name'}
 TREND_PERIODS = ('D', 'W', 'M')
 TREND_WINDOWS = ('5', '10', '12', '20', '30', '40', '60')
@@ -41,6 +41,10 @@ def classify_tool(name, args):
     """Validate the declared function arguments and return its read category."""
     if not isinstance(args, dict):
         raise ValueError('invalid_tool_arguments')
+    if name == 'read_index_trend':
+        if args != {'scope': 'selected_index'}:
+            raise ValueError('invalid_tool_arguments')
+        return 'data'
     if name == 'read_news_events':
         if args != {'scope': 'selection'}:
             raise ValueError('invalid_tool_arguments')
@@ -50,7 +54,7 @@ def classify_tool(name, args):
             raise ValueError('invalid_tool_arguments')
         return 'data'
     if name == 'read_market_data':
-        if set(args) != {'date', 'section'} or args['section'] not in _SECTIONS:
+        if set(args) != {'date', 'section'} or args['section'] not in MARKET_SECTIONS:
             raise ValueError('invalid_tool_arguments')
         _day(args['date'])
         return 'availability' if args['section'] == 'availability' else 'data'

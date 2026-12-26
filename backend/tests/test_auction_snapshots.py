@@ -191,7 +191,9 @@ def test_roundtrip_preserves_sha_and_sqlite_originals_but_get_only_returns_metad
     isolated.monkeypatch.setattr(source_service, 'client', lambda *_args: pytest.fail('GET cannot fetch'))
     again = isolated.client.get('/api/v1/market/auction', params={'date': DAY}).json()
     assert again['snapshot'] == snapshot
-    assert isolated.client.get('/api/v1/market/auction/dates').json()['dates'] == [DAY]
+    directory = isolated.client.get('/api/v1/market/auction/dates').json()
+    assert directory['dates'] == [DAY]
+    assert directory['latest_review_date'] == DAY and directory['today_session'] == 'trading'
     assert service.execute_capture(job)['snapshot_id'] == snapshot['snapshot_id']
 
 

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { createRequire } from "node:module";
-import { pathToFileURL } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { build } from "vite";
@@ -10,11 +10,11 @@ const require = createRequire(import.meta.url);
 async function load(name) {
   const result = await build({
     configFile: false,
-    root: new URL("../../../", import.meta.url).pathname,
+    root: fileURLToPath(new URL("../../../", import.meta.url)),
     logLevel: "silent",
     build: {
       write: false,
-      ssr: new URL("./Review" + name + ".tsx", import.meta.url).pathname,
+      ssr: fileURLToPath(new URL("./Review" + name + ".tsx", import.meta.url)),
       minify: false,
     },
   });

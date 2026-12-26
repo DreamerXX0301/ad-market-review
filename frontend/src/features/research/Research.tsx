@@ -1,7 +1,9 @@
 import { useEffect, useRef, useState } from "react";
 import { ArrowLeft, Play, RefreshCw } from "lucide-react";
+import { useResearchArrival } from "./useResearchArrival";
 import DeskResearch from "../desk/DeskResearch";
 import { inDesk } from "../desk/navigation";
+import { aiPeriod, pageOrigin, type AIPeriod } from "../ai/aiNavigation";
 import { api, list, post, useApi, usePageActive } from "../../lib/api";
 import type { Row } from "../../lib/api";
 import { dateTime, textValue, label } from "../../lib/format";
@@ -80,6 +82,7 @@ export type ResearchOrigin = {
   label: string;
   observationDate?: string;
   chartDate?: string;
+  chartPeriod?: AIPeriod;
 };
 
 function useResearch({
@@ -92,7 +95,14 @@ function useResearch({
   onStock: (id: string, asOf?: string) => void;
 }) {
   const [selected, setSelected] = useState<Row | null>(
-      origin ? { instrument_id: origin.instrumentId, name: origin.name } : null,
+      origin
+        ? {
+            instrument_id: origin.instrumentId,
+            name: origin.name,
+            linkedDay: origin.chartDate,
+            chartPeriod: origin.chartPeriod,
+          }
+        : null,
     ),
     [report, setReport] = useState<Row | null>(null),
     [busy, setBusy] = useState(false),
@@ -101,6 +111,31 @@ function useResearch({
     [taskSnapshot, setTaskSnapshot] = useState<Row | null>(null),
     [material, setMaterial] = useState<Row | null>(null);
   const visible = usePageActive();
+  useResearchArrival(visible && !inDesk(), (target) => {
+    if (!target) {
+      setError("问题出处缺少可核验的标的或交易日，未切换研究对象。");
+      return false;
+    }
+    const { id, day, index, period, report } = target;
+    // A kept-alive chart does not fire onLoad again for the same response.
+    // Only reuse a date already verified for this exact series.
+    const cached =
+      !report &&
+      selected?.instrument_id === id &&
+      selected.chartDay === day &&
+      selected.chartPeriod === period &&
+      selected.kind === (index ? "index" : "stock");
+    selectInstrument({
+      instrument_id: id,
+      name: cached ? selected.name : id,
+      kind: index ? "index" : "stock",
+      linkedDay: day,
+      chartPeriod: period,
+      chartDay: cached ? selected.chartDay : undefined,
+    });
+    if (report) void load(report, { id, day });
+    return true;
+  });
   const history = useApi<Row>("/research/jobs");
   const task = useApi<Row>(taskId ? `/tasks/${taskId}` : null);
   const toast = useToast();
@@ -261,8 +296,11 @@ function useResearch({
       setReport(loaded);
       history.reload();
       if (loaded.instrument) {
-        selectedRef.current = loaded.instrument;
-        setSelected(loaded.instrument);
+        const selection = expected
+          ? { ...selectedRef.current, ...loaded.instrument }
+          : loaded.instrument;
+        selectedRef.current = selection;
+        setSelected(selection);
       }
       return loaded as Row;
     } catch (e: any) {
@@ -323,7 +361,10 @@ export default function Research(props: Parameters<typeof useResearch>[0]) {
           onClick={() =>
             onStock(
               selected.instrument_id,
-              stockMetricDate(report?.data_cutoff) || undefined,
+              stockMetricDate(report?.data_cutoff) ||
+                selected.chartDay ||
+                selected.linkedDay ||
+                undefined,
             )
           }
         >
@@ -341,13 +382,31 @@ export default function Research(props: Parameters<typeof useResearch>[0]) {
       ) : (
         <CandleChart
           instrumentId={selected.instrument_id}
-          asOf={stockMetricDate(report?.data_cutoff) || undefined}
+          asOf={
+            stockMetricDate(report?.data_cutoff) ||
+            selected.linkedDay ||
+            undefined
+          }
+          controlledPeriod={aiPeriod(selected.chartPeriod) || "D"}
+          showPeriodControl
+          onPeriodChange={(period) =>
+            setSelected((prev) =>
+              prev && (aiPeriod(prev.chartPeriod) || "D") !== period
+                ? { ...prev, chartPeriod: period, chartDay: undefined }
+                : prev,
+            )
+          }
           showStockSummary={!report}
           height={625}
           onLoad={(data) =>
             setSelected((prev: Row | null) =>
               prev?.instrument_id === data.instrument?.instrument_id
-                ? { ...prev, ...data.instrument }
+                ? {
+                    ...prev,
+                    ...data.instrument,
+                    chartDay: stockMetricDate(data.as_of),
+                    chartPeriod: aiPeriod(data.period),
+                  }
                 : prev,
             )
           }
@@ -417,12 +476,22 @@ export default function Research(props: Parameters<typeof useResearch>[0]) {
       ) : null}
       {busy && !taskSnapshot && <Loading />}
       {!report && marketPreview}
-      {!report && (
+      {!report && selected?.instrument_id && selected.chartDay && (
         <AIEntry
-          key={`history:${selected?.instrument_id || "all"}`}
-          kind="stock"
-          instrumentId={selected?.instrument_id}
-          instrumentName={selected?.name}
+          key={`history:${selected.instrument_id}`}
+          {...(selected.kind === "index"
+            ? {
+                kind: "market" as const,
+                indexId: selected.instrument_id,
+                indexPeriod: aiPeriod(selected.chartPeriod) || "D",
+              }
+            : {
+                kind: "stock" as const,
+                instrumentId: selected.instrument_id,
+                instrumentName: selected.name,
+              })}
+          asOf={selected.chartDay}
+          origin={pageOrigin("page", aiPeriod(selected.chartPeriod) || "D")}
         />
       )}
       {report ? (
@@ -462,6 +531,10 @@ export default function Research(props: Parameters<typeof useResearch>[0]) {
             }
             instrumentName={report.instrument?.name || selected?.name}
             asOf={stockMetricDate(report.data_cutoff) || undefined}
+            origin={pageOrigin(
+              "report",
+              aiPeriod(selected?.chartPeriod) || "D",
+            )}
           />
           {report.schema_version !== 2 &&
             stockMetricDate(report.data_cutoff) &&

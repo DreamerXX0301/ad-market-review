@@ -39,6 +39,7 @@ def test_equal_weight_distribution_uses_raw_percentages_and_excludes_unknowns():
     assert actual['equal_weight_return_pct']==0
     assert actual['median_return_pct']==1
     assert actual['up_ratio_pct']==50
+    assert (result['up_count'], result['down_count'], result['flat_count']) == (2, 1, 1)
     assert actual['up_5pct_count']==0 and actual['down_5pct_count']==1
     assert result['sample_count']==4 and result['observed_count']==7 and result['unknown_count']==3
     assert result['state']=='insufficient'
@@ -110,6 +111,7 @@ def test_asof_has_no_future_prices_or_events_and_empty_samples_are_unknown(marke
     assert after==before
     empty=market_distribution([],TODAY)
     assert empty['coverage_pct'] is None
+    assert empty['up_count'] is empty['down_count'] is empty['flat_count'] is None
     assert all(item['value'] is None for item in empty['metrics'])
 
 

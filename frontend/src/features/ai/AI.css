@@ -2308,3 +2308,6 @@ a.ai-attachment-card:hover {
   align-self: center;
   flex-shrink: 0;
 }
+.ai-chat-workspace .ai-scroll-latest[aria-hidden="true"] {
+  visibility: hidden;
+}

@@ -29,7 +29,7 @@
   width: 100%;
   min-width: 0;
   height: var(--ai-hub-height, calc(100dvh - 140px));
-  min-height: 420px;
+  min-height: 0;
 }
 .ai-hub-workspace {
   width: 100%;

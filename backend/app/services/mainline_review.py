@@ -30,10 +30,12 @@ def _panel(module, conn, frame, body, today, *args):
         return {'state': 'unknown', 'unverified': True, 'reason': '本项留档或来源未通过核验，暂无法判断。'}
 
 
-def read(day, snapshot_id, *, connection=None, now=None, denied=None):
+def read(day, snapshot_id, *, connection=None, now=None, denied=None, desk=False):
     day = intraday.day_value(day)
     now = now or intraday.now_china()
     base = {'version': VERSION, 'date': day, 'snapshot_id': snapshot_id, 'slot': 'close'}
+    if desk:
+        base['view'] = 'desk'
     if now < sources.closing(day):
         return {**base, 'state': 'pending', 'reason': '等待所选交易日正式收盘。'}
     with (connection or archive.connect)() as conn:
@@ -81,19 +83,24 @@ def read(day, snapshot_id, *, connection=None, now=None, denied=None):
         panels = {}
         inputs = {review_focus: (previous_ranking,), review_rotation: (selected_close, previous_ranking)}
         for key, module in PANELS.items():
+            if desk and key not in ('focus', 'ledger'):
+                continue
             panels[key] = _panel(module, conn, frame, body, today, *inputs.get(module, ()))
         previous_ranking.cache_clear()
         # AI reads get only their own opt-in aggregate via the dedicated overview path.
         extras = {}
         if denied is None:
-            panels['forecast'] = _panel(review_forecast, conn, frame, body, today)
+            if not desk:
+                panels['forecast'] = _panel(review_forecast, conn, frame, body, today)
             try:
-                extras['close_stocks'] = review_stocks.build(conn, panels, selected_close)
+                extras['close_stocks'] = review_stocks.build(conn, {'rotation': {}, **panels}, selected_close)
             except UNVERIFIED:
                 extras['close_stocks'] = {}
             extras['height'] = review_height.build(conn, frame, point, catalog, panels['focus'], selected_close,
                                                    named=extras['close_stocks'])
             extras['themes'] = review_themes.build(conn, frame, body, catalog, selected_close, display_placements=True)
+    if desk:
+        extras.pop('close_stocks', None)
     states = {panel['state'] for panel in panels.values()}
     state = 'available' if states <= {'available', 'empty'} else 'partial'
     return {**base, 'point': point, 'frame_sha256': frame['content_sha256'],

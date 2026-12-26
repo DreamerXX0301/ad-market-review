@@ -439,6 +439,16 @@
   padding-top: 2px;
   color: var(--muted);
 }
+.studio-snapshot-clock {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 2px 10px;
+  font-variant-numeric: tabular-nums;
+}
+.studio-snapshot-clock span {
+  white-space: nowrap;
+}
 .studio-block,
 .studio-notes {
   padding-top: 6px;
@@ -984,6 +994,20 @@
 }
 .studio .desk-canvas-tools > button {
   cursor: pointer;
+}
+.studio .desk-canvas-tools > button:disabled {
+  cursor: default;
+  opacity: 0.55;
+}
+.studio .desk-canvas-tools > button .desk-clean-label {
+  display: inline;
+}
+.studio .desk-canvas-tools [data-control="clean"][aria-pressed="true"] {
+  color: var(--sun-ink);
+  background: var(--sun-soft);
+}
+.studio .desk-canvas-tools .desk-layer-count[aria-hidden="true"] {
+  visibility: hidden;
 }
 .studio .desk-canvas-tools .desk-layer-count {
   font-weight: 470;

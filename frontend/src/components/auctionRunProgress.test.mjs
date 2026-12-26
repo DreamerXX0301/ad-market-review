@@ -15,10 +15,10 @@ const realTimeout=globalThis.setTimeout,realClear=globalThis.clearTimeout;
 globalThis.setTimeout=(fn,delay)=>{timers.set(++timerId,{fn,delay});return timerId;};globalThis.clearTimeout=id=>timers.delete(id);
 async function compile(name,jsx=false){return ts.transpileModule(await fs.readFile(new URL(name,import.meta.url),"utf8"),{compilerOptions:{module:ts.ModuleKind.ES2022,target:ts.ScriptTarget.ES2022,...(jsx?{jsx:ts.JsxEmit.ReactJSX}:{})}}).outputText;}
 const sessionModule=encode(await compile("./auctionRunLock.ts"));
-const imports={"./CollectionEstimate":encode("export default function Estimate(){return null;}"),react:encode("export const {useState,useRef,useEffect}=globalThis.__auctionHooks;"),"../lib/api":encode("export const {api,post}=globalThis.__auctionAPI;"),"./taskActivity":encode("export const useTaskActivity=()=>globalThis.__auctionActivity();export const refreshTaskActivity=()=>{};"),"./auctionRunLock":sessionModule,"./auctionDiscoveryDelay":encode(await compile("./auctionDiscoveryDelay.ts")),"../lib/format":encode("export const dateTime=String,duration=String;")};
+const imports={"../lib/useVisibleReceipt":encode("export const useVisibleReceipt=()=>null;"),"./CollectionEstimate":encode("export default function Estimate(){return null;}"),react:encode("export const {useState,useRef,useEffect}=globalThis.__auctionHooks;"),"../lib/api":encode("export const {api,post}=globalThis.__auctionAPI;"),"./taskActivity":encode("export const useTaskActivity=()=>globalThis.__auctionActivity();export const refreshTaskActivity=()=>{};"),"./auctionRunLock":sessionModule,"./auctionDiscoveryDelay":encode(await compile("./auctionDiscoveryDelay.ts")),"../lib/format":encode("export const dateTime=String,duration=String;")};
 let source=await compile("./AuctionProgressContent.tsx",true);
 for(const match of [...source.matchAll(/from (["'])([^"']+)\1/g)])source=source.replace(match[0],"from "+JSON.stringify(imports[match[2]]||import.meta.resolve(match[2])));
-const {useAuctionRunProgress}=await import(encode(source));
+const {useAuctionRunProgress,auctionPrimary}=await import(encode(source));
 const {beginAuctionRun,acceptAuctionRun,readAuctionRun}=await import(sessionModule);
 const finished=[];
 function render(){cursor=0;const result=useAuctionRunProgress(value=>finished.push(value));const scheduled=pending;pending=[];scheduled.forEach(fn=>fn());return result;}
@@ -66,3 +66,18 @@ assert.ok(requests.every(row=>row.path===automaticPath||row.path.startsWith('/ta
 const beforeWake=requests.length;window.dispatchEvent(new Event('visibilitychange'));render();assert.ok(requests.slice(beforeWake).some(row=>row.path===automaticPath),'returning to the browser rechecks the authoritative schedule immediately');
 effects.forEach(effect=>effect?.cleanup?.());globalThis.setTimeout=realTimeout;globalThis.clearTimeout=realClear;
 console.log('Auction global progress: no empty discovery lock, cross-page existing-task discovery, same-job retry wait, explicit stop, stale non-revival, uncertain POST and exhausted retries passed');
+
+const scheduled_at = day+"T09:26:00+08:00";
+const p = {
+  date:day,job_id:"primary",snapshot_id:"auction_"+"c".repeat(32),quality:"partial",scheduled_at,
+  requested:10,valid:9,missing:1,up:6,down:3,flat:0,median_pct:2.28,
+  received_at:day+"T09:26:03+08:00",recorded_at_ms:Date.parse(scheduled_at)+6000,observed_at_ms:Date.parse(scheduled_at)+7000,
+};
+const t = {...task("primary"),parameters:{operation:"auction_snapshot",window_start_at:scheduled_at},auction_primary:p};
+const a = {taskId:"primary",date:day};
+assert.deepEqual(auctionPrimary(t,a),p);
+for(const fields of [{date:"2026-10-28"},{job_id:"previous"},{up:8},{missing:3},{valid:0},{observed_at_ms:Date.parse(scheduled_at)+240000}]){
+  assert.equal(auctionPrimary({...t,auction_primary:{...p,...fields}},a),null);
+}
+for(const status of ["failed","succeeded","partial","waiting_retry","queued"])assert.equal(auctionPrimary({...t,status},a),null);
+console.log("竞价主结果的日期、任务、可核数量和终态收起检查通过");

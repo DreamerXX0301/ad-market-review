@@ -32,6 +32,10 @@ MAX_ZIP_BYTES = 8 * 1024 * 1024
 MAX_MEDIA_WIRE_BYTES = 30 * 1024 * 1024
 ERRORS = {
     'attachment_invalid': '附件内容无法识别，请检查文件是否完整',
+    'attachment_duplicate': '同一文件已选过，请移除重复文件，包含内容相同的重命名文件。',
+    'attachment_selection': '所选历史附件已不可用或不属于当前对话，请重新核对资料范围。',
+    'attachment_window': '历史材料因日期或上下文长度变化未能全部带入，请取消勾选或重新上传。',
+    'attachment_continuation': '续答仅带原问题和中断末段，不重用历史文件。需要换材料时请取消续答。',
     'attachment_type': '暂支持PNG、JPEG、WebP、PDF、TXT、MD、CSV、JSON和DOCX',
     'attachment_name': '附件名称无效，请使用不含路径的普通文件名',
     'attachment_too_large': '每个附件最多5 MiB，每次最多3个、合计10 MiB',
@@ -251,7 +255,7 @@ def prepare(values):
                 fail('attachment_text_limit')
         result.append(item)
     if len({item['attachment_id'] for item in result}) != len(result):
-        fail('attachment_invalid')
+        fail('attachment_duplicate')
     return result
 
 
@@ -296,7 +300,7 @@ class AIRequestSizeMiddleware:
 
     async def __call__(self, scope, receive, send):
         limited = (scope['type'] == 'http' and scope.get('method') == 'POST'
-                   and re.fullmatch(r'/api/v1/ai/sessions(?:/[^/]+/messages)?', scope.get('path', '')))
+                   and re.fullmatch(r'/api/v1/ai/(?:materials|sessions(?:/[^/]+/(?:messages|materials))?)', scope.get('path', '')))
         if not limited:
             return await self.app(scope, receive, send)
         headers = dict(scope.get('headers', []))
@@ -459,6 +463,11 @@ def materialize(request, session_id):
             target = request['seed_messages'][binding['input_index']]
             target['content'] = [{'type': 'input_text', 'text': target['content']}, *selected]
     request['seed_messages'] = clean_input(request['seed_messages'])
+    _attach_planner_input(request)
+    return request
+
+
+def _attach_planner_input(request):
     planner = request.get('planner_messages')
     index = request.get('attachment_planner_index')
     if planner and type(index) is int:
@@ -469,7 +478,21 @@ def materialize(request, session_id):
         if isinstance(target, list):
             blocks.extend(part for part in target if part.get('type') == 'input_image')
         planner[-1]['content'] = blocks
-    return request
+
+
+def measured_input(request):
+    """Match materialize's text framing without reading blobs in the API transaction."""
+    from app.services.ai_agent_protocol import planner_messages
+    copy = {**request, 'seed_messages': clean_input(request['seed_messages']),
+            'planner_messages': planner_messages(request)}
+    for binding in request.get('attachment_bindings', ()):
+        images = [{'type': 'input_image', 'image_url': '', 'detail': 'high'}
+                  for item in binding['attachments'] if item['kind'] == 'image']
+        if images:
+            target = copy['seed_messages'][binding['input_index']]
+            target['content'] = [{'type': 'input_text', 'text': target['content']}, *images]
+    _attach_planner_input(copy)
+    return copy
 
 
 def estimated_reservation(provider, model, text_bytes, output_tokens, image_tokens=0, *, rates=None):

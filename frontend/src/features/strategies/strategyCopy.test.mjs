@@ -32,6 +32,16 @@ const ruleHelpers = await load("./historicalRules.ts");
 const priceHelpers = await load("./strategyPriceBasis.ts");
 const hotHelpers = await load("./HotUniverse.tsx");
 const levelHelpers = await load("../tracking/LevelPruneFields.tsx");
+// Use the editor's actual policy builder, including its copy vs. edit decision.
+const policySource = await fs.readFile(
+  new URL("./strategyDraft.ts", import.meta.url),
+  "utf8",
+);
+const stockPolicyBody = new Function(
+  "levelPrunePayload",
+  compile(policySource).replace(/^import .+;\n|^export /gm, "") +
+    "\nreturn stockPolicyBody;",
+)(levelHelpers.levelPrunePayload);
 const pruneDefaults = levelHelpers.levelPrunePayload({});
 assert.equal(pruneDefaults.breakdown_min_depth_pct, 1);
 assert.equal(pruneDefaults.support_min_touches, 2);
@@ -272,7 +282,7 @@ async function editorCase(
     ...priceHelpers,
     validateHotUniverse: hotHelpers.validateHotUniverse,
     LevelPruneFields: levelHelpers.default,
-    levelPrunePayload: levelHelpers.levelPrunePayload,
+    stockPolicyBody,
     useState(initial) {
       const index = cursor++;
       if (!(index in values))

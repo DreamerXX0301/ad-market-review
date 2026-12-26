@@ -1,3 +1,4 @@
+import AuctionHistory from "../fuyao/AuctionHistory";
 import { useReviewMode } from "./reviewMode";
 import RelatedTags from "./RelatedTags";
 import { BriefText } from "../market/IntradayBriefCard";
@@ -86,6 +87,7 @@ type StockLinks = {
 };
 type Props = StockLinks & {
   date: string;
+  reviewDay?: string;
   publishedDates?: string[];
   view: Row | null;
   payload: Row | null;
@@ -404,6 +406,7 @@ function Prior({ payload, names }: { payload: Row; names: Names }) {
 
 export default function DeskAuction({
   date,
+  reviewDay,
   view,
   payload,
   rows,
@@ -588,12 +591,9 @@ export default function DeskAuction({
         {date}　
         {payload ? "前一交易日 " + (payload.previous_date || "待核") : ""}
       </span>
-      {view?.today && (
-        <button
-          onClick={() => onDate(view.today)}
-          disabled={date === view.today}
-        >
-          今天
+      {view?.today && date !== (reviewDay || view.today) && (
+        <button onClick={() => onDate(reviewDay || view.today)}>
+          {reviewDay && reviewDay < view.today ? "回到最新" : "今天"}
         </button>
       )}
       <button type="button" onClick={reload} disabled={busy}>
@@ -684,6 +684,30 @@ export default function DeskAuction({
               <p className="sub">{reason}</p>
               {view?.retention?.notice && <Note>{view.retention.notice}</Note>}
             </div>
+          )}
+          {/* The first snapshot changes the desk key. Wait for it before reading the other archive. */}
+          {(!busy || !!view) && publishedDates?.includes(date) && (
+            <AuctionHistory
+              date={date}
+              select={
+                onStock
+                  ? (symbol, rows) =>
+                      onStock(
+                        symbol,
+                        createStockNavigation(rows, {
+                          source: "market",
+                          scopeKey: [date, "历史竞价", ...rows.map(id)].join(
+                            "|",
+                          ),
+                          label: "历史竞价信号",
+                          asOf: date,
+                          maxChartDate: date,
+                          observationDate: date,
+                        }),
+                      )
+                  : undefined
+              }
+            />
           )}
         </div>
       </div>

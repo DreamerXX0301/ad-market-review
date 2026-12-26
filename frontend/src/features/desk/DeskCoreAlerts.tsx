@@ -330,7 +330,7 @@ export default function CoreOriginals({ model: m }: { model: Model }) {
             }
           >
             <ArrowLeft size={14} />
-            回到手动观察
+            回到观察名单
           </button>
         </div>
       </Title>

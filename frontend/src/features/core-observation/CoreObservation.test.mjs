@@ -11,11 +11,11 @@ const require = createRequire(import.meta.url);
 async function load(file) {
   const result = await build({
     configFile: false,
-    root: new URL("../../../", import.meta.url).pathname,
+    root: fileURLToPath(new URL("../../../", import.meta.url)),
     logLevel: "silent",
     build: {
       write: false,
-      ssr: new URL(file, import.meta.url).pathname,
+      ssr: fileURLToPath(new URL(file, import.meta.url)),
       minify: false,
     },
   });

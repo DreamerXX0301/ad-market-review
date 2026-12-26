@@ -12,7 +12,6 @@ import hashlib
 import json
 import re
 
-from app.services.ai_catalog import detailed_market_review
 from app.services.ai_read_tools import tool_schemas
 from app.services.ai_tool_budget import classify_tool
 
@@ -23,10 +22,14 @@ DIAGNOSTIC_VERSION = 'ai-stock-plan-diagnostic-v1'
 RESOURCE_PURPOSES = ('stock_research', 'market_review', 'stock_impact')
 PURPOSES = (*RESOURCE_PURPOSES, 'concept', 'greeting', 'outside', 'clarify')
 MAX_PLANNED_READS = 8
+QUESTION_BINDING = 'user-turn-v1'
+_CURRENT = 'current'
+_WITH_PREVIOUS = 'current_and_previous'
 ARGUMENT_KEYS = {
     'purpose', 'current_user_quote', 'context_user_quote', 'goal', 'reads',
     'web_query', 'web_reason',
 }
+REFERENCE_KEYS = (ARGUMENT_KEYS - {'current_user_quote', 'context_user_quote'}) | {'question_ref'}
 OUTSIDE_REPLY = '我专注A股行情复盘和上市公司研究，可以分析股票、板块、经营财报及估值。'
 OUTSIDE_ATTACHMENT_REPLY = '这份附件超出了我的分析范围。你可以发上市公司财报、公告或行情截图，我可以帮你解读。'
 CLARIFY_REPLY = '你想了解A股的板块方向，还是某只股票？补充一下分析对象，我再继续。'
@@ -45,9 +48,9 @@ _DIAGNOSTIC_CODES = frozenset((
 _DIAGNOSTIC_PATH = re.compile(
     r'(?:response\.output|response\.output\[\]\.name|response\.function_call\.(?:call_id|arguments)'
     r'|scope_input|round_protocol|tool_schemas|request\.(?:receipt|accepted_stock_plan)|ipc\.plan_stock'
-    r'|args(?:\.(?:purpose|current_user_quote|context_user_quote|goal|web_query|web_reason|reads))?'
-    r'|args\.reads\[[0-7]\](?:\.(?:name|arguments)(?:\.(?:date|section|instrument_id|query|period|count))?)?'
-    r'|tool(?:\.(?:name|arguments)(?:\.(?:date|section|instrument_id|query|period|count))?)?)'
+    r'|args(?:\.(?:purpose|question_ref|current_user_quote|context_user_quote|goal|web_query|web_reason|reads))?'
+    r'|args\.reads\[[0-7]\](?:\.(?:name|arguments)(?:\.(?:date|section|instrument_id|query|period|count|slot|as_of|scope))?)?'
+    r'|tool(?:\.(?:name|arguments)(?:\.(?:date|section|instrument_id|query|period|count|slot|as_of|scope))?)?)'
 )
 
 
@@ -119,10 +122,42 @@ def pending_scope(request):
             'intent_plan_version': PLAN_VERSION}
 
 
+def question_binding(scope_input):
+    """Freeze the exact user turns. The worker may resolve a stock focus later."""
+    turns = [scope_input['current_text'], scope_input['recent_user_texts']]
+    return {'version': QUESTION_BINDING, 'turns_sha256': hashlib.sha256(_encoded(turns)).hexdigest()}
+
+
+def _question_refs(trusted):
+    return [_CURRENT, _WITH_PREVIOUS] if trusted['recent_user_texts'] else [_CURRENT]
+
+
+def question_binding_error(request):
+    """Check the saved selector contract before dispatch and again on acceptance."""
+    protocol = request.get('round_protocol') or {}
+    plan_schema = request.get('intent_plan_schema')
+    params = plan_schema.get('parameters') if isinstance(plan_schema, dict) else None
+    fields = params.get('properties') if isinstance(params, dict) else None
+    rule = fields.get('question_ref') if isinstance(fields, dict) else None
+    if 'question_binding' not in protocol:
+        return ('protocol', 'round_protocol') if rule is not None else None
+    trusted = _trusted_input(request)
+    if (not trusted or protocol.get('version') != ROUND_VERSION
+            or protocol['question_binding'] != question_binding(trusted)):
+        return 'trusted_input', 'scope_input'
+    if (not isinstance(rule, dict) or rule.get('type') != 'string'
+            or rule.get('enum') != _question_refs(trusted)
+            or params.get('required') != sorted(REFERENCE_KEYS) or set(fields) != REFERENCE_KEYS):
+        return 'frozen_schema', 'args.question_ref'
+    return None
+
+
 def schema(request=None):
     """One semantic plan can propose the ordinary strict read-tool arguments."""
     read_branches = []
-    schemas = request['tool_schemas'] if request and detailed_market_review(request) else tool_schemas()
+    schemas = request.get('tool_schemas') if request else None
+    if schemas is None:
+        schemas = tool_schemas()
     for tool in schemas:
         read_branches.append({
             'type': 'object', 'additionalProperties': False,
@@ -131,6 +166,27 @@ def schema(request=None):
                            'arguments': portable_schema(tool['parameters'])},
             'required': ['name', 'arguments'],
         })
+    trusted = _trusted_input(request)
+    references = 'question_binding' in ((request or {}).get('round_protocol') or {})
+    if references:
+        if trusted is None or request['round_protocol']['question_binding'] != question_binding(trusted):
+            raise ValueError('invalid_question_binding')
+        question_fields = {'question_ref': {
+            'type': 'string', 'enum': _question_refs(trusted),
+            'description': '用current引用本轮。确需承接历史时仅可选择声明的最近一轮。',
+        }}
+        instructions = '用question_ref引用真实问题，禁止复写问题原文。独立提问或切换话题用current。'
+    else:
+        question_fields = {
+            'current_user_quote': {'type': 'string', 'description': '整条当前真实用户问题，不超过2000字'},
+            'context_user_quote': {'type': 'string', 'description': '空串或最近一条真实用户问题，不超过2000字'},
+        }
+        if trusted is not None:
+            question_fields['current_user_quote']['enum'] = [trusted['current_text']]
+            history = trusted['recent_user_texts']
+            question_fields['context_user_quote']['enum'] = ['', *history[-1:]]
+        instructions = ('current_user_quote逐字复制整条当前问题；context_user_quote只可逐字复制最近一条真实用户问题，'
+                        '不需要继承时为空串。')
     result = {
         'type': 'function', 'name': 'plan_stock_task', 'strict': True,
         'description': (
@@ -138,8 +194,7 @@ def schema(request=None):
             '并在同一次计划中提出需要的只读资料。语义判断不要求用户重复股票关键词；'
             '正常次日观察方向、财务指标和承接追问都可属于股票任务。'
             '不能从页面锚点或助手话术借用用户意图，不能跳过最近用户新话题。'
-            'current_user_quote逐字复制整条当前问题；context_user_quote只可逐字复制最近一条真实用户问题，'
-            '不需要继承时为空串。明确跑题用outside，真正缺分析对象才用clarify；'
+            f'{instructions}明确跑题用outside，真正缺分析对象才用clarify；'
             'outside/clarify/concept/greeting不提出资料读取或联网。'
             'goal仅描述研究目标，不赋予额外权限；reads仅使用声明的只读工具。'
             '资料预算仍由程序执行层控制，不存在交易、写库、SQL或文件操作能力。'
@@ -148,25 +203,16 @@ def schema(request=None):
             'type': 'object', 'additionalProperties': False,
             'properties': {
                 'purpose': {'type': 'string', 'enum': list(PURPOSES)},
-                'current_user_quote': {'type': 'string', 'description': '整条当前真实用户问题，不超过2000字'},
-                'context_user_quote': {'type': 'string', 'description': '空串或最近一条真实用户问题，不超过2000字'},
+                **question_fields,
                 'goal': {'type': 'string', 'description': '简短研究目标，不超过1000字；不是额外授权'},
                 'reads': {'type': 'array', 'items': {'anyOf': read_branches},
                           'description': '最多8项计划。真正资料执行仍受3份实质/2次可用性/共5次约束'},
                 'web_query': {'type': 'string', 'description': '不联网时为空串，否则不超过1000字'},
                 'web_reason': {'type': 'string', 'description': '不联网时为空串，否则不超过1000字'},
             },
-            'required': sorted(ARGUMENT_KEYS),
+            'required': sorted(REFERENCE_KEYS if references else ARGUMENT_KEYS),
         },
     }
-    # Bind only when creating a new request. Saved rounds keep their original
-    # schema; execution never rewrites a frozen quote contract.
-    trusted = _trusted_input(request)
-    if trusted is not None:
-        properties = result['parameters']['properties']
-        properties['current_user_quote']['enum'] = [trusted['current_text']]
-        history = trusted['recent_user_texts']
-        properties['context_user_quote']['enum'] = ['', *([history[-1]] if history else [])]
     return result
 
 
@@ -231,7 +277,7 @@ def classify_frozen_read(request, name, args, *, diagnostic=None):
         invalid('argument_fields', 'arguments')
     for key, rule in declared[name]['properties'].items():
         value = args[key]
-        path = 'arguments.' + key if key in ('date', 'section', 'instrument_id', 'query', 'period', 'count', 'slot') else 'arguments'
+        path = 'arguments.' + key if key in ('date', 'section', 'instrument_id', 'query', 'period', 'count', 'slot', 'as_of', 'scope') else 'arguments'
         if not isinstance(value, str):invalid('argument_type', path)
         if 'enum' in rule and value not in rule['enum']:invalid('argument_enum', path)
         if ('minLength' in rule and len(value) < rule['minLength']
@@ -243,6 +289,30 @@ def classify_frozen_read(request, name, args, *, diagnostic=None):
             try:classify_tool('check_data_availability', {'date': args['date']})
             except (ValueError, TypeError):invalid('read_date', 'arguments.date')
         invalid('read_executor_arguments', 'arguments')
+
+
+def canonical_plan(request, args):
+    """Accept only lossless spellings of values already in the frozen enum.
+
+    Never infer an omitted field, a date, a purpose, a quote, or a tool.
+    """
+    if ((request.get('round_protocol') or {}).get('input_policy') != 'evidence-input-v1'
+            or not isinstance(args, dict) or not isinstance(args.get('reads'), list)
+            or len(args['reads']) > MAX_PLANNED_READS):
+        return args
+    reads = []
+    for read in args['reads']:
+        if not isinstance(read, dict) or not isinstance(read.get('arguments'), dict):
+            return args
+        values = read['arguments']
+        slot = values.get('slot')
+        if (read.get('name') == 'read_intraday_data' and isinstance(slot, str)
+                and re.fullmatch(r'[0-9]{2}:[0-9]{2}', slot)):
+            values = {**values, 'slot':slot.replace(':', '')}
+        if read.get('name') == 'read_stock_trend' and type(values.get('count')) is int:
+            values = {**values, 'count':str(values['count'])}
+        reads.append({**read, 'arguments':values})
+    return {**args, 'reads':reads}
 
 
 def validate_plan(request, args, *, diagnostic=None):
@@ -259,19 +329,34 @@ def validate_plan(request, args, *, diagnostic=None):
     if not isinstance(protocol, dict) or protocol.get('version') != ROUND_VERSION:
         return invalid('protocol', 'round_protocol')
     if declared is None:return invalid('frozen_schema', 'tool_schemas')
-    if not isinstance(args, dict) or set(args) != ARGUMENT_KEYS:return invalid('plan_fields', 'args')
+    args = canonical_plan(request, args)
+    error = question_binding_error(request)
+    if error:
+        return invalid(*error)
+    references = 'question_binding' in protocol
+    expected = REFERENCE_KEYS if references else ARGUMENT_KEYS
+    if not isinstance(args, dict) or set(args) != expected:
+        return invalid('plan_fields', 'args')
     purpose = args['purpose']
     if not isinstance(purpose, str) or purpose not in PURPOSES:
         return invalid('purpose', 'args.purpose')
-    limits = {'current_user_quote': 2000, 'context_user_quote': 2000,
-              'goal': 1000, 'web_query': 1000, 'web_reason': 1000}
+    limits = {'goal': 1000, 'web_query': 1000, 'web_reason': 1000}
+    if not references:
+        limits.update(current_user_quote=2000, context_user_quote=2000)
     for key, maximum in limits.items():
         if not isinstance(args[key], str):return invalid('argument_type', 'args.' + key)
         if len(args[key]) > maximum:return invalid('argument_length', 'args.' + key)
-    current, previous = args['current_user_quote'], args['context_user_quote']
-    if current != trusted['current_text']:
-        return invalid('current_quote', 'args.current_user_quote')
     history = trusted['recent_user_texts']
+    if references:
+        # Only control can resolve a selector against these exact user turns.
+        if args['question_ref'] not in _question_refs(trusted):
+            return invalid('argument_enum', 'args.question_ref')
+        current = trusted['current_text']
+        previous = history[-1] if args['question_ref'] == _WITH_PREVIOUS else ''
+    else:
+        current, previous = args['current_user_quote'], args['context_user_quote']
+        if current != trusted['current_text']:
+            return invalid('current_quote', 'args.current_user_quote')
     # This terminal decision grants no resources. A new attachment's text
     # must not turn a valid refusal into an error or become a historical quote.
     outside_attachment = purpose == 'outside' and request.get('attachment_planner_source') == 'current'
@@ -309,7 +394,9 @@ def validate_plan(request, args, *, diagnostic=None):
     basis = [current, *([previous] if previous else [])]
     # A saved break point is not new permission to search the web. In
     # particular the planner can legitimately leave context_user_quote empty.
-    local_only = bool(request.get('continue_from_message_id')) or any(_LOCAL_ONLY.search(text) for text in basis)
+    local_only = (request.get('local_sources_only') is True or bool(request.get('continue_from_message_id'))
+                  or bool((request.get('page_anchor') or {}).get('market_stage'))
+                  or any(_LOCAL_ONLY.search(text) for text in basis))
     scope = {
         'version': VERSION, 'state': 'allowed' if is_resource_task else purpose,
         'resources_allowed': is_resource_task,
@@ -323,18 +410,33 @@ def validate_plan(request, args, *, diagnostic=None):
         'capability_schema_digest': hashlib.sha256(_encoded(request['tool_schemas'])).hexdigest(),
     }
     accepted = deepcopy(args)
-    accepted['context_user_quote'] = previous
+    if references:
+        accepted['question_ref'] = _WITH_PREVIOUS if previous else _CURRENT
+    else:
+        accepted['context_user_quote'] = previous
     scope['intent_plan_digest'] = hashlib.sha256(_encoded(accepted)).hexdigest()
     web_plan = None
     if query and not local_only:
         web_plan = {'query': query, 'reason': reason, 'purpose': purpose,
                     'user_quote': current}
+    reply = CLARIFY_REPLY if purpose == 'clarify' else ''
+    if reply:
+        from app.services.ai_observation import comparison_followup
+        anchor = request.get('page_anchor') or {}
+        days = comparison_followup(anchor, current, history)
+        if days:
+            reply = '上一问包含' + ('、'.join(days) if len(days) <= 3 else '多个日期') + '。想核对哪一天？'
+        elif trusted['validated_stock_focus']:
+            focus = trusted['validated_stock_focus']
+            reply = f"当前已核对 {focus['name']}（{focus['instrument_id']}）。想看这只股票的走势、经营数据，还是更换研究对象？"
+        elif (anchor.get('news_context') or {}).get('kind') == 'day':
+            reply = '想核对哪条消息或哪个主题？请补充标题、关键词或涉及的股票，我再按已收录的资料核对。'
     return {'ok': True, 'scope': scope, 'reads': checked_reads,
             'web_plan': web_plan,
             'web_blocked_by_local_only': bool(query and local_only),
             'reply': OUTSIDE_ATTACHMENT_REPLY if outside_attachment
                      else OUTSIDE_REPLY if purpose == 'outside'
-                     else CLARIFY_REPLY if purpose == 'clarify' else '',
+                     else reply,
             'accepted_plan': accepted}
 
 

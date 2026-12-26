@@ -68,10 +68,16 @@ def create_batch_job(market, day, request_key=None, chain_parameters=None, mode=
     from app.services.source_service import client
     if not client('fuyao').key:
         raise ValueError('补齐行业概念历史K线需要已配置的扶摇Key；权限以实际接口验证为准')
-    from app.adapters.providers import SECTOR_TAIL_PACING_VERSION
+    from app.adapters.providers import new_sector_tail_policy
     policy = (chain_parameters.get('sector_tail_request_policy_version') if chain_parameters is not None
-              else SECTOR_TAIL_PACING_VERSION) if mode == 'increment' else None
-    plan = plan_sector_chart_batch(market, day, mode=mode, request_policy_version=policy)
+              else new_sector_tail_policy()) if mode == 'increment' else None
+    initial = None
+    if mode == 'initial':
+        from app.adapters.providers import initial_batch_policy
+        frozen = chain_parameters if chain_parameters is not None else initial_batch_policy()
+        initial = frozen.get('sector_initial_batch')
+    plan = plan_sector_chart_batch(market, day, mode=mode, request_policy_version=policy,
+                                  initial_batch=initial)
     parameters = {'operation': 'sector_charts', 'mode': mode, 'source_id': 'fuyao', **plan}
     if chain_parameters:
         from app.services.supplement_policy import validate_fund_flow_policy
@@ -82,7 +88,8 @@ def create_batch_job(market, day, request_key=None, chain_parameters=None, mode=
         parameters.update({key: chain_parameters[key] for key in
                            ('initialization_chain', 'increment_chain', 'parent_sync_job_id',
                             'previous_chain_job_id', 'data_chain_version', 'fund_request_budget_version', 'retention_policy_version',
-                            'fund_flow_policy', 'dragon_tiger_policy', 'dragon_tiger_backfill', 'pool_history_version') if key in chain_parameters})
+                            'fund_flow_policy', 'dragon_tiger_policy', 'dragon_tiger_backfill', 'pool_history_version',
+                            'after_close_anomaly') if key in chain_parameters})
     return tasks.create_task('source_check', parameters, target_date=day, request_key=request_key)
 
 
@@ -218,8 +225,10 @@ def batch_status(market, *, compact=False):
     catalog, _, _, _ = _catalog(market.reference()) if status.get('ready') else ({}, [], 0, 0)
     fields = ('available_count', 'complete_count', 'partial_count', 'failed_count',
               'unrequested_count', 'request_count', 'cache_hit_count',
-              'collection_complete', 'complete')
+              'collection_complete', 'complete', 'grouped_request_count', 'grouped_code_count')
+    from app.adapters.providers import initial_batch_enabled, sector_tail_batch_enabled
     result = {'target_date': day, 'catalog_count': len(catalog),
+              'batch_enabled': {'initial': initial_batch_enabled(), 'increment': sector_tail_batch_enabled()},
               **{field: None for field in fields}, 'verified_at': None, 'last_job': None,
               'initialization': initialization_state(market)}
     if not day or not catalog:

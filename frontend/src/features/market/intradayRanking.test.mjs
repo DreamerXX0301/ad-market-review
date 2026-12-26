@@ -15,9 +15,12 @@ const boardUrl = encode(compile(await fs.readFile(new URL("./noonBoardPresentati
 const sortUrl = encode(compile(await fs.readFile(new URL("./marketPresentation.ts", import.meta.url), "utf8")));
 const { filterRows } = await import(boardUrl), { sortMarketRows } = await import(sortUrl);
 const reactUrl=import.meta.resolve("react"), runtimeUrl=import.meta.resolve("react/jsx-runtime");
+const trendUrl = encode(compile(await fs.readFile(new URL("../desk/stockTrendTarget.ts",import.meta.url),"utf8")));
 const prefix = `import React from ${JSON.stringify(reactUrl)};import {useState,useEffect} from ${JSON.stringify(hooksUrl)};import {filterRows,NOON_BOARD_OPTIONS,boardLabel,boardOf} from ${JSON.stringify(boardUrl)};import {sortMarketRows} from ${JSON.stringify(sortUrl)};
 const integer=v=>String(v),num=integer,amount=v=>v==null?'—':String(v),percent=amount,tone=v=>v==null?'':v<0?'down':v>0?'up':'';const delta=(v,u)=>v==null?'—':String(v)+u;
 const useApi=path=>globalThis.__rankingApi(path);
+import {slotCutoff} from ${JSON.stringify(trendUrl)};
+const StockTrendButton=({symbol,date,through})=>React.createElement('button',{'data-trend':symbol+' '+date+' '+through},'分时');
 const Panel=({title,subtitle,className,children})=>React.createElement('section',{className},title&&React.createElement('h2',null,title),subtitle&&React.createElement('p',null,subtitle),children);
 const Empty=({title})=>React.createElement('p',null,title),Loading=()=>React.createElement('p',null,'读取中'),ErrorBox=({message})=>React.createElement('p',null,message);
 const MarketSortHeader=({field,caption,onSort})=>React.createElement('button',{'data-sort':field,onClick:onSort},caption);
@@ -67,6 +70,8 @@ function render(){hooks.begin();requests=[];tree=Ranking(props);hooks.flush();re
 const button=label=>nodes(tree).find(node=>node.type==="button"&&text(node)===label);
 const rowNames=()=>nodes(nodes(tree).find(node=>node.type==="tbody")).filter(node=>node.type==="th").map(node=>text(node));
 hooks.reset();let html=render();
+assert.equal(nodes(tree).filter(node=>node.props?.["data-trend"]?.endsWith("2026-11-05 14:00")).length,10);
+assert.ok(!requests.some(path=>path.includes("stock-tape")),"the ranking does not prefetch quote views");
 const originalWidths=nodes(tree).filter(node=>node.type==="col").map(node=>node.props.style.width);
 assert.equal(rowNames().length,10);assert.ok(rowNames()[0].startsWith("股票31"));
 assert.match(html,/1–10 \/ 共 32 条/);assert.match(html,/第 1 \/ 4 页/);

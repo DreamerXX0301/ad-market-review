@@ -32,6 +32,7 @@ const { LIMIT_DOWN_REFERENCE_LABEL } = await helper("./CandleLimitEvents.tsx");
 const { chartAutomaticTrendlines } = await helper(
   "./chartAutomaticTrendlines.ts",
 );
+const maZoneHelpers = await helper("./chartMaZonePresentation.ts");
 const { chartPriceVolume, priceVolumeLineLabels } = await helper(
   "./chartPriceVolumePresentation.ts",
 );
@@ -109,6 +110,7 @@ const scopeValues = {
   LIMIT_DOWN_REFERENCE_LABEL,
   ...(await helper("./noonChartPreview.ts")),
   chartAutomaticTrendlines,
+  ...maZoneHelpers,
   chartIndicatorCrosses,
   chartProvisionalIndicators,
   displayIndicatorBars,
@@ -139,6 +141,14 @@ const scopeValues = {
     },
     reset: () => {},
   }),
+  useStockFirstPaint(path, enabled) {
+    assert.equal(enabled, false, "no additional first-paint requests in frozen and embedded charts");
+    return { read: scopeValues.useApi(path) };
+  },
+  useStockTape(enabled) {
+    assert.equal(enabled, false, "frozen and embedded charts never load minute evidence");
+    return {};
+  },
   useApi: (path) => {
     paths.push(path);
     if (allowLive) return { data: chartData, loading: false, error: "" };
@@ -556,6 +566,30 @@ const liveMarkup = renderToStaticMarkup(
 );
 assert.doesNotMatch(liveMarkup, /图表价格：未复权/);
 assert.match(liveMarkup, /未复权 · 1 根日K/);
+assert.doesNotMatch(liveMarkup, /价托 \/ 价压/, "old chart responses stay compatible");
+chartData.snapshot_id = "ma-zone-test";
+chartData.ma_zones = {
+  algorithm: "ma-cross-zones-v1",
+  instrument_id: chartData.instrument.instrument_id,
+  snapshot_id: chartData.snapshot_id,
+  as_of: chartData.as_of,
+  price_basis: "none",
+  period: "D",
+  state: "unknown",
+  reason: "连续完整K线不足",
+  zones: [], spiders: [], pending: [],
+};
+const withZones = renderToStaticMarkup(
+  jsx(Chart, { instrumentId: "000001.SZ", instrumentKind: "stock", showDataNotes: false }),
+);
+assert.match(withZones, /aria-pressed="false">价托 \/ 价压/);
+assert.ok(!option.series.some((series) => series.name === "均线形态"));
+const frozenWithZones = renderToStaticMarkup(
+  jsx(Chart, { instrumentId: "000001.SZ", frozenChartsByPeriod: { D: chartData } }),
+);
+assert.doesNotMatch(frozenWithZones, /价托 \/ 价压/);
+delete chartData.ma_zones;
+delete chartData.snapshot_id;
 for (const stale of [
   { instrument: { instrument_id: "900011.SH" } },
   { period: "W" },

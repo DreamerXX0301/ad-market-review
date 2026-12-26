@@ -5,6 +5,12 @@ from math import isfinite
 from functools import lru_cache
 
 
+@lru_cache(maxsize=8192)
+def week_key(day):
+    """Pure ISO calendar conversion shared by all instruments and price lanes."""
+    return date.fromisoformat(day).isocalendar()[:2]
+
+
 def latest_closed_date(calendar,as_of,period):
     if len(calendar)>8192:
         return _latest_closed_date.__wrapped__(calendar,as_of,period)
@@ -37,7 +43,7 @@ def completed_indicator_bars(rows,calendar,as_of,period,*,tail=None,source_facts
     from .indicators import aggregate_weekly,enrich_bars
     from .monthly import aggregate_monthly,enrich_monthly_bars
     positive=lambda value:isinstance(value,(int,float)) and not isinstance(value,bool) and isfinite(value) and value>0
-    key=lambda day:date.fromisoformat(day).isocalendar()[:2] if period=='W' else day[:7]
+    key=week_key if period=='W' else (lambda day:day[:7])
     invalid={key(row['date']) for row in rows if not positive(row.get('volume')) or row.get('_volume_known') is False}
     if period=='M':
         periods=aggregate_monthly(rows,calendar,as_of)

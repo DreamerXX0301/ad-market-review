@@ -10,9 +10,30 @@
   font-variant-numeric: tabular-nums;
 }
 .review-forecast {
+  container-type: inline-size;
   color: var(--text);
   font-size: 0.8125rem;
   overflow-wrap: anywhere;
+}
+.review-forecast-wait {
+  min-width: 0;
+}
+@media (pointer: coarse), (max-width: 860px) {
+  .modal:has(.review-forecast) .modal-title .icon-btn,
+  .review-forecast .ai-entry-shortcut,
+  .review-forecast summary {
+    min-height: 44px;
+    min-width: 44px;
+  }
+  .review-forecast summary {
+    padding-block: 10px;
+  }
+  .modal:has(.review-forecast) .cycle-review-nav {
+    padding-bottom: 8px;
+  }
+  .modal:has(.review-forecast) .cycle-review-nav button {
+    min-height: 44px;
+  }
 }
 .review-forecast :is(h4, p, ul, ol, dl, dd) {
   margin: 0;

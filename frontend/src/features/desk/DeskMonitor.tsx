@@ -60,8 +60,8 @@ export default function DeskMonitor({ model: m }: Props) {
       <div className="stack">
         <div className="spread wrap mon-sections">
           <Pills label="监控各页" items={views} value={view} change={select} />
-          <a href="#core-observation" className="link">
-            核心观察 · 1 / 5 分钟可选 <ArrowUpRight size={14} />
+          <a href="#core-observation?pulse=hand" className="link">
+            观察名单 · 1 / 5 分钟可选 <ArrowUpRight size={14} />
           </a>
         </div>
         {m.overview.error && !(view === "stocks" && available) && (
@@ -73,7 +73,21 @@ export default function DeskMonitor({ model: m }: Props) {
             <Note>{m.notice}</Note>
           </div>
         )}
-        {available ? (
+        {m.stockDateMismatch && (view === "boards" || view === "heat") ? (
+          <Note>正在切换观察日，等待同日监控名单。</Note>
+        ) : available &&
+          (view === "boards" || view === "heat") &&
+          (!m.rosterComplete || m.overview.error) ? (
+          !m.overview.error &&
+          (m.overview.loading ? (
+            <Loading />
+          ) : (
+            <ErrorBox
+              message="监控名单未读取完整，暂不汇总板况与行业概念。"
+              retry={m.overview.reload}
+            />
+          ))
+        ) : available ? (
           view === "pressure" ? (
             <MonitorPressure model={m} />
           ) : view === "events" ? (
@@ -83,7 +97,7 @@ export default function DeskMonitor({ model: m }: Props) {
           ) : view === "boards" ? (
             <MonitorBoardView model={m} />
           ) : view === "heat" ? (
-            <MonitorHeatView model={m} />
+            <MonitorHeatView key={m.stockDay} model={m} />
           ) : (
             <MonitorSettings model={m} />
           )

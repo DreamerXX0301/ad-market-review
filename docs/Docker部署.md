@@ -1,8 +1,10 @@
 # Docker部署
 
-> **安装示例使用 v0.2.0（schema61）。** 先核对发行附件中的完整提交与镜像摘要。早期本地版 `21557b5` 使用 schema60，升级步骤见[独立副本迁移](版本升级与回滚.md#schema61)。
+> **安装示例使用 v0.2.1（schema62）。** 先核对发行附件中的完整提交与镜像摘要。早期本地版 `21557b5` 使用 schema60，升级步骤见[独立副本迁移](版本升级与回滚.md#schema62)。
 
-在 [v0.2.0 发行页](https://github.com/DreamerXX0301/ad-market-review/releases/tag/v0.2.0) 下载附件。该版针对 Linux amd64 和 arm64，完整源码提交为 `66a2c6bf9185888bbdfa1d669feb91b241e8f46f`。下文按 [release-image.json](https://github.com/DreamerXX0301/ad-market-review/releases/download/v0.2.0/release-image.json) 的 `pull_reference` 固定镜像。[源码标签](https://github.com/DreamerXX0301/ad-market-review/tree/v0.2.0) · [发行工作流](https://github.com/DreamerXX0301/ad-market-review/actions/workflows/publish-image.yml)
+在 [v0.2.1 发行页](https://github.com/DreamerXX0301/ad-market-review/releases/tag/v0.2.1) 下载附件。该版针对 Linux amd64 和 arm64，完整源码提交见同版附件的 `git_commit`。下文按 [release-image.json](https://github.com/DreamerXX0301/ad-market-review/releases/download/v0.2.1/release-image.json) 的 `pull_reference` 固定镜像。[源码标签](https://github.com/DreamerXX0301/ad-market-review/tree/v0.2.1) · [发行工作流](https://github.com/DreamerXX0301/ad-market-review/actions/workflows/publish-image.yml)
+
+请先在独立副本核对 [schema62](版本升级与回滚.md#schema62)。旧库原定时更新保持不变，分批更新可在自动计划中单独设置。
 
 本镜像提供完整自建工作台，包括数据源配置、行情初始化与增量、自动采集计划、策略和 AI 助手。线上公开站点在部署入口关闭数据源模块与接口，使用已发布行情供浏览。下载完整镜像后，可在自己的实例配置数据源。
 
@@ -10,20 +12,23 @@
 
 ## 全新安装
 
-准备 Docker Engine 或 Docker Desktop、Docker Compose v2 和用于下载附件的 `curl`。下面的命令使用 Bash，分步执行，任一步失败请先停下检查。已有实例应先阅读[版本升级与回滚](版本升级与回滚.md)，不要直接复用旧实例的卷。默认只绑定本机 `127.0.0.1:8788`；已有服务占用时先设置 `export SHIXU_HTTP_PORT=8789`。
+准备 Docker Engine 或 Docker Desktop、Docker Compose v2 和用于下载附件的 `curl`，以及读取镜像摘要的 `jq`。下面的命令使用 Bash，分步执行，任一步失败请先停下检查。已有实例应先阅读[版本升级与回滚](版本升级与回滚.md)，不要直接复用旧实例的卷。默认只绑定本机 `127.0.0.1:8788`；已有服务占用时先设置 `export SHIXU_HTTP_PORT=8789`。
 
 在空目录安装。先确认没有同名的 Compose 项目或旧卷，换一个工作目录仍可能复用同名卷。下方镜像和附件均可匿名下载。
 
 ```bash
 mkdir ad-market-review && cd ad-market-review && \
   curl --fail --location --output docker-compose.yml \
-  'https://github.com/DreamerXX0301/ad-market-review/releases/download/v0.2.0/docker-compose.yml'
+  'https://github.com/DreamerXX0301/ad-market-review/releases/download/v0.2.1/docker-compose.yml'
 
-export SHIXU_IMAGE_REF='ghcr.io/dreamerxx0301/ad-market-review@sha256:72da628ff8ddb372824fa2411e9ff2b370493cc82dc87f2bcb02d731bb11bc36'
+curl --fail --location --output release-image.json \
+  'https://github.com/DreamerXX0301/ad-market-review/releases/download/v0.2.1/release-image.json' &&
+  SHIXU_IMAGE_REF="$(jq -er 'select(.version == "0.2.1") | .pull_reference | select(test("^ghcr[.]io/dreamerxx0301/ad-market-review@sha256:[0-9a-f]{64}$"))' release-image.json)" &&
+  export SHIXU_IMAGE_REF &&
 docker pull "$SHIXU_IMAGE_REF"
 ```
 
-目录已存在时，第一组命令会停止下载。确认文件位于新建目录后再继续。已持有配套源码时，可将其中的 `deploy/docker-compose.yml` 复制到新安装目录。也可运行 `gh release download v0.2.0 --repo DreamerXX0301/ad-market-review --pattern docker-compose.yml`。
+目录已存在时，第一组命令会停止下载。确认文件位于新建目录后再继续。已持有配套源码时，可将其中的 `deploy/docker-compose.yml` 复制到新安装目录。也可运行 `gh release download v0.2.1 --repo DreamerXX0301/ad-market-review --pattern docker-compose.yml`。
 
 创建一个新的、独立保存的主密钥。镜像中自带生成脚本，不要求宿主安装 Python；脚本遇到已有文件会拒绝覆盖。Docker Desktop 需允许挂载此目录。
 
@@ -55,9 +60,9 @@ docker compose --profile worker ps
 
 在新终端操作时，进入原安装目录并重新导出 `SHIXU_IMAGE_REF`、`SHIXU_MASTER_KEY_FILE` 和自定义的端口、授权开关。默认项目名是 `ad-market-review`，不会沿用开发入口原有项目名。内部 `SHIXU_*` 配置、卷名和容器数据路径保留兼容，不需自行批量改名。
 
-## 已有实例升级到 v0.2.0
+## 已有实例升级到 v0.2.1
 
-以目标实例实际版本、完整提交、schema、最新业务和原有授权为基线。从 schema60 升级只需应用 061。从上一版公开镜像 v0.1.30（schema47）升级，核对已有迁移 SHA 后，在独立副本上依次执行 048 至 061。已有 AI 历史、费用、凭据、生肖、策略和快照原件随本实例备份恢复。使用原有的外置主密钥，从已留存来源核对业务和 SHA。
+以目标实例实际版本、完整提交、schema、最新业务和原有授权为基线。从上一版公开镜像 v0.2.0（schema61）升级只需应用 062，早期同版本号的 schema60 实例还需先应用 061。从 v0.1.30（schema47）升级，核对已有迁移 SHA 后，在独立副本上依次执行 048 至 062。已有 AI 历史、费用、凭据、生肖、策略和快照原件随本实例备份恢复。使用原有的外置主密钥，从已留存来源核对业务和 SHA。
 
 标准恢复清除官方日程的新装默认，发行预演入口 `compose.release.yaml` 默认关闭官方日程采集。正式切换后按实例原有授权配置。公开站点保持官方日程采集的部署开关关闭。
 
@@ -87,7 +92,7 @@ Compose 会按机器选择 amd64 或 arm64，无需强制 `platform`。GHCR镜�
 
 公开网关应放行不带参数的增量状态查询与受工作台锁保护的任务活动读取，禁止缓存这两类响应。按任务编号查询进度及确认结果仍由维护方处理。
 
-### v0.2.0 的配置方式
+### v0.2.1 的配置方式
 
 自建版与公开站点共用一次源码构建。完整自建版默认开放数据源配置。公开站点将[站点配置](../deploy/compose.hosted.yaml)作为最后一份 Compose 文件，设置 `SHIXU_AUTHOR_QR_FILE` 指向单独保管的微信二维码 JPG。文件须存在，容器用户 10001 须可读。该配置只给 API 设置 `SHIXU_HOSTED=1`，并以只读方式挂载图片。密钥、二维码和用户数据均不进入发行包或镜像。只需二维码的自建版可单独使用该文件挂载，省略公开站点开关。
 
@@ -103,7 +108,7 @@ docker compose -f deploy/compose.release.yaml -f deploy/compose.hosted.yaml conf
 
 `.github/workflows/publish-image.yml` 只接受人工 `workflow_dispatch`，限定本仓库 `master`，并要求确认上传。workflow 必须先合入默认分支；版本源码标签及配套Release附件也应绑定同一审核提交，已公开的源码与Release附件可匿名下载；发行写入仍由有权限的维护者执行。[手动事件的默认分支要求](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#workflow_dispatch)
 
-下方示例使用 v0.2.0，配套数据库为 schema61。发行前确认 Git 源码标签和镜像标签均未占用，核对目标提交的 `VERSION`、前后端版本与锁文件、运行版本、Docker 和 Compose 默认版本、工作流输入默认值及安装文档。运行 `python3 scripts/export_schema.py --check` 核对该提交的数据库结构。只在 `master` 审定完整提交并明确决定发布后，才使用该提交的版本触发发行。
+下方示例使用 v0.2.1，配套数据库为 schema62。发行前确认 Git 源码标签和镜像标签均未占用，核对目标提交的 `VERSION`、前后端版本与锁文件、运行版本、Docker 和 Compose 默认版本、工作流输入默认值及安装文档。运行 `python3 scripts/export_schema.py --check` 核对该提交的数据库结构。只在 `master` 审定完整提交并明确决定发布后，才使用该提交的版本触发发行。
 
 ```bash
 gh workflow run publish-image.yml --repo DreamerXX0301/ad-market-review --ref master -f version="$(cat VERSION)" -F confirm=true

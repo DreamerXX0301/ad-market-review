@@ -25,6 +25,7 @@ const labels: Record<string, string> = {
 const stages: Record<string, string> = {
   queued: "等待工作进程领取",
   starting: "准备任务数据",
+  company_annual_ready: "年报已核验，正在核对立案与结案公告",
   evaluating: "核验策略条件",
   reviewing: "核对跟踪条件",
   completed: "结果已保存",
@@ -36,6 +37,13 @@ const stages: Record<string, string> = {
   increment_source_retry_wait: "等待行情源恢复",
   increment_source_retry_exhausted: "自动重试已停止",
 };
+
+export function activityStage(value: unknown, fallback: string) {
+  if (typeof value !== "string") return fallback;
+  const stage = value.trim();
+  if (Object.hasOwn(stages, stage)) return stages[stage];
+  return /[\u3400-\u9fff]/.test(stage) ? stage : fallback;
+}
 
 export function activityPresentation(task: Task) {
   const status = task.status || "unknown";
@@ -64,12 +72,7 @@ export function activityPresentation(task: Task) {
       progress === null ? "进度待回报" : `${Number(progress.toFixed(1))}%`,
     stage: retrying
       ? "竞价来源尚未就绪"
-      : stages[stage] ||
-        (typeof stage === "string" && /[\u3400-\u9fff]/.test(stage)
-          ? stage
-          : waiting
-            ? stages.queued
-            : "等待服务端回报阶段"),
+      : activityStage(stage, waiting ? stages.queued : "等待服务端回报阶段"),
     title: `${task.title || "后台任务"}${task.strategy_name ? " · " + task.strategy_name : ""}`,
     countLabel:
       Number.isSafeInteger(count) &&

@@ -303,3 +303,41 @@ def test_increment_retry_is_not_blocked_by_completed_initialization(local):
     retried = tasks.change_task(task['job_id'], 'retry')
     assert retried['parameters']['mode'] == 'increment' and retried['status'] == 'queued'
     assert local.jobs.initialization_state(local.market)['initialized'] is True
+
+
+def test_batch_grant_applies_to_new_increments_only_and_retry_preserves_signed_plan(http, local, monkeypatch):
+    from app.services import sync_clock
+    from app.adapters.providers import SECTOR_TAIL_BATCH_VERSION
+    monkeypatch.setattr(sync_clock, 'require_new_increment', lambda: None)
+    payload = {'mode':'increment','request_key':'explicit-grouped-increment'}
+    forbidden = {**payload,'sector_tail_request_policy_version':SECTOR_TAIL_BATCH_VERSION}
+    assert http.post('/api/v1/sync/tasks', json=forbidden).status_code == 422
+    monkeypatch.setenv('SHIXU_SECTOR_TAIL_BATCH','1')
+    response = http.post('/api/v1/sync/tasks', json=payload)
+    assert response.status_code == 200
+    params = response.json()['parameters']
+    assert params['sector_tail_request_policy_version'] == SECTOR_TAIL_BATCH_VERSION
+    assert params['data_chain_version'] == INCREMENT_CHAIN
+    assert not local.adapter.calls
+    monkeypatch.delenv('SHIXU_SECTOR_TAIL_BATCH')
+    retry = http.post('/api/v1/sync/tasks', json=payload)
+    assert retry.status_code == 200 and retry.json()['parameters'] == params
+    assert not local.adapter.calls
+
+
+def test_grouped_policy_follows_parent_on_recovery_and_child_retry_without_replanning(local,monkeypatch):
+    from app.adapters.providers import SECTOR_TAIL_BATCH_VERSION
+    monkeypatch.delenv('SHIXU_SECTOR_TAIL_BATCH', raising=False)
+    parent=tasks.create_task('increment',{'source_id':'fuyao','data_chain_version':INCREMENT_CHAIN,
+        'sector_tail_request_policy_version':SECTOR_TAIL_BATCH_VERSION},target_date=DAY)
+    finish_claimed(parent)
+    child=worker.recover_followups()[0]
+    expected=batch.plan_sector_chart_batch(local.market,DAY,'increment',
+                                           request_policy_version=SECTOR_TAIL_BATCH_VERSION)
+    assert child['parameters']['request_signature']==expected['request_signature']
+    assert child['parameters']['sector_tail_request_policy_version']==SECTOR_TAIL_BATCH_VERSION
+    finish_claimed(child,'failed')
+    retried=tasks.change_task(child['job_id'],'retry')
+    assert retried['parameters']==child['parameters'] and not local.adapter.calls
+    tasks.change_task(retried['job_id'],'pause')
+    assert worker.recover_followups()==[]

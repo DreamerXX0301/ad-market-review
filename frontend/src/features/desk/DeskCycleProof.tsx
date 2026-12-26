@@ -170,7 +170,7 @@ export default function DeskCycleProof({
                       <EvidenceStock
                         stock={r}
                         at={r.at}
-                        selectedSlot={point.slot}
+                        selected={point}
                         inspect={inspect}
                       />
                       <span>{r.cause}</span>

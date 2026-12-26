@@ -1,3 +1,4 @@
+import { fileURLToPath } from "node:url";
 import assert from "node:assert/strict";
 import fs from "node:fs/promises";
 import ts from "typescript";
@@ -56,11 +57,11 @@ const { renderToStaticMarkup } = await import("react-dom/server");
 const require = createRequire(import.meta.url);
 const result = await build({
   configFile: false,
-  root: new URL("../../../", import.meta.url).pathname,
+  root: fileURLToPath(new URL("../../../", import.meta.url)),
   logLevel: "silent",
   build: {
     write: false,
-    ssr: new URL("./NoonReadGuide.tsx", import.meta.url).pathname,
+    ssr: fileURLToPath(new URL("./NoonReadGuide.tsx", import.meta.url)),
     minify: false,
   },
 });

@@ -67,7 +67,20 @@ export function chatLocation(hash: string, page: ChatPage, id: string) {
   if (id || page.pageRoute === "ai") {
     if (id) {
       params.set("ai_chat", id);
-      params.delete("ai_stage");
+      for (const key of [
+        "ai_stage",
+        "ai_index",
+        "ai_period",
+        "ai_from",
+        "ai_return_index",
+        "ai_surface",
+        "ai_slot",
+        "ai_view_day",
+        "ai_panel",
+        "ai_view_period",
+        "ai_scroll",
+      ])
+        params.delete(key);
     }
     if (page.asOf || saved.asOf) params.set("ai_day", page.asOf || saved.asOf!);
     const instrumentId =

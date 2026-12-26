@@ -30,12 +30,32 @@ def final_receipt(connection, day, now_ms, symbols):
         (day, now_ms)).fetchone()
     if not row:
         return None
+    receipt = published_receipt(row, day, '15:00')
+    if not receipt:
+        return None
+    head = receipt['head']
+    try:
+        wanted = sorted(set(symbols).intersection(receipt['symbols']))
+        anchors = {r['instrument_id']: r['price'] for r in connection.execute("""
+            SELECT instrument_id,json_extract(baseline_json,'$.previous_close') price FROM intraday_monitor_baseline
+            WHERE trade_date=? AND market_snapshot_id=? AND instrument_id IN (SELECT value FROM json_each(?))
+            AND json_extract(baseline_json,'$.instrument_id')=instrument_id
+            AND json_extract(baseline_json,'$.baseline_date')=? AND json_extract(baseline_json,'$.snapshot_id')=market_snapshot_id
+            AND json_extract(baseline_json,'$.rules_version')=?""",
+            (day, head['market_snapshot_id'], dumps(wanted), head['business_date'], receipt['rules_version']))}
+        return {**receipt, 'anchors': anchors}
+    except (KeyError, TypeError, ValueError):
+        return None
+
+
+def published_receipt(row, day, slot):
+    """Verify the frozen universe, time window and published file before reading a sampling slot."""
     try:
         params = json.loads(row['parameters_json'])
         manifest = json.loads(row['manifest_json'])
         stock_ids = [member['instrument_id'] for member in params['universe']]
         dates, head = manifest['calendar'], params['head']
-        scheduled = datetime.fromisoformat(day + 'T15:00:00').replace(tzinfo=CHINA)
+        scheduled = datetime.fromisoformat(day + 'T' + slot + ':00').replace(tzinfo=CHINA)
         deadline = scheduled + timedelta(seconds=MAX_WINDOW_SECONDS)
         start, end = int(scheduled.timestamp() * 1000), int(deadline.timestamp() * 1000)
         file = manifest['quote_file']
@@ -44,7 +64,7 @@ def final_receipt(connection, day, now_ms, symbols):
                 or params['version'] != manifest['version'] or manifest['version'] != storage.VERSION
                 or manifest['publication_state'] != 'published' or dates != sorted(set(dates))
                 or day not in dates or dates.index(day) == 0 or dates[dates.index(day) - 1] != head['business_date']
-                or (params['batch_id'], params['date'], params['slot_key']) != (row['batch_id'], day, '15:00')
+                or (params['batch_id'], params['date'], params['slot_key']) != (row['batch_id'], day, slot)
                 or datetime.fromisoformat(params['scheduled_at']) != scheduled or datetime.fromisoformat(params['deadline_at']) != deadline
                 or params['config']['revision'] != row['config_revision']
                 or any(not params['head'][key] or params['head'][key] != manifest[key] for key in ('market_snapshot_id', 'primary_snapshot_id'))
@@ -53,16 +73,8 @@ def final_receipt(connection, day, now_ms, symbols):
                 or file['root'] != 'published' or file['path'] != f"intraday-monitor/{day}/{row['batch_id']}.parquet"
                 or not _SHA.fullmatch(file['sha256']) or not 0 < file['bytes'] <= _MAX_BYTES):
             return None
-        wanted = sorted(set(symbols).intersection(stock_ids))
-        anchors = {r['instrument_id']: r['price'] for r in connection.execute("""
-            SELECT instrument_id,json_extract(baseline_json,'$.previous_close') price FROM intraday_monitor_baseline
-            WHERE trade_date=? AND market_snapshot_id=? AND instrument_id IN (SELECT value FROM json_each(?))
-            AND json_extract(baseline_json,'$.instrument_id')=instrument_id
-            AND json_extract(baseline_json,'$.baseline_date')=? AND json_extract(baseline_json,'$.snapshot_id')=market_snapshot_id
-            AND json_extract(baseline_json,'$.rules_version')=?""",
-            (day, head['market_snapshot_id'], dumps(wanted), head['business_date'], params['rules_version']))}
         return {'file': file, 'day': day, 'start': start, 'end': end, 'first': row['started_at_ms'], 'head': head,
-                'last': row['completed_at_ms'], 'symbols': frozenset(stock_ids), 'anchors': anchors}
+                'last': row['completed_at_ms'], 'symbols': frozenset(stock_ids), 'rules_version': params['rules_version']}
     except (KeyError, TypeError, ValueError):
         return None
 
@@ -92,6 +104,18 @@ def _verified_anchors(receipt):
             and not ({None, basis, receipt['day']} & blocked.get(symbol, set()))}
 
 
+def verified_bytes(file):
+    """The file can expire or change while a decoded projection is still in memory."""
+    path = storage.checked_path(file)
+    if path.stat().st_size != file['bytes']:
+        return None
+    with path.open('rb') as stream:
+        body = stream.read(file['bytes'] + 1)
+    if len(body) != file['bytes'] or sha256(body).hexdigest() != file['sha256']:
+        return None
+    return path, body
+
+
 def quotes(receipt):
     """Check the actual bytes even on cache hits. Decode and validate the day's terminal batch only once."""
     import pyarrow as pa
@@ -101,13 +125,10 @@ def quotes(receipt):
         return {}
     try:
         file = receipt['file']
-        path = storage.checked_path(file)
-        if path.stat().st_size != file['bytes']:
+        verified = verified_bytes(file)
+        if not verified:
             return {}
-        with path.open('rb') as stream:
-            body = stream.read(file['bytes'] + 1)
-        if len(body) != file['bytes'] or sha256(body).hexdigest() != file['sha256']:
-            return {}
+        path, body = verified
         anchors = _verified_anchors(receipt)
         if not anchors:
             return {}

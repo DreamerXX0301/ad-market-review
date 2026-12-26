@@ -1,0 +1,396 @@
+/* Keep the instance notice and active tasks above the measured workspace. */
+:root[data-layout="desk"] .desk-layout[data-route="ai"] {
+  --dock: 0px;
+  --bar-height: 0px;
+  min-height: 0;
+}
+:root[data-layout="desk"]
+  .desk-layout[data-route="ai"]
+  :is(.topbar.desk-top, .desk-page-line, .desk-dock) {
+  display: none;
+}
+:root[data-layout="desk"]
+  .desk-layout[data-route="ai"]
+  .page-container.desk-boundary {
+  max-width: none;
+  width: 100%;
+  padding: 0;
+  margin: 0;
+}
+:root[data-layout="desk"] .ui-ask-hub {
+  height: var(--ai-hub-height, 100dvh);
+  min-width: 0;
+}
+:root[data-layout="desk"] .ui-ask-hub > div {
+  height: 100%;
+  min-width: 0;
+}
+.ai-studio.desk-fit {
+  --head: 60px;
+}
+.desk-fit .ia-paper {
+  padding-top: 19px;
+}
+.desk-fit .ia-paper .ai-message + .ai-message {
+  margin-top: 17px;
+}
+.desk-fit .ia-disclosure {
+  padding-block: 8px;
+}
+.desk-fit .answer-chart .plot {
+  height: 145px;
+}
+.ai-studio.short {
+  --head: 54px;
+}
+.ai-studio.short .ia-paper {
+  padding-block: 15px;
+}
+.ai-studio.short .answer-chart .plot {
+  height: 132px;
+}
+.ai-studio.short .ia-disclosure {
+  padding: 5px 0;
+}
+.ai-studio.short .ia-writing .ia-box {
+  gap: 3px;
+  padding: 10px 12px 8px;
+}
+.ai-studio.short .ia-paper .ai-message + .ai-message {
+  margin-top: 15px;
+}
+.ai-studio.low {
+  --head: 45px;
+}
+.ai-studio.low .ia-writing .ia-box {
+  gap: 0;
+  padding-block: 5px;
+  border-radius: 15px;
+}
+.ai-studio.low .ia-tools :is(.ia-send, .ia-icon) {
+  width: 31px;
+  height: 31px;
+}
+.ai-studio.low .ia-disclosure {
+  font-size: 11px;
+  padding-block: 3px;
+}
+.ai-studio.low .ia-writing .ia-box textarea {
+  max-height: 54px;
+  min-height: 24px;
+}
+.ai-studio.low .ia-paper {
+  padding-block: 10px;
+}
+.ai-studio.low .ia-welcome {
+  margin-top: 0;
+}
+.ai-studio.low .ia-feedback {
+  max-height: 55px;
+}
+.ai-studio.low .ia-progress {
+  max-height: 40px;
+  overflow: auto;
+}
+.ai-studio.low .ia-writing {
+  padding-top: 0;
+}
+@media (max-width: 1050px) {
+  .ai-studio {
+    --gutter: 28px;
+  }
+  .history-visible .ia-header-body,
+  .ia-header-body {
+    padding-inline: 12px;
+    gap: 3px;
+  }
+}
+@media (max-width: 760px) {
+  .ai-studio {
+    --gutter: 20px;
+    --head: 55px;
+  }
+  .ia-header-body .ia-back span,
+  .ia-header-body .ia-source-button span,
+  .ia-header-body .ia-cut {
+    display: none;
+  }
+  .ia-header-body {
+    padding: 0 10px 0 0;
+    gap: 0;
+  }
+  .ia-brand {
+    padding-left: 8px;
+  }
+  .ia-header-body .ia-back,
+  .ia-header-body .ia-source-button {
+    padding-inline: 7px;
+  }
+  .ia-center .jump-end button {
+    right: 9px;
+    width: 31px;
+    height: 31px;
+  }
+  .ia-writing .ia-box {
+    border-radius: 17px;
+  }
+  .ia-writing .ia-model {
+    max-width: 158px;
+  }
+  .ia-tools {
+    column-gap: 4px;
+  }
+  .ia-paper .ai-message {
+    font-size: 15px;
+  }
+}
+@media (max-width: 600px) {
+  .ai-studio {
+    --head: 53px;
+    --gutter: 16px;
+  }
+  .ia-header-body .ia-home,
+  .ia-header-body .ia-slash,
+  .ia-header-body .ia-back,
+  .ia-header-body .ia-focus {
+    display: none;
+  }
+  .ia-header-body .ia-title {
+    padding-inline: 5px;
+    max-width: none;
+  }
+  .ia-header-body .ia-title b {
+    font-weight: 600;
+    color: var(--ink);
+  }
+  .ia-paper {
+    padding-block: 17px;
+  }
+  .ia-paper .ask-bubble {
+    padding: 10px 14px;
+    font-size: 14px;
+    border-radius: 16px 16px 4px;
+    max-width: 95%;
+  }
+  .ia-paper .ask-bubble:has(button) {
+    padding-right: 6px;
+    gap: 5px;
+  }
+  .ia-paper .ask-bubble:not([data-full]) span {
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    overflow: hidden;
+  }
+  .ia-paper .ai-message {
+    font-size: 14px;
+    line-height: 1.82;
+  }
+  .ia-paper .round-summary h2 {
+    font-size: clamp(18px, 4.95vw, 21px);
+    letter-spacing: 0;
+    margin-bottom: 8px;
+  }
+  .ia-paper .ai-message .ai-message-heading {
+    margin-bottom: 12px;
+    gap: 6px;
+  }
+  .ia-paper .ai-message-heading > b {
+    font-size: 13px;
+  }
+  .ia-paper .round-summary p > b {
+    margin-right: 11px;
+  }
+  .ia-paper .answer-chart,
+  .studio-zoom .answer-chart {
+    padding: 8px 12px 7px;
+    border-radius: 13px;
+    margin: 15px 0;
+  }
+  .ia-paper .quick-prompts button {
+    font-size: 12px;
+    padding-inline: 10px;
+    gap: 4px;
+  }
+  .ia-paper .ai-safe-markdown .ai-markdown-table {
+    font-size: 13px;
+  }
+  .ia-paper .ia-warning {
+    padding: 8px 9px;
+    gap: 5px;
+    font-size: 12px;
+  }
+  .ia-paper .answer-meta {
+    gap: 5px 8px;
+  }
+  .ia-paper .ia-answer-links {
+    margin-left: 0;
+  }
+  .ia-tools .ai-material-line :is(span, svg:last-child),
+  .ia-tools .ia-cut {
+    display: none;
+  }
+  .ia-writing .ia-tools {
+    gap: 2px;
+  }
+  .ia-writing .ia-tools .ai-material-line {
+    padding: 0;
+    justify-content: center;
+    width: 33px;
+  }
+  .ia-tools .ia-size:not([data-full]) {
+    display: none;
+  }
+  .ia-tools .ia-size[data-full] {
+    order: 1;
+    flex-basis: 100%;
+    font-size: 11px;
+    text-align: right;
+  }
+  .ia-writing .ia-model {
+    max-width: min(42vw, 166px);
+  }
+  .ia-tools .ia-model select.select {
+    font-size: 12.5px;
+    padding-left: 3px;
+  }
+  .ia-writing .ia-box {
+    padding: 12px 11px 10px;
+    border-radius: 17px;
+  }
+  .ia-writing .ia-box textarea {
+    font-size: 16px;
+    padding-inline: 5px;
+  }
+  .ia-writing .ia-box textarea::placeholder {
+    font-size: 14px;
+  }
+  .ia-tools .ia-send {
+    width: 34px;
+    height: 34px;
+  }
+  .ia-disclosure {
+    font-size: 11px;
+    padding: 6px 0 max(5px, env(safe-area-inset-bottom));
+  }
+  .ia-feedback .ui-ask-file {
+    max-width: 100%;
+  }
+  .ia-welcome {
+    margin-top: 4vh;
+  }
+  .ia-welcome .welcome-suggestions {
+    margin: 15px auto;
+  }
+  .ia-history .history-find input {
+    font-size: 16px;
+  }
+  .ia-history .history-find kbd {
+    display: none;
+  }
+}
+@media (max-width: 360px) {
+  .ai-studio {
+    --gutter: 11px;
+  }
+  .ia-writing .ia-tools .ia-icon,
+  .ia-writing .ia-tools .ai-material-line {
+    width: 29px;
+  }
+  .ia-writing .ia-tools .ia-model {
+    max-width: calc(100% - 137px);
+  }
+  .ia-writing .ia-tools .ia-model:has(~ .ia-verify) {
+    max-width: calc(100% - 170px);
+  }
+  .ia-writing .ia-box,
+  .ai-studio.short .ia-writing .ia-box {
+    padding-inline: 7px;
+  }
+  .ia-paper .answer-chart,
+  .studio-zoom .answer-chart {
+    padding-inline: 8px;
+  }
+  .ia-tools .ia-model select.select {
+    font-size: 12px;
+  }
+  .ia-paper .ia-warning svg {
+    display: none;
+  }
+}
+@media (max-height: 475px) {
+  .ia-history .history-top {
+    margin-top: 6px;
+    gap: 5px;
+  }
+  .ia-history .history-top :is(.start-chat, .history-find) {
+    height: 32px;
+  }
+  .ia-history .history-tabs {
+    padding-block: 3px;
+  }
+  .ia-history .history-bottom {
+    display: flex;
+    gap: 10px;
+    margin: 0;
+    padding: 3px 5px;
+  }
+  .ia-history .history-bottom > button {
+    min-height: 32px;
+    gap: 5px;
+    font-size: 12px;
+  }
+  .ia-history .history-list {
+    padding-top: 0;
+  }
+  .ia-history .history-heading {
+    padding-block: 5px;
+  }
+  .ia-center .ia-feed {
+    min-height: 54px;
+  }
+  .ia-center {
+    overflow: auto;
+  }
+  .ia-feedback {
+    scrollbar-width: thin;
+  }
+}
+
+.ia-music:empty {
+  display: none;
+}
+.ia-music .music-control .music-trigger {
+  width: 34px;
+  height: 34px;
+  border: 0;
+  background: none;
+  color: var(--soft);
+  display: grid;
+  place-items: center;
+  padding: 0;
+  border-radius: 7px;
+}
+.ia-music .music-control .music-trigger:hover {
+  color: var(--ink);
+  background: var(--hover);
+}
+.ia-music
+  .music-control
+  .music-trigger:is([aria-expanded="true"], [data-state="playing"]) {
+  background: var(--honey);
+  color: var(--yellow);
+}
+@media (max-width: 365px) {
+  .ia-header-body:has(.ia-source-button) .ia-new {
+    display: none;
+  }
+  .ia-header-body .ia-icon,
+  .ia-music .music-control .music-trigger {
+    width: 30px;
+  }
+}
+
+:root[data-layout="desk"] .ai-studio .modal-body.ui-sheet > .ui-actions::after {
+  inset-inline: -16px;
+}

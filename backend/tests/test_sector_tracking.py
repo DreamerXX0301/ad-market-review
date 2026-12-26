@@ -126,6 +126,40 @@ def test_d0_default_no_alert_no_end_and_review_is_idempotent(local):
     assert tracking.get_tracking(rid)['status'] == 'tracking'
 
 
+def test_review_clock_separate_from_price_and_policy_for_compact_and_detail(local):
+    strategy, _, rid = add(local)
+    path = lambda: tracking.list_tracking(strategy['strategy_id'], compact=True)['items'][0]
+    start = path()['valuation_date']
+    initial = path()
+    assert initial['review_pending_reason'] == 'no_record' and initial['last_review_date'] is None
+    assert initial['last_review_outcome'] is None and initial['comparison_state'] == 'ready'
+    args = {'strategy_id': strategy['strategy_id'], 'expected_business_date': start, 'request_key': 'day-one'}
+    result = tracking.review_tracking(args)
+    assert result == tracking.review_tracking(args) and result['reviewed'] == 1
+    same = path()
+    assert same['last_review_date'] == start and not same['policy_review_pending']
+    assert same['review_pending_reason'] is None
+    tracking.change_tracking_policy(rid, {'policy': {'duration_sessions': 46}})
+    assert path()['review_pending_reason'] == 'policy_changed'
+    today = advance(local, 71)
+    row = path()
+    assert row['comparison_state'] == 'ready' and row['valuation_date'] == today
+    assert row['latest_event']['event_type'] == 'policy_change'
+    for item in [row, tracking.get_tracking(rid), tracking.list_tracking()['items'][0]]:
+        assert item['policy_review_pending'] and item['last_review_date'] == start
+        assert item['review_pending_reason'] == 'date_behind'
+    for date, status in [(start, 409), ('2026-02-30', 422), (None, 422)]:
+        with pytest.raises(HTTPException) as error:
+            tracking.review_tracking({**args, 'request_key': 'day-two', 'expected_business_date': date})
+        assert error.value.status_code == status
+    assert path()['last_review_date'] == start
+    with core.connect() as c:
+        assert not c.execute("SELECT 1 FROM job WHERE request_key='day-two'").fetchone()
+    result = tracking.review_tracking({**args, 'request_key': 'day-two', 'expected_business_date': today})
+    assert result['business_date'] == today and path()['last_review_date'] == today
+    assert path()['review_pending_reason'] is None
+
+
 def test_strict_entry_low_equality_does_not_end_then_real_break_ends(local):
     _, _, rid = add(local, {'exits': [{'field': 'close_below_entry_low', 'op': '==', 'value': True}]})
     day = advance(local, 71); local['values'][(CODE, day)] = {'close': 98}
@@ -158,6 +192,9 @@ def test_missing_quote_does_not_expire_and_can_be_rechecked_after_repair(local):
     day = advance(local, 71); local['values'][(CODE, day)] = {'close': None}
     first = tracking.review_tracking({})
     assert first['unknown'] == 1 and first['expired'] == 0
+    row = tracking.list_tracking(compact=True)['items'][0]
+    assert row['last_review_date'] == day and row['last_review_outcome'] == 'unknown'
+    assert row['review_pending_reason'] is None and not row['policy_review_pending']
     assert tracking.get_tracking(rid)['current_price'] is None
     assert tracking.get_tracking(rid)['status'] == 'tracking'
     local['values'][(CODE, day)] = {'close': 101}

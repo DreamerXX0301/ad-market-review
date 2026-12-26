@@ -113,6 +113,9 @@ export function titleOf(f: Row, sector = false) {
   const named: Record<string, string> = {
     change_pct: "涨跌幅",
     volume_ratio: "成交量倍数",
+    close_breakout_high: sector
+      ? "收盘突破前 N 日最高点"
+      : "收盘突破前 N 日最高价",
     is_st: "ST 标记",
     topic_ids: "题材或行业",
     board: "上市板块",

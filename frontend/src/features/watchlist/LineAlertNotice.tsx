@@ -232,36 +232,29 @@ export default function LineAlertNotice({
   const enabled = summary?.monitor_enabled || summary?.core_sampling_enabled;
   const dailyCount = dailySummary?.total ?? 0;
   const dailyStockTotal = dailySummary?.stock_total ?? 0;
-  const dailyBadge =
+  const showDaily =
     !!summary &&
     !unread &&
     !archive &&
     !enabled &&
     dailyCount > 0 &&
     dailyStockTotal > 0;
-  const badge = unread
-    ? stockBadge(unread)
-    : archive
-      ? stockBadge(archive.stock_count)
-      : dailyBadge
-        ? stockBadge(dailyStockTotal)
-        : records
-          ? stockBadge(records)
-          : null;
+  // A count on the bell always means unread. Historical and daily totals
+  // remain in the panel even when every live receipt has been acknowledged.
+  const badge = unread > 0 ? stockBadge(unread) : null;
+  const caption = badge ? "未读" : showDaily ? "盘后" : null;
   const defaultTab =
-    unread || enabled || archive || (records && !dailyBadge)
+    unread || enabled || archive || (records && !showDaily)
       ? "intraday"
       : "daily";
   const tab = tabChoice ?? defaultTab;
-  const label = unread
+  const label = badge
     ? `行情提醒 · 盘中确认留档未读 ${unread} 只`
     : archive
-      ? `行情提醒 · ${archive.date} 留档 ${archive.stock_count} 只`
-      : dailyBadge
-        ? `行情提醒 · 盘后日报 ${dailyStockTotal} 只`
-        : records
-          ? `行情提醒 · 盘中确认留档 ${records} 只`
-          : "行情提醒";
+      ? `行情提醒 · ${archive.date} 历史留档`
+      : showDaily
+        ? "行情提醒 · 盘后日报"
+        : "行情提醒";
 
   async function markRead(request: ReadRequest) {
     if (inFlight.current) return;
@@ -348,7 +341,7 @@ export default function LineAlertNotice({
     <div className="line-alert-notice" ref={root}>
       <button
         type="button"
-        className={`icon-btn line-alert-notice-trigger${unread ? " has-unread" : archive || dailyBadge || records ? " has-daily" : ""}`}
+        className={`icon-btn line-alert-notice-trigger${badge ? " has-unread" : caption ? " has-daily" : ""}`}
         onClick={() => {
           setOpen(!open);
           if (!open) {
@@ -367,16 +360,13 @@ export default function LineAlertNotice({
         <span className="line-alert-notice-icon" aria-hidden="true">
           <BellRing size={20} />
         </span>
-        {badge && (
+        {caption && (
           <span className="line-alert-notice-label" aria-hidden="true">
-            {unread ? "未读" : dailyBadge ? "盘后" : "留档"}
+            {caption}
           </span>
         )}
         {badge && (
-          <b
-            className={`line-alert-notice-badge ${unread ? "is-unread" : "is-daily"}`}
-            aria-hidden="true"
-          >
+          <b className="line-alert-notice-badge is-unread" aria-hidden="true">
             {badge}
           </b>
         )}

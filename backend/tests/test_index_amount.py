@@ -111,13 +111,15 @@ def test_unproved_calendar_cannot_identify_an_adjacent_pair(market, calendar):
 def test_market_overview_uses_real_index_quotes_contract(market, monkeypatch):
     day = DAYS[-1]
     monkeypatch.setattr(market, 'indices', lambda *_: pytest.fail('overview must use enhanced lightweight index_quotes'))
-    monkeypatch.setattr(market, 'turnover_history', lambda *_: [])
+    for name in ('session_turnover', 'turnover_history'):
+        monkeypatch.setattr(market, name, lambda *_: pytest.fail('no stock quotes to compare'))
     monkeypatch.setattr(market_service, 'panel', lambda *_, **_kwargs: (market, market.status(), day, {}, []))
     monkeypatch.setattr(market_service, 'cached_gainers', lambda *_: ([], {}))
     result = market_service.overview(day)
     assert len(result['indices']) == 4
     assert result['indices'][0]['amount_change'] == 1e8
     assert result['total_amount'] == 0, 'overlapping index turnover is never used as the market total'
+    assert result['amount_change'] is None and result['amount_change_reason']
 
 
 @pytest.mark.parametrize('day', DAYS)

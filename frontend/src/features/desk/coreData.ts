@@ -149,7 +149,7 @@ export function coreFocus(
   item: ManualItem | undefined,
   slot: ManualSlot | undefined,
 ) {
-  const latest = item?.session_reading?.latest;
+  const latest = item?.session_reading?.latest ?? item?.roster_reading;
   const fresh =
     !!slot &&
     !!latest &&

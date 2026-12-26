@@ -20,7 +20,8 @@ from threading import RLock, get_ident
 import time
 import zlib
 
-from app.core import data_dir, work_dir, published_dir, sqlite_path, raw_dir
+from app.core import data_dir
+from app.infrastructure.work_cache import private_directory
 from app.domain.conditions import prepare_metric_bars
 from app.domain.strategy_prices import VERSION as PRICE_VERSION, compact_source_token
 
@@ -342,30 +343,7 @@ def _remember_memory(key, record):
 
 
 def _safe_directory(create):
-    root = Path(work_dir()).absolute()
-    # config.work_dir resolves its environment input; inspect the original too.
-    raw = Path(os.environ.get('SHIXU_WORK_DIR', root)).expanduser().absolute()
-    # Raw and resolved roots usually share every ancestor. Check each actual
-    # path once; all original symlink boundaries are still verified per I/O.
-    for path in dict.fromkeys(path for location in (raw, root) for path in (location, *location.parents)):
-        if path.is_symlink():
-            raise ValueError('cache path symlink')
-    path = root / _DIRECTORY
-    protected_roots = (published_dir(), sqlite_path().parent, raw_dir())
-    for protected in protected_roots:
-        if path.is_relative_to(Path(protected)):
-            raise ValueError('cache must be disposable work data')
-    if create:
-        root.mkdir(parents=True, exist_ok=True)
-        path.mkdir(mode=0o700, exist_ok=True)
-    if not create and not path.exists() and not path.is_symlink():
-        return None
-    if path.is_symlink() or not path.is_dir():
-        raise ValueError('cache directory unavailable')
-    info = path.stat()
-    if info.st_uid != os.getuid() or stat.S_IMODE(info.st_mode) & 0o077:
-        raise ValueError('cache directory must be private')
-    return path
+    return private_directory(_DIRECTORY, create=create)
 
 
 def _disk_connection(create, identity_out=None):

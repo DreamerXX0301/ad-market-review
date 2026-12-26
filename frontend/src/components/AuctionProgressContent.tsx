@@ -2,6 +2,7 @@ import CollectionEstimate from "./CollectionEstimate";
 import { useEffect, useRef, useState } from "react";
 import { LoaderCircle, RefreshCw } from "lucide-react";
 import { api, post } from "../lib/api";
+import { useVisibleReceipt, type ReceiptClock } from "../lib/useVisibleReceipt";
 import type { Row } from "../lib/api";
 import { dateTime, duration } from "../lib/format";
 import { refreshTaskActivity, useTaskActivity } from "./taskActivity";
@@ -35,6 +36,7 @@ export function useAuctionRunProgress(onFinished?: (task: Row) => void) {
   const [automation, setAutomation] = useState<Row | null>(null);
   const finishedRequests = useRef(new Set<string>());
   const latestData = useRef<Row | null>(null);
+  const previewClock = useRef<ReceiptClock | null>(null);
   const finished = useRef(onFinished);
   finished.current = onFinished;
   useEffect(() => {
@@ -182,6 +184,7 @@ export function useAuctionRunProgress(onFinished?: (task: Row) => void) {
     async function poll() {
       try {
         if (session!.taskId) {
+          const requestStarted = performance.now();
           const value = await api<Row>(
             `/tasks/${encodeURIComponent(session!.taskId)}`,
             { signal: controller.signal },
@@ -194,6 +197,15 @@ export function useAuctionRunProgress(onFinished?: (task: Row) => void) {
             value.target_date !== session!.date
           )
             throw new Error("返回的任务身份与本次竞价不一致，请重新读取");
+          const primary = auctionPrimary(value, session!);
+          previewClock.current = primary
+            ? {
+                requestStarted,
+                responseEnded: performance.now(),
+                anchorMs: Date.parse(primary.scheduled_at),
+                serverMs: primary.observed_at_ms,
+              }
+            : null;
           setData(value);
           latestData.current = value;
           setError("");
@@ -272,6 +284,7 @@ export function useAuctionRunProgress(onFinished?: (task: Row) => void) {
     checking: false,
     automation,
     data: currentData,
+    previewClock: previewClock.current,
     error: error || activity.error,
     retry: () => {
       setRefresh((value) => value + 1);
@@ -280,12 +293,60 @@ export function useAuctionRunProgress(onFinished?: (task: Row) => void) {
   };
 }
 
+export function auctionPrimary(
+  task: Row | null,
+  session: AuctionRunSession | null,
+) {
+  const row = task?.auction_primary;
+  if (
+    !row ||
+    !session?.taskId ||
+    task?.status !== "running" ||
+    session.taskId !== row.job_id ||
+    session.date !== row.date ||
+    task.job_id !== row.job_id ||
+    task.target_date !== row.date ||
+    task.parameters?.operation !== "auction_snapshot" ||
+    task.parameters?.window_start_at !== row.scheduled_at ||
+    !/^auction_[0-9a-f]{32}$/.test(row.snapshot_id) ||
+    !["complete", "partial"].includes(row.quality) ||
+    ![row.requested, row.valid, row.missing, row.up, row.flat, row.down].every(
+      (v) => Number.isInteger(v) && v >= 0,
+    ) ||
+    !row.valid ||
+    row.requested > 100 ||
+    row.valid + row.missing !== row.requested ||
+    row.up + row.down + row.flat !== row.valid ||
+    !Number.isFinite(row.median_pct)
+  )
+    return null;
+  const start = Date.parse(row.scheduled_at),
+    received = Date.parse(row.received_at);
+  if (
+    ![start, received, row.recorded_at_ms, row.observed_at_ms].every(
+      Number.isFinite,
+    ) ||
+    start > received ||
+    received > row.recorded_at_ms ||
+    row.recorded_at_ms > row.observed_at_ms ||
+    row.observed_at_ms >= Date.parse(row.date + "T09:30:00+08:00")
+  )
+    return null;
+  return row;
+}
+
 export default function AuctionProgressContent({
   value,
 }: {
   value: ReturnType<typeof useAuctionRunProgress>;
 }) {
   const { session, data, error, retry } = value;
+  const preview = !error && auctionPrimary(data, session);
+  const visible = useVisibleReceipt(
+    "auction",
+    preview?.snapshot_id || "",
+    value.previewClock,
+  );
   const progress =
     typeof data?.progress === "number" &&
     Number.isFinite(data.progress) &&
@@ -306,7 +367,11 @@ export default function AuctionProgressContent({
         <LoaderCircle size={30} className="spin" />
         <div>
           <h2 id="increment-progress-title">
-            {waiting ? "来源未就绪，等待自动重试" : "正在采集盘前竞价"}
+            {preview
+              ? "竞价主结果已保存"
+              : waiting
+                ? "来源未就绪，等待自动重试"
+                : "正在采集盘前竞价"}
           </h2>
           <p>采集期间暂时锁定工作台，结果就绪后自动恢复并打开竞价结果。</p>
         </div>
@@ -329,6 +394,29 @@ export default function AuctionProgressContent({
         </div>
       )}
       <CollectionEstimate estimate={data?.estimate} />
+      {preview && (
+        <div
+          ref={visible}
+          className="increment-workspace-summary"
+          role="status"
+        >
+          <strong>
+            原观察名单 · 有效 {preview.valid} / {preview.requested} 只
+          </strong>
+          <p>
+            高开 {preview.up}　低开 {preview.down}　平开 {preview.flat}　未知{" "}
+            {preview.missing}
+          </p>
+          <p>
+            竞价涨幅中位数 {preview.median_pct.toFixed(2)}% ·{" "}
+            {dateTime(Date.parse(preview.received_at))} 收到
+          </p>
+          <small>
+            {preview.quality === "partial" && "主结果有缺口。"}{" "}
+            后续核验仍在进行，完整结果稍后打开。
+          </small>
+        </div>
+      )}
       <div className="increment-progress-current" aria-live="polite">
         <div className="increment-progress-stage-heading">
           <strong>

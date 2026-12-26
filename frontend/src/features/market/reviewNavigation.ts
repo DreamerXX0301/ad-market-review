@@ -29,6 +29,75 @@ export function readObservationSlot(date: string, hash = window.location.hash) {
   return slot;
 }
 
+/** Only repair old timeline URLs. Evidence, chapters and task links keep their exact date. */
+export function plainReviewStage(route: string, hash: string, date: string) {
+  if (!["market", "auction", "noon", "intraday"].includes(route)) return null;
+  const [path, query] = hash.split("?", 2);
+  if (path !== "#" + route) return null;
+  const args = new URLSearchParams(query);
+  if (args.get("date") !== date) return null;
+  if (args.size === 1) return { slot: "" };
+  const slot = readObservationSlot(date, hash);
+  return args.size === 2 && slot ? { slot } : null;
+}
+
+// A return from the assistant selects a saved close chapter, never an
+// arbitrary query, snapshot or position in the source records.
+export function readCloseReturn(
+  date: string,
+  hash = typeof window === "undefined" ? "" : window.location?.hash || "",
+) {
+  const [route, query] = hash.split("?", 2);
+  const params = new URLSearchParams(query);
+  if (
+    params.getAll("date").length !== 1 ||
+    params.get("date") !== date ||
+    params.getAll("panel").length !== 1 ||
+    (route === "#noon"
+      ? params.has("slot")
+      : readObservationSlot(date, hash) !== "close")
+  )
+    return;
+  const panel = params.get("panel");
+  if (
+    panel === "focus" ||
+    panel === "ledger" ||
+    panel === "rotation" ||
+    panel === "compare" ||
+    panel === "forecast"
+  )
+    return panel;
+}
+
+// Both layouts can follow a review receipt without a simultaneous intraday
+// snapshot. Classic displays the two sides together in its focus chapter.
+export function readMarketChapter(
+  date: string,
+  hash = typeof window === "undefined" ? "" : window.location?.hash || "",
+) {
+  const [route, query] = hash.split("?", 2);
+  const params = new URLSearchParams(query);
+  if (
+    route !== "#market" ||
+    params.getAll("date").length !== 1 ||
+    params.get("date") !== date ||
+    params.getAll("panel").length !== 1 ||
+    linkKeys.some((key) => params.has(key))
+  )
+    return;
+  const panel = params.get("panel");
+  if (panel === "compare") return "focus";
+  if (panel === "branches") return "themes";
+  if (
+    panel === "focus" ||
+    panel === "ledger" ||
+    panel === "rotation" ||
+    panel === "learning" ||
+    panel === "forecast"
+  )
+    return panel;
+}
+
 // Optional anchor inside a dated observation. Never construct a history API key from the URL.
 export function readThemeTarget(date: string, slot: string, hash: string) {
   if (readObservationSlot(date, hash) !== slot) return null;
@@ -86,12 +155,25 @@ export function useReviewChapter<K extends string>(date: string, slot: string) {
       typeof window === "undefined"
         ? null
         : readThemeTarget(date, slot, window.location.hash);
-    return { chapter: (target ? "themes" : "focus") as K, theme: target?.key };
+    const panel =
+      slot === "close" && (readCloseReturn(date) || readMarketChapter(date));
+    return {
+      chapter: (target
+        ? "themes"
+        : panel && panel !== "compare"
+          ? panel
+          : "focus") as K,
+      theme: target?.key,
+    };
   }
   const [view, update] = useState(initial);
   useEffect(() => {
     function navigate() {
-      if (readObservationSlot(date) === slot) update(initial());
+      if (
+        readObservationSlot(date) === slot ||
+        (slot === "close" && (readCloseReturn(date) || readMarketChapter(date)))
+      )
+        update(initial());
     }
     window.addEventListener("hashchange", navigate);
     return () => window.removeEventListener("hashchange", navigate);

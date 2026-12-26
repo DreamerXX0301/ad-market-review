@@ -1,0 +1,330 @@
+.studio-skin .answer-chart {
+  display: block;
+  container-type: inline-size;
+  padding: 12px 19px 11px;
+  margin: 16px 0;
+  background: var(--plot);
+  border: 1px solid var(--borderline);
+  border-radius: 16px;
+  line-height: 1.5;
+  font-size: 13px;
+  color: var(--copy);
+  min-width: 0;
+}
+.studio-skin
+  .answer-chart
+  :is(
+    .figbar,
+    .measure,
+    .fig-tools,
+    .readout,
+    figcaption,
+    figcaption button,
+    .readout span,
+    .readout time
+  ) {
+  display: flex;
+  align-items: center;
+}
+.studio-skin .answer-chart :is(.figbar, figcaption) {
+  justify-content: space-between;
+  gap: 7px;
+}
+.studio-skin .answer-chart .figbar {
+  flex-wrap: wrap;
+}
+.answer-chart .measure {
+  gap: 21px;
+}
+.answer-chart .measure button {
+  position: relative;
+  height: 35px;
+  color: var(--quiet);
+  font-size: 13px;
+  font-weight: 550;
+  white-space: nowrap;
+}
+.answer-chart .measure button[aria-pressed="true"] {
+  color: var(--ink);
+}
+.answer-chart .measure button[aria-pressed="true"]:after {
+  content: "";
+  position: absolute;
+  width: 18px;
+  bottom: 0;
+  left: 50%;
+  height: 3px;
+  border-radius: 4px;
+  background: var(--sun);
+  margin-left: -9px;
+}
+.answer-chart .fig-tools {
+  margin-left: auto;
+}
+.studio-skin .answer-chart .ia-icon {
+  width: 31px;
+  height: 30px;
+  color: var(--quiet);
+}
+.studio-skin .answer-chart .ia-icon[aria-pressed="true"] {
+  color: var(--ink);
+  background: var(--layer2);
+}
+.answer-chart .fig-tools:has(button:nth-child(3)) button:nth-child(2) {
+  margin-right: 16px;
+  position: relative;
+}
+.answer-chart .fig-tools:has(button:nth-child(3)) button:nth-child(2):after {
+  position: absolute;
+  content: "";
+  right: -9px;
+  width: 1px;
+  height: 14px;
+  background: var(--borderline);
+}
+.answer-chart .readout {
+  margin: 11px 0 7px;
+  gap: 6px 20px;
+  flex-wrap: wrap;
+  color: var(--soft);
+}
+.answer-chart .readout span,
+.answer-chart .readout time {
+  gap: 7px;
+  white-space: nowrap;
+}
+.answer-chart .readout .flat {
+  --dot: var(--flat);
+}
+.answer-chart .readout span:not(.missing):before {
+  content: "";
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--dot);
+}
+.answer-chart .readout b {
+  font-size: 15px;
+  color: var(--dot);
+  font-weight: 580;
+}
+.answer-chart .readout time {
+  color: var(--quiet);
+  font-size: 12px;
+  margin-left: auto;
+}
+.answer-chart .readout .missing {
+  height: 23px;
+  font-size: 12px;
+}
+.answer-chart .plot {
+  height: 155px;
+  width: 100%;
+  display: block;
+  cursor: crosshair;
+  touch-action: pan-y;
+  border-radius: 4px;
+}
+.answer-chart .plot svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+}
+.answer-chart .plot text {
+  fill: var(--quiet);
+  font: 11.5px var(--ui-sans);
+}
+.answer-chart .plot text.current {
+  fill: var(--ink);
+  font-weight: 660;
+}
+.answer-chart figcaption {
+  border-top: 1px solid var(--borderline);
+  margin-top: 5px;
+  padding-top: 8px;
+  color: var(--quiet);
+  font-size: 12px;
+  line-height: 1.6;
+}
+.answer-chart figcaption button {
+  gap: 4px;
+  min-height: 25px;
+  color: var(--soft);
+  white-space: nowrap;
+}
+.answer-chart figcaption button:hover,
+.answer-chart .measure button:hover {
+  color: var(--ink);
+}
+.studio-zoom .answer-chart {
+  margin: 0;
+}
+.studio-zoom .answer-chart .plot {
+  height: clamp(176px, 45dvh, 420px);
+}
+.answer-chart .data-scroller {
+  margin-top: 7px;
+  max-width: 100%;
+  overflow: auto;
+  max-height: 300px;
+  scrollbar-width: thin;
+  scrollbar-color: var(--strongline) transparent;
+}
+.studio-zoom .data-scroller {
+  max-height: none;
+}
+.studio-skin .answer-chart table {
+  width: 100%;
+  border-spacing: 0;
+  border-collapse: separate;
+  min-width: 0;
+  font-size: 13px;
+  line-height: 1.5;
+  background: var(--plot);
+  color: var(--copy);
+}
+.studio-skin .answer-chart :is(th, td) {
+  padding: 8px 10px;
+  white-space: nowrap;
+  text-align: right;
+  font-size: inherit;
+  font-weight: 450;
+  color: inherit;
+  background: var(--plot);
+  border: none;
+  border-bottom: 1px solid var(--borderline);
+  height: auto;
+}
+.studio-skin .answer-chart thead th {
+  background: var(--hover);
+  color: var(--soft);
+  position: sticky;
+  top: 0;
+  z-index: 2;
+}
+.studio-skin .answer-chart th:first-child {
+  position: sticky;
+  left: 0;
+  text-align: left;
+  z-index: 1;
+}
+.studio-skin .answer-chart thead th:first-child {
+  z-index: 3;
+}
+.studio-skin .answer-chart th button {
+  color: var(--ink);
+  text-decoration: underline;
+  text-decoration-color: var(--strongline);
+  text-underline-offset: 4px;
+  height: 24px;
+}
+.studio-skin .answer-chart td[colspan] {
+  text-align: center;
+  color: var(--quiet);
+}
+.studio-skin .answer-chart tr[aria-current="true"] > * {
+  color: var(--yellow);
+  background: color-mix(in srgb, var(--plot) 86%, var(--sun));
+}
+@container (max-width:530px) {
+  .answer-chart .readout {
+    gap: 5px 13px;
+    font-size: 12px;
+  }
+  .answer-chart .readout b {
+    font-size: 13px;
+  }
+  .answer-chart .readout span,
+  .answer-chart .readout time {
+    gap: 5px;
+  }
+  .studio-skin .answer-chart .readout .flat {
+    display: none;
+  }
+  .answer-chart .measure {
+    gap: 14px;
+  }
+  .answer-chart .measure button {
+    font-size: 12px;
+  }
+  .studio-skin .answer-chart .ia-icon {
+    width: 28px;
+  }
+  .answer-chart .fig-tools:has(button:nth-child(3)) button:nth-child(2) {
+    margin-right: 0;
+  }
+  .answer-chart .fig-tools:has(button:nth-child(3)) button:nth-child(2):after {
+    display: none;
+  }
+  .answer-chart .plot text {
+    font-size: 10.5px;
+  }
+  .answer-chart figcaption,
+  .answer-chart .readout time {
+    font-size: 11px;
+  }
+}
+@container (max-width:345px) {
+  .studio-skin .answer-chart .readout[data-tab="1"] {
+    display: grid;
+    grid-template-columns: 1fr 1fr auto;
+    gap: 4px;
+  }
+  .answer-chart .readout[data-tab="1"] time {
+    grid-column: 3;
+    grid-row: 1/3;
+  }
+  .answer-chart .plot {
+    height: 132px;
+  }
+  .studio-skin .answer-chart .readout[data-tab="1"] :is(span, b) {
+    font-size: 11px;
+  }
+}
+@container (max-width:270px) {
+  .answer-chart .measure {
+    gap: 9px;
+  }
+  .studio-skin .answer-chart .ia-icon {
+    width: 25px;
+  }
+  .answer-chart .readout[data-tab="1"] {
+    grid-template-columns: 1fr 1fr;
+  }
+  .answer-chart .readout[data-tab="1"] time {
+    grid-column: 2;
+    grid-row: 3;
+  }
+  .answer-chart .readout {
+    column-gap: 9px;
+  }
+  .answer-chart .readout .missing {
+    white-space: normal;
+    height: auto;
+  }
+}
+
+@container (max-width:520px) {
+  .studio-skin .answer-chart table {
+    font-size: 12px;
+  }
+  .studio-skin .answer-chart :is(th, td) {
+    padding: 6px 5px;
+  }
+  .studio-skin .answer-chart th:first-child {
+    padding-left: 3px;
+  }
+  .studio-skin .answer-chart .long-index {
+    display: none;
+  }
+  .studio-skin .answer-chart .short-index {
+    display: inline;
+  }
+}
+@container (min-width:520.01px) {
+  .studio-skin .answer-chart .short-index {
+    display: none;
+  }
+}

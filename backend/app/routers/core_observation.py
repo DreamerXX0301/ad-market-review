@@ -1,8 +1,10 @@
 """Independent core research; remote preparation requires an explicit worker task."""
 from fastapi import APIRouter, Body, HTTPException, Query
+from app.routers.core_pulse import router as pulse_router
 from app.services import core_observation as service, core_observation_manual as manual
 
 router = APIRouter(prefix='/api/v1/core-observation', tags=['core-observation'])
+router.include_router(pulse_router)
 
 
 @router.get('')
@@ -112,6 +114,11 @@ def add_manual_stock(payload: dict = Body(...)):
     return manual.add_stock(payload)
 
 
+@router.post('/manual-pool/collect')
+def collect_manual_stocks(payload: dict = Body(...)):
+    return manual.collect_stocks(payload)
+
+
 @router.patch('/manual-pool/{instrument_id}')
 def update_manual_stock(instrument_id: str, payload: dict = Body(...)):
     manual._require_revision(payload, ('group_ids',))
@@ -156,9 +163,22 @@ def manual_session_revision(date: str | None = None):
     return revision(date)
 
 
+@router.get('/manual-cadence')
+def manual_cadence(date: str):
+    from app.services.core_observation_manual_session import cadence
+    return cadence(date)
+
+
 @router.get('/manual-session')
-def manual_session(date: str | None = None, compact: bool = False, slot: str | None = None):
+def manual_session(date: str | None = None, compact: bool = False, slot: str | None = None,
+                   roster: bool = False, proof: str | None = None):
     from app.services.core_observation_manual_session import read
+    if roster and slot is not None:
+        raise HTTPException(422, '单档明细请用原档查询')
+    if proof is not None and (not roster or not manual.STOCK_CODE.fullmatch(proof)):
+        raise HTTPException(422, '单股依据须指定名单及完整个股代码')
+    if roster:
+        return read(date, compact=True, roster=True, proof=proof)
     return read(date, compact=compact or bool(slot), detail=slot)
 
 

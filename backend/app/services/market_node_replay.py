@@ -272,9 +272,13 @@ def read_nodes(day, cutoff=None, *, market=None, source_guard=None):
     for symbol in master:
         code = symbol[:6]
         by_code[code] = symbol if code not in by_code else None
+    # AI needs the actual feedback-day ladder, including new arrivals outside
+    # the node's fixed tracking cohorts. Reuse the same proof, calendar and
+    # bounded bulk price read. Keep ordinary page and cache semantics separate.
+    ladder_days = days if source_guard is not None else (*prior_days, day)
     events = {target: {symbol: event for symbol, event in overlay_closing_events(
         _events(proof, target, by_code), dated_events(reference, target), by_code).items()
-        if _is_main_board(symbol, target)} for target in (*prior_days, day)}
+        if _is_main_board(symbol, target)} for target in ladder_days}
     candidates = sorted({symbol for dated in events.values() for symbol in dated})
     topics = {target: retained_topics_for_market_day(target) for target in (previous, day)
               if any(not has_source_reason(event.get('limit_up_reason')) and not _event_industry(event)
@@ -294,17 +298,20 @@ def read_nodes(day, cutoff=None, *, market=None, source_guard=None):
     source = snapshot_evidence(market, status, reference)
     evidence = ((source, REPLAY_VERSION, LADDER_VERSION, BOARD_VERSION, MAINLINE_VERSION, TOPIC_FILTER_VERSION,
                  cutoff, digest(topics), digest(overrides)) if source else None)
+    if source_guard is not None and evidence:
+        evidence = (*evidence, 'ai-comparable-ladders-v1')
     block = 'node-replay' if cutoff == day else 'node-replay-follow-up'
     value = read_block(block, day, evidence,
                        lambda: _build_nodes(market, result, calendar, days, master, by_code, proof, events,
-                                            topics, candidates, histories, overrides),
+                                            topics, candidates, histories, overrides, ai_ladders=source_guard is not None),
                        market=market)
     if market.status().get('snapshot_id') != snapshot_id:
         raise HTTPException(409, '行情代际已变化，请重新打开节点回放')
     return value
 
 
-def _build_nodes(market, result, calendar, days, master, by_code, proof, events, topics, candidates, histories, overrides):
+def _build_nodes(market, result, calendar, days, master, by_code, proof, events, topics, candidates, histories, overrides,
+                 *, ai_ladders=False):
     day, previous, sessions, snapshot_id = (result[key] for key in ('date', 'previous_date', 'sessions', 'snapshot_id'))
     if not candidates:
         return {**result, 'reason': '节点日及前序日期未留存可用的普通主板收盘涨停样本'}
@@ -445,6 +452,31 @@ def _build_nodes(market, result, calendar, days, master, by_code, proof, events,
     result['groups'].append({'regime': 'main_10', 'state': state, 'previous_height': highest,
                              'anchors': anchors, 'secondary_height': secondary, 'secondary': secondary_rows,
                              'reason': reason, 'cohorts': cohorts})
+    if ai_ladders:
+        def column(target, heights, complete):
+            maximum = max(heights.values(), default=None)
+            leaders = sorted(symbol for symbol, value in heights.items() if value == maximum)
+            return {'date':target, 'coverage':'complete' if complete else 'partial' if heights else 'unknown',
+                    'highest_observed':maximum, 'confirmed_count':len(heights) if complete or heights else None,
+                    'counts_by_height':dict(sorted(Counter(heights.values()).items())),
+                    'leader_count':len(leaders), 'leaders':[
+                        {'instrument_id':symbol,'name':_dated_name(symbol,events[target][symbol]) or symbol}
+                        for symbol in leaders[:6]]}
+
+        columns = [column(previous, old, previous_complete), column(day, new, current_complete)]
+        for target in sessions:
+            later, unresolved = observations(target)
+            columns.append(column(target, later, complete_ladder_source(proof, target, by_code) and not unresolved))
+        result['ladder_by_date'] = columns
+        # Track the node's actual top tier separately. A break ends the
+        # original streak even if the same stock seals again on a later day.
+        peak = max(new.values(), default=None)
+        if peak is not None:
+            cohort_at_peak = cohort(peak, sorted(symbol for symbol, value in new.items() if value == peak))
+            result['node_peak_followup'] = {'height': peak, 'count':cohort_at_peak['count'],
+                'feedback':cohort_at_peak['feedback'],
+                'members':[{k: row[k] for k in ('instrument_id','name','feedback')}
+                           for row in cohort_at_peak['members'][:6]]}
     partial = (not current_complete or state == 'unknown'
                or any(row['state'] == 'unknown' for row in (*anchors, *secondary_rows))
                or any(row['unknown'] for cohort in cohorts for row in cohort['feedback']))

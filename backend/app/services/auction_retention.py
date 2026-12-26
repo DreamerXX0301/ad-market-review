@@ -11,6 +11,7 @@ from app.services.auction_integrity import (
     LIMIT, retention_window, validate_discovery, validate_snapshot,
 )
 from app.services.selection_candidate_storage import reference_scan_rows
+from app.services.retention_references import ReferenceAudit, protection_snapshot
 from app.services.supplement_access import supplement_access
 
 DISCOVERY_POLICY = 'auction-discovery-retention-v1'
@@ -77,12 +78,20 @@ def _anchor(connection, job_id, result, policy):
     return target, None
 
 
-def _protected(connection, snapshots):
+def _protected(connection, snapshots, audit=None):
     targets = {row['snapshot_id'] for row in snapshots}
     if not targets:
         return set(), None
     if connection.execute("SELECT 1 FROM retention_pin WHERE owner_kind='backup' LIMIT 1").fetchone():
         return targets, '业务备份正在保护竞价资料'
+    # Each text-valued pin necessarily consumes one of the existing row slots.
+    # This lower bound can only reject a scan, never prove absence of a reference.
+    if connection.execute("""SELECT 1 FROM retention_pin WHERE typeof(owner_kind)='text'
+                              LIMIT 1 OFFSET ?""", (MAX_REFERENCE_ROWS,)).fetchone():
+        if audit is not None:
+            audit.reason_code = 'reference_row_limit'
+            audit.minimum_rows = MAX_REFERENCE_ROWS + 1
+        raise ValueError('竞价业务引用核验达到有界预算，保留原件待后续核验')
     from app.services.supplement_retention import _reference_pattern
     pattern = _reference_pattern(targets)
     protected = {row['snapshot_id'] for row in snapshots if connection.execute(
@@ -97,6 +106,8 @@ def _protected(connection, snapshots):
             continue
         where = " WHERE status IN ('queued','running','paused')" if table == 'job' else ''
         for values in reference_scan_rows(connection, table, columns, where=where):
+            if audit is not None:
+                audit.observe('竞价')
             count += 1
             owner = values[columns.index('snapshot_id')] if table == 'market_auction_snapshot' else None
             for value in values:
@@ -104,6 +115,9 @@ def _protected(connection, snapshots):
                     continue
                 size += len(value.encode())
                 if count > MAX_REFERENCE_ROWS or size > MAX_REFERENCE_BYTES:
+                    if audit is not None:
+                        audit.reason_code = 'reference_row_limit' if count > MAX_REFERENCE_ROWS else 'reference_byte_limit'
+                        audit.minimum_rows = count
                     raise ValueError('竞价业务引用核验达到有界预算，保留原件待后续核验')
                 if '\\u' in value:
                     # Escaped or nested text must never conceal an explicit reference.
@@ -113,19 +127,8 @@ def _protected(connection, snapshots):
     return protected, None
 
 
-def _protection_snapshot(connection, snapshots):
-    before = connection.execute('PRAGMA data_version').fetchone()[0]
-    connection.execute('BEGIN')
-    try:
-        protected, reason = _protected(connection, snapshots)
-        connection.commit()
-    except BaseException:
-        connection.rollback()
-        raise
-    after = connection.execute('PRAGMA data_version').fetchone()[0]
-    if before != after:
-        raise ValueError('竞价业务引用核验期间有外部写入，留待下一次增量重验')
-    return protected, reason, after
+def _protection_snapshot(connection, snapshots, audit=None):
+    return protection_snapshot(connection, snapshots, _protected, '竞价', audit)
 
 
 def _discovery_authorized(connection, job_id):
@@ -155,7 +158,7 @@ def _receipt(connection, snapshot, job_id, anchor, cutoff, status, reason, seque
         connection.commit()
 
 
-def _collect(job_id, result, policy, window_days):
+def _collect(job_id, result, policy, window_days, audit=None):
     report = {'version': policy, 'status': 'skipped', 'purged_snapshots': 0,
               'protected_snapshots': 0, 'removed_bytes': 0, 'warnings': []}
     with supplement_access(exclusive=True), connect() as ledger:
@@ -169,7 +172,7 @@ def _collect(job_id, result, policy, window_days):
         snapshots = [dict(row) for row in ledger.execute('''SELECT s.* FROM market_auction_snapshot s
             LEFT JOIN market_auction_purge p USING(snapshot_id) WHERE s.trade_date<?
             ORDER BY coalesce(p.check_sequence,0),s.trade_date LIMIT ?''', (cutoff, MAX_SNAPSHOTS))]
-        protected, protection_reason, guard_version = _protection_snapshot(ledger, snapshots)
+        protected, protection_reason, guard_version = _protection_snapshot(ledger, snapshots, audit)
         total_bytes = 0
         for snapshot in snapshots:
             identifier = snapshot['snapshot_id']; evidence_count = 0
@@ -204,7 +207,7 @@ def _collect(job_id, result, policy, window_days):
                              protection_reason or '仍被业务引用或活动任务保护，保留竞价正文及原件', sequence, evidence_count)
                     continue
                 if ledger.execute('PRAGMA data_version').fetchone()[0] != guard_version:
-                    protected, protection_reason, guard_version = _protection_snapshot(ledger, snapshots)
+                    protected, protection_reason, guard_version = _protection_snapshot(ledger, snapshots, audit)
                     if identifier in protected:
                         report['protected_snapshots'] += 1
                         _receipt(ledger, snapshot, job_id, anchor, cutoff, 'protected',
@@ -256,17 +259,23 @@ def after_increment(job, result=None):
     if job.get('kind') != 'increment' or window_days is None:
         return {'version': VERSION, 'status': 'skipped', 'reason': '任务未冻结竞价清理策略'}
     identifier = job.get('job_id') or job.get('task_id')
+    audit = ReferenceAudit()
     try:
-        report = _collect(identifier, result, policy, window_days)
+        report = _collect(identifier, result, policy, window_days, audit)
     except Exception as error:
         report = {'version': policy, 'status': 'warning', 'reason': '竞价清理未完成：' + type(error).__name__,
                   'purged_snapshots': 0, 'protected_snapshots': 0, 'removed_bytes': 0, 'warnings': ['竞价到期清理未完成，原件保留待后续核验']}
+    report['reference_check'] = audit.report()
+    if audit.reason_code:
+        report['reason'] = audit.message('竞价')
     from app.services.task_service import append_event
     try:
         with connect() as connection:
             connection.execute('BEGIN IMMEDIATE')
             append_event(connection, identifier, 'auction_retention',
-                         '竞价到期清理已完成' if report['status'] == 'completed' else '竞价到期清理保留待处理项；已发布行情不受影响',
+                         '竞价到期清理已完成' if report['status'] == 'completed' else
+                         (report.get('reason') if report.get('reference_check', {}).get('reason_code')
+                          else '竞价到期清理保留待处理项，已发布行情不受影响'),
                          'warning' if report['status'] in ('warning', 'partial') else 'info', report)
     except Exception:
         pass

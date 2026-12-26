@@ -10,6 +10,7 @@ from app.services.ai_runtime import AIRuntime
 from test_ai_agent_round import complete, create, final, function, mock_network
 from test_ai_agent_round import modern_agent_client as client
 from test_ai_service import drive, enable, fake
+from test_ai_semantic_round import planned
 
 
 DAY = '2026-11-10'
@@ -20,6 +21,26 @@ TOOL = 'read_news_events'
 ARGS = {'scope': 'selection'}
 ITEM = {'kind': 'news', 'source': SOURCE, 'id': 'item:1'}
 execute = ai_read_tools.execute_read_tool
+
+
+def test_only_an_exact_selected_headline_is_a_quotation_not_a_market_inference():
+    from app.services import ai_answer_review, ai_news_context
+    title = '合成协会推动行业标准建设'
+    page = {'as_of': DAY, 'news_context': ITEM, 'observation': {'through':DAY}}
+    evidence = ai_news_context._evidence({**ITEM, 'url':URL, 'title':title}, 'archived_news',
+                                         {'observation_date':DAY, 'published_at':OVERNIGHT})
+    result = dict(ai_read_tools._result(TOOL, DAY), state='available', evidence=[evidence])
+
+    def flagged(text, source=result, anchor=page):
+        return any(i['code']=='causal' for i in ai_answer_review.review(text, [source], anchor)['issues'])
+
+    link = f'你选中的是《[{title}]({URL})》。'
+    assert not flagged(link) and not flagged(f'原文标题为《{title}》。')
+    assert flagged(link + '该消息推动了板块上涨。')
+    assert flagged(link.replace('标准建设', '股票上涨')) and flagged(link.replace('original', 'other'))
+    assert flagged(link, dict(result, date='2026-11-09'))
+    assert flagged(link, anchor={**page, 'news_context': {**ITEM, 'id':'item:2'}})
+    assert flagged(link, dict(result, state='error'))
 
 
 @pytest.fixture
@@ -93,6 +114,50 @@ def test_day_digest_includes_all_archived_stages_when_close_alone_fills_the_budg
     assert [stage['included_count'] for stage in result['summary']['stages']] == [1, 1, 18]
     assert [row['title'] for row in result['evidence']][-2:] == ['不同归档', '隔夜报道标题']
     assert any(gap['capability'] == 'archive_projection' for gap in result['gaps'])
+
+
+def test_event_followups_keep_only_user_subject_and_date_safe_answers(archive, monkeypatch):
+    runtime = AIRuntime(fake)
+    event = {'kind': 'event', 'source': '发布机关', 'id': 'future:1', 'days': 30}
+    questions = ['用所选工业日程观察合成股份，请只核对发布日期。', '能证明该公司业绩改善吗？', '再说说这只股需要什么证据。']
+    replies = ['计划于2026-11-22发布，安排暂定。', '单凭日程不能证明这家公司的业绩。', '需要核对其财报。']
+    calls = []
+
+    async def handler(request):
+        payload = json.loads(request.content)
+        index, answering = divmod(len(calls), 2)
+        calls.append(payload)
+        if not answering:
+            context = json.loads(payload['input'][1]['content'])
+            assert context['scope_input']['recent_user_texts'] == questions[:index]
+            assert questions[0] not in payload['input'][0]['content']
+            assert all(reply not in json.dumps(payload, ensure_ascii=False) for reply in replies)
+            plan = planned(questions[index], purpose='stock_impact', context=questions[index-1] if index else '')
+            return httpx.Response(200, content=complete([function('plan_stock_task', plan, 'plan')]))
+        contents = [item.get('content') for item in payload['input'] if item.get('role') in ('user', 'assistant')]
+        assert replies[0] not in contents and questions[0] in contents
+        assert (replies[1] in contents) == (index == 2)
+        return httpx.Response(200, content=complete([final(replies[index])], replies[index]))
+
+    mock_network(monkeypatch, handler)
+    try:
+        enable(archive, runtime, 'openai')
+        saved = create(archive, 'read-event', text=questions[0], as_of=DAY, news_context=event).json()
+        path = '/api/v1/ai/sessions/' + saved['session_id']
+        for index, question in enumerate(questions):
+            if index:
+                saved = archive.post(path + '/messages', json={
+                    'text':question, 'consent':True, 'request_key':f'event-followup-{index}'}).json()
+            assert drive(runtime, saved['task_id'])['state'] == 'completed'
+            message = archive.get(path).json()['messages'][-1]
+            context = message['source_context']
+            assert message['text'] == replies[index]
+            assert context['history_window']['included_messages'] == (0, 1, 3)[index]
+            assert bool(context['page_anchor'].get('history_excluded_by_date')) == bool(index)
+            assert context['scope']['authorized_user_messages'] == questions[:index+1][::-1][:2]
+        assert len(calls) == 6
+    finally:
+        runtime.executor.shutdown(wait=True)
 
 
 def test_accepted_opening_round_gets_exact_archived_news_without_an_explicit_model_read(archive, monkeypatch):

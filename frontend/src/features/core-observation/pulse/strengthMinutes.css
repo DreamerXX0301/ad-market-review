@@ -1,0 +1,235 @@
+/* Give the remaining dialog height to the chart after the controls wrap. */
+.cp .cp-dialog:has(.cp-st-minutes) > div {
+  height: min(calc(92dvh - 2px), 1000px);
+}
+.cp .cp-dialog-body:has(.cp-st-minutes),
+.cp .cp-strength:has(.cp-st-minutes),
+.cp .cp-st-minutes {
+  display: flex;
+  flex-direction: column;
+  flex: 1 0 auto;
+}
+.cp .cp-dialog-body:has(.cp-st-minutes) {
+  flex-basis: 0;
+}
+.cp .cp-dialog-body:has(.cp-st-minutes) > :not(.cp-strength),
+.cp .cp-strength:has(.cp-st-minutes) > :not(.cp-st-minutes) {
+  flex-shrink: 0;
+}
+.cp .cp-strength {
+  --studio-amber: #b67206;
+  --studio-blue: #406ecc;
+  --studio-violet: #8a4db3;
+}
+.cp .cp-st-minutes {
+  min-width: 0;
+  color: var(--subtle);
+  font-size: 12px;
+  line-height: 1.5;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  overflow: hidden;
+}
+:root[data-theme="dark"] .cp-strength {
+  --studio-amber: #ffc252;
+  --studio-blue: #78a9ff;
+  --studio-violet: #c6a2ff;
+}
+:root:not([data-layout="desk"]) .cp-st-minutes {
+  --rise: var(--red);
+  --fall: var(--green);
+}
+.cp .cp-st-minutes .minute-graph {
+  flex: 1 0 224px;
+}
+.cp .cp-st-minutes :is(button, select) {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  color: var(--subtle);
+  border: 1px solid transparent;
+  border-radius: 5px;
+  white-space: nowrap;
+  padding: 3px 7px;
+  font: inherit;
+  cursor: pointer;
+  min-height: 26px;
+}
+.cp .cp-st-minutes :is(button, select):disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+.cp .cp-st-minutes button:enabled:hover {
+  color: var(--text);
+  background: var(--hover);
+}
+.cp .cp-st-minutes .minute-header {
+  border-color: var(--border-soft);
+}
+.cp .cp-st-minutes .cp-st-proof {
+  color: var(--muted);
+}
+.cp .cp-st-minutes .minute-settings button[aria-pressed="true"] {
+  color: var(--text);
+  background: var(--surface2);
+  border-color: var(--border);
+  font-weight: 600;
+}
+.cp .cp-st-minutes .cp-st-range {
+  margin-left: auto;
+  color: var(--blue);
+}
+.cp .cp-st-minutes .minute-ticker {
+  padding-block: 6px;
+}
+.cp .cp-st-minutes button.minute-peak {
+  flex: 0 0 min(100%, 20.5em);
+  justify-content: start;
+  font-size: 11.5px;
+  padding-inline: 0;
+  color: var(--studio-blue);
+}
+.cp .cp-st-minutes .minute-meta {
+  justify-content: space-between;
+  padding-block: 6px;
+}
+.cp .cp-st-minutes .minute-readout-notes > span {
+  flex-basis: auto;
+}
+.cp .cp-st-minutes .minute-replay {
+  justify-content: center;
+  gap: 7px;
+  border-bottom: none;
+  border-top: 1px solid var(--border-soft);
+}
+.cp .cp-st-minutes .minute-replay :is(button, select) {
+  min-height: 30px;
+  color: var(--text);
+  border-color: var(--border);
+  background: var(--surface);
+}
+.cp .cp-st-minutes .minute-replay .minute-play {
+  min-width: 84px;
+  color: var(--sun-ink, var(--studio-amber));
+  border-color: color-mix(in srgb, var(--studio-amber) 36%, transparent);
+  background: color-mix(in srgb, var(--studio-amber) 11%, transparent);
+  font-weight: 600;
+}
+.cp .cp-st-minutes .minute-replay .minute-play:hover {
+  background: color-mix(in srgb, var(--studio-amber) 21%, transparent);
+}
+.cp .cp-st-minutes .minute-await {
+  min-height: 230px;
+  flex: 1;
+}
+@container strength (max-width: 850px) {
+  .cp
+    .cp-st-minutes
+    :is(.minute-header, .minute-ticker, .minute-meta, .minute-replay) {
+    padding-inline: 10px;
+    column-gap: 8px;
+  }
+  .cp .cp-st-minutes .minute-readout > span {
+    flex-basis: min(100%, 26em);
+    max-inline-size: none;
+  }
+  .cp .cp-st-minutes .minute-readout > .minute-activity {
+    flex-basis: min(100%, 29em);
+  }
+}
+@container strength (max-width: 620px) {
+  .cp .cp-st-minutes .minute-header strong,
+  .cp .cp-st-minutes .minute-header .cp-st-range {
+    order: -1;
+  }
+  .cp .cp-st-minutes .minute-header .cp-st-proof {
+    flex: 1;
+  }
+  .cp .cp-st-minutes .minute-header {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 3px 7px;
+  }
+  .cp
+    .cp-st-minutes
+    :is(.minute-header, .minute-ticker, .minute-meta, .minute-replay) {
+    padding: 6px 9px;
+    gap: 3px 5px;
+  }
+  .cp .cp-st-minutes .minute-replay {
+    display: grid;
+    grid-template-columns: auto auto 1fr auto auto auto;
+    gap: 6px 4px;
+  }
+  .cp .cp-st-minutes .minute-replay input {
+    order: -1;
+    grid-column: 1/4;
+    width: 100%;
+    margin: 0;
+    min-width: 0;
+  }
+  .cp .cp-st-minutes .minute-replay output {
+    order: -1;
+    grid-column: 4/7;
+    text-align: right;
+  }
+  .cp .cp-st-minutes .minute-replay :is(button, select) {
+    padding-inline: 5px;
+    min-width: 0;
+  }
+  .cp .cp-st-minutes .minute-meta {
+    font-size: 10.5px;
+  }
+  .cp .cp-st-minutes .minute-graph {
+    flex-basis: 192px;
+  }
+}
+@media (max-width: 760px) {
+  .cp .cp-dialog:has(.cp-strength) :is(.cp-dialog-top, .cp-dialog-body) {
+    padding: 9px 10px;
+  }
+  .cp .cp-dialog:has(.cp-strength) .cp-tools {
+    margin-bottom: 8px;
+  }
+  .cp .cp-dialog:has(.cp-strength) .cp-inline {
+    gap: 4px 7px;
+  }
+  .cp .cp-dialog:has(.cp-strength) .cp-dialog-top small {
+    font-size: 11px;
+  }
+  .cp .cp-dialog:has(.cp-strength) .cp-dialog-top h2 {
+    font-size: 15px;
+  }
+  .cp .cp-st-controls {
+    margin-bottom: 9px;
+  }
+  .cp .cp-st-controls .cp-inline .cp-lookup {
+    flex: 1 1 124px;
+  }
+  .cp .cp-st-controls .cp-menu {
+    width: min(87vw, 345px);
+  }
+  .cp .cp-dialog:has(.cp-strength) .cp-seg button {
+    padding-inline: 5px;
+    font-size: 11.5px;
+  }
+  .cp .cp-dialog:has(.cp-strength) .cp-seg button small {
+    font-size: 10px;
+  }
+}
+@container strength (max-width: 360px) {
+  .cp .cp-st-minutes {
+    font-size: 11px;
+  }
+  .cp .cp-st-minutes .minute-replay :is(button, select) {
+    padding-inline: 3px;
+  }
+  .cp .cp-st-minutes .minute-replay button.minute-play {
+    min-width: 0;
+  }
+  .cp .cp-st-minutes .minute-settings button {
+    padding-inline: 4px;
+  }
+}

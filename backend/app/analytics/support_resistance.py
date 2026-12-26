@@ -41,6 +41,17 @@ def _consecutive(left, right, period, sessions):
     return (after.year * 12 + after.month) - (before.year * 12 + before.month) == 1
 
 
+def _window_pivots(window):
+    """A single valid, consecutive window with two bars on each side."""
+    center = window[WING]
+    neighbors = window[:WING] + window[WING+1:]
+    for kind, field, comparison in (('support', 'low', min), ('resistance', 'high', max)):
+        value = center[field]
+        if value != comparison(bar[field] for bar in window) or any(value == bar[field] for bar in neighbors):
+            continue
+        yield {'line_type': kind, 'price': value, 'date': center['date'], 'confirmed_on': window[-1]['date']}
+
+
 def confirmed_pivots(bars, period, sessions):
     """Emit strict extrema after both right-hand bars are complete."""
     for index in range(WING, len(bars) - WING):
@@ -49,13 +60,7 @@ def confirmed_pivots(bars, period, sessions):
             continue
         if any(not _consecutive(left, right, period, sessions) for left, right in zip(window, window[1:])):
             continue
-        center = bars[index]
-        neighbors = window[:WING] + window[WING+1:]
-        for kind, field, comparison in (('support', 'low', min), ('resistance', 'high', max)):
-            value = center[field]
-            if value != comparison(bar[field] for bar in window) or any(value == bar[field] for bar in neighbors):
-                continue
-            yield {'line_type': kind, 'price': value, 'date': center['date'], 'confirmed_on': window[-1]['date']}
+        yield from _window_pivots(window)
 
 
 def local_levels(chart, calendar, lookback=120, *, include_resistance_containing_close=False, support_min_touches=1):

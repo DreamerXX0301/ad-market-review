@@ -65,7 +65,10 @@
 :root[data-layout="desk"] .ui-strategy .rule-options > * {
   min-width: 0;
 }
-:root[data-layout="desk"] .ui-strategy .builder :is(input, select) {
+:root[data-layout="desk"]
+  .ui-strategy
+  .builder
+  :is(input:where(:not([type="checkbox"], [type="radio"])), select) {
   min-width: 0;
   width: 100%;
 }
@@ -975,5 +978,203 @@
 @media (max-width: 374px) {
   :root[data-layout="desk"] .ui-strategy .strategy-pages {
     grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+
+/* Shared editor affordances and the saved strategy directory. */
+:root[data-layout="desk"] .ui-strategy .builder .sw-edit-rule {
+  color: var(--accentInk);
+}
+:root[data-layout="desk"] .ui-strategy .builder .sw-edit-rule:hover {
+  background: var(--soft);
+}
+:root[data-layout="desk"] .ui-strategy .ui-rule-lib .sw-name-line {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex-wrap: wrap;
+}
+:root[data-layout="desk"] .ui-strategy .ui-rule-lib .s-name .sw-scope {
+  display: inline-block;
+  font-size: var(--meta);
+  padding: 1px 6px;
+  border-radius: 5px;
+  background: var(--sub);
+  color: var(--dim);
+  line-height: 1.5;
+}
+:root[data-layout="desk"] .ui-strategy .ui-rule-lib .s-name .sw-directory {
+  margin: 5px 0 0;
+  max-width: 100%;
+  line-height: 1.55;
+}
+:root[data-layout="desk"] .ui-strategy .ui-rule-lib .sw-empty {
+  padding: clamp(14px, 2vw, 32px);
+  border-top: 1px solid var(--thin);
+}
+:root .sw-empty .sw-empty-copy {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+:root .sw-empty .sw-empty-copy > span {
+  display: grid;
+  place-items: center;
+  width: 42px;
+  height: 42px;
+  flex: none;
+  background: var(--soft);
+  border-radius: 12px;
+  color: var(--accentInk);
+}
+:root .sw-empty .sw-empty-copy h3 {
+  font-size: 16px;
+  margin-bottom: 4px;
+}
+:root .sw-empty .sw-empty-copy p,
+:root .sw-empty .sw-starters span {
+  color: var(--dim);
+  font-size: var(--label);
+  line-height: 1.7;
+}
+:root .sw-empty .sw-starters {
+  display: grid;
+  gap: 12px;
+  margin-top: 18px;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+:root .sw-empty .sw-starters button {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  text-align: left;
+  white-space: normal;
+  background: var(--sub);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 14px 16px;
+}
+:root .sw-empty .sw-starters button:hover {
+  background: var(--surface);
+  border-color: var(--accentInk);
+}
+:root .sw-empty .sw-starters b {
+  color: var(--ink);
+}
+@media (max-width: 800px) {
+  :root .sw-empty .sw-starters {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 8px;
+  }
+  :root .sw-empty .sw-starters button {
+    gap: 4px;
+    padding: 12px;
+  }
+  :root[data-layout="desk"]
+    .ui-strategy
+    .ui-rule-lib[data-strategy-page="saved"]
+    .tablebox
+    .s-name {
+    width: 100%;
+    max-width: 100%;
+  }
+  :root[data-layout="desk"]
+    .ui-strategy
+    .ui-rule-lib[data-strategy-page="saved"]
+    .tablebox
+    td:has(.s-name) {
+    flex-basis: 100%;
+  }
+  :root[data-layout="desk"]
+    .ui-strategy
+    .ui-rule-lib[data-strategy-page="saved"]
+    .tablebox
+    td:last-child {
+    width: 100%;
+  }
+  :root[data-layout="desk"]
+    .ui-strategy
+    .ui-rule-lib
+    .s-name
+    .strategy-mobile-meta {
+    margin-top: 6px;
+  }
+  :root[data-layout="desk"]
+    .ui-strategy
+    .ui-rule-lib
+    .ui-rule-actions
+    > button {
+    min-height: 36px;
+  }
+}
+@media (max-width: 676px) {
+  :root[data-layout="desk"]
+    .ui-strategy
+    .builder
+    .rule-line:has(.sw-edit-rule)
+    > .ui-rhs {
+    margin-right: 102px;
+  }
+}
+@media (max-width: 650px) {
+  :root[data-layout="desk"]
+    .ui-strategy
+    .ui-rule-lib[data-strategy-page="saved"]
+    .cardhead
+    > .elastic.sw-library-tools {
+    grid-template-columns: repeat(12, minmax(0, 1fr));
+  }
+  :root[data-layout="desk"]
+    .ui-strategy
+    .ui-rule-lib
+    .cardhead
+    .sw-library-tools
+    > .searchline {
+    grid-column: 1/11;
+  }
+  :root[data-layout="desk"]
+    .ui-strategy
+    .ui-rule-lib
+    .cardhead
+    .sw-library-tools
+    > .sw-refresh {
+    grid-area: 1/11/2/13;
+  }
+  :root .sw-library-tools .sw-refresh span {
+    display: none;
+  }
+  :root[data-layout="desk"]
+    .ui-strategy
+    .ui-rule-lib
+    .cardhead
+    .sw-library-tools
+    > :is(.strategy-mobile-sort, .sw-manual, .sw-launch) {
+    grid-column: span 4;
+  }
+  :root[data-layout="desk"]
+    .ui-strategy
+    .ui-rule-lib
+    .cardhead
+    .sw-library-tools
+    :is(button.btn, select) {
+    min-height: 38px;
+    min-width: 0;
+    padding-inline: 6px;
+    white-space: nowrap;
+    font-size: var(--label);
+    gap: 4px;
+  }
+}
+@media (max-width: 355px) {
+  :root .sw-library-tools .sw-manual svg {
+    display: none;
+  }
+  :root[data-layout="desk"]
+    .ui-strategy
+    .ui-rule-lib
+    .cardhead
+    .sw-library-tools
+    :is(button.btn, select) {
+    font-size: 12px;
   }
 }

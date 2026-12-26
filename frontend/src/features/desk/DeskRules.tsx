@@ -1,5 +1,6 @@
 import { useState } from "react";
-import { CircleHelp, LockKeyhole, Plus, Trash2 } from "lucide-react";
+import { canEditRule } from "../strategies/strategyDraft";
+import { Sparkles, CircleHelp, LockKeyhole, Plus, Trash2 } from "lucide-react";
 import type { Row } from "../../lib/api";
 import {
   hasHiddenConditionRule,
@@ -33,7 +34,13 @@ const operators: Record<string, string> = {
   in: "包含",
   not_in: "排除",
 };
-export default function DeskRules(props: RuleProps & { remove?: () => void }) {
+export default function DeskRules(
+  props: RuleProps & {
+    remove?: () => void;
+    path?: string;
+    onWrite?: (path: string) => void;
+  },
+) {
   const { value: group, change, fields, depth, period, sector, topics } = props;
   const [editing, edit] = useState<Editing | null>(null);
   const logic = Array.isArray(group.any) ? "any" : "all",
@@ -55,6 +62,7 @@ export default function DeskRules(props: RuleProps & { remove?: () => void }) {
   const controls = (
     <div className="conditions">
       {rows.map((r, i) => {
+        const path = (props.path || "rule") + "." + (i + 1);
         const index = String(i + 1).padStart(2, "0"),
           prefix = "条件 " + (i + 1) + " ";
         if (Array.isArray(r.any) || Array.isArray(r.all))
@@ -62,6 +70,7 @@ export default function DeskRules(props: RuleProps & { remove?: () => void }) {
             <DeskRules
               key={"group-" + i}
               {...props}
+              path={path}
               value={r}
               change={(v) => replace(i, v)}
               depth={depth + 1}
@@ -129,6 +138,7 @@ export default function DeskRules(props: RuleProps & { remove?: () => void }) {
                 <span className="sr">{prefix}指标</span>
                 <select
                   aria-label={prefix + "指标"}
+                  title={f.label || name}
                   value={r.field}
                   onChange={(e) => {
                     const next = options.find(
@@ -264,6 +274,17 @@ export default function DeskRules(props: RuleProps & { remove?: () => void }) {
               </div>
             </div>
             <div className="pair">
+              {props.onWrite && canEditRule(r, fields) && (
+                <button
+                  type="button"
+                  className="icon small sw-edit-rule"
+                  title={"用一句话改这条 · " + name}
+                  aria-label={"用一句话改第 " + path.slice(5) + " 条 · " + name}
+                  onClick={() => props.onWrite?.(path)}
+                >
+                  <Sparkles size={15} />
+                </button>
+              )}
               <button
                 type="button"
                 className="icon small"
@@ -404,6 +425,7 @@ export default function DeskRules(props: RuleProps & { remove?: () => void }) {
             ? "板块条件仅使用来源指数。"
             : "交易日事件固定日线，身份条件独立判断。"}{" "}
           点击「字段」可切换为同周期指标比较。
+          {props.onWrite && "带星光图标的条件可以用一句话修改。"}
         </div>
       )}
     </section>

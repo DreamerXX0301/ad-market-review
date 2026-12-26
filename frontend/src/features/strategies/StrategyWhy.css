@@ -1,0 +1,127 @@
+:root .strategy-why,
+:root .why-stats,
+:root .why-latest {
+  font-size: var(--label, 13px);
+  line-height: 1.65;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  color: var(--type, var(--text));
+}
+:root .strategy-why h3,
+:root .why-latest h3 {
+  font-size: var(--ui-font, 14px);
+  margin-bottom: 7px;
+}
+:root .strategy-why .why-group {
+  display: grid;
+  gap: 6px;
+}
+:root .strategy-why .why-group .why-group {
+  border-left: 2px solid var(--line, var(--border));
+  margin: 3px 0;
+  padding-left: 12px;
+}
+:root .strategy-why .why-check,
+:root .why-latest {
+  padding: 10px 13px;
+  border-radius: 8px;
+  background: var(--sub, var(--surface2));
+}
+:root .strategy-why .why-relation,
+:root .strategy-why small,
+:root .why-stats p,
+:root .why-latest small {
+  color: var(--dim, var(--muted));
+  font-size: var(--meta, 12px);
+}
+:root .strategy-why .why-state,
+:root .strategy-why em {
+  color: var(--accentInk, var(--amber));
+  font-weight: 550;
+  font-style: normal;
+  margin-right: 10px;
+}
+:root .strategy-why em {
+  margin-left: 8px;
+}
+:root .strategy-why .why-state[data-outcome="true"] {
+  color: var(--blue);
+}
+:root .strategy-why .why-state[data-outcome="false"] {
+  color: var(--dim, var(--muted));
+}
+:root .strategy-why [data-chosen] {
+  border-inline-start: 3px solid var(--blue) !important;
+}
+:root .why-stats {
+  margin-top: 10px;
+}
+:root .why-stats summary {
+  cursor: pointer;
+  font-weight: 550;
+  color: var(--blue);
+}
+:root .why-stats p {
+  padding: 6px 0;
+}
+:root .why-stats .why-bucket {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  gap: 10px;
+  padding: 9px 0;
+  border-bottom: 1px solid var(--line, var(--border));
+}
+:root .why-latest p {
+  margin-bottom: 5px;
+}
+:root .why-latest > div {
+  margin-top: 10px;
+}
+@media (max-width: 600px) {
+  :root .why-stats .why-bucket {
+    grid-template-columns: 1fr 1fr;
+    gap: 5px;
+  }
+  :root .why-stats .why-bucket > span:first-child {
+    grid-column: 1/-1;
+  }
+  :root .strategy-why .why-group .why-group {
+    padding-left: 5px;
+  }
+}
+
+:root .why-select-sample,
+:root .why-sample > div {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  line-height: 1.6;
+}
+:root .why-sample > div {
+  justify-content: space-between;
+}
+:root .why-select-sample small,
+:root .why-sample small {
+  display: block;
+  font-size: var(--label, 13px);
+  color: var(--dim, var(--muted));
+}
+:root .why-sample {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  font-size: var(--body, 14px);
+  border: 1px solid var(--line, var(--border));
+  border-radius: 10px;
+  padding: 12px;
+  gap: 8px;
+  overflow-wrap: anywhere;
+  line-height: 1.6;
+}
+:root .why-sample > div:not(:first-child) {
+  border-top: 1px solid var(--line, var(--border));
+  padding-top: 8px;
+}
+:root .why-sample > div > span {
+  flex: 1 1 12em;
+}

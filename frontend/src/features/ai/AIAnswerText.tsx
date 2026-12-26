@@ -1,7 +1,8 @@
 import { memo, type ReactNode } from "react";
 import type { AIItem, AIMessage } from "./aiTypes";
-import { plainText, webAnswerParts } from "./aiState";
+import { localFactToken, plainText, webAnswerParts } from "./aiState";
 
+const localReferences = new RegExp(localFactToken.source, "g");
 const integer = String.raw`\d+(?:[,，]\d{3})*`;
 const number = String.raw`${integer}(?:\.\d+)?`;
 const count = String.raw`[ \t]*(?:至少|约|≥|≤)?[ \t]*${integer}[ \t]*(?:家|只)`;
@@ -69,7 +70,9 @@ function marketText(
 function AIAnswerText({
   message,
   text,
+  localReference,
 }: {
+  localReference?: (token: string) => ReactNode;
   message?: AIMessage;
   text?: string;
 }) {
@@ -118,11 +121,34 @@ function AIAnswerText({
     let cursor = start;
     const append = (next: number) => {
       const fragment = value.slice(cursor, next);
-      if (highlight)
-        nodes.push(
-          ...marketText(fragment, cursor, breadth && cursor === start),
-        );
-      else nodes.push(fragment);
+      if (!highlight) {
+        nodes.push(fragment);
+        return;
+      }
+      let offset = 0;
+      if (localReference) {
+        // Only the caller can resolve IDs against the archived facts of this answer.
+        for (const match of fragment.matchAll(localReferences)) {
+          const link = localReference(match[0]);
+          if (link == null) continue;
+          nodes.push(
+            ...marketText(
+              fragment.slice(offset, match.index),
+              cursor + offset,
+              breadth && cursor + offset === start,
+            ),
+          );
+          nodes.push(<span key={`fact-${cursor + match.index}`}>{link}</span>);
+          offset = match.index + match[0].length;
+        }
+      }
+      nodes.push(
+        ...marketText(
+          fragment.slice(offset),
+          cursor + offset,
+          breadth && cursor + offset === start,
+        ),
+      );
     };
     for (const ref of refs.filter(
       (item) =>

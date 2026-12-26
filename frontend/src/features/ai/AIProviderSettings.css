@@ -61,3 +61,10 @@
 .ai-editor-limits > summary > svg {
   flex: none;
 }
+
+@media (pointer: coarse), (max-width: 860px) {
+  .ai-settings .ai-provider :is(.ai-actions .btn, .ai-delete-key),
+  .modal:has(.ai-editor) .settings-dialog-footer .btn {
+    min-height: 44px;
+  }
+}

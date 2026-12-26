@@ -140,6 +140,7 @@ const openStockFromList = evaluate(openStockExpression, {
   substate: "resistance_watch",
   strategyId: "",
   triggered: false,
+  roundFilters: {},
   topicIds: [],
   topicMatch: "any",
   stockQuery: "",

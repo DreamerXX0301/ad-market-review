@@ -22,6 +22,10 @@ MAX_WINDOW_SECONDS = 120
 MAX_RESPONSE_BYTES = 512 * 1024
 MAX_CAPTURE_BYTES = 8 * 1024 * 1024
 MAX_REQUEST_SECONDS = 5
+_FAILURE_LABELS = {
+    'connect_timeout': '建连超时', 'read_timeout': '读取超时', 'pool_timeout': '等待连接超时',
+    'write_timeout': '发送超时', 'network': '网络异常', 'format': '响应格式异常', 'transport': '传输异常',
+}
 STOCK_CODE = re.compile(r'[0-9]{6}\.(?:SH|SZ|BJ)\Z')
 
 
@@ -151,6 +155,9 @@ def collect_quotes(instrument_ids, *, day, scheduled_at, deadline_at, adapter, g
             denied = (error.status in (401, 403, 429)
                       or str(error.code) in ('2001', '2003', '4001'))
             reason = '来源认证、权限或限流拒绝，停止本轮后续请求' if denied else '来源请求失败，本批报价未知且不补旧值'
+            failure = _FAILURE_LABELS.get(error.failure_kind)
+            if not denied and failure:
+                reason = f'来源请求失败（{failure}），本批报价未知且不补旧值'
             reject(identifiers[offset:] if denied else batch, reason)
             if denied:
                 stopped_reason = reason

@@ -275,6 +275,7 @@ def test_roundtrip_keeps_missing_times_freezes_review_and_never_publishes_daily(
     assert service.execute_capture(job)['snapshot_id'] == result['snapshot_id']
     listed = client.get('/api/v1/market/noon/dates').json()
     assert listed['today'] == DAY and listed['items'][0]['date'] == DAY
+    assert listed['latest_review_date'] == DAY and listed['today_session'] == 'trading'
     for item in payload['sources']:
         if item.get('path'):
             data = (core.raw_dir() / item['path']).read_bytes()

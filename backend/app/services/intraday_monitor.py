@@ -13,12 +13,15 @@ import re
 import time
 
 from fastapi import HTTPException
+from app.services.queue_admission import foreground_pending
+from app.infrastructure import worker_timing
 from app.core import connect, digest, dumps, get_market, new_id, now_ms
 from app.services import task_service as tasks
 from app.services.increment_access import require_business_unlocked
 from app.services.noon_collection import CHINA, finite
 from app.services.noon_service import _configured
 from app.services.search_matching import phonetic_keys
+from app.services.sync_clock import aligned_check_delay
 from app.services.intraday_monitor_capture import collect_quotes
 from app.services.intraday_monitor_rules import (
     CONFIRMATION_TYPES, CONFIRMED_VERSIONS, LEGACY_VERSION as LEGACY_RULES_VERSION, OPPORTUNITY_TYPES, SLOTS, TITLES, TYPES,
@@ -926,9 +929,9 @@ def read_revision():
 def read_view(view='full'):
     from .intraday_monitor_close import close_for_stock, monitor_close_generations, read_monitor_close
 
-    if view not in ('full', 'summary'):
+    if view not in ('full', 'summary', 'observation'):
         raise HTTPException(422, '不支持的盘中监控视图')
-    detailed = view == 'full'
+    detailed = view != 'summary'
     at = now_china()
     day = at.date().isoformat()
     with connect() as connection:
@@ -941,27 +944,37 @@ def read_view(view='full'):
         verified_session = _verified_calendar(_json(connection, CALENDAR_KEY, {}), day)
         latest = connection.execute('''SELECT * FROM intraday_monitor_batch WHERE trade_date=?
             ORDER BY slot_key DESC LIMIT 1''', (day,)).fetchone()
-        states = {row['instrument_id']: dict(row) for row in connection.execute(
-            'SELECT * FROM intraday_monitor_state WHERE trade_date=?', (day,))} if detailed else {}
-        events = _events(connection, day, 100 if detailed else 0)
-        alert_counts = {row[0]: row[1] for row in connection.execute(
-            'SELECT instrument_id,count(*) FROM intraday_monitor_event WHERE trade_date=? GROUP BY instrument_id', (day,))} if detailed else {}
         scheduler = _json(connection, STATUS_KEY, {})
         busy = connection.execute("SELECT job_id,kind FROM job WHERE status='running' LIMIT 1").fetchone()
         version = _view_revision(connection, at, config, head, latest, worker_alive, scheduler, busy)
+        # Keep the roster, settings, scheduler and revision on the service clock.
+        # Only the opt-in observation view reads evidence from the display session.
+        observed = version['default_event_date'] if view == 'observation' else day
+        observation_batch = latest if observed == day else connection.execute(
+            'SELECT * FROM intraday_monitor_batch WHERE trade_date=? ORDER BY slot_key DESC LIMIT 1',
+            (observed,)).fetchone()
+        states = {row['instrument_id']: dict(row) for row in connection.execute(
+            'SELECT * FROM intraday_monitor_state WHERE trade_date=?', (observed,))} if detailed else {}
+        events = _events(connection, observed, 100 if detailed else 0)
+        alert_counts = {row[0]: row[1] for row in connection.execute(
+            'SELECT instrument_id,count(*) FROM intraday_monitor_event WHERE trade_date=? GROUP BY instrument_id', (observed,))} if detailed else {}
         from .recent_limit_reasons import attach_monitor_reasons, retained_basis
-        generations = monitor_close_generations(connection, day, head) if detailed else ()
-        basis = retained_basis(connection, day) if detailed else None
-    closing = read_monitor_close(day, generations, now=at)
+        generations = monitor_close_generations(connection, observed, head) if detailed else ()
+        basis = retained_basis(connection, observed) if detailed else None
+    closing = read_monitor_close(observed, generations, now=at)
     events['items'] = [{**item, 'close': close_for_stock(closing, item['instrument_id'])} for item in events['items']]
     if head and detailed:
         universe = _names(universe, get_market())
     stocks = []
     for row in universe if detailed else []:
         saved = states.get(row['instrument_id'])
-        quote = json.loads(saved['quote_json']) if saved else {}
-        levels = json.loads(saved['levels_json']) if saved else []
-        evaluated = json.loads(saved['state_json']) if saved else {}
+        invalid = None
+        if saved and view == 'observation':
+            invalid = _event_today_quote(saved, observed, int(at.timestamp() * 1000))['today_quote_reason']
+        quote = {'reason': invalid} if invalid else json.loads(saved['quote_json']) if saved else {}
+        # A mismatched saved quote cannot attest to its derived levels or weakness either.
+        levels = json.loads(saved['levels_json']) if saved and not invalid else []
+        evaluated = json.loads(saved['state_json']) if saved and not invalid else {}
         valid = quote.get('valid') is True
         public_levels = [{key: level.get(key) for key in (
             'key', 'kind', 'source_kind', 'source_id', 'revision', 'label', 'lower', 'upper', 'baseline_date', 'price_basis')}
@@ -995,17 +1008,18 @@ def read_view(view='full'):
         allowed = False
         if config['enabled']:
             state = 'blocked'
-    batch = {key: latest[key] for key in ('batch_id', 'trade_date', 'slot_key', 'status', 'started_at_ms',
-             'completed_at_ms', 'requested_count', 'valid_count', 'unknown_count', 'level_unknown_count', 'event_count', 'reason')} if latest else None
+    batch = {key: observation_batch[key] for key in ('batch_id', 'trade_date', 'slot_key', 'status', 'started_at_ms',
+             'completed_at_ms', 'requested_count', 'valid_count', 'unknown_count', 'level_unknown_count', 'event_count', 'reason')} if observation_batch else None
     if detailed:
-        attach_monitor_reasons([*stocks, *events['items']], basis, day)
+        attach_monitor_reasons([*stocks, *events['items']], basis, observed)
     hm = at.strftime('%H:%M')
     return {**version, 'chart_as_of': head['business_date'] if head else None, 'settings': config,
             'server_now_ms': int(at.timestamp() * 1000),
             'in_trading_session': verified_session and ('09:30' <= hm < '11:30' or '13:00' <= hm < '15:00'),
             'status': {'state': state, 'reason': reason, 'worker_alive': worker_alive, 'can_enable': allowed},
             'counts': counts, 'last_batch': batch,
-            **({'stocks': _decorate(stocks, head), 'close_date': day if closing else None}
+            **({'observation_date': observed, 'view': view} if view == 'observation' else {}),
+            **({'stocks': _decorate(stocks, head), 'close_date': observed if closing else None}
                if detailed else {'view': 'summary', 'stocks_deferred': True}),
             'events': {**events, 'items': _decorate(events['items'], head) if detailed else []},
             'retention': {'samples_sessions': storage.SAMPLE_SESSIONS, 'events_sessions': storage.EVENT_SESSIONS},
@@ -1050,7 +1064,7 @@ def local_maintenance(*, at=None, monotonic=None):
     with connect() as connection:
         head = _head(connection)
         config = _config(connection)
-        if not head or connection.execute("SELECT 1 FROM job WHERE status IN ('queued','running') LIMIT 1").fetchone():
+        if not head or foreground_pending(connection):
             return
         require_business_unlocked(connection)
         monitor_calendar = _json(connection, CALENDAR_KEY, {})
@@ -1059,7 +1073,7 @@ def local_maintenance(*, at=None, monotonic=None):
     def guard():
         with connect() as connection:
             if (_head(connection) != head or _config(connection) != config
-                    or connection.execute("SELECT 1 FROM job WHERE status IN ('queued','running') LIMIT 1").fetchone()):
+                    or foreground_pending(connection)):
                 raise ValueError('本地监控摘要准备期间行情、范围或任务状态已变化')
             require_business_unlocked(connection)
     from .intraday_core_plan import finalize_core_plans, prepare_core_candidate_facts
@@ -1130,8 +1144,8 @@ def tick_automatic(*, at=None, monotonic=None):
     clock = time.monotonic() if monotonic is None else monotonic
     if clock < _next_check:
         return None
-    _next_check = clock + 30
     observed = at or now_china()
+    _next_check = clock + aligned_check_delay(observed, 30, SLOTS)
     try:
         local_maintenance(at=observed, monotonic=clock)
     except (OSError, ValueError, HTTPException):
@@ -1151,7 +1165,7 @@ def tick_automatic(*, at=None, monotonic=None):
         return None
     with connect() as connection:
         allowed, reason = _preconditions(connection, observed)
-        if (not allowed or connection.execute("SELECT 1 FROM job WHERE status IN ('queued','running') LIMIT 1").fetchone()
+        if (not allowed or foreground_pending(connection)
                 or connection.execute('SELECT 1 FROM intraday_monitor_batch WHERE trade_date=? AND slot_key=?', (day, slot['key'])).fetchone()):
             if not allowed:
                 _set_status(connection, day, 'blocked', reason)
@@ -1165,7 +1179,7 @@ def tick_automatic(*, at=None, monotonic=None):
             if (_config(connection) != config or _head(connection) != original_head
                     or now_china().astimezone(CHINA).date().isoformat() != day
                     or _json(connection, CALENDAR_KEY, {}) != calendar
-                    or connection.execute("SELECT 1 FROM job WHERE status IN ('queued','running') LIMIT 1").fetchone()):
+                    or foreground_pending(connection)):
                 raise ValueError('核心计划准备期间配置、行情、日历或任务已变化')
             require_business_unlocked(connection)
     if config['legacy_core_plan']:
@@ -1175,7 +1189,7 @@ def tick_automatic(*, at=None, monotonic=None):
         current = now_china()
         if (_config(connection) != config or slot_at(current, creation=True) != slot
                 or not _preconditions(connection, current)[0]
-                or connection.execute("SELECT 1 FROM job WHERE status IN ('queued','running') LIMIT 1").fetchone()):
+                or foreground_pending(connection)):
             return None
         require_business_unlocked(connection)
         if not _verified_calendar(calendar, day):
@@ -1210,23 +1224,58 @@ def tick_automatic(*, at=None, monotonic=None):
             (job_id, key, digest(params), day, dumps(params), digest(params), now_ms()))
         connection.execute('''INSERT INTO intraday_monitor_batch(batch_id,job_id,trade_date,slot_key,config_revision,status,requested_count)
             VALUES(?,?,?,?,?,'queued',?)''', (batch_id, job_id, day, slot['key'], config['revision'], len(universe)))
-        tasks.append_event(connection, job_id, 'queued', '已冻结关注池盘中采样；不修改正式日线与跟踪轮次')
+        tasks.append_event(connection, job_id, 'queued', '已冻结关注池盘中采样；不修改正式日线与跟踪轮次',
+                           details={'scheduled_at_ms': int(slot['scheduled_at'].timestamp() * 1000),
+                                    'checked_at_ms': int(observed.timestamp() * 1000)})
     return job_id
 
 
-def _guard(connection, job, parameters, *, window=True):
-    active = connection.execute('SELECT status,lease_owner FROM job WHERE job_id=?', (job['job_id'],)).fetchone()
-    if not active or active['status'] != 'running' or active['lease_owner'] != job['lease_owner']:
-        raise tasks.TaskCancelled()
-    config = _config(connection)
-    if config != _legacy_config(parameters['config']) or not config['enabled'] or _head(connection) != parameters['head']:
-        raise ValueError('盘中监控设置或已发布行情已变化，本轮停止且不发布旧结果')
+def _verify_scope(connection, config, parameters):
     core_plan = parameters.get('core_plan_version') == CORE_PLAN_VERSION
     universe, _ = _universe(connection, config, day=parameters['date'] if core_plan else None, head=parameters['head'])
     lines = _lines(connection) if config['manual_enabled'] else []
     rules = _auto_rules(connection, universe) if config['automatic_enabled'] else {}
     if _signature(universe, lines, rules, core_plan=core_plan) != parameters['universe_signature']:
         raise ValueError('关注范围或手动画线已变化，本轮停止且不使用旧规则')
+
+
+def _capture_guard(connection, job, parameters):
+    """Reuse only a stable, SQLite-only scope check on this *same* handle.
+
+    No read transaction spans a request. Every external commit (including
+    a heartbeat) invalidates the proof. The write transactions below always
+    recompute the full signature under BEGIN IMMEDIATE.
+    """
+    verified = None
+
+    def version():
+        if connection.in_transaction:
+            raise RuntimeError('取数期间不能持有数据库事务')
+        stamp = connection.execute('PRAGMA data_version').fetchone()
+        return (stamp[0], connection.total_changes) if stamp else None
+
+    def guard():
+        nonlocal verified
+        before = version()
+        _guard(connection, job, parameters, _scope_checked=before is not None and before == verified)
+        if before != version():
+            # A concurrent edit may have landed between the two checks.
+            verified = None
+            _guard(connection, job, parameters)
+        else:
+            verified = before
+    return guard
+
+
+def _guard(connection, job, parameters, *, window=True, _scope_checked=False):
+    active = connection.execute('SELECT status,lease_owner FROM job WHERE job_id=?', (job['job_id'],)).fetchone()
+    if not active or active['status'] != 'running' or active['lease_owner'] != job['lease_owner']:
+        raise tasks.TaskCancelled()
+    config = _config(connection)
+    if config != _legacy_config(parameters['config']) or not config['enabled'] or _head(connection) != parameters['head']:
+        raise ValueError('盘中监控设置或已发布行情已变化，本轮停止且不发布旧结果')
+    if not _scope_checked:
+        _verify_scope(connection, config, parameters)
     require_business_unlocked(connection)
     calendar = _json(connection, CALENDAR_KEY, {})
     if (calendar.get('date') != parameters['date'] or calendar.get('state') != 'ready'
@@ -1322,9 +1371,6 @@ def execute_capture(job):
             tasks.finish(job['job_id'], completed_status, '沿用该批次已提交的结果，不重新采集或重新判断',
                          lease_owner=job['lease_owner'])
             return
-        def guard():
-            with connect() as connection:
-                _guard(connection, job, parameters)
         market = get_market()
         if market.status().get('snapshot_id') != parameters['head']['market_snapshot_id']:
             raise ValueError('盘中监控使用的已发布行情代际不一致')
@@ -1357,16 +1403,21 @@ def execute_capture(job):
         histories = market.history_for_instruments(missing, start=start, end=previous) if missing else {}
         actions = market.actions_for_instruments(symbols)
         histories = annotate_action_coverage(histories, actions)
-        for index, symbol in enumerate(missing):
-            if index % 64 == 0:
-                guard()
-            cached[symbol] = automatic_baseline(symbol, histories.get(symbol, []), previous_day=previous,
-                calendar=calendar, snapshot=parameters['head']['market_snapshot_id'], rule=rules.get(symbol),
-                saved_baseline=official.get(symbol) or earlier.get(symbol),
-                primary_snapshot=parameters['head']['primary_snapshot_id'])
-            cached[symbol]['rules_version'] = rules_version
-            cached[symbol]['configuration_signature'] = digest(rules.get(symbol))
-        guard()
+        with connect() as reader:
+            guard = _capture_guard(reader, job, parameters)
+            for index, symbol in enumerate(missing):
+                if index % 64 == 0:
+                    guard()
+                cached[symbol] = automatic_baseline(symbol, histories.get(symbol, []), previous_day=previous,
+                    calendar=calendar, snapshot=parameters['head']['market_snapshot_id'], rule=rules.get(symbol),
+                    saved_baseline=official.get(symbol) or earlier.get(symbol),
+                    primary_snapshot=parameters['head']['primary_snapshot_id'])
+                cached[symbol]['rules_version'] = rules_version
+                cached[symbol]['configuration_signature'] = digest(rules.get(symbol))
+            guard()
+        manual_by_symbol = {}
+        for line in parameters['lines']:
+            manual_by_symbol.setdefault(line['instrument_id'], []).append(line)
         prepared, level_unknowns, setups = {}, {}, {}
         for stock in universe:
             symbol = stock['instrument_id']
@@ -1374,7 +1425,7 @@ def execute_capture(job):
             levels = list(baseline['levels']) if parameters['config']['automatic_enabled'] else []
             reasons = [baseline['reason']] if parameters['config']['automatic_enabled'] and baseline['reason'] else []
             if parameters['config']['manual_enabled']:
-                selected = [line for line in parameters['lines'] if line['instrument_id'] == symbol]
+                selected = manual_by_symbol.get(symbol, [])
                 manual, unknowns = manual_levels(selected, previous_day=previous,
                                            actions=actions.get(symbol) if isinstance(actions, dict) else None)
                 levels = prefer_manual_levels(levels, manual)
@@ -1397,19 +1448,23 @@ def execute_capture(job):
                         snapshots.update(_baseline_sources(monitoring))
                 for snapshot in snapshots:
                     pin(connection, snapshot, 'manual', 'intraday-monitor:' + batch_id)
+        worker_timing.mark('before_capture')
         saved = storage.recover_prepared(batch_id, day, json.loads(batch['manifest_json']), register_manifest=register_manifest)
         if saved:
             result = storage.load_capture(saved, batch_id, day)
             manifest = saved
         else:
-            result = collect_quotes(symbols, day=day, scheduled_at=datetime.fromisoformat(parameters['scheduled_at']),
-                                    deadline_at=datetime.fromisoformat(parameters['deadline_at']), adapter=client('fuyao'),
-                                    guard=guard, now=now_china)
-            guard()
+            with connect() as reader:
+                guard = _capture_guard(reader, job, parameters)
+                result = collect_quotes(symbols, day=day, scheduled_at=datetime.fromisoformat(parameters['scheduled_at']),
+                                        deadline_at=datetime.fromisoformat(parameters['deadline_at']), adapter=client('fuyao'),
+                                        guard=guard, now=now_china)
+                guard()
             manifest = storage.save_capture(batch_id, day, result, calendar=calendar,
                                             generation=parameters['head']['market_snapshot_id'],
                                             primary_snapshot_id=parameters['head']['primary_snapshot_id'],
                                             register_manifest=register_manifest)
+        worker_timing.mark('quotes_ready')
         evaluations = {}
         valid = 0
         for stock in universe:
@@ -1450,8 +1505,10 @@ def execute_capture(job):
             except Exception as error:
                 logger.warning('核心方向留存证据暂不可读取 %s', type(error).__name__)
         new_events = 0
+        worker_timing.mark('before_save')
         with connect() as connection:
             connection.execute('BEGIN IMMEDIATE')
+            worker_timing.mark('write_locked')
             _guard(connection, job, parameters)
             for symbol in missing:
                 connection.execute('''INSERT INTO intraday_monitor_baseline VALUES(?,?,?,?)
@@ -1494,6 +1551,7 @@ def execute_capture(job):
                     logger.warning('核心计划采样证据未留存，原盘中结果仍保留 %s', type(error).__name__)
                 finally:
                     connection.execute('RELEASE core_plan_evidence')
+        worker_timing.mark('committed')
         tasks.finish(job['job_id'], status, f'盘中采样完成：{valid}/{len(universe)}只报价可用，{new_events}张机会卡', lease_owner=job['lease_owner'])
         try:
             storage.cleanup(calendar, day)

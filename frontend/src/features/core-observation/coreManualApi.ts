@@ -4,7 +4,7 @@ export const manualGroupsPath = `${base}/manual-groups`;
 export const manualSettingsPath = `${base}/manual-settings`;
 export const manualSuggestionsPath = `${base}/manual-suggestions`;
 export const manualDayPath = (
-  resource: "session" | "suggestions",
+  resource: "session" | "suggestions" | "cadence",
   date: string,
   cutoff?: string,
 ) =>
@@ -198,6 +198,10 @@ export type ManualQuote = ManualMember & {
     | null;
 };
 export type ManualItem = ManualQuote & {
+  roster_reading?: Pick<
+    NonNullable<ManualSessionReading["latest"]>,
+    "slot" | "previous_slot" | "step_pct" | "label"
+  > | null;
   hot?: HotEvidence | null;
   session_reading?: ManualSessionReading;
   first_positive_slot?: string | null;
@@ -282,6 +286,8 @@ type ManualLevel = {
   frozen_at_ms?: number;
 };
 export type ManualSlot = {
+  received_at?: string | null;
+  receipt_lag_ms?: number;
   interval_minutes?: 1 | 5;
   compact?: boolean;
   slot: string;
@@ -319,7 +325,36 @@ export type ManualGroupSummary = {
   instrument_ids?: string[];
   coverage?: ManualCoverage | null;
 };
+export type CoreDelivery = {
+  due: number;
+  within_5s: number;
+  late: number;
+  unregistered: number;
+  invalid: number;
+  blocked: number;
+  pending: number;
+  no_receipt_time: number;
+  consecutive_gaps: number;
+  longest_gap: number;
+  last_valid_slot: string | null;
+  last_received_at: string | null;
+  last_reason?: { slot: string; message: string } | null;
+  expected_stocks: number;
+  observed_stocks: number;
+};
+
+export function deliveryWarning(d?: CoreDelivery) {
+  if (!d || d.consecutive_gaps < 2 || !d.last_reason) return "";
+  const mark = d.last_valid_slot
+    ? `最近有效档为 ${d.last_valid_slot}。`
+    : "当日暂无有效报价。";
+  return `全池连续 ${d.consecutive_gaps} 档没有有效报价。${mark}${d.last_reason.slot} · ${d.last_reason.message}`;
+}
+
 export type ManualSession = {
+  roster_only?: boolean;
+  proof?: string | null;
+  delivery?: CoreDelivery;
   hot_scope?: {
     count: number;
     included: number;
@@ -490,7 +525,9 @@ export function latestManualSlot(slots: ManualSlot[] = []) {
     );
 }
 
-export function sessionCadence(slots: ManualSlot[] = []) {
+export function sessionCadence(
+  slots: Pick<ManualSlot, "interval_minutes">[] = [],
+) {
   const intervals = new Set(slots.map((entry) => entry.interval_minutes ?? 5));
   return intervals.size > 1
     ? "分档留样"

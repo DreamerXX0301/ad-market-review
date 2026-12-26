@@ -910,7 +910,7 @@ assert.equal(
   false,
 );
 
-for(const operation of ["auction_snapshot","noon_snapshot","intraday_monitor","intraday_snapshot","core_observation_sample","core_observation_calendar"]){
+for(const operation of ["auction_snapshot","noon_snapshot","intraday_monitor","intraday_snapshot","stock_today","core_observation_sample","core_observation_calendar"]){
  const commands=taskCommands({operation,kind:"source_check"});
  assert.equal(commands.pause,false);
  assert.equal(commands.resume,false);
@@ -924,3 +924,57 @@ for(const operation of ["strategy_batch_tracking","strategy_batch_item","local_s
 }
 assert.equal(taskCommands({kind:"source_check",interactive_stop_allowed:false}).cancel,false);
 assert.equal(taskCommands({kind:"source_check",parameters:{operation:"line_alert_check"}}).retry,true);
+
+for (const [operation, description] of [["stock_notices","个股近期公告"],["company_verification","公司资料核对"]]) {
+  const job={kind:"source_check",parameters:{operation}};
+  assert.equal(dataTaskTitle(job),description);
+  const controls=taskCommands(job);
+  assert.ok(controls.cancel && !controls.retry && !controls.pause && !controls.resume);
+}
+
+assert.equal(dataTaskTitle({kind:"source_check",parameters:{operation:"stock_close_turnover"}}),"重点股收盘换手");
+for (const operation of ["stock_turnover","stock_focus","stock_close_turnover"]) {
+  for (const grant of [{chart_slot:"daily"},{grant:{schedule:"stock-evening-v1"}}]) {
+    const c=taskCommands({kind:"source_check",parameters:{operation,...grant}});
+    assert.equal(c.retry,false);
+    assert.equal(c.pause,true);
+    assert.equal(c.cancel,true);
+    assert.match(c.notice,/个股图表资料/);
+  }
+  assert.equal(taskCommands({kind:"source_check",parameters:{operation}}).retry,true);
+}
+
+{
+  const repair = {
+    kind: "source_check",
+    parameters: { operation: "stock_market_turnover" },
+  };
+  assert.equal(dataTaskTitle(repair), "沪深换手 · 批量补缺");
+  const controls = taskCommands(repair);
+  assert.equal(controls.retry, false);
+  assert.equal(controls.resume, false);
+  assert.equal(controls.pause, true);
+  assert.equal(controls.cancel, true);
+  assert.match(controls.notice, /个股图表资料/);
+}
+
+for (const source of [
+  { scheduled_slot: "20:30" },
+  { scheduled_slot: "fixed" },
+  { scheduled_review: { slot: "21:00" } },
+]) {
+  const actions = taskCommands({
+    kind: "source_check",
+    parameters: { operation: "abnormal_review", ...source },
+  });
+  assert.equal(actions.cancel, true);
+  assert.equal(actions.pause || actions.retry || actions.resume, false);
+  assert.match(actions.notice, /异动与监管页手动核对/);
+}
+assert.equal(
+  taskCommands({
+    kind: "source_check",
+    parameters: { operation: "abnormal_review" },
+  }).retry,
+  true,
+);

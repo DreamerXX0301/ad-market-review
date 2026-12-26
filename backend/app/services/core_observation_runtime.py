@@ -12,6 +12,7 @@ import logging
 from pathlib import Path
 import time
 
+from app.services.queue_admission import foreground_pending
 from app.core import connect, data_dir, digest, dumps, hash_file, now_ms
 from app.services import core_observation as domain
 from app.services import core_observation_worker as preparation
@@ -46,7 +47,7 @@ def _pool_key(connection, day):
 
 
 def _blocked(connection):
-    if connection.execute("SELECT 1 FROM job WHERE status IN ('queued','running') LIMIT 1").fetchone():
+    if foreground_pending(connection):
         return 'worker_busy'
     if lock_record(connection) is not None:
         return 'workbench_locked'

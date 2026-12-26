@@ -4,12 +4,13 @@ import { readFile } from "node:fs/promises";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { build } from "vite";
+import { fileURLToPath } from "node:url";
 
 async function load(file) {
   const result = await build({
     configFile: false,
     logLevel: "silent",
-    build: { write: false, ssr: new URL(file, import.meta.url).pathname },
+    build: { write: false, ssr: fileURLToPath(new URL(file, import.meta.url)) },
   });
   const entry = result.output.find(
     (item) => item.type === "chunk" && item.isEntry,
@@ -24,6 +25,7 @@ async function load(file) {
 }
 
 const {
+  deliveryWarning,
   groupFirstPositive,
   groupSelectionKey,
   latestManualSlot,
@@ -31,6 +33,19 @@ const {
   manualStatus,
   sessionCadence,
 } = await load("./coreManualApi.ts");
+
+test("连续无有效报价才提示，保留最后有效档和实际失败类别", () => {
+  const report = {
+    last_valid_slot: "09:50",
+    last_reason: { slot: "09:52", message: "读取超时" },
+  };
+  assert.equal(deliveryWarning(), "");
+  assert.equal(deliveryWarning({ ...report, consecutive_gaps: 1 }), "");
+  assert.match(
+    deliveryWarning({ ...report, consecutive_gaps: 2 }),
+    /连续 2 档.*09:50.*09:52.*读取超时/,
+  );
+});
 
 test("核心日K使用可收缩的单列网格，图内较宽的工具条继续独立滚动", async () => {
   const readCss = (path) => readFile(new URL(path, import.meta.url), "utf8");

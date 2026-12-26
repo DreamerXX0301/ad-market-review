@@ -1,5 +1,6 @@
 """Restored copies cannot inherit permission to run daily automatic reviews."""
 from copy import deepcopy
+from hashlib import sha256
 import json
 from pathlib import Path
 
@@ -25,6 +26,43 @@ def _bundle_sha(bundle):
     return {path.relative_to(bundle).as_posix(): sha(path) for path in bundle.rglob('*') if path.is_file()}
 
 
+def test_supplier_snapshot_follows_its_receipt_and_corruption_stops_backup(source, tmp_path):
+    payload = b'{"source":"fixture","items":[]}'
+    digest = sha256(payload).hexdigest()
+    name = Path('published/split-close-v1') / (digest + '.json')
+    path = source / name
+    path.parent.mkdir()
+    path.write_bytes(payload + b'\n')
+    unreferenced = path.with_name('ignore.json')
+    unreferenced.write_bytes(b'{}')
+    with connect_sqlite(source / 'business/app.sqlite3') as connection:
+        connection.execute("""INSERT INTO job_event VALUES(
+            'import',1,1,'info','close_supplier_monitor','test',?)""", (json.dumps({'sha256': digest}),))
+    bundle, restored = tmp_path / 'observations-bundle', tmp_path / 'observations-restore'
+    perform_backup(source, bundle)
+    perform_restore(bundle, restored)
+    assert (restored / name).read_bytes() == path.read_bytes()
+    assert not (bundle / name.parent / 'ignore.json').exists()
+    path.write_bytes(b'{}\n')
+    with pytest.raises(ValueError, match='Close observation differs'):
+        perform_backup(source, tmp_path / 'damaged-bundle')
+
+
+def test_restored_copy_cannot_inherit_stock_chart_grants(source, tmp_path):
+    key = 'stock-tape-options-v1'
+    opts = dict(on_open=True, after_close=True, grant_id='local', open_id='first')
+    with connect_sqlite(source / 'business/app.sqlite3') as connection:
+        connection.executescript((ROOT / 'backend/app/migrations/003_platform.sql').read_text())
+        connection.execute('INSERT INTO platform_setting VALUES(?,?,1)', (key, json.dumps(opts)))
+    bundle, restored = tmp_path / 'chart-bundle', tmp_path / 'chart-restore'
+    perform_backup(source, bundle)
+    assert perform_restore(bundle, restored)['stock_chart_preparation_disabled'] is True
+    with connect_sqlite(restored / 'business/app.sqlite3', 'ro') as connection:
+        assert key not in _settings(connection)
+    with connect_sqlite(bundle / 'business/app.sqlite3', 'ro') as connection:
+        assert json.loads(_settings(connection)[key]) == opts
+
+
 def test_restore_turns_off_fresh_install_calendar_without_removing_its_receipt(source, tmp_path):
     receipt = 'official-event-calendar-collection-v1'
     with connect_sqlite(source / 'business/app.sqlite3') as connection:
@@ -42,10 +80,12 @@ def test_restore_turns_off_fresh_install_calendar_without_removing_its_receipt(s
 
 
 @pytest.mark.parametrize('switches', [(True, True), (True, False), (False, True), (False, False)])
-@pytest.mark.parametrize('close_time', ['17:00', '18:00', '18:30', '19:15'])
+@pytest.mark.parametrize('close_time', ['15:30', '17:00', '18:00', '18:30', '19:15'])
 def test_restore_disables_both_automatic_systems_without_rewriting_originals(source, tmp_path, switches, close_time):
     config = {'revision': 7, 'noon': {'enabled': switches[0], 'time': '12:22'},
               'after_close': {'enabled': switches[1], 'time': close_time}}
+    if close_time == '15:30':
+        config['after_close']['plan'] = 'split-close-v1'
     state = {'noon': {'date': '2026-10-19', 'state': 'claiming', 'token': 'synthetic-claim'},
              'after_close': {'date': '2026-10-18', 'state': 'submitted', 'task_id': 'active'}}
     calendar = {'date': '2026-10-19', 'state': 'ready', 'source_sha256': 'a' * 64,
@@ -130,3 +170,19 @@ def test_malformed_config_rejects_restore_without_modifying_bundle(source, tmp_p
         perform_restore(bundle, target)
     assert not target.exists() and _bundle_sha(bundle) == original
     assert not list(tmp_path.glob('.shixu-restore-*'))
+
+
+def test_restored_copy_cannot_automatically_collect_rolling_news(source, tmp_path):
+    key = 'news-rolling-config-v1'
+    with connect_sqlite(source / 'business/app.sqlite3') as connection:
+        connection.executescript((ROOT / 'backend/app/migrations/003_platform.sql').read_text())
+        connection.execute('INSERT INTO platform_setting VALUES(?,?,1)',
+                           (key, json.dumps({'enabled': True, 'revision': 8})))
+    bundle = tmp_path / 'news-bundle'
+    perform_backup(source, bundle)
+    target = tmp_path / 'news-restore'
+    assert perform_restore(bundle, target)['news_rolling_disabled'] is True
+    with connect_sqlite(target / 'business/app.sqlite3', 'ro') as connection:
+        assert json.loads(_settings(connection)[key]) == {'enabled': False, 'revision': 9}
+    with connect_sqlite(bundle / 'business/app.sqlite3', 'ro') as connection:
+        assert json.loads(_settings(connection)[key]) == {'enabled': True, 'revision': 8}

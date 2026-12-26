@@ -27,6 +27,10 @@ def test_monitor_close_projection_validates_price_height_conflicts_and_publish_t
         'board_type': 'sealed', 'board_count': 1, 'published_at': ready.isoformat()}
     assert close_for_stock(closing, B)['board_count'] == 2
     assert close_for_stock(closing, C)['board_type'] == 'broken'
+    without_price = {**closing, 'quotes': {k: v for k, v in closing['quotes'].items() if k != A}}
+    partial = close_board_observations(without_price)
+    assert not partial['pools_complete'] and all(r['instrument_id'] != A for r in partial['items'])
+    assert any(r['instrument_id'] == B for r in partial['items'])
     assert close_for_stock(closing, '000099.SZ') == {'date': DAY, 'price': None, 'change_pct': None,
         'board_type': None, 'board_count': None, 'published_at': ready.isoformat()}
     reference['limitup'][1]['continue_day_cnt'] = 0
@@ -40,6 +44,7 @@ def test_monitor_close_projection_validates_price_height_conflicts_and_publish_t
     assert close_for_stock(closing, A)['change_pct'] is None
     assert close_for_stock(closing, B)['board_type'] == 'sealed'
     assert close_for_stock(closing, B)['board_count'] is None
+    assert not close_board_observations(closing)['pools_complete']
 
 
 def test_missing_dated_pool_preserves_verified_close_and_unknown_board_type(source):
@@ -140,6 +145,7 @@ def test_monitor_routes_bind_exact_archived_close_and_keep_original_intraday_val
     boards = env.client.get(BASE + '/board-observations', params={'date': env.day}).json()
     assert boards['phase'] == 'close' and boards['published_at'] == closed_at
     assert boards['observed_at'] is None
+    assert boards['pools_complete'] is True and boards['reseal_comparable'] is False
     assert boards['items'] == [{'instrument_id': SYMBOL, 'type': 'sealed', 'close': row['close']}]
     assert calls == [(env.day, GENERATION)] * 3
     intraday = env.client.get(BASE + '/board-observations', params={'mode': 'intraday', 'date': env.day}).json()

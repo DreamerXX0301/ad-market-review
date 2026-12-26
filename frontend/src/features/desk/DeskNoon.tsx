@@ -1,11 +1,19 @@
 import RelatedTags from "./RelatedTags";
 import { BriefText } from "../market/IntradayBriefCard";
 /** Noon layout and evidence paths of 07-replay / 21-time. */
-import { useContext, useMemo, useRef, useState, type ReactNode } from "react";
+import { readCloseReturn } from "../market/reviewNavigation";
+import {
+  useContext,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 import { ArrowRight, Gauge, History, RefreshCw } from "lucide-react";
 import { Modal, Loading, ErrorBox } from "../../components/UI";
 import { isCalendarDate } from "../../components/marketDate";
-import { useApi, type Row } from "../../lib/api";
+import { useApi, usePageActive, type Row } from "../../lib/api";
 import { amount, integer, num } from "../../lib/format";
 import IntradayMainline from "../market/IntradayMainline";
 import { noonChartDate, noonLines, noonRows } from "../market/noonPresentation";
@@ -358,6 +366,12 @@ export default function DeskNoon({
   const captured = useMemo(() => noonCapture(samples), [samples]);
   const canCompare = !!noon && !!samples.get("close")?.market_pulse;
   const reviewing = mode === "review";
+  const active = usePageActive();
+  useEffect(() => {
+    if (!active || !readCloseReturn(date) || !canCompare) return;
+    choose("review");
+    setPanel("close");
+  }, [date, active, canCompare]);
   const close =
     reviewing && canCompare ? pulseAt(date, "close", samples) : null;
   const check = useNoonCheck(date, snapshot, !!close, revision);
@@ -651,7 +665,7 @@ export default function DeskNoon({
           </button>
         </div>
       </div>
-      {panel && (
+      {active && panel && (
         <Modal
           key={isExtra ? panel : "noon"}
           title={

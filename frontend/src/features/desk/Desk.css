@@ -248,6 +248,9 @@
   gap: 8px;
   font-size: 12px;
 }
+.desk-layout .desk-actions button.desk-outline {
+  flex: none;
+}
 .desk-layout .desk-actions button.desk-find {
   width: clamp(188px, 18vw, 300px);
   color: var(--muted);
@@ -781,7 +784,7 @@
 .desk-layout .workspace-page {
   min-width: 0;
 }
-@media (max-width: 1260px) {
+@media (max-width: 1320px) {
   .desk-layout .desk-groups button {
     padding: 0 11px;
   }
@@ -868,6 +871,15 @@
   }
   .desk-page-line nav {
     max-width: 100%;
+  }
+}
+@media (min-width: 761px) and (max-width: 805px) {
+  .desk-layout .desk-groups button {
+    padding-inline: 5px;
+  }
+  .desk-layout .desk-actions button:is(.desk-icon, .desk-outline, .desk-find) {
+    width: 32px;
+    padding: 0;
   }
 }
 @media (max-width: 760px) {
@@ -1009,13 +1021,12 @@
     font-size: 14px;
   }
 }
-@media (max-width: 366px) {
+@media (max-width: 425px) {
   :root[data-layout="desk"] {
     --edge: 10px;
-    --inset: 11px;
   }
   .desk-header {
-    gap: 3px;
+    gap: 4px;
   }
   .desk-logo {
     font-size: 13px;
@@ -1025,17 +1036,37 @@
     width: 27px;
   }
   .desk-layout .desk-actions {
-    gap: 1px;
+    gap: 2px;
   }
-  .desk-layout .desk-actions button:is(.desk-find, .desk-icon) {
-    width: 29px;
+  .desk-layout .desk-actions button:is(.desk-icon, .desk-find, .desk-outline) {
+    flex: none;
+    width: 32px;
+    padding: 0;
   }
   .desk-layout .desk-actions .line-alert-notice-badge {
     font-size: 11px;
     padding-inline: 3px;
   }
+}
+@media (max-width: 374px) {
+  .desk-logo {
+    gap: 0;
+    font-size: 0;
+  }
+  .desk-layout .desk-actions button:is(.desk-icon, .desk-find, .desk-outline) {
+    width: 35px;
+  }
+}
+@media (max-width: 366px) {
+  :root[data-layout="desk"] {
+    --inset: 11px;
+  }
   .desk-layout .desk-date .market-date-step {
     width: 27px;
+    transform: none;
+  }
+  .desk-layout .desk-date {
+    padding-bottom: 20px;
   }
   .desk-layout .desk-date .date-picker.is-compact > .date-picker-trigger {
     font-size: 17px;
@@ -1181,12 +1212,6 @@
     width: 26px;
   }
 }
-@media (max-width: 374px) {
-  .desk-time-status {
-    display: none !important;
-  }
-}
-
 /* Keep the task link in document flow. A pinned stack hid the selected
    evidence after scrolling, particularly when several jobs were active. */
 .desk-layout .active-task-banner {

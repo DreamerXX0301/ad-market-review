@@ -21,6 +21,13 @@ export function chartIndicatorAvailability(
   fields: string[],
   period: "D" | "W" | "M",
 ) {
+  if (period === "D" && (bar?.noon_provisional || bar?.intraday_provisional)) {
+    return {
+      missing: fields.filter((field) => !isHiddenIndicatorField(field)),
+      label: "快照",
+      reason: "临时柱不参与正式指标计算",
+    };
+  }
   const missing = fields.filter((field) => {
     const value =
       bar?.[field] ?? (bar?.indicators as RecordValue | undefined)?.[field];

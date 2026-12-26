@@ -342,6 +342,7 @@ export function DataRows<T>({
   classes = "table-pinned",
   topics,
   related,
+  relatedAfter,
   sortBy,
   sortControl,
   sortRelated,
@@ -364,6 +365,7 @@ export function DataRows<T>({
   classes?: string;
   topics?: TopicColumn<T>;
   related?: (row: T) => Child;
+  relatedAfter?: number;
 }) {
   const [page, setPage] = useState(0);
   const [local, setOrder] = useState<TableOrder | undefined>(initialOrder);
@@ -421,7 +423,7 @@ export function DataRows<T>({
   const block = ordered.slice(low, low + size);
   const loadedTopics =
     topics?.loaded ?? (local?.column === -1 ? allTopics.data : null);
-  const at = topics || related ? (topics?.after ?? 0) + 1 : -1;
+  const at = topics || related ? (topics?.after ?? relatedAfter ?? 0) + 1 : -1;
   const insert = (items: Child[], extra: Child) => {
     if (at < 0) return items;
     return [...items.slice(0, at), extra, ...items.slice(at)];

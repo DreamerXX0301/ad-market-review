@@ -9,7 +9,7 @@
 <a href="#开始使用">上手</a> ·
 <a href="docs/Docker部署.md#全新安装">Docker</a> ·
 <a href="docs/README.md">文档</a> ·
-<a href="https://github.com/DreamerXX0301/ad-market-review/releases/tag/v0.2.0">下载 v0.2.0</a>
+<a href="https://github.com/DreamerXX0301/ad-market-review/releases/tag/v0.2.1">下载 v0.2.1</a>
 </p>
 
 </div>
@@ -27,7 +27,26 @@
 
 <a name="近期新增与改进"></a>
 
-## 界面预览
+## 源码版新增功能
+
+> 本分支采用 [schema62](docs/版本升级与回滚.md#schema62)。下列功能已纳入 **v0.2.1**，部分截图保留旧版操作示例。另见[发行版界面](#发行版界面)和 [Docker 安装](#docker-安装)。
+
+[![源码版个股日 K，右侧并排展示筹码测算、报价、事件和公告](docs/images/stock-detail.png)](docs/images/stock-detail.png)
+
+| 想做什么 | 从哪里开始 |
+| --- | --- |
+| 看单股分时和分钟 K | 在个股完整图切换[今日或五日分时与分钟回放](docs/个股分时与筹码.md)。今日分时仅在本次查看期间按分钟刷新，可能延迟。筹码按已核验的日换手和量价估算。 |
+| 用中文起草规则 | 在策略管理点[AI 写策略](docs/策略管理.md#用一句话起草和续改)。默认本地解析，核对差异后再决定是否应用、保存或运行。 |
+| 看主线与弱市抱团 | 从[核心观察](docs/核心观察主线与抱团.md)切换主线追踪和观察名单，按原日档案核对成员、角色与走势。 |
+| 从早到晚核对消息 | [快讯与日历](contracts/market-news-events-v2.md)分开当时已知和事后补收。新装、升级与标准恢复均默认关闭滚动快讯。 |
+| 对照热度与公告 | [个股热榜](docs/盘面使用与数据核验.md#个股热榜怎么看)并排显示三家名次。[同花顺复盘资料](docs/同花顺复盘.md)可在个股、快讯、竞价和龙虎榜等原页面查阅。 |
+| 先看行情，再等补充 | 选择[盘后分批更新](docs/自动午评与盘后复盘.md#盘后分批更新)。15:30 起先查数据，17:00 起核验正式行情，晚间另查异动和公告。 |
+
+[新版界面与操作](docs/界面导览.md#源码版新增功能) · [个股资料来源、额度与留存开销](docs/个股分时数据源与性能评估.md) · [v0.2.1 变更](CHANGELOG.md#v021)
+
+<a name="界面预览"></a>
+
+## 发行版界面
 
 | 盘中观察 | 个股完整 K 线 |
 | --- | --- |
@@ -36,11 +55,11 @@
 
 [行业与概念](docs/images/sectors.png) · [策略编辑](docs/images/strategy-editor.jpg) · [我的自选](docs/images/watchlist.jpg) · [数据覆盖](docs/images/data-coverage.jpg)
 
-图片取自 v0.2.0 界面和 2026 年 12 月的本地行情存档。展示用自选与内置策略在独立环境中创建，安装包不带行情、个人记录或账户凭据。
+顶部总览和本节图片取自 v0.2.0 界面和 2026 年 12 月的本地行情存档。展示用自选与内置策略在独立环境中创建，安装包不带行情、个人记录或账户凭据。
 
 ## 开始使用
 
-**第一次安装**，从 [Docker 全新安装](docs/Docker部署.md#全新安装)开始。已装过的实例先看[升级与回滚](docs/版本升级与回滚.md#schema61)。只浏览公开站点时，可以直接从第 3 步开始，站点不提供数据源和模型管理。
+**第一次安装**，从 [Docker 全新安装](docs/Docker部署.md#全新安装)开始。已有实例先按目标版本查[升级与回滚](docs/版本升级与回滚.md)。只浏览公开站点时，可以直接从第 3 步开始，站点不提供数据源和模型管理。
 
 1. **接入行情**　打开「数据 → 数据源 → 行情数据源」，保存自己的扶摇 Key 并验证所需能力。全市场初始化需要可用的扶摇权限。[各来源能做什么](docs/数据源与权限.md)
 2. **手动初始化**　在「数据中心 → 首次初始化」核对范围，完成后看「数据覆盖」。默认目标近五年，各来源的实际起点、连续性和缺口分别显示。
@@ -69,15 +88,15 @@
 
 > 这一天 14:00 相比 13:30 有哪些新封板？其中哪些到收盘还封住了？请把缺档的股票单独列出来。
 
-助手按问题读取已留存的资料。发送问题和附件会把相应内容交给所选模型服务，验证、提问和联网搜索可能计费。阅读已保存的历史无需重新生成。助手没有下单能力。
+模型设置中可核对[五款 OpenAI 模型与文本费用](contracts/ai-openai-models-v1.md)。助手按问题读取已留存的资料。发送问题和附件会把相应内容交给所选模型服务，验证、提问和联网搜索可能计费。阅读已保存的历史无需重新生成。助手没有下单能力。
 
 [配置与用法](docs/AI研究与复盘使用说明.md) · [资料和费用如何核对](docs/AI对话执行流程.md) · [提问流程图](docs/images/ai-research-flow.png)
 
 ## Docker 安装
 
-[**v0.2.0 发行页**](https://github.com/DreamerXX0301/ad-market-review/releases/tag/v0.2.0)提供 Linux amd64 / arm64 镜像信息和安装附件。使用 [docker-compose.yml](https://github.com/DreamerXX0301/ad-market-review/releases/download/v0.2.0/docker-compose.yml) 和同版 [release-image.json](https://github.com/DreamerXX0301/ad-market-review/releases/download/v0.2.0/release-image.json)，按[完整安装命令](docs/Docker部署.md#全新安装)生成独立主密钥，先验收 API，再启动唯一的 worker。默认入口为 <http://127.0.0.1:8788>。
+[**v0.2.1 发行页**](https://github.com/DreamerXX0301/ad-market-review/releases/tag/v0.2.1)提供 Linux amd64 / arm64 镜像信息和安装附件。使用 [docker-compose.yml](https://github.com/DreamerXX0301/ad-market-review/releases/download/v0.2.1/docker-compose.yml) 和同版 [release-image.json](https://github.com/DreamerXX0301/ad-market-review/releases/download/v0.2.1/release-image.json)，按[完整安装命令](docs/Docker部署.md#全新安装)生成独立主密钥，先验收 API，再启动唯一的 worker。默认入口为 <http://127.0.0.1:8788>。
 
-发行镜像对应 `66a2c6bf`、数据库 **schema61**。早期本地版本 `21557b5` 同为 0.2.0，数据库为 schema60。升级按[完整提交、迁移和镜像摘要](docs/版本升级与回滚.md#schema61)核对，先在独立副本验证。
+发行镜像对应数据库 **schema62**。v0.2.0 镜像为 schema61。已迁移到 schema62 的业务库不能交给旧版镜像打开。早期本地版本 `21557b5` 同为 0.2.0，数据库为 schema60。升级按[完整提交、迁移和镜像摘要](docs/版本升级与回滚.md#schema62)核对，先在独立副本验证。
 
 ## 源码运行与开发
 

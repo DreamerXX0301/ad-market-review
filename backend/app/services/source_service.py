@@ -320,6 +320,23 @@ def _credential_revision(connection, identifier):
     return json.loads(row[0]) if row else 'legacy'
 
 
+def fuyao_limit_day(connection, revision):
+    row = connection.execute("SELECT value_json FROM platform_setting WHERE key='fuyao-daily-limit-v1'").fetchone()
+    limit = json.loads(row[0]) if row else {}
+    return limit.get('date') if isinstance(limit, dict) and limit.get('revision') == revision else None
+
+
+def _record_fuyao_limit(revision, day):
+    # An old client's late response may not disable its replacement.
+    with connect() as connection:
+        connection.execute('BEGIN IMMEDIATE')
+        if _credential_revision(connection, 'fuyao') == revision:
+            connection.execute("""INSERT INTO platform_setting(key,value_json,updated_at_ms)
+                VALUES ('fuyao-daily-limit-v1',?,?) ON CONFLICT(key) DO UPDATE
+                SET value_json=excluded.value_json,updated_at_ms=excluded.updated_at_ms""",
+                (dumps({'date': day, 'revision': revision}), now_ms()))
+
+
 class _AccountProbeClient(ProviderClient):
     """Only this client can make metered probes, never a general job client."""
     def __init__(self, identifier, key, expected_revision):
@@ -352,10 +369,15 @@ def _session(identifier, *, verifying=False, expected_revision=None):
             _require_authorization(connection, identifier, expected_revision)
         revision = _credential_revision(connection, identifier)
         name = _credential_name(identifier, profile)
+        exhausted = fuyao_limit_day(connection, revision) if identifier == 'fuyao' else None
     key = CredentialStore().get(name) if CATALOG[identifier]['requires_key'] else None
     if restricted:
         return _AccountProbeClient(identifier, key, expected_revision), revision
-    return ProviderClient(identifier, key), revision
+    adapter = ProviderClient(identifier, key)
+    if identifier == 'fuyao':
+        adapter.exhausted_on = exhausted
+        adapter.record_daily_limit = lambda day: _record_fuyao_limit(revision, day)
+    return adapter, revision
 
 
 @provider_connection_scope()

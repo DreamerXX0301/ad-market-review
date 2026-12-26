@@ -16,6 +16,7 @@ from statistics import median
 
 from fastapi import HTTPException
 
+from app.services.queue_admission import foreground_pending
 from app.core import connect, digest, dumps, new_id, now_ms
 from app.services import core_observation_manual as manual, core_observation_manual_auction as manual_auction
 from app.services import core_observation as domain
@@ -774,7 +775,7 @@ def creation_authorization(c, context, day):
         raise HTTPException(409, '既有全局竞价计划优先，核心只在其新冻结范围内按容量并入')
     from app.services.sync_progress import require_unlocked
     require_unlocked(c)
-    if c.execute("SELECT 1 FROM job WHERE status IN ('running','queued') LIMIT 1").fetchone():
+    if foreground_pending(c):
         raise HTTPException(409, '唯一worker已有任务，核心竞价不抢占')
     if c.execute('SELECT 1 FROM market_auction_capture WHERE trade_date=?', (day,)).fetchone():
         raise HTTPException(409, '当天已有竞价原任务，核心只读取原范围，不重复取数')
@@ -899,7 +900,7 @@ def tick_automatic(*, manual_mode=False):
                   and config['enabled'] and shared.in_task_window(day, parameters, observed) and run['attempts'] < 3
                   and run['retry_after_at_ms'] <= stamp):
                 from app.services.sync_progress import lock_record
-                if lock_record(c) or c.execute("SELECT 1 FROM job WHERE status IN ('running','queued') LIMIT 1").fetchone(): return None
+                if lock_record(c) or foreground_pending(c): return None
                 c.execute("UPDATE job SET status='queued',phase='queued',error_summary=NULL,finished_at_ms=NULL,lease_owner=NULL,lease_expires_at_ms=NULL WHERE job_id=? AND status='failed'", (job['job_id'],))
                 c.execute("UPDATE core_observation_auction_run SET state='queued',retry_after_at_ms=NULL,updated_at_ms=? WHERE target_date=?", (stamp, day))
                 tasks.append_event(c, job['job_id'], 'core_auction_retry', '仅对原冻结终态未就绪任务作窗口内有界重试')
@@ -912,7 +913,7 @@ def tick_automatic(*, manual_mode=False):
         if not config['enabled'] or global_active or not shared.in_window(day, observed): return None
         if c.execute('SELECT 1 FROM market_auction_capture WHERE trade_date=?', (day,)).fetchone(): return None
         from app.services.sync_progress import lock_record
-        if lock_record(c) or c.execute("SELECT 1 FROM job WHERE status IN ('running','queued') LIMIT 1").fetchone(): return None
+        if lock_record(c) or foreground_pending(c): return None
         context = {'revision': config['revision'], 'core_only': True, 'manual_core': manual_mode}
     from app.services.auction_service import create_capture
     try:

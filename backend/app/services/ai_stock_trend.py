@@ -88,11 +88,14 @@ def project_stock_trend(result, market, status, day, instrument, period, count, 
     if period not in ('D', 'W', 'M') or type(count) is not int or not 5 <= count <= 60:
         raise ValueError('K线仅支持D/W/M，每次5至60根')
     symbol = instrument['instrument_id']
+    index = instrument.get('kind') == 'index'
     snapshot = status['snapshot_id']
     result['date'] = day
     chart = market.chart(symbol, period, day, 'none', indicator_continuity='quotes', ai_projection=True)
     if (chart.get('as_of') != day or chart.get('period') != period or chart.get('snapshot_id') != snapshot
-            or chart.get('instrument', {}).get('instrument_id') != symbol or chart.get('price_basis') != 'none'):
+            or chart.get('instrument', {}).get('instrument_id') != symbol
+            or index and chart.get('instrument', {}).get('kind') != 'index'
+            or chart.get('price_basis') != 'none'):
         raise ValueError('K线日期、证券、周期、价格口径或发布代际不一致')
     reference = market.reference() if reference is None else reference
     if not _permitted(chart) or not _permitted(reference):
@@ -104,8 +107,8 @@ def project_stock_trend(result, market, status, day, instrument, period, count, 
         _gap(result, 'stock_trend', '指定观察日及以前没有可核验K线')
         return
     sessions = [item for item in market.calendar() if rows[0]['date'] <= item <= day][-LIMIT_LOOKBACK:]
-    supplement = load_supplement(snapshot, dates=sessions, fields=SUPPLEMENT_FIELDS)
-    if supplement.get('snapshot_id') not in (None, snapshot):
+    supplement = None if index else load_supplement(snapshot, dates=sessions, fields=SUPPLEMENT_FIELDS)
+    if supplement is not None and supplement.get('snapshot_id') not in (None, snapshot):
         raise ValueError('行情与补充证据的发布代际不一致')
     if not _permitted(supplement):
         _gap(result, 'supplement_permission', '补充材料存在明确禁止外发或AI处理的记录，仅返回原始K线')
@@ -146,8 +149,18 @@ def project_stock_trend(result, market, status, day, instrument, period, count, 
             _gap(result, 'closing_limit_events', '部分交易日的收盘涨跌停来源或报价缺失，不能确认全窗口事件')
         if not any('index_comparison' in item for item in classification['items']):
             _gap(result, 'sector_comparison', '缺少可与所选证券同时核验的成员存档或同来源同日板块指数涨跌幅')
+    if index:
+        # Quoted index levels are points. Do not infer units for index volume
+        # from the equity projection or attach company/limit-up evidence.
+        data.update(kind='index', units={'price':'点','amount':'CNY'},
+                    scope='指数报价，成交额不是净流入。末周或末月可能未完整，不补缺失报价。')
+        volume = data['bar_columns'].index('volume')
+        data['bar_columns'] = tuple(c for c in data['bar_columns'] if c != 'volume')
+        for row in data['bars']:
+            row.pop(volume)
     result['source'] = ['current_instance_published_market']
     result['summary'].update(instrument_id=symbol, period=period, price_basis='none')
-    result['evidence'].append({'evidence_id': 'stock_trend', 'source': 'current_instance_published_market',
-                               'kind': 'stock_trend', 'title': '个股K线、量价和已核验附加资料',
+    kind = 'index_trend' if index else 'stock_trend'
+    result['evidence'].append({'evidence_id': kind, 'source': 'current_instance_published_market',
+                               'kind': kind, 'title': '所选指数K线、点位与成交额' if index else '个股K线、量价和已核验附加资料',
                                'dates': {'observation_date': day}, 'data': data})

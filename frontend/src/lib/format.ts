@@ -283,6 +283,7 @@ export const statusText: Record<string, string> = {
   correction: "更正",
   satisfied: "满足",
   unsatisfied: "未满足",
+  not_satisfied: "未满足",
   not_applicable: "不适用",
   policy_review_pending: "政策待核对",
 };

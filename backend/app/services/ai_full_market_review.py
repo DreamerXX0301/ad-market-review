@@ -21,6 +21,9 @@ PROMPT = (
     '结合数值和代表股解释盘中转折、主要矛盾及支持和限制该判断的证据。'
     '用户要完整复盘时按下列结构，明确单项追问时只展开所问部分。\n'
     '1. 市场定性：给出当日结论，再用指数涨跌、成交额及与前一交易日的对照、市场广度举证，注明统计范围。\n'
+    '总额和较前日差额分别引用对应编号。指数成分可能重叠，各指数成交额只并列，不相加或假定互斥。'
+    '来源标注的监控期与官方监管期限分列，次日条件不写成已经发生的行情。\n'
+    '若列出监控期，同一句写明证券名称、来源原标签和起止日，格式为“名称：原标签，监控期YYYY-MM-DD至YYYY-MM-DD（供应商口径，非官方监管期限）”。\n'
     '2. 日内演变：串联竞价、八个盘中观察档、午评和正式收盘。按时间顺序覆盖有记录的档位，指出关键转折和缺档。\n'
     '3. 情绪与接力：区分广度温度、样本涨幅中位数和昨日涨停队列。量化可比样本、涨跌分化、晋级和未晋级。\n'
     '4. 炸板与封板：对照封住、炸板、触板分母及同口径变化。分析炸板集中方向、代表股及回落，区分今日炸板、昨日炸板反馈和昨日涨停未晋级；'
@@ -119,7 +122,8 @@ def _phase(phase, raw, availability):
                                      for key, event in (value.get('events') or {}).items()},
                              directions=_directions(value, 1))
         elif kind == 'closing_pools_brief':
-            projected.update(height=value.get('height'), pools={key: _pick(pool, 'state', 'count')
+            projected.update(height=value.get('height'), breadth=value.get('breadth'), turnover=value.get('turnover'),
+                             pools={key: _pick(pool, 'state', 'count')
                              for key, pool in (value.get('pools') or {}).items()})
         else:
             projected.update(afternoon=value.get('afternoon'), amount=_pick(value.get('amount'), 'state', 'delta'),
@@ -178,7 +182,8 @@ def _overview(raw):
             value = row['data']
             data[row['kind']] = {**_pick(value, 'state', 'state_label', 'amount', 'amount_change',
                                          'amount_change_pct', 'amount_previous_date', 'sample_count',
-                                         'observed_count', 'unknown_count', 'coverage_pct'),
+                                         'observed_count', 'unknown_count', 'coverage_pct',
+                                         'up_count', 'down_count', 'flat_count'),
                                  'metrics': relevant, **_evidence_ref(row)}
     return data
 

@@ -13,11 +13,23 @@ const code = ts.transpileModule(
     },
   },
 ).outputText;
-const { intradayChartSelection } = await import(
+const { intradayChartSelection, sameDayReviewClose } = await import(
   "data:text/javascript;base64," + Buffer.from(code).toString("base64")
 );
 const day = "2026-11-05",
   previous = "2026-11-04";
+const official = { date:day, slot:"close", snapshot_id:"market-abc", observed_at:day+"T15:00:00+08:00", available_at:day+"T17:00:32+08:00" };
+const citation = { date:day, slot:"1430", snapshot_id:"intraday_abc", observed_at:day+"T14:30:29+08:00", available_at:day+"T14:30:30+08:00" };
+assert.equal(sameDayReviewClose(citation, official), official);
+for (const bad of [
+  {date:previous}, {slot:"noon"}, {slot:"close"}, {slot:"auction"},
+  {snapshot_id:"noon_abc"}, {snapshot_id:"market-abc"}, {available_at:null},
+  {observed_at:day+"T14:30:33+08:00"}, {available_at:day+"T18:00:00+08:00"},
+]) assert.equal(sameDayReviewClose({...citation, ...bad}, official), null);
+for (const bad of [{slot:"1430"},{date:previous},{snapshot_id:"intraday_abc"},{snapshot_id:""},{available_at:null}])
+  assert.equal(sameDayReviewClose(citation, {...official, ...bad}), null);
+assert.equal(sameDayReviewClose(citation), null);
+assert.equal(sameDayReviewClose({...citation,slot:"noon",snapshot_id:"noon_abc"}, official), official);
 for (const slot of ["auction", "open_30m", "noon", "afternoon_30m", "close"]) {
   assert.deepEqual(
     intradayChartSelection(day, [previous, day], previous, {

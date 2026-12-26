@@ -3,7 +3,7 @@ import fs from "node:fs/promises";
 import ts from "typescript";
 import { build } from "vite";
 import { createRequire } from "node:module";
-import { pathToFileURL } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 
@@ -39,7 +39,7 @@ assert.equal(JSON.stringify(rows),original,"display filtering never changes froz
 assert.equal(boardLabel("unknown"),"板别待核验");
 assert.deepEqual(NOON_BOARD_OPTIONS.map(item=>item.value),["all","main","chinext","star","beijing"]);
 const require = createRequire(import.meta.url);
-const result = await build({configFile:false,root:new URL("../../../",import.meta.url).pathname,logLevel:"silent",build:{write:false,ssr:new URL("./NoonBoardFilter.tsx",import.meta.url).pathname,minify:false}});
+const result = await build({configFile:false,root:fileURLToPath(new URL("../../../",import.meta.url)),logLevel:"silent",build:{write:false,ssr:fileURLToPath(new URL("./NoonBoardFilter.tsx",import.meta.url)),minify:false}});
 const entry=result.output.find(item=>item.type==="chunk"&&item.isEntry);
 const code=entry.code.replace(/from "([^".][^"]*)"/g,(_,id)=>`from ${JSON.stringify(pathToFileURL(require.resolve(id)).href)}`);
 const {default:Filter,NoonBoardTag}=await import("data:text/javascript;base64,"+Buffer.from(code).toString("base64"));

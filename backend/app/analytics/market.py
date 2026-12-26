@@ -20,6 +20,28 @@ MEMBERS = {'AI':('885728.TI','人工智能'), 'bank':('881155.TI','银行'), 'se
 ALGORITHM = INDICATOR_VERSION
 
 
+def _condition_records(frame):
+    """Match pandas record boxing for the compact daily reader's native types."""
+    import numpy as np
+    import pandas as pd
+    import pyarrow as pa
+    columns = tuple(frame.columns)
+    values = []
+    for name, dtype in frame.dtypes.items():
+        if isinstance(dtype, pd.ArrowDtype) and (
+            pa.types.is_string(dtype.pyarrow_dtype) or pa.types.is_boolean(dtype.pyarrow_dtype)
+        ):
+            # Arrow text and booleans use None for nulls in to_dict('records').
+            values.append(frame[name].to_numpy(dtype=object, na_value=None))
+        elif isinstance(dtype, np.dtype) and dtype.kind in 'biuf' and dtype.itemsize <= 8:
+            # Float NaNs stay floats. In particular, do not turn a nullable
+            # volume or turnover into a zero or nullable boolean.
+            values.append(frame[name].tolist())
+        else:
+            return frame.to_dict('records')
+    return (dict(zip(columns, row)) for row in zip(*values))
+
+
 def period_chart_bars(daily_rows, calendar, as_of, period, continuity):
     """Shared price and display recurrence, before optional tools or payload slicing."""
     from .chart_indicators import display_indicators
@@ -542,6 +564,48 @@ class MarketData:
             except BaseException:
                 self._close_daily_reader();raise
 
+    def stock_closes_for_turnover(self, symbols, days):
+        """A close and its preceding session, including the verified action flags used by bars()."""
+        if not 0 < len(days) <= 2 or not 0 < len(symbols) <= 100:
+            raise ValueError('个股收盘核对范围异常')
+        with self._lock:
+            head = self._load()
+            if not head:
+                return {}
+            frame = self._read_daily_frame(head, as_of=days[-1], since=days[0])
+            result = {symbol: [] for symbol in symbols}
+            for row in frame[frame.instrument_id.isin(symbols)].to_dict('records'):
+                result[row['instrument_id']].append(row)
+            return result
+
+    def stock_turnover_sessions(self, sessions):
+        """Only the exact dates and preceding sessions frozen by a market repair."""
+        if not 1 <= len(sessions) <= 20 or sessions != sorted(set(sessions)):
+            raise ValueError('沪深换手核对范围异常')
+        with self._lock:
+            head = self._load()
+            if not head or not set(sessions).issubset(self.calendar()):
+                raise ValueError('换手核验日期未发布')
+            frames = []
+            for day in sessions:
+                frame = self._read_daily_frame(head, as_of=day, since=day)
+                required = ['instrument_id', 'date', 'open', 'high', 'low', 'close',
+                            'volume', 'amount', 'price_basis', 'corporate_action',
+                            'corporate_action_coverage_known']
+                frames.extend(frame.loc[frame.instrument_id.str.endswith(('.SH', '.SZ')), required]
+                              .to_dict('records'))
+            return frames
+
+    def stock_daily_for_turnover(self, day):
+        """One unadjusted day for the independent whole-market rate check."""
+        with self._lock:
+            head = self._load()
+            if not head or day not in self.calendar():
+                raise ValueError('换手核验日期未发布')
+            frame = self._read_daily_frame(head, as_of=day, since=day)
+            return frame[['instrument_id', 'date', 'open', 'high', 'low', 'close',
+                          'volume', 'amount', 'price_basis']]
+
     def _daily_frame(self):
         with self._lock:
             head = self._load()
@@ -720,13 +784,17 @@ class MarketData:
         with self._lock:
             frame=self._daily_frame();result={symbol:[] for symbol in symbols}
             if frame is None:return result
-            for symbol in symbols:
-                bounds=self._symbol_ranges.get(symbol)
-                if not bounds:continue
-                selected=frame.iloc[bounds[0]:bounds[1]]
-                if start:selected=selected.loc[selected.date>=start]
-                if end:selected=selected.loc[selected.date<=end]
-                result[symbol]=selected.to_dict('records')
+            ranges=[self._symbol_ranges[symbol] for symbol in symbols if symbol in self._symbol_ranges]
+            if not ranges:return result
+            if all(left[1]==right[0] for left,right in zip(ranges,ranges[1:])):
+                selected=frame.iloc[ranges[0][0]:ranges[-1][1]]
+            else:
+                import numpy as np
+                selected=frame.take(np.concatenate([np.arange(left,right) for left,right in ranges]))
+            if start:selected=selected.loc[selected.date>=start]
+            if end:selected=selected.loc[selected.date<=end]
+            for row in _condition_records(selected):
+                result[row['instrument_id']].append(row)
             return result
 
     def closing_prices_for_instruments(self, instrument_ids, start=None, end=None):
@@ -932,7 +1000,14 @@ class MarketData:
                 return {'snapshot_id': snapshot, 'days': {}}
             calendar = set(self.calendar())
             requested = [day for day in requested if day in calendar]
-            frame = self._daily_frame()
+            if not requested:
+                return {'snapshot_id': snapshot, 'days': {}}
+            # A cached overview opens without the generation-wide frame. Do
+            # not materialize it just to rank the seven observed sessions.
+            if getattr(self, '_fixed_snapshot', None) and self._frame is None:
+                frame = self._read_daily_frame(head, as_of=max(requested), since=min(requested))
+            else:
+                frame = self._daily_frame()
             if frame is None:
                 return {'snapshot_id': snapshot, 'days': {}}
             selected = frame.loc[frame.date.isin(requested), ['instrument_id', 'date', 'amount']]
@@ -940,30 +1015,48 @@ class MarketData:
                      for day, group in selected.groupby('date', sort=False)}
             return {'snapshot_id': snapshot, 'days': found}
 
-    def panel(self, as_of=None):
+    @staticmethod
+    def _limit_pool(meta, day):
+        if day == meta.get('pool_trade_date'):
+            rows = meta.get('limitup', [])
+            coverage = meta.get('pool_coverage', {})
+        else:
+            history = meta.get('pool_history', {}).get(day, {})
+            rows = history.get('limitup', [])
+            coverage = history.get('coverage', {})
+        return ({row['thscode']: row for row in rows if row.get('thscode')},
+                coverage.get('limitup', {}).get('complete', False))
+
+    def _panel_quotes(self, day):
+        """One strict dated quote and indicator row per security, before labels."""
+        from .panel_inputs import PanelInputs
+        frame = self._daily_frame()
+        if self._panel_inputs is None:
+            self._panel_inputs = PanelInputs(frame, self.calendar())
+        indicators = self._panel_inputs.latest(day)
+        latest = frame.loc[frame.date == day].to_dict('records')
+        return [{**row, **indicators[row['instrument_id']]} for row in latest]
+
+    def panel(self, as_of=None, *, display_cache=None):
         head = self._load()
         if not head:return []
         as_of = as_of or head['data_end']
         if as_of not in self.calendar():raise ValueError('该日期不是已留存完成的交易日')
         with self._lock:
-            if as_of in self._panels:return [dict(r) for r in self._panels[as_of]]
-            meta = self._reference(); calendar = self.calendar()
-            from .panel_inputs import PanelInputs
-            frame = self._daily_frame()
-            if self._panel_inputs is None:self._panel_inputs=PanelInputs(frame,calendar)
-            indicators=self._panel_inputs.latest(as_of)
-            latest=frame.loc[frame.date==as_of].to_dict('records')
-            history_day=meta.get('pool_history',{}).get(as_of,{})
-            pool_rows=meta.get('limitup',[]) if as_of==meta.get('pool_trade_date') else history_day.get('limitup',[])
-            pool = {r['thscode']:r for r in pool_rows if r.get('thscode')}
-            complete=(meta.get('pool_coverage',{}).get('limitup',{}) if as_of==meta.get('pool_trade_date') else history_day.get('coverage',{}).get('limitup',{})).get('complete',False)
+            # A display projection must never populate the strict, uncached
+            # input path for a strategy, review or backtest.
+            key = as_of if display_cache is None else (as_of, display_cache.key)
+            if key in self._panels:return [dict(r) for r in self._panels[key]]
+            meta = self._reference()
+            latest = (self._panel_quotes(as_of) if display_cache is None else
+                      display_cache.read(lambda: self._panel_quotes(as_of)))
+            pool, complete = self._limit_pool(meta, as_of)
             topic_map = defaultdict(list)
             if as_of==head['data_end']:
                 for t in meta.get('topics',[]):
                     for symbol in t['instrument_ids']:topic_map[symbol].append({'topic_id':t['topic_id'],'name':t['name']})
             result=[]
-            for source in latest:
-                bar={**source,**indicators[source['instrument_id']]}
+            for bar in latest:
                 symbol=bar['instrument_id']
                 inst = meta.get('master',{}).get(symbol,{})
                 up = pool.get(symbol)
@@ -971,7 +1064,7 @@ class MarketData:
                 from app.domain.universe import identity_flags
                 bar.update(identity_flags(inst,as_of))
                 result.append(bar)
-            self._panels[as_of]=result
+            self._panels[key]=result
             while len(self._panels)>4:self._panels.pop(next(iter(self._panels)))
             return [dict(r) for r in result]
 
@@ -1120,28 +1213,88 @@ class MarketData:
         grouped=sample.groupby('date',sort=True).agg(amount=('amount','sum'),invalid_amount=('invalid_amount','sum'),observed=('amount','size'))
         return [{'date':day,'amount':float(row['amount']) if row['invalid_amount']==0 else None,'observed':int(row['observed']),'invalid_amount':int(row['invalid_amount']),'scope':'沪深京已留存A股股票成交额','source':'fuyao','quality':'partial'} for day,row in grouped.iterrows()]
 
+    def _adjacent_quotes(self, day):
+        """Shared strict daily changes. Caller holds the generation lock."""
+        from .panel_inputs import PanelInputs
+        head = self._load()
+        calendar = self.calendar()
+        if not head or day not in calendar:
+            raise ValueError('交易日行情未发布')
+        end = calendar.index(day)
+        dates = calendar[max(0, end - 1):end + 1]
+        frame = self._read_daily_frame(head, as_of=day, since=dates[0])
+        if frame.empty:
+            return frame, dates, None, None
+        if frame.duplicated(['instrument_id', 'date']).any():
+            raise ValueError('同一证券存在重复报价，无法核对市场样本')
+        inputs = PanelInputs(frame, dates)
+        changes = inputs.latest(day, requested_fields={'change_pct'}, arrays=True)['change_pct']
+        return frame, dates, inputs.symbol_index, changes
+
+    def popularity_quotes(self, symbols, day):
+        """One bounded aligned read: five market sessions plus the strict previous close."""
+        from .panel_inputs import PanelInputs
+        from math import isfinite
+        if not symbols or len(symbols) > 256:
+            raise ValueError('热榜证券范围无效')
+        with self._lock:
+            calendar = self.calendar()
+            end = calendar.index(day) + 1
+            dates = calendar[max(0, end - 6):end]
+            frame = self._read_daily_frame(self._load(), as_of=day, since=dates[0])
+            selected = frame.loc[frame.instrument_id.isin(symbols)]
+            if selected.empty:
+                return {}
+            if selected.duplicated(['instrument_id', 'date']).any():
+                raise ValueError('热榜证券存在重复报价')
+            inputs = PanelInputs(selected, dates)
+            changes = {d: inputs.latest(d, requested_fields={'change_pct'}, arrays=True)['change_pct']
+                       for d in dates[-5:]}
+            result = {}
+            for row in selected[['date', 'instrument_id', 'close', 'high', 'volume']].itertuples(index=False):
+                if row.date not in changes or not isfinite(row.close) or row.close <= 0:
+                    continue
+                pct = float(changes[row.date][inputs.symbol_index[row.instrument_id]])
+                result[row.date, row.instrument_id] = {
+                    'close': float(row.close), 'change_pct': pct if isfinite(pct) else None,
+                    'traded': isfinite(row.volume) and row.volume > 0,
+                    'high': float(row.high) if isfinite(row.high) and row.high >= row.close else None,
+                }
+            return result
+
+    def sector_quotes(self, day):
+        """Dated sector and member quotes, without unrelated multi-year indicators."""
+        from math import isfinite
+        with self._lock:
+            frame, _, positions, changes = self._adjacent_quotes(day)
+            if frame.empty:
+                return []
+            reference = self._reference()
+            master = reference.get('master', {})
+            pool, complete = self._limit_pool(reference, day)
+            rows = frame.loc[frame.date == day].to_dict('records')
+            for row in rows:
+                symbol = row['instrument_id']
+                change = float(changes[positions[symbol]])
+                up = pool.get(symbol)
+                row.update(name=master.get(symbol, {}).get('name', symbol),
+                           change_pct=change if isfinite(change) else None,
+                           price_continuity=isfinite(change),
+                           limit_up=True if up else False if complete else None)
+            return rows
+
     def session_quotes(self, day, *, event_flags=False, explain_changes=False):
         """Only adjacent sessions are needed for a strict daily price change.
 
         Use the ordinary evidence joins, corporate-action reset and symbol
         order. Never seed the whole-market indicator cache with a short frame.
         """
-        from .panel_inputs import PanelInputs
         from math import isfinite
         with self._lock:
-            head = self._load()
-            calendar = self.calendar()
-            if not head or day not in calendar:
-                raise ValueError('交易日行情未发布')
-            end = calendar.index(day)
-            dates = calendar[max(0, end - 1):end + 1]
-            frame = self._read_daily_frame(head, as_of=day, since=dates[0])
+            frame, dates, positions, changes = self._adjacent_quotes(day)
             if frame.empty:
                 return [], []
-            if frame.duplicated(['instrument_id', 'date']).any():
-                raise ValueError('同一证券存在重复报价，无法核对市场样本')
-            inputs = PanelInputs(frame, dates)
-            changes = inputs.latest(day, requested_fields={'change_pct'}, arrays=True)['change_pct']
+            end = len(dates) - 1
             master = self._reference().get('master', {})
             columns = ['instrument_id', 'date', 'close', 'amount']
             if event_flags:
@@ -1153,7 +1306,7 @@ class MarketData:
                 actions = set(frame.loc[(frame.date == day) & frame.corporate_action.eq(True), 'instrument_id'])
             for row in rows:
                 symbol = row['instrument_id']
-                change = float(changes[inputs.symbol_index[symbol]])
+                change = float(changes[positions[symbol]])
                 row.update(name=master.get(symbol, {}).get('name', symbol), code=symbol[:6],
                            change_pct=change if isfinite(change) else None)
                 if explain_changes and not isfinite(change):
@@ -1163,6 +1316,19 @@ class MarketData:
                                             'calendar_start' if not end else
                                             'no_previous' if symbol not in previous else 'not_comparable')
             return rows, self._turnover_totals(frame, master)
+
+    def session_turnover(self, day):
+        """Same universe and price units as turnover_history for an adjacent comparison."""
+        with self._lock:
+            head = self._load()
+            calendar = self.calendar()
+            if not head or day not in calendar:
+                raise ValueError('交易日行情未发布')
+            start = calendar[max(0, calendar.index(day) - 1)]
+            if self._turnover is not None:
+                return [dict(row) for row in self._turnover if start <= row['date'] <= day]
+            frame = self._read_daily_frame(head, as_of=day, since=start)
+            return self._turnover_totals(frame, self._reference().get('master', {}))
 
     def turnover_history(self,as_of=None):
         """CNY turnover of retained A-share stocks on all three exchanges.

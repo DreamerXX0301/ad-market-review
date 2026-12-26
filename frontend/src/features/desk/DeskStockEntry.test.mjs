@@ -136,6 +136,22 @@ test("两侧代表股按所选档，负反馈按事件档，股名继续查所�
   assert.deepEqual(entries(proof), ["K 线 · 样本乙 · 2026-04-10 14:00"]);
 });
 
+test("收盘观察位、判断依据与轮次的同日盘中证据分开收盘和原档，跨日不借收盘", () => {
+  const primary = { ...position, roles: [first], core_risks: [{...second, at: early, cause: "走弱"}] };
+  const proof = render(desk.Proof, {
+    point: late, data: { date: day, point: late, focus: { primary } },
+    frame: { slotOptions: [], topic: noop }, inspect: noop,
+  });
+  const column = render(desk.CycleColumn, { side:"primary", row:primary, point:late, inspect:noop, topic:noop, onHeight:noop });
+  for (const html of [column, proof]) {
+    assert.match(html, /收盘 K 线 · 样本乙 · 2026-04-10 收盘.*14:00 回放 · 样本乙 · 2026-04-10 14:00/);
+  }
+  const list = render(desk.People, { d: { point:late, evidence_point:late, members:[first,second], member_total:2,
+    member_count:2,member_limit:10, round:{ started_at:old, last_evidence:late } }, settings:desk.roundDefaults, links:false, update:noop });
+  assert.match(list, /收盘 K 线 · 样本乙 · 2026-04-10 收盘.*午评 回放 · 样本乙 · 2026-04-10 午评/);
+  assert.doesNotMatch(list, /收盘 K 线 · 样本甲/);
+});
+
 test("判断依据的跨日记录保留日期，缺历史时只保留股名核对", () => {
   const primary = {
     ...position,

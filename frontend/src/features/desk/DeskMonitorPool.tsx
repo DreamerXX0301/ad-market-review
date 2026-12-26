@@ -209,6 +209,7 @@ function RosterStatus({ model: m }: Props) {
       <div className="mon-roster-facts">
         <span>
           <b>
+            {m.stockDay < m.day && "当前 · "}
             {offline
               ? "采集进程离线"
               : status?.state === "disabled"
@@ -533,7 +534,12 @@ export function MonitorRoster({ model: m }: Props) {
           title="监控范围"
           side={
             <>
-              <span className="tag">{m.stockDay || "服务日期待读取"}</span>
+              <span
+                className={"mon-day" + (m.stockDay < m.day ? " archive" : "")}
+              >
+                {m.stockDay && m.stockDay < m.day && "回看 "}
+                {m.stockDay || "观察日期待读取"}
+              </span>
               {m.stocksReady && (
                 <span className="sub">
                   全池去重 {integer(counts?.stocks)} 只
@@ -667,161 +673,340 @@ export function MonitorRoster({ model: m }: Props) {
 }
 
 export function MonitorBoardView({ model: m }: Props) {
-  const board = m.boardSnapshot,
-    rows = m.visibleBoardObservations;
-  const types = monitorTypeOptions(
-    "board",
-    m.matchingBoardObservations.map((r) => r.board_observation_type),
-  ).filter((t) => t.key !== "unknown");
+  const [expanded, setExpanded] = useState(false);
+  const board = !m.boards.error ? m.boardSnapshot : null;
+  const { filters: f } = m;
+  const filtered = !!(
+    m.query ||
+    m.poolOrigin !== "all" ||
+    f.topicId ||
+    f.topicQuery ||
+    f.min ||
+    f.max ||
+    f.unknown !== "range"
+  );
+  const rows = m.visibleBoardObservations;
+  const all = m.matchingBoardObservations.length;
+  const closing = m.closingBoards;
   const available = !!(
     board &&
     (board.observed_at || board.snapshot_id || board.items?.length)
   );
+  const types = monitorTypeOptions(
+    "board",
+    m.matchingBoardObservations.map((r) => r.board_observation_type),
+  ).filter((t) => t.key !== "unknown" && !(closing && t.key === "resealed"));
+  const stamp = closing ? board?.published_at : board?.observed_at;
+  const time =
+    stamp && Number.isFinite(Date.parse(stamp))
+      ? timeAt(Date.parse(stamp))
+      : "";
+  const sampled = rows.some(
+    (row) => row.latest_price != null || row.change_pct != null,
+  );
+  const closed = rows.some(
+    (row) =>
+      row.close?.date === m.stockDay &&
+      (row.close?.price != null || row.close?.change_pct != null),
+  );
+  const showWeakness = rows.some((row) => row.intraday_weakness?.label);
+  const complete = board?.pools_complete === true;
+  const basis = m.stockDay;
+  const archived = !!basis && basis < m.day;
+  const selectMode = (mode: string) => {
+    m.setBoardMode(mode);
+    m.setBoardObservation("all");
+  };
+  const reading = (label: string, value: ReactNode) => (
+    <>
+      <small className="mon-board-key">{label}</small>
+      {value ?? "—"}
+    </>
+  );
+  const openEvents = () => {
+    m.resetFilters();
+    m.selectEventDate(archived ? basis : "");
+  };
   return (
-    <section className="card pad stack">
-      <div className="spread wrap">
-        <h2>板况观察</h2>
-        <Field
-          label="展示优先级"
-          short
-          value={m.boardMode}
-          change={(v) => {
-            m.setBoardMode(v);
-            m.setBoardObservation("all");
-          }}
-          items={[
-            ["auto", "正式收盘优先"],
-            ["intraday", "盘中采样优先"],
-          ]}
-        />
-      </div>
-      <MonitorTools model={m} />
-      <div className="mon-boards">
-        {[
-          ...types,
-          { key: "unknown", label: "待核", tone: "neutral", count: 0 },
-        ].map((t) => (
-          <button
-            key={t.key}
-            type="button"
-            className={
-              "report-chunk" + (t.key === m.boardObservation ? " active" : "")
-            }
-            disabled={t.key === "unknown" || !available}
-            aria-pressed={m.boardObservation === t.key}
-            onClick={() =>
-              m.setBoardObservation(
-                m.boardObservation === t.key ? "all" : t.key,
-              )
-            }
-          >
-            <small>{t.label}</small>
-            <strong
-              className={
-                t.tone === "up"
-                  ? "up"
-                  : t.tone === "down"
-                    ? "dn"
-                    : t.tone === "warn"
-                      ? "mon-warn"
-                      : ""
-              }
-            >
-              {available && t.key !== "unknown" ? integer(t.count) : "—"}
-            </strong>
-          </button>
-        ))}
-      </div>
-      {m.boards.error ? (
-        <ErrorBox message={m.boards.error} retry={m.boards.reload} />
-      ) : m.boards.loading && !board ? (
-        <Loading />
-      ) : board ? (
-        <>
-          <div className="ui-links">
-            {m.day} · {board.source_label} ·{" "}
-            {board.published_at || board.observed_at || "时间待核验"}
+    <section className="card mon-board-panel" data-filters-open={expanded}>
+      <div className="mon-board-top">
+        <div className="mon-board-header">
+          <div className="elastic">
+            <h2>板况观察</h2>
+            {basis && (
+              <span className={"mon-day" + (archived ? " archive" : "")}>
+                {archived ? "回看 " : ""}
+                {basis}
+              </span>
+            )}
+            {available && (
+              <span className="sub">
+                {board.source_label}
+                {time && " · " + time}
+              </span>
+            )}
           </div>
-          <Note>
-            {board.notice}{" "}
-            仅计算当前监控名单中已有证据的条目，待核数量不从名单总数倒推。盘中走弱与收盘价区分别复核。
-          </Note>
-          {available && (
-            <DataRows
-              key={m.boardObservation}
-              caption="监控名单板况"
-              sortRelated={(r) => monitorTopicOrder(m, r)}
-              related={(r) => <MonTopics model={m} row={r} />}
-              heads={[
-                "股票",
-                "板况",
-                "依据时间",
-                "采样价",
-                "采样涨幅",
-                "收盘",
-                "收盘涨幅",
-                "盘中走弱",
-              ]}
-              rows={rows}
-              rowKey={(r) => r.instrument_id + r.board_observation_type}
-              sortBy={[
-                (r) => r.name,
-                (r) => monitorType("board", r.board_observation_type).label,
-                (r) =>
-                  m.closingBoards ? r.close?.date : r.board_observed_at_ms,
-                (r) => r.latest_price,
-                (r) => r.change_pct,
-                (r) => r.close?.price,
-                (r) => r.close?.change_pct,
-                (r) => r.intraday_weakness?.label,
-              ]}
-              cells={(r, _i, ordered) => {
-                const t = monitorType("board", r.board_observation_type);
-                return [
-                  <MonName model={m} row={r} rows={ordered} />,
-                  <span
-                    className={
-                      "tag " +
-                      (t.tone === "up"
-                        ? "u"
-                        : t.tone === "down"
-                          ? "d"
-                          : "amber")
+          <div className="mon-board-mode" role="group" aria-label="展示优先级">
+            <button
+              type="button"
+              aria-pressed={m.boardMode === "auto"}
+              onClick={() => selectMode("auto")}
+            >
+              正式收盘优先
+            </button>
+            <button
+              type="button"
+              aria-pressed={m.boardMode === "intraday"}
+              onClick={() => selectMode("intraday")}
+            >
+              盘中观察
+            </button>
+          </div>
+        </div>
+        {m.boards.error ? (
+          <ErrorBox message={m.boards.error} retry={m.boards.reload} />
+        ) : m.boards.loading && !board ? (
+          <Loading />
+        ) : !available ? (
+          <div className="mon-board-empty" role="status">
+            <b>
+              {board
+                ? m.boardMode === "intraday"
+                  ? "这一天没有可核验的盘中档案"
+                  : "暂未取得这一天的板况"
+                : "正在核对观察日期"}
+            </b>
+            <span>
+              {board?.notice || "名单和板况需要使用相同的观察日期。"}
+              {m.boardMode === "intraday" && " 可切换到正式收盘优先。"}
+            </span>
+            <button type="button" className="btn small" onClick={m.refresh}>
+              刷新记录
+            </button>
+          </div>
+        ) : (
+          <>
+            <div
+              className="mon-board-summary"
+              role="group"
+              aria-label="按已核验板况筛选"
+            >
+              {[
+                { key: "all", label: "全部板况", tone: "", count: all },
+                ...types,
+              ].map((t) => {
+                const exact =
+                  t.key === "resealed"
+                    ? board.reseal_comparable === true
+                    : complete;
+                const select = m.boardObservation === t.key;
+                const missing = !exact && !t.count;
+                return (
+                  <button
+                    type="button"
+                    key={t.key}
+                    disabled={missing && !select && t.key !== "all"}
+                    aria-pressed={select}
+                    onClick={() =>
+                      m.setBoardObservation(select ? "all" : t.key)
                     }
                   >
-                    {t.label}
-                    {r.close?.board_count === 1 && t.key === "sealed"
-                      ? " · 首板"
-                      : ""}
-                  </span>,
-                  m.closingBoards
-                    ? r.close?.date
-                    : timeAt(r.board_observed_at_ms),
-                  num(r.latest_price),
-                  <Change value={r.change_pct} />,
-                  num(r.close?.price),
-                  <Change value={r.close?.change_pct} />,
-                  r.intraday_weakness?.label,
-                ];
-              }}
-            />
-          )}
-        </>
-      ) : (
-        <Note warm>当前服务日期或板况模式已变化，请刷新后重试。</Note>
-      )}
-      <div className="elastic">
-        <button
-          type="button"
-          className="btn solid"
-          onClick={() => m.setView("events")}
-        >
-          核对当日提醒
-        </button>
-        <a href="#intraday" className="btn">
-          转看全市场板况
-        </a>
+                    <span className="mon-board-long">{t.label}</span>
+                    <span className="mon-board-short">
+                      {t.key === "all"
+                        ? "全部"
+                        : t.key === "sealed"
+                          ? "封板"
+                          : t.key === "resealed"
+                            ? "回封"
+                            : t.label}
+                    </span>
+                    <strong
+                      className={
+                        missing
+                          ? "sub"
+                          : t.tone === "up"
+                            ? "up"
+                            : t.tone === "down"
+                              ? "dn"
+                              : t.tone === "warn"
+                                ? "mon-warn"
+                                : ""
+                      }
+                    >
+                      {missing ? "待核" : (exact ? "" : "≥") + integer(t.count)}
+                    </strong>
+                  </button>
+                );
+              })}
+            </div>
+            <div className="mon-board-fold">
+              <button
+                type="button"
+                className="btn small"
+                aria-expanded={expanded}
+                onClick={() => setExpanded(!expanded)}
+              >
+                {expanded ? "收起筛选" : "筛选与排序"} ·{" "}
+                {f.board === "all"
+                  ? "全部板型"
+                  : m.boardLabels[f.board] || "待核验"}
+                {filtered ? " · 已限定" : ""}
+              </button>
+              {filtered && (
+                <button type="button" className="link" onClick={m.resetFilters}>
+                  重置
+                </button>
+              )}
+              <button
+                type="button"
+                className="btn small"
+                aria-label="刷新板况记录"
+                disabled={m.overview.loading || m.boards.loading}
+                onClick={m.refresh}
+              >
+                <RefreshCw size={14} />
+              </button>
+            </div>
+            <div className="mon-board-tools" data-open={expanded}>
+              <MonitorTools model={m} />
+            </div>
+          </>
+        )}
+        <div className="mon-board-info">
+          <div className="elastic">
+            {available && (
+              <b role="status">当前匹配 {integer(rows.length)} 只</b>
+            )}
+            {archived && (
+              <span className="mon-board-long">按当前监控名单回看</span>
+            )}
+            {available && !complete && (
+              <span className="mon-warn">来源不完整，仅列已核验样本</span>
+            )}
+            {available && (
+              <details>
+                <summary>统计口径</summary>
+                <p>
+                  {board.notice}{" "}
+                  仅统计当前名单内符合筛选的监控股。未覆盖的股票不推算板况。
+                  {closing
+                    ? "收盘不判定相邻两档回封。"
+                    : "回封单列，不再计入封板。"}{" "}
+                  同日最新采样和收盘价独立展示，可能晚于板况时点。
+                </p>
+              </details>
+            )}
+          </div>
+          <div className="elastic">
+            <button
+              type="button"
+              className="link"
+              disabled={!basis}
+              onClick={openEvents}
+            >
+              核对当日提醒
+            </button>
+            {basis && (
+              <a
+                href={
+                  "#intraday?date=" +
+                  basis +
+                  (closing
+                    ? "&slot=close"
+                    : board?.slot
+                      ? "&slot=" + board.slot
+                      : "")
+                }
+                className="link"
+              >
+                全市场板况 ↗
+              </a>
+            )}
+          </div>
+        </div>
       </div>
+      {available && !m.boards.error && (
+        <DataRows
+          key={[
+            basis,
+            board.phase,
+            m.boardObservation,
+            m.query,
+            m.filters.board,
+            m.poolOrigin,
+            sampled,
+            closed,
+            showWeakness,
+          ].join("/")}
+          caption="监控名单板况"
+          reset={m.resetFilters}
+          sortRelated={(r: Row) => monitorTopicOrder(m, r)}
+          related={(r: Row) => <MonTopics model={m} row={r} />}
+          heads={[
+            "股票",
+            "板况",
+            ...(closed ? ["收盘价", "收盘涨幅"] : []),
+            ...(sampled ? ["最新采样价", "采样涨幅", "采样时间"] : []),
+            ...(showWeakness ? ["盘中走弱"] : []),
+          ]}
+          rows={rows}
+          rowKey={(r) => r.instrument_id + r.board_observation_type}
+          sortBy={[
+            (r: Row) => r.name,
+            (r: Row) => monitorType("board", r.board_observation_type).label,
+            ...(closed
+              ? [(r: Row) => r.close?.price, (r: Row) => r.close?.change_pct]
+              : []),
+            ...(sampled
+              ? [
+                  (r: Row) => r.latest_price,
+                  (r: Row) => r.change_pct,
+                  (r: Row) => r.last_observed_at_ms,
+                ]
+              : []),
+            ...(showWeakness ? [(r: Row) => r.intraday_weakness?.label] : []),
+          ]}
+          cells={(r, _i, ordered) => {
+            const t = monitorType("board", r.board_observation_type);
+            return [
+              <MonName model={m} row={r} rows={ordered} />,
+              <span
+                className={
+                  "tag " +
+                  (t.tone === "up" ? "u" : t.tone === "down" ? "d" : "amber")
+                }
+              >
+                {t.label}
+                {closing && r.close?.board_count === 1 && t.key === "sealed"
+                  ? " · 首板"
+                  : ""}
+              </span>,
+              ...(closed
+                ? [
+                    reading("收盘价", num(r.close?.price)),
+                    reading("收盘涨幅", <Change value={r.close?.change_pct} />),
+                  ]
+                : []),
+              ...(sampled
+                ? [
+                    reading("最新采样价", num(r.latest_price)),
+                    reading("采样涨幅", <Change value={r.change_pct} />),
+                    reading(
+                      "采样时间",
+                      r.last_observed_at_ms
+                        ? timeAt(r.last_observed_at_ms)
+                        : "—",
+                    ),
+                  ]
+                : []),
+              ...(showWeakness
+                ? [reading("盘中走弱", r.intraday_weakness?.label)]
+                : []),
+            ];
+          }}
+        />
+      )}
     </section>
   );
 }
@@ -965,8 +1150,8 @@ export function MonitorSettings({ model: m }: Props) {
         <div className="card go-card">
           <Destination
             icon={<Target size={18} />}
-            title="独立核心观察"
-            href="#core-observation"
+            title="核心观察 · 观察名单"
+            href="#core-observation?pulse=hand"
             sub="加入后可单独授权 1 或 5 分钟采样，核心竞价另行设置。"
           />
         </div>

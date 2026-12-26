@@ -8,14 +8,18 @@ import uuid
 from fastapi import HTTPException
 from app.core import connect, now_ms, new_id, digest, dumps
 from app.infrastructure.credentials import CredentialStore
-from app.services.ai_catalog import (MODELS, OPENAI_MODEL_IDS, MAX_INPUT_BYTES, LEGACY_INPUT_BYTES,
-                                     PRICE_VERSION, DETAILED_MARKET_REVIEW, price, usd,
+from app.services.ai_catalog import (MODELS, OPENAI_MODEL_IDS, MODEL_CATALOG_VERSION,
+                                     MAX_INPUT_BYTES, LEGACY_INPUT_BYTES,
+                                     PRICE_VERSIONS, DETAILED_MARKET_REVIEW, price, usd,
                                      estimated_nusd, request_max_output)
 from app.services.ai_validation import PROBE_SCHEMA, output_schema
 from app.services import ai_web
-from app.services import ai_attachments as files
+from app.services import ai_attachments as files, ai_materials, ai_receipts, ai_answer_review
 
 SESSION_TTL = 30 * 86400000
+STRATEGY_DRAFT = 'strategy-draft-v1'
+STRATEGY_SOURCE_PREFIX = 'strategy-link-'
+STRATEGY_DRAFT_TTL = 30 * 60 * 1000
 MAX_SESSIONS = 200
 MAX_MESSAGES = 40
 PROMPT_VERSION = 'ai-evidence-chat-v3'
@@ -111,15 +115,28 @@ def providers():
             'usage': {'day': today, 'requests': usage['sent_requests'], 'amount_usd': usd(usage['amount']), 'state': 'estimated_or_reserved'}}
 
 
+def _model_view(provider, model):
+    item = {'model_id': model['id'], 'id': model['id'], 'name': model['name'],
+            'price_state': 'reviewed', 'price_version': PRICE_VERSIONS[provider]}
+    if provider == 'openai':
+        item['catalog_version'] = MODEL_CATALOG_VERSION
+        item['native_search'] = ai_web.supported(provider, model['id'])
+        item['standard_text_usd_per_million'] = {
+            key: model[key] for key in ('input', 'cached', 'cache_write', 'output')
+        }
+    return item
+
+
 def _provider_view(row, limits):
     return {'provider_id': row['provider_id'], 'name': 'DeepSeek' if row['provider_id'] == 'deepseek' else 'OpenAI',
                        'configured': bool(row['credential_ref']), 'enabled': bool(row['enabled']), 'model': row['model'],
                        'config_revision': row['config_revision'], 'verification': _verification(row, limits),
-                       'models': [{'model_id': model['id'], 'id': model['id'], 'name': model['name'], 'price_state': 'reviewed', 'price_version': PRICE_VERSION} for model in MODELS[row['provider_id']]],
+                       'models': [_model_view(row['provider_id'], model) for model in MODELS[row['provider_id']]],
                        'discovered_models': [model for model in json.loads(row['models_json'])
                                              if row['provider_id'] != 'openai' or model in OPENAI_MODEL_IDS],
                        'limits': limits_view(limits), 'capabilities': {
                            **files.capabilities(row['provider_id'], row['model']),
+                           'native_search':ai_web.supported(row['provider_id'],row['model']),
                            'answer_output_tokens': request_max_output(row['provider_id'], {}),
                            'review_output_tokens': request_max_output(row['provider_id'], {
                                'agent':True,'round_protocol':{'answer_profile':DETAILED_MARKET_REVIEW}})}}
@@ -127,7 +144,11 @@ def _provider_view(row, limits):
 def _invalidate_tasks(db, *, disabled_provider=None):
     limits = _limits(db)
     configs = {key: _provider(db, key) for key in MODELS}
-    for task in db.execute("SELECT task_id,provider_id,operation,config_signature,state FROM ai_task WHERE state IN ('queued','running')").fetchall():
+    # The linked source owns its revisions. Local settings cannot replace or
+    # invalidate that grant. Local budget limits are still enforced at claim.
+    for task in db.execute("""SELECT task_id,provider_id,operation,config_signature,state FROM ai_task
+            WHERE state IN ('queued','running') AND credential_ref NOT GLOB ?""",
+            (STRATEGY_SOURCE_PREFIX + '*',)).fetchall():
         config = configs[task['provider_id']]
         invalid = (task['config_signature'] != config_signature(config, limits)
                    or task['provider_id'] == disabled_provider
@@ -148,6 +169,18 @@ def _invalidate_tasks(db, *, disabled_provider=None):
 
 
 def save_provider(identifier, payload):
+    if not payload.get('api_key'):
+        return _save_provider(identifier, payload)
+    # Hold the same file lock as the API reaper until the DB commit. A slow
+    # configuration write must not lose its newly created, unbound revision.
+    try:
+        with CredentialStore().source_write_lock('ai-revisions'):
+            return _save_provider(identifier, payload)
+    except OSError:
+        fail(503, 'credential_unavailable')
+
+
+def _save_provider(identifier, payload):
     expected = payload['expected_revision']
     with connect() as db:
         old = _provider(db, identifier)
@@ -218,15 +251,18 @@ def _request_key(key):
 
 
 def _existing(db, key, fingerprint):
-    row = db.execute('SELECT task_id,session_id,request_digest,operation FROM ai_task WHERE request_key=?', (key,)).fetchone()
+    row = db.execute("""SELECT task_id,session_id,request_digest,operation,
+        json_extract(result_json,'$.purpose') AS purpose FROM ai_task WHERE request_key=?""", (key,)).fetchone()
     if row:
-        if row['operation']=='message' and row['session_id'] is None: fail(409, 'session_deleted', '原会话已删除，请使用新请求标识创建会话')
+        if row['operation']=='message' and row['session_id'] is None and row['purpose'] != STRATEGY_DRAFT: fail(409, 'session_deleted', '原会话已删除，请使用新请求标识创建会话')
         if row['request_digest'] != fingerprint: fail(409, 'request_key_conflict', '请求标识已用于不同参数')
         return {'task_id': row['task_id'], 'session_id': row['session_id']}
 
 
 def _eligible_provider(db, identifier, verify=False):
     row, limits = _provider(db, identifier), _limits(db)
+    if identifier == 'openai' and row['model'] not in OPENAI_MODEL_IDS:
+        fail(409, 'unsupported_model')
     if not row['credential_ref']: fail(409, 'credential_unavailable')
     if price(identifier, row['model']) is None: fail(409, 'unknown_price')
     if not verify and (not row['enabled'] or _verification(row, limits)['state'] != 'passed'):
@@ -240,7 +276,13 @@ def _input_size(row, request, operation):
         from app.services.ai_agent_protocol import web_plan_schema
         tools=list(request['tool_schemas'])
         if ai_web.supported(row['provider_id'],row['model']):tools.append(web_plan_schema())
-        payload=payload_for({**request,'provider_id':row['provider_id'],'model':row['model']},request['seed_messages'],tools)
+        bound={**request,'provider_id':row['provider_id'],'model':row['model']}
+        if request['round_protocol'].get('input_policy') == 'evidence-input-v1' and request.get('intent_plan_schema'):
+            prepared=files.measured_input(bound)
+            planner=payload_for(prepared,prepared['planner_messages'],[prepared['intent_plan_schema']],planning=True)
+            standard=payload_for(prepared,prepared['seed_messages'],tools)
+            return max(files.text_payload_bytes(planner), files.text_payload_bytes(standard))
+        payload=payload_for(bound,request['seed_messages'],tools)
     else:
         from app.adapters.ai_responses import payload_for
         payload = payload_for({**request, 'provider_id': row['provider_id'], 'model': row['model'], 'operation': operation})
@@ -254,10 +296,31 @@ def input_limit(frozen):
     return limit
 
 
-def _enqueue(db, row, limits, operation, key, fingerprint, request, session_id=None):
+def _material_preview(db, row, limits, request):
+    size = _input_size(row, request, 'message')
+    maximum = input_limit(request)
+    provider, model = row['provider_id'], row['model']
+    output_cap = request_max_output(provider, request)
+    reserve = files.estimated_reservation(provider, model, size, output_cap, request.get('attachment_input_tokens',0))
+    used = budget_state(db, day_key())
+    remaining = max(0, limits['daily_request_limit'] - used['requests'])
+    available = max(0, limits['daily_budget_nusd'] - used['amount'])
+    anchor = request['page_anchor']
+    return {**request['materials'], 'provider_id':provider, 'model':model, 'config_revision':row['config_revision'],
+            'as_of':anchor.get('as_of'), 'through':(anchor.get('observation') or {}).get('through'),
+            'native_search':ai_web.supported(provider, model) and not request['materials']['local_sources_only'],
+            'input_bytes':size, 'limit_bytes':maximum, 'fits':size<=maximum,
+            'max_output_tokens':output_cap, 'max_model_requests':request['round_protocol']['max_model_requests'],
+            'remaining_requests':remaining, 'budget_available_usd':usd(available),
+            'initial_reservation_usd':usd(reserve), 'budget_fits':remaining>0 and reserve<=available}
+
+
+def _enqueue(db, row, limits, operation, key, fingerprint, request, session_id=None, *, purpose=None, strategy_source=None):
     input_bytes = _input_size(row, request, operation)
-    if input_bytes > input_limit(request): fail(422, 'input_too_large', '完整请求与结构化输出约束超过本会话输入上限，请新建会话')
+    if input_bytes > input_limit(request):
+        fail(422, 'input_too_large', f'本次问题、历史及附件组包为 {input_bytes:,} 字节，超过 {input_limit(request):,} 字节上限。尚未发送到模型，请减少材料或新建对话。')
     rates = price(row['provider_id'],row['model'])
+    price_version = PRICE_VERSIONS[row['provider_id']]
     reservation = files.estimated_reservation(row['provider_id'], row['model'], input_bytes, request_max_output(row['provider_id'], request, probe=operation=='verify'), request.get('attachment_input_tokens', 0), rates=rates)
     if request.get('allow_web'):
         if not ai_web.supported(row['provider_id'],row['model']): fail(422, 'web_search_unavailable')
@@ -266,10 +329,16 @@ def _enqueue(db, row, limits, operation, key, fingerprint, request, session_id=N
     used=budget_state(db,day)
     if used['requests'] >= limits['daily_request_limit'] or used['amount']+reservation > limits['daily_budget_nusd']:
         fail(429, 'budget_exceeded')
+    credential = row['credential_ref']
+    if strategy_source:
+        if purpose != STRATEGY_DRAFT or operation != 'message' or session_id is not None:
+            fail(422, 'invalid_output')
+        credential = STRATEGY_SOURCE_PREFIX + strategy_source
     identifier = new_id('ai-task')
     db.execute('INSERT INTO ai_task(task_id,operation,session_id,provider_id,model,config_signature,credential_ref,request_key,request_digest,created_at_ms,request_json,price_version) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)',
-               (identifier, operation, session_id, row['provider_id'], row['model'], config_signature(row, limits), row['credential_ref'], key, fingerprint, now_ms(), dumps(request), PRICE_VERSION))
-    receipt = {'price_rates': rates, 'price_version': PRICE_VERSION}
+               (identifier, operation, session_id, row['provider_id'], row['model'], config_signature(row, limits), credential, key, fingerprint, now_ms(), dumps(request), price_version))
+    receipt = {'price_rates': rates, 'price_version': price_version}
+    if purpose: receipt['purpose'] = purpose
     if request.get('agent'):receipt.update(agent=True,stream_last_seq=0)
     if request.get('attachment_input_tokens'):receipt['attachment_pricing']=request['attachment_pricing']
     if request.get('request_time'): receipt['request_time']=request['request_time']
@@ -412,13 +481,40 @@ def list_sessions(kind=None, instrument_id=None, as_of=None, limit=20, cursor=No
             created_at_ms,updated_at_ms,expires_at_ms,context_digest,
             (SELECT substr(m.text,1,60) FROM ai_message m WHERE m.session_id=ai_session.session_id
              AND m.role='user' ORDER BY m.created_at_ms,m.rowid LIMIT 1) AS title,
+            (SELECT m.task_id FROM ai_message m WHERE m.session_id=ai_session.session_id
+             ORDER BY m.created_at_ms DESC,m.rowid DESC LIMIT 1) AS latest_task_id,
             (SELECT count(*) FROM ai_message m WHERE m.session_id=ai_session.session_id) AS message_count,
+            (SELECT count(*) FROM ai_message m WHERE m.session_id=ai_session.session_id AND m.role='user') AS round_count,
             (SELECT t.state FROM ai_message m JOIN ai_task t USING(task_id)
              WHERE m.session_id=ai_session.session_id ORDER BY m.created_at_ms DESC,m.rowid DESC LIMIT 1) AS latest_state
             FROM ai_session WHERE """ + ' AND '.join(sql) + ' ORDER BY updated_at_ms DESC,session_id DESC LIMIT ?'
         rows = [dict(row) for row in db.execute(query, (*parameters, limit+1))]
     items = [_session_view(row) for row in rows[:limit]]
     return {'items': items, 'next_cursor': str(items[-1]['updated_at_ms'])+':'+items[-1]['session_id'] if len(rows)>limit else None}
+
+
+def session_statuses():
+    """Bounded polling across tabs without transferring any titles, prompts or files."""
+    with connect() as db:
+        rows = db.execute("""SELECT s.session_id, s.updated_at_ms, s.keep, t.task_id AS latest_task_id,
+              t.state AS latest_state FROM ai_session s LEFT JOIN ai_task t ON t.task_id=(
+                SELECT m.task_id FROM ai_message m WHERE m.session_id=s.session_id
+                ORDER BY m.created_at_ms DESC,m.rowid DESC LIMIT 1)
+              WHERE s.keep=1 OR s.expires_at_ms>? ORDER BY s.updated_at_ms DESC,s.session_id DESC LIMIT ?""",
+                          (now_ms(), MAX_SESSIONS)).fetchall()
+    return {'items':[{**dict(row), 'keep':bool(row['keep'])} for row in rows]}
+
+
+def lookup_submission(key):
+    """Reconcile one opaque key after a lost acknowledgment. Never enqueue."""
+    _request_key(key)
+    stamp = now_ms()
+    with connect() as db:
+        row = db.execute("""SELECT t.task_id,t.session_id,t.state FROM ai_task t
+            JOIN ai_session s ON s.session_id=t.session_id
+            WHERE t.request_key=? AND t.operation='message' AND t.created_at_ms>=?
+              AND (s.keep=1 OR s.expires_at_ms>?)""",(key, stamp - 24*3600*1000, stamp)).fetchone()
+    return {'found':True, **dict(row)} if row else {'found':False}
 
 
 def _has_fragment(row):
@@ -444,9 +540,13 @@ def get_session(identifier):
             "SELECT task_id FROM ai_task WHERE session_id=? AND state IN ('queued','running')",
             (identifier,),
         ).fetchone()
-        rows = db.execute('SELECT m.*,t.state AS task_state,t.usage_json,t.cost_nusd,t.cost_state,t.reservation_nusd,t.price_version,t.reason_code FROM ai_message m LEFT JOIN ai_task t USING(task_id) WHERE m.session_id=? ORDER BY m.created_at_ms,m.rowid', (identifier,)).fetchall()
+        rows = db.execute('SELECT m.*,t.state AS task_state,t.sent_at_ms,t.usage_json,t.cost_nusd,t.cost_state,t.reservation_nusd,t.price_version,t.reason_code FROM ai_message m LEFT JOIN ai_task t USING(task_id) WHERE m.session_id=? ORDER BY m.created_at_ms,m.rowid', (identifier,)).fetchall()
+        receipts = ai_receipts.read(db,(r['task_id'] for r in rows))
     session['title']=next((row['text'][:60] for row in rows if row['role']=='user'),None)
+    if rows:
+        session.update(latest_task_id=rows[-1]['task_id'], latest_state=rows[-1]['task_state'])
     messages = []
+    planning_rows = []
     answered = {row['task_id'] for row in rows if row['role'] == 'assistant'}
     for row in rows:
         view = {key: row[key] for key in ('message_id','task_id','role','text','state','created_at_ms')}
@@ -463,6 +563,16 @@ def get_session(identifier):
                 view['continue_from_message_id']=interpretation['continue_from_message_id']
         elif isinstance(interpretation,dict) and interpretation.get('response_type')=='agent_answer':
             view.update({key:interpretation.get(key) for key in ('response_type','source_context','tool_traces','citations','sources','partial')})
+            source = ai_receipts.with_evidence_locations(interpretation)
+            if isinstance(source, dict):
+                # Readback is never accepted from a stored response or used as consent.
+                source = {k: v for k, v in source.items() if k != 'readback_review'}
+                if (row['role'] == 'assistant' and row['task_state'] == row['state'] == 'completed'
+                        and not view['partial'] and interpretation.get('text') == view['text']):
+                    display = ai_answer_review.recheck_archived(view['text'], source)
+                    if display:
+                        source['readback_review'] = display
+            view['source_context'] = source
             if view['partial']:
                 view['has_fragment']=_has_fragment(row)
             if (row is rows[-1] and not active and config_matches and len(rows)+2 <= MAX_MESSAGES
@@ -476,8 +586,21 @@ def get_session(identifier):
             view['interpretation']=interpretation
         view['usage'] = json.loads(row['usage_json'] or '{}')
         view['cost'] = {'state': row['cost_state'], 'currency': 'USD', 'amount': usd(row['cost_nusd']) if row['cost_nusd'] is not None else None, 'price_version': row['price_version']}
+        if row['role']=='assistant' or row['task_id'] not in answered:
+            view['receipt'] = receipts.get(row['task_id'])
+        else:
+            # A task has one bill. Its user/assistant pair must never be
+            # added twice by clients rendering a conversation total.
+            view.pop('cost',None)
+            view.pop('usage',None)
         messages.append(view)
+        source = view.get('source_context') or {}
+        materials = source.get('materials') or {}
+        planning_rows.append({**view, 'task_state':row['task_state'], 'sent_at_ms':row['sent_at_ms'],
+                              'review_state':(source.get('answer_review') or {}).get('state'),
+                              'used_files':bool(materials.get('historical_file_count'))})
     return {'session': _session_view(session, True), 'messages': messages,
+            'material_options':ai_materials.options(planning_rows),
             'active_task_id': active['task_id'] if active else None, 'config_matches': config_matches,
             'message_limit': MAX_MESSAGES}
 
@@ -517,6 +640,18 @@ def change_session(identifier, keep):
     return {'session_id': identifier, 'keep': keep}
 
 
+def _remove_conversation(db, identifier):
+    """Drop conversation data, including cached summaries, without losing billing."""
+    db.execute('DELETE FROM ai_task_event WHERE task_id IN (SELECT task_id FROM ai_task WHERE session_id=?)',(identifier,))
+    db.execute("""UPDATE ai_task SET state='cancelled',cancel_requested=1,reason_code='cancelled',
+                  cost_state='not_sent',reservation_nusd=0,finished_at_ms=?
+                  WHERE session_id=? AND state='queued'""", (now_ms(),identifier))
+    db.execute("""UPDATE ai_task SET session_id=NULL,request_json='{}',credential_ref='',
+                  result_json=json_remove(result_json,'$.source_summary','$.agent_diagnostic',
+                      '$.forecast_status','$.message_id') WHERE session_id=?""", (identifier,))
+    db.execute('DELETE FROM ai_session WHERE session_id=?', (identifier,))
+
+
 def delete_session(identifier):
     with connect() as db:
         db.execute('BEGIN IMMEDIATE')
@@ -524,21 +659,32 @@ def delete_session(identifier):
         if db.execute("SELECT 1 FROM ai_task WHERE session_id=? AND state='running'", (identifier,)).fetchone():
             fail(409, 'session_busy', '请先取消并等待本次请求结束后再删除会话')
         # Keep accounting receipts (without prompts) independently of conversation TTL.
-        db.execute('DELETE FROM ai_task_event WHERE task_id IN (SELECT task_id FROM ai_task WHERE session_id=?)',(identifier,))
-        db.execute("UPDATE ai_task SET session_id=NULL,request_json='{}',state=CASE WHEN state='queued' THEN 'cancelled' ELSE state END WHERE session_id=?", (identifier,))
-        db.execute('DELETE FROM ai_session WHERE session_id=?', (identifier,))
+        _remove_conversation(db, identifier)
     return {'deleted': True}
 
 
 def get_task(identifier):
     with connect() as db:
+        db.execute('BEGIN')
         row = db.execute('SELECT task_id,session_id,provider_id,model,state,reason_code,created_at_ms,started_at_ms,sent_at_ms,finished_at_ms,cost_state,cost_nusd,usage_json,response_model,price_version FROM ai_task WHERE task_id=?', (identifier,)).fetchone()
+        draft = None
+        if row and not row['session_id'] and row['state'] == 'completed':
+            draft = db.execute("""SELECT json_extract(result_json,'$.proposal') FROM ai_task
+                WHERE task_id=? AND json_extract(result_json,'$.purpose')=?""", (identifier, STRATEGY_DRAFT)).fetchone()
+        receipt = ai_receipts.read(db, (identifier,)).get(identifier) if row else None
     if row is None: fail(404, 'task_not_found', 'AI任务不存在')
     result = dict(row)
+    if receipt is not None:
+        result['receipt'] = receipt
     result['message'] = MESSAGES.get(row['reason_code'])
     result['usage'] = json.loads(result.pop('usage_json'))
     result['cost'] = {'state': result.pop('cost_state'), 'currency': 'USD', 'amount': usd(result['cost_nusd']) if result['cost_nusd'] is not None else None, 'price_version': result.pop('price_version')}
     result.pop('cost_nusd')
+    if draft:
+        if draft[0] and result['finished_at_ms'] > now_ms() - STRATEGY_DRAFT_TTL:
+            result['proposal'] = json.loads(draft[0])
+        else:
+            result['message'] = '本次建议已过期，请重新生成。'
     return result
 
 
@@ -566,11 +712,11 @@ def day_key(stamp=None):
 
 
 def _purge_expired(db):
+    from app.services import ai_strategy_draft
+    ai_strategy_draft.purge(db)
     ids = [row[0] for row in db.execute("SELECT session_id FROM ai_session WHERE keep=0 AND expires_at_ms<=? AND NOT EXISTS(SELECT 1 FROM ai_task WHERE ai_task.session_id=ai_session.session_id AND state='running') LIMIT 50", (now_ms(),))]
     for identifier in ids:
-        db.execute('DELETE FROM ai_task_event WHERE task_id IN (SELECT task_id FROM ai_task WHERE session_id=?)',(identifier,))
-        db.execute("UPDATE ai_task SET session_id=NULL,request_json='{}',state=CASE WHEN state='queued' THEN 'cancelled' ELSE state END WHERE session_id=?", (identifier,))
-        db.execute('DELETE FROM ai_session WHERE session_id=?', (identifier,))
+        _remove_conversation(db, identifier)
     return len(ids)
 
 
@@ -608,10 +754,38 @@ def _agent_request(row,session,context,text,history,*,opening=False,review_forec
                    continue_from=None,history_count=0):
     from app.services import ai_agent_protocol as agent
     from app.services.ai_read_tools import tool_schemas
-    from app.services import ai_scope
+    from app.services import ai_scope, ai_observation
     frozen=agent.protocol();clock=agent.request_time(now_ms());anchor=agent.page_anchor(session,context)
+    if frozen['version'] == 'ai-agent-round-v5':
+        from app.services import ai_facts
+        frozen['fact_policy'] = ai_facts.VERSION
+        frozen['stock_policy'] = ai_facts.STOCK_POLICY
+        frozen['system_prompt'] += '\n' + ai_facts.INSTRUCTIONS
+        if not ai_web.supported(row['provider_id'], row['model']):
+            frozen['system_prompt'] += '\n当前模型无联网检索。web_query和web_reason必须为空，缺少研究报告可提示用户先在研究页发起，不能承诺代办。'
+        if row['provider_id'] == 'deepseek' and not context.get('market_scope'):
+            frozen['system_prompt'] += '\n本轮优先用约900字回答，收束长表与逐股枚举，在当前输出上限内写完结论、缺口及最有用的验证步骤。'
+    observation = (ai_observation.selection(anchor, text, clock['request_date_bj'], history=history)
+                   if frozen['version'] == 'ai-agent-round-v5' else {})
+    if observation:
+        anchor['observation'] = observation
+        if observation.get('stage'):
+            frozen['system_prompt'] += '\n' + ai_observation.PROMPT
+        if history and not continue_from:
+            original_count = len(history)
+            history = ai_observation.history_for_observation(anchor, history)
+            if len(history) < original_count or any(row.get('date_excerpt') for row in history):
+                anchor['history_excluded_by_date'] = True
     has_news=context.get('news_context') is not None
     full_review=context.get('market_scope')=='full_review'
+    if not full_review and (observation.get('stage') or context.get('market_scope') or context.get('index_id')):
+        frozen['system_prompt'] += '\n' + ai_observation.BRIEF
+        if (observation.get('stage') and row['provider_id'] == 'openai' and not continue_from
+                and not re.search('详细|详尽|详述|展开|逐[股只档条一项]|长文|不限字数', text)):
+            frozen['text_verbosity'] = 'low'
+    if context.get('index_id'):
+        frozen['system_prompt'] += ('\n该页锚定指数，指数走势按 market_review 规划，优先 read_index_trend(scope=selected_index)。'
+            '它读取所选指数、截止日和周期。核对点位和成交额，不当个股、板块成分或资金净流入。改问其他对象时不要沿用。')
     if has_news:
         from app.services.ai_news_context import PROMPT
         frozen['system_prompt'] += '\n' + PROMPT
@@ -630,7 +804,8 @@ def _agent_request(row,session,context,text,history,*,opening=False,review_forec
         from app.services.review_forecast import PROMPT as FORECAST_PROMPT
         frozen['system_prompt'] += '\n' + FORECAST_PROMPT
     schemas=(tool_schemas(include_full_review=True) if full_review
-             else tool_schemas(include_news=True) if has_news else tool_schemas())
+             else tool_schemas(include_news=True) if has_news
+             else tool_schemas(include_index=True) if context.get('index_id') else tool_schemas())
     focus={}
     if context.get('instrument_id') and (context.get('stock_focus_verified') is True or (context.get('kind')=='stock_research' and context.get('evidence'))):
         focus={'instrument_id':context['instrument_id'],'name':context.get('subject') or (context.get('instrument') or {}).get('name') or context['instrument_id']}
@@ -641,24 +816,30 @@ def _agent_request(row,session,context,text,history,*,opening=False,review_forec
     # history window must not re-enter through the semantic planner.
     scope_input={'current_text':text,'recent_user_texts':[item['content'] for item in items if item['role']=='user'],
                  'validated_stock_focus':focus}
+    from app.services.ai_scope_semantic import question_binding, schema
+    if row['provider_id'] == 'deepseek' and frozen['version'] == 'ai-agent-round-v5':
+        frozen['question_binding'] = question_binding(scope_input)
     messages=agent.seed_messages(anchor,clock,items,text,frozen)
     request={'agent':True,'round_protocol':frozen,'page_anchor':anchor,'request_time':clock,
             'seed_messages':messages,'scope_input':scope_input,
             'tool_schemas':schemas,
             'web_plan_schema':agent.web_plan_schema(),
-            'fallback_context':context,'max_input_bytes':frozen['max_input_bytes']}
+            'fallback_context':{k:v for k,v in context.items() if k!='origin'},'max_input_bytes':frozen['max_input_bytes']}
     request['history_window']={'included_messages':len(items),'omitted_messages':max(0,history_count-len(items)),
                                'excerpted':excerpted,'continued':bool(continue_from)}
     if continue_from:
         request['continue_from_message_id']=continue_from
     resume_opening=bool(continue_from and history[0].get('opening'))
+    if context.get('index_id') and opening:
+        request['initial_index_read'] = True
+    if context.get('market_stage') and (opening or resume_opening):
+        request['initial_market_stage_read'] = True
     if has_news and (opening or resume_opening):
         request['initial_news_read']=True
     if full_review and (opening or resume_opening):
         request['initial_market_overview_read']=True
         if opening and review_forecast:
             request['review_forecast']=True
-    from app.services.ai_scope_semantic import schema
     request['intent_plan_schema']=schema(request)
     ai_scope.apply_to_request(request)
     return request
@@ -666,6 +847,9 @@ def _agent_request(row,session,context,text,history,*,opening=False,review_forec
 
 def _attachment_fingerprint(payload, prepared, session_id=None):
     data={key:value for key,value in payload.items() if key not in ('allow_web','attachments')}
+    if not data.get('history_files'):data.pop('history_files', None)
+    if not data.get('only_current'):data.pop('only_current', None)
+    if not data.get('local_sources_only'):data.pop('local_sources_only', None)
     if prepared:data['attachments']=files.fingerprint(prepared)
     if session_id:data['session_id']=session_id
     return digest(data)
@@ -676,7 +860,10 @@ def _message_history(identifier, continue_from):
     with connect() as db:
         rows=[dict(row) for row in db.execute(
             """SELECT m.message_id,m.task_id,m.role,m.text,m.state,t.reason_code,t.state AS task_state,t.sent_at_ms,
-               CASE WHEN m.role='user' OR m.message_id=? THEN m.interpretation_json END AS envelope
+               CASE WHEN m.role='user' OR m.message_id=? THEN m.interpretation_json END AS envelope,
+               CASE WHEN m.role='assistant' THEN json_extract(m.interpretation_json, '$.source_context.answer_review.state') END AS review_state,
+               CASE WHEN m.role='assistant' THEN json_extract(m.interpretation_json, '$.source_context.page_anchor.observation.through') END AS observed_through,
+               CASE WHEN m.role='assistant' THEN json_extract(m.interpretation_json, '$.source_context.materials.historical_file_count') END AS used_files
                FROM ai_message m LEFT JOIN ai_task t USING(task_id)
                WHERE m.session_id=? ORDER BY m.created_at_ms,m.rowid""",(continue_from,identifier))]
     total=0
@@ -689,11 +876,14 @@ def _message_history(identifier, continue_from):
         row['partial']=_can_continue(row,envelope)
     ids=[row['message_id'] for row in rows]
     if not continue_from:
+        cutoffs = {r['task_id']: r['observed_through'] for r in rows
+                   if r['role'] == 'assistant' and r['state'] == 'completed'
+                   and r['task_state'] == 'completed' and r['task_id']}
+        for row in rows:
+            row['observed_through'] = cutoffs.get(row['task_id'])
         # User rows exist before dispatch. Stopping a queued prompt must not
         # silently send it (or its attachments) as part of the next question.
-        selected=[row for row in rows if row['state']=='completed' and
-                  (row['task_state'] in (None, 'completed') or row['sent_at_ms'] is not None)]
-        return selected[-4:], ids, total
+        return ai_materials.recent(rows), ids, total
     if (len(rows)<2 or ids[-1]!=continue_from or not rows[-1]['partial']
             or rows[-2]['role']!='user' or rows[-2]['task_id']!=rows[-1]['task_id']):
         # Check the idempotency key before reporting a stale continuation.
@@ -711,22 +901,41 @@ def _message_history(identifier, continue_from):
     return history, ids, total
 
 
-def create_session(payload):
-    if payload.get('consent') is not True:fail(422,'consent_required','发送前须同意当前显示服务处理本次问题')
+def create_session(payload, *, preview=False):
+    if not preview and payload.get('consent') is not True:fail(422,'consent_required','发送前须同意当前显示服务处理本次问题')
     prepared=files.prepare(payload.get('attachments',[]))
-    _request_key(payload['request_key']);fingerprint=_attachment_fingerprint(payload,prepared)
+    if not preview:
+        _request_key(payload['request_key'])
+        fingerprint=_attachment_fingerprint(payload,prepared)
     kind=payload['kind']
     news_selection=payload.get('news_context')
+    from app.services.ai_observation import STAGES, valid_day
     market_scope=payload.get('market_scope')
+    stage = payload.get('market_stage')
+    observed = payload.get('as_of')
+    index_id = payload.get('index_id')
+    index_period = payload.get('index_period')
+    origin = payload.get('origin')
+    if index_id is not None or index_period is not None:
+        if (not index_id or not re.fullmatch(r'[0-9]{6}\.(SH|SZ|BJ)', index_id)
+                or index_period not in ('D', 'W', 'M') or not valid_day(observed)
+                or kind != 'market' or stage or news_selection or market_scope
+                or payload.get('instrument_id') or payload.get('report_id')):
+            fail(422, 'invalid_index_anchor', '请单独选择一个指数、K 线周期与有效观察日')
+    if origin and (origin.get('date') is not None and not valid_day(origin['date'])
+                   or origin['surface']=='profile' and not (payload.get('instrument_id') or index_id)
+                   or origin.get('slot') and origin['page']!='intraday'
+                   or origin.get('panel') and origin['page']!='market' and not (
+                       origin['panel'] in ('focus','compare','ledger','rotation','forecast') and
+                       (origin['page']=='noon' or (origin['page']=='intraday' and origin.get('slot')=='close')))):
+        fail(422, 'invalid_origin', '来源位置与所选页面不符，请从原页重新进入')
+    if stage is not None and (stage not in STAGES or not valid_day(observed) or kind != 'market'
+                              or market_scope or news_selection or payload.get('instrument_id') or payload.get('report_id')):
+        fail(422, 'invalid_market_stage', '请选择有效的盘面观察日和一个时段，勿同时绑定其他资料')
     if payload.get('review_forecast') is True and market_scope!='full_review':
         fail(422,'invalid_market_scope','仅盘面完整复盘首问可选择记录次日判断')
     if market_scope is not None:
-        observed=payload.get('as_of')
-        try:
-            valid_day=isinstance(observed,str) and date.fromisoformat(observed).isoformat()==observed
-        except ValueError:
-            valid_day=False
-        if (market_scope!='full_review' or kind!='market' or not valid_day or news_selection is not None
+        if (market_scope!='full_review' or kind!='market' or not valid_day(observed) or news_selection is not None
                 or payload.get('report_id') or payload.get('instrument_id')):
             fail(422,'invalid_market_scope','盘面完整复盘需要明确的观察日及独立的盘面范围')
     if news_selection is not None:
@@ -737,8 +946,16 @@ def create_session(payload):
             validate_selection(payload.get('as_of'),news_selection)
         except (TypeError,ValueError):
             fail(422,'invalid_news_context','消息与事件解读需要明确的观察日和归档范围')
+    if observed is not None and not valid_day(observed):
+        fail(422, 'invalid_observation_date', '观察日须为有效日期，格式为 YYYY-MM-DD。尚未发送到模型。')
+    if payload.get('instrument_id') is not None and not re.fullmatch(r'[0-9]{6}\.(SH|SZ|BJ)', payload['instrument_id']):
+        fail(422, 'invalid_page_anchor', '证券标识无效，请重新选择标的')
+    if kind == 'market' and (payload.get('instrument_id') or payload.get('report_id')):
+        fail(422, 'invalid_page_anchor', '盘面问题不能同时绑定个股或研究报告')
     if market_scope:
         default_question='请用本地资料详细复盘所选交易日的 A 股盘面，分章节分析情绪、炸板、涨停梯队和各时段轮动。核对昨日判断、主观察与挑战者，给出反证、覆盖缺口和次日验证条件。'
+    elif index_id:
+        default_question=f'请用本地资料解读 {observed} 的 {index_id} 指数走势，按所选周期核对成交额与缺口。'
     elif news_selection is not None:
         default_question='请用本地资料解读所选消息与事件，说明和 A 股有关的事实及待核验点。'
     else:
@@ -746,17 +963,29 @@ def create_session(payload):
     text=(payload.get('text') or '').strip() or ('请查看我上传的附件。' if prepared else default_question)
     if not 1<=len(text)<=2000:fail(422,'invalid_message','问题须为1至2000字')
     with connect() as db:
-        db.execute('BEGIN IMMEDIATE')
-        previous=_existing(db,payload['request_key'],fingerprint)
-        if previous:return previous
+        db.execute('BEGIN' if preview else 'BEGIN IMMEDIATE')
+        if not preview:
+            previous=_existing(db,payload['request_key'],fingerprint)
+            if previous:return previous
         row,limits=_eligible_provider(db,payload['provider_id'])
         files.ensure_supported(row['provider_id'],row['model'],prepared)
         if ((payload.get('expected_config_revision') is not None and payload['expected_config_revision']!=row['config_revision'])
                 or (payload.get('expected_model') is not None and payload['expected_model']!=row['model'])):
             fail(409,'configuration_changed')
-        _purge_expired(db)
-        if db.execute('SELECT count(*) FROM ai_session').fetchone()[0]>=MAX_SESSIONS:fail(409,'session_capacity','本地会话已达200条，请删除不再需要的会话')
-        report=db.execute('SELECT instrument_id,data_cutoff FROM research_report WHERE report_id=?',(payload.get('report_id'),)).fetchone() if payload.get('report_id') else None
+        if not preview:
+            _purge_expired(db)
+        if db.execute('SELECT count(*) FROM ai_session WHERE keep=1 OR expires_at_ms>?', (now_ms(),)).fetchone()[0]>=MAX_SESSIONS:
+            fail(409,'session_capacity','本地会话已达200条，请删除不再需要的会话')
+        report = None
+        if payload.get('report_id') is not None:
+            report = db.execute('SELECT instrument_id,data_cutoff,expires_at_ms FROM research_report WHERE report_id=?',
+                                (payload['report_id'],)).fetchone()
+            if not report or (report['expires_at_ms'] or 0) <= now_ms():
+                fail(422, 'report_unavailable', '指定研究报告不存在或已到期，请移除报告后查询价量，或重新生成研究。尚未发送。')
+            if (not valid_day(report['data_cutoff'])
+                    or observed is not None and report['data_cutoff'] != observed
+                    or payload.get('instrument_id') is not None and report['instrument_id'] != payload['instrument_id']):
+                fail(422, 'report_anchor_conflict', '证券或观察日与所选报告的标的、行情截止日不一致，请重新选择。尚未发送。')
         instrument=payload.get('instrument_id') or (report['instrument_id'] if report else None)
         as_of=payload.get('as_of') or (report['data_cutoff'] if report else day_key())
         if payload.get('review_forecast') is True:
@@ -764,58 +993,73 @@ def create_session(payload):
             reason=preflight(db,as_of,(row['provider_id'],row['model']),now_ms())
             if reason:fail(409,'forecast_unavailable',reason)
         context={'kind':'page_anchor','subject':instrument or 'A股市场复盘','instrument_id':instrument,'as_of':as_of,'report_id':payload.get('report_id')}
+        if origin:
+            context['origin'] = origin
+        if index_id:
+            context.update(index_id=index_id, index_period=index_period, subject=f'指数 {index_id}')
+        if report:
+            context['stock_focus_verified'] = True
+        if kind == 'stock' and not observed and not report:
+            context['use_latest'] = True
+        if stage:
+            context['market_stage'] = stage
         if news_selection is not None:
             context.update(subject='消息与事件',news_context=news_selection)
         if market_scope:
             context.update(subject='A股盘面完整复盘',market_scope=market_scope)
         identifier=new_id('ai-session');stamp=now_ms();message_id=new_id('ai-message')
         session={'session_id':identifier,'kind':kind,'provider_id':row['provider_id'],'model':row['model'],'instrument_id':instrument,'as_of':as_of,'report_id':payload.get('report_id')}
+        request=ai_materials.bind(_agent_request(row, session, context, text, [], opening=True,
+            review_forecast=payload.get('review_forecast') is True), [], payload, message_id, prepared)
+        if preview:
+            return _material_preview(db, row, limits, request)
         binding={'version':'ai-session-binding-v1','binding':{'credential_revision':row['credential_revision'],'credential_ref':row['credential_ref']}}
         db.execute('INSERT INTO ai_session(session_id,kind,report_id,instrument_id,as_of,provider_id,model,config_signature,context_digest,context_json,protocol_json,created_at_ms,updated_at_ms,expires_at_ms) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
                    (identifier,kind,payload.get('report_id'),instrument,as_of,row['provider_id'],row['model'],config_signature(row,limits),digest(context),dumps(context),dumps(binding),stamp,stamp,stamp+SESSION_TTL))
-        request=files.enrich_request(_agent_request(row,session,context,text,[],opening=True,
-            review_forecast=payload.get('review_forecast') is True),[],message_id,prepared)
         result=_enqueue(db,row,limits,'message',payload['request_key'],fingerprint,request,identifier)
         db.execute('INSERT INTO ai_message VALUES(?,?,?,?,?,?,?,?)',(message_id,identifier,result['task_id'],'user',text,dumps(files.envelope(prepared)) if prepared else None,'completed',stamp))
     return result
 
 
-def send_message(identifier,payload):
-    from app.services.ai_scope import is_greeting
-
-    if payload.get('consent') is not True:fail(422,'consent_required','发送前须同意当前显示服务处理本次问题')
+def send_message(identifier,payload, *, preview=False):
+    if not preview and payload.get('consent') is not True:fail(422,'consent_required','发送前须同意当前显示服务处理本次问题')
     prepared=files.prepare(payload.get('attachments',[]))
     text=(payload.get('text') or '').strip() or ('请查看我上传的附件。' if prepared else '')
     if not 1<=len(text)<=2000:fail(422,'invalid_message','问题须为1至2000字')
-    _request_key(payload['request_key']);fingerprint=_attachment_fingerprint(payload,prepared,identifier)
+    if not preview:
+        _request_key(payload['request_key'])
+        fingerprint=_attachment_fingerprint(payload,prepared,identifier)
     continue_from=payload.get('continue_from_message_id')
     history,history_ids,total=_message_history(identifier,continue_from)
-    # A standalone greeting does not need old attachments or earlier
-    # assistant summaries that might quote their contents.
-    if not prepared and is_greeting(text) and any(item['attachments'] for item in history):
-        history=[]
     with connect() as db:
-        db.execute('BEGIN IMMEDIATE')
-        previous=_existing(db,payload['request_key'],fingerprint)
-        if previous:return previous
+        db.execute('BEGIN' if preview else 'BEGIN IMMEDIATE')
+        if not preview:
+            previous=_existing(db,payload['request_key'],fingerprint)
+            if previous:return previous
         session=_session(db,identifier);row,limits=_eligible_provider(db,session['provider_id'])
         if not _bound_session(row,session,limits):fail(409,'configuration_changed','该会话绑定的模型或凭据已变更，请显式新建对话')
+        if (payload.get('expected_config_revision',row['config_revision']) != row['config_revision']
+                or payload.get('expected_model',row['model']) != row['model']):
+            fail(409, 'configuration_changed', '服务配置已更新，请刷新后重新核对本轮模型和材料。')
         files.ensure_supported(row['provider_id'],row['model'],prepared)
         if db.execute("SELECT 1 FROM ai_task WHERE session_id=? AND state IN ('queued','running')",(identifier,)).fetchone():fail(409,'session_busy','本轮问题仍在处理')
         if db.execute('SELECT count(*) FROM ai_message WHERE session_id=?',(identifier,)).fetchone()[0]+2>MAX_MESSAGES:fail(409,'message_capacity','该会话已达消息上限，请新建对话')
         current_ids=[item[0] for item in db.execute("SELECT message_id FROM ai_message WHERE session_id=? ORDER BY created_at_ms,rowid",(identifier,))]
         if current_ids!=history_ids:fail(409,'session_busy','对话刚更新，请重新打开后发送')
+        if payload.get('expected_last_message_id') and current_ids[-1:] != [payload['expected_last_message_id']]:
+            fail(409, 'history_changed', '会话已有新消息，请重新核对资料范围后发送。尚未发送到模型。')
         if continue_from and not history:fail(409,'continuation_unavailable')
+        history = ai_materials.select(history, payload, prepared, text)
         if total+sum(item['size'] for item in prepared)>files.MAX_SESSION_BYTES:files.fail('attachment_session_limit')
         context=json.loads(session['context_json']);message_id=new_id('ai-message')
-        request=files.enrich_request(_agent_request(row,session,context,text,history,
-            continue_from=continue_from,history_count=len(history_ids)),history,message_id,prepared)
-        included_bytes=sum(item['size'] for binding in request['attachment_bindings']
-                           if binding['message_id']!=message_id for item in binding['attachments'])
-        request['history_window']['attachments_omitted']=included_bytes<total
+        request=ai_materials.bind(_agent_request(row,session,context,text,history,
+            continue_from=continue_from,history_count=len(history_ids)),history,payload,message_id,prepared,total)
+        request['history_window']['attachments_omitted']=bool(request['materials']['excluded_history_file_bytes'])
         # Reusing an older image still needs a model with visual input support.
         selected=[item for binding in request['attachment_bindings'] for item in binding['attachments']]
         files.ensure_supported(row['provider_id'],row['model'],selected)
+        if preview:
+            return _material_preview(db, row, limits, request)
         result=_enqueue(db,row,limits,'message',payload['request_key'],fingerprint,request,identifier)
         stamp=now_ms()
         envelope=files.envelope(prepared)

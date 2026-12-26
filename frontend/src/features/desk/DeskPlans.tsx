@@ -2,6 +2,7 @@ import { useEffect, useRef, type ReactNode } from "react";
 import { CalendarDays, RefreshCw } from "lucide-react";
 import { ErrorBox, Loading, Status } from "../../components/UI";
 import type { Row } from "../../lib/api";
+import ClosePlanChoice from "../data/ClosePlanChoice";
 import type { AutomaticModel } from "../data/AutomaticReviewSettings";
 import type { IntradayPlanModel } from "../data/IntradayAutomationSettings";
 import {
@@ -11,6 +12,7 @@ import {
 import { previewData, previewHint, type DataPanel } from "./centerData";
 import { DataRows, Head, Note, Reading } from "./Prototype";
 import { Destination, Sheet } from "./DeskControls";
+import { NewsPlanCard } from "./DeskNewsPlan";
 
 type Plans = {
   auto: AutomaticModel;
@@ -99,10 +101,12 @@ export function DeskPlans({
     ],
     ["午评快照", s?.noon.time || "—", s?.noon.enabled, "11:31 至 12:59"],
     [
-      "盘后增量",
-      s?.after_close.time || "—",
+      s?.after_close.plan ? "盘后分批更新" : "盘后定时更新",
+      s?.after_close.plan ? "15:30 起" : s?.after_close.time || "—",
       s?.after_close.enabled,
-      "17:00 至 23:59",
+      s?.after_close.plan
+        ? "17:00 查龙虎榜 · 20:00、20:30、21:00 查异动和公告"
+        : "17:00 至 23:59",
     ],
   ];
   return (
@@ -150,7 +154,7 @@ export function DeskPlans({
               ],
               [
                 "只由唯一采集服务执行",
-                "相同任务不会重复创建，盘后发布需本人确认。",
+                "分批更新在后台运行，核验通过的行情可直接查看。",
               ],
             ]}
           />
@@ -162,6 +166,7 @@ export function DeskPlans({
       {p.settings.error && (
         <ErrorBox message={p.settings.error} retry={p.settings.reload} />
       )}
+      <NewsPlanCard />
       <section className="card" data-desk-section="现有任务">
         <Head title="最近检查与任务">
           <button type="button" className="link" onClick={edit}>
@@ -172,7 +177,7 @@ export function DeskPlans({
           {[
             ["盘前竞价", s?.auction.last_run],
             ["午评快照", s?.last_checks?.noon],
-            ["盘后增量", s?.last_checks?.after_close],
+            ["盘后更新", s?.last_checks?.after_close],
           ].map(([name, v]) => (
             <div key={String(name)} className="report-chunk">
               <h3>{String(name)}</h3>
@@ -318,7 +323,7 @@ export function EditPlans({
         ? { ...v.auction_discovery, enabled: false }
         : undefined,
       noon: { enabled: false, time: "12:05" },
-      after_close: { enabled: false, time: "17:00" },
+      after_close: { enabled: false, time: "15:30", plan: "split-close-v1" },
     });
     a.setError("");
     a.setNotice("");
@@ -445,8 +450,8 @@ export function EditPlans({
           return (
             <PlanBox
               key={k}
-              title={noon ? "午评快照" : "盘后增量"}
-              when={min + " – " + max}
+              title={noon ? "午评快照" : "盘后更新"}
+              when={v?.[k].plan ? "15:30 – 21:00" : min + " – " + max}
             >
               <label className="ui-check">
                 <input
@@ -455,26 +460,36 @@ export function EditPlans({
                   checked={v?.[k].enabled ?? false}
                   onChange={(e) => a.change(k, { enabled: e.target.checked })}
                 />
-                {noon ? "自动午评" : "自动盘后复盘"}
+                {noon ? "自动午评" : "自动盘后更新"}
               </label>
-              <label className="ui-field">
-                {name}执行时间
-                <input
-                  type="time"
-                  step="60"
-                  min={min}
-                  max={max}
-                  required
-                  value={v?.[k].time || ""}
+              {!noon && v && (
+                <ClosePlanChoice
+                  value={v.after_close}
+                  saved={s?.after_close}
                   disabled={locked}
-                  onChange={(e) => a.change(k, { time: e.target.value })}
+                  change={(patch) => a.change("after_close", patch)}
                 />
-              </label>
-              <p className="sub">
-                {noon
-                  ? "默认 12:05，13:00 前有效，已有午评任务时沿用原结果。"
-                  : "默认 17:00，不跨零点补跑。发布后须本人确认结果。"}
-              </p>
+              )}
+              {!v?.[k].plan && (
+                <label className="ui-field">
+                  {name}执行时间
+                  <input
+                    type="time"
+                    step="60"
+                    min={min}
+                    max={max}
+                    required
+                    value={v?.[k].time || ""}
+                    disabled={locked}
+                    onChange={(e) => a.change(k, { time: e.target.value })}
+                  />
+                </label>
+              )}
+              {noon && (
+                <p className="sub">
+                  默认 12:05，13:00 前有效，已有午评任务时沿用原结果。
+                </p>
+              )}
               <Existing row={s?.last_checks?.[k]} selectJob={selectJob} />
             </PlanBox>
           );

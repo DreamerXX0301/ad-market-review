@@ -2,7 +2,7 @@
 from datetime import date, timedelta
 import math
 
-from .support_resistance import WING, _consecutive, _day, _number, _valid_bar, confirmed_pivots
+from .support_resistance import WING, _consecutive, _day, _number, _valid_bar, _window_pivots
 
 VERSION = 'structure-volume-levels-v1'
 SHORT_VERSION = 'short-week-risk-levels-v1'
@@ -42,6 +42,18 @@ def _segment(bars, period, sessions, *, stock, basis, strict_daily_complete=Fals
             segment = []
         segment.append(bar)
     return segment, forming
+
+
+def _segment_pivots(segment):
+    """Only for the uninterrupted output of _segment in this calculation.
+
+    It already checked _valid_bar once per bar and _consecutive once per
+    edge. Use the very same extrema and confirmation rules as the general
+    scanner, without revalidating the four overlapping bars on each step.
+    """
+    width = WING * 2 + 1
+    for start in range(len(segment) - width + 1):
+        yield from _window_pivots(segment[start:start + width])
 
 
 def _atr(bars):
@@ -287,7 +299,7 @@ def price_volume_levels(chart, calendar, *, expected_snapshot=None,
                 result['reason'] = '最新完整周期价格或可比口径未核验，不回退更早报价'
             else:
                 reference = segment[-1]['close']
-                pivots = list(confirmed_pivots(segment, period, sessions))
+                pivots = list(_segment_pivots(segment))
                 display_pivots = pivots
                 if short:
                     cutoff = segment[-SHORT_LOOKBACK]['date'] if len(segment) >= SHORT_LOOKBACK else segment[0]['date']

@@ -32,6 +32,7 @@ import { DataSets, DataAudit } from "./DeskDataAudit";
 import { DeskJobs } from "./DeskJobs";
 import { DeskPlans, EditPlans } from "./DeskPlans";
 import { DeskSync } from "./DeskSync";
+import { StockPreparation } from "../data/StockPreparation";
 import { Paths, Seg, Title, Note } from "./Prototype";
 import { Pills, Sheet } from "./DeskControls";
 import "./DeskData.css";
@@ -40,7 +41,7 @@ import "./DeskDataEvidence.css";
 const navigation = [
   ["plan", "自动计划", <CalendarDays size={15} />],
   ["init", "首次初始化", <Database size={15} />],
-  ["delta", "盘后增量", <RefreshCw size={15} />],
+  ["delta", "盘后更新", <RefreshCw size={15} />],
   ["extra", "独立补齐", <Database size={15} />],
   ["gaps", "缺口诊断", <Search size={15} />],
   ["identity", "上市身份", <ListChecks size={15} />],
@@ -135,7 +136,10 @@ export default function DeskData({ model: m }: { model: DataCenterModel }) {
       const part = linkedSection(),
         task = linkedTaskId();
       if (task) selectJob(task);
-      else if (part === "automatic" || part === "intraday-automatic") {
+      else if (part === "stock-tape" && !previewData) {
+        close();
+        setTab("stock-tape");
+      } else if (part === "automatic" || part === "intraday-automatic") {
         setTab("plans");
         focusPulse(part === "intraday-automatic");
         open("plan");
@@ -174,6 +178,12 @@ export default function DeskData({ model: m }: { model: DataCenterModel }) {
       selectJob={selectJob}
     />
   );
+  const management = (
+    <div className="data-center-tools">
+      <Paths label="管理工具" items={navigation} open={open} />
+      <DataConfigurationAccess />
+    </div>
+  );
   return (
     <div className="ui-view ui-center" data-ui-page="data">
       <Title
@@ -184,6 +194,7 @@ export default function DeskData({ model: m }: { model: DataCenterModel }) {
           label="数据中心视图"
           items={[
             ["coverage", "数据覆盖"],
+            ...(previewData ? [] : [["stock-tape", "个股图表"] as const]),
             ["jobs", "任务记录"],
             ["plans", "自动计划"],
           ]}
@@ -192,10 +203,7 @@ export default function DeskData({ model: m }: { model: DataCenterModel }) {
         />
       </Title>
       <div className="stack">
-        <div className="data-center-tools">
-          <Paths label="管理工具" items={navigation} open={open} />
-          <DataConfigurationAccess />
-        </div>
+        {tab !== "stock-tape" && management}
         {m.result.error && (
           <ErrorBox message={m.result.error} retry={m.result.reload} />
         )}
@@ -225,6 +233,11 @@ export default function DeskData({ model: m }: { model: DataCenterModel }) {
                 <DataSets model={audit} open={open} />
               </>
             )}
+          </>
+        ) : tab === "stock-tape" && !previewData ? (
+          <>
+            <StockPreparation selectJob={selectJob} />
+            {management}
           </>
         ) : tab === "jobs" ? (
           jobs

@@ -12,6 +12,7 @@ export interface AIStreamState {
   seq: number;
   text: string;
   status: string;
+  phase?: "queued" | "running";
   tools: AIItem[];
   finished: boolean;
   terminalState: string;
@@ -144,7 +145,12 @@ export function applyStreamPacket(
     if (typeof event.text !== "string") return previous;
     if (previous.text.length + event.text.length > 256 * 1024)
       throw new Error("回答暂时无法显示，完成后可从历史重新打开");
-    return { ...next, text: previous.text + event.text, status: "正在回答…" };
+    return {
+      ...next,
+      phase: "running",
+      text: previous.text + event.text,
+      status: "正在回答…",
+    };
   }
   if (type === "tool") {
     const tool = {
@@ -163,6 +169,7 @@ export function applyStreamPacket(
     else if (tools.length < 64) tools.push(tool);
     return {
       ...next,
+      phase: "running",
       tools,
       status:
         event.state === "running"
@@ -175,6 +182,10 @@ export function applyStreamPacket(
   if (type === "status")
     return {
       ...next,
+      phase:
+        event.state === "queued" && previous.phase !== "running"
+          ? "queued"
+          : "running",
       status:
         typeof event.message === "string" && event.message
           ? event.message

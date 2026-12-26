@@ -29,3 +29,20 @@ def retained_session_state(connection, day, *, captured=False):
         except (ValueError, TypeError, AttributeError):
             continue
     return states.pop() if len(states) == 1 else 'unverified'
+
+
+def review_calendar(connection, today):
+    """盘面默认选日只认留存快照和已核验日历，不把任务、未采集或清理记录当作交易证据。"""
+    latest = connection.execute("""
+        SELECT max(day) FROM (
+            SELECT max(trade_date) AS day FROM market_auction_snapshot WHERE trade_date<=:today
+            UNION ALL
+            SELECT max(trade_date) FROM market_noon_snapshot WHERE trade_date<=:today
+            UNION ALL
+            SELECT max(trade_date) FROM market_intraday_capture
+             WHERE trade_date<=:today AND snapshot_id IS NOT NULL
+        )""", {'today': today}).fetchone()[0]
+    session = retained_session_state(connection, today, captured=latest == today)
+    if session == 'unverified' and date.fromisoformat(today).weekday() >= 5:
+        session = 'weekend'
+    return {'today': today, 'today_session': session, 'latest_review_date': latest}

@@ -16,6 +16,7 @@ const bundle = await build({
       name: "desk-auction-fixture",
       enforce: "pre",
       resolveId(source, importer) {
+        if (source === "../fuyao/AuctionHistory") return "\0history-reader";
         if (
           source === "auction-fixture" ||
           (source === "../../lib/api" &&
@@ -24,6 +25,8 @@ const bundle = await build({
           return "\0auction-fixture";
       },
       load(id) {
+        if (id === "\0history-reader")
+          return 'export default function History({date}) { return "历史信号-" + date; }';
         if (id === "\0auction-fixture")
           return `
         export const reads = [], packets = new Map();
@@ -505,6 +508,25 @@ const page = {
   onStock() {},
 };
 const names = { stock: (r) => r.name, topic: () => null, related: () => null };
+test("竞价初次等待快照时不提前读历史信号，刷新保留已打开的同日资料", () => {
+  const props = { ...page, publishedDates: [date] };
+  const history = new RegExp("历史信号-" + date);
+  assert.doesNotMatch(
+    render(desk.Desk, { ...props, busy: true, view: null, payload: null }),
+    history,
+  );
+  assert.match(render(desk.Desk, props), history);
+  assert.match(render(desk.Desk, { ...props, busy: true }), history);
+  assert.match(
+    render(desk.Desk, { ...props, view: null, payload: null }),
+    history,
+  );
+  assert.doesNotMatch(
+    render(desk.Desk, { ...props, publishedDates: [previous] }),
+    history,
+  );
+});
+
 test("实际速览和完整首屏包含七个入口，未展开不读取共振、发现或收盘", () => {
   desk.packets.set(path("feedback"), feedback);
   desk.packets.set(path("topic-summary"), topics);

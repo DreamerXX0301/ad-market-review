@@ -212,9 +212,10 @@ def enrich_bars(rows, calendar=None, *, tail=None, include_chart_extremes=False)
 
 
 def aggregate_weekly(rows, calendar=None, as_of=None):
+    from .period_dates import week_key
     groups = {}
     for row in rows:
-        key = date.fromisoformat(row['date']).isocalendar()[:2]
+        key = week_key(row['date'])
         groups.setdefault(key, []).append(row)
     calendar = sorted(set(calendar or []))
     horizon = as_of or (max(row['date'] for row in rows) if rows else None)
@@ -222,7 +223,7 @@ def aggregate_weekly(rows, calendar=None, as_of=None):
     expected_by_week = {}
     for day in calendar:
         if start and start<=day<=horizon:
-            expected_by_week.setdefault(date.fromisoformat(day).isocalendar()[:2],[]).append(day)
+            expected_by_week.setdefault(week_key(day),[]).append(day)
     result = []
     for key, bs in sorted(groups.items()):
         bs=sorted(bs,key=lambda row:row['date'])
@@ -237,7 +238,7 @@ def aggregate_weekly(rows, calendar=None, as_of=None):
         coverage_complete=not missing_within if expected_by_week.get(key) else None
         previous_incomplete=bool(result and result[-1]['weekly_quote_coverage_complete'] is False)
         reason=f'周线区间缺少{len(missing_dates)}个市场交易日报价，尚未区分停牌与缺数' if missing_dates else '前一周报价不完整，周指标重新预热' if previous_incomplete else None
-        week_closed=(following is not None and date.fromisoformat(following).isocalendar()[:2] != key) or date.fromisoformat(last).weekday() == 4
+        week_closed=(following is not None and week_key(following) != key) or date.fromisoformat(last).weekday() == 4
         complete=week_closed and coverage_complete is not False
         result.append({**bs[-1], 'date': last, 'open': bs[0]['open'], 'high': max(b['high'] for b in bs), 'low': min(b['low'] for b in bs), 'close': bs[-1]['close'], 'volume': sum(b['volume'] for b in bs), 'amount': sum(b['amount'] for b in bs), 'corporate_action': any(b.get('corporate_action') for b in bs), 'complete': complete,'week_closed':week_closed,'weekly_quote_coverage_complete':coverage_complete,'weekly_missing_market_sessions':len(missing_dates),'weekly_missing_market_dates':missing_dates,'weekly_continuity_reset_reason':reason})
     return result

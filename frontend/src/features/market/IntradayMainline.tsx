@@ -3,6 +3,7 @@ import DeskRound from "../desk/DeskRound";
 import { exits, changes, stages, riskLabels } from "./mainlineLabels";
 import { mainlineHref as eventHref } from "./mainlineRoute";
 import { Modal } from "../../components/UI";
+import { sameDayReviewClose } from "../../components/intradayChartNavigation";
 import { readObservationSlot, linkKeys, slotPattern } from "./reviewNavigation";
 export { readObservationSlot } from "./reviewNavigation";
 import type { ThemeData } from "./ReviewThemes";
@@ -560,22 +561,53 @@ function ReadError({ error, retry }: { error: string; retry: () => void }) {
 function StockButton({
   stock,
   point,
+  selected,
   onStock,
 }: {
   stock: Pick<Stock, "instrument_id" | "name">;
   point: Point;
+  selected?: Point | null;
   onStock?: OpenStock;
 }) {
+  const closing = sameDayReviewClose(point, selected);
+  const primary = closing ?? point;
+  const title =
+    stock.name +
+    " · " +
+    primary.date +
+    " " +
+    slotLabel(primary.slot) +
+    (primary.slot === "close" ? " K 线" : " 回放");
   return onStock ? (
-    <button
-      className="mainline-stock"
-      type="button"
-      title="查看个股日K"
-      onClick={() => onStock(stock.instrument_id, point)}
-    >
-      {stock.name}
-      <ArrowUpRight size={12} aria-hidden="true" />
-    </button>
+    <>
+      <button
+        className="mainline-stock"
+        type="button"
+        title={title}
+        aria-label={title}
+        onClick={() => onStock(stock.instrument_id, primary)}
+      >
+        {stock.name}
+        <ArrowUpRight size={12} aria-hidden="true" />
+      </button>
+      {closing && (
+        <button
+          className="mainline-proof-replay"
+          type="button"
+          aria-label={
+            stock.name +
+            " · " +
+            point.date +
+            " " +
+            slotLabel(point.slot) +
+            " 回放"
+          }
+          onClick={() => onStock(stock.instrument_id, point)}
+        >
+          {slotLabel(point.slot)} 回放
+        </button>
+      )}
+    </>
   ) : (
     <span>{stock.name}</span>
   );
@@ -612,6 +644,7 @@ function StockChange({
 function Representatives({
   stocks,
   date,
+  selected,
   onStock,
   limit = 3,
   showRole = false,
@@ -619,6 +652,7 @@ function Representatives({
 }: {
   stocks: Stock[];
   date: string;
+  selected?: Point | null;
   onStock?: OpenStock;
   limit?: number;
   showRole?: boolean;
@@ -629,7 +663,12 @@ function Representatives({
     <ul className="mainline-representatives">
       {stocks.slice(0, limit).map((stock) => (
         <li key={stock.instrument_id}>
-          <StockButton stock={stock} point={stock.last_at} onStock={onStock} />
+          <StockButton
+            stock={stock}
+            point={stock.last_at}
+            selected={selected}
+            onStock={onStock}
+          />
           {stock.independent === false && <small>共享</small>}
           <StockChange stock={stock} />
           {showRole && (
@@ -805,7 +844,12 @@ function DirectionStocks({
           return (
             <li key={stock.instrument_id}>
               <div>
-                <StockButton stock={stock} point={at} onStock={onStock} />
+                <StockButton
+                  stock={stock}
+                  point={at}
+                  selected={detail.point}
+                  onStock={onStock}
+                />
                 <DirectionRoles stock={stock} core={detail.round.core} />
                 {stock.independent === false && <small>共享</small>}
               </div>
@@ -970,6 +1014,7 @@ function MemberList({
               <StockButton
                 stock={stock}
                 point={stock.last_at}
+                selected={detail.point}
                 onStock={onStock}
               />
               <small className="mainline-number">{stock.instrument_id}</small>
@@ -1444,6 +1489,7 @@ function DirectionDetail({
 function DirectionTable({
   rows,
   scope,
+  selected,
   onBoard,
   onStock,
   onEvent,
@@ -1452,6 +1498,7 @@ function DirectionTable({
 }: {
   rows: Direction[];
   scope: Scope;
+  selected?: Point | null;
   onBoard?: BoardAction;
   onStock?: OpenStock;
   onEvent?: EventAction;
@@ -1573,6 +1620,7 @@ function DirectionTable({
               <div data-label="代表股">
                 <Representatives
                   stocks={row.representatives}
+                  selected={selected}
                   date={scope.date}
                   onStock={onStock}
                   limit={2}
@@ -1661,6 +1709,7 @@ function AllDirections({
         <DirectionTable
           key={`${q}:${page}`}
           rows={data.items}
+          selected={data.point}
           scope={scope}
           onBoard={onBoard}
           onStock={onStock}
@@ -2491,6 +2540,7 @@ function MainlineFrame({
               <DirectionTable
                 key={scope.snapshotId}
                 rows={data.items}
+                selected={point}
                 scope={scope}
                 onBoard={onBoard}
                 onStock={onStock}

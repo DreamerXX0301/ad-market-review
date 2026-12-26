@@ -59,8 +59,13 @@ def run_round(client, monkeypatch, opt_in=True, answer=ANSWER, provider='openai'
                 reply = reply.replace(b'gpt-6.1-sol', b'deepseek-flash')
             return httpx.Response(200, content=reply)
         if len(requests) == 1:
-            plan = {'purpose': 'market_review', 'current_user_quote': QUESTION, 'context_user_quote': '',
-                    'goal': '复盘所选日', 'reads': [], 'web_query': '', 'web_reason': ''}
+            plan = {'purpose': 'market_review', 'goal': '复盘所选日', 'reads': [],
+                    'web_query': '', 'web_reason': ''}
+            if provider == 'deepseek':
+                assert requests[0]['tools'][0]['parameters']['properties']['question_ref']['enum'] == ['current']
+                plan.update(question_ref='current')
+            else:
+                plan.update(current_user_quote=QUESTION, context_user_quote='')
             return event([function('plan_stock_task', plan, 'plan')])
         return event([final(answer)], answer)
 
@@ -102,8 +107,10 @@ def summary(db, day):
 
 
 def test_deepseek_transport_receives_frozen_prompt_and_binds_response_model(client, market, monkeypatch):
-    _, card = run_round(client, monkeypatch, provider='deepseek')
+    session, card = run_round(client, monkeypatch, provider='deepseek')
     assert card['history']['scored'] == 0
+    receipt = client.get('/api/v1/ai/sessions/'+session).json()['messages'][-1]['receipt']
+    assert receipt['forecast']['state']=='registered' and receipt['sent_count']==2
     with connect() as db:
         [row] = db.execute('SELECT * FROM review_ai_forecast').fetchall()
         assert row['provider_id'] == 'deepseek' and row['model'] == 'deepseek-flash'
@@ -114,6 +121,7 @@ def test_opt_in_worker_then_daily_check_and_no_future_leakage(client, market, mo
     session, card = run_round(client, monkeypatch)
     duplicate = create(client, 'retry', as_of=MON, market_scope='full_review', review_forecast=True)
     assert duplicate.status_code == 409 and 'forecast_unavailable' in duplicate.text
+    assert '该模型今天已有预测记录' in duplicate.text and '取消预测' not in duplicate.text
     assert card and card['template'] == '次日同轮 2026-11-09 1=? 2=? 3=?'
     assert [r['independent'] for r in card['targets']] == [3, 2, 2]
     assert card['history']['scored'] == 0
@@ -154,8 +162,11 @@ def test_no_receipt_without_permission_exact_source_and_valid_output(client, mar
     market['archive_replay'] = choice == 'replay'
     if choice == 'mismatched_frame':
         market['frame_sha256'] = '0' * 64
-    _, card = run_round(client, monkeypatch, choice != 'default', '缺档待核' if choice == 'malformed' else ANSWER)
+    session, card = run_round(client, monkeypatch, choice != 'default', '缺档待核' if choice == 'malformed' else ANSWER)
     assert bool(card) == (choice == 'malformed')
+    receipt = client.get('/api/v1/ai/sessions/'+session).json()['messages'][-1]['receipt']
+    expected = {'default':'not_requested', 'malformed':'invalid_format'}.get(choice,'no_card')
+    assert receipt['forecast']['state']==expected and receipt['sent_count']==2
     with connect() as db:
         assert summary(db, MON)['state'] == 'empty'
         assert forecast.card(db, MON, SNAPSHOT, ('openai', 'test'), stamp(TUE), frame_sha256=frame_at(db, MON)['content_sha256']) is None

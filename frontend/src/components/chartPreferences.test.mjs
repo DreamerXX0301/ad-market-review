@@ -492,3 +492,38 @@ console.log(
   assert.equal(store.getSnapshot().hasStockMas,false);
   assert.equal(store.getSnapshot().hasIndexMas,false);
 }
+
+{
+  const disk = browserStorage([]);
+  const minute = createChartPreferenceStore(disk.storage);
+  const choice = {
+    stockMinuteBoll: true,
+    stockMinuteKd: "KDJ",
+    stockMinuteMacd: false,
+    stockMinuteMetric: "amount",
+  };
+  minute.update(choice);
+  const saved = createChartPreferenceStore(disk.storage);
+  const current = () => saved.getSnapshot().preferences;
+  for (const [field, value] of Object.entries(choice))
+    assert.equal(current()[field], value);
+  assert.equal(current().stockShowBoll, false);
+  assert.equal(current().indexShowBoll, false);
+  saved.receiveStorage(JSON.stringify({version:4,...choice,stockMinuteKd:"KD"}));
+  assert.equal(current().stockMinuteKd,"KDJ");
+  saved.update({ stockMinuteKd: null, stockShowBoll: true });
+  assert.equal(current().stockMinuteKd, null);
+  assert.equal(current().stockMinuteBoll, true);
+  saved.reset();
+  for (const field of Object.keys(choice)) {
+    assert.equal(current()[field], defaults[field]);
+    assert.equal(
+      normalizeChartPreferences({ version: 4, [field]: "invalid" })[field],
+      defaults[field],
+    );
+    assert.equal(
+      normalizeChartPreferences({ version: 3, ...choice })[field],
+      defaults[field],
+    );
+  }
+}

@@ -2,14 +2,14 @@ import assert from "node:assert/strict";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { tmpdir } from "node:os";
-import { pathToFileURL } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { build } from "vite";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 
 // Render the actual page and invoke its actual submit/resume handlers. Only
 // local HTTP responses and JSX observation are replaced; no business DB/API runs.
-const root = new URL("../../../", import.meta.url).pathname;
+const root = fileURLToPath(new URL("../../../", import.meta.url));
 const output = await build({
   configFile: false, root, logLevel: "silent",
   plugins: [{
@@ -30,7 +30,7 @@ const output = await build({
       if(id.endsWith("/NoonReview.tsx")) return code+`\nexport {readNoonRun,releaseNoonRun,reconcileNoonRun} from ${JSON.stringify(path.join(root,"src/components/noonRunLock.ts"))};`;
     },
   }],
-  build: { rolldownOptions: { output: { codeSplitting: false } }, write:false, ssr:new URL("./NoonReview.tsx",import.meta.url).pathname, minify:false },
+  build: { rolldownOptions: { output: { codeSplitting: false } }, write:false, ssr:fileURLToPath(new URL("./NoonReview.tsx",import.meta.url)), minify:false },
 });
 const encode=value=>"data:text/javascript;base64,"+Buffer.from(value).toString("base64");
 const jsxProbe=encode(`import * as real from ${JSON.stringify(import.meta.resolve("react/jsx-runtime"))};

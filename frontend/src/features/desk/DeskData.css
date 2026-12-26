@@ -96,24 +96,6 @@
   height: 9px;
   accent-color: var(--blue);
 }
-:root[data-layout="desk"] .ui-center .ui-job-logs {
-  margin: 0;
-  padding: 0;
-  list-style: none;
-  max-height: 380px;
-  overflow: auto;
-}
-:root[data-layout="desk"] .ui-center .ui-job-logs li {
-  padding: 10px 0;
-  border-bottom: 1px solid var(--thin);
-  font-size: var(--label);
-}
-:root[data-layout="desk"] .ui-center .ui-job-logs p {
-  white-space: pre-wrap;
-  line-height: 1.7;
-  color: var(--dim);
-  margin-top: 6px;
-}
 :root[data-layout="desk"] .ui-center .ui-job-controls {
   border: 0;
   padding: 0;

@@ -344,6 +344,8 @@ def test_desk_session_projection_matches_dated_panel_without_warming_all_history
     market = MarketData(root)
     day = days[position]
     try:
+        projected = market.sector_quotes(day)
+        assert market._frame is None and market._panel_inputs is None and not market._panels
         records, totals = market.session_quotes(day)
         flags, same_totals = market.session_quotes(day, event_flags=True)
         with_reasons, explained_totals = market.session_quotes(day, explain_changes=True)
@@ -361,6 +363,11 @@ def test_desk_session_projection_matches_dated_panel_without_warming_all_history
         assert [r['date'] for r in totals] == days[max(0, position - 1):position + 1]
         assert all(r['date'] == day for r in records)
         expected = market.panel(day)
+        fields = ('date', 'instrument_id', 'name', 'open', 'high', 'low', 'close', 'volume',
+                  'amount', 'price_basis', 'change_pct', 'limit_up', 'corporate_action',
+                  'corporate_action_coverage_known')
+        assert [[r[k] for k in fields] for r in projected] == [[r[k] for k in fields] for r in expected]
+        assert all(r['price_continuity'] is (r['change_pct'] is not None) for r in projected)
         assert [row['limit_up'] for row in flags] == [row['limit_up'] for row in expected]
         assert records == [{key: row[key] for key in records[0]} for row in expected]
         assert totals == market.turnover_history(day)[-2:]
@@ -382,6 +389,8 @@ def test_desk_projection_does_not_compare_a_suspension_gap_or_repeat_a_symbol(re
         result, _ = market.session_quotes(days[-1], explain_changes=True)
         assert result[0]['change_pct'] is None
         assert result[0]['change_reason'] == 'no_previous'
+        sector = market.sector_quotes(days[-1])
+        assert sector[0]['change_pct'] is None and sector[0]['price_continuity'] is False
     finally:
         market.close()
     pd.concat([selected, selected.tail(1)]).to_parquet(path, index=False)
@@ -389,5 +398,87 @@ def test_desk_projection_does_not_compare_a_suspension_gap_or_repeat_a_symbol(re
     try:
         with pytest.raises(ValueError, match='重复报价'):
             market.session_quotes(days[-1])
+        with pytest.raises(ValueError, match='重复报价'):
+            market.sector_quotes(days[-1])
     finally:
         market.close()
+
+
+@pytest.mark.parametrize('partitioned', [False, True])
+def test_display_panel_reuses_verified_values_without_seeding_strict_inputs(retained_market, monkeypatch, partitioned):
+    from app.services import market_display_panel as view, pane_read_cache as cache
+    root, days, _ = retained_market
+    original, files = declared_condition_market(retained_market, partitioned=partitioned)
+    monkeypatch.setattr(cache, 'sqlite_path', lambda: root/'business'/'app.sqlite3')
+    day = days[-1]
+    expected = original.panel(day)
+    totals = original.turnover_history(day)
+    expected_history = (original.breadth_history(day), totals)
+    original.close()
+    source = MarketData(root, 'fixture')
+    assert source.session_turnover(day) == totals[-2:]
+    assert source._frame is None
+    assert view.display_panel(source, source.status(), day) == expected
+    assert view.emotion_histories(source, source.status(), day) == expected_history
+    source.close()
+    path = root/'business'/cache.VERSION/day/(view.BLOCK+'.json')
+    assert path.is_file() and path.stat().st_size < cache.MAX_BLOCK_BYTES
+    monkeypatch.setattr(cache, '_memory', type(cache._memory)())
+    monkeypatch.setattr(cache, '_memory_bytes', 0)
+    reader = MarketData(root, 'fixture')
+    with monkeypatch.context() as patch:
+        patch.setattr(reader, '_daily_frame', lambda: pytest.fail('must not load full history for display'))
+        result = view.display_panel(reader, reader.status(), day)
+        assert result == expected and reader._panel_inputs is None
+        assert view.emotion_histories(reader, reader.status(), day) == expected_history
+        result[0]['close'] = -1
+        assert view.display_panel(reader, reader.status(), day) == expected
+    assert reader.panel(day) == expected and reader._panel_inputs is not None
+    reader.close()
+    # A broken record forces normal computation even though the publication
+    # and observation day are unchanged.
+    path.write_text('bad')
+    monkeypatch.setattr(cache, '_memory', type(cache._memory)())
+    monkeypatch.setattr(cache, '_memory_bytes', 0)
+    rebuilt = MarketData(root, 'fixture')
+    assert view.display_panel(rebuilt, rebuilt.status(), day) == expected
+    assert rebuilt._panel_inputs is not None
+    rebuilt.close()
+    actions = root / next(f['path'] for f in files if f['role'] == 'corporate-actions.parquet')
+    actions.unlink()
+    damaged = MarketData(root, 'fixture')
+    assert view._evidence(damaged, damaged.status(), day) is None
+    damaged.close()
+
+
+def test_display_block_rejects_another_date_and_limits_expansion(monkeypatch):
+    from app.services import market_display_panel as view
+    day = '2026-01-05'
+    quote = {'date': day, 'instrument_id': '000001.SZ', 'close': 10.0, 'volume': 100,
+             'change_pct': None, 'ma20': None, 'price_continuity': False}
+    encoded = view._pack([quote])
+    assert view._unpack(encoded, day) == [quote]
+    with pytest.raises(ValueError):
+        view._unpack(encoded, '2026-01-06')
+    with pytest.raises(ValueError):
+        view._unpack(view._pack([quote, quote]), day)
+    monkeypatch.setattr(view, 'MAX_RAW_BYTES', 32)
+    with pytest.raises(ValueError):
+        view._unpack(encoded, day)
+
+
+def test_recent_amount_window_preserves_all_rows_without_loading_whole_market(retained_market, monkeypatch):
+    root, days, _ = retained_market
+    expected = MarketData(root)
+    market = MarketData(root, 'fixture')
+    try:
+        dates = days[-2:]
+        expected_rank = expected.amount_top10_history(dates)
+        expected_amount = expected.turnover_history(days[-1])[-2:]
+        monkeypatch.setattr(market, '_daily_frame', lambda: pytest.fail('unbounded overview read'))
+        assert market.amount_top10_history(dates) == expected_rank
+        assert market.session_turnover(days[-1]) == expected_amount
+        assert market.amount_top10_history(['1900-01-01'])['days'] == {}
+    finally:
+        market.close()
+        expected.close()

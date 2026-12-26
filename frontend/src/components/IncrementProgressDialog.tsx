@@ -1,4 +1,6 @@
 import WorkspaceTaskSummary from "./WorkspaceTaskSummary";
+import IncrementDailyPreview from "./IncrementDailyPreview";
+import type { ReceiptClock } from "../lib/useVisibleReceipt";
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import {
@@ -58,6 +60,7 @@ export default function IncrementProgressDialog({
   const [actionBusy, setActionBusy] = useState("");
   const [, tick] = useState(0);
   const receivedAt = useRef(performance.now());
+  const sessionClock = useRef<ReceiptClock | null>(null);
   const dialog = useRef<HTMLDivElement>(null);
   const reopen = useRef<HTMLButtonElement>(null);
   // Ignore responses that started before a local accept/ack/storage change.
@@ -183,6 +186,7 @@ export default function IncrementProgressDialog({
         const path = session!.taskId
           ? `task_id=${encodeURIComponent(session!.taskId)}`
           : `request_key=${encodeURIComponent(session!.requestKey)}`;
+        const requestStarted = performance.now();
         const value = await api<Row>(`/sync/session?${path}`, {
           signal: controller.signal,
           cache: "no-store",
@@ -203,6 +207,12 @@ export default function IncrementProgressDialog({
         setData(value);
         setFailure(null);
         receivedAt.current = performance.now();
+        sessionClock.current = {
+          anchorMs: value.created_at_ms,
+          serverMs: value.observed_at_ms,
+          requestStarted,
+          responseEnded: receivedAt.current,
+        };
       } catch (cause: any) {
         if (
           stopped ||
@@ -618,6 +628,18 @@ export default function IncrementProgressDialog({
                 </strong>
               </div>
             )}
+            {data?.locked &&
+              session?.taskId &&
+              session.epoch &&
+              !readError &&
+              data.daily_publication?.token &&
+              data.daily_publication?.generation && (
+                <IncrementDailyPreview
+                  key={"daily-" + identifier}
+                  receipt={data}
+                  clock={sessionClock.current}
+                />
+              )}
             {data && !readError && view.showEstimate && (
               <div className="increment-progress-estimate">
                 {view.estimate ? (
@@ -655,7 +677,10 @@ export default function IncrementProgressDialog({
               </p>
             )}
             {!!view.tasks.length && (
-              <details className="increment-progress-detail" key={identifier}>
+              <details
+                className="increment-progress-detail"
+                key={"stages-" + identifier}
+              >
                 <summary>
                   {readError ? "上次阶段明细" : "阶段明细"} ·{" "}
                   {view.completedLabel}

@@ -8,11 +8,13 @@ import {
 } from "react";
 import { createPortal } from "react-dom";
 import { Check, Search, X } from "lucide-react";
+import { hosted } from "../lib/deployment";
 import { list, useApi } from "../lib/api";
 import type { Row } from "../lib/api";
 import { Spinner } from "./UI";
 import { instrumentSearchLayout } from "./instrumentSearchLayout";
 import {
+  instrumentSearchDelay,
   instrumentSearchRequest,
   loadRecentStocks,
   rememberRecentStock,
@@ -66,7 +68,10 @@ export default function InstrumentSearch({
     !disabled && open && (hasQuery || (showingRecent && !!recent.length));
   useEffect(() => {
     if (composing) return;
-    const t = setTimeout(() => setDebounced(query.trim()), 200);
+    const t = setTimeout(
+      () => setDebounced(query.trim()),
+      instrumentSearchDelay(query, hosted),
+    );
     return () => clearTimeout(t);
   }, [query, composing]);
   const result = useApi<Row>(

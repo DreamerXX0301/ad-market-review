@@ -2,7 +2,12 @@ import { inDesk } from "../desk/navigation";
 import DeskStrategy, { type BuilderContext } from "../desk/DeskStrategy";
 import { DeskSectorForm } from "../desk/DeskStrategyForm";
 import { useEffect, useRef, useState } from "react";
-import { Edit3, Play, Plus, RefreshCw } from "lucide-react";
+import StrategyWriter, {
+  type PendingReview,
+} from "../strategies/StrategyWriter";
+import { DraftPolicyFields } from "../strategies/DraftPolicyFields";
+import { newWriterDraft } from "../strategies/strategyDraft";
+import { Edit3, Play, Plus, RefreshCw, Sparkles } from "lucide-react";
 import { list, patch, post, requestKey, useApi } from "../../lib/api";
 import type { Row } from "../../lib/api";
 import { num, percent, tone } from "../../lib/format";
@@ -64,6 +69,7 @@ function useSectorForm({
   onClose: () => void;
   onSaved: () => void;
 }) {
+  const [policy, setPolicy] = useState<Row>(strategy?.policy || {});
   const [name, setName] = useState(strategy?.name || ""),
     [period, setPeriod] = useState(strategy?.period || "D"),
     [kind, setKind] = useState(strategy?.sector_kind || "all"),
@@ -102,10 +108,13 @@ function useSectorForm({
         sectorKind: kind,
         definition,
         duration: Number(duration),
-        existingPolicy: strategy?.policy,
+        existingPolicy: policy,
       });
       const saved = strategy?.strategy_id
-        ? await patch(`/sector-strategies/${strategy.strategy_id}`, body)
+        ? await patch(`/sector-strategies/${strategy.strategy_id}`, {
+            ...body,
+            expected_edit_token: strategy.edit_token,
+          })
         : await post("/sector-strategies", body);
       if (desk) desk.committed(saved);
       else {
@@ -121,6 +130,8 @@ function useSectorForm({
   }
   return {
     strategy,
+    policy,
+    setPolicy,
     fields,
     onClose,
     name,
@@ -143,6 +154,7 @@ function useSectorForm({
 export type SectorForm = ReturnType<typeof useSectorForm>;
 function SectorStrategyEditor(props: Parameters<typeof useSectorForm>[0]) {
   const form = useSectorForm(props);
+  const [review, setReview] = useState<PendingReview>();
   if (props.desk) return <DeskSectorForm model={form} context={props.desk} />;
   const {
     strategy,
@@ -165,12 +177,13 @@ function SectorStrategyEditor(props: Parameters<typeof useSectorForm>[0]) {
   } = form;
   return (
     <Modal
-      title={strategy ? "编辑板块策略" : "新建板块策略"}
+      title={strategy?.strategy_id ? "编辑板块策略" : "新建板块策略"}
       onClose={() => !saving.current && onClose()}
       closeDisabled={busy}
       wide
     >
       <div className="modal-body" inert={busy || undefined}>
+        <StrategyWriter model={form} onReview={setReview} />
         <div className="form-grid">
           <label>
             策略名称
@@ -218,6 +231,7 @@ function SectorStrategyEditor(props: Parameters<typeof useSectorForm>[0]) {
         <div className="visual-rule-preview">
           {sectorRuleText(definition, fields, period)}
         </div>
+        <DraftPolicyFields model={form} />
         <Warning>
           日、周、月条件可独立组合；周/月只使用已完成周期。新高窗口固定为前N个市场交易日。此策略筛选板块指数，不包含个股涨停、ST、上市板块条件；成分股不会自动加入个股跟踪池。
         </Warning>
@@ -227,13 +241,19 @@ function SectorStrategyEditor(props: Parameters<typeof useSectorForm>[0]) {
         <button className="btn" disabled={busy} onClick={onClose}>
           取消
         </button>
-        <button
-          className="btn primary"
-          disabled={busy || !fields.length}
-          onClick={save}
-        >
-          {busy && <Spinner />}保存板块策略
-        </button>
+        {review ? (
+          <button type="button" className="btn primary" onClick={review.show}>
+            返回确认建议
+          </button>
+        ) : (
+          <button
+            className="btn primary"
+            disabled={busy || !fields.length}
+            onClick={save}
+          >
+            {busy && <Spinner />}保存板块策略
+          </button>
+        )}
       </div>
     </Modal>
   );
@@ -506,14 +526,23 @@ export default function SectorStrategies(
     <div className="page-stack sector-workspace strategy-workspace">
       <div className="section-intro">
         <p>独立筛选行业与概念 → 跟踪板块自身 → 按需展开成分股</p>
-        <button
-          className="btn primary"
-          disabled={!fields.length}
-          onClick={() => setEditor(null)}
-        >
-          <Plus size={15} />
-          新建板块策略
-        </button>
+        <div className="button-group">
+          <button
+            className="btn"
+            disabled={!fields.length}
+            onClick={() => setEditor(newWriterDraft())}
+          >
+            <Sparkles size={15} /> AI 写策略
+          </button>
+          <button
+            className="btn primary"
+            disabled={!fields.length}
+            onClick={() => setEditor(null)}
+          >
+            <Plus size={15} />
+            新建板块策略
+          </button>
+        </div>
       </div>
       {result.error && (
         <ErrorBox message={result.error} retry={result.reload} />

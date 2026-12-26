@@ -1,9 +1,10 @@
+import { fileURLToPath } from "node:url";
 import assert from "node:assert/strict";
 import { build } from "vite";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 
-const root = new URL("../../../", import.meta.url).pathname;
+const root = fileURLToPath(new URL("../../../", import.meta.url));
 const output = await build({ configFile: false, root, logLevel: "silent",
   plugins: [{ name: "fixture-close-view", enforce: "pre",
     resolveId(source, importer) {
@@ -14,7 +15,7 @@ const output = await build({ configFile: false, root, logLevel: "silent",
       return "export function usePageActive(){return true;} export function api(){throw Error('render does not submit or collect');} export function useApi(path){globalThis.__closePaths.push(path);return {data:path?.includes('/items?')?globalThis.__closeItems:globalThis.__closeView,loading:false,error:null,reload(){}};}";
     },
   }],
-  build: { rolldownOptions: { output: { codeSplitting: false } }, write: false, ssr: new URL("./NoonCloseReview.tsx", import.meta.url).pathname, minify: false },
+  build: { rolldownOptions: { output: { codeSplitting: false } }, write: false, ssr: fileURLToPath(new URL("./NoonCloseReview.tsx", import.meta.url)), minify: false },
 });
 const entry = output.output.find(item => item.type === "chunk" && item.isEntry);
 const code = entry.code.replace(/from "([^".][^"]*)"/g, (_, id) => "from " + JSON.stringify(import.meta.resolve(id)));

@@ -1,3 +1,4 @@
+import { useSectorScope } from "../core-observation/pulse/SectorNavigation";
 import { inDesk } from "../desk/navigation";
 import DeskSectors from "../desk/DeskSectors";
 import { useCompleteMarketRows } from "../desk/DeskMarketsData";
@@ -340,6 +341,7 @@ export default function SectorExplorer({
   onStock: (id: string, navigation?: StockNavigation) => void;
 }) {
   const [kind, setKind] = useState<SectorExplorerKind>("concept");
+  useSectorScope(kind);
   const [groupKey, setGroupKey] = useState("");
   const [mode, setMode] = useState<SectorExplorerMode>("all");
   const [activityMetric, setActivityMetric] =

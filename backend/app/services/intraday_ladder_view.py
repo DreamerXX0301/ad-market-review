@@ -50,15 +50,12 @@ def _previous_fields(code, prior):
     return {}
 
 
-def _themes(reference, day, symbols):
-    from app.services.intraday_service import _catalog, _memberships, _planned_board_codes
+def _themes(reference, day, symbols, classification=None):
+    from app.services.intraday_service import _saved_classification
 
     if not reference:
         return {}
-    catalog, _, _, _ = _catalog(reference)
-    codes = _planned_board_codes(catalog)
-    members = _memberships(reference, {code: catalog[code] for code in codes}, day)
-    sectors = [{'instrument_id': code, **catalog[code]} for code in members]
+    sectors, members = classification or _saved_classification(reference, day)
     return stock_themes(sectors, members, symbols)
 
 
@@ -112,7 +109,8 @@ def expanded_ladder(snapshot, read_context):
     source = identity.get('generation'), identity.get('date')
     reference = read_context.get('references', {}).get(source, {})
     prior = _previous(frame, reference)
-    tags = _themes(reference, frame['date'], heights)
+    classification = read_context.get('classifications', {}).get((source, frame['date']))
+    tags = _themes(reference, frame['date'], heights, classification)
     reasons = {}
     for row in frame.get('sealed_stocks', ()):
         code = row['instrument_id']

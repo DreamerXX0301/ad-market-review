@@ -414,7 +414,8 @@ def test_planned_batch_retains_real_read_budget_and_returns_a_gap_before_summary
     client = agent_client; runtime = AIRuntime(fake); calls = []; reads = []
     question = '对比今天各个时段的盘面资料，已有的先告诉我。'
     actions = [market_read(section) for section in ('overview', 'auction', 'noon', 'close')]
-    actions += [{'name': 'check_data_availability', 'arguments': {'date': 'today'}} for _ in range(2)]
+    actions += [{'name': 'check_data_availability', 'arguments': {'date': value}}
+                for value in ('today', '2026-10-30', 'today')]
     answer = '已取得合成概览、竞价和午间资料；收盘这一项本轮尚未取得，不代表收盘资料不存在。'
     def local(name, args, **kwargs):
         reads.append((name, deepcopy(args))); return fixture_result(name, args)
@@ -429,7 +430,9 @@ def test_planned_batch_retains_real_read_budget_and_returns_a_gap_before_summary
         result = next(json.loads(item['output']) for item in payload['input']
                       if item.get('type') == 'function_call_output' and item['call_id'] == 'batch-plan')
         results = result['tool_results']
-        assert len(results) == 6 and sum(item['executed'] for item in results) == 5
+        assert len(results) == 7 and sum(item['executed'] for item in results) == 5
+        assert results[6]['result']['state'] == 'reused' and not results[6]['executed']
+        assert results[6]['result']['source_call_id'] == results[4]['call_id']
         assert results[3]['result']['state'] == 'not_read' and results[3]['result']['reason_code'] == 'tool_budget_exhausted'
         assert results[3]['executed'] is False and result['force_summary']
         return httpx.Response(200, content=complete([final(answer)], answer))

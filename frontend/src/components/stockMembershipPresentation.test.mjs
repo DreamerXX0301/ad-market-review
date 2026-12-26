@@ -111,12 +111,14 @@ const source = (
   .replace('"./stockMembershipPresentation"', JSON.stringify(helper))
   .replace('import { api } from "../lib/api";', 'const api = () => { throw new Error("read-only render never fetches"); };')
   .replace('import StockTopicManager from "./StockTopicManager";', 'const StockTopicManager = () => null;')
+  .replace('import { Membership } from "../features/fuyao/Membership";', 'const Membership = ({symbol}) => <span data-current-symbol={symbol} />;')
   .replace('import "./StockCurrentTopics.css";', "");
 const { default: CurrentTopics } = await import(encode(compile(source)));
 const html = renderToStaticMarkup(
   createElement(CurrentTopics, { data: detail, instrumentId: "600001.SH" }),
 );
 for (const text of [
+  'data-current-symbol="600001.SH"',
   "当前归属",
   "关系有效日 2026-10-22",
   "来源采集日 2026-10-20",

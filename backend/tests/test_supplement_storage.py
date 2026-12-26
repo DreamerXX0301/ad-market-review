@@ -61,6 +61,24 @@ def test_missing_corrupt_and_escape_objects_fail_even_after_cache_hit(tmp_path):
         expand_document(tmp_path, compact, fields=['annual_pools'])
 
 
+def test_verified_supplement_reuses_only_local_copies_and_reloads_after_eviction(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from app.services import supplement_storage as storage
+    monkeypatch.setattr(storage, '_cache', storage.ChartReadCache(entries=1, bytes_limit=1024))
+    saved = compact_document(tmp_path, sample())
+    first = saved['annual_pools']['2026-10-22']
+    original = storage._read_object(tmp_path, first)
+    with monkeypatch.context() as patch:
+        patch.setattr(storage, 'json', SimpleNamespace(loads=lambda _: pytest.fail('unnecessary JSON decode')))
+        copy = storage._read_object(tmp_path, first)
+    assert original == copy and original is not copy
+    copy.clear()
+    assert storage._read_object(tmp_path, first) == original
+    storage._store_object(tmp_path, {'date': '2026-10-23', 'items': []})
+    assert storage._cache.read(storage._object_identity(tmp_path, first)[1]) is None
+    assert storage._read_object(tmp_path, first) == original
+
+
 def test_cached_bulk_payloads_are_independent_and_same_size_tampering_is_rechecked(tmp_path):
     original=sample()
     original['annual_pools']['2026-10-22']['items']=[
@@ -169,3 +187,21 @@ def test_artifact_directory_junction_cannot_redirect_outside_root(tmp_path):
     subprocess.run(['cmd', '/c', 'mklink', '/J', str(root / 'artifacts'), str(moved)], check=True)
     with pytest.raises(ValueError, match='符号链接'):
         expand_document(root, compact)
+
+
+def test_sector_projection_keeps_all_price_descriptors_and_only_selected_pools(tmp_path):
+    days = ('2026-10-22', '2026-10-23')
+    document = sample()
+    for field in ('annual_pools', 'public_pools', 'annual_down_pools', 'sector_index_history'):
+        document[field] = {day: {'date': day, 'source': 'fuyao'} for day in days}
+    saved = compact_document(tmp_path, document)
+    actual = expand_document(tmp_path, saved, pool_date=days[1])
+    assert actual['sector_index_history'] == document['sector_index_history']
+    for field in ('annual_pools', 'public_pools', 'annual_down_pools'):
+        assert actual[field] == {days[1]: document[field][days[1]]}
+    assert expand_document(tmp_path, saved) == document
+    with pytest.raises(ValueError, match='池日期'):
+        expand_document(tmp_path, saved, pool_date='invalid')
+    selected = expand_document(tmp_path, saved, pool_date=days[1], dates=days[:1])
+    assert selected['annual_pools'] == {}
+    assert list(selected['sector_index_history']) == [days[0]]

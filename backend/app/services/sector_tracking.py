@@ -13,9 +13,9 @@ from fastapi import HTTPException
 
 from app.core import connect, get_market, new_id, now_ms
 from app.domain.sector_conditions import evaluate, finite, periods_for, policy_normalized
-from app.domain.tracking import trading_age
+from app.domain.tracking import review_evidence, trading_age
 from app.services.workspace_common import (current, e8, money, fail, insert, js, obj, one, rows,
-    api_lease_owner, start_api_heartbeat, check_api_task, log, digest)
+    api_lease_owner, start_api_heartbeat, check_api_task, log, digest, require_review_day)
 
 STATUSES = ('tracking', 'expired', 'condition_ended', 'manual_removed')
 EVENT_TYPES = ('entry', 'review', 'alert', 'condition_end', 'expire', 'manual_remove', 'policy_change')
@@ -208,7 +208,6 @@ def _browse_inputs(connection, selected, day, *, with_events=False):
             sql=f'''WITH wanted(round_id,valuation_date,ended) AS (VALUES {wanted}),
               ranked AS (SELECT e.rowid AS event_rowid,e.event_type,e.business_date,w.valuation_date,
                 row_number() OVER(PARTITION BY e.round_id ORDER BY e.business_date DESC,e.recorded_at_ms DESC,e.rowid DESC) AS latest_order,
-                row_number() OVER(PARTITION BY e.round_id,e.event_type,e.business_date ORDER BY e.recorded_at_ms DESC,e.rowid DESC) AS date_order,
                 row_number() OVER(PARTITION BY e.round_id,e.event_type ORDER BY
                   CASE WHEN e.business_date<=w.valuation_date THEN 0 ELSE 1 END,e.business_date DESC,e.recorded_at_ms DESC,e.rowid DESC) AS eligible_order
                 FROM sector_tracking_event e JOIN wanted w ON w.round_id=e.round_id),
@@ -218,8 +217,8 @@ def _browse_inputs(connection, selected, day, *, with_events=False):
                 WHERE w.ended=1 AND e.event_type='review' AND e.business_date=w.valuation_date
                   AND json_type(e.evidence_json,'$.market_info')='object'),
               selected AS (SELECT k.event_rowid FROM ranked k
-                WHERE k.latest_order=1 OR (k.event_type='review' AND k.business_date=k.valuation_date AND k.date_order=1)
-                  OR (k.event_type='policy_change' AND k.business_date<=k.valuation_date AND k.eligible_order=1)
+                WHERE k.latest_order=1
+                  OR (k.event_type IN ('review','policy_change') AND k.business_date<=k.valuation_date AND k.eligible_order=1)
                   OR (k.event_type='alert' AND k.business_date=k.valuation_date)
                 UNION SELECT event_rowid FROM frozen WHERE ordinal=1)
               SELECT e.*,e.rowid AS _order FROM selected k JOIN sector_tracking_event e ON e.rowid=k.event_rowid
@@ -268,7 +267,9 @@ def _view(row, day, calendar, info, policy, events, payloads=None):
     by_period, price = _with_anchors(row, info, valuation, age,browse_only=True,basis=basis,cache_refs=cache_refs)
     alerts = [_event_view(event,payloads) for event in events if event['event_type'] == 'alert' and event['business_date'] == valuation]
     last = max(events, key=lambda event: (event['business_date'], event['recorded_at_ms'], event.get('_order', 0))) if events else None
-    latest_review = next((event for event in reversed(events) if event['event_type'] == 'review' and event['business_date'] == valuation), None)
+    latest_review = next((event for event in reversed(events) if event['event_type'] == 'review' and event['business_date'] <= valuation), None)
+    pending = row['status'] == 'tracking' and (not latest_review or latest_review['business_date'] != valuation
+                                             or latest_review['policy_revision'] != row['policy_revision'])
     public = {key: value for key, value in row.items() if key not in
               ('entry_price_e8','entry_high_e8','entry_low_e8','entry_cache_refs_json','entry_basis_json','entry_policy_json','policy_json')}
     public.update(target_type='sector', valuation_date=valuation, entry_price=money(row['entry_price_e8']),
@@ -276,7 +277,7 @@ def _view(row, day, calendar, info, policy, events, payloads=None):
         tracking_change_pct=by_period['D']['tracking_change_pct'], trading_age=age, policy=policy,
         duration_sessions=policy['duration_sessions'], remaining_sessions=max(0, policy['duration_sessions']-age) if age is not None else None,
         latest_event=_event_view(last,payloads) if last else None, alerts=alerts,
-        policy_review_pending=row['status']=='tracking' and (not latest_review or latest_review['policy_revision'] != row['policy_revision']),
+        policy_review_pending=pending, **review_evidence(latest_review, valuation, pending),
         entry_basis=basis, entry_cache_refs=cache_refs,
         coverage=info.get('coverage', {}), comparison_state='ready' if price is not None else 'unknown',
         comparison_reason=None if price is not None else '该日没有有效板块指数报价，不回退旧价，不结束跟踪')
@@ -487,8 +488,8 @@ def _review_impl(payload, context, job_id, *, transaction_guard=None, current_da
 
 def review_tracking(payload=None, *, transaction_guard=None, current_day_only=False):
     payload = {} if payload is None else payload
-    if not isinstance(payload, dict) or set(payload)-{'strategy_id','round_ids','round_id','request_key'}:
-        fail('板块核对只接受策略、轮次及请求标识')
+    if not isinstance(payload, dict) or set(payload)-{'strategy_id','round_ids','round_id','request_key','expected_business_date'}:
+        fail('板块核对只接受策略、轮次、核对日期及请求标识')
     payload = dict(payload)
     if payload.get('round_id'):
         if payload.get('round_ids'): fail('round_id与round_ids不能同时指定')
@@ -500,6 +501,7 @@ def review_tracking(payload=None, *, transaction_guard=None, current_day_only=Fa
         if key in payload and (not isinstance(payload[key], str) or not 1 <= len(payload[key]) <= 200):
             fail(key+'需要1至200字')
     context = _context(); identifier = new_id('job'); owner = api_lease_owner()
+    require_review_day(payload, context['day'])
     request_key = payload.pop('request_key', None) or new_id('sector-review')
     parameters = {'target_type': 'sector', **payload}
     if current_day_only: parameters['scope'] = 'current_business_date'

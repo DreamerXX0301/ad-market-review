@@ -15,7 +15,7 @@ import { boundHeight } from "../market/ReviewHeight";
 import { boundThemes } from "../market/ReviewThemes";
 import type { Review } from "../market/MainlineReview";
 import { FocusMembership } from "../market/ReviewFocus";
-import { type DeskPanel, stageLabel } from "./navigation";
+import type { DeskPanel } from "./navigation";
 import { ReplayChartButton } from "./DeskReplay";
 import { finite } from "./deskData";
 import {
@@ -161,6 +161,7 @@ export function FocusCard({
 }) {
   const point =
     review?.point?.date === date &&
+    review.point.slot === "close" &&
     review.snapshot_id === review.point.snapshot_id
       ? review.point
       : undefined;
@@ -178,18 +179,21 @@ export function FocusCard({
     label: string,
     stock: { instrument_id: string; name: string },
     at: At,
+    cause?: string,
   ) => (
     <span className="focus-stock-action">
-      <span>{label}</span>
-      <time dateTime={at.date}>
-        {at.date !== date && at.date + " "}
-        {stageLabel(at.slot)}
-      </time>
+      <span className="focus-stock-name">
+        <span>{label}</span>{" "}
+        <strong>{stock.name || stock.instrument_id}</strong>
+        {cause && <span className="focus-stock-risk"> {cause}</span>}
+      </span>
+      {at.date !== date && <time dateTime={at.date}>{at.date}</time>}
       <ReplayChartButton
         compact
         point={at}
+        selected={point}
         id={stock.instrument_id}
-        name={stock.name}
+        name={stock.name || stock.instrument_id}
       />
     </span>
   );
@@ -254,14 +258,7 @@ export function FocusCard({
                             ? "同轮延续"
                             : "今日首位待核")}
                     </small>
-                    <small className="ml-signal">
-                      {rep ? "代表 " + rep.name : "代表股待核"}
-                      {risk && (
-                        <span>
-                          风险 {risk.name} {risk.cause}
-                        </span>
-                      )}
-                    </small>
+                    {!rep && <small className="ml-signal">代表股待核</small>}
                   </span>
                   <span className="desk-count">
                     <strong>
@@ -279,12 +276,19 @@ export function FocusCard({
                       (i ? "挑战者" : "主观察") +
                       " · " +
                       row.topic.name +
-                      "原档看图"
+                      " · 个股图表与原档"
                     }
                   >
                     {rep &&
-                      chart(shared ? "代表及风险" : "代表", rep, rep.last_at)}
-                    {risk && !shared && chart("风险", risk, risk.at)}
+                      chart(
+                        shared ? "代表及风险" : "代表",
+                        rep,
+                        rep.last_at,
+                        shared ? risk.cause : undefined,
+                      )}
+                    {risk &&
+                      !shared &&
+                      chart("风险", risk, risk.at, risk.cause)}
                   </div>
                 )}
               </Fragment>

@@ -11,7 +11,9 @@ import subprocess
 import sys
 import time as runtime
 
+from app.services.queue_admission import foreground_pending
 from app.core import connect
+from app.services import news_plan
 from app.infrastructure.database import EVENT_CALENDAR_INSTALL_DEFAULT
 from app.services.sync_clock import CHINA, local_now
 
@@ -27,8 +29,8 @@ ADMISSION_END = {'auction': AUCTION_ADMISSION_END, 'noon': NOON_ADMISSION_END,
                  'after_close': CLOSE_ADMISSION_END}
 CHILD_TIMEOUT_SECONDS = 12
 CHECK_SECONDS = 15
-TRADE_CALENDAR_RECEIPT = 'news-trading-calendar-v1'
-TRADE_CALENDAR_KEYS = ('automatic-review-calendar-v1', 'intraday-automation-calendar-v1', TRADE_CALENDAR_RECEIPT)
+TRADE_CALENDAR_KEYS = news_plan.CALENDAR_KEYS
+TRADE_CALENDAR_RECEIPT = TRADE_CALENDAR_KEYS[-1]
 EVENT_CALENDAR_RECEIPT = 'official-event-calendar-collection-v1'
 LOGGER = logging.getLogger('shixu.worker')
 
@@ -49,7 +51,7 @@ def _calendar_slot(slot):
 
 
 def _busy(connection):
-    return connection.execute("SELECT 1 FROM job WHERE status IN ('queued','running') LIMIT 1").fetchone() is not None
+    return foreground_pending(connection)
 
 
 def _active_auction(connection, day):
@@ -71,21 +73,7 @@ def _verified_trade_day(connection, day):
 
 
 def _calendar_days(connection, day):
-    candidates = connection.execute("""SELECT value_json FROM platform_setting WHERE key IN (?,?,?)
-        ORDER BY updated_at_ms DESC""", TRADE_CALENDAR_KEYS)
-    for candidate in candidates:
-        try:
-            saved = json.loads(candidate[0])
-        except (TypeError, ValueError):
-            continue
-        if (isinstance(saved, dict) and saved.get('state') == 'ready' and saved.get('source_id') == 'fuyao'
-                and isinstance(saved.get('source_sha256'), str) and len(saved['source_sha256']) == 64
-                and isinstance(saved.get('days'), list) and saved['days']
-                and all(isinstance(value, str) for value in saved['days'])):
-            days = saved['days']
-            if days[0] <= day <= days[-1]:
-                return days
-    return None
+    return news_plan.receipt_days(connection, day)
 
 
 def closed_market_window(connection, day):
@@ -157,6 +145,40 @@ def _collect(kind, *arguments):
     return json.loads(result.stdout)
 
 
+def brief_window(day, previous_day, cutoff):
+    """Keep exactly the historical v1 cutoffs, including the prior increment."""
+    from app.services import news_events
+    older = news_events.last_snapshot(before_at=cutoff.isoformat(), statuses=('complete', 'partial'))
+    floor = cutoff - timedelta(days=7)
+    group = group_cutoff = gap = start = None
+    if not older or older['trade_date'] < day:
+        with connect() as connection:
+            closed = closed_market_window(connection, day)
+            if closed:
+                group, previous = closed
+                group_cutoff = min(cutoff, datetime.combine(cutoff.date(), AUCTION_ADMISSION_END, CHINA))
+                start = _previous_increment_finished(connection, previous, group_cutoff)
+    if start is None:
+        if older:
+            start = datetime.fromisoformat(older['cutoff_at'])
+            if group:
+                gap = '上个交易日的盘后增量完成时间待核验，从最近留存消息的截止时间衔接'
+        else:
+            if group or previous_day:
+                prior = previous if group else date.fromisoformat(previous_day)
+                start = datetime.combine(prior, CLOSE_START, CHINA)
+            else:
+                start = cutoff - timedelta(days=1)
+            gap = ('上个交易日的盘后增量完成时间和消息衔接均待核验，暂从上个交易日 17:00 采集'
+                   if group else '首次或中断后采集，本档以前没有可衔接的消息简报')
+    if start < floor:
+        start = floor
+        gap = '采集范围最多七天，较早消息覆盖待核验'
+    if group and start >= group_cutoff:
+        group = group_cutoff = None
+    return start, group, group_cutoff, gap
+
+
 class NewsScheduler:
     def __init__(self, *, clock=local_now, collector=_collect):
         self.clock = clock
@@ -167,6 +189,7 @@ class NewsScheduler:
         self.next_check = 0.0
         self.today = None
         self.attempts = set()
+        self.brief_ids = {}
         self.pruned = False
 
     def tick(self):
@@ -182,6 +205,15 @@ class NewsScheduler:
             self.today, self.attempts, self.pruned = day, set(), False
         slot = capture_slot(observed)
         should_prune = observed.time() >= NOON_START and not self.pruned
+        if self.flash_enabled:
+            with connect() as connection:
+                config = news_plan.settings(connection)
+            if config['enabled']:
+                from app.services import news_rolling
+                news_rolling.tick(self, observed, slot, config['revision'])
+                if should_prune and news_rolling.safe_start(self.clock()):
+                    self._prune(day)
+                return
         flash_wanted = slot is not None and self.flash_enabled and ('flash', slot) not in self.attempts
         calendar_wanted = (slot is not None and self.calendar_enabled is not False
                            and ('calendar', _calendar_slot(slot)) not in self.attempts)
@@ -260,34 +292,7 @@ class NewsScheduler:
             return
         self.attempts.add(attempt)
         cutoff = observed.replace(microsecond=0)
-        older = news_events.last_snapshot(before_at=cutoff.isoformat(), statuses=('complete', 'partial'))
-        floor = cutoff - timedelta(days=7)
-        group = group_cutoff = gap = start = None
-        if not older or older['trade_date'] < day:
-            with connect() as connection:
-                closed = closed_market_window(connection, day)
-                if closed:
-                    group, previous = closed
-                    group_cutoff = min(cutoff, datetime.combine(observed.date(), AUCTION_ADMISSION_END, CHINA))
-                    start = _previous_increment_finished(connection, previous, group_cutoff)
-        if start is None:
-            if older:
-                start = datetime.fromisoformat(older['cutoff_at'])
-                if group:
-                    gap = '上个交易日的盘后增量完成时间待核验，从最近留存消息的截止时间衔接'
-            else:
-                if group or previous_day:
-                    prior = previous if group else date.fromisoformat(previous_day)
-                    start = datetime.combine(prior, CLOSE_START, CHINA)
-                else:
-                    start = cutoff - timedelta(days=1)
-                gap = ('上个交易日的盘后增量完成时间和消息衔接均待核验，暂从上个交易日 17:00 采集'
-                       if group else '首次或中断后采集，本档以前没有可衔接的消息简报')
-        if start < floor:
-            start = floor
-            gap = '采集范围最多七天，较早消息覆盖待核验'
-        if group and start >= group_cutoff:
-            group = group_cutoff = None
+        start, group, group_cutoff, gap = brief_window(day, previous_day, cutoff)
         if self._admit(day, slot) is None:
             return
         try:

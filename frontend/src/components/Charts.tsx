@@ -24,6 +24,16 @@ import {
 } from "../features/desk/StudioControls";
 import { studioEvents } from "../features/desk/studioEvents";
 import DeskStockProfile from "../features/desk/DeskStockProfile";
+import CompanyEvidence from "../features/company/CompanyEvidence";
+import { StudyAsk } from "../features/desk/StudyAsk";
+import {
+  useStockFirstPaint,
+  StockFirstPaint,
+} from "../features/desk/StockFirstPaint";
+import { useStockTape } from "../features/desk/useStockTape";
+import { StockFacts, TapeToolbar } from "../features/desk/StockTapeTools";
+import { PendingChips } from "../features/desk/StockChips";
+import { StockMinutes } from "../features/desk/StockMinutes";
 import { DeskSessionContext } from "../features/desk/DeskSession";
 import { replayPreview } from "../features/desk/replayData";
 import DeskChartTable from "../features/desk/DeskChartTable";
@@ -35,6 +45,7 @@ import DeskDrawing from "../features/desk/DeskDrawing";
 import { type AnnotationPanelProps } from "./ChartDrawingTools";
 import DeskChartBar, {
   DeskToolHeading,
+  editsMainPlot,
   type ToolView,
 } from "../features/desk/DeskChartBar";
 import { inDesk } from "../features/desk/navigation";
@@ -52,6 +63,7 @@ import type { EChartsOption } from "echarts";
 import {
   BarChart,
   CandlestickChart,
+  CustomChart,
   HeatmapChart,
   LineChart,
   ScatterChart,
@@ -98,6 +110,13 @@ import {
   textValue,
 } from "../lib/format";
 import { chartAutomaticTrendlines } from "./chartAutomaticTrendlines";
+import ChartMaZones from "./ChartMaZones";
+import {
+  chartMaZones,
+  maWindow,
+  maZoneOverlay,
+} from "./chartMaZonePresentation";
+import type { MaRecord } from "./chartMaZonePresentation";
 import ChartPriceVolume from "./ChartPriceVolume";
 import AutomaticPriceAlertSettings from "./AutomaticPriceAlertSettings";
 import { LINE_ALERTS_OPEN } from "../features/watchlist/lineAlertNotification";
@@ -241,6 +260,7 @@ export type { ChartEventBaseline } from "./chartDisplay";
 echarts.use([
   BarChart,
   CandlestickChart,
+  CustomChart,
   HeatmapChart,
   LineChart,
   ScatterChart,
@@ -275,12 +295,15 @@ export function CandleChart({
   deskTools = false,
   eventPicker,
   deskStockActions,
+  deskDetail,
+  onTapeMask,
   deskGroup,
   deskListRequest,
   clearSummaryOverride,
   entryFocus = false,
   mobileChartPanels = false,
   controlledPeriod,
+  showPeriodControl = false,
   onPeriodChange,
   onBoardPresentation,
   onViewPriceAlerts,
@@ -311,12 +334,15 @@ export function CandleChart({
   deskTools?: boolean;
   eventPicker?: ReactNode;
   deskStockActions?: StockActions;
+  deskDetail?: Row | null;
+  onTapeMask?: (value: boolean) => void;
   deskGroup?: StudioGroup;
   deskListRequest?: number;
   clearSummaryOverride?: () => void;
   entryFocus?: boolean;
   mobileChartPanels?: boolean;
   controlledPeriod?: ChartPeriod;
+  showPeriodControl?: boolean;
   onPeriodChange?: (period: ChartPeriod) => void;
   noonPreview?: NoonChartPreview;
   noonMode?: boolean;
@@ -388,6 +414,13 @@ export function CandleChart({
   const [entryLocateNonce, setEntryLocateNonce] = useState(0);
   const [fitPanesToWindow, setFitPanesToWindow] = useState(true);
   const [mainOnly, setMainOnly] = useState(false);
+  // The full chart is keyed by instrument. This visual override stays local
+  // to that visit, including period changes, and never enters preferences.
+  const [cleanView, setCleanView] = useState<{ suspended: ToolView } | null>(
+    null,
+  );
+  const clean = cleanView !== null;
+  const visibleTool = cleanView?.suspended === deskView ? null : deskView;
   const [entryPanels, setEntryPanels] = useState([
     "volume",
     "boll",
@@ -610,7 +643,39 @@ export function CandleChart({
     chartRequestPath || `frozen|${instrumentId}|${asOf || ""}|${period}`;
   // SectorChartDialog owns its selected period, refresh and cache status.
   // A supplied read must never fall through to a second chart or stock GET.
-  const ownRead = useApi<Row>(sectorRead ? null : chartRequestPath);
+  const tapeEnabled =
+    deskTools &&
+    deskDetail !== undefined &&
+    !isIndex &&
+    !sectorRead &&
+    !noonMode &&
+    !dataEndpoint &&
+    !frozenMode;
+  const {
+    read: ownRead,
+    prices,
+    previous,
+  } = useStockFirstPaint(
+    sectorRead ? null : chartRequestPath,
+    tapeEnabled && period === "D" && !initialChartTool,
+  );
+  const firstPrices =
+    prices?.view === "prices" &&
+    prices.instrument?.instrument_id === instrumentId &&
+    prices.instrument?.kind === "stock" &&
+    prices.period === "D" &&
+    prices.snapshot_id &&
+    (!asOf || prices.as_of === asOf) &&
+    prices.requested_price_basis === priceBasis &&
+    prices.requested_indicator_continuity === indicatorContinuity &&
+    (!deskDetail || deskDetail.snapshot_id === prices.snapshot_id) &&
+    Array.isArray(prices.bars) &&
+    prices.bars.length > 0 &&
+    prices.bars.every(
+      (q: Row) => q.date <= prices.as_of && typeof q.close === "number",
+    )
+      ? prices
+      : null;
   const read = sectorRead ?? ownRead;
   const response = read.data;
   const mismatch =
@@ -642,6 +707,22 @@ export function CandleChart({
       }
     : read;
   const data = frozenMode ? frozenChartsByPeriod[period] || null : result.data;
+  // A previous identity is a read hint for an explicit day only. It must
+  // never authorize a write or reveal a response before the chart is current.
+  const returning =
+    previous && previous.symbol === instrumentId && previous.as_of === asOf
+      ? previous
+      : null;
+  const tapeBinding =
+    data ?? (result.error ? null : (firstPrices ?? returning));
+  const tape = useStockTape(
+    tapeEnabled,
+    instrumentId,
+    asOf || tapeBinding?.as_of,
+    tapeBinding?.snapshot_id,
+    onTapeMask,
+    !!data && !result.error,
+  );
   const completedBars = useMemo<Row[]>(() => data?.bars || [], [data]);
   const provisional = useMemo(
     () => (frozenMode ? null : chartProvisionalIndicators(data)),
@@ -706,6 +787,36 @@ export function CandleChart({
       setTrendLayer("events", true);
     }
   };
+  const [showMaZones, setShowMaZones] = useState(false);
+  const [maSelection, setMaSelection] = useState<{
+    scope: string;
+    id: string;
+  } | null>(null);
+  const maZones = useMemo(
+    () =>
+      !frozenMode && !result.loading && !result.error && data?.ma_zones
+        ? chartMaZones(data, instrumentId, period, asOf)
+        : null,
+    [
+      data,
+      instrumentId,
+      period,
+      asOf,
+      frozenMode,
+      result.loading,
+      result.error,
+    ],
+  );
+  const selectedMaRecord =
+    maZones && maSelection?.scope === maZones.scope
+      ? maZones.records.find((r) => r.id === maSelection.id)
+      : undefined;
+  const maOverlay = useMemo(
+    () =>
+      showMaZones && maZones ? maZoneOverlay(maZones, selectedMaRecord) : null,
+    [showMaZones, maZones, selectedMaRecord],
+  );
+  useEffect(() => setMaSelection(null), [maZones?.scope]);
   const trendMarkers = useRef<typeof automaticTrendlines.events>([]);
   trendMarkers.current =
     showAutomaticTrendlines && trendLayers.events
@@ -783,12 +894,15 @@ export function CandleChart({
   );
   const changeDeskView = (view: ToolView) => {
     if (deskView === "draw" && annotations.busy) return;
+    if (editsMainPlot(view)) setCleanView(null);
+    else if (cleanView?.suspended) setCleanView({ suspended: null });
     if (deskView === "draw" && view !== "draw") {
       annotations.setDrawing(false);
       annotations.setPreview(null);
       annotations.setSelectedCandidates([]);
       annotations.setError("");
     }
+    if (view === "ma" && maZones) setShowMaZones(true);
     if (view && view !== "range") setMeasurement(null);
     setDeskView(view);
   };
@@ -866,10 +980,14 @@ export function CandleChart({
       )
         return;
       const held = studioController.current?.unpin();
-      if (!held && !deskView) return;
+      if (!held && !deskView && (!clean || tape.minute)) return;
       event.preventDefault();
       event.stopImmediatePropagation();
       if (held) return;
+      if (clean && !visibleTool) {
+        setCleanView(null);
+        return;
+      }
       const prior = entryRoot.current?.querySelector<HTMLElement>(
         '.desk-canvas-tools [aria-expanded="true"]',
       );
@@ -881,6 +999,9 @@ export function CandleChart({
   }, [
     deskTools,
     deskView,
+    clean,
+    visibleTool,
+    tape.minute,
     annotations.drawing,
     annotations.busy,
     measurement,
@@ -1128,6 +1249,49 @@ export function CandleChart({
       ? Math.max(12, (plotWidth - plotLeft - plotRight) / 98)
       : undefined,
   );
+  const selectMaRecord = (record?: MaRecord) => {
+    if (!maZones) return;
+    setMaSelection(record ? { scope: maZones.scope, id: record.id } : null);
+    if (deskTools) {
+      const controller = studioController.current;
+      if (record) {
+        const start = record.crosses.reduce(
+          (day, point) => (point.date < day ? point.date : day),
+          record.confirmed_on,
+        );
+        const end =
+          record.kind === "spider" ? record.confirmed_on : record.end_date;
+        const through = record.follow_up?.through;
+        controller?.locate(
+          start,
+          through && through > end ? through : end,
+          false,
+        );
+        if (window.matchMedia("(max-width: 920px)").matches)
+          changeDeskView(null);
+      } else {
+        controller?.unpin();
+        controller?.zoom("default");
+      }
+      return;
+    }
+    const target = record ? maWindow(bars, record) : readableWindow;
+    zoomTo(target.start, target.end);
+  };
+  function toggleMaZones(value: boolean) {
+    if (!value && selectedMaRecord) selectMaRecord();
+    setShowMaZones(value);
+  }
+  const maPanel =
+    showMaZones && maZones ? (
+      <ChartMaZones
+        key={maZones.scope}
+        view={maZones}
+        horizontal={automaticTrendlines.zones}
+        selected={selectedMaRecord}
+        onSelect={selectMaRecord}
+      />
+    ) : null;
   if (bars.length && zoomContext.current !== nextZoomContext) {
     zoomWindow.current = {
       start: readableWindow.start,
@@ -1461,9 +1625,9 @@ export function CandleChart({
   const marksByBar = useMemo(
     () =>
       deskTools && supportsLimits
-        ? studioEvents(completedBars, period)
+        ? studioEvents(completedBars, period, instrumentId)
         : new Map(),
-    [deskTools, completedBars, supportsLimits, period],
+    [deskTools, completedBars, supportsLimits, period, instrumentId],
   );
   const boardEventRows = useMemo(
     () => [...marksByBar.values()].flat(),
@@ -1474,6 +1638,19 @@ export function CandleChart({
     (waveMode === "turning" ? !!turns.length : !!selectedPatterns.length);
   const deskLayers: DeskChartLayer[] = deskTools
     ? [
+        ...(maZones
+          ? [
+              {
+                id: "ma-zones",
+                name: "价托 / 价压",
+                detail: "MA5/10/20 · 金蜘蛛与首触复核",
+                color: "#148d85",
+                shape: "band" as const,
+                visible: showMaZones,
+                setVisible: toggleMaZones,
+              },
+            ]
+          : []),
         ...(boardEventRows.length
           ? [
               {
@@ -1612,6 +1789,7 @@ export function CandleChart({
     }
   }
   function toggleDeskLayers(visible: boolean) {
+    if (maZones) toggleMaZones(visible);
     if (boardEventRows.length) setLimitVisibilityOverride(visible);
     if (waves && waveAvailable) setWaveVisibilityOverride(visible);
     setHiddenTrendItems(
@@ -1749,6 +1927,7 @@ export function CandleChart({
               },
             })),
     });
+    if (maOverlay) series.push(...maOverlay.series);
     if (showAutomaticTrendlines) {
       const plotTrend = (line: (typeof automaticTrendlines.lines)[number]) => ({
         name: line.label,
@@ -2446,6 +2625,10 @@ export function CandleChart({
                   `<div><span style="display:inline-block;margin-right:4px;border-radius:50%;width:8px;height:8px;background-color:${indicator.color}"></span>${indicator.name}　${num(indicator.value)}</div>`,
               )
               .join("") +
+            (maOverlay?.notes
+              .get(b.date)
+              ?.map((note) => `<div>${note}</div>`)
+              .join("") || "") +
             volumeComparison +
             divergenceExplanation +
             (supportsLimits ? limitTooltipHtml(b, period, pal) : "")
@@ -2489,6 +2672,7 @@ export function CandleChart({
     data?.as_of,
     data?.trading_day_distance,
     automaticTrendlines,
+    maOverlay,
     hiddenTrendItems,
     showAutomaticTrendlines,
     trendLayers,
@@ -2791,6 +2975,24 @@ export function CandleChart({
   if (deskTools) {
     const kind = dataEndpoint ? "板块" : isIndex ? "指数" : "个股";
     const stock = !isIndex && !dataEndpoint;
+    const minute = tapeEnabled && !deskView ? tape.minute : null;
+    const railOpen =
+      tapeEnabled &&
+      tape.showRail &&
+      !deskView &&
+      !annotations.drawing &&
+      !measurement;
+    const chipOpen =
+      tapeEnabled &&
+      tape.showChips &&
+      period === "D" &&
+      !deskView &&
+      !measurement &&
+      !annotations.drawing;
+    const switchPeriod = (value: ChartPeriod) => {
+      if (tape.minute) tape.selectMinute(null);
+      (onPeriodChange ?? setLocalPeriod)(value);
+    };
     const onPane = (pane: Subplot) => {
       setMainOnly(false);
       if (pane === "boll") setShowBoll(!showBoll);
@@ -2798,6 +3000,22 @@ export function CandleChart({
     };
     const zoom = (key: Zoom) => studioController.current?.zoom(key);
     const ready = !!bars.length && !result.loading && !result.error;
+    const cleanBlocked = annotations.busy
+      ? "划线处理中，请稍后切换净图"
+      : annotations.drawing
+        ? "完成或取消取价后可切换净图"
+        : measurement
+          ? "退出测量后可切换净图"
+          : !ready && !clean
+            ? "有可用行情后可开启净图"
+            : "";
+    const toggleClean = () => {
+      if (cleanBlocked) return;
+      if (deskView) studioController.current?.keepWindow();
+      // Leave the inspector mounted. Closing it through changeDeskView would
+      // discard candidate selections and an unfinished drawing.
+      setCleanView((current) => (current ? null : { suspended: deskView }));
+    };
     const readingSector =
       !!dataEndpoint &&
       result.loading &&
@@ -2824,12 +3042,14 @@ export function CandleChart({
       disabled: !ready,
     };
     const s: Scene = {
+      clean,
       bars,
       data: data || {},
       period,
       basis: actualPriceBasis.label,
       isIndex,
       sector: !!dataEndpoint,
+      compactFit: tapeEnabled,
       fit: fitPanesToWindow,
       mas,
       panes: chosen,
@@ -2841,6 +3061,7 @@ export function CandleChart({
       divergences,
       showDivergences,
       trend: automaticTrendlines,
+      maOverlay,
       trendEvents: showAutomaticTrendlines && trendLayers.events,
       visible: new Set(
         deskLayers.filter((layer) => layer.visible).map((layer) => layer.id),
@@ -2881,50 +3102,97 @@ export function CandleChart({
       changeDeskView(
         window.matchMedia("(max-width: 920px)").matches ? null : "range",
       );
+      setCleanView(null);
       setMeasurement({});
     };
     return (
       <div
         ref={entryRoot}
         className="candle-chart entry-single-chart studio"
-        data-desk-tool={deskView || "chart"}
+        data-desk-tool={visibleTool || "chart"}
+        data-clean={(clean && !minute) || undefined}
+        data-tape={tapeEnabled ? (minute ? "minutes" : "daily") : undefined}
+        data-tape-blind={tape.masked || undefined}
+        data-facts={(railOpen && !tape.sidebarsFolded) || undefined}
+        data-sidebars-folded={tape.sidebarsFolded || undefined}
         data-desk-picking={annotations.drawing || undefined}
         data-chart-kind={kind}
         data-default-window-start={bars[selectedRange.first]?.date}
         data-default-window-sessions={entryWindow.sessions}
       >
-        {showStockSummary && stock && !frozenMode && !noonMode && (
-          <StockLimitSummary
-            key={instrumentId + "|" + (asOf || data?.as_of || "")}
-            studio
-            instrumentId={instrumentId}
-            snapshotId={data?.snapshot_id}
-            asOf={asOf || data?.as_of}
-            showBoardTags={false}
-            onBoardData={onBoardPresentation}
-            resolveLimit={(day, snapshot) => {
-              if (!snapshot || snapshot !== data?.snapshot_id) return null;
-              const mark = boardEventRows.find(
-                (event) => event.side === "up" && event.sourceDay === day,
-              );
-              return mark
-                ? {
-                    label: "定位到 " + mark.date + " " + cycleLabel + "K",
-                    locate: () => locateDeskChartDate(mark.date),
-                  }
-                : null;
-            }}
-          />
-        )}
+        {showStockSummary &&
+          stock &&
+          !frozenMode &&
+          !noonMode &&
+          !tape.masked &&
+          (!tapeEnabled || !!data || !!result.error) && (
+            <StockLimitSummary
+              key={instrumentId + "|" + (asOf || data?.as_of || "")}
+              studio
+              instrumentId={instrumentId}
+              snapshotId={data?.snapshot_id}
+              asOf={asOf || data?.as_of}
+              showBoardTags={false}
+              onBoardData={onBoardPresentation}
+              resolveLimit={(day, snapshot) => {
+                if (!snapshot || snapshot !== data?.snapshot_id) return null;
+                const mark = boardEventRows.find(
+                  (event) => event.side === "up" && event.sourceDay === day,
+                );
+                return mark
+                  ? {
+                      label: "定位到 " + mark.date + " " + cycleLabel + "K",
+                      locate: () => locateDeskChartDate(mark.date),
+                    }
+                  : null;
+              }}
+            />
+          )}
         <DeskChartBar
           period={period}
-          onPeriodChange={onPeriodChange ?? setLocalPeriod}
+          onPeriodChange={switchPeriod}
+          minute={!!minute}
+          tape={
+            tapeEnabled && (
+              <TapeToolbar
+                state={tape}
+                locked={
+                  !!measurement || annotations.drawing || annotations.busy
+                }
+                chipOpen={chipOpen}
+                railOpen={railOpen}
+                toggleSidebars={() => {
+                  studioController.current?.keepWindow();
+                  tape.toggleSidebars();
+                }}
+                openChips={() => {
+                  studioController.current?.keepWindow();
+                  changeDeskView(null);
+                  if (minute || period !== "D") switchPeriod("D");
+                  tape.toggleChips(tape.sidebarsFolded || !chipOpen);
+                }}
+                openRail={() => {
+                  studioController.current?.keepWindow();
+                  changeDeskView(null);
+                  tape.toggleRail(tape.sidebarsFolded || !railOpen);
+                }}
+                select={(mode) => {
+                  changeDeskView(null);
+                  tape.selectMinute(mode);
+                }}
+              />
+            )
+          }
           basis={basisControls}
           zoom={<StudioZoom {...zoomProps} />}
           annotations={annotations.enabled && !noonMode}
-          view={deskView}
+          clean={clean}
+          cleanBlocked={cleanBlocked}
+          toggleClean={toggleClean}
+          view={visibleTool}
           change={changeDeskView}
           lines={s.visible.size}
+          ma={maZones ? showMaZones : undefined}
           trend
           wave
           volume
@@ -3008,17 +3276,39 @@ export function CandleChart({
             </div>
           )}
         </div>
+        {railOpen && (
+          <StockFacts
+            key={"facts|" + instrumentId + "|" + asOf}
+            state={tape}
+            detail={deskDetail}
+            chart={data}
+            marks={boardEventRows}
+            locate={locateDeskChartDate}
+            actions={deskStockActions}
+            close={() => tape.toggleRail(false)}
+          />
+        )}
         <section
           ref={entryStage}
           tabIndex={-1}
-          data-chart-period={period}
+          data-chart-period={minute || period}
+          data-chip-book={(chipOpen && !tape.sidebarsFolded) || undefined}
+          data-chip-preview={
+            (chipOpen && !ready && !tape.sidebarsFolded) || undefined
+          }
           data-zoom-start={windowPct.start}
           data-zoom-end={windowPct.end}
           className="studio-stage"
-          aria-label="K线与全部技术副图"
+          aria-label={minute ? "分时与分钟 K" : "K线与全部技术副图"}
         >
-          {ready ? (
+          {chipOpen && !ready && !tape.sidebarsFolded && (
+            <PendingChips state={tape} loading={result.loading} />
+          )}
+          {minute ? (
+            <StockMinutes key={entryCanvasKey} state={tape} mode={minute} />
+          ) : ready ? (
             <StudioCanvas
+              chipTape={chipOpen ? tape : undefined}
               key={entryCanvasKey}
               scene={s}
               focused={mainOnly}
@@ -3027,7 +3317,8 @@ export function CandleChart({
               readout={hoverReadout}
               drawing={annotations.drawing}
               measurement={measurement}
-              view={deskView}
+              view={visibleTool}
+              toggleClean={toggleClean}
               pickPrice={annotations.picked}
               measure={setMeasurement}
               selectTrend={showTrendEvent}
@@ -3041,6 +3332,8 @@ export function CandleChart({
               selected={setActiveDate}
               onWindow={setStudioRange}
             />
+          ) : firstPrices && result.loading && !result.error ? (
+            <StockFirstPaint data={firstPrices} mas={mas} />
           ) : (
             <div className="studio-empty" role="status">
               {result.loading
@@ -3062,7 +3355,7 @@ export function CandleChart({
           ref={entryControls}
           className="entry-chart-controls"
           tabIndex={-1}
-          hidden={!deskView}
+          hidden={!visibleTool}
           aria-label={s.sector ? "板块图表工具" : "图表设置与划线"}
         >
           {deskView && <DeskToolHeading view={deskView} close={closePanel} />}
@@ -3081,6 +3374,7 @@ export function CandleChart({
               hasBars={ready}
               example={() => {
                 changeDeskView(null);
+                setCleanView(null);
                 studioController.current?.example();
               }}
             />
@@ -3099,6 +3393,27 @@ export function CandleChart({
               events={s.sector ? undefined : () => changeDeskView("event")}
               indicators={() => changeDeskView("signals")}
             />
+          )}
+          {inspectedView === "ma" && (
+            <div className="desk-tool-stack">
+              {maZones ? (
+                <>
+                  <StudioSwitch
+                    label="价托 / 价压"
+                    checked={showMaZones}
+                    note="显示均线价带、金蜘蛛与首触后五期复核"
+                    onChange={toggleMaZones}
+                  />
+                  {maPanel}
+                </>
+              ) : (
+                <p role="status">
+                  {result.loading
+                    ? "正在核对价带…"
+                    : "当前行情暂无可核验的均线价带。"}
+                </p>
+              )}
+            </div>
           )}
           {inspectedView === "trend" && (
             <StudioTrend
@@ -3393,6 +3708,12 @@ export function CandleChart({
                 {period !== "D" && "周、月标记汇总对应周期内的原始日线事件。"}
                 只列当前图组内已核验的真实来源事件。未留存的日期不能推断为未触板。
               </p>
+              {stock && (
+                <p>
+                  文字放不下时，▲ 涨停、▼ 跌停、◆ 回封、× 炸板、■ 一字、★
+                  地天板，沙漏表示周期内多种板型。空心▽只表示跌停参考价。移动十字线或打开本根行情核对。
+                </p>
+              )}
             </div>
           )}
           {inspectedView === "gaps" && (
@@ -3531,6 +3852,9 @@ export function CandleChart({
                 {s.sector
                   ? "板块和市场指数共用均线、副图及辅助标记偏好。滑动读数、适配一屏、金叉与死叉仅本次生效。图层临时显隐不改默认偏好。"
                   : "均线、波浪和副图按图种保存。图层临时显隐、查看范围和读数只影响当前图表。"}
+              </p>
+              <p>
+                净图只在本次看图暂藏分析标注、划线和读数浮窗。均线沿用你的选择，可在下方单独调整。
               </p>
               <strong>主图均线</strong>
               <div className="studio-pills">
@@ -4067,7 +4391,7 @@ export function CandleChart({
         aria-label={entryFocus ? "图表设置与划线" : undefined}
       >
         <div className="chart-toolbar">
-          {controlledPeriod === undefined && (
+          {(controlledPeriod === undefined || showPeriodControl) && (
             <div
               className="chart-toolbar-group"
               role="group"
@@ -4103,6 +4427,15 @@ export function CandleChart({
                 )}
                 onChange={togglePriceVolumeLines}
                 title="切换当前图的量价参考线，默认显示可在图表偏好中设置"
+              />
+            )}
+            {maZones && (
+              <ChartToggle
+                label="价托 / 价压"
+                title="显示 MA5/10/20 价带、金蜘蛛和首触后五期复核"
+                checked={showMaZones}
+                color="#148d85"
+                onChange={toggleMaZones}
               />
             )}
             {!deskTools && supportsLimits && period === "D" && (
@@ -4548,6 +4881,7 @@ export function CandleChart({
             ) : undefined
           }
         />
+        {maPanel}
         <ChartAnnotationPanel {...drawingProps} />
       </section>
       <section
@@ -5839,6 +6173,7 @@ export type StockDrawerView = {
 export function StockDrawer({
   id,
   asOf: openedAsOf,
+  sourceDate,
   latestMarketDate,
   noonSnapshotId,
   intradaySnapshotId,
@@ -5855,6 +6190,7 @@ export function StockDrawer({
 }: {
   id: string;
   asOf?: string;
+  sourceDate?: string;
   latestMarketDate?: string;
   noonSnapshotId?: string;
   intradaySnapshotId?: string;
@@ -5897,6 +6233,7 @@ export function StockDrawer({
     initialView?.date ? { id, openedAsOf, value: initialView.date } : null,
   );
   const [stage, setStage] = useState<"profile" | "chart" | null>(null);
+  const [tapeMasked, setTapeMasked] = useState(false);
   const marketDates = useContext(ChartMarketDatesContext);
   const position = stockNavigationPosition(navigation, id);
   const replayThrough =
@@ -5944,6 +6281,15 @@ export function StockDrawer({
       : intradaySnapshotId || noonSnapshotId;
   const replay = selectedSnapshot ? replayPoint : undefined;
   const drawerPeriod = periodSelection?.id === id ? periodSelection.value : "D";
+  const showCompanyEvidence =
+    !selectedSnapshot &&
+    replayThrough === undefined &&
+    !navigation?.observationDate;
+  const allowTape =
+    deskStock &&
+    !replayThrough &&
+    !navigation?.observationDate &&
+    !selectedSnapshot;
   const setDrawerPeriod = (value: ChartPeriod) =>
     setPeriodSelection({ id, value });
   useEffect(() => {
@@ -5958,7 +6304,8 @@ export function StockDrawer({
     currentRequest.current = { id, asOf };
   const request = currentRequest.current;
   const detail = useApi<Row>(
-    `/instruments/${encodeURIComponent(id)}${asOf ? "?as_of=" + encodeURIComponent(asOf) : ""}`,
+    `/instruments/${encodeURIComponent(id)}${asOf ? "?as_of=" + encodeURIComponent(asOf) : ""}` +
+      (allowTape ? (asOf ? "&" : "?") + "include_source_memberships=true" : ""),
   );
   const noon = useApi<NoonChartPreview>(
     selectedSnapshot && intradaySnapshotId
@@ -6238,7 +6585,9 @@ export function StockDrawer({
           name={meta.name || position?.current.name || id}
           day={day}
           detail={detailData}
+          showCompanyEvidence={showCompanyEvidence}
           group={navigation?.label}
+          observed={sourceDate || navigation?.observationDate}
           position={position}
           step={onStep}
           period={drawerPeriod}
@@ -6532,6 +6881,31 @@ export function StockDrawer({
                 variant={deskStock ? "full" : "short"}
               />
             </strong>
+            {showCompanyEvidence &&
+              !tapeMasked &&
+              meta.kind === "stock" &&
+              detailData?.snapshot_id &&
+              (asOf || detailData.data_date) && (
+                <CompanyEvidence
+                  key={[
+                    id,
+                    asOf || detailData.data_date,
+                    detailData.snapshot_id,
+                  ].join("|")}
+                  id={id}
+                  name={meta.name || id}
+                  day={asOf || detailData.data_date}
+                  snapshot={detailData.snapshot_id}
+                  study={
+                    onResearch &&
+                    (() =>
+                      onResearch(id, meta.name || id, {
+                        date: asOf || detailData.data_date,
+                        period: drawerPeriod,
+                      }))
+                  }
+                />
+              )}
             {!replay && !deskStock && (
               <div className="entry-header-board" aria-label="观察日板况">
                 {headerSummary && (
@@ -6573,7 +6947,9 @@ export function StockDrawer({
               </div>
             )}
           </div>
-          {selectedSnapshot ? (
+          {tapeMasked ? (
+            <span className="tape-blind-label">分时视图 · 隐藏收盘结果</span>
+          ) : selectedSnapshot ? (
             <div className="entry-header-metrics">
               {replay && (
                 <div
@@ -6627,15 +7003,19 @@ export function StockDrawer({
                   <span>{asOf || detailData?.data_date || "待核验"}</span>
                 )}
                 <small>
-                  {replay
-                    ? "正式行情截止日"
-                    : meta.kind === "index"
-                      ? "收盘点位 · 存档"
-                      : "未复权收盘 · 存档"}
+                  {replay ? (
+                    "正式行情截止日"
+                  ) : meta.kind === "index" ? (
+                    "收盘点位 · 存档"
+                  ) : (
+                    <span title="顶部报价为当日未复权收盘价，K 线按下方选择的复权方式显示">
+                      收盘原价 · 存档
+                    </span>
+                  )}
                 </small>
               </div>
               {navigationControls}
-              {hasDeskSummary && (
+              {hasDeskSummary && !tapeMasked && (
                 <button
                   type="button"
                   className="desk-chart-fold"
@@ -6664,27 +7044,51 @@ export function StockDrawer({
             </div>
           )}
           <div className="entry-header-actions">
-            {deskStock && !selectedSnapshot && meta.kind === "stock" && (
-              <WatchlistButton
-                compact
-                instrumentId={id}
-                trackingRoundId={eventReference.sourceBaseline?.roundId}
-                sourceKind={
-                  eventReference.sourceBaseline?.roundId ? "tracking" : "stock"
-                }
-                observedDate={asOf || detailData?.data_date}
-              />
-            )}
-            {deskStock && !selectedSnapshot && meta.kind === "stock" && (
-              <div className="desk-chart-alerts">
-                <AutomaticPriceAlertSettings
-                  key={id}
+            {allowTape &&
+              !tapeMasked &&
+              meta.kind === "stock" &&
+              (asOf || detailData?.data_date) && (
+                <div className="tape-ask">
+                  <StudyAsk
+                    label="AI 分析"
+                    id={id}
+                    name={meta.name || id}
+                    day={asOf || detailData?.data_date}
+                    index={false}
+                    period={drawerPeriod}
+                    onOpen={onClose}
+                  />
+                </div>
+              )}
+            {deskStock &&
+              !tapeMasked &&
+              !selectedSnapshot &&
+              meta.kind === "stock" && (
+                <WatchlistButton
+                  compact
                   instrumentId={id}
-                  name={meta.name}
-                  onViewAlerts={onClose}
+                  trackingRoundId={eventReference.sourceBaseline?.roundId}
+                  sourceKind={
+                    eventReference.sourceBaseline?.roundId
+                      ? "tracking"
+                      : "stock"
+                  }
+                  observedDate={asOf || detailData?.data_date}
                 />
-              </div>
-            )}
+              )}
+            {deskStock &&
+              !tapeMasked &&
+              !selectedSnapshot &&
+              meta.kind === "stock" && (
+                <div className="desk-chart-alerts">
+                  <AutomaticPriceAlertSettings
+                    key={id}
+                    instrumentId={id}
+                    name={meta.name}
+                    onViewAlerts={onClose}
+                  />
+                </div>
+              )}
             {deskStock && session && (
               <>
                 <button
@@ -6804,6 +7208,8 @@ export function StockDrawer({
               height={660}
               entryFocus
               deskTools={deskStock}
+              deskDetail={allowTape ? detailData : undefined}
+              onTapeMask={allowTape ? setTapeMasked : undefined}
               eventPicker={
                 deskStock && !selectedSnapshot ? (
                   <StockEventBaseline state={eventReference} />
@@ -6829,6 +7235,7 @@ export function StockDrawer({
                 deskStock && meta.kind === "stock" && !selectedSnapshot
                   ? {
                       profile: () => setStage("profile"),
+                      closeForSettings: embedded ? undefined : onClose,
                       alerts: () => {
                         onClose();
                         window.location.hash = "watchlist?alerts=today";
@@ -6855,7 +7262,9 @@ export function StockDrawer({
               controlledPeriod={drawerPeriod}
               onPeriodChange={setDrawerPeriod}
               showStockSummary={
-                !embedded && (!deskStock || (hasDeskSummary && !compactHeader))
+                !embedded &&
+                !tapeMasked &&
+                (!deskStock || (hasDeskSummary && !compactHeader))
               }
               onBoardPresentation={embedded ? undefined : setEntryHeaderBoard}
               onViewPriceAlerts={onClose}

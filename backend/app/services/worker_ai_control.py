@@ -5,6 +5,7 @@ frozen requests. Neither thread opens the analytics writer or changes market hea
 """
 import logging
 import threading
+from app.services.queue_admission import foreground_pending
 from app.core import connect
 from app.services.ai_runtime import AIRuntime
 
@@ -13,7 +14,7 @@ logger = logging.getLogger('shixu.worker')
 
 def may_start_ai():
     with connect() as connection:
-        if connection.execute("SELECT 1 FROM job WHERE status IN ('queued','running') LIMIT 1").fetchone():
+        if foreground_pending(connection):
             return False
         from app.services.sync_progress import lock_record
         return lock_record(connection) is None

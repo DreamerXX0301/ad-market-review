@@ -1,15 +1,15 @@
 import assert from "node:assert/strict";
 import { build } from "vite";
 import { createRequire } from "node:module";
-import { pathToFileURL } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 
-const output = await build({ configFile:false,root:new URL("../../../",import.meta.url).pathname,logLevel:"silent",
+const output = await build({ configFile:false,root:fileURLToPath(new URL("../../../",import.meta.url)),logLevel:"silent",
   plugins:[{name:"focus-sort-state",enforce:"pre",resolveId(source,importer){
     if(source==="react" && importer?.endsWith("/NoonCloseFocusTable.tsx"))return "\0focus-sort-react";
   },load(id){if(id==="\0focus-sort-react")return 'import * as React from "react"; export const useState=initial=>React.useState(globalThis.__focusSort || initial);';}}],
-  build:{write:false,ssr:new URL("./NoonCloseFocusTable.tsx",import.meta.url).pathname,minify:false}});
+  build:{write:false,ssr:fileURLToPath(new URL("./NoonCloseFocusTable.tsx",import.meta.url)),minify:false}});
 const entry=output.output.find(item=>item.type==="chunk"&&item.isEntry);
 const require=createRequire(import.meta.url);
 const code=entry.code.replace(/from "([^".][^"]*)"/g,(_,id)=>"from "+JSON.stringify(pathToFileURL(require.resolve(id)).href));

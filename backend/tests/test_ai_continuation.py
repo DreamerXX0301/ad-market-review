@@ -64,6 +64,12 @@ def test_continue_only_after_explicit_consent_from_latest_stored_break_point(
                            context='' if len(calls) == 1 else QUESTION,
                            query='不得外发' if len(calls) == 3 else '',
                            reason='合成计划请求' if len(calls) == 3 else '')
+            if provider == 'deepseek':
+                refs = payload['tools'][0]['parameters']['properties']['question_ref']['enum']
+                assert refs == (['current'] if len(calls) == 1 else ['current', 'current_and_previous'])
+                plan.pop('current_user_quote')
+                plan.pop('context_user_quote')
+                plan['question_ref'] = refs[-1]
             body = complete([function('plan_stock_task', plan, 'plan')])
             return httpx.Response(200, content=body.replace(b'gpt-6.1-sol', model.encode()))
         assert payload['max_output_tokens'] == limit

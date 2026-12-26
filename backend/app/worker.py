@@ -12,6 +12,7 @@ import threading
 import time
 from app.core import connect,data_dir,work_dir,ensure_ready,now_ms,set_setting
 from app.services import task_service as tasks
+from app.infrastructure import worker_timing
 from app.adapters.providers import ProviderError
 from app.adapters.providers import provider_connection_scope
 from app.adapters.source_catalog import require_collection_source
@@ -149,7 +150,11 @@ def _queue_followup_once(job,completed_result=None):
     from app.services.limit_pool_scope import validate as validate_pool_history
     pool_history=validate_pool_history(parameters.get('pool_history_version'))
     if pool_history is not None:fund_policy['pool_history_version']=pool_history
+    if (job['kind']=='increment' or _increment_chart_chain(parameters)) and 'after_close_anomaly' in parameters:
+        fund_policy['after_close_anomaly']=parameters['after_close_anomaly']
     pool_scope='近一年' if pool_history else '年内'
+    if job['kind'] in ('initialise','topic_init','topic_refresh') and 'sector_initial_batch' in parameters:
+        fund_policy['sector_initial_batch'] = parameters['sector_initial_batch']
     if job['kind']=='initialise':
         extra={'data_chain_version':'sector-charts-v1'} if parameters.get('data_chain_version')=='sector-charts-v1' else {}
         child=tasks.create_task('topic_refresh',{'source_id':'fuyao','scope':'current-full-catalog','initialization_chain':True,'parent_sync_job_id':job['job_id'],**extra,**fund_policy},target_date=target,request_key='topics-after-initialise:'+job['job_id'])
@@ -205,7 +210,14 @@ def _queue_followup(job,completed_result=None):
 def recover_followups(limit=20):
     """Repair only already authorized successful parents; never resume a stop."""
     with connect() as connection:
-        rows=connection.execute("""SELECT j.* FROM job j WHERE j.status IN ('succeeded','partial','no_change')
+        # Use the existing kind/operation index before looking at any events.
+        # Almost all completed jobs are samples, outside these chains.
+        rows=connection.execute("""SELECT j.* FROM job j WHERE j.rowid IN (
+                SELECT rowid FROM job WHERE kind IN ('initialise','increment','topic_init','topic_refresh')
+                UNION ALL
+                SELECT rowid FROM job WHERE kind='source_check'
+                    AND json_extract(parameters_json,'$.operation')='sector_charts'
+            ) AND j.status IN ('succeeded','partial','no_change')
             AND NOT EXISTS(SELECT 1 FROM job_event e WHERE e.job_id=j.job_id AND e.stage='followup_queued')
             AND NOT EXISTS(SELECT 1 FROM job_event e WHERE e.job_id=j.job_id AND e.stage='chain_blocked')
             AND EXISTS(SELECT 1 FROM job_event e WHERE e.job_id=j.job_id AND e.stage='chain_authorized')
@@ -343,6 +355,19 @@ def _workspace_after_data(job):
         except (tasks.TaskPaused,tasks.TaskCancelled):return None
 
 
+def _prepare_home(job):
+    """Only after the root has a terminal receipt. One bounded local step per reader."""
+    if _parameters(job).get('interaction') != 'background-v1':
+        return
+    from app.services import intraday_mainline, review_ledger, market_service
+    day = _parameters(job)['sync_completion_date']
+    for action in (intraday_mainline.step, review_ledger.step, lambda: market_service.index_overview(day)):
+        try:
+            action()
+        except Exception as error:
+            logger.warning('首页资料稍后核验 %s', type(error).__name__)
+
+
 def _warm_pane_after_supplement(job, result):
     """Warm the published initial or closing chain after its supplement."""
     try:
@@ -440,7 +465,16 @@ def dispatch(job):
             return
         status='no_change' if result.get('no_change') or result.get('status')=='no_change' else 'partial' if result.get('quality')=='partial' else 'succeeded'
         _noon_close_after_increment(job,result,allow_running=True,progress=callback)
-        tasks.finish(identifier,status,result.get('message','行情数据已校验并发布'))
+        from app.services.abnormal_review import after_close as abnormal_close
+        tasks.finish(identifier,status,result.get('message','行情数据已校验并发布'),
+                     on_finish=abnormal_close.on_finish(job))
+        if _parameters(job).get('close_plan'):
+            try:
+                from app.services.close_plan import after_publication
+                after_publication(job)
+            except Exception as error:
+                logger.warning('后续查新留待独立时段核验 %s', type(error).__name__)
+        _prepare_home(job)
         _noon_after_increment(job,result)
         _auction_after_increment(job,result)
         _queue_local_sync_checks(job,result)
@@ -528,6 +562,9 @@ def dispatch(job):
     elif kind=='source_check' and _parameters(job).get('operation')=='quote_gap_source_check':
         from app.services.quote_gap_source_check import execute_check
         execute_check(job)
+    elif kind=='source_check' and _parameters(job).get('operation')=='post_close_check':
+        from app.services.close_plan import execute
+        execute(job, callback)
     elif kind=='source_check' and _parameters(job).get('operation')=='dragon_tiger':
         from app.services.dragon_tiger import execute_job
         result=execute_job(job,callback)
@@ -536,9 +573,57 @@ def dispatch(job):
         from app.services.market_supplement import execute_supplement
         result=execute_supplement(identifier,callback)
         _noon_close_after_supplement(job,callback)
+        if 'after_close_anomaly' in _parameters(job):
+            from app.services.fuyao_review.after_close import supplement
+            supplement(job)
         tasks.finish(identifier,'partial' if result.get('quality')!='complete' else 'succeeded',result.get('message','盘面补充数据已核验'))
         _workspace_after_data(job)
         return _warm_pane_after_supplement(job,result)
+    elif kind=='source_check' and _parameters(job).get('operation')=='company_verification':
+        from app.services.company_verification import execute
+        execute(job)
+    elif kind=='source_check' and _parameters(job).get('operation')=='abnormal_review':
+        from app.services.abnormal_review.collect import execute
+        execute(job)
+    elif kind=='source_check' and _parameters(job).get('operation')=='stock_popularity':
+        from app.services.stock_popularity.collect import execute
+        execute(job)
+    elif kind=='source_check' and _parameters(job).get('operation')=='fuyao_review':
+        from app.services.fuyao_review.collect import execute
+        execute(job)
+    elif kind=='source_check' and _parameters(job).get('operation')=='stock_notices':
+        from app.services.stock_notices import execute
+        execute(job)
+    elif kind=='source_check' and _parameters(job).get('operation')=='stock_study':
+        from app.services.stock_study import execute
+        execute(job)
+    elif kind=='source_check' and _parameters(job).get('operation') in ('stock_session','stock_cache_clear'):
+        from app.services.stock_session import execute
+        execute(job)
+    elif kind=='source_check' and _parameters(job).get('operation')=='stock_today':
+        from app.services.stock_today import execute
+        execute(job)
+    elif kind=='source_check' and _parameters(job).get('operation')=='stock_day_turnover':
+        from app.services.stock_day_turnover import execute
+        execute(job)
+    elif kind=='source_check' and _parameters(job).get('operation')=='stock_market_turnover':
+        from app.services.stock_market_turnover import execute
+        execute(job)
+    elif kind=='source_check' and _parameters(job).get('operation')=='stock_close_turnover':
+        from app.services.stock_close_turnover import execute
+        execute(job)
+    elif kind=='source_check' and _parameters(job).get('operation')=='stock_focus':
+        from app.services.stock_prepare import execute
+        execute(job)
+    elif kind=='source_check' and _parameters(job).get('operation')=='stock_turnover':
+        from app.services.stock_turnover import execute
+        execute(job)
+    elif kind=='source_check' and _parameters(job).get('operation')=='stock_tape':
+        from app.services.stock_tape import execute
+        result=execute(job, lambda stage,percent,message: tasks.progress(
+            identifier,stage,percent,message,lease_owner=job['lease_owner']))
+        tasks.finish(identifier,'succeeded' if result['quality']=='complete' else 'partial',
+                     result['message'],lease_owner=job['lease_owner'])
     elif kind=='source_check' and _parameters(job).get('operation')=='sector_chart':
         from app.services.sector_chart_jobs import execute_chart_job
         result=execute_chart_job(identifier,callback)
@@ -569,13 +654,24 @@ def _finish_legacy_core_auction():
         logger.warning('旧核心竞价留档稍后核验 %s', type(error).__name__)
 
 
+def _worker_heartbeat(owner, news_scheduler, task_id=None):
+    heartbeat = {'owner': owner, 'at_ms': now_ms()}
+    if task_id is not None:
+        heartbeat['task_id'] = task_id
+    # The API may run in a separate container. A one-shot worker has no
+    # scheduler and cannot attest to the long-running worker's source grant.
+    if news_scheduler is not None:
+        heartbeat['news_authorized'] = news_scheduler.flash_enabled
+    set_setting('worker_heartbeat', heartbeat)
+
+
 def run(once=False):
     ensure_ready(); stop=threading.Event();owner='worker-'+str(os.getpid())
     lock_path=work_dir()/'worker.lock'
     with lock_path.open('a+b') as lock, ExitStack() as cleanup:
         try:fcntl.flock(lock.fileno(),fcntl.LOCK_EX|fcntl.LOCK_NB)
         except BlockingIOError:raise SystemExit('已有工作进程运行，拒绝第二个分析写入者')
-        from app.services.sync_progress import worker_released
+        from app.services.sync_progress import worker_released, settle_background
         # Holding this existing EX worker lock proves an earlier execution
         # cannot still write, including a process that died before finally.
         worker_released(recovered=True)
@@ -601,8 +697,14 @@ def run(once=False):
         next_idle_heartbeat=0
         next_mainline_check=0
         next_ledger_check=0
+        next_stock_cleanup=0
+        from app.services.stock_evening import EveningChecks
+        from app.services.queue_admission import idle_delay
+        stock_evening = EveningChecks()
         from app.services.automatic_tasks import AutomaticReviewScheduler
         automatic_scheduler=AutomaticReviewScheduler()
+        from app.services.stock_popularity.jobs import Schedule
+        popularity_schedule = Schedule()
         from app.services.news_scheduler import NewsScheduler, PROTECTED_START, PROTECTED_END
         from app.services.sync_clock import now_china
         news_scheduler=NewsScheduler() if not once else None
@@ -610,7 +712,7 @@ def run(once=False):
         pane_cache = recent_pane_warm_steps() if not once else None
         while not stop.is_set():
             if time.monotonic() >= next_idle_heartbeat:
-                set_setting('worker_heartbeat', {'owner': owner, 'at_ms': now_ms()})
+                _worker_heartbeat(owner, news_scheduler)
                 next_idle_heartbeat = time.monotonic() + IDLE_HEARTBEAT_SECONDS
             _finish_legacy_core_auction()
             if time.monotonic()>=next_research_cleanup:
@@ -639,24 +741,26 @@ def run(once=False):
                 recover_workspace()
             except Exception as error:
                 logger.warning('同步后计算阶段补漏暂未完成 %s',type(error).__name__)
-            try:automatic_scheduler.tick()
+            try:
+                settle_background()
+                automatic_scheduler.tick()
             except Exception as error:
                 logger.warning('自动复盘检查暂未完成 %s',type(error).__name__)
-            job=tasks.claim_next(owner)
+            job=tasks.claim_next(owner, defer_preparation=True)
             if not job:
                 try:
                     from app.services.auction_automation import tick
                     tick(manual_core=True)
                 except Exception as error:
                     logger.warning('自动竞价计划核验稍后重试 %s',type(error).__name__)
-                job=tasks.claim_next(owner)
+                job=tasks.claim_next(owner, defer_preparation=True)
             if not job:
                 try:
                     from app.services.core_observation_auction import tick_automatic as tick_core_auction
                     tick_core_auction(manual_mode=True)
                 except Exception as error:
                     logger.warning('核心竞价独立计划核验稍后重试 %s',type(error).__name__)
-                job=tasks.claim_next(owner)
+                job=tasks.claim_next(owner, defer_preparation=True)
             if not job:
                 # The stock sample accepts a single quote for 20 seconds. A new
                 # snapshot or monitor job has a longer admission window and may
@@ -664,7 +768,7 @@ def run(once=False):
                 try:
                     from app.services.core_observation_sampling import register_due_sample
                     if register_due_sample(now_china(), manual_mode=True):
-                        job=tasks.claim_next(owner)
+                        job=tasks.claim_next(owner, defer_preparation=True)
                 except Exception as error:
                     logger.warning('手动核心采样时隙核验稍后重试 %s',type(error).__name__)
             if not job:
@@ -673,14 +777,20 @@ def run(once=False):
                     tick_automatic()
                 except Exception as error:
                     logger.warning('盘中自动计划核验稍后重试 %s',type(error).__name__)
-                job=tasks.claim_next(owner)
+                job=tasks.claim_next(owner, defer_preparation=True)
             if not job:
                 try:
                     from app.services.intraday_monitor import tick_automatic as tick_monitor
                     tick_monitor()
                 except Exception as error:
                     logger.warning('盘中关注池计划核验稍后重试 %s',type(error).__name__)
-                job=tasks.claim_next(owner)
+                job=tasks.claim_next(owner, defer_preparation=True)
+            if not job and not once:
+                try:
+                    if popularity_schedule.due():
+                        job=tasks.claim_next(owner, defer_preparation=True)
+                except Exception as error:
+                    logger.warning('个股热榜定时检查尚未完成 %s', type(error).__name__)
             if not job:
                 # Existing task and automatic-plan admission keeps priority.
                 # Manual observation never interrupts a dispatch or catches up.
@@ -689,6 +799,12 @@ def run(once=False):
                     tick_core_sampling(manual_mode=True)
                 except Exception as error:
                     logger.warning('手动核心采样尚未就绪 %s',type(error).__name__)
+                # The two large free-chart preparations yield after every
+                # date/stock. Admit the next slice only after timed work.
+                try:
+                    stock_evening.tick()
+                except Exception as error:
+                    logger.warning('盘后图表分时核验暂未完成 %s', type(error).__name__)
                 job=tasks.claim_next(owner)
             if not job:
                 if once:return
@@ -724,31 +840,52 @@ def run(once=False):
                     except Exception as error:
                         pane_cache = None
                         logger.warning('近七个交易日盘面缓存预热暂未完成 %s', type(error).__name__)
-                stop.wait(1.5);continue
+                if time.monotonic() >= next_stock_cleanup:
+                    next_stock_cleanup = time.monotonic() + 3600
+                    try:
+                        from app.services.stock_view_cache import idle_cleanup
+                        if idle_cleanup(now_china()):
+                            next_stock_cleanup = time.monotonic() + 30
+                    except Exception as error:
+                        logger.warning('分时临时文件稍后回收 %s',type(error).__name__)
+                with connect() as db:
+                    delay = idle_delay(db, now_ms())
+                stop.wait(delay);continue
             heartbeat_stop=threading.Event()
             def heartbeat(identifier=job['job_id'],stop_event=heartbeat_stop,lease_owner=job['lease_owner']):
                 while not stop_event.wait(15):
                     with connect() as c:
                         c.execute("UPDATE job SET lease_expires_at_ms=? WHERE job_id=? AND status='running' AND lease_owner=?",(now_ms()+60_000,identifier,lease_owner))
-                    set_setting('worker_heartbeat',{'owner':owner,'at_ms':now_ms(),'task_id':identifier})
+                    _worker_heartbeat(owner, news_scheduler, identifier)
             thread=threading.Thread(target=heartbeat,daemon=True);thread.start()
-            try:
-                logger.info('执行 %s %s',job['kind'],job['job_id'])
-                if dispatch(job) and not once:
-                    pane_cache = recent_pane_warm_steps()
-            except tasks.TaskPaused:logger.info('任务已暂停 %s',job['job_id'])
-            except tasks.TaskCancelled:logger.info('任务已取消 %s',job['job_id'])
-            except Exception as error:
-                # Never log URLs, signed downloads, request headers or arbitrary remote bodies.
-                message=str(error) if isinstance(error,(ProviderError,ValueError)) else '任务未完成：'+type(error).__name__
-                logger.error('%s %s',job['job_id'],message)
-                tasks.finish(job['job_id'],'failed',message,message,lease_owner=job['lease_owner'])
-            finally:
-                heartbeat_stop.set();thread.join(timeout=2)
-                worker_released(job['job_id'])
-                _finish_legacy_core_auction()
-                next_idle_heartbeat = 0
-                next_mainline_check = 0
+            with worker_timing.scope(job):
+                try:
+                    logger.info('执行 %s %s',job['kind'],job['job_id'])
+                    if dispatch(job) and not once:
+                        pane_cache = recent_pane_warm_steps()
+                    elif (not once and job['kind'] == 'source_check'
+                          and _parameters(job).get('operation') in ('intraday_snapshot', 'noon_snapshot')):
+                        # The worker resumes this generator only after pending
+                        # work and the protected capture window. Never delay
+                        # the capture's own completion with a replay.
+                        pane_cache = recent_pane_warm_steps(live_only=pane_cache is None)
+                except tasks.TaskPaused:logger.info('任务已暂停 %s',job['job_id'])
+                except tasks.TaskCancelled:logger.info('任务已取消 %s',job['job_id'])
+                except Exception as error:
+                    # Never log URLs, signed downloads, request headers or arbitrary remote bodies.
+                    message=str(error) if isinstance(error,(ProviderError,ValueError)) else '任务未完成：'+type(error).__name__
+                    logger.error('%s %s',job['job_id'],message)
+                    tasks.finish(job['job_id'],'failed',message,message,lease_owner=job['lease_owner'])
+                finally:
+                    heartbeat_stop.set();thread.join(timeout=2)
+                    worker_released(job['job_id'])
+                    try:
+                        settle_background()
+                    except Exception as error:
+                        logger.warning('盘后更新收尾稍后再核验 %s', type(error).__name__)
+                    _finish_legacy_core_auction()
+                    next_idle_heartbeat = 0
+                    next_mainline_check = 0
             if once:return
 
 

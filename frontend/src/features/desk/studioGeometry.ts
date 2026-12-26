@@ -2,6 +2,7 @@
 import type { StudioEvent } from "./studioEvents";
 import type { Row } from "../../lib/api";
 import type { ChartPeriod } from "../../components/candleChange";
+import type { maZoneOverlay } from "../../components/chartMaZonePresentation";
 import type { chartAutomaticTrendlines } from "../../components/chartAutomaticTrendlines";
 import type { chartIndicatorCrosses } from "../../components/chartIndicatorCrosses";
 import type { chartDivergences } from "../../components/chartDivergence";
@@ -17,19 +18,22 @@ export type Range = { first: number; count: number };
 export type Zoom = "default" | "recent" | "in" | "out" | "all";
 export type StudioCommands = {
   zoom: (kind: Zoom) => void;
-  locate: (date: string, otherDate?: string) => void;
+  keepWindow: () => void;
+  locate: (date: string, otherDate?: string, pin?: boolean) => void;
   showRange: (from: string, to: string) => void;
   unpin: () => boolean;
   keyBusy: () => boolean;
   example: () => void;
 };
 export type Scene = {
+  clean?: boolean;
   bars: Row[];
   data: Row;
   period: ChartPeriod;
   basis: string;
   isIndex: boolean;
   sector: boolean;
+  compactFit?: boolean;
   fit: boolean;
   mas: number[];
   panes: Subplot[];
@@ -44,6 +48,7 @@ export type Scene = {
   > | null;
   showDivergences: boolean;
   trend: ReturnType<typeof chartAutomaticTrendlines>;
+  maOverlay?: ReturnType<typeof maZoneOverlay> | null;
   trendEvents: boolean;
   visible: Set<string>;
   lines: ChartLineLabel[];
@@ -53,6 +58,21 @@ export type Scene = {
   marksByBar: Map<string, StudioEvent[]>;
   reference?: { date: string; name: string }[];
 };
+
+/** Apply this only after computing geometry. Hidden horizontal prices and
+ * bands still contribute to the scale. Keep the user's actual MA selection. */
+export function studioInkScene(scene: Scene): Scene {
+  if (!scene.clean) return scene;
+  return {
+    ...scene,
+    maOverlay: null,
+    visible: new Set(),
+    lines: [],
+    trendEvents: false,
+    wave: [],
+    reference: [],
+  };
+}
 export const labels = {
   volume: "成交量",
   boll: "BOLL",
@@ -245,25 +265,33 @@ export function sceneGeometry(
   // Reserve the plot area first. Five short indicator panes on a wide
   // screen should not compress the price series into a narrow strip.
   const desktop = width >= 820;
-  const minMain =
-    scene.fit || solo
+  const compact = scene.compactFit && scene.fit && !solo && height < 478;
+  const minMain = compact
+    ? small
+      ? 130
+      : 172
+    : scene.fit || solo
       ? desktop
         ? 222
         : small
           ? 132
           : 170
       : Math.max(375, height * 0.84);
-  const minEach = solo
-    ? 150
-    : scene.fit
-      ? desktop && n <= 4
-        ? 58
-        : desktop && height < 510
-          ? 40
-          : desktop
-            ? 46
-            : 58
-      : 155;
+  const minEach = compact
+    ? small
+      ? 44
+      : 46
+    : solo
+      ? 150
+      : scene.fit
+        ? desktop && n <= 4
+          ? 58
+          : desktop && height < 510
+            ? 40
+            : desktop
+              ? 46
+              : 58
+        : 155;
   const H = Math.ceil(Math.max(height, minMain + n * minEach + 24)),
     chartH = H - 24;
   const proportion = desktop
@@ -310,7 +338,23 @@ export function sceneGeometry(
         b.high,
         ...scene.mas.map((m) => signalValue(b, "ma" + m)),
       ])
-      .concat(scene.lines.map((l) => l.price)),
+      .concat(scene.lines.map((l) => l.price))
+      .concat(
+        scene.maOverlay?.bands.flatMap((band) =>
+          band.confirmed_on <= rows.at(-1)?.date &&
+          band.end_date >= rows[0]?.date
+            ? [band.low, band.high]
+            : [],
+        ) ?? [],
+      )
+      .concat(
+        scene.maOverlay?.focus?.crosses
+          .filter(
+            (point) =>
+              point.date <= rows.at(-1)?.date && point.date >= rows[0]?.date,
+          )
+          .map((p) => p.price) ?? [],
+      ),
     small,
     scene.lines.length
       ? Math.max(...rows.map((b) => b.high).filter(finite))

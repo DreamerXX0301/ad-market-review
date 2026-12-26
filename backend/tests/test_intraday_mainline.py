@@ -998,3 +998,24 @@ def test_activity_recurrence_needs_a_verified_seal_on_both_original_days(monkeyp
         assert not conn.execute('SELECT 1 FROM intraday_mainline_activity_frame').fetchall()
         assert not conn.execute('SELECT 1 FROM intraday_mainline_activity_day').fetchall()
         assert conn.execute('SELECT content_sha256 FROM intraday_mainline_frame ORDER BY trade_date').fetchall() == original
+
+
+def test_direction_decode_rechecks_current_bytes_and_identity_and_returns_fresh_results(monkeypatch):
+    data = {'topic': {'key': 'test-topic'}, 'round': {'round_id': 'test-round'},
+            'participants_sha256': 'p', 'signal': {'score': 10}}
+    blob, sha = mainline._pack_blob(data)
+    row = {'content_sha256': sha, 'payload_gzip': blob, 'topic_key': 'test-topic',
+           'round_id': 'test-round', 'participants_sha256': 'p'}
+    first = mainline._unpack_direction(row)
+    first['signal']['score'] = 0
+    with monkeypatch.context() as patch:
+        patch.setattr(mainline, '_unpack_blob', lambda *_: pytest.fail('repeated decode'))
+        assert mainline._unpack_direction(row) == data
+        for field in ('topic_key', 'round_id', 'participants_sha256'):
+            with pytest.raises(ValueError, match='身份'):
+                mainline._unpack_direction({**row, field: 'changed'})
+    with pytest.raises(ValueError, match='SHA'):
+        mainline._unpack_direction({**row, 'content_sha256': '0' * 64})
+    changed, _ = mainline._pack_blob({**data, 'signal': {'score': 11}})
+    with pytest.raises(ValueError, match='SHA'):
+        mainline._unpack_direction({**row, 'payload_gzip': changed})

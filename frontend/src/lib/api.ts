@@ -53,7 +53,10 @@ export function sectorBoardReadPath(day: string) {
   return `/market/sectors?date=${day}&limit=1000&sector_activity_sessions=${sectorActivitySessions}`;
 }
 
+type HomeRead = { day: string; proof: string; body: string; expires: number };
+const homeReads = new Map<string, HomeRead>();
 function clearHistoricalWarmReads() {
+  homeReads.clear();
   historicalWarmRevision += 1;
   historicalWarmReads.clear();
   sameDayAttempts.clear();
@@ -75,12 +78,18 @@ const scopePaths: Record<string, RegExp> = {
   intraday: /^\/market\/(?:intraday(?:[/?]|$)|desk(?:\?|$))/,
   noon: /^\/market\/(?:noon(?:[/?-]|$)|intraday(?:[/?]|$))/,
   news: /^\/market\/news-events(?:[/?-]|$)/,
+  news_status: /^\/market\/news-events(?:\/status)?(?:\?|$)/,
   calendar: /^\/market\/(?:noon|auction)\/dates(?:\?|$)/,
   supplement:
     /^\/(?:bootstrap|data\/status|topics\/market-metrics|market\/(?:overview|emotion|broken-boards|ladder|sectors|desk\/(?:sectors|summary)|gainers|intraday|noon))(?:[/?-]|$)/,
   suspensions: /^\/market\/(?:gainers|overview|auction|noon|intraday)(?:\?|$)/,
   historical_reference:
     /^\/(?:topics\/market-metrics|market\/(?:overview|emotion|ladder(?:\/nodes)?|sectors|topic-members|abnormal|gainers|intraday|noon))(?:\?|$)/,
+  close_frame:
+    /^\/(?:bootstrap|market\/(?:desk|intraday\/mainline\/review))(?:\?|$)/,
+  supplier_list: /^\/market\/abnormal(?:\?|$)/,
+  abnormal_review: /^\/market\/abnormal(?:\?|$)/,
+  close_notices: /^\/market\/stock-tape\/recent-notices(?:\?|$)/,
   node_topics: placementReads,
   prior_node_topics: placementReads,
   archive_controls: /^\/market\/(?:auction|noon|intraday)(?:\?|$)/,
@@ -109,6 +118,8 @@ function matchesReadChange(path: string, { scope, date }: ReadChange) {
   if (!scopePaths[scope]?.test(path)) return false;
   // Topic metrics also depend on earlier endpoints and the interval archives.
   if (path.startsWith("/topics/market-metrics?")) return true;
+  if (scope === "supplier_list" && /[?&]monitor_scope=latest(?:&|$)/.test(path))
+    return true;
   const query = new URLSearchParams(path.split("?")[1]);
   const readDate = query.get("date") || query.get("as_of");
   // A local edit can affect the next session. Only the server knows which
@@ -148,7 +159,11 @@ export function notifyReadChanges(changes: ReadChange[]) {
   )
     clearHistoricalWarmReads();
   const nodeChanges = changes.filter(
-    ({ scope }) => scope === "node_topics" || scope === "prior_node_topics",
+    ({ scope }) =>
+      scope === "node_topics" ||
+      scope === "prior_node_topics" ||
+      scope === "supplier_list" ||
+      scope === "abnormal_review",
   );
   if (nodeChanges.length) {
     for (const reads of [historicalWarmReads, sameDayAttempts])
@@ -156,6 +171,9 @@ export function notifyReadChanges(changes: ReadChange[]) {
         if (nodeChanges.some((change) => matchesReadChange(path, change)))
           reads.delete(path);
   }
+  for (const path of homeReads.keys())
+    if (changes.some((change) => matchesReadChange(path, change)))
+      homeReads.delete(path);
   for (const path of pendingReads.keys())
     if (changes.some((change) => matchesReadChange(path, change)))
       pendingReads.delete(path);
@@ -551,6 +569,13 @@ function readMarketProof({ day, kind }: HistoricalTarget, receipt: Row) {
   if ("archive" in plan && typeof archiveRevision !== "string") return null;
   const anchors =
     kind === "intraday" ? [dateRevisions?.auction, dateRevisions?.noon] : [];
+  if (kind === "abnormal")
+    anchors.push(
+      revision.domains?.abnormal_review ?? null,
+      revision.domains?.dragon_tiger ?? null,
+      dateRevisions?.supplier_list ?? null,
+      revision.dates?.[revision.today]?.supplier_list ?? null,
+    );
   if (kind === "ladder" || kind === "ladder/nodes")
     anchors.push(
       dateRevisions?.node_topics,
@@ -863,7 +888,139 @@ export function historicalPrefetchBusy() {
   return historicalPrefetchRunning || foregroundMarketReadPending();
 }
 
+// Only the default local home view is warmed. Even within its 60-second
+// lifetime, consume once and re-read the small publication receipt first.
+async function homeProof(day: string, signal: AbortSignal) {
+  const receipt = await api<Row>("/tasks/activity?date=" + day, { signal });
+  if (!marketReceiptReady(receipt, day)) return null;
+  const revision = receipt.read_revisions;
+  const dated = revision.dates?.[day];
+  const evidence = [
+    revision.domains?.supplement,
+    dated?.node_topics,
+    dated?.prior_node_topics,
+    dated?.close_frame,
+  ];
+  if (
+    !dated ||
+    evidence.some((value) => value !== null && typeof value !== "string")
+  )
+    return null;
+  return JSON.stringify([day, revision.today, revision.market, ...evidence]);
+}
+
+export async function prepareDeskHome(
+  day: string,
+  snapshot: string,
+  archive: string | null,
+  signal: AbortSignal,
+) {
+  if (
+    !/^\d{4}-\d{2}-\d{2}$/.test(day) ||
+    !snapshot ||
+    signal.aborted ||
+    historicalPrefetchBusy() ||
+    document.hidden
+  )
+    return;
+  const serial = historicalWarmRevision;
+  const proof = await homeProof(day, signal);
+  if (
+    !proof ||
+    signal.aborted ||
+    serial !== historicalWarmRevision ||
+    historicalPrefetchBusy() ||
+    document.hidden
+  )
+    return;
+  const reads = [
+    [
+      "/market/desk?" +
+        new URLSearchParams({
+          date: day,
+          instrument_id: "000001.SH",
+          period: "D",
+        }),
+      "market-desk-v1",
+      snapshot,
+    ],
+    ["/market/desk/summary?date=" + day, "market-desk-summary-v1", snapshot],
+  ];
+  if (archive && archive.length <= 128)
+    reads.push([
+      "/market/intraday/mainline/review?" +
+        new URLSearchParams({
+          date: day,
+          snapshot_id: archive,
+          slot: "close",
+          view: "desk",
+        }),
+      "mainline-review-v1",
+      archive,
+    ]);
+  homeReads.clear();
+  await Promise.allSettled(
+    reads.map(async ([path, version, expected]) => {
+      const response = await responseText(path, { signal });
+      if (
+        signal.aborted ||
+        document.hidden ||
+        serial !== historicalWarmRevision ||
+        !response.ok ||
+        response.content.length > 512 * KiB ||
+        homeReads.size >= 3
+      )
+        return;
+      const body = JSON.parse(response.content);
+      if (
+        body?.version !== version ||
+        body.date !== day ||
+        body.snapshot_id !== expected
+      )
+        return;
+      if (
+        version === "mainline-review-v1" &&
+        (body.view !== "desk" ||
+          body.slot !== "close" ||
+          body.point?.date !== day ||
+          body.point?.snapshot_id !== archive)
+      )
+        return;
+      if (
+        version === "market-desk-v1" &&
+        (body.instrument_id !== "000001.SH" ||
+          body.period !== "D" ||
+          body.review_snapshot_id !== archive)
+      )
+        return;
+      homeReads.set(path, {
+        day,
+        proof,
+        body: response.content,
+        expires: performance.now() + 60_000,
+      });
+    }),
+  );
+}
+
 async function readRetainedPage<T>(path: string, signal: AbortSignal) {
+  const home = homeReads.get(path);
+  if (home) {
+    try {
+      if (
+        home.expires > performance.now() &&
+        (await homeProof(home.day, signal)) === home.proof &&
+        homeReads.get(path) === home &&
+        !signal.aborted &&
+        home.expires > performance.now()
+      )
+        return decodeChartColumns(JSON.parse(home.body)) as T;
+    } catch (cause: any) {
+      if (signal.aborted || cause?.incrementLocked) throw cause;
+    } finally {
+      if (homeReads.get(path) === home) homeReads.delete(path);
+    }
+  }
   const saved = historicalWarmReads.get(path);
   if (saved) {
     const discard = () => {
@@ -930,6 +1087,7 @@ export function useApi<T = any>(path: string | null, deps: unknown[] = []) {
     background.current = false;
     if (path) {
       pendingReads.delete(path);
+      homeReads.delete(path);
       historicalWarmReads.delete(path);
     }
     setKey((x) => x + 1);
@@ -938,6 +1096,7 @@ export function useApi<T = any>(path: string | null, deps: unknown[] = []) {
     controller.current?.abort();
     if (path) {
       pendingReads.delete(path);
+      homeReads.delete(path);
       historicalWarmReads.delete(path);
     }
     background.current = true;

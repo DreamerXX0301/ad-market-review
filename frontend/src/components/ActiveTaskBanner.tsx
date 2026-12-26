@@ -66,7 +66,11 @@ export default function ActiveTaskBanner({
     (task) =>
       !activity.tasks.some((known) => known.request_key === task.request_key),
   );
-  const rows = [...pending, ...visibleActivity(activity.tasks, dismissed, now)];
+  const grouped = new Set(activity.postClose?.ids ?? []);
+  const rows = [
+    ...pending,
+    ...visibleActivity(activity.tasks, dismissed, now),
+  ].filter((row) => !grouped.has(row.job_id));
   if (!activePage || !rows.length) return null;
   const firstId = rows[0].job_id || rows[0].request_key;
   const expanded = !!firstId && openTask === firstId;

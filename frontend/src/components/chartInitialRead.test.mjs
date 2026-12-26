@@ -49,7 +49,7 @@ const view = await component(
 const candle = await component("Charts.tsx", "CandleChart");
 const statements = [...candle.body.statements];
 const start = statements.findIndex((node) =>
-  node.getText().startsWith("const ownRead ="),
+  node.getText().startsWith("const tapeEnabled ="),
 );
 const end = statements.findIndex(
   (node, i) => i > start && node.getText().startsWith("const data ="),
@@ -181,9 +181,15 @@ function read(props, frozenChartsByPeriod, ownResponse = ordinaryChart) {
     chartRequestPath: frozenMode ? null : candleChartEndpoint(request),
     frozenMode,
     frozenChartsByPeriod,
-    useApi(path) {
+    deskTools: !!props.deskTools,
+    deskDetail: props.deskDetail,
+    isIndex: false,
+    noonMode: false,
+    initialChartTool: null,
+    useStockFirstPaint(path, enabled) {
+      assert.equal(enabled, false, "sector and controlled reads must skip stock price previews");
       if (path) ownReads.push(path);
-      return { data: path ? ownResponse : null };
+      return { read: { data: path ? ownResponse : null } };
     },
   });
 }

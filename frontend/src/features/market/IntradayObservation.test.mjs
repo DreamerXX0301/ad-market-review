@@ -1,3 +1,4 @@
+import { fileURLToPath } from "node:url";
 import assert from "node:assert/strict";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
@@ -5,11 +6,11 @@ import { build } from "vite";
 
 const result = await build({
   configFile: false,
-  root: new URL("../../../", import.meta.url).pathname,
+  root: fileURLToPath(new URL("../../../", import.meta.url)),
   logLevel: "silent",
   build: { rolldownOptions: { output: { codeSplitting: false } },
     write: false,
-    ssr: new URL("./IntradayObservation.tsx", import.meta.url).pathname,
+    ssr: fileURLToPath(new URL("./IntradayObservation.tsx", import.meta.url)),
     minify: false,
   },
 });

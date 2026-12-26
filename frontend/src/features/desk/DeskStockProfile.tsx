@@ -19,8 +19,10 @@ import {
 } from "../../components/stockExtraMetrics";
 import type { stockNavigationPosition } from "../../components/stockNavigation";
 import StockCurrentTopics from "../../components/StockCurrentTopics";
+import StockSignals from "../fuyao/StockSignals";
 import StockChipDistribution from "../../components/StockChipDistribution";
 import WatchlistButton from "../watchlist/WatchlistButton";
+import CompanyEvidence from "../company/CompanyEvidence";
 import {
   ManualPoolDialog,
   type PoolEditor,
@@ -66,12 +68,14 @@ export function CoreAction({ id, name }: { id: string; name: string }) {
         aria-pressed={!!match}
         className="btn small"
         title={
-          match ? "查看或调整当前分组" : "加入当前核心观察池，历史记录不变"
+          match
+            ? "调整核心观察的手选分组"
+            : "加入核心观察的手选名单，历史记录不变"
         }
         onClick={() => edit({ item, kind: match ? "membership" : "add" })}
       >
         {match ? <Check size={16} /> : <Target size={16} />}
-        {match ? "已加核心" : "加入核心"}
+        {match ? "已手选" : "加入手动观察"}
       </button>
       {match && (
         <button
@@ -79,7 +83,7 @@ export function CoreAction({ id, name }: { id: string; name: string }) {
           type="button"
           onClick={() => edit({ item, kind: "remove" })}
         >
-          移出核心
+          移出手选
         </button>
       )}
       {editor && (
@@ -103,6 +107,7 @@ type Props = {
   day: string;
   name: string;
   detail: Row | null;
+  showCompanyEvidence: boolean;
   error: string;
   reload: () => void;
   group?: string;
@@ -112,6 +117,7 @@ type Props = {
   roundId?: string;
   period: Period;
   changePeriod: (v: Period) => void;
+  observed?: string;
   study?: (
     id: string,
     name: string,
@@ -127,6 +133,7 @@ export default function DeskStockProfile({
   day,
   name,
   detail,
+  showCompanyEvidence,
   error,
   reload,
   group,
@@ -136,6 +143,7 @@ export default function DeskStockProfile({
   roundId,
   period,
   changePeriod,
+  observed,
   priceBasis,
   changePriceBasis,
   study,
@@ -210,6 +218,23 @@ export default function DeskStockProfile({
                 {(v.valid && summary?.board_label) || "上市板块待核"}
               </span>
               <span>{day || "日期待核"} · 实际收盘</span>
+              {showCompanyEvidence &&
+                isStock &&
+                ready &&
+                detail?.snapshot_id && (
+                  <CompanyEvidence
+                    key={[id, day, detail.snapshot_id].join("|")}
+                    id={id}
+                    name={name}
+                    day={day}
+                    snapshot={detail.snapshot_id}
+                    study={
+                      study &&
+                      (() =>
+                        study(id, name, { date: day, period, profile: true }))
+                    }
+                  />
+                )}
               <label className="profile-basis">
                 图表
                 <select
@@ -361,6 +386,7 @@ export default function DeskStockProfile({
                   reload();
                 }}
               />
+              {isStock && ready && <StockSignals symbol={id} date={day} />}
               {reasons.length > 0 && (
                 <Note warm>
                   {reasons.map((t) => (
@@ -464,6 +490,9 @@ export default function DeskStockProfile({
             id={id}
             day={day}
             index={false}
+            period={period}
+            profile
+            observed={observed}
             onOpen={close}
           />
         )}

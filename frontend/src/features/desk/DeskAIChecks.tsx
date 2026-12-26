@@ -1,10 +1,5 @@
 import { hosted } from "../../lib/deployment";
-import {
-  useLayoutEffect,
-  useState,
-  type ClipboardEvent,
-  type DragEvent,
-} from "react";
+import { type ClipboardEvent, type DragEvent } from "react";
 import { FileText, Paperclip, X } from "lucide-react";
 import type { AIWorkspaceModel as Model } from "../ai/AIWorkspace";
 import {
@@ -13,7 +8,7 @@ import {
   attachmentSize,
   attachmentLimitLabel,
 } from "../ai/aiAttachments";
-import { canGenerate } from "../ai/aiState";
+import { canGenerate, composerModelLabel } from "../ai/aiState";
 import { Drawer } from "./DeskControls";
 import { Metrics, Note } from "./Prototype";
 
@@ -42,13 +37,23 @@ export function fileActions(m: Model) {
   };
 }
 
-export function ModelSelect({ model: m }: { model: Model }) {
+export function ModelSelect({
+  model: m,
+  compact = false,
+}: {
+  model: Model;
+  compact?: boolean;
+}) {
   return (
     <select
       aria-label="对话模型"
       className="select"
       value={m.providerId}
-      title="切换模型后新开对话，保留当前输入"
+      title={
+        m.provider
+          ? `${m.provider.name} · ${m.provider.model}。切换模型后新开对话，保留当前输入`
+          : m.modelPlaceholder
+      }
       disabled={
         m.pending ||
         !!m.continuationId ||
@@ -68,9 +73,19 @@ export function ModelSelect({ model: m }: { model: Model }) {
         </option>
       )}
       {(m.providers.data?.items || []).map((item) => (
-        <option key={item.provider_id} value={item.provider_id}>
-          {item.name} · {item.model}
-          {canGenerate(item) ? "" : item.configured ? " · 未启用" : " · 未配置"}
+        <option
+          key={item.provider_id}
+          value={item.provider_id}
+          title={`${item.name} · ${item.model}`}
+        >
+          {compact
+            ? composerModelLabel(item)
+            : `${item.name} · ${item.model}` +
+              (canGenerate(item)
+                ? ""
+                : item.configured
+                  ? " · 未启用"
+                  : " · 未配置")}
         </option>
       ))}
     </select>
@@ -109,9 +124,40 @@ export function FileInput({
     />
   );
 }
-export function Files({ model: m }: { model: Model }) {
+export function Files({
+  model: m,
+  onConfirm,
+}: {
+  model: Model;
+  onConfirm?: () => void;
+}) {
   return (
     <>
+      {(m.readingFiles || m.attachmentError || m.attachmentProblem) && (
+        <p
+          role={m.readingFiles ? "status" : "alert"}
+          className="ui-ask-warning ui-file-warning"
+        >
+          {m.readingFiles
+            ? "正在读取附件…"
+            : m.attachmentError || m.attachmentProblem}
+          {!m.readingFiles && m.attachmentError && (
+            <button
+              className="link ai-confirm-attachment"
+              type="button"
+              onClick={() => {
+                m.setAttachmentError("");
+                onConfirm?.();
+                m.restoreEditor();
+              }}
+            >
+              {m.attachments.length || m.chosenFiles.length
+                ? "只用已添加的文件"
+                : "不带附件继续"}
+            </button>
+          )}
+        </p>
+      )}
       {!!m.attachments.length && (
         <div className="elastic" aria-label="待发送附件">
           {m.attachments.map((item) => (
@@ -142,30 +188,18 @@ export function Files({ model: m }: { model: Model }) {
               <button
                 type="button"
                 className="icon small"
-                disabled={m.pending || m.readingFiles}
+                disabled={m.pending || m.readingFiles || m.submitting}
                 aria-label={"移除 " + item.input.name}
-                onClick={() => {
-                  m.setAttachments((old) =>
-                    old.filter((v) => v.id !== item.id),
-                  );
-                  m.setAttachmentError("");
-                }}
+                data-remove-file=""
+                onClick={(event) =>
+                  m.removeAttachment(item.id, event.currentTarget)
+                }
               >
                 <X size={14} />
               </button>
             </div>
           ))}
         </div>
-      )}
-      {(m.readingFiles || m.attachmentError || m.attachmentProblem) && (
-        <p
-          role={m.readingFiles ? "status" : "alert"}
-          className="ui-ask-warning"
-        >
-          {m.readingFiles
-            ? "正在读取附件…"
-            : m.attachmentError || m.attachmentProblem}
-        </p>
       )}
     </>
   );
@@ -174,55 +208,28 @@ export function Files({ model: m }: { model: Model }) {
 /** A single forecast card always includes both inputs. Partial selection never
  * authorizes it. The controller also revokes consent before the next paint. */
 export function useForecastChoice(m: Model) {
-  const [targets, setTargets] = useState(false),
-    [stats, setStats] = useState(false);
-  useLayoutEffect(() => {
-    setTargets(false);
-    setStats(false);
-    m.setReviewForecast(false);
-  }, [
-    m.providerId,
-    m.provider?.model,
-    m.provider?.config_revision,
-    m.sessionId,
-    m.text,
-    m.attachments,
-    m.offerForecast,
-    m.asOf,
-    m.allowed,
-  ]);
   const locked = !m.allowed || m.pending || m.readingFiles || sandboxAI;
   return (
     <>
       {m.offerForecast ? (
         <div className="stack">
-          <label className="ui-check">
-            <input
-              type="checkbox"
-              autoComplete="off"
-              checked={targets}
-              disabled={locked}
-              onChange={(e) => {
-                setTargets(e.target.checked);
-                m.setReviewForecast(e.target.checked && stats);
-              }}
-            />
-            带入正式收盘榜中最多 3 条符合条件的判断
-          </label>
-          <label className="ui-check">
-            <input
-              type="checkbox"
-              autoComplete="off"
-              checked={stats}
-              disabled={locked}
-              onChange={(e) => {
-                setStats(e.target.checked);
-                m.setReviewForecast(e.target.checked && targets);
-              }}
-            />
-            带入同一服务和模型近 60 个收盘日的已核匿名汇总
-          </label>
-          <Note warm={targets !== stats}>
+          {m.forecastInputs.map(({ key, title, checked, set }) => (
+            <label key={key} className="ui-check">
+              <input
+                type="checkbox"
+                autoComplete="off"
+                checked={checked}
+                disabled={locked}
+                onChange={(e) => set(e.target.checked)}
+              />
+              {title}
+            </label>
+          ))}
+          <Note
+            warm={
+              !m.reviewForecast && m.forecastInputs.some((item) => item.checked)
+            }
+          >
             {m.reviewForecast
               ? "本次发送会申请预测并记录下一交易日的主线延续概率。"
               : "两项同时勾选才启用本次预测。未全部勾选时按普通完整复盘发送。"}
@@ -289,7 +296,12 @@ export function AIChecks({
               前往模型设置
             </button>
           )}
-          <button className="btn solid" type="button" onClick={close}>
+          <button
+            className="btn solid"
+            data-return-to-editor=""
+            type="button"
+            onClick={close}
+          >
             完成
           </button>
         </>
@@ -298,7 +310,7 @@ export function AIChecks({
       {kind === "files" ? (
         <div className="stack" {...fileActions(m)}>
           <Note>
-            选择文件后只在本页内存中读取。点击发送才随问题提交并保存在本机对话内。草稿只保存文字和出处。
+            选文件时只在本页读取。点「核对本轮材料」会传给当前实例计算用量，不调用模型。发送受理后随对话保存，草稿不含附件。
           </Note>
           <ModelSelect model={m} />
           <Note warm={!caps?.images}>
@@ -313,7 +325,7 @@ export function AIChecks({
             {caps?.images ? "选择、拖入文件或粘贴图片" : "选择或拖入文字附件"}
             <FileInput model={m} visible />
           </label>
-          <Files model={m} />
+          <Files model={m} onConfirm={close} />
           <Metrics
             rows={[
               ["文件数", m.attachments.length + " / " + limits.count],
@@ -377,7 +389,9 @@ export function AIChecks({
           {[
             [
               "提问与计费",
-              "确认模型、附件与资料授权。发送可用 Ctrl 或 ⌘ + Enter。模型可能使用站内及网络资料，服务可能计费。",
+              "确认模型、附件与资料授权。发送可用 Ctrl 或 ⌘ + Enter。" +
+                m.sourceLabel +
+                "。已发的请求可能计费，打开资料范围可先核对初始材料与预算。",
             ],
             [
               "生成与停止",
@@ -385,11 +399,11 @@ export function AIChecks({
             ],
             [
               "断流与恢复",
-              "重新读取只获取已有任务和本机记录。收到输出上限或中断提示后，可在最近片段末尾准备续答，确认发送才会开启可能计费的新一轮。",
+              "重新读取只获取已有任务和对话记录。收到输出上限或中断提示后，可在最近片段末尾准备续答，确认发送才会开启可能计费的新一轮。",
             ],
             [
               "长对话与节选",
-              "正文最多带入 4 条历史消息，文字窗口为 8 KiB。长回答可保留首尾节选，续答优先带入原问题和最新断点末段。完整记录仍可在本机阅读。",
+              "正文最多带入 4 条历史消息，文字窗口为 8 KiB。长回答可能保留首尾节选。追问默认不带旧文件，可在资料范围逐个选择，或只用当前输入。续答只带原问题和最新断点等文字。",
             ],
             [
               "复核与训练",
@@ -397,11 +411,11 @@ export function AIChecks({
             ],
             [
               "查看证据",
-              "展开完整答复与引用，区分站内留档和外部网页，按来源日期核对。",
+              "展开本轮资料，核对来源、时点、未读项和精简记录。数字冲突或待核时，原回答默认收起。展开费用可以逐次核对用量，估算金额仍待服务商账单确认。",
             ],
             [
               "历史与删除",
-              "按全部、个股、复盘查找历史对话。默认本机保留 30 天，可保留或确认删除。",
+              "按全部、个股、复盘查找历史对话。当前实例默认保留 30 天，可保留或确认删除。",
             ],
           ].map(([k, v]) => (
             <div className="vlist" key={k}>

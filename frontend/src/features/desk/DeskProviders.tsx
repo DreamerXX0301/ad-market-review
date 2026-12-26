@@ -37,7 +37,7 @@ export function DeskProviderForm({ model: m }: { model: ProviderForm }) {
       title={p.name + " · 模型与限制"}
       close={close}
       busy={!!m.busy}
-      classes="ui-sources"
+      classes="ui-sources ui-provider-dialog"
       actions={
         <>
           <button
@@ -64,7 +64,7 @@ export function DeskProviderForm({ model: m }: { model: ProviderForm }) {
             value="verify"
             disabled={locked || (!p.configured && !m.key.trim())}
           >
-            {m.busy === "verify" ? "正在提交" : "保存并验证"}
+            {m.busy === "verify" ? "正在提交" : "保存并验证（付费）"}
           </button>
         </>
       }
@@ -516,7 +516,7 @@ export function DeskProviders({ model: m }: { model: ProvidersModel }) {
             ]}
           />
           <p className="sub">
-            两家服务共用实例预算。验证会产生费用，实际账单以供应商为准。停用或清除凭据后仍可读取本机历史对话。
+            两家服务共用实例预算。验证会产生费用，实际账单以供应商为准。停用或清除凭据后仍可读取当前实例的历史对话。
           </p>
         </section>
         {previewSources && (

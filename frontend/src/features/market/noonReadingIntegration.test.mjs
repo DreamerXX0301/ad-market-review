@@ -3,7 +3,7 @@ import fs from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { build } from "vite";
-import { pathToFileURL } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 
@@ -59,7 +59,7 @@ fixture.snapshot.workbench.event_classification_counts = {
   limit_break:{sample_count:1,industries:[],topics:[],up_count:1,valid_count:2,mean_change_pct:6.47},
 };
 const output = await build({
-  configFile: false, root: new URL("../../../", import.meta.url).pathname, logLevel: "silent",
+  configFile: false, root: fileURLToPath(new URL("../../../", import.meta.url)), logLevel: "silent",
   plugins: [{
     name: "fixture-noon-api",
     enforce: "pre",
@@ -81,7 +81,7 @@ const output = await build({
         export const post=api; export function requestKey(){return 'fixture';}`;
     },
   }],
-  build: { rolldownOptions: { output: { codeSplitting: false } }, write: false, ssr: new URL("./NoonReview.tsx", import.meta.url).pathname, minify: false },
+  build: { rolldownOptions: { output: { codeSplitting: false } }, write: false, ssr: fileURLToPath(new URL("./NoonReview.tsx", import.meta.url)), minify: false },
 });
 const entry = output.output.find((item) => item.type === "chunk" && item.isEntry);
 const code = entry.code.replace(/from "([^".][^"]*)"/g,

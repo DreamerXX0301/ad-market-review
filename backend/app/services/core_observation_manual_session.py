@@ -1,9 +1,12 @@
 """Read one date's immutable manual observations and summarize their coverage."""
+from bisect import bisect_right
 from collections import defaultdict
 from datetime import datetime, timedelta
+from hashlib import sha256
 import json
 
 from app.core import connect, digest, get_market
+from app.services.chart_read_cache import ChartReadCache
 from app.services import core_observation_manual as manual, core_observation_sampling as sampling
 from app.services import core_observation_manual_auction as auction_scope
 from app.services import core_observation_hot as hot
@@ -36,6 +39,7 @@ def _sample(row):
     valid = state['valid']
     stamp = (row['quote_time_ms'] or row['source_time_ms']) if valid else None
     return {'state': 'observed' if valid else 'unknown', 'reason': None if valid else quote.get('reason') or state['reason'],
+            'received_at_ms': row['received_at_ms'] if valid else None,
             'sampled_at': _iso(stamp), 'clock_quality': state['clock_quality'], 'source_id': state.get('source_id') if valid else None,
             'continuity': state.get('continuity'), 'open': quote.get('open') if valid else None,
             'price_basis': quote.get('price_basis') if valid and quote.get('source_id') == state.get('source_id')
@@ -349,10 +353,10 @@ def _group_summary(group, members, facts, *, stage=None):
             'stage': stage or {'state': 'breakout_pending', 'reason': '本组缺少可绑定的题材升阶原件；股内响应顺序只取已留档'}}
 
 
-def _schedule(connection, day, now, batches):
+def _schedule(connection, day, now, batches, *, cadence_only=False):
     """按每档当时的授权取展示节奏。已留档始终以其冻结版本为准，换档不补历史。"""
     observed = manual.timestamp(now)
-    rosters = {r['roster_id']: hot.unpack(r) for r in connection.execute("""
+    rosters = {} if cadence_only else {r['roster_id']: hot.unpack(r) for r in connection.execute("""
         SELECT * FROM core_manual_hot_snapshot WHERE trade_date=? AND recorded_at_ms<=?
         ORDER BY recorded_at_ms,roster_id""", (day, observed))}
     first = manual.timestamp(_at(day, '09:30'))
@@ -377,7 +381,7 @@ def _schedule(connection, day, now, batches):
         if plan['interval_minutes'] != 1 and slot not in sampling.MANUAL_POSITIONS:
             continue
         intervals[slot] = plan['interval_minutes']
-        if eligible > observed or not current['sampling_enabled']:
+        if cadence_only or eligible > observed or not current['sampling_enabled']:
             continue
         pool = manual.pool(connection, before_ms=eligible)
         if plan['include_hot']:
@@ -390,18 +394,47 @@ def _schedule(connection, day, now, batches):
     return intent, intervals, rosters
 
 
-def _load(day, now):
+_validated_versions = ChartReadCache(entries=800, bytes_limit=96 * 1024)
+
+
+def _batches(connection, day, *, cadence_only=False):
+    batches = {}
+    for row in connection.execute('''SELECT b.batch_id,b.slot_key,b.status,b.reason,b.requested_count,b.completed_at_ms,
+        j.parameters_json,j.parameters_hash FROM core_observation_sample_batch b JOIN job j USING(job_id)
+        WHERE b.trade_date=? AND b.sampling_version IN (?,?) ORDER BY b.slot_key''', (day, *manual.SAMPLE_VERSIONS)):
+        raw, expected = row['parameters_json'], row['parameters_hash']
+        if cadence_only:
+            key = sha256(raw.encode()).digest(), expected
+            version = _validated_versions.read(key)
+            if version is not None:
+                batches[row['slot_key']] = (row, {'version': version})
+                continue
+        params = json.loads(raw)
+        if digest(params) == expected:
+            if cadence_only:
+                _validated_versions.remember(key, params['version'])
+                batches[row['slot_key']] = (row, {'version': params['version']})
+            else:
+                batches[row['slot_key']] = (dict(row), params)
+    return batches
+
+
+def cadence(date=None):
+    """Only the original slot intervals needed in the independent desk header."""
+    day, now = manual.day_value(date), manual.now_china()
+    with connect() as connection:
+        connection.execute('BEGIN')
+        batches = _batches(connection, day, cadence_only=True)
+        _, intervals, _ = _schedule(connection, day, now, batches, cadence_only=True)
+    return {'date': day, 'slots': [{'slot': k, 'interval_minutes': v} for k, v in intervals.items()]}
+
+
+def _load(day, now, *, roster=False, proof=None):
     with connect() as connection:
         connection.execute('BEGIN')
         calendar = sampling._calendar(connection, day, include_closed=True)
         basis = sampling.monitor._head(connection)
-        batches = {}
-        for row in connection.execute('''SELECT b.batch_id,b.slot_key,b.status,b.reason,b.requested_count,b.completed_at_ms,
-            j.parameters_json,j.parameters_hash FROM core_observation_sample_batch b JOIN job j USING(job_id)
-            WHERE b.trade_date=? AND b.sampling_version IN (?,?) ORDER BY b.slot_key''', (day, *manual.SAMPLE_VERSIONS)):
-            params = json.loads(row['parameters_json'])
-            if digest(params) == row['parameters_hash']:
-                batches[row['slot_key']] = (dict(row), params)
+        batches = _batches(connection, day)
         quotes = {(row['batch_id'], row['instrument_id']): dict(row) for row in connection.execute('''SELECT s.*
             FROM core_observation_sample_batch b JOIN core_observation_sample s USING(batch_id)
             WHERE b.trade_date=? AND b.sampling_version IN (?,?)''', (day, *manual.SAMPLE_VERSIONS))}
@@ -413,9 +446,10 @@ def _load(day, now):
                            and auction_intent[0]['auction_enabled'] and auction_intent[1]['items'])
         auction_basis = auction_reading.read_inputs(connection, day, now, calendar, basis, auction[0]) if (
             auction[0] or auction_preview) else None
-        next_auction = auction_reading.next_inputs(connection, day, now, calendar, basis)
+        next_auction = None if roster else auction_reading.next_inputs(connection, day, now, calendar, basis)
         close_generations = monitor_close_generations(connection, day, basis) if (batches or auction[1]) and now >= _at(day, '15:00') else ()
-        monitor_proof = levels_review.inputs(connection, day, batches, manual.timestamp(now)) if close_generations else None
+        monitor_proof = levels_review.inputs(connection, day, batches, manual.timestamp(now)) if (
+            close_generations and (not roster or proof)) else None
         sample_proofs = sample_levels.inputs(connection, day, batches, manual.timestamp(now))
     return calendar, batches, quotes, intent, auction_intent, auction, close_generations, auction_basis, next_auction, monitor_proof, sample_proofs, intervals, rosters
 
@@ -426,6 +460,7 @@ def revision(date=None):
     with connect() as connection:
         connection.execute('BEGIN')
         settings = manual.config(connection)
+        interval = manual.policy(connection, settings['sampling_revision'])['interval_minutes']
         pool_rev = connection.execute("SELECT max(revision) FROM core_manual_pool_revision").fetchone()[0]
         scope = connection.execute("""SELECT roster_id FROM core_manual_hot_snapshot
             WHERE trade_date=? ORDER BY recorded_at_ms DESC LIMIT 1""", (day,)).fetchone()
@@ -437,18 +472,106 @@ def revision(date=None):
             WHERE trade_date=? AND sampling_version IN (?,?) AND status NOT IN ('queued','running')
             ORDER BY slot_key DESC LIMIT 1""", (day, *manual.SAMPLE_VERSIONS)).fetchone()
         head = sampling.monitor._head(connection)
-    due = (now - timedelta(seconds=sampling.CAPTURE_SECONDS)).strftime('%H:%M')
-    current = day == now.date().isoformat() and due in sampling.SLOT_POSITIONS
-    # 到截止时仍没有终态回执才标记缺档，避免每个已完成时隙重复加载。
-    marker = due if current and (not latest or due > latest[0]) else None
+    cutoff = now - timedelta(seconds=sampling.CAPTURE_SECONDS)
+    grid = sampling.SLOTS if interval == 1 else sampling.MANUAL_SLOTS
+    idx = bisect_right(grid, cutoff.strftime('%H:%M'))
+    # 缺档标记保持到下一次应采或收到回执，避免五分钟间隔与午休触发重复下载。
+    current = settings['sampling_enabled'] and day == now.date().isoformat() == cutoff.date().isoformat()
+    due = grid[idx - 1] if current and idx else None
+    marker = due if due and (not latest or due > latest[0]) else None
     return {'date': day, 'settings_revision': settings['revision'],
             'version': digest([day, settings['revision'], pool_rev, head, scope and scope[0],
                                latest and tuple(latest), auction and tuple(auction), marker])}
 
 
-def read(date=None, *, compact=False, detail=None):
+def _delivery(slots, day, now):
+    """Account for the whole original pool, before compacting the rows.
+
+    A source timestamp is not a local receipt. Do not substitute one for
+    the other on old records or count a disabled interval as a missed call.
+    """
+    result = dict(due=0, within_5s=0, late=0, unregistered=0, invalid=0, blocked=0, pending=0,
+                  no_receipt_time=0, consecutive_gaps=0, longest_gap=0, last_valid_slot=None,
+                  last_received_at=None, last_reason=None, expected_stocks=0, observed_stocks=0)
+    gap = 0
+    for entry in slots:
+        slot, status = entry['slot'], entry['status']
+        scheduled = _at(day, slot)
+        if scheduled > now:
+            break
+        if slot == '13:00':
+            gap = 0
+        if status in ('pending', 'queued', 'running') and now < scheduled + timedelta(seconds=sampling.CAPTURE_SECONDS):
+            continue
+        if status in ('disabled', 'closed', 'empty_pool', 'calendar_unknown', 'waiting_hot'):
+            gap = 0
+            continue
+        result['due'] += 1
+        result['expected_stocks'] += entry['coverage']['expected'] or 0
+        result['observed_stocks'] += entry['coverage']['observed']
+        if entry['coverage']['observed']:
+            gap = 0
+            result['last_valid_slot'] = slot
+            received = max((item['received_at_ms'] for item in entry['items']
+                            if type(item.get('received_at_ms')) is int), default=None)
+            elapsed = received - manual.timestamp(scheduled) if received is not None else None
+            if elapsed is None or not 0 <= elapsed < sampling.CAPTURE_SECONDS * 1000:
+                result['no_receipt_time'] += 1
+                result['last_received_at'] = None
+            else:
+                result['within_5s' if elapsed <= 5000 else 'late'] += 1
+                entry['receipt_lag_ms'] = elapsed
+                result['last_received_at'] = entry['received_at'] = _iso(received)
+            continue
+        kind = {'missed': 'unregistered', 'source_blocked': 'blocked', 'queued': 'pending',
+                'running': 'pending', 'pending': 'pending'}.get(status, 'invalid')
+        result[kind] += 1
+        gap += 1
+        result['longest_gap'] = max(result['longest_gap'], gap)
+        reasons = {item.get('reason') for item in entry['items'] if item.get('reason')}
+        reason = next(iter(reasons)) if len(reasons) == 1 and status == 'partial' else entry['reason']
+        result['last_reason'] = {'slot': slot, 'message': {
+            'stale_or_future_source': '来源批次时间不在本档有效范围内',
+            'duplicate_or_reordered_source': '来源时间重复或倒序',
+            'same_time_conflict': '同一来源时刻出现不同报价',
+            'invalid_quote': '本档未取得有效报价',
+        }.get(reason, reason or '本档仍无有效报价')}
+    result['consecutive_gaps'] = gap
+    return result
+
+
+def _compact_quote(item):
+    quote = {k: item[k] for k in ('instrument_id', 'price', 'change_pct', 'group_ids')}
+    if item.get('continuity') and item['continuity'] != 'continuous_batch_samples':
+        quote['continuity'] = item['continuity']
+    return quote
+
+
+def _thin_slots(slots):
+    """名单保留覆盖、缺档和各股最后两条实价。相邻性仍由原档时钟决定。"""
+    retained = defaultdict(int)
+    for entry in reversed(slots):
+        keep = []
+        if entry['status'] in ('succeeded', 'partial'):
+            for item in entry['items']:
+                key = item['instrument_id']
+                if _positive_price(item['price']) and retained[key] < 2:
+                    retained[key] += 1
+                    keep.append(_compact_quote(item))
+        entry.update(compact=True, items=keep, groups=[])
+
+
+def _last_reading(rows):
+    if rows and (reading := rows[-1].get('reading')):
+        return {'slot': rows[-1]['slot'], 'label': reading['label'],
+                'previous_slot': reading['previous_slot'], 'step_pct': reading['step_pct']}
+    return None
+
+
+def read(date=None, *, compact=False, detail=None, roster=False, proof=None):
     day, now = manual.day_value(date), manual.now_china()
-    calendar, batches, quotes, intent, auction_intent, bound_auction, generations, auction_basis, next_auction, monitor_proof, sample_proofs, intervals, rosters = _load(day, now)
+    calendar, batches, quotes, intent, auction_intent, bound_auction, generations, auction_basis, next_auction, monitor_proof, sample_proofs, intervals, rosters = _load(
+        day, now, roster=roster, proof=proof)
     days = calendar['days'] if calendar else []
     if not days and day < now.date().isoformat() and (batches or intent or auction_intent[0]['auction_enabled']):
         days = get_market().calendar()  # Published reference, no provider access.
@@ -457,13 +580,14 @@ def read(date=None, *, compact=False, detail=None):
     official = read_monitor_close(day, generations, now=now)
     auction = _auction(day, now, market_day, calendar, auction_intent, bound_auction,
                        verified_preview=auction_basis is not None)
-    auction_reading.describe(auction, auction_basis)
-    next_reference = auction_reading.describe_next(next_auction)
+    if not roster or proof:
+        auction_reading.describe(auction, auction_basis)
+    next_reference = None if roster else auction_reading.describe_next(next_auction)
     if next_reference is not None:
         auction['next_reference'] = next_reference
     auction_by_id = {row['instrument_id']: row for row in auction['items']} if not auction.get('preview') else {}
     board_by_id = {}
-    if batches:
+    if batches and (not roster or proof):
         from app.services.intraday_board_changes import read_monitor_boards
         board = read_monitor_boards(day, mode='intraday')
         if board.get('snapshot_id') and board.get('observed_at') and datetime.fromisoformat(board['observed_at']) <= now:
@@ -474,6 +598,12 @@ def read(date=None, *, compact=False, detail=None):
     group_defs, identities = {}, {}
     by_stock, by_group, slots = defaultdict(list), defaultdict(lambda: defaultdict(list)), []
     prior = read_prior_movement(batches)
+    # 名单只展示当前档的逐笔说明。展开走势依据时才重算这一只的整日证据。
+    # “震荡”需同时核验当前及此前三档的冻结价位。五档价差基准另从原价提取。
+    tail = [key for key, (row, _) in batches.items() if row['status'] in ('succeeded', 'partial')]
+    tail = set(tail[-4:])
+    if roster and not proof:
+        sample_proofs = {key: value for key, value in sample_proofs.items() if key in tail}
     replayed_by_batch = sample_levels.replay(sample_proofs)
     as_of = None
     first_hot, latest_hot = {}, {}
@@ -491,14 +621,14 @@ def read(date=None, *, compact=False, detail=None):
                 row = _sample(quotes.get((batch['batch_id'], symbol)))
                 if row['state'] == 'unknown' and symbol in suspended:
                     row.update(reason='独立来源有本日整日停牌证据，未填旧价', suspension=suspended[symbol])
-                if roster := rosters.get(params.get('hot_roster_id')):
-                    origins = [g for g in roster['groups'] if g['id'] in member['group_ids']]
+                if original_hot := rosters.get(params.get('hot_roster_id')):
+                    origins = [g for g in original_hot['groups'] if g['id'] in member['group_ids']]
                     if origins:
                         first_hot.setdefault(symbol, slot)
                         latest_hot[symbol] = {'first_slot': first_hot[symbol],
                             'origins': [{**{k: v for k, v in g.items() if k != 'members'},
                                 'member': next(m for m in g['members'] if m['instrument_id'] == symbol)}
-                                for g in origins], **roster['related'].get(symbol, {})}
+                                for g in origins], **original_hot['related'].get(symbol, {})}
                 identities[symbol] = member
                 item = {**member, **row}
                 rows.append(item)
@@ -506,6 +636,9 @@ def read(date=None, *, compact=False, detail=None):
                 if status not in ('queued', 'running'):
                     if status in ('succeeded', 'partial'):
                         fact['levels'] = params.get('support', {}).get(symbol, {})
+                        if roster and slot not in tail and symbol != proof:
+                            fact['reading'] = {}
+                    if status in ('succeeded', 'partial') and (not roster or slot in tail or symbol == proof):
                         prior_rows = by_stock[symbol]
                         preceding = []
                         current = fact
@@ -519,14 +652,15 @@ def read(date=None, *, compact=False, detail=None):
                             prior_rows[-2] if len(prior_rows) >= 2 else None)
                         fact['reading'] = item['observation'] = {
                             **observation, **reading.describe_sample(fact, observation, preceding)}
-                        proof = sample_proofs.get(slot)
+                        line_proof = sample_proofs.get(slot)
                         refs = sample_levels.references(fact, (prior.get(symbol) or {}).get('prior_range'), params,
-                            proof, replayed_by_batch.get(proof['batch'], {}) if proof else {}, preceding[-1] if preceding else None)
+                            line_proof, replayed_by_batch.get(line_proof['batch'], {}) if line_proof else {}, preceding[-1] if preceding else None)
                         sample_levels.describe(fact, preceding, fact['reading'], refs,
                                                manual_interaction=bool(reading._line_evidence(observation)))
                     by_stock[symbol].append(fact)
-                    for key in member['group_ids'] or [None]:
-                        by_group[key][symbol].append(fact)
+                    if not roster:
+                        for key in member['group_ids'] or [None]:
+                            by_group[key][symbol].append(fact)
             stamp = max((row['sampled_at'] for row in rows if row['sampled_at']), default=None)
             as_of = stamp or as_of
             slots.append({'slot': slot, 'interval_minutes': interval, 'hot_roster_id': params.get('hot_roster_id'),
@@ -554,19 +688,24 @@ def read(date=None, *, compact=False, detail=None):
                     symbol = member['instrument_id']
                     fact = {'slot': slot, 'price': None, 'change_pct': None, 'previous_close': None}
                     by_stock[symbol].append(fact)
-                    for key in member['group_ids'] or [None]:
-                        by_group[key][symbol].append(fact)
+                    if not roster:
+                        for key in member['group_ids'] or [None]:
+                            by_group[key][symbol].append(fact)
         slots.append({'slot': slot, 'interval_minutes': interval, 'status': status, 'reason': reason, 'observed_at': None,
                       'items': [], 'groups': [], 'coverage': _coverage(expected, 0)})
+    delivery = _delivery(slots, day, now)
     # 首屏只展开最近的原档。时间轴保留各档原分组和可核涨幅，点选再取完整一档。
-    if compact:
+    if compact and not roster:
         latest = next((s for s in reversed(slots) if s['coverage']['observed']), None)
         for entry in slots:
             if entry is not latest and entry['slot'] != detail and entry['items']:
-                entry.update(compact=True, items=[{k: r[k] for k in ('instrument_id','group_ids','price','change_pct')}
-                    for r in entry['items']], groups=[])
+                entry.update(compact=True, items=[_compact_quote(r) for r in entry['items']], groups=[])
     from app.services.intraday_board_changes import read_sample_boards
-    sampled_rows = [item for slot in slots if not slot.get('compact') and slot['status'] in ('succeeded', 'partial') for item in slot['items']]
+    sampled_rows = [] if roster else [item for slot in slots if not slot.get('compact') and slot['status'] in ('succeeded', 'partial') for item in slot['items']]
+    if roster:
+        last = next((s for s in reversed(slots) if s['coverage']['observed']), None)
+        sampled_rows = [r for r in last['items'] if r['instrument_id'] == proof] if last and proof else []
+        _thin_slots(slots)
     sample_boards = read_sample_boards(day, sampled_rows, now=now)
     for item in sampled_rows:
         if board := sample_boards.get((item['instrument_id'], item['sampled_at'])):
@@ -592,9 +731,9 @@ def read(date=None, *, compact=False, detail=None):
     close_by_id = {symbol: close_for_stock(official, symbol) for symbol in identities}
     raw_by_id = official['quotes'] if official else {}
     from app.services.core_observation_manual_suggestions import stage_for_groups
-    stages = stage_for_groups(day, now, group_defs.values())
+    stages = {} if roster else stage_for_groups(day, now, group_defs.values())
     summaries = []
-    for key in (*group_defs, None):
+    for key in (() if roster else (*group_defs, None)):
         members = {symbol: rows for symbol, rows in by_group[key].items() if symbol in identities}
         if key is None and not members:
             continue
@@ -607,15 +746,18 @@ def read(date=None, *, compact=False, detail=None):
         summaries.append(_group_summary(group, members, facts, stage=stages.get(key)))
     items = [{**member, **_stock_facts(by_stock[symbol], close_by_id.get(symbol), raw_by_id.get(symbol)),
         'prior_movement': prior.get(symbol), 'hot': latest_hot.get(symbol),
-        'session_reading': reading.describe_path(by_stock[symbol]),
-        'close_observation': _close_observation(day, by_stock[symbol], close_by_id.get(symbol),
-            official['quotes'].get(symbol, {}) if official else {}),
+        **({'roster_reading': _last_reading(by_stock[symbol])} if roster and symbol != proof else {
+            'session_reading': reading.describe_path(by_stock[symbol]),
+            'close_observation': _close_observation(day, by_stock[symbol], close_by_id.get(symbol),
+                raw_by_id.get(symbol, {}))}),
         'auction': (auction_by_id.get(symbol) or {}).get('auction'), 'intraday_board': board_by_id.get(symbol),
         'suspension': suspended.get(symbol) if not any(finite(r['change_pct']) for r in by_stock[symbol]) else None}
         for symbol, member in identities.items()]
-    auto_levels = levels_review.replay_levels(monitor_proof) if official else {}
+    auto_levels = levels_review.replay_levels(monitor_proof) if official and (not roster or proof) else {}
     for item in items:
         symbol = item['instrument_id']
+        if roster and symbol != proof:
+            continue
         previous = (item.get('prior_movement') or {}).get('prior_range')
         refs = levels_review.close_references(item['close'], raw_by_id.get(symbol), previous,
                                              auto_levels.get(symbol, ()), monitor_proof)
@@ -647,7 +789,7 @@ def read(date=None, *, compact=False, detail=None):
     catalog = {group['id']: group for group in auction['groups']} if not auction.get('preview') else {}
     catalog.update(group_defs)
     if compact:
-        hot.bind_related(day, batches, slots, items, auction, auction_basis)
+        hot.bind_related(day, batches, slots, items, auction, None if roster else auction_basis)
     current_hot = next(reversed(rosters.values()), None)
     scope = None
     if current_hot:
@@ -657,8 +799,14 @@ def read(date=None, *, compact=False, detail=None):
         scope = {'gaps': current_hot['gaps'], 'recorded_at': _iso(current_hot['recorded_at_ms']),
                  'count': len(selected), 'included': len(selected & included),
                  'previous_date': current_hot['head']['business_date']}
-    return {'date': day, 'state': state, 'reason': reason, 'as_of': as_of, 'hot_scope': scope,
-            'groups': list(catalog.values()), 'items': items, 'slots': slots,
+    if roster:
+        for item in items:
+            if item['instrument_id'] != proof:
+                for key in ('prior_movement', 'auction', 'support', 'resistance', 'intraday_board'):
+                    item.pop(key, None)
+    return {**({'roster_only': True, 'proof': proof} if roster else {}),
+            'date': day, 'state': state, 'reason': reason, 'as_of': as_of, 'hot_scope': scope,
+            'groups': list(catalog.values()), 'items': items, 'slots': slots, 'delivery': delivery,
             'summary': {'state': summary_state, 'reason': '正式收盘待核；以下仍为盘中留样' if summary_state == 'pending_close' else reason,
                 'groups': summaries, 'source_snapshot_id': official['generation'] if official else None,
-                'as_of': official['published_at'] if official else as_of}, 'auction': auction}
+                'as_of': official['published_at'] if official else as_of}, 'auction': None if roster else auction}

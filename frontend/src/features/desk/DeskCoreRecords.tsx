@@ -1,4 +1,5 @@
 import { useState, type ReactNode } from "react";
+import { slotCutoff } from "./stockTrendTarget";
 import { useApi } from "../../lib/api";
 import { ErrorBox, Loading } from "../../components/UI";
 import RelatedTags from "./RelatedTags";
@@ -14,6 +15,7 @@ import {
   groupFirstPositive,
   memberInGroup,
   manualEvidenceTime,
+  manualTime,
   manualStatus,
   type ManualSession,
   type ManualItem,
@@ -47,7 +49,11 @@ import {
   slotWindow,
   corePeers,
 } from "./coreData";
-type Stock = (row: ManualMember, rows?: ManualMember[]) => ReactNode;
+type Stock = (
+  row: ManualMember,
+  rows?: ManualMember[],
+  through?: string | null,
+) => ReactNode;
 type Props = { model: Model; session: ManualSession; stock: Stock };
 const text = (s?: string | null) =>
   s ? <SignedReadingText text={s} /> : <>—</>;
@@ -331,6 +337,7 @@ function QuoteEvidence({ row: r }: { row: ManualQuote }) {
 }
 
 export function CoreFive({ model: m, session, stock }: Props) {
+  const delivery = session.delivery;
   const [filter, set] = useState("saved"),
     [chosen, choose] = useState("");
   const slots = scopedSlots(session, m.group),
@@ -406,6 +413,32 @@ export function CoreFive({ model: m, session, stock }: Props) {
           ],
         ]}
       />
+      {delivery && delivery.due > 0 && (
+        <details className="core-delivery">
+          <summary>
+            全池接收 · 5 秒内 {delivery.within_5s} / {delivery.due} 档 · 未登记{" "}
+            {delivery.unregistered} 档
+          </summary>
+          <p>
+            已到期或已完成的授权档按计划时刻计时，至少一只有效才算收到。
+            累计有效 {delivery.observed_stocks} / {delivery.expected_stocks}{" "}
+            股次。 最近有效接收{" "}
+            {manualEvidenceTime(delivery.last_received_at) || "时间待核"}。
+          </p>
+          <p>
+            超过 5 秒 {delivery.late} 档，未取得有效报价 {delivery.invalid} 档，
+            来源停采 {delivery.blocked} 档，处理中 {delivery.pending}{" "}
+            档，时刻待核 {delivery.no_receipt_time} 档。最长连续缺口{" "}
+            {delivery.longest_gap} 档。
+          </p>
+          {delivery.last_reason && (
+            <p>
+              最近一次缺口 · {delivery.last_reason.slot} ·{" "}
+              {delivery.last_reason.message}
+            </p>
+          )}
+        </details>
+      )}
       <div className="ui-links">
         {session.reason ||
           "档位按原批次冻结分组核验，采样时间与证券报价时间分别记录。"}{" "}
@@ -474,6 +507,8 @@ export function CoreFive({ model: m, session, stock }: Props) {
             <span className="sub">
               有效 {selection.observed} / {selection.expected ?? "—"} 只 ·{" "}
               {manualEvidenceTime(selection.slot.observed_at) || "采样时间未附"}
+              {selection.slot.receipt_lag_ms != null &&
+                ` · 计划后 ${(selection.slot.receipt_lag_ms / 1000).toFixed(2)} 秒收到`}
             </span>
           </div>
           {selection.slot.reason && <Note warm>{selection.slot.reason}</Note>}
@@ -514,7 +549,13 @@ export function CoreFive({ model: m, session, stock }: Props) {
                   "采样时刻",
                 ]}
                 cells={(r, _, ordered) => [
-                  stock(r, [...ordered]),
+                  stock(
+                    r,
+                    [...ordered],
+                    detail
+                      ? slotCutoff(session.date, manualTime(detail.slot))
+                      : null,
+                  ),
                   num(r.price),
                   <Change value={r.change_pct} />,
                   <Change value={r.observation?.step_pct} />,

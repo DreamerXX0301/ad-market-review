@@ -29,6 +29,14 @@ from urllib.parse import urlparse
 from urllib.request import ProxyHandler, build_opener
 
 
+# Both processes must agree on the local source options when freezing and consuming jobs.
+SHARED_SOURCE_FLAGS = {
+    'sector_initial_batch_enabled': 'SHIXU_SECTOR_INITIAL_BATCH',
+    'sector_tail_batch_enabled': 'SHIXU_SECTOR_TAIL_BATCH',
+    'index_tail_batch_enabled': 'SHIXU_INDEX_TAIL_BATCH',
+    'after_close_anomaly_enabled': 'SHIXU_AFTER_CLOSE_ANOMALY',
+    'notice_fallback_enabled': 'SHIXU_NOTICE_FALLBACK',
+}
 WORKER_FEATURE_FLAGS = {
     'news_cls_local_authorized': 'SHIXU_NEWS_CLS_LOCAL_AUTHORIZED',
     'event_calendar_enabled': 'SHIXU_EVENT_CALENDAR_ENABLED',
@@ -166,8 +174,10 @@ class Inspector:
     def run(arguments):
         # ps lstart is otherwise localized, making the same PID look reused
         # when Finder and a terminal have different language settings.
+        # macOS lsof escapes non-ASCII directory names in the C locale.
+        locale = 'en_US.UTF-8' if sys.platform == 'darwin' and arguments[0] == 'lsof' else 'C'
         result = subprocess.run(arguments, capture_output=True, text=True, check=False,
-                                env={**os.environ, 'LC_ALL': 'C'})
+                                env={**os.environ, 'LC_ALL': locale})
         require(result.returncode in (0, 1), '无法核验本机进程，请检查 ps/lsof 工具')
         return result.stdout
 
@@ -227,7 +237,7 @@ class Inspector:
             allowed = {'PYTHONPATH', 'SHIXU_DATA_DIR', 'SHIXU_SQLITE_PATH', 'SHIXU_PUBLISHED_DIR',
                        'SHIXU_RAW_DIR', 'SHIXU_WORK_DIR', 'SHIXU_CREDENTIAL_DIR',
                        'SHIXU_CREDENTIAL_MASTER_KEY_FILE', 'SHIXU_SELECTION_CPU_WORKERS',
-                       'SHIXU_AI_SYSTEM_PROXY_ENABLED', *WORKER_FEATURE_FLAGS.values()}
+                       'SHIXU_AI_SYSTEM_PROXY_ENABLED', *SHARED_SOURCE_FLAGS.values(), *WORKER_FEATURE_FLAGS.values()}
             environment = {}
             for item in pairs:
                 key, separator, value = item.partition(b'=')
@@ -343,6 +353,11 @@ class NativeService:
         # Omit the disabled flag so older, already running releases still match.
         if ai_system_proxy_enabled:
             self.environment['SHIXU_AI_SYSTEM_PROXY_ENABLED'] = '1'
+        for field, variable in SHARED_SOURCE_FLAGS.items():
+            enabled = value.get(field, False)
+            require(type(enabled) is bool, f'{field} 必须为布尔值')
+            if enabled:
+                self.environment[variable] = '1'
         for name in ('published', 'raw', 'work', 'credentials'):
             self.environment['SHIXU_' + ('CREDENTIAL' if name == 'credentials' else name.upper()) + '_DIR'] = str(roots[name])
         self.worker_lock = roots['work'] / 'worker.lock'
@@ -385,8 +400,43 @@ class NativeService:
         return (bool(process.argv) and process.cwd == self.backend and process.argv[1:] == self.arguments(role)
                 and Path(process.argv[0]).resolve() in executables
                 and all(process.environment.get(key, '0') == environment.get(key, '0')
-                        for key in ('SHIXU_AI_SYSTEM_PROXY_ENABLED', *WORKER_FEATURE_FLAGS.values()))
+                        for key in ('SHIXU_AI_SYSTEM_PROXY_ENABLED', *SHARED_SOURCE_FLAGS.values(),
+                                    *WORKER_FEATURE_FLAGS.values()))
                 and all(process.environment.get(key) == value for key, value in expected.items()))
+
+    def isolated_test_worker(self, process):
+        # The shared test station is managed separately. A second process is only
+        # out of scope when its registration, data roots and independent lock agree.
+        root = self.workspace / 'data/validation/unified-test'
+        if process.cwd != root or process.argv[1:] != self.arguments('worker'):
+            return False
+        if root.is_relative_to(self.data) or self.data.is_relative_to(root):
+            return False
+        site = root / 'site'
+        db, lock = site / 'business/app.sqlite3', site / 'work/worker.lock'
+        expected = {
+            'PYTHONPATH': root / 'release/backend', 'SHIXU_DATA_DIR': site,
+            'SHIXU_SQLITE_PATH': db, 'SHIXU_WORK_DIR': site / 'work',
+            'SHIXU_PUBLISHED_DIR': site / 'published', 'SHIXU_RAW_DIR': site / 'raw',
+            'SHIXU_CREDENTIAL_DIR': site / 'credentials',
+        }
+        try:
+            if any(process.environment.get(key) != str(path) or path.resolve(strict=True) != path
+                   for key, path in expected.items()):
+                return False
+            if not db.is_file() or db.samefile(self.database) or not lock.is_file() or lock.resolve() != lock:
+                return False
+            if self.worker_lock.exists() and lock.samefile(self.worker_lock):
+                return False
+            record = root / 'run/active.json'
+            if not record.is_file() or record.resolve() != record:
+                return False
+            state = json.loads(record.read_text())
+            return (isinstance(state, dict) and state.get('worker') == process.pid
+                    and state.get('port') in (8794, 8795) and state['port'] != self.port
+                    and self.inspector.lock_holders(lock) == [process.pid])
+        except (OSError, ValueError, RuntimeError):
+            return False
 
     def inspect(self, *, stopping=False):
         found = {}
@@ -413,7 +463,8 @@ class NativeService:
                     probe.bind(('127.0.0.1', self.port))
                 except OSError:
                     raise ServiceError('端口无法绑定核验，拒绝操作') from None
-        workers = self.inspector.workers(self.workspace)
+        workers = [process for process in self.inspector.workers(self.workspace)
+                   if not self.isolated_test_worker(process)]
         require(len(workers) <= 1, '工作区中存在多个 worker，拒绝操作')
         if workers:
             require(self.matches(workers[0], 'worker'), '已有 worker 使用其他版本或数据路径，拒绝操作')

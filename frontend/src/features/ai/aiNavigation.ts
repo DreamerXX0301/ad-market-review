@@ -22,7 +22,61 @@ export function aiMarketStage(value: unknown): AIMarketStage | undefined {
     : undefined;
 }
 
+export type AIPeriod = "D" | "W" | "M";
+const returnPages = new Set([
+  "market",
+  "indices",
+  "auction",
+  "intraday",
+  "noon",
+  "emotion",
+  "news-events",
+  "sectors",
+  "ladder",
+  "gainers",
+  "dragon-tiger",
+  "abnormal",
+  "watchlist",
+  "monitor",
+  "core-observation",
+  "zodiac",
+  "strategy",
+  "tracking",
+  "backtest",
+  "research",
+  "topics",
+  "data",
+]);
+const returnPanels = new Set([
+  "chart",
+  "focus",
+  "branches",
+  "themes",
+  "height",
+  "compare",
+  "ledger",
+  "rotation",
+  "learning",
+  "forecast",
+  "coverage",
+]);
+export interface AIOrigin {
+  page: string;
+  surface: "profile" | "page" | "chart" | "report" | "forecast";
+  period?: AIPeriod;
+  date?: string;
+  slot?: AIMarketStage;
+  panel?: string;
+  scroll?: number;
+  return_index?: string;
+}
+export function aiPeriod(value: unknown) {
+  return value === "D" || value === "W" || value === "M" ? value : undefined;
+}
 export interface AILaunchContext {
+  origin?: AIOrigin;
+  indexId?: string;
+  indexPeriod?: AIPeriod;
   kind: AIKind;
   instrumentId?: string;
   instrumentName?: string;
@@ -57,6 +111,129 @@ const safeDay = (value: string | null) => {
     : undefined;
 };
 
+// Parse a closed set of page positions. Never replay arbitrary fragments, search
+// strings, personal filters, prompt text or URLs received from a deep link.
+export function validOrigin(raw?: Partial<AIOrigin>): AIOrigin | undefined {
+  const page = raw?.page,
+    surface = raw?.surface;
+  if (
+    !page ||
+    !returnPages.has(page) ||
+    !surface ||
+    !["page", "profile", "chart", "report", "forecast"].includes(surface)
+  )
+    return;
+  const slot =
+    page === "intraday" && aiMarketStage(raw.slot) && raw.slot !== "auction"
+      ? raw.slot
+      : undefined;
+  const panel =
+    raw.panel &&
+    ((page === "market" && returnPanels.has(raw.panel)) ||
+      ((page === "noon" || (page === "intraday" && slot === "close")) &&
+        ["focus", "compare", "ledger", "rotation", "forecast"].includes(
+          raw.panel,
+        )))
+      ? raw.panel
+      : undefined;
+  const scroll =
+    Number.isSafeInteger(raw.scroll) &&
+    raw.scroll! > 0 &&
+    raw.scroll! <= 10000000
+      ? raw.scroll
+      : undefined;
+  return {
+    page,
+    surface,
+    date: safeDay(raw.date ?? null),
+    period: aiPeriod(raw.period),
+    slot,
+    panel,
+    scroll,
+    return_index:
+      page === "research" ? safeInstrumentId(raw.return_index) : undefined,
+  };
+}
+function readOrigin(p: URLSearchParams) {
+  return validOrigin({
+    return_index: safeInstrumentId(p.get("ai_return_index")),
+    page: p.get("ai_from") || "",
+    surface: p.get("ai_surface") as AIOrigin["surface"],
+    date: p.get("ai_view_day") || undefined,
+    slot: aiMarketStage(p.get("ai_slot")),
+    period: aiPeriod(p.get("ai_view_period")),
+    panel: p.get("ai_panel") || undefined,
+    scroll: Number(p.get("ai_scroll")),
+  });
+}
+export function pageOrigin(
+  surface: AIOrigin["surface"] = "page",
+  period?: AIPeriod,
+  observed?: string,
+) {
+  if (typeof window === "undefined" || !window.location) return;
+  const [route, search] = window.location.hash.slice(1).split("?", 2);
+  const page = route || "market",
+    p = new URLSearchParams(search);
+  const scroll =
+    typeof document === "undefined"
+      ? 0
+      : Math.round(
+          document.querySelector("main.app-main")?.scrollTop ||
+            document.scrollingElement?.scrollTop ||
+            window.scrollY ||
+            0,
+        );
+  return validOrigin({
+    page,
+    surface,
+    period,
+    scroll,
+    date: observed || p.get("date") || undefined,
+    slot: aiMarketStage(p.get("slot")),
+    panel: p.get("panel") || undefined,
+  });
+}
+export function closeOrigin(panel: string, date: string) {
+  const base = pageOrigin(
+    panel === "forecast" ? "forecast" : "page",
+    undefined,
+    date,
+  );
+  if (!base) return;
+  return validOrigin({
+    ...base,
+    panel,
+    slot: base.page === "intraday" ? "close" : undefined,
+  });
+}
+export function aiEntryLocation(c: AILaunchContext, id?: string) {
+  const surface = c.origin?.surface ?? (c.reportId ? "report" : "page");
+  const origin = pageOrigin(
+    surface,
+    c.origin?.period ?? c.indexPeriod,
+    c.origin?.date,
+  );
+  return aiLaunchLocation(
+    {
+      ...c,
+      origin: origin
+        ? validOrigin({
+            ...origin,
+            slot:
+              c.origin?.slot ??
+              (origin.page === "intraday"
+                ? (c.marketStage ?? origin.slot)
+                : undefined),
+            panel: c.origin?.panel ?? origin.panel,
+            return_index: c.origin?.return_index,
+          })
+        : c.origin,
+    },
+    id,
+  );
+}
+
 const archiveKey = (value: string | null, limit: number) => {
   if (!value || /[\x00-\x1f\x7f]/.test(value)) return undefined;
   const key = value.trim();
@@ -85,6 +262,9 @@ export function aiLaunchQuestion({
   instrumentId,
   instrumentName,
   reportId,
+  indexId,
+  indexPeriod,
+  origin,
 }: AILaunchContext) {
   const day = safeDay(asOf ?? null);
   if (kind === "stock") {
@@ -97,9 +277,20 @@ export function aiLaunchQuestion({
       : day
         ? `以 ${day} 为观察日`
         : "结合最新可核验资料";
+    if (!safeId(reportId ?? null)) {
+      const line =
+        origin?.period === "W"
+          ? "周线"
+          : origin?.period === "M"
+            ? "月线"
+            : "日线";
+      return `请研究${stock}。${basis}，先核对最近的${line}走势、成交额和关键价位，再用已有资料说明板块对照与主要风险。注明实际报价日、复权口径和来源，资料缺失请说明，不推测未核实的财务数字。`;
+    }
     return `请研究${stock}。${basis}，分析主营业务、行业景气度、营收利润、现金流、估值和主要风险，标明关键数据的日期和来源。`;
   }
   if (!day) return "";
+  if (safeInstrumentId(indexId) && indexPeriod && aiPeriod(indexPeriod))
+    return `请用本地资料解读 ${day} 的 ${indexId} 指数${{ D: "日", W: "周", M: "月" }[indexPeriod]}线走势。核对点位、涨跌幅、成交额和最近有效报价日，说明指标、周期完整性与数据缺口。`;
   if (newsContext?.kind === "day")
     return `请梳理 ${day} 的已收录消息。按主题归纳值得关注的变化，标明发布时间和来源，说明有哪些时段覆盖不完整。`;
   if (newsContext?.kind === "news")
@@ -162,7 +353,25 @@ export function aiLaunchLocation(context: AILaunchContext, launchId?: string) {
       ? aiMarketStage(context.marketStage)
       : undefined;
   const news = context.kind === "market" && day ? context.newsContext : null;
-  if (news) {
+  const indexId =
+    context.kind === "market" && day && !instrumentId && !reportId
+      ? safeInstrumentId(context.indexId)
+      : undefined;
+  const origin = validOrigin(context.origin);
+  if (origin) {
+    params.set("ai_from", origin.page);
+    params.set("ai_surface", origin.surface);
+    if (origin.return_index) params.set("ai_return_index", origin.return_index);
+    if (origin.slot) params.set("ai_slot", origin.slot);
+    if (origin.panel) params.set("ai_panel", origin.panel);
+    if (origin.date) params.set("ai_view_day", origin.date);
+    if (origin.period) params.set("ai_view_period", origin.period);
+    if (origin.scroll) params.set("ai_scroll", String(origin.scroll));
+  }
+  if (indexId && aiPeriod(context.indexPeriod)) {
+    params.set("ai_index", indexId);
+    params.set("ai_period", context.indexPeriod!);
+  } else if (news) {
     params.set("ai_news", news.kind);
     if (news.kind !== "day") {
       params.set("ai_source", news.source);
@@ -199,12 +408,22 @@ export function readAILaunch(hash: string): AILaunch {
     kind === "stock" && instrumentId && !sessionId
       ? safeInstrumentName(params.get("ai_name"))
       : undefined;
+  const indexId =
+    kind === "market" &&
+    !reportId &&
+    asOf &&
+    !sessionId &&
+    aiPeriod(params.get("ai_period"))
+      ? safeInstrumentId(params.get("ai_index"))
+      : undefined;
+  const indexPeriod = indexId ? aiPeriod(params.get("ai_period")) : undefined;
+  const origin = !sessionId ? readOrigin(params) : undefined;
   const newsContext =
-    kind === "market" && asOf && !sessionId
+    kind === "market" && asOf && !sessionId && !indexId
       ? readNewsContext(params)
       : undefined;
   const marketStage =
-    kind === "market" && asOf && !newsContext
+    kind === "market" && asOf && !newsContext && !indexId && !sessionId
       ? aiMarketStage(params.get("ai_stage"))
       : undefined;
   const marketScope =
@@ -212,6 +431,7 @@ export function readAILaunch(hash: string): AILaunch {
     asOf &&
     !sessionId &&
     !marketStage &&
+    !indexId &&
     !newsContext &&
     params.get("ai_scope") === "full_review"
       ? "full_review"
@@ -235,6 +455,9 @@ export function readAILaunch(hash: string): AILaunch {
     marketStage,
     marketScope,
     newsContext,
+    indexId,
+    indexPeriod,
+    origin,
     explicit,
     launchId,
     key:
@@ -249,6 +472,162 @@ export function readAILaunch(hash: string): AILaunch {
         marketStage,
         marketScope,
         newsContext,
+        indexId,
+        indexPeriod,
+        origin,
       ]),
   };
+}
+
+/** A return link contains a whitelisted page and opaque archive keys only. */
+export function readResearchReturn(hash: string) {
+  const [route, search] = hash.split("?", 2);
+  if (route !== "#research" || !search) return;
+  const p = new URLSearchParams(search);
+  const id = safeInstrumentId(p.get("instrument_id"));
+  const day = safeDay(p.get("as_of"));
+  const report = safeId(p.get("report_id"));
+  const period = aiPeriod(p.get("period") ?? "D");
+  const index = p.get("index") === "1";
+  if (
+    !id ||
+    !day ||
+    !period ||
+    (p.has("report_id") && !report) ||
+    (p.has("index") && !index) ||
+    (index && report)
+  )
+    return;
+  return { id, day, period, report, index } as const;
+}
+export function readNewsReturn(hash: string, day: string) {
+  const [route, search] = hash.split("?", 2);
+  const p = new URLSearchParams(search);
+  return route === "#news-events" && day && safeDay(p.get("date")) === day
+    ? readNewsContext(p)
+    : undefined;
+}
+// Retain only a previously visited list's own, validated navigation controls.
+// Never send this hash or free text to the assistant or persist it in storage.
+export function drawerListLocation(
+  hash: string,
+  current: string,
+  id: string,
+  day: string | undefined,
+  monitorType: (value: string) => string,
+) {
+  const [route, search] = hash.slice(1).split("?", 2);
+  if (route !== current || !["monitor", "ladder"].includes(route)) return;
+  const p = new URLSearchParams(search);
+  const explicit = p.get("date");
+  if (
+    p.getAll("date").length > 1 ||
+    (explicit !== null && (!safeDay(explicit) || explicit !== day))
+  )
+    return;
+  if (route === "ladder") {
+    const view = p.get("view");
+    if (
+      !day ||
+      !safeDay(day) ||
+      !view ||
+      p.getAll("view").length !== 1 ||
+      !["height", "theme", "nodes", "mainlines"].includes(view)
+    )
+      return;
+    return `#ladder?date=${day}&view=${view}`;
+  }
+  const kept = new URLSearchParams();
+  for (const [key, value] of p) {
+    if (p.getAll(key).length !== 1) return;
+    if (
+      key === "date" ||
+      (key === "stock" && value === id && safeInstrumentId(value)) ||
+      (key === "view" &&
+        ["events", "stocks", "boards", "heat", "pressure"].includes(value)) ||
+      (key === "type" && monitorType(value) === value) ||
+      (key === "period" && ["intraday", "close", "30d", "ytd"].includes(value))
+    ) {
+      kept.set(key, value);
+    }
+  }
+  return "#monitor" + (kept.size ? "?" + kept : "");
+}
+
+export function readDrawerReturn(hash: string, current: string) {
+  const [route, search] = hash.slice(1).split("?", 2);
+  const p = new URLSearchParams(search);
+  const surface = p.get("ai_surface");
+  const id = safeInstrumentId(p.get("ai_drawer"));
+  const quote = safeDay(p.get("ai_quote"));
+  const period = aiPeriod(p.get("ai_period"));
+  if (
+    route !== current ||
+    ["ai_drawer", "ai_quote", "ai_period", "ai_surface", "date"].some(
+      (key) => p.getAll(key).length > 1,
+    ) ||
+    (p.has("date") && !safeDay(p.get("date"))) ||
+    !returnPages.has(route) ||
+    !id ||
+    !quote ||
+    !period ||
+    (surface !== "profile" && surface !== "chart")
+  )
+    return;
+  const date = safeDay(p.get("date"));
+  return { id, quote, period, profile: surface === "profile", date } as const;
+}
+export function withoutReturnParams(hash: string) {
+  const [route, search] = hash.split("?", 2);
+  const p = new URLSearchParams(search);
+  for (const key of [
+    "ai_scroll",
+    "ai_drawer",
+    "ai_surface",
+    "ai_quote",
+    "ai_period",
+    "ai_news",
+    "ai_source",
+    "ai_item",
+    "ai_days",
+  ])
+    p.delete(key);
+  return route + (p.size ? "?" + p : "");
+}
+export function restoreAIScroll(hash: string) {
+  const value = Number(
+    new URLSearchParams(hash.split("?")[1]).get("ai_scroll"),
+  );
+  if (!Number.isSafeInteger(value) || value <= 0 || value > 10000000) return;
+  // Let the previously visited list finish layout. Stop when it reaches the
+  // old position or the reader starts interacting, whichever comes first.
+  let timer = 0,
+    tries = 0;
+  const controls = [
+    "keydown",
+    "wheel",
+    "touchstart",
+    "pointerdown",
+    "hashchange",
+  ] as const;
+  function cancel() {
+    window.clearTimeout(timer);
+    for (const event of controls)
+      window.removeEventListener(event, cancel, true);
+  }
+  const restore = () => {
+    const main = document.querySelector<HTMLElement>("main.app-main");
+    const box =
+      main &&
+      main.scrollHeight > main.clientHeight &&
+      /auto|scroll/.test(getComputedStyle(main).overflowY)
+        ? main
+        : document.scrollingElement;
+    if (box) box.scrollTop = value;
+    if (++tries > 15 || (box && Math.abs(box.scrollTop - value) < 2)) cancel();
+    else timer = window.setTimeout(restore, 90);
+  };
+  for (const event of controls) window.addEventListener(event, cancel, true);
+  timer = window.setTimeout(restore, 30);
+  return cancel;
 }

@@ -329,6 +329,9 @@ def test_execution_time_is_refreshed_and_report_anchor_is_retained(agent_client,
     mock_network(monkeypatch,handler)
     try:
         enable(client,runtime,'openai')
+        with core.connect() as db:
+            db.execute("""INSERT INTO research_report(report_id,instrument_id,data_cutoff,created_at_ms,report_json,snapshot_refs_json,expires_at_ms)
+                       VALUES('selected-report','600001.SH','2026-10-30',?,'{}','{}',?)""", (core.now_ms(),core.now_ms()+60000))
         result=create(client,kind='stock',report_id='selected-report',instrument_id='600001.SH').json()
         with core.connect() as db:
             request=json.loads(db.execute('SELECT request_json FROM ai_task WHERE task_id=?',(result['task_id'],)).fetchone()[0])
@@ -395,6 +398,27 @@ def test_native_source_failure_keeps_received_usage_and_uncertain_search_fee(age
             assert receipts[1]['reservation_nusd']>=330000000
         assert len(calls)==2
     finally:runtime.shutdown()
+
+
+@pytest.mark.parametrize(('event', 'reason'), [
+    ({'type': 'error', 'code': 'insufficient_quota'}, 'quota_exhausted'),
+    ({'type': 'error', 'error': {'type': 'insufficient_quota', 'code': None}}, 'quota_exhausted'),
+    ({'type': 'error', 'code': 'slow_down'}, 'rate_limited'),
+    ({'type': 'response.failed', 'response': {'status': 'failed', 'error': {
+        'type': 'insufficient_quota', 'message': 'fixture-private'},
+        'usage': {'input_tokens': 7, 'output_tokens': 1}}}, 'quota_exhausted'),
+])
+def test_stream_classifies_usage_limits_without_returning_provider_text(event, reason):
+    async def run():
+        transport = httpx.MockTransport(lambda _: httpx.Response(200, content=frame(event)))
+        async with httpx.AsyncClient(transport=transport) as client:
+            await ai_agent.stream_response(client, 'https://api.openai.com/v1/responses', {},
+                                           threading.Event(), ai_agent.AgentBridge())
+    with pytest.raises(ai_agent.ProviderError) as error:
+        asyncio.run(run())
+    assert str(error.value) == reason
+    if event['type'] == 'response.failed':
+        assert error.value.usage['input_tokens'] == 7
 
 
 def test_terminal_output_is_authoritative_over_stale_done_items_and_indexes():

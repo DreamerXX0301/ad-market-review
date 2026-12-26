@@ -6,7 +6,7 @@ router = APIRouter(prefix='/api/v1/intraday-monitor', tags=['intraday-monitor'])
 
 
 @router.get('')
-def view(view: str = Query('full', pattern='^(full|summary)$')):
+def view(view: str = Query('full', pattern='^(full|summary|observation)$')):
     return service.read_view(view)
 
 

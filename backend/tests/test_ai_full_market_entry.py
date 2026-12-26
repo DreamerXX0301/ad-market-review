@@ -113,6 +113,7 @@ def test_full_review_rereads_on_explicit_followup_without_duplicate_views(client
                     'context_user_quote': '', 'goal': '完整复盘', 'reads': reads, 'web_query': '', 'web_reason': ''}
             return httpx.Response(200, content=complete([function('plan_stock_task', plan, 'plan')]))
         assert payload['max_output_tokens'] == 12288
+        assert 'text' not in payload
         output = next(json.loads(item['output']) for item in payload['input'] if item.get('type') == 'function_call_output')
         assert [item['name'] for item in output['tool_results']] == (
             [tool] if n_requests == 2 else [tool, 'read_intraday_data'])

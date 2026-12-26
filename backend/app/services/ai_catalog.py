@@ -1,4 +1,4 @@
-"""Reviewed official model metadata; prices are USD per million tokens, 2026-11-02.
+"""Reviewed official model metadata; prices are USD per million tokens.
 
 DeepSeek peak rates intentionally overestimate off-peak usage. Receipts remain
 estimates rather than pretending to be the provider's final invoice.
@@ -11,18 +11,15 @@ MODELS = {
         {'id': 'deepseek-v4-pro', 'name': 'DeepSeek Pro', 'input': '1.32', 'cached': '0.044', 'output': '3.96'},
     ],
     'openai': [
+        {'id': 'gpt-6.3-astra', 'name': 'GPT-6.3 Astra', 'input': '8', 'cached': '0.4', 'cache_write': '10', 'output': '40'},
+        {'id': 'gpt-6.2-astra', 'name': 'GPT-6.2 Astra', 'input': '8', 'cached': '0.4', 'cache_write': '10', 'output': '40'},
+        {'id': 'gpt-6.2-sol', 'name': 'GPT-6.2 Sol', 'input': '2', 'cached': '0.1', 'cache_write': '2.5', 'output': '10'},
         {'id': 'gpt-6.1-sol', 'name': 'GPT-6.1 Sol', 'input': '2', 'cached': '0.1', 'cache_write': '2.5', 'output': '10'},
-        {'id': 'gpt-6-astra', 'name': 'GPT-6 Astra', 'input': '10', 'cached': '1', 'cache_write': '12.5', 'output': '50'},
         {'id': 'gpt-6.1-terra', 'name': 'GPT-6.1 Terra', 'input': '1', 'cached': '0.05', 'cache_write': '1.25', 'output': '5'},
-        {'id': 'gpt-6-sol', 'name': 'GPT-6 Sol', 'input': '2', 'cached': '0.2', 'cache_write': '2.5', 'output': '10'},
-        {'id': 'gpt-6-luna', 'name': 'GPT-6 Luna', 'input': '0.1', 'cached': '0.01', 'cache_write': '0.125', 'output': '0.5'},
-        {'id': 'gpt-5.6-sol', 'name': 'GPT-5.6 Sol', 'input': '4', 'cached': '0.4', 'cache_write': '5', 'output': '20'},
-        {'id': 'gpt-5.6-terra', 'name': 'GPT-5.6 Terra', 'input': '2', 'cached': '0.2', 'cache_write': '2.5', 'output': '12'},
-        {'id': 'gpt-5.6-luna', 'name': 'GPT-5.6 Luna', 'input': '0.2', 'cached': '0.02', 'cache_write': '0.25', 'output': '1.2'},
     ],
 }
-PRICE_VERSION = 'pricing-2026-11-02'
-MODEL_CATALOG_VERSION = 'openai-common-models-2026-11-02'
+PRICE_VERSIONS = {'openai': 'pricing-2026-12-26', 'deepseek': 'pricing-2026-11-02'}
+MODEL_CATALOG_VERSION = 'openai-common-models-2026-12-26'
 OPENAI_MODEL_IDS = tuple(model['id'] for model in MODELS['openai'])
 # Public official sources for the reviewed standard text rates above. Cached
 # writes use 30-minute retention; requests do not opt into longer retention.

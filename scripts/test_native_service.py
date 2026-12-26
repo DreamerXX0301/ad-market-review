@@ -252,6 +252,16 @@ def test_stop_timeout_never_kills_or_claims_stopped(installation):
     assert json.loads(item['control'].read_text())['processes'] == running['processes']
 
 
+@pytest.mark.skipif(sys.platform != 'darwin', reason='macOS lsof directory encoding')
+def test_native_inspector_reads_chinese_directory_even_with_c_locale(tmp_path, monkeypatch):
+    directory = tmp_path / '本地工作台'
+    directory.mkdir()
+    monkeypatch.setenv('LC_ALL', 'C')
+    monkeypatch.chdir(directory)
+    process = native.Inspector().read(os.getpid())
+    assert process.cwd == directory.resolve()
+
+
 def test_process_identity_is_independent_of_terminal_language(monkeypatch):
     monkeypatch.setenv('LC_ALL', 'zh_CN.UTF-8')
     chinese = native.Inspector().read(os.getpid())
@@ -281,6 +291,61 @@ def test_occupied_port_refused_without_signalling_listener(installation):
         with pytest.raises(native.ServiceError, match='端口'):
             installation['service']().execute('start')
         assert listener.fileno() >= 0
+
+
+@pytest.mark.parametrize('case', [
+    'separate', 'unknown', 'unregistered', 'changed_pid', 'foreign_lock', 'same_db',
+    'same_lock', 'wrong_root', 'wrong_code', 'symlink', 'corrupt', 'same_port',
+])
+def test_only_proven_independent_test_worker_is_outside_formal_service(installation, monkeypatch, case):
+    service = installation['service']()
+    service.load()
+    root = service.workspace / 'data/validation/unified-test'
+    site = root / 'site'
+    for directory in ('release/backend', 'run', 'site/business', 'site/published',
+                      'site/raw', 'site/work', 'site/credentials'):
+        (root / directory).mkdir(parents=True)
+    db, lock = site / 'business/app.sqlite3', site / 'work/worker.lock'
+    if case == 'same_db':
+        os.link(service.database, db)
+    elif case == 'symlink':
+        db.symlink_to(service.database)
+    else:
+        db.touch()
+    if case == 'same_lock':
+        service.worker_lock.touch()
+        os.link(service.worker_lock, lock)
+    else:
+        lock.touch()
+    pid = 97531
+    record = root / 'run/active.json'
+    if case == 'corrupt':
+        record.write_text('{')
+    elif case != 'unregistered':
+        record.write_text(json.dumps({'port': 8794, 'worker': pid + int(case == 'changed_pid')}))
+    if case == 'same_port':
+        service.port = 8794
+    env = {
+        'PYTHONPATH': str(root / 'release/backend'), 'SHIXU_DATA_DIR': str(site),
+        'SHIXU_SQLITE_PATH': str(db), 'SHIXU_WORK_DIR': str(site / 'work'),
+        'SHIXU_PUBLISHED_DIR': str(site / 'published'), 'SHIXU_RAW_DIR': str(site / 'raw'),
+        'SHIXU_CREDENTIAL_DIR': str(site / 'credentials'),
+    }
+    if case == 'wrong_root':
+        env['SHIXU_WORK_DIR'] = str(service.data / 'work')
+    if case == 'wrong_code':
+        env['PYTHONPATH'] = str(service.backend)
+    process = native.Process(pid, ['python', '-B', '-m', 'app.worker'],
+                             root if case != 'unknown' else root.parent, env, 'test')
+    monkeypatch.setattr(service.inspector, 'lock_holders', lambda path: [pid + int(case == 'foreign_lock')])
+    assert service.isolated_test_worker(process) is (case == 'separate')
+    if case != 'same_port':
+        monkeypatch.setattr(service.inspector, 'workers', lambda _: [process])
+        if case == 'separate':
+            assert service.inspect() == {}
+        else:
+            with pytest.raises(native.ServiceError, match='worker'):
+                service.inspect()
 
 
 def test_foreign_worker_lock_refused(installation):
@@ -473,6 +538,46 @@ def test_invalid_ai_proxy_control_refused_without_starting(installation, enabled
     installation['freeze']()
     service = installation['service']()
     with pytest.raises(native.ServiceError, match='AI 系统代理开关必须为布尔值'):
+        service.execute('start')
+    assert service.children == {}
+
+
+@pytest.mark.parametrize('enabled_field', [None, *native.SHARED_SOURCE_FLAGS])
+def test_native_source_choices_apply_to_both_processes_and_require_matching_identity(
+    installation, monkeypatch, enabled_field
+):
+    if enabled_field:
+        installation['value'][enabled_field] = True
+    installation['freeze']()
+    for variable in native.SHARED_SOURCE_FLAGS.values():
+        monkeypatch.setenv(variable, '1')
+    service = installation['service']()
+    result = service.execute('start')
+    assert set(result['processes']) == {'api', 'worker'}
+    for role, pid in result['processes'].items():
+        process = service.inspector.read(pid)
+        assert service.matches(process, role)
+        for field, variable in native.SHARED_SOURCE_FLAGS.items():
+            expected = '1' if field == enabled_field else None
+            assert process.environment.get(variable) == expected
+            if expected:
+                process.environment.pop(variable)
+            else:
+                process.environment[variable] = '1'
+            assert not service.matches(process, role)
+            if expected:
+                process.environment[variable] = expected
+            else:
+                process.environment.pop(variable)
+    assert installation['service']().execute('status')['status'] == 'running'
+
+
+@pytest.mark.parametrize('field', native.SHARED_SOURCE_FLAGS)
+def test_native_source_choices_require_boolean_before_start(installation, field):
+    installation['value'][field] = '1'
+    installation['freeze']()
+    service = installation['service']()
+    with pytest.raises(native.ServiceError, match=field + ' 必须为布尔值'):
         service.execute('start')
     assert service.children == {}
 

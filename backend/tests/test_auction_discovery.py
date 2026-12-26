@@ -65,6 +65,50 @@ def test_discovery_is_opt_in_and_cannot_expand_an_already_frozen_task(isolated):
     assert discovery.read_view(DAY)['state'] == 'not_collected'
 
 
+def test_primary_progress_during_discovery_rechecks_evidence_without_an_extra_request(isolated):
+    from app.services import auction_progress
+    authorize()
+    calls = provider(isolated)
+    pending = claim(isolated)
+    path = '/api/v1/tasks/' + pending['job_id']
+    assert 'auction_primary' not in isolated.client.get(path).json()
+    original = discovery.collect_after_primary
+    results = []
+
+    def read_early(*args):
+        task = isolated.client.get(path).json()
+        results.append(task.get('auction_primary'))
+        assert task['status'] == 'running'
+        assert not calls
+        assert 'auction_primary' not in isolated.client.get(path+'?view=workbench').json()
+        assert not auction_progress.primary({**task,'target_date':PREVIOUS})
+        assert not auction_progress.primary({**task,'lease_owner':'old'})
+        assert not auction_progress.primary({**task,'parameters':{**task['parameters'],'date':PREVIOUS}})
+        isolated.clock[0] = NOW.replace(minute=30)
+        assert 'auction_primary' not in isolated.client.get(path).json()
+        isolated.clock[0] = NOW
+        with core.connect() as db:
+            row = dict(db.execute('SELECT * FROM market_auction_snapshot').fetchone())
+        with pytest.raises(ValueError):
+            auction_progress._summary({**row,'content_sha256':'0'*64},task['parameters'])
+        assert not auction_progress._summary(row,{'frozen_inputs':{'universe':{}}})
+        return original(*args)
+
+    isolated.monkeypatch.setattr(discovery, 'collect_after_primary', read_early)
+    worker.dispatch(pending)
+    assert [r[0] for r in calls] == [discovery.OPPORTUNITIES,discovery.QUOTES]
+    assert len(results)==1 and results[0]
+    item = results[0]
+    assert item['job_id']==pending['job_id'] and item['date']==DAY and item['valid']>0
+    assert set(item)=={'snapshot_id','job_id','date','quality','received_at','recorded_at_ms','scheduled_at',
+                       'requested','valid','missing','up','down','flat','median_pct','observed_at_ms'}
+    final = isolated.client.get('/api/v1/market/auction',params={'date':DAY}).json()['snapshot']
+    assert item['snapshot_id']==final['snapshot_id']
+    summary = final['payload']['quotes']['summary']
+    assert all(item[k]==summary[k] for k in ('requested','valid','missing','up','down','flat','median_pct'))
+    assert 'auction_primary' not in isolated.client.get(path).json()
+
+
 def test_discovery_verifies_new_names_then_reads_independently(isolated):
     authorize()
     from app.services import auction_topic_summary

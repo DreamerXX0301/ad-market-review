@@ -1,6 +1,7 @@
 import { useState } from "react";
 import type { Row } from "../../lib/api";
 import { trackingPriceContext } from "../tracking/trackingPricePresentation";
+import { reviewLabel } from "./trackingReview";
 import { relatedTopics } from "./relatedTopics";
 
 const CHUNK = 200;
@@ -109,6 +110,7 @@ export function initialOrder(view: View): Priority[] {
 }
 export function orderLabel(field: Key, view: View, sector: boolean) {
   if (view === "alerts" && field === "pct") return "触发日涨幅";
+  if (view === "history" && field === "pct") return "结束日涨幅";
   if (sector && field === "price")
     return view === "alerts"
       ? "触发日点位"
@@ -125,10 +127,11 @@ export function orderLabel(field: Key, view: View, sector: boolean) {
 const compare = new Intl.Collator("zh-CN", { numeric: true });
 export function trackingStatus(row: Row) {
   if (row.status && row.status !== "tracking") return row.status;
+  if (row.policy_review_pending) return reviewLabel(row);
   if (row.tracking_substate === "level_watch") return "破位观察";
   if (row.tracking_substate === "resistance_watch") return "压力震荡";
   if (row.alerts?.length) return "触发 " + row.alerts.length;
-  return row.policy_review_pending ? "待复核" : "跟踪中";
+  return reviewLabel(row);
 }
 
 export function trackingTopicIndex(rows: Row[], catalog: Row[], day: string) {

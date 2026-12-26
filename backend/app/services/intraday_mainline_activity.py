@@ -3,6 +3,7 @@ from datetime import date, timedelta
 import json
 
 from app.core import connect, digest, dumps, now_ms
+from app.services import intraday_mainline_queries as queries
 from app.services import intraday_mainline as archive
 from app.services import intraday_mainline_sources as sources
 from app.services import intraday_mainline_tracking as tracking
@@ -37,7 +38,7 @@ def _sealed_topics(conn, frame, body, point):
     _, sealed = sources.read_frame_boards(conn, frame, point, source=body.get('source'))
     if not sealed:
         return {}
-    row = conn.execute('SELECT * FROM intraday_mainline_membership WHERE content_sha256=?',
+    row = conn.execute(queries.MEMBERSHIP,
                        (catalog_sha,)).fetchone()
     catalog = archive._unpack(row, archive.MAX_MEMBERSHIP) or {}
     sealed_symbols = set(sealed)
@@ -173,16 +174,7 @@ def _empty(state):
 
 
 def _activity_rows(conn, day, first_ordinal, last_ordinal):
-    return conn.execute('''SELECT a.*, base.evidence_json AS anchor_json, af.published_at_ms,
-        vf.recorded_at_ms FROM intraday_mainline_activity_day a
-        JOIN intraday_mainline_activity_day base
-            ON (base.version,base.trade_date,base.topic_key)=(a.version,a.anchor_date,a.topic_key)
-        JOIN intraday_mainline_activity_frame af
-            ON (af.version,af.trade_date,af.ordinal)=(a.version,a.trade_date,a.ordinal)
-        JOIN intraday_mainline_frame vf
-            ON (vf.version,vf.trade_date,vf.ordinal)=(a.version,a.trade_date,a.ordinal)
-        WHERE a.version=? AND a.trade_date=? AND a.ordinal BETWEEN ? AND ?
-        ORDER BY a.ordinal,a.topic_key''', (archive.VERSION, day, first_ordinal, last_ordinal))
+    return conn.execute(queries.ACTIVITY, (archive.VERSION, day, first_ordinal, last_ordinal))
 
 
 def _item(row, first, latest):
@@ -193,9 +185,7 @@ def _item(row, first, latest):
 
 def _bind_earlier(conn, proof):
     point = proof['earlier']
-    row = conn.execute('''SELECT d.round_id FROM intraday_mainline_direction d
-        JOIN intraday_mainline_frame f USING (version,trade_date,ordinal)
-        WHERE d.version=? AND d.trade_date=? AND d.ordinal=? AND d.topic_key=? AND f.source_id=?''',
+    row = conn.execute(queries.ORIGIN_ROUND,
                        (archive.VERSION, point['date'], sources.SLOTS.index(point['slot']),
                         proof['topic']['key'], point['snapshot_id'])).fetchone()
     if row:
@@ -204,10 +194,7 @@ def _bind_earlier(conn, proof):
 
 def _proof_signal(conn, proof):
     point = proof['at']
-    row = conn.execute('''SELECT d.* FROM intraday_mainline_direction d
-        JOIN intraday_mainline_frame f USING (version,trade_date,ordinal)
-        WHERE d.version=? AND d.trade_date=? AND d.ordinal=?
-        AND d.topic_key=? AND d.round_id=? AND f.source_id=?''',
+    row = conn.execute(queries.ORIGIN_DIRECTION,
                        (archive.VERSION, point['date'], sources.SLOTS.index(point['slot']),
                         proof['topic']['key'], proof['round_id'], point['snapshot_id'])).fetchone()
     direction = archive._unpack_direction(row)
@@ -234,6 +221,8 @@ def _qualified(conn, items):
 
 def _representatives(conn, candidates, limit):
     """Prefer qualifying directions also tracked in the first day's known close."""
+    from app.services.intraday_mainline_cache import activity_close_keys
+
     by_day = {}
 
     def order(candidate):
@@ -243,15 +232,13 @@ def _representatives(conn, candidates, limit):
         if first['round_id'] != latest['round_id']:
             return 0, -strength, key
         if day not in by_day:
-            frame = conn.execute('''SELECT * FROM intraday_mainline_frame
-                WHERE version=? AND trade_date=? AND slot='close' ''',
+            frame = conn.execute(queries.CLOSE,
                                  (archive.VERSION, day)).fetchone()
-            rows = []
+            by_day[day] = frozenset()
             if frame is not None:
                 body, origin = archive._frame_point(frame)
                 if tracking._known(origin, latest['at']):
-                    rows = tracking.summarize(conn, frame, body)['items']
-            by_day[day] = {(row['topic']['key'], row['round_id']) for row in rows}
+                    by_day[day] = activity_close_keys(conn, frame, body)
         tracked = (key, first['round_id']) in by_day[day]
         return -int(tracked), -strength, key
 
@@ -270,8 +257,7 @@ def _representatives(conn, candidates, limit):
 def read_bound(conn, frame, point):
     """No row may pass the selected V2 ordinal or original available time."""
     day, ordinal = frame['trade_date'], frame['ordinal']
-    if conn.execute('''SELECT 1 FROM intraday_mainline_activity_frame
-        WHERE version=? AND trade_date=? AND ordinal=?''', (archive.VERSION, day, ordinal)).fetchone() is None:
+    if conn.execute(queries.ACTIVITY_RECEIPT, (archive.VERSION, day, ordinal)).fetchone() is None:
         return _empty('pending')
     if not point['available_at']:
         return _empty('unknown')

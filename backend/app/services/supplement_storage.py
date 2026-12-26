@@ -12,12 +12,12 @@ import stat
 import threading
 
 from app.infrastructure.storage import atomic_json, digest, dumps
+from app.services.chart_read_cache import ChartReadCache
 
 STORAGE_VERSION = 'supplement-index-v2'
 FIELDS = ('public_pools', 'annual_pools', 'annual_down_pools', 'fund_flows', 'sector_index_history')
 LIMIT_POOLS = ('annual_pools', 'annual_down_pools')
-_cache = OrderedDict()
-_cache_bytes = 0
+_cache = ChartReadCache(entries=1024, bytes_limit=32 * 1024 * 1024)
 _lock = threading.RLock()
 _metadata_cache = OrderedDict()
 _metadata_bytes = 0
@@ -56,27 +56,18 @@ def _object_identity(root, pointer):
 
 
 def _object_value(path, key):
-    global _cache_bytes
-    expected = key[1]
-    with _lock:
-        cached = _cache.get(key)
-        if cached is not None:
-            _cache.move_to_end(key)
+    # _object_identity rechecks the actual file on every lookup. Only data
+    # decoded from validated JSON enters this process-local copy cache.
+    cached = _cache.read(key)
     if cached is not None:
-        # Each caller decodes its own tree from verified immutable bytes.
-        # Other requests can look up their objects during this decode.
-        return json.loads(cached[0])
+        return cached
     content = path.read_bytes()
-    if hashlib.sha256(content).hexdigest() != expected:
+    if hashlib.sha256(content).hexdigest() != key[1]:
         raise ValueError('补充数据索引引用的对象SHA不一致')
     value = json.loads(content)
     if not isinstance(value, dict) or digest(value) != path.stem:
         raise ValueError('补充数据对象内容标识不一致')
-    with _lock:
-        if key not in _cache:
-            _cache[key] = (content, len(content)); _cache_bytes += len(content)
-        while len(_cache) > 1024 or _cache_bytes > 32 * 1024 * 1024:
-            _, (_, size) = _cache.popitem(last=False); _cache_bytes -= size
+    _cache.remember(key, value)
     return value
 
 
@@ -197,7 +188,7 @@ def compact_document(root, document):
     return result
 
 
-def expand_document(root, document, *, dates=None, fields=None):
+def expand_document(root, document, *, dates=None, fields=None, verify_only=False, pool_date=None):
     version = document.get('storage_version')
     if version not in (None, STORAGE_VERSION):
         raise ValueError('补充数据索引存储版本不受支持')
@@ -207,6 +198,8 @@ def expand_document(root, document, *, dates=None, fields=None):
     allowed = None if dates is None else set(dates)
     if allowed is not None and (len(allowed) > 4096 or any(not isinstance(day, str) or not re.fullmatch(r'\d{4}-\d{2}-\d{2}', day) for day in allowed)):
         raise ValueError('补充数据选择日期不受支持')
+    if pool_date is not None and (not isinstance(pool_date, str) or not re.fullmatch(r'\d{4}-\d{2}-\d{2}', pool_date)):
+        raise ValueError('补充数据池日期无效')
     result = {key: value for key, value in document.items() if key != 'storage_version'}
     count = 0
     for field in FIELDS:
@@ -221,9 +214,15 @@ def expand_document(root, document, *, dates=None, fields=None):
         for day, pointer in document[field].items():
             if allowed is not None and day not in allowed:
                 continue
+            if pool_date is not None and field in ('public_pools', *LIMIT_POOLS) and day != pool_date:
+                continue
             count += 1
             if count > 4096:
                 raise ValueError('补充数据日期对象超过有界索引上限')
+            if verify_only:
+                if version == STORAGE_VERSION and isinstance(pointer, dict):
+                    _verify_record(root, pointer)
+                continue
             values[day] = _read_record(root, pointer) if version == STORAGE_VERSION and isinstance(pointer, dict) else pointer
         result[field] = values
     return result

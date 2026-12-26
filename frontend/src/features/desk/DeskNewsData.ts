@@ -1,4 +1,5 @@
 import { isCalendarDate } from "../../components/marketDate.ts";
+import type { NewsStatus, TimelinePage } from "./newsTimeline";
 import type {
   CalendarEvent,
   CalendarView,
@@ -26,13 +27,98 @@ export const stageStates = {
   unavailable: "不可用",
 };
 
+export function stageLabel(
+  day: NewsView | null,
+  status: Stage["status"],
+  trading = day?.trading_day,
+) {
+  if (status === "pending") {
+    if (day?.collection_state === "disabled") return "采集未开启";
+    if (day?.collection_state === "unknown") return "采集状态待核验";
+  }
+  if (status === "pending" || status === "missing") {
+    if (trading === false) return "休市";
+    if (trading === null) return "交易日待核验";
+  }
+  return stageStates[status];
+}
+
 export type NewsRow = TimelineEntry & {
-  stage: Stage["stage"];
+  stage: Stage["stage"] | null;
+  capture?: import("./newsTimeline").Capture;
+  searchHit?: { term: string; count: number; link: string | null };
   featured: boolean;
 };
 
 export function hasArchive(stage?: Stage) {
   return stage?.status === "complete" || stage?.status === "partial";
+}
+
+export function defaultNewsStage(day: NewsView | null, archive: NewsRow[]) {
+  const latest = [...(day?.stages ?? [])].reverse();
+  return (
+    latest.find((s) => archive.some((row) => row.stage === s.stage))?.stage ??
+    latest.find((s) => hasArchive(s) || s.status === "unavailable")?.stage ??
+    day?.latest_due_stage ??
+    // Older APIs report only stage states. Never use the browser's local clock.
+    latest.find((s) => s.status !== "pending")?.stage ??
+    day?.stages[0]?.stage ??
+    "auction"
+  );
+}
+
+/** A current switch says nothing about a saved brief or a historical gap. */
+export function newsCollectionNotice(day: NewsView | null) {
+  if (
+    !day?.stages.length ||
+    day.stages.some((s) => s.status !== "pending" && s.status !== "missing")
+  )
+    return null;
+  if (day.collection_state === "disabled")
+    return {
+      title: "快讯未开启",
+      description: "当前站点未开启财联社快讯采集。事件日历独立更新。",
+    };
+  if (day.collection_state === "unknown")
+    return {
+      title: "快讯采集状态待核验",
+      description: "暂未收到有效的采集状态，无法确认快讯是否已采集或同步。",
+    };
+  if (day.collection_state !== "enabled") return null;
+  if (day.trading_day === false)
+    return { title: "今日休市", description: "休市日不安排三档快讯采集。" };
+  const next = day.stages.find((s) => s.status === "pending");
+  const requirement =
+    next?.stage === "after_close"
+      ? "当天盘后增量发布并完成后，采集服务空闲时才会尝试。"
+      : "确认是交易日且采集服务空闲时才会尝试。";
+  return {
+    title:
+      day.trading_day == null
+        ? "快讯已开启，交易日待核验"
+        : "快讯已开启，今日尚未留存",
+    description: !next
+      ? "今天的采集窗口已结束，无法确认来源是否有新增快讯。"
+      : next.scheduled_window
+        ? `${next.stage === day.latest_due_stage ? "当前" : "下一档"}为${stageNames[next.stage]}快讯（北京时间 ${next.scheduled_window}）。${requirement}`
+        : next.reason || requirement,
+  };
+}
+
+/** A working rolling feed can be complete before the first brief of the day. */
+export function timelineCollectionNotice(
+  day: NewsView | null,
+  info: NewsStatus,
+  page: TimelinePage,
+) {
+  if (
+    day?.date !== info.today ||
+    page.date !== info.today ||
+    page.scope !== "day" ||
+    (info.settings.enabled && info.settings.source_authorized === true)
+  )
+    return null;
+  return newsCollectionNotice(day);
 }
 
 /** The shared timeline already owns classification, daily selection and source/ID

@@ -41,6 +41,12 @@ def test_instrument_route_hits_after_first_open_and_rebuilds_after_publish(retai
         assert reference['snapshot_id'] == first.json()['snapshot_id']
         columnar = client.get(url, params={'encoding': 'columns-v1'}).json()
         assert columnar['price_volume_levels'] == reference
+        zones = first.json()['ma_zones']
+        assert zones['algorithm'] == 'ma-cross-zones-v1'
+        assert zones['instrument_id'] == reference['instrument_id']
+        assert zones['snapshot_id'] == reference['snapshot_id'] and zones['as_of'] == days[-1]
+        assert columnar['ma_zones'] == zones
+        assert client.get(url, params={'encoding': 'columns-v2'}).json()['ma_zones'] == zones
         with monkeypatch.context() as guard:
             def no_reverify():
                 pytest.fail('unchanged chart source should reuse the prior SHA check')
@@ -70,6 +76,7 @@ def test_instrument_route_hits_after_first_open_and_rebuilds_after_publish(retai
         assert replacement.status_code == 200
         assert replacement.json()['bars'][-1]['close'] == first.json()['bars'][-1]['close'] + .25
         assert replacement.json()['snapshot_id'] == 'replacement'
+        assert replacement.json()['ma_zones']['snapshot_id'] == 'replacement'
         assert count[-1] == 'replacement'
         assert len(count) == 3
         assert client.get(url).json() == replacement.json()
@@ -151,3 +158,68 @@ def test_recent_projected_sector_chart_yields_to_new_exact_evidence(local, monke
     assert exact['available'] and not exact['projected_from_later_cache']
     assert exact['cache_as_of'] == day
     assert exact['bars'] == projected['bars']
+
+
+def test_chart_preview_and_conditional_reads_revalidate_nested_pool_evidence(retained_market, monkeypatch):
+    from app.services import market_supplement
+    from app.services import chart_response as service
+
+    root, days, symbols = retained_market
+    reference = root / 'published' / 'fixture' / 'reference.json'
+    original = json.loads(reference.read_text())
+    original['master'][symbols[0]]['instrument_id'] = symbols[0]
+    reference.write_text(json.dumps(original))
+    market, _ = declared_condition_market(retained_market)
+    monkeypatch.setenv('SHIXU_DATA_DIR', str(root))
+    monkeypatch.setattr(market_service, 'get_market', lambda: market)
+    pool_root = root / 'published' / 'market-supplement'
+    market_supplement.SupplementCache(pool_root).publish({
+        'version': market_supplement.VERSION, 'snapshot_id': 'fixture',
+        'annual_pools': {days[-1]: {'complete': True,
+                                    'items': [{'thscode': '688001.SH', 'note': 'x' * 3000}]}},
+    })
+    app = FastAPI()
+    app.include_router(platform.router)
+    path = '/api/v1/instruments/' + symbols[0] + '/chart'
+    raw = {'encoding': 'columns-v1'}
+    with TestClient(app) as client:
+        prices = client.get(path, params={'view': 'prices'})
+        assert prices.status_code == 200 and prices.headers['cache-control'] == 'no-store'
+        preview = prices.json()
+        assert preview['view'] == 'prices' and 'limit_events' not in preview
+        assert client.get(path, params={'period': 'W', 'view': 'prices'}).status_code == 422
+        assert client.get(path, params={'view': 'other'}).status_code == 422
+        complete = client.get(path).json()
+        assert [r['date'] for r in preview['bars']] == days
+        for row, actual in zip(preview['bars'], complete['bars']):
+            assert all(actual.get(field) == value for field, value in row.items())
+
+        first = client.get(path, params=raw)
+        assert first.status_code == 200 and first.headers['etag'].startswith('W/')
+        assert first.headers['cache-control'] == 'private, no-cache'
+        headers = {'If-None-Match': first.headers['etag']}
+        with monkeypatch.context() as cold:
+            cold.setattr(service, 'enrich_chart_limits',
+                         lambda *a: pytest.fail('same evidence must reuse the warm response'))
+            same = client.get(path, params=raw, headers=headers)
+            assert same.status_code == 304 and same.content == b''
+            assert client.get(path, params=raw).content == first.content
+        assert client.get(path, params={**raw, 'period': 'W'}, headers=headers).status_code == 200
+        head = json.loads((pool_root / 'head.json').read_text())
+        index = json.loads((pool_root / head['artifact']).read_text())
+        record = json.loads((pool_root / index['annual_pools'][days[-1]]['record_ref']).read_text())
+        payload = pool_root / record['__supplement_fields_v1']['items']['record_ref']
+        contents = payload.read_bytes()
+        stat = payload.stat()
+        payload.write_bytes(contents.replace(b'xxxx', b'yyyy'))
+        os.utime(payload, ns=(stat.st_atime_ns, stat.st_mtime_ns))
+        missing = client.get(path, params=raw, headers=headers)
+        assert missing.status_code == 200 and 'etag' not in missing.headers
+        assert any('收盘事件补充不可用' in warning for warning in missing.json()['warnings'])
+        payload.write_bytes(contents)
+        assert client.get(path, params=raw, headers=headers).status_code == 304
+        source = root / 'published' / 'fixture' / 'daily.parquet'
+        source.write_bytes(source.read_bytes() + b'!')
+        with pytest.raises(ValueError, match='SHA|大小'):
+            client.get(path, params=raw, headers=headers)
+    market.close()

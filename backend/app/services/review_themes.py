@@ -3,6 +3,7 @@ from collections import defaultdict
 from dataclasses import dataclass, field, replace
 import sqlite3
 
+from app.services import intraday_mainline_queries as queries
 from app.services import intraday_mainline as archive, intraday_mainline_sources as sources
 from app.services import intraday_mainline_tracking as tracking
 from app.services import review_height, review_theme_map as mapping, review_theme_sources
@@ -68,8 +69,7 @@ def _baseline(conn, body, catalog, industries):
     else:
         if body.get('prior_slot') != sources.SLOTS[idx - 1]:
             return None
-        row = conn.execute('''SELECT * FROM intraday_mainline_frame WHERE version=?
-            AND trade_date=? AND slot=?''', (archive.VERSION, point['date'], body['prior_slot'])).fetchone()
+        row = conn.execute(queries.FRAME, (archive.VERSION, point['date'], body['prior_slot'])).fetchone()
         if row is None:
             return None
         before, at = archive._frame_point(row)

@@ -174,11 +174,16 @@
     flex: 1 1 100%;
   }
   .topbar .topbar-title {
-    padding-right: 46px;
+    padding-right: 90px;
   }
   .topbar .topbar-controls {
     position: relative;
     gap: 8px;
+  }
+  .topbar .topbar-controls > .music-control {
+    position: absolute;
+    right: 44px;
+    bottom: calc(100% + 8px);
   }
   .topbar .topbar-controls > .author-contact-trigger {
     position: absolute;
@@ -223,7 +228,7 @@
   }
 }
 
-@container topbar-controls (max-width: 330px) {
+@container topbar-controls (max-width: 355px) {
   .topbar
     .topbar-controls
     .line-alert-notice-trigger:is(.has-unread, .has-daily) {
@@ -232,6 +237,13 @@
   }
   .topbar .topbar-controls .line-alert-notice-label {
     display: none;
+  }
+}
+
+@container topbar-controls (max-width: 305px) {
+  .topbar .market-date-picker .date-picker.is-compact > .date-picker-trigger {
+    gap: 3px;
+    padding-inline: 3px;
   }
 }
 

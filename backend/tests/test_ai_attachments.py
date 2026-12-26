@@ -176,7 +176,11 @@ def test_vision_reaches_planner_and_final_with_separate_reservation_and_history_
             reply=db.execute("SELECT interpretation_json FROM ai_message WHERE role='assistant' AND task_id=?",(result['task_id'],)).fetchone()[0]
             assert 'data:image/jpeg;base64,' not in reply
             assert db.execute('SELECT count(*) FROM ai_request_receipt WHERE task_id=?',(result['task_id'],)).fetchone()[0]==2
-        response=client.post('/api/v1/ai/sessions/'+result['session_id']+'/messages',json={'text':'再说一下图里应该核对什么。','consent':True,'request_key':'image-follow'})
+        saved = history['material_options']['files'][0]
+        assert saved['eligible']
+        selected = [{key:saved[key] for key in ('message_id','attachment_id')}]
+        response=client.post('/api/v1/ai/sessions/'+result['session_id']+'/messages',json={
+            'text':'再说一下图里应该核对什么。','consent':True,'history_files':selected,'request_key':'image-follow'})
         assert response.status_code==202,response.text
         assert drive(runtime,response.json()['task_id'])['state']=='completed'
         assert len(calls)==4
@@ -325,3 +329,80 @@ def test_pdf_decompression_and_parser_work_are_limited_before_text_length(conten
     assert error.value.detail['reason_code']=='attachment_invalid'
     assert get_configuration()==before
     assert 'SyntheticPdfText' not in caplog.text
+
+def test_material_preview_is_readonly_and_history_requires_one_turn_opt_in(client, monkeypatch):
+    runtime = AIRuntime(fake)
+    calls = []
+    questions = ['合成原问题', '单独追问甲', '只核对乙文件', '当前材料独立提问']
+    a, b = 'ONLY_SYNTHETIC_FILE_A', 'ONLY_SYNTHETIC_FILE_B'
+    files_to_send = [file('same.txt',a.encode()),file('same.txt',b.encode())]
+    async def handler(request):
+        ordinal = len(calls)//2
+        wire = request.content.decode()
+        calls.append(wire)
+        assert (a in wire) == (ordinal==0)
+        assert (b in wire) == (ordinal in (0,2))
+        if ordinal == 3:
+            assert not any(previous in wire for previous in questions[:3])
+        if len(calls)%2:
+            return httpx.Response(200,content=complete([function('plan_stock_task',planned(questions[ordinal],purpose='concept'))]))
+        answer = f'合成回答，引用 {a}' if not ordinal else '合成测试回答'
+        return httpx.Response(200,content=complete([final(answer)],answer))
+
+    def counts():
+        with core.connect() as db:
+            return [db.execute('SELECT count(*) FROM '+table).fetchone()[0]
+                    for table in ('ai_session','ai_message','ai_task','ai_request_receipt')]
+
+    mock_network(monkeypatch, handler)
+    try:
+        enable(client,runtime,'openai')
+        original = counts()
+        opening = {'kind':'stock','provider_id':'openai','text':questions[0],'attachments':files_to_send}
+        preview = client.post('/api/v1/ai/materials',json=opening).raise_for_status().json()
+        assert preview['fits'] and preview['budget_fits'] and preview['new_file_count']==2 and preview['historical_file_count']==0
+        assert a not in str(preview) and b not in str(preview) and 'data_base64' not in str(preview)
+        assert not calls and counts()==original
+        created = create(client,files_to_send,key='test-files-0',question=questions[0]).raise_for_status().json()
+        assert drive(runtime, created['task_id'])['state']=='completed'
+        path = '/api/v1/ai/sessions/'+created['session_id']
+        options = client.get(path).json()['material_options']
+        assert all(row['eligible'] for row in options['files'])
+        selected = [{k:options['files'][1][k] for k in ('message_id','attachment_id')}]
+        before = counts()
+        request = {'text':questions[1], 'expected_last_message_id':options['last_message_id']}
+        preview = client.post(path+'/materials',json=request).raise_for_status().json()
+        assert preview['historical_file_count']==0 and preview['excluded_history_file_bytes']==len(a)+len(b)
+        assert counts()==before and len(calls)==2
+        first = client.post(path+'/messages',json={**request,'consent':True,'request_key':'test-files-1'}).raise_for_status().json()
+        assert drive(runtime,first['task_id'])['state']=='completed'
+        baseline = counts()
+        stale = client.post(path+'/messages',json={**request,'consent':True,'request_key':'stale-key'})
+        assert stale.status_code==409 and stale.json()['detail']['reason_code']=='history_changed'
+        second = {'text':questions[2],'history_files':selected}
+        for invalid, code in (
+            ({'only_current':True},'attachment_selection'),
+            ({'history_files':selected*2},'attachment_duplicate'),
+            ({'history_files':[{**selected[0],'message_id':'foreign-message'}]},'attachment_selection'),
+            ({'attachments':[file('renamed.txt',b.encode())]},'attachment_duplicate'),
+            ({'attachments':[image(),file(),pdf()]},'attachment_too_large'),
+        ):
+            response=client.post(path+'/materials',json={**second,**invalid})
+            assert response.json()['detail']['reason_code']==code
+        preview = client.post(path+'/materials',json=second).raise_for_status().json()
+        assert counts()==baseline and preview['historical_file_count']==1 and preview['history_file_bytes']==len(b)
+        sent={**second,'consent':True,'request_key':'test-files-2'}
+        task=client.post(path+'/messages',json=sent).raise_for_status().json()
+        assert drive(runtime,task['task_id'])['state']=='completed'
+        assert client.post(path+'/messages',json=sent).json()==task
+        assert client.post(path+'/messages',json={**sent,'history_files':[]}).status_code==409
+        assert not any(row['eligible'] for row in client.get(path).json()['material_options']['files'])
+        assert client.post(path+'/materials',json=second).status_code==409
+        final_task=client.post(path+'/messages',json={'only_current':True,'text':questions[3],
+            'consent':True,'request_key':'test-files-3'}).raise_for_status().json()
+        assert drive(runtime,final_task['task_id'])['state']=='completed'
+        info = client.get(path).json()['messages'][-1]['source_context']['materials']
+        assert info['only_current'] and not info['included_messages'] and info['historical_file_count']==0
+        assert len(calls)==8
+    finally:
+        runtime.shutdown()

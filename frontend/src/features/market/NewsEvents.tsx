@@ -1,6 +1,13 @@
 import DeskNews from "../desk/DeskNews";
+import type { SectorMemberStockCallback } from "../sector/SectorMembersDialog";
+import { newsCollectionNotice } from "../desk/DeskNewsData";
 import { inDesk } from "../desk/navigation";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import {
+  readNewsReturn,
+  withoutReturnParams,
+  restoreAIScroll,
+} from "../ai/aiNavigation";
 import {
   ArrowDownRight,
   ArrowUpRight,
@@ -10,7 +17,7 @@ import {
   Star,
 } from "lucide-react";
 import { Badge, Empty, ErrorBox, Loading, Panel } from "../../components/UI";
-import { useApi } from "../../lib/api";
+import { useApi, usePageActive } from "../../lib/api";
 import AIEntry from "../ai/AIEntry";
 import {
   calendarImportance,
@@ -31,6 +38,7 @@ type Topic = { name: string; basis: string };
 type Source = { source: string; url: string };
 type Message = Source & {
   id: string;
+  article?: string;
   title: string;
   summary: string | null;
   published_at: string;
@@ -41,6 +49,7 @@ type Message = Source & {
 };
 export type Stage = {
   stage: "auction" | "noon" | "after_close";
+  scheduled_window?: string;
   cutoff_at?: string | null;
   status:
     "pending" | "missing" | "expired" | "complete" | "partial" | "unavailable";
@@ -55,6 +64,10 @@ export type NewsView = {
   date: string;
   retention_days: number;
   stages: Stage[];
+  collection_state?: "enabled" | "disabled" | "unknown";
+  latest_due_stage?: Stage["stage"] | null;
+  trading_day?: boolean | null;
+  recent_brief?: string | null;
 };
 export type TimelineEntry = {
   key: string;
@@ -178,12 +191,17 @@ export default function NewsEvents({
   latestDate,
   prefetchDates,
   onStock,
+  onSectorStock,
 }: {
   date: string;
   latestDate?: string;
   prefetchDates?: string[];
   onStock?: (id: string) => void;
+  onSectorStock?: SectorMemberStockCallback;
 }) {
+  const visible = usePageActive();
+  const [returnKey, restoreKey] = useState("");
+  const [returnWarning, warn] = useState("");
   const [tab, setTab] = useState<"news" | "calendar">("news");
   const [filter, setFilter] = useState<"featured" | "all">("featured");
   const [newsFilter, setNewsFilter] = useState<NewsFilterKey | "all">("all");
@@ -270,7 +288,7 @@ export default function NewsEvents({
   const canShowAllInScope = filter === "featured" && allInScope.length > 0;
   const selection =
     visibleMessages.find(({ key }) => key === selectedMessageKey) ||
-    visibleMessages[0];
+    (selectedMessageKey === "unavailable" ? undefined : visibleMessages[0]);
   const message = selection?.item;
   const partial = news.data?.stages.some(
     ({ status }) => status === "partial" || status === "unavailable",
@@ -279,8 +297,91 @@ export default function NewsEvents({
   const hasCoverage = news.data?.stages.some(
     ({ status }) => status === "complete",
   );
+  const notice = newsCollectionNotice(news.data);
   const events = calendar.data?.events ?? [];
-  const event = eventId ? events.find(({ id }) => id === eventId) : events[0];
+  const event = eventId
+    ? events.find(
+        ({ id, source }) =>
+          JSON.stringify([source, id]) === eventId || id === eventId,
+      )
+    : events[0];
+  const scrollRestore = useRef<VoidFunction | undefined>(undefined);
+  useEffect(() => () => scrollRestore.current?.(), [visible]);
+  useEffect(() => {
+    if (!visible) {
+      restoreKey("");
+      warn("");
+      return;
+    }
+    const hash = window.location.hash;
+    const target = readNewsReturn(hash, date);
+    if (!target) return;
+    let key = "";
+    if (target.kind === "event") {
+      setTab("calendar");
+      setDays(target.days);
+      if (
+        calendar.loading ||
+        (!calendar.error &&
+          (calendar.data?.days !== target.days || calendar.data?.date !== date))
+      )
+        return;
+      const matches = events.filter(
+        (e) => e.id === target.id && e.source === target.source,
+      );
+      if (matches.length === 1 && !calendar.error) {
+        key = JSON.stringify([target.source, target.id]);
+        setEventId(key);
+      } else setEventId("unavailable");
+    } else {
+      setTab("news");
+      if (news.loading || (!news.error && news.data?.date !== date)) return;
+      setFilter("all");
+      setNewsFilter("all");
+      setImportantOnly(false);
+      if (target.kind === "news") {
+        const expected = JSON.stringify([target.source, target.id]);
+        if (!news.error && timeline.some((r) => r.key === expected))
+          key = expected;
+        setSelectedMessageKey(key || "unavailable");
+      }
+    }
+    restoreKey(key ? target.kind + ":" + key : "");
+    warn(
+      target.kind !== "day" && !key
+        ? "原条目已失效或来源不唯一，已回到相应日期。请重新选择。"
+        : "",
+    );
+    window.history.replaceState(
+      window.history.state,
+      "",
+      withoutReturnParams(hash),
+    );
+    scrollRestore.current?.();
+    scrollRestore.current = restoreAIScroll(hash);
+  }, [
+    visible,
+    date,
+    days,
+    calendar.loading,
+    calendar.data,
+    calendar.error,
+    news.loading,
+    news.data,
+    news.error,
+    timeline,
+  ]);
+  useEffect(() => {
+    if (!visible || inDesk() || !returnKey) return;
+    const id = window.requestAnimationFrame(() => {
+      const el = document.querySelector<HTMLButtonElement>(
+        '.news-events li button[aria-pressed="true"]',
+      );
+      el?.focus({ preventScroll: true });
+      el?.scrollIntoView({ block: "nearest" });
+    });
+    return () => window.cancelAnimationFrame(id);
+  }, [visible, returnKey]);
   const eventImportance = event && calendarImportance(event);
   const relatedMessage =
     event && timeline.find(({ item }) => item.event_id === event.id);
@@ -317,8 +418,13 @@ export default function NewsEvents({
   if (inDesk())
     return (
       <DeskNews
+        returnKey={returnKey}
+        returnWarning={returnWarning}
         date={date}
         onStock={onStock}
+        onSectorStock={onSectorStock}
+        businessDate={latestDate}
+        publishedDates={prefetchDates}
         days={days}
         setDays={setDays}
         news={news}
@@ -332,6 +438,7 @@ export default function NewsEvents({
     );
   return (
     <div className="news-events">
+      {returnWarning && <p role="status">{returnWarning}</p>}
       <header className="news-events-toolbar">
         <div className="segmented" role="group" aria-label="消息与事件视图">
           <button
@@ -524,15 +631,30 @@ export default function NewsEvents({
                   />
                 ) : (
                   <Empty
-                    title={expired ? "已过留存期" : "暂无已收录消息"}
+                    title={
+                      notice?.title ??
+                      (expired ? "已过留存期" : "暂无已收录消息")
+                    }
                     description={
-                      expired
+                      notice?.description ??
+                      (expired
                         ? `消息保留最近 ${news.data.retention_days} 个自然日。`
                         : partial
                           ? "部分来源或时段待核验。"
                           : hasCoverage
                             ? "已核验的收录区间内暂无新增。"
-                            : "所选日期暂无消息归档。"
+                            : "所选日期暂无消息归档。")
+                    }
+                    action={
+                      notice &&
+                      news.data.recent_brief && (
+                        <a
+                          className="btn small"
+                          href={"#news-events?date=" + news.data.recent_brief}
+                        >
+                          查看最近快讯 · {news.data.recent_brief}
+                        </a>
+                      )
                     }
                   />
                 )}
@@ -688,15 +810,22 @@ export default function NewsEvents({
                           const importance = calendarImportance(item);
                           return (
                             <li
-                              key={item.id}
+                              key={JSON.stringify([item.source, item.id])}
                               data-news-important={
                                 importance ? "true" : undefined
                               }
                             >
                               <button
                                 type="button"
-                                aria-pressed={item.id === event?.id}
-                                onClick={() => setEventId(item.id)}
+                                aria-pressed={
+                                  item.id === event?.id &&
+                                  item.source === event?.source
+                                }
+                                onClick={() =>
+                                  setEventId(
+                                    JSON.stringify([item.source, item.id]),
+                                  )
+                                }
                               >
                                 <span className="news-events-row">
                                   <time dateTime={item.event_date}>

@@ -315,6 +315,7 @@ for (const patch of [
   { page: 5 },
   { items: [] },
   { quote_as_of: "new" },
+  { review_revision: "different-public-records" },
 ]) {
   await assert.rejects(
     completeMarketRows(path, page1, async (path) => ({

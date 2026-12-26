@@ -102,6 +102,18 @@ def suspension_status(symbol, day):
     return suspensions_for_date(day).get(symbol)
 
 
+def suspensions_for_symbol(symbol, days):
+    """Resolve a bounded chart window from one revision of the local archive."""
+    result = {}
+    for item in _load(suspension_revision()):
+        if item['instrument_id'] != symbol:
+            continue
+        for day in days:
+            if item['start_date'] <= day <= item['end_date'] and (day not in result or item['source'] == 'exchange'):
+                result[day] = item
+    return result
+
+
 def suspended_on(symbol, day):
     return suspension_status(symbol, day) is not None
 

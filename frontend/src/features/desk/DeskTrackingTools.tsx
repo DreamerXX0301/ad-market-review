@@ -9,6 +9,7 @@ import { ErrorBox, Loading } from "../../components/UI";
 import HotBrowseFilter from "../../components/HotBrowseFilter";
 import type { StockTrackingModel } from "../tracking/Tracking";
 import type { SectorTrackingModel } from "../sector/SectorTracking";
+import { parseRoundFilter, changeLabel } from "../tracking/roundFilters";
 import { trackingSubstates } from "../tracking/trackingStockGroups";
 import { Destination, Drawer, Field, Sheet } from "./DeskControls";
 import { DataRows, FindInput, Note, Seg } from "./Prototype";
@@ -54,6 +55,7 @@ export function clearTracking(m: TrackingModel) {
   m.setKind("all");
   m.setQuery("");
   m.setTriggered(false);
+  m.setRoundFilters({});
   m.eventPages.clear();
 }
 export function chooseState(m: StockTrackingModel, k: string) {
@@ -173,6 +175,127 @@ function TrackingTopics({ model: m }: { model: StockTrackingModel }) {
   );
 }
 type Props = { model: TrackingModel; close: () => void };
+export function RoundFilterTags({ model: m }: { model: TrackingModel }) {
+  const { change, pending } = m.roundFilters;
+  const tags: [string, () => void][] = [];
+  if (!stock(m) && m.kind !== "all")
+    tags.push([
+      m.kind === "industry" ? "行业" : "概念",
+      () => m.setKind("all"),
+    ]);
+  if (m.triggered) tags.push(["当日有提醒", () => m.setTriggered(false)]);
+  if (change)
+    tags.push([
+      changeLabel(change),
+      () => m.setRoundFilters({ ...m.roundFilters, change: undefined }),
+    ]);
+  if (pending)
+    tags.push([
+      "待核对",
+      () => m.setRoundFilters({ ...m.roundFilters, pending: undefined }),
+    ]);
+  return tags.length ? (
+    <div className="elastic tr-filter-tags">
+      {tags.map(([title, clear]) => (
+        <button
+          className="pill active"
+          type="button"
+          key={title}
+          aria-label={"移除筛选 " + title}
+          onClick={clear}
+        >
+          {title}
+          <X size={13} />
+        </button>
+      ))}
+    </div>
+  ) : null;
+}
+
+function PhraseFilter({ model: m }: { model: TrackingModel }) {
+  const sector = !stock(m);
+  const [text, setText] = useState("");
+  const value = parseRoundFilter(text, sector);
+  const conflict =
+    value?.triggered && stock(m) && !m.uncertain && m.substate !== "normal";
+  const examples = sector
+    ? ["只看跟踪涨幅为正的行业", "概念且待核对", "仅看触发的行业"]
+    : ["跟踪涨幅为正", "当日涨幅大于2%", "只看待核对的轮次"];
+  const apply = () => {
+    if (!value || conflict) return;
+    if (sector && value.kind) m.setKind(value.kind);
+    if (value.triggered) m.setTriggered(true);
+    m.setRoundFilters({
+      ...m.roundFilters,
+      ...(value.change ? { change: value.change } : {}),
+      ...(value.pending ? { pending: true } : {}),
+    });
+    setText("");
+  };
+  return (
+    <div className="report-chunk tr-phrase">
+      <h3>用一句话筛选当前轮次</h3>
+      <div className="tr-phrase-input">
+        <input
+          aria-label="一句话筛选跟踪轮次"
+          maxLength={100}
+          placeholder={examples[0]}
+          value={text}
+          onChange={(e) => setText(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === "Enter" && !e.nativeEvent.isComposing) {
+              e.preventDefault();
+              apply();
+            }
+          }}
+        />
+        <button
+          type="button"
+          className="btn small"
+          disabled={!value || !!conflict}
+          onClick={apply}
+        >
+          加入筛选
+        </button>
+      </div>
+      <div className="elastic">
+        {examples.map((s) => (
+          <button
+            key={s}
+            type="button"
+            className="pill"
+            onClick={() => setText(s)}
+          >
+            {s}
+          </button>
+        ))}
+      </div>
+      <small className="sub">
+        {conflict
+          ? "请先切到正常跟踪，再按提醒筛选。"
+          : text.trim() && !value
+            ? "只支持示例中的分类、当日提醒、待核对和涨幅比较，请改写。"
+            : value
+              ? "将加入 · " +
+                [
+                  value.kind === "industry"
+                    ? "行业"
+                    : value.kind === "concept"
+                      ? "概念"
+                      : "",
+                  value.change ? changeLabel(value.change) : "",
+                  value.triggered ? "当日有提醒" : "",
+                  value.pending ? "待核对" : "",
+                ]
+                  .filter(Boolean)
+                  .join(" · ")
+              : "仅在本地过滤已载入的轮次。缺少涨幅的记录不参与数值比较。"}
+      </small>
+      <RoundFilterTags model={m} />
+    </div>
+  );
+}
+
 export function TrackFilters({ model: m, close }: Props) {
   const isStock = stock(m),
     stage = stageOf(m),
@@ -210,11 +333,12 @@ export function TrackFilters({ model: m, close }: Props) {
             清空条件
           </button>
           <button className="btn gold" type="button" onClick={close}>
-            应用到本次筛选
+            完成
           </button>
         </>
       }
     >
+      {active && <PhraseFilter model={m} />}
       <FindInput
         label={field}
         value={isStock ? m.stockQuery : m.query}
@@ -294,7 +418,9 @@ export function TrackFilters({ model: m, close }: Props) {
       {isStock ? (
         <TrackingTopics model={m} />
       ) : (
-        <Note>板块筛选只使用板块自身的代码、分类及策略，成分股不参与。</Note>
+        <Note>
+          只使用板块自身和本轮记录，成分股不参与。修改筛选即时生效，不会执行核对。
+        </Note>
       )}
       {stage === "alerts" && (
         <Note>
@@ -302,6 +428,9 @@ export function TrackFilters({ model: m, close }: Props) {
         </Note>
       )}
       <div role="status" className="sub">
+        {active && m.triggered && !m.rows.length && (
+          <p>当前筛选没有已记录的当日提醒。仍需结合核对日期判断。</p>
+        )}
         {stage === "stocks" ? m.rows.length + " 轮" : m.rows.length + " 条"} ·
         入池当日为第 0 日，
         {isStock ? "停牌按市场交易日计时。" : "按市场交易日计时。"}

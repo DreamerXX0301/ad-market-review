@@ -55,7 +55,7 @@ def add_noon_context(result, day, selected, heads, now):
         _add_blocks(result, day, {'auction': {**auction, 'source': source}}, ('auction',), cutoff=cutoff)
     morning = _result('read_intraday_data', day)
     morning_slots = tuple(key for key, _ in TIMELINE[1:ORDER['noon']])
-    fill_intraday(morning, day, 'all', '', now, allowed_slots=morning_slots, cutoff=cutoff, source_paths=paths)
+    fill_intraday(morning, day, 'all', '', now, allowed_slots=morning_slots, cutoff=cutoff, source_paths=paths, cutoff_label='午评')
     result['evidence'].extend(morning['evidence'])
     result['gaps'].extend(morning['gaps'])
     result['source_bindings']['noon_morning'] = morning['source_bindings']

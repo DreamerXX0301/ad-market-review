@@ -3,6 +3,7 @@ from collections import defaultdict
 from typing import NamedTuple
 from functools import lru_cache
 
+from app.services import intraday_mainline_queries as queries
 from app.services import intraday_mainline as archive
 from app.services import intraday_mainline_sources as sources
 
@@ -12,13 +13,11 @@ RELATED_LIMIT = 24
 STAGES = {'diffusion', 'acceleration', 'same_wave_repair', 'second_wave'}
 EARLY = {'found', 'confirmed'}
 RISKS = {'retreat', 'expired', 'divergence', 'leader_risk'}
-DIRECTION_SCOPE = 'version=? AND trade_date=? AND ordinal=?'
 
 
 def _rows(conn, frame, *, events_only=False):
-    where = DIRECTION_SCOPE + (' AND event_count>0' if events_only else '')
     return {row['topic_key']: archive._unpack_direction(row) for row in conn.execute(
-        'SELECT * FROM intraday_mainline_direction WHERE ' + where,
+        queries.EVENT_DIRECTIONS if events_only else queries.DIRECTIONS,
         (archive.VERSION, frame['trade_date'], frame['ordinal']))}
 
 
@@ -44,8 +43,7 @@ def _repeats(signal, earlier):
 def _history(conn, frame, body, point, current, cached):
     """Read event-bearing rows up to this frame only. Reuse selected-frame decoding."""
     history = defaultdict(list)
-    frames = conn.execute('''SELECT * FROM intraday_mainline_frame
-        WHERE version=? AND trade_date=? AND ordinal<? ORDER BY ordinal''',
+    frames = conn.execute(queries.HISTORY,
                           (archive.VERSION, point['date'], frame['ordinal']))
     for original in (*frames, frame):
         if original is frame:
@@ -82,8 +80,7 @@ def _previous_close(conn, body, point):
         return None, {}
     if binding['date'] != previous or binding['snapshot_id'] != generation:
         return None, {}
-    row = conn.execute('''SELECT * FROM intraday_mainline_frame
-        WHERE version=? AND trade_date=? AND slot='close' AND source_id=?''',
+    row = conn.execute(queries.PRIOR_CLOSE,
                        (archive.VERSION, previous, generation)).fetchone()
     if not row:
         return None, {}
@@ -98,8 +95,7 @@ def _previous_close(conn, body, point):
 
 
 def _bound_frame(conn, day, slot, snapshot_id):
-    row = conn.execute('''SELECT * FROM intraday_mainline_frame
-        WHERE version=? AND trade_date=? AND slot=? AND source_id=?''',
+    row = conn.execute(queries.FRAME_BY_SOURCE,
                        (archive.VERSION, day, slot, snapshot_id)).fetchone()
     if row is None:
         return None
@@ -115,7 +111,7 @@ def _bound_direction(conn, frame_lookup, key, point, cutoff):
     if bound is None or bound[1] != point:
         return None
     row, _ = bound
-    stored = conn.execute('SELECT * FROM intraday_mainline_direction WHERE ' + DIRECTION_SCOPE + ' AND topic_key=?',
+    stored = conn.execute(queries.DIRECTION,
                           (archive.VERSION, row['trade_date'], row['ordinal'], key)).fetchone()
     return archive._unpack_direction(stored)
 
@@ -262,7 +258,7 @@ def prior_ranking(conn, body):
 
 def membership_catalog(conn, body):
     """One SHA-checked roster for the tracker and all UI projections of this frame."""
-    row = conn.execute('''SELECT * FROM intraday_mainline_membership WHERE content_sha256=?''',
+    row = conn.execute(queries.MEMBERSHIP,
                        (body.get('membership_catalog'),)).fetchone()
     return archive._unpack(row, archive.MAX_MEMBERSHIP) or {}
 
@@ -379,8 +375,7 @@ def _adjacent_frame(conn, body):
     slot = body.get('prior_slot')
     if slot is None:
         return None
-    row = conn.execute('''SELECT * FROM intraday_mainline_frame
-        WHERE version=? AND trade_date=? AND slot=?''',
+    row = conn.execute(queries.FRAME,
                        (archive.VERSION, point['date'], slot)).fetchone()
     if row is None:
         return None

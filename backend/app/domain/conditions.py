@@ -307,6 +307,7 @@ class _PreparedMetricBars(list):
         super().__init__(dict(row) for row in bars)
         self._normalized = None
         self._daily_indicator_tail = None
+        self._daily_breakout = None
 
     def normalized(self):
         if self._normalized is None:
@@ -488,7 +489,15 @@ def metrics_for(bars:list,as_of:str,calendar:list[str],period='D',topics=None,*,
     daily_breakout={}
     if period in ('W','M') and not _source_facts_only:
         from app.analytics.rolling_high import rolling_high_state
-        daily_breakout=rolling_high_state(daily_rows,calendar,as_of)
+        # The close-vs-high proof uses daily quotes even for a weekly or
+        # monthly condition. Cache only this prepared lane, calendar and day.
+        saved=bars._daily_breakout if isinstance(bars,_PreparedMetricBars) else None
+        if saved is not None and saved[:2]==(as_of,tuple(calendar)):
+            daily_breakout=dict(saved[2])
+        else:
+            daily_breakout=rolling_high_state(daily_rows,calendar,as_of)
+            if isinstance(bars,_PreparedMetricBars) and len(calendar)<=8192:
+                bars._daily_breakout=(as_of,tuple(calendar),dict(daily_breakout))
         empty.update(daily_breakout)
     if period in ('W','M'):
         from app.analytics.period_dates import completed_indicator_bars
@@ -500,7 +509,16 @@ def metrics_for(bars:list,as_of:str,calendar:list[str],period='D',topics=None,*,
             # every normalized quote was accepted by both strict inputs.
             # Missing-volume adaptation is therefore True on both tail rows.
             enriched = [{**row,'_volume_known':True} for row in shared[3]]
-        else:enriched=enrich_bars(rows,calendar,tail=2)
+        else:
+            enriched=enrich_bars(rows,calendar,tail=2)
+            if (isinstance(bars,_PreparedMetricBars) and len(calendar)<=8192 and as_of in positions
+                    and len(daily_rows)==len(rows) and enriched and enriched[-1]['date']==as_of):
+                # No invalid OHLC row was dropped. The daily indicator engine
+                # just visited every normalized quote with the same reset and
+                # gap rules as rolling_high_state, including duplicate dates.
+                from app.analytics.rolling_high import BREAKOUT_STATE_FIELDS
+                bars._daily_breakout=(as_of,tuple(calendar),
+                    {key:enriched[-1][key] for key in BREAKOUT_STATE_FIELDS})
     if not enriched:return empty
     current=enriched[-1];previous=enriched[-2] if len(enriched)>1 else None
     if period in ('W','M'):

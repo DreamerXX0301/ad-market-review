@@ -3,6 +3,7 @@ from functools import lru_cache
 from math import isfinite
 from zlib import error as ZlibError
 
+from app.services import intraday_mainline_queries as queries
 from app.services import intraday_mainline as archive
 from app.services import intraday_mainline_sources as sources
 from app.services import intraday_mainline_tracking as v2
@@ -88,9 +89,7 @@ def _events(conn, item, point, lookup):
     events = {}
     for day in sorted(days):
         last = sources.SLOTS.index(point['slot']) if day == point['date'] else len(sources.SLOTS) - 1
-        rows = conn.execute('''SELECT * FROM intraday_mainline_direction
-            WHERE version=? AND topic_key=? AND trade_date=? AND round_id=? AND event_count>0 AND ordinal<=?
-            ORDER BY ordinal''', (archive.VERSION, topic['key'], day, state['round_id'], last))
+        rows = conn.execute(queries.TOPIC_EVENTS, (archive.VERSION, topic['key'], day, state['round_id'], last))
         for row in rows:
             original = archive._unpack_direction(row)
             if not archive._basis_compatible(original, topic):
@@ -299,7 +298,7 @@ def build_slot(conn, frame, body) -> dict:
             return _blank('pending', '尚未到达本档留存的可知时间')
         expected = body['coverage'].get('tracked')
         if expected is not None:
-            total = conn.execute('SELECT COUNT(*) FROM intraday_mainline_direction WHERE ' + v2.DIRECTION_SCOPE,
+            total = conn.execute(queries.COUNT,
                                  (archive.VERSION, point['date'], frame['ordinal'])).fetchone()[0]
             if total != expected:
                 return _blank('unknown', '本档方向数量与原档不符')

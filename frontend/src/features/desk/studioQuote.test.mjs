@@ -214,3 +214,79 @@ test("signals retain their text, direction and line identity without rewriting a
   scene.trendEvents = false;
   assert.doesNotMatch(render(StudioProbe, props), /金叉|死叉|收盘跌破支撑/);
 });
+
+test("a stock probe and details show the original event explanation without leaking it into live bars", () => {
+  const props = sample();
+  const { scene, bar } = props;
+  scene.marksByBar = new Map([
+    [
+      bar.date,
+      [
+        {
+          date: bar.date,
+          sourceDay: bar.date,
+          side: "up",
+          name: "收盘涨停",
+          sourceReason: "液冷+储能",
+        },
+      ],
+    ],
+  ]);
+  for (const view of [StudioProbe, StudioBarDetails]) {
+    scene.isIndex = true;
+    assert.doesNotMatch(render(view, props), /液冷/);
+    scene.isIndex = false;
+    assert.match(render(view, props), /扶摇当日归因 · 液冷\+储能/);
+    for (const key of ["noon_provisional", "intraday_provisional"]) {
+      bar[key] = true;
+      assert.doesNotMatch(render(view, props), /液冷/);
+      delete bar[key];
+    }
+  }
+});
+
+test("explicit replay keeps real snapshot values and never suggests a failed indicator warm-up", () => {
+  for (const marker of ["noon_provisional", "intraday_provisional"]) {
+    const props = sample({
+      [marker]: true,
+      amount: 63942100,
+      snapshot_clock: "14:30:39",
+      ma5: 101.33,
+      volume: null,
+    });
+    const { scene } = props;
+    scene.isIndex = false;
+    scene.mas = [5, 10, 20, 30, 60, 250];
+    scene.data.as_of = "2025-06-09";
+    scene.basis = "前复权";
+    const original = structuredClone(props);
+    const strip = render(PriceStrip, props);
+    assert.match(strip, /快照/);
+    assert.doesNotMatch(strip, /待核验|101\.33|预热/);
+    assert.equal((strip.match(/data-ma-window=/g) || []).length, 6);
+    for (const view of [StudioProbe, StudioBarDetails]) {
+      const html = render(view, props);
+      assert.match(html, /采集 .*14:30:39/);
+      assert.match(html, /正式行情截至 .*2025-06-09/);
+      assert.match(html, /现价/);
+      assert.match(html, /成交额/);
+      assert.match(html, /不计入正式收盘/);
+      assert.doesNotMatch(
+        html,
+        /—|成交量|待核验|MA5|MACD|KDJ|BOLL|金叉|死叉|均量|预热|最高涨幅/,
+      );
+      assert.deepEqual(priceColors(html), {
+        open: "muted",
+        high: "muted",
+        low: "muted",
+        close: "down",
+      });
+    }
+    for (const pane of scene.panes) {
+      const html = render(PaneLegend, { ...props, pane, top: 0 });
+      assert.match(html, /快照/);
+      assert.doesNotMatch(html, /待核验|预热|收 99|DIF|110\.00/);
+    }
+    assert.deepEqual(props, original);
+  }
+});

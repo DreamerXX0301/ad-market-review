@@ -2,6 +2,7 @@ import { stockCurrentMemberships } from "./stockMembershipPresentation";
 import { useEffect, useRef, useState } from "react";
 import { api } from "../lib/api";
 import StockTopicManager from "./StockTopicManager";
+import { Membership } from "../features/fuyao/Membership";
 import "./StockCurrentTopics.css";
 
 export default function StockCurrentTopics({
@@ -113,6 +114,10 @@ export default function StockCurrentTopics({
         关系有效日 {view.observed || "待核验"} ·
         当前资料，非历史归因；悬停标签查看来源采集日
       </small>
+      <Membership
+        symbol={instrumentId}
+        known={[...view.visible, ...view.additional]}
+      />
     </section>
   );
 }

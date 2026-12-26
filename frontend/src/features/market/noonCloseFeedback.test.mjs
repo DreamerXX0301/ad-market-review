@@ -1,10 +1,11 @@
+import { fileURLToPath } from "node:url";
 import assert from "node:assert/strict";
 import { build } from "vite";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 
-const output = await build({ configFile: false, root: new URL("../../../", import.meta.url).pathname, logLevel: "silent",
-  build: { write: false, ssr: new URL("./NoonWorkbenchAnalysis.tsx", import.meta.url).pathname, minify: false } });
+const output = await build({ configFile: false, root: fileURLToPath(new URL("../../../", import.meta.url)), logLevel: "silent",
+  build: { write: false, ssr: fileURLToPath(new URL("./NoonWorkbenchAnalysis.tsx", import.meta.url)), minify: false } });
 const entry = output.output.find(item => item.type === "chunk" && item.isEntry);
 const code = entry.code.replace(/from "([^".][^"]*)"/g, (_, id) => "from " + JSON.stringify(import.meta.resolve(id)));
 const { default: Workbench } = await import("data:text/javascript;base64," + Buffer.from(code).toString("base64"));

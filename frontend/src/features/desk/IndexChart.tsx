@@ -1,3 +1,4 @@
+import MarketToolEntry from "../core-observation/MarketToolEntry";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import "../../components/ChartMas.css";
 import type { PointerEvent } from "react";
@@ -444,6 +445,9 @@ export default function IndexChart({
                 <SlidersHorizontal size={17} />
               </button>
             </>
+          )}
+          {!full && !stock && !replay && !sector && (
+            <MarketToolEntry tool="replay" date={date} indexId={id} compact />
           )}
           {open && (
             <button

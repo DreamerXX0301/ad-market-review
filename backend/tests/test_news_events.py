@@ -19,6 +19,8 @@ URL = 'https://example.org/calendar'
 @pytest.fixture
 def clock(tmp_path, monkeypatch):
     monkeypatch.setenv('SHIXU_DATA_DIR', str(tmp_path))
+    for name in ('SHIXU_SQLITE_PATH', 'SHIXU_PUBLISHED_DIR', 'SHIXU_RAW_DIR', 'SHIXU_WORK_DIR'):
+        monkeypatch.delenv(name, raising=False)
     monkeypatch.setattr(cache, '_memory', cache.OrderedDict())
     monkeypatch.setattr(cache, '_memory_bytes', 0)
     clock = [datetime.fromisoformat(TODAY + 'T17:30:00+08:00')]
@@ -46,6 +48,193 @@ def _event(*, title='原定发布', event_date='2026-11-13', status='tentative')
 def _calendar(events, at):
     return news.publish_calendar(events, source=SOURCE, source_url=URL, captured_at=at,
                                  coverage_start='2026-01-01', coverage_end='2026-12-31')
+
+
+@pytest.mark.parametrize('hosted', [True, False])
+def test_today_uses_the_real_worker_opt_in_not_the_api_environment(clock, monkeypatch, hosted):
+    from app import worker
+    from app.services.news_scheduler import NewsScheduler
+
+    clock[0] = datetime.fromisoformat(TODAY + 'T09:15:00+08:00')
+    monkeypatch.setattr(app.state, 'hosted', hosted)
+    monkeypatch.setattr(worker, 'now_ms', lambda: int(clock[0].timestamp() * 1000))
+    monkeypatch.setenv('SHIXU_NEWS_CLS_LOCAL_AUTHORIZED', '0')
+    monkeypatch.setenv('SHIXU_EVENT_CALENDAR_ENABLED', '1')
+    calls = []
+
+    def collect(kind, day):
+        calls.append((kind, day))
+        return {'events': [_event()], 'source': SOURCE, 'source_url': URL}
+
+    scheduler = NewsScheduler(clock=lambda: clock[0], collector=collect)
+    clock[0] = clock[0].replace(minute=0)
+    scheduler.tick()
+    assert calls == [('calendar', TODAY)]
+    clock[0] = clock[0].replace(minute=15)
+    monkeypatch.setenv('SHIXU_NEWS_CLS_LOCAL_AUTHORIZED', '1')
+    client = TestClient(app)
+    path = '/api/v1/market/news-events'
+    assert client.get(path).json()['collection_state'] == 'unknown'
+    for task_id in (None, 'private-task'):
+        worker._worker_heartbeat('private-owner', scheduler, task_id)
+        response = client.get(path)
+        assert response.headers['cache-control'] == 'no-store'
+        assert 'private-' not in response.text and 'SHIXU_' not in response.text
+        result = response.json()
+        assert result['collection_state'] == 'disabled'
+        assert result['latest_due_stage'] == 'auction'
+        assert result['trading_day'] is None and result['recent_brief'] is None
+        assert result['stages'][1]['scheduled_window'] == '12:30–12:35'
+        assert [s['status'] for s in result['stages']] == ['missing', 'pending', 'pending']
+        assert all(not s['items'] for s in result['stages'])
+    assert client.get(path + '/calendar').json()['events'][0]['title'] == '原定发布'
+    assert news.last_snapshot() is None
+    active = NewsScheduler()
+    monkeypatch.setenv('SHIXU_NEWS_CLS_LOCAL_AUTHORIZED', '0')
+    worker._worker_heartbeat('private-owner', active)
+    assert client.get(path).json()['collection_state'] == 'enabled'
+    worker._worker_heartbeat('private-owner', None)
+    assert client.get(path).json()['collection_state'] == 'unknown'
+    assert calls == [('calendar', TODAY)]
+
+
+def test_timeline_and_briefs_agree_on_worker_grant_without_enabling_rolling(clock):
+    from app.services import news_plan, news_timeline
+
+    _save('2026-11-05', status='partial')
+    _save('2026-11-06', items=[])
+    stamp = int(clock[0].timestamp() * 1000)
+    version = news_timeline.status()['content_revision']
+    for age, grant, label, source in (
+        (0, False, 'disabled', False), (45_000, True, 'enabled', True),
+        (45_001, True, 'unknown', None), (-1, False, 'unknown', None),
+        (0, 1, 'unknown', None), (0, None, 'unknown', None),
+    ):
+        core.set_setting('worker_heartbeat', {'at_ms': stamp - age, 'news_authorized': grant})
+        brief = news.read_view()
+        live = news_timeline.status()
+        assert brief['collection_state'] == label
+        assert live['settings']['source_authorized'] is source
+        assert live['settings']['enabled'] is False
+        assert live['content_revision'] == version
+        assert brief['recent_brief'] == live['recent_brief'] == '2026-11-05'
+    core.set_setting(news_plan.CONFIG_KEY, {'enabled': True, 'revision': 1})
+    core.set_setting('worker_heartbeat', {'at_ms': stamp, 'news_authorized': False})
+    live = news_timeline.status()
+    assert live['settings']['enabled'] is True
+    assert live['settings']['source_authorized'] is False
+    assert '未开启财联社' in live['reason']
+    assert news.last_snapshot()['trade_date'] == '2026-11-06'
+
+
+def test_enabling_after_auction_waits_for_verified_noon_without_backfilling(clock, monkeypatch):
+    from app import worker
+    from app.services import news_scheduler as scheduler
+    from app.services.core_observation_sampling import CALENDAR_KEY as core_calendar
+
+    clock[0] = datetime.fromisoformat(TODAY + 'T09:15:00+08:00')
+    monkeypatch.setattr(worker, 'now_ms', lambda: int(clock[0].timestamp() * 1000))
+    monkeypatch.setenv('SHIXU_NEWS_CLS_LOCAL_AUTHORIZED', '1')
+    monkeypatch.setenv('SHIXU_EVENT_CALENDAR_ENABLED', '0')
+    previous = '2026-11-06'
+    receipt = {'state': 'ready', 'source_id': 'fuyao', 'source_sha256': 'a' * 64,
+               'days': [previous, TODAY, '2026-11-10']}
+    core.set_setting(core_calendar, receipt)
+    core.set_setting(scheduler.TRADE_CALENDAR_KEYS[0], {**receipt, 'days': [previous]})
+    _save(previous, items=[])
+    _save('2026-11-05', status='partial')
+    calls = []
+
+    def collect(kind, *args):
+        calls.append(kind)
+        if kind == 'trade_calendar':
+            return receipt
+        return {'status': 'complete', 'items': [_item()]}
+
+    collector = scheduler.NewsScheduler(clock=lambda: clock[0], collector=collect)
+    worker._worker_heartbeat('worker', collector)
+    collector.tick()
+    before = news.read_view()
+    assert before['collection_state'] == 'enabled' and before['trading_day'] is None
+    assert before['recent_brief'] == '2026-11-05'
+    assert before['stages'][1]['scheduled_window'] == '12:30–12:35'
+    assert not calls and not any(s['items'] for s in before['stages'])
+    clock[0] = clock[0].replace(hour=12, minute=30)
+    worker._worker_heartbeat('worker', collector)
+    collector.next_check = 0
+    collector.tick()
+    after = news.read_view()
+    assert calls == ['trade_calendar', 'flash']
+    # Friday's increment has no completion receipt. Its missing boundary
+    # keeps Monday's first brief partial, even after a successful fetch.
+    assert [s['status'] for s in after['stages']] == ['missing', 'partial', 'pending']
+    assert '盘后增量完成时间待核验' in after['stages'][1]['reason']
+    assert after['stages'][1]['window_group'] == 'weekend'
+    assert after['stages'][1]['items'][0]['title'] == '来源原始标题'
+    assert after['stages'][2]['scheduled_window'] == '17:00–23:59'
+    assert 'recent_brief' not in after
+
+
+def test_news_revision_reacts_to_clock_and_valid_proof_not_every_heartbeat(clock, monkeypatch):
+    from app.services import sync_clock, task_service
+
+    monkeypatch.setattr(sync_clock, 'now_china', lambda: clock[0])
+    clock[0] = datetime.fromisoformat(TODAY + 'T12:29:30+08:00')
+
+    def revision():
+        archived = task_service.task_activity(observation_date=TODAY)['read_revisions']['dates'][TODAY]
+        assert archived['news'] is None
+        return archived['news_status']
+
+    def report(enabled):
+        core.set_setting('worker_heartbeat', {'at_ms': int(clock[0].timestamp() * 1000),
+                                              'news_authorized': enabled})
+        return revision()
+
+    unknown, disabled, enabled = revision(), report(False), report(True)
+    assert len({unknown, disabled, enabled}) == 3
+    clock[0] += timedelta(seconds=15)
+    assert report(True) == enabled
+    clock[0] += timedelta(seconds=15)
+    assert revision() != enabled
+    clock[0] += timedelta(seconds=31)
+    assert revision() != report(True)
+
+
+def test_worker_proof_expires_and_never_relabels_history_or_a_retained_archive(clock):
+    stamp = int(clock[0].timestamp() * 1000)
+    for receipt in ({'at_ms': stamp}, {'at_ms': stamp, 'news_authorized': 0},
+                    {'at_ms': stamp + 1, 'news_authorized': False},
+                    {'at_ms': stamp - 45001, 'news_authorized': False}, []):
+        core.set_setting('worker_heartbeat', receipt)
+        assert news.read_view()['collection_state'] == 'unknown'
+    core.set_setting('worker_heartbeat', {'at_ms': stamp - 45000, 'news_authorized': False})
+    _save()
+    _save('2026-11-06')
+    result = news.read_view()
+    assert result['collection_state'] == 'disabled'
+    assert result['stages'][0]['items'][0]['title'] == '来源原始标题'
+    past = news.read_view('2026-11-06')
+    assert past['stages'][0]['status'] == 'complete'
+    for prior in (past, news.read_view('2026-10-01'), news.read_view('2026-11-10')):
+        assert 'collection_state' not in prior
+        assert 'latest_due_stage' not in prior
+
+
+def test_beijing_windows_never_treat_an_expired_close_as_pending(clock):
+    for instant, due, states in (
+        ('08:59:59', None, ['pending', 'pending', 'pending']),
+        ('09:00:00', 'auction', ['pending', 'pending', 'pending']),
+        ('09:02:00', 'auction', ['missing', 'pending', 'pending']),
+        ('12:30:00', 'noon', ['missing', 'pending', 'pending']),
+        ('12:35:00', 'noon', ['missing', 'missing', 'pending']),
+        ('17:00:00', 'after_close', ['missing', 'missing', 'pending']),
+        ('23:59:00', 'after_close', ['missing', 'missing', 'missing']),
+    ):
+        clock[0] = datetime.fromisoformat(f'{TODAY}T{instant}+08:00')
+        result = news.read_view()
+        assert result['latest_due_stage'] == due
+        assert [s['status'] for s in result['stages']] == states
 
 
 def test_routes_read_three_archives_without_network_and_keep_exact_evidence(clock, monkeypatch):

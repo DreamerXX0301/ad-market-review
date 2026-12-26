@@ -1,3 +1,4 @@
+import { fileURLToPath } from "node:url";
 import assert from "node:assert/strict";
 import fs from "node:fs/promises";
 import ts from "typescript";
@@ -56,9 +57,9 @@ const { createElement } = await import("react");
 const { renderToStaticMarkup } = await import("react-dom/server");
 const result = await build({
   configFile: false,
-  root: new URL("../../../", import.meta.url).pathname,
+  root: fileURLToPath(new URL("../../../", import.meta.url)),
   logLevel: "silent",
-  build: { write: false, ssr: new URL("./NoonWorkbenchAnalysis.tsx", import.meta.url).pathname, minify: false },
+  build: { write: false, ssr: fileURLToPath(new URL("./NoonWorkbenchAnalysis.tsx", import.meta.url)), minify: false },
 });
 const output = result.output.find((item) => item.type === "chunk" && item.isEntry);
 const code = output.code.replace(/from "([^".][^"]*)"/g, (_, id) => `from ${JSON.stringify(import.meta.resolve(id))}`);

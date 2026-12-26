@@ -758,7 +758,7 @@ function useMonitorWorkspace({
   const lastVisit = useRef(ordinaryVisit);
   const needsStocks = ["stocks", "boards", "heat"].includes(view);
   const overview = useApi<Row>(
-    `${PATH}?view=${needsStocks ? "full" : "summary"}`,
+    `${PATH}?view=${needsStocks ? "observation" : "summary"}`,
   );
   const data = overview.data;
   const needsEvents = view === "events" || view === "heat";
@@ -783,7 +783,9 @@ function useMonitorWorkspace({
   const [eventDate, setEventDate] = useState(initialEventDate);
   const selectedEventDate = eventDate && eventDate <= day ? eventDate : "";
   const eventsDay =
-    view === "events" ? selectedEventDate || defaultEventsDay : day;
+    view === "events"
+      ? selectedEventDate || defaultEventsDay
+      : defaultEventsDay;
   const historicalEvents = view === "events" && !!eventsDay && eventsDay < day;
   const [eventType, setEventType] = useState(() =>
     initialEventDate() ? "all" : (initialEventType() ?? "all"),
@@ -798,13 +800,41 @@ function useMonitorWorkspace({
       ? `${PATH}/events?date=${eventsDay}&${view === "events" ? "scope=day" : "limit=200"}${requestedEventType ? `&type=${requestedEventType}` : ""}${requestedEventOrigin ? `&origin=${requestedEventOrigin}` : ""}`
       : null,
   );
-  const revision = useApi<{ date: string; revision: string }>(
-    active ? `${PATH}/revision` : null,
-  );
+  const revision = useApi<{
+    date: string;
+    default_event_date?: string;
+    revision: string;
+  }>(active ? `${PATH}/revision` : null);
+  // The calendar clock detects a midnight change. The observation clock
+  // also changes at market open without a change to the calendar date.
+  const serviceDay = validDay(revision.data?.date) ? revision.data.date : day;
+  const revisionObservation = revision.data?.default_event_date;
+  const stockDay =
+    validDay(revisionObservation) && revisionObservation <= serviceDay
+      ? revisionObservation
+      : serviceDay === day
+        ? defaultEventsDay
+        : serviceDay;
+  const observationDay =
+    data?.observation_date ?? (data?.view === "observation" ? "" : day);
+  const stockDateMismatch =
+    needsStocks &&
+    !!data &&
+    (!day ||
+      day !== serviceDay ||
+      observationDay !== stockDay ||
+      observationDay !== defaultEventsDay ||
+      (revisionObservation !== undefined &&
+        (!validDay(revisionObservation) || revisionObservation > serviceDay)));
+  const rosterComplete =
+    data?.stocks_deferred !== true &&
+    Array.isArray(data?.stocks) &&
+    data.stocks.length === data.counts?.stocks;
+  const boardDay = !stockDateMismatch && day && rosterComplete ? stockDay : "";
   const [boardMode, setBoardMode] = useState("auto");
   const boards = useApi<Row>(
-    active && day && view === "boards"
-      ? `${PATH}/board-observations?date=${day}${boardMode === "intraday" ? "&mode=intraday" : ""}`
+    active && boardDay && view === "boards"
+      ? `${PATH}/board-observations?date=${boardDay}${boardMode === "intraday" ? "&mode=intraday" : ""}`
       : null,
   );
   const [boardObservation, setBoardObservation] = useState("all");
@@ -947,35 +977,30 @@ function useMonitorWorkspace({
       ...row,
     }));
   }, [events.data, eventsReady, view]);
-  const revisionDay = revision.data?.date;
-  const stockResponseDay = validDay(data?.date) ? data.date : "";
-  const stockDay = validDay(revisionDay) ? revisionDay : stockResponseDay;
-  const stockDateMismatch =
-    view === "stocks" &&
-    !!data &&
-    (!stockResponseDay || stockResponseDay !== stockDay);
   const completeStockRead =
-    view === "stocks" &&
-    !!stockDay &&
-    !stockDateMismatch &&
-    data?.stocks_deferred !== true &&
-    Array.isArray(data?.stocks) &&
-    data.stocks.length === data.counts?.stocks
+    view === "stocks" && !!stockDay && !stockDateMismatch && rosterComplete
       ? data
       : null;
   const currentStockRead = overview.error ? null : completeStockRead;
   useEffect(() => {
-    // The snapshot belongs to the stock view's full overview and service day.
+    // A previous read is useful only within the same service and observation dates.
     setLastStockRead(
       (previous) =>
         currentStockRead ??
-        (view === "stocks" && previous?.date === stockDay ? previous : null),
+        (view === "stocks" &&
+        previous?.date === serviceDay &&
+        (previous?.observation_date ?? previous?.date) === stockDay
+          ? previous
+          : null),
     );
-  }, [currentStockRead, stockDay, view]);
+  }, [currentStockRead, serviceDay, stockDay, view]);
   const stockData =
     view === "stocks" && !stockDateMismatch
       ? (currentStockRead ??
-        (lastStockRead?.date === stockDay ? lastStockRead : null))
+        (lastStockRead?.date === serviceDay &&
+        (lastStockRead?.observation_date ?? lastStockRead?.date) === stockDay
+          ? lastStockRead
+          : null))
       : null;
   const stockReadError =
     overview.error ||
@@ -983,7 +1008,8 @@ function useMonitorWorkspace({
       ? "尚未读到完整的监控股票名单。"
       : "");
   const stocksReady = !!stockData;
-  const stockSource = view === "stocks" ? stockData : data;
+  const stockSource =
+    view === "stocks" ? stockData : stockDateMismatch ? null : data;
   const stocks: Row[] = Array.isArray(stockSource?.stocks)
     ? stockSource.stocks
     : [];
@@ -992,9 +1018,14 @@ function useMonitorWorkspace({
     /^\d{4}-\d{2}-\d{2}$/.test(stockSource.chart_as_of)
       ? stockSource.chart_as_of
       : undefined;
+  const archiveDay = historicalEvents
+    ? eventsDay
+    : needsStocks && stockDay < day
+      ? stockDay
+      : "";
   const chartAsOf =
-    historicalEvents && publishedChartDate && eventsDay < publishedChartDate
-      ? eventsDay
+    archiveDay && publishedChartDate && archiveDay < publishedChartDate
+      ? archiveDay
       : publishedChartDate;
   const matchingEvents = useMemo(
     () =>
@@ -1091,12 +1122,16 @@ function useMonitorWorkspace({
     matchingStocks.length > 0 &&
     (!pendingOnly || stockState !== "default");
   const boardSnapshot =
-    day &&
-    boards.data?.date === day &&
+    boardDay &&
+    boards.data?.date === boardDay &&
     (boards.data.mode ?? "auto") === boardMode
       ? boards.data
       : null;
   const closingBoards = boardSnapshot?.phase === "close";
+  useEffect(() => {
+    if (closingBoards && boardObservation === "resealed")
+      setBoardObservation("all");
+  }, [closingBoards, boardObservation]);
   const boardRows = useMemo<Row[]>(
     () =>
       view === "boards" && Array.isArray(boardSnapshot?.items)
@@ -1117,7 +1152,12 @@ function useMonitorWorkspace({
       if (!stock) continue;
       matchingBoardObservations.push({
         ...stock,
-        close: row.close ?? stock.close,
+        close:
+          row.close?.date === boardDay
+            ? row.close
+            : stock.close?.date === boardDay
+              ? stock.close
+              : null,
         board_observation_type: row.type,
         board_observed_at_ms: Date.parse(
           row.observed_at || boardSnapshot?.observed_at || "",
@@ -1227,7 +1267,7 @@ function useMonitorWorkspace({
           }),
           label: "盘中监控 · 当前列表 · 已发布日K",
           asOf: chartAsOf,
-          maxChartDate: historicalEvents ? chartAsOf : undefined,
+          maxChartDate: archiveDay ? chartAsOf : undefined,
         },
       ),
     );
@@ -1235,7 +1275,7 @@ function useMonitorWorkspace({
     overview.reload();
     if (view === "stocks") revision.reload();
     if (needsEvents) events.reload();
-    if (view === "boards" && day) boards.reload();
+    if (view === "boards" && boardDay) boards.reload();
   };
   const change = (key: string, value: boolean | string[]) => {
     if (!draft) return;
@@ -1439,12 +1479,26 @@ function useMonitorWorkspace({
     });
     setStockState("all");
     setStockSetup("all");
-    setView("stocks");
+    selectSection("stocks");
   };
   function replaceMonitorParams(params: URLSearchParams) {
     const hash = monitorHash(params);
     window.history.replaceState(window.history.state, "", hash);
     appliedHash.current = hash;
+  }
+  function selectSection(next: typeof view) {
+    setView(next);
+    if (next === "auto" || window.location.hash.split("?")[0] !== "#monitor")
+      return;
+    const params = monitorRouteParams(window.location.hash);
+    params.set("view", next);
+    if (next !== "heat") params.delete("period");
+    for (const key of ["stock", "date", "type"]) params.delete(key);
+    if (next === "events") {
+      if (selectedEventDate) params.set("date", selectedEventDate);
+      else if (eventType !== "all") params.set("type", eventType);
+    }
+    replaceMonitorParams(params);
   }
   function editStockQuery(value: string) {
     setQuery(value);
@@ -1475,6 +1529,13 @@ function useMonitorWorkspace({
     setDetail(null);
     setRowJump(undefined);
     const params = monitorRouteParams(window.location.hash);
+    if (view === "boards" || view === "heat") {
+      params.delete("stock");
+      params.delete("type");
+      params.delete("period");
+      params.set("view", "events");
+      setView("events");
+    }
     if (date) params.set("date", date);
     else params.delete("date");
     replaceMonitorParams(params);
@@ -1507,12 +1568,13 @@ function useMonitorWorkspace({
     poolOrigin,
     setPoolOrigin,
     view,
-    setView,
+    setView: selectSection,
     overview,
     data,
     day,
     defaultEventsDay,
     selectedEventDate,
+    rosterComplete,
     eventsDay,
     historicalEvents,
     eventType,
@@ -1754,7 +1816,10 @@ export default function IntradayMonitor(
           <p>按采集设置合并去重，每 10 分钟检查关注股票的盘中变化。</p>
         </div>
         <span className="muted">
-          北京时间 {(view === "stocks" ? stockDay : day) || "待读取"}
+          北京时间 {day || "待读取"}
+          {["stocks", "heat", "boards"].includes(view) &&
+            stockDay &&
+            stockDay < day && <> · 回看 {stockDay} · 当前监控名单</>}
         </span>
       </div>
       {view !== "stocks" && overview.error && (
@@ -1768,6 +1833,17 @@ export default function IntradayMonitor(
       )}
       {view !== "stocks" && overview.loading && !data ? (
         <Loading />
+      ) : (view === "boards" || view === "heat") &&
+        (stockDateMismatch || !workspace.rosterComplete || overview.error) ? (
+        !overview.error &&
+        (overview.loading ? (
+          <Loading />
+        ) : (
+          <ErrorBox
+            message="观察日或监控名单未核验完整，暂不汇总。"
+            retry={overview.reload}
+          />
+        ))
       ) : (
         <>
           {view !== "stocks" && !historicalEvents && (
@@ -1813,7 +1889,9 @@ export default function IntradayMonitor(
                       : view === "events" &&
                           (eventType !== "all" || eventOrigin !== "all")
                         ? "当前范围未读提醒（条）"
-                        : "今日未读提醒（条）"
+                        : stockDay && stockDay < day
+                          ? "观察日未读提醒（条）"
+                          : "今日未读提醒（条）"
                   }
                   value={num(
                     view === "events"
@@ -2757,9 +2835,9 @@ export default function IntradayMonitor(
                 stocks={visibleStocks}
                 events={allEvents}
                 topicDate={chartAsOf}
-                tradeDate={day}
+                tradeDate={stockDay}
                 chartAsOf={chartAsOf}
-                closeDate={data?.close_date === day ? day : undefined}
+                closeDate={data?.close_date === stockDay ? stockDay : undefined}
                 eventsLoaded={allEvents.length}
                 eventsTotal={eventScopeMatches ? events.data?.total : undefined}
                 onTopic={openHeatTopic}
@@ -2794,7 +2872,7 @@ export default function IntradayMonitor(
                   <>
                     <p className="intraday-monitor-caption">
                       {closingBoards && boardSnapshot?.published_at
-                        ? `正式收盘 ${day} · 发布 ${monitorTime(Date.parse(boardSnapshot.published_at))} · `
+                        ? `正式收盘 ${stockDay} · 发布 ${monitorTime(Date.parse(boardSnapshot.published_at))} · `
                         : boardSnapshot?.observed_at
                           ? `观察时间 ${monitorTime(Date.parse(boardSnapshot.observed_at))} · ${boardSnapshot.source_label || "盘中观察"} · `
                           : ""}

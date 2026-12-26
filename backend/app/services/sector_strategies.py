@@ -5,6 +5,7 @@ from datetime import date, timedelta
 from hashlib import sha256
 import json
 import os
+import re
 from pathlib import Path
 import sqlite3
 from threading import RLock
@@ -22,7 +23,7 @@ from app.services.sector_read_context import planning_scope
 from app.infrastructure.config import work_dir
 from app.infrastructure.storage import atomic_json, dumps
 from app.services.workspace_common import (current, freeze_inputs, digest, js, obj, insert,
-    one, rows, fail, e8, money, pin, api_lease_owner, start_api_heartbeat, check_api_task, log)
+    one, rows, fail, e8, money, pin, strategy_edit_token, require_current_strategy, api_lease_owner, start_api_heartbeat, check_api_task, log)
 
 MAX_SUMMARIES = 1024
 MAX_SUMMARY_FILE_REFS = 16384
@@ -101,45 +102,69 @@ def _load_summary(scope, plan, *, require_recent_closes=False):
         return None
 
 
+def _summary_inventory(root):
+    """Count only files owned by the sharded derived cache, once per scan."""
+    files = {}
+    if root.is_dir() and not root.is_symlink():
+        with os.scandir(root) as shards:
+            for shard in shards:
+                if not re.fullmatch('[0-9a-f]{2}', shard.name) or not shard.is_dir(follow_symlinks=False):
+                    continue
+                with os.scandir(shard.path) as children:
+                    for item in children:
+                        if (not item.name.startswith(shard.name)
+                                or not re.fullmatch(r'[0-9a-f]{64}(?:\.receipt)?\.json', item.name)
+                                or not item.is_file(follow_symlinks=False)):
+                            continue
+                        info = item.stat(follow_symlinks=False)
+                        files[item.path] = (info.st_size, info.st_mtime_ns)
+    return {'files': files, 'size': sum(v[0] for v in files.values()), 'scanned_at': time.monotonic()}
+
+
 def _prune_summaries(root, changed):
-    """Bound disposable files; never traverse or delete a source-cache path."""
+    """Amortize eviction across many writes without increasing the byte cap."""
     marker = str(root)
     state = _PERSIST_SIZES.get(marker)
-    now = time.monotonic()
-    if state is None or now-state['scanned_at'] > 30:
-        files = {}
-        if root.is_dir() and not root.is_symlink():
-            for shard in root.iterdir():
-                if not shard.is_dir() or shard.is_symlink(): continue
-                for path in shard.iterdir():
-                    if path.is_file() and not path.is_symlink() and path.suffix == '.json':
-                        stat = path.stat(); files[str(path)] = (stat.st_size, stat.st_mtime_ns)
-        state = {'files': files, 'scanned_at': now}
-        _PERSIST_SIZES[marker] = state
-    else:
+    if state is not None and time.monotonic() - state['scanned_at'] <= 30:
         for path in changed:
-            stat = path.stat(); state['files'][str(path)] = (stat.st_size, stat.st_mtime_ns)
+            info = path.stat()
+            old = state['files'].get(str(path))
+            state['size'] += info.st_size - (old[0] if old else 0)
+            state['files'][str(path)] = (info.st_size, info.st_mtime_ns)
+        if state['size'] > MAX_PERSISTED_CACHE_BYTES:
+            # Receipt reads touch mtime. Refresh before choosing victims, also
+            # accounting for writes or removals by another local reader.
+            state = None
+    else:
+        state = None
+    if state is None:
+        state = _PERSIST_SIZES[marker] = _summary_inventory(root)
     _PERSIST_SIZES.move_to_end(marker)
-    while len(_PERSIST_SIZES) > 4: _PERSIST_SIZES.popitem(last=False)
-    files = state['files']; size = sum(item[0] for item in files.values())
-    # Receipt mtime is updated on persistent reads. Sorting refreshes it only
-    # when eviction is necessary, so normal calls do not rescan the directory.
-    if size > MAX_PERSISTED_CACHE_BYTES:
-        groups = {}
-        for relative, info in list(files.items()):
-            path = Path(relative)
-            stem = path.name.removesuffix('.receipt.json').removesuffix('.json')
-            groups.setdefault((str(path.parent), stem), []).append(path)
-        ordered = []
-        for paths in groups.values():
-            existing = [path for path in paths if path.exists() and not path.is_symlink()]
-            if existing: ordered.append((max(path.stat().st_mtime_ns for path in existing), existing))
-        for _, paths in sorted(ordered, key=lambda item: item[0]):
-            if size <= MAX_PERSISTED_CACHE_BYTES: break
-            for path in paths:
-                tracked = files.pop(str(path), None)
-                if tracked: size -= tracked[0]
-                if path.resolve().is_relative_to(root.resolve()) and not path.is_symlink(): path.unlink(missing_ok=True)
+    while len(_PERSIST_SIZES) > 4:
+        _PERSIST_SIZES.popitem(last=False)
+    if state['size'] <= MAX_PERSISTED_CACHE_BYTES:
+        return
+
+    # Leave 1/16 free (32 MiB by default). A full cache used to restat and
+    # sort every file for each of the hundreds of boards in a daily batch.
+    groups = {}
+    for name, (_, stamp) in state['files'].items():
+        stem = name.removesuffix('.json').removesuffix('.receipt')
+        groups[stem] = max(groups.get(stem, stamp), stamp)
+    latest = str(changed[0]).removesuffix('.json')
+    target = MAX_PERSISTED_CACHE_BYTES * 15 // 16
+    for stem in sorted(groups, key=lambda key: (key == latest, groups[key])):
+        if state['size'] <= target or (stem == latest and state['size'] <= MAX_PERSISTED_CACHE_BYTES):
+            break
+        for suffix in ('.receipt.json', '.json'):
+            name = stem + suffix
+            if name not in state['files']:
+                continue
+            path = Path(name)
+            if path.parent.is_symlink() or path.is_symlink() or not path.resolve().is_relative_to(root):
+                continue
+            path.unlink(missing_ok=True)
+            state['size'] -= state['files'].pop(name)[0]
 
 
 def _save_summary(scope, entry):
@@ -209,6 +234,7 @@ def _view(connection, sid):
 
 def _present(strategy,version,latest):
     return {**strategy, 'id': strategy['strategy_id'], 'target_type': 'sector', 'version': version['version'],
+            'edit_token': strategy_edit_token(strategy),
             'period': version['period'], 'sector_kind': version['sector_kind'],
             'definition': obj(version['definition_json'], {}), 'policy': obj(version['policy_json'], {}),
             'evaluator_version': version['evaluator_version'], 'latest_run': latest}
@@ -262,7 +288,9 @@ def create_strategy(payload):
 def update_strategy(sid, payload):
     with connect() as connection:
         connection.execute('BEGIN IMMEDIATE')
-        old = _view(connection, sid); value = _normalized(payload, old)
+        old = _view(connection, sid)
+        require_current_strategy(payload, old)
+        value = _normalized({key: val for key, val in payload.items() if key != 'expected_edit_token'}, old)
         if any(value[key] != old[key] for key in ('period', 'sector_kind', 'definition', 'policy')) or old['evaluator_version'] != _evaluator(value):
             _version(connection, sid, old['version']+1, value)
         connection.execute('UPDATE sector_strategy SET name=?,archived=? WHERE strategy_id=?', (value['name'], int(value['archived']), sid))

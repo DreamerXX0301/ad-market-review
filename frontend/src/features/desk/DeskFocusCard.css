@@ -4,11 +4,6 @@
     grid-template-columns: minmax(0, 1fr);
     align-content: start;
   }
-  .desk-direction .desk-title .ml-signal {
-    display: flex;
-    flex-wrap: wrap;
-    column-gap: 8px;
-  }
   .focus-stock-actions,
   .focus-stock-action {
     display: flex;
@@ -22,6 +17,23 @@
   .focus-stock-actions {
     padding: 0 7px 8px 57px;
     gap: 6px 16px;
+  }
+  .focus-stock-action {
+    flex: 1 1 100%;
+    gap: 4px;
+  }
+  .focus-stock-name {
+    margin-right: 6px;
+    overflow-wrap: anywhere;
+    line-height: 1.5;
+  }
+  .focus-stock-name strong {
+    color: var(--text);
+    font-size: 13px;
+    font-weight: 550;
+  }
+  .focus-stock-risk {
+    color: var(--sun-ink);
   }
   .focus-stock-action time {
     font-variant-numeric: tabular-nums;
@@ -43,6 +55,11 @@
     .focus-stock-actions {
       padding-left: 7px;
       column-gap: 10px;
+    }
+  }
+  @media (pointer: coarse) {
+    .focus-stock-action > button.rp-open.rp-open-compact {
+      min-height: 36px;
     }
   }
 }

@@ -204,8 +204,8 @@ def test_opt_in_workspace_followups_and_validation(isolated,monkeypatch):
     from fastapi import HTTPException
     a.strategies.create_strategy({'name':'测试策略','definition':{'field':'close','op':'>','value':0}},strategy_id='fixture')
     calls=[]
-    monkeypatch.setattr(a.strategies,'run_strategy',lambda sid,payload:calls.append(('selection',payload['request_key'])) or {'run_id':'run-fixture','matched_count':1,'unknown_count':2,'items':[{'instrument_id':'600000.SH','decision':'matched'}]})
-    monkeypatch.setattr(a.tracking,'add_tracking',lambda payload:calls.append(('join',payload)) or {'added_count':1})
+    monkeypatch.setattr(a.strategies,'run_strategy',lambda sid,payload,*,followup:calls.append(('selection',payload['request_key'])) or {'run_id':'run-fixture','matched_count':1,'unknown_count':2,'items':[{'instrument_id':'600000.SH','decision':'matched'}]})
+    monkeypatch.setattr(a.tracking,'add_tracking',lambda payload,*,automatic,transaction_guard:calls.append(('join',payload)) or {'added_count':1})
     monkeypatch.setattr(a.tracking,'review_tracking_after_sync',lambda parent:calls.append(('review',parent)) or {'reviewed':1})
     job=t.create_task('increment',{});t.finish(job['task_id'],'partial')
     assert a.get_settings('fixture')['refresh_after_sync'] is False

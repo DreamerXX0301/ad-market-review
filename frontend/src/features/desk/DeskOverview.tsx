@@ -101,19 +101,30 @@ export default function DeskOverview({
     loadDetails();
     setSheet(key);
   }
-  const archiveId = basis?.review_snapshot_id ?? null;
+  // The navigation receipt can start a parallel request. Render only once
+  // the index reader confirms the same dated close, even after a head switch.
+  const hint =
+    bootstrap?.data_date === date ? bootstrap?.review_snapshot_id : null;
+  const archiveId = basis ? basis.review_snapshot_id : hint;
   const reviewPath = closePath(date, archiveId);
-  const archive = useApi<Review>(reviewPath);
-  const review = archive.error
+  const archive = useApi<Review>(reviewPath ? reviewPath + "&view=desk" : null);
+  const review =
+    archive.error || !basis ? null : boundReview(archive.data, date, archiveId);
+  const detailsPath =
+    panel && panel.key !== "chart" && panel.key !== "coverage" && basis
+      ? reviewPath
+      : null;
+  const complete = useApi<Review>(detailsPath);
+  const fullReview = complete.error
     ? null
-    : boundReview(archive.data, date, archiveId);
+    : boundReview(complete.data, date, archiveId);
   const invalidDesk = !data && !desk.loading && active;
   const error =
     desk.error || (invalidDesk ? "指数身份、日期或报价区间无法核验。" : "");
   const reviewError =
     error ||
     archive.error ||
-    (archive.data && !review && !archive.loading
+    (basis && archive.data && !review && !archive.loading
       ? "收盘主线与所选档位不一致，请刷新。"
       : "");
   const pending =
@@ -409,26 +420,28 @@ export default function DeskOverview({
             </div>
           ) : (
             <div className="modal-body desk-review-detail">
-              {reviewError ? (
+              {error || complete.error || (complete.data && !fullReview) ? (
                 <ErrorBox
-                  message={reviewError}
-                  retry={error ? retry : archive.reload}
+                  message={
+                    error || complete.error || "收盘档号已变化，请刷新。"
+                  }
+                  retry={error ? retry : complete.reload}
                 />
-              ) : pending ? (
+              ) : !basis || complete.loading ? (
                 <Loading />
-              ) : review ? (
+              ) : fullReview ? (
                 <DeskClose
                   close={close}
                   latestDate={bootstrap?.data_date}
                   date={date}
                   snapshotId={archiveId!}
-                  data={review}
+                  data={fullReview}
                   initialChapter={panel.key}
                   initialTheme={panel.theme}
                   onStock={(code) => onStock(code)}
                   onBrowseClose={onStock}
-                  reload={archive.reload}
-                  loading={archive.loading}
+                  reload={complete.reload}
+                  loading={complete.loading}
                 />
               ) : (
                 <p>

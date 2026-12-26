@@ -1,3 +1,4 @@
+import { activityStage } from "../../components/taskActivityPresentation";
 import DeskAuction from "../desk/DeskAuction";
 import { inDesk } from "../desk/navigation";
 import type { StockNavigation } from "../../components/stockNavigation";
@@ -160,6 +161,7 @@ function BackgroundTags({ reasons }: { reasons: unknown }) {
 
 export default function AuctionReview({
   date,
+  reviewDay,
   latestDate,
   prefetchDates,
   onDate,
@@ -168,6 +170,7 @@ export default function AuctionReview({
   chartDate,
 }: {
   date: string;
+  reviewDay?: string;
   latestDate?: string;
   prefetchDates?: string[];
   onDate: (day: string) => void;
@@ -573,8 +576,7 @@ export default function AuctionReview({
             <p>
               {view.task.error_summary ||
                 view.task.message ||
-                view.task.phase ||
-                auctionStates[state]}
+                activityStage(view.task.phase, auctionStates[state])}
             </p>
             <small className="auction-muted">
               {taskId} · 过窗不补造；暂停或取消后不会自动继续。
@@ -624,6 +626,7 @@ export default function AuctionReview({
       <DeskAuction
         key={selected + "|" + (view?.snapshot?.snapshot_id || "")}
         date={selected}
+        reviewDay={reviewDay}
         view={view}
         payload={payload}
         rows={sourceRows}
@@ -658,14 +661,13 @@ export default function AuctionReview({
             {selected && (
               <AIEntry kind="market" asOf={selected} marketStage="auction" />
             )}
-            {view?.today && (
+            {view?.today && selected !== (reviewDay || view.today) && (
               <button
                 className="btn"
-                onClick={() => onDate(view.today)}
-                disabled={selected === view.today}
+                onClick={() => onDate(reviewDay || view.today)}
               >
                 <CalendarDays size={14} />
-                今天
+                {reviewDay && reviewDay < view.today ? "回到最新" : "今天"}
               </button>
             )}
             <button

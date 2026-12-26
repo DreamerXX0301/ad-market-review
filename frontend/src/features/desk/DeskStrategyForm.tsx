@@ -1,3 +1,4 @@
+import { SampleComparison } from "../strategies/StrategySample";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import {
   CircleCheck,
@@ -26,6 +27,14 @@ import {
 } from "../strategies/HotUniverse";
 import TopicSelect from "../strategies/TopicSelect";
 import PolicyScope from "../strategies/PolicyScope";
+import StrategyWriter, {
+  type PendingReview,
+} from "../strategies/StrategyWriter";
+import {
+  DraftPolicyFields,
+  PolicyReadback,
+} from "../strategies/DraftPolicyFields";
+import { draftBase, describeDraftRule } from "../strategies/strategyDraft";
 import LevelPruneFields, {
   levelPrunePayload,
 } from "../tracking/LevelPruneFields";
@@ -38,7 +47,7 @@ import {
 import TradeRulesEditor, { TradeRuleSummary } from "../strategies/TradeRules";
 import { Drawer, Field, Sheet } from "./DeskControls";
 import { Note, Seg } from "./Prototype";
-import { describeRule, periods, ruleGroup, safeStructure } from "./ruleData";
+import { periods, ruleGroup, safeStructure } from "./ruleData";
 import DeskRules from "./DeskRules";
 import type { BuilderContext } from "./DeskStrategy";
 
@@ -326,7 +335,18 @@ function Composer({ model: m, context: c }: Props) {
         level_prune: m.levelPrune,
       }
     : { sector_kind: m.kind };
-  const signature = JSON.stringify([metadata, tree, period, name, limits]);
+  const [side, setSide] = useState<HTMLDivElement | null>(null);
+  const [editRequest, editRule] = useState<{ path: string }>();
+  const [writerDirty, setWriterDirty] = useState(false);
+  const [review, setReview] = useState<PendingReview>();
+  const signature = JSON.stringify([
+    metadata,
+    tree,
+    period,
+    name,
+    limits,
+    draftBase(m).policy,
+  ]);
   const [initial] = useState(signature),
     [last, setLast] = useState(""),
     [raw, expand] = useState(false);
@@ -341,8 +361,8 @@ function Composer({ model: m, context: c }: Props) {
   }, [c.preferForward, stock, m]);
   const dirty = initial !== signature && last !== signature;
   useEffect(() => {
-    c.dirty(dirty);
-  }, [dirty, c.dirty]);
+    c.dirty(dirty || writerDirty);
+  }, [dirty, writerDirty, c.dirty]);
   useEffect(() => {
     c.saving(busy);
   }, [busy, c.saving]);
@@ -354,8 +374,11 @@ function Composer({ model: m, context: c }: Props) {
         period,
         ...metadata,
         definition: stock ? withUniverse(tree, m.universe) : tree,
+        writer_start: false,
+        writer_example: undefined,
+        page_policy_base: m.strategy?.page_policy_base || m.strategy?.policy,
         policy: {
-          ...m.strategy?.policy,
+          ...m.policy,
           duration_sessions: limits,
           ...(stock ? { level_prune: levelPrunePayload(m.levelPrune) } : {}),
         },
@@ -399,6 +422,14 @@ function Composer({ model: m, context: c }: Props) {
   return (
     <div className="builder" inert={busy || undefined}>
       <div className="stack">
+        <StrategyWriter
+          model={m}
+          stale={c.archived || c.stale}
+          editRequest={editRequest}
+          onDraft={setWriterDirty}
+          onReview={setReview}
+          side={side}
+        />
         <section className="card">
           <div className="cardhead">
             <div className="row">
@@ -411,11 +442,13 @@ function Composer({ model: m, context: c }: Props) {
                   ? "本页草稿 V" + m.strategy.page_version
                   : editing
                     ? "策略 V" + m.strategy?.version
-                    : m.strategy
-                      ? "独立草稿"
-                      : dirty || last
-                        ? "新策略"
-                        : "示例草稿"}
+                    : m.strategy?.writer_start
+                      ? "新策略"
+                      : m.strategy
+                        ? "独立草稿"
+                        : dirty || last
+                          ? "新策略"
+                          : "示例草稿"}
               </span>
               <button
                 type="button"
@@ -508,8 +541,12 @@ function Composer({ model: m, context: c }: Props) {
           sector={!stock}
           period={period}
           depth={0}
+          onWrite={
+            !c.stale && !c.archived ? (path) => editRule({ path }) : undefined
+          }
           change={change}
         />
+        <DraftPolicyFields model={m} />
         <div className="spread wrap">
           <span className="sub">
             {last === signature
@@ -545,6 +582,7 @@ function Composer({ model: m, context: c }: Props) {
         </div>
       </div>
       <aside className="card pad stack ui-rule-aside">
+        <div ref={setSide} className="sw-preview-host" />
         <div className="spread wrap">
           <h2>规则预览</h2>
           <span className="tag amber">
@@ -580,7 +618,10 @@ function Composer({ model: m, context: c }: Props) {
                           m.topics.find((t) => t.topic_id === r.value)?.name) ||
                           r.value ||
                           "待选")
-                      : describeRule(r, fields, period, !stock)}
+                      : describeDraftRule(r, fields, {
+                          period,
+                          sector_kind: stock ? undefined : m.kind,
+                        })}
                   </span>
                 </li>
               ))}
@@ -589,10 +630,15 @@ function Composer({ model: m, context: c }: Props) {
             <p className="sub">请添加一条条件或设置范围。</p>
           )}
         </div>
+        <PolicyReadback base={draftBase(m)} fields={fields} />
+        <SampleComparison base={draftBase(m)} fields={fields} />
         {stock && (m.tradeRules.entry || m.tradeRules.exit) && (
           <TradeRuleSummary value={m.tradeRules} compact />
         )}
-        {!!(invalid || m.error) && (
+        {!!(
+          (invalid && !(m.strategy?.writer_start && !rows.length && !dirty)) ||
+          m.error
+        ) && (
           <div role="alert">
             <Note warm>{invalid || m.error}</Note>
           </div>
@@ -620,21 +666,36 @@ function Composer({ model: m, context: c }: Props) {
             />
           </div>
         )}
+        {review && (
+          <p className="sub center">
+            请先应用或放弃建议，再保存编辑器中的规则。
+          </p>
+        )}
         <div className="strategy-save">
-          <button
-            className="btn gold wide"
-            type="button"
-            disabled={!!invalid || busy || c.archived}
-            onClick={() => void m.save()}
-          >
-            <Save size={16} />
-            {busy ? "保存中…" : editing ? "保存策略新版本" : "保存策略"}
-          </button>
+          {review ? (
+            <button
+              className="btn gold wide"
+              type="button"
+              onClick={review.show}
+            >
+              返回确认建议
+            </button>
+          ) : (
+            <button
+              className="btn gold wide"
+              type="button"
+              disabled={!!invalid || busy || c.archived || c.stale}
+              onClick={() => void m.save()}
+            >
+              <Save size={16} />
+              {busy ? "保存中…" : editing ? "保存对原策略的修改" : "保存策略"}
+            </button>
+          )}
           <button
             type="button"
             className="btn"
             onClick={() => savePage()}
-            disabled={!!invalid}
+            disabled={!!invalid || !!review}
           >
             保存本页草稿
           </button>
@@ -643,7 +704,7 @@ function Composer({ model: m, context: c }: Props) {
           <button
             type="button"
             className="btn wide"
-            disabled={!!invalid}
+            disabled={!!invalid || !!review}
             onClick={() => savePage(true)}
           >
             <Copy size={16} />
@@ -658,7 +719,7 @@ function Composer({ model: m, context: c }: Props) {
         )}
         {editing && !c.archived && m.strategy?.page_version && (
           <p className="sub center">
-            保存策略会为「{m.strategy.name}」新增版本。
+            当前草稿基于「{m.strategy.name}」。保存后将更新原策略。
           </p>
         )}
         <p className="sub center">本页草稿刷新后清空 · 保存策略后可手动运行</p>

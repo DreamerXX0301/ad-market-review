@@ -31,7 +31,12 @@ def bootstrap(*, scope='full', include_source_config=True):
     market=get_market(); status=market.status()
     quotes=(market.index_quotes() if hasattr(market,'index_quotes') else market.indices()) if status.get('ready') else []
     sources = list_sources(include_supplement=False)['items'] if include_source_config else []
-    return {'app_name':APP_NAME,'version':APP_VERSION,'instance_label':os.environ.get('SHIXU_INSTANCE_LABEL','')[:120],'data_date':business_date(),'market_snapshot_id':status.get('snapshot_id'),'market_dates':market.calendar(),'data_summary':summary(market, include_storage=scope == 'full'),'indices':quotes,'sources':sources}
+    day = business_date()
+    locator = {}
+    if day and scope == 'navigation':
+        from .market_desk import _close_id
+        locator = {'review_snapshot_id': _close_id(day)}
+    return {**locator, 'app_name':APP_NAME,'version':APP_VERSION,'instance_label':os.environ.get('SHIXU_INSTANCE_LABEL','')[:120],'data_date':day,'market_snapshot_id':status.get('snapshot_id'),'market_dates':market.calendar(),'data_summary':summary(market, include_storage=scope == 'full'),'indices':quotes,'sources':sources}
 
 
 def storage_status(expected_snapshot=None):

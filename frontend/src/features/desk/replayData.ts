@@ -1,4 +1,7 @@
-import { intradayChartSelection } from "../../components/intradayChartNavigation";
+import {
+  intradayChartSelection,
+  sameDayReviewClose,
+} from "../../components/intradayChartNavigation";
 import {
   provisionalNoonBar,
   type NoonChartPreview,
@@ -81,6 +84,20 @@ export function replaySelection(
       ...(available_at && { available_at }),
     },
   };
+}
+
+/** A review may cite an earlier observation. Only the selected, published
+ * close for the same day can add a separate formal chart to the evidence. */
+export function reviewCloseSelection(
+  origin: ReplayAnchor,
+  selected: ReplayAnchor | undefined,
+  id: string,
+  dates: string[],
+) {
+  const close = sameDayReviewClose(origin, selected);
+  return close && replaySelection(origin, id, dates)
+    ? replaySelection(close, id, dates)
+    : null;
 }
 
 export function replayFrames(origin: ReplayAnchor, timeline: Row | null) {

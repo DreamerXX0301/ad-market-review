@@ -1,0 +1,554 @@
+/* The disclosure list is independent of the vendor's observed intervals. */
+:root .abnormal-monitor {
+  --sub: var(--surface2);
+  --line: var(--border);
+  --thin: var(--border-soft);
+  --dim: var(--muted);
+  --ink: var(--text);
+  --type: var(--text);
+  --accentInk: var(--amber);
+  --soft: color-mix(in srgb, var(--amber) 12%, var(--surface));
+  --up: var(--red);
+  --dn: var(--green);
+  --upBg: color-mix(in srgb, var(--up) 11%, var(--surface));
+  --dnBg: color-mix(in srgb, var(--dn) 11%, var(--surface));
+  --pop: var(--text);
+  --onpop: var(--surface);
+  --inset: 16px;
+  --r: 10px;
+}
+:root[data-theme="light"] .abnormal-monitor {
+  --up: color-mix(in srgb, var(--red) 88%, var(--ink));
+  --dn: color-mix(in srgb, var(--green) 88%, var(--ink));
+}
+:root :is(.ui-abnormal, .abnormal-monitor) .ab-review {
+  container: ab-review / inline-size;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--r);
+  min-width: 0;
+  padding: 15px var(--inset) 12px;
+  color: var(--type);
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.5;
+  display: grid;
+  gap: 10px;
+}
+:root .abnormal-monitor .ab-review {
+  margin-block: 12px;
+}
+:root :is(.ui-abnormal, .abnormal-monitor) .ab-review h3 {
+  font-size: 15px;
+  color: var(--ink);
+  margin: 0;
+}
+:root :is(.ui-abnormal, .abnormal-monitor) .ab-review p {
+  margin: 5px 0 0;
+  line-height: 1.6;
+}
+.ab-head,
+.ab-line,
+.ab-collect,
+.ab-filters,
+.ab-markers,
+.ab-direction {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 12px;
+}
+.ab-collect {
+  margin-left: auto;
+  justify-content: flex-end;
+  max-width: 62%;
+}
+.ab-verified {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 12px;
+  color: var(--dim);
+}
+.ab-verified::before {
+  content: "";
+  width: 9px;
+  height: 5px;
+  border: solid var(--blue);
+  border-width: 0 0 2px 2px;
+  transform: translateY(-1px) rotate(-45deg);
+}
+.ab-head .ab-collect .ab-warning {
+  flex: 0 1 auto;
+  min-width: 0;
+}
+:root
+  :is(.ui-abnormal, .abnormal-monitor)
+  :is(.ab-direction, .ab-markers, .ab-collect)
+  button,
+:root :is(.ui-abnormal, .abnormal-monitor) .ab-review button {
+  background: none;
+  border: 0;
+  display: inline-flex;
+  align-items: baseline;
+  cursor: pointer;
+  font-size: 13px;
+  padding: 0;
+  color: inherit;
+  gap: 5px;
+}
+:root :is(.ui-abnormal, .abnormal-monitor) .ab-collect button.ab-action {
+  background: var(--pop);
+  border-radius: 7px;
+  color: var(--onpop);
+  font-weight: 600;
+  padding: 7px 13px;
+}
+:root :is(.ui-abnormal, .abnormal-monitor) .ab-collect button:disabled {
+  cursor: default;
+  opacity: 0.72;
+}
+.ab-filters {
+  padding: 0 var(--inset) 12px;
+  gap: 10px 18px;
+}
+.abnormal-monitor .ab-filters {
+  padding: 0 0 12px;
+}
+.ab-direction,
+.ab-markers {
+  gap: 4px;
+}
+:root
+  :is(.ui-abnormal, .abnormal-monitor)
+  :is(.ab-direction, .ab-markers)
+  button {
+  padding: 5px 10px;
+  font-weight: 500;
+  border-radius: 6px;
+  color: var(--dim);
+  line-height: 1.4;
+  background: var(--sub);
+}
+.ab-direction button b {
+  font-variant-numeric: tabular-nums;
+}
+.ab-direction [data-direction="up"] b {
+  color: var(--up);
+}
+.ab-direction [data-direction="down"] b {
+  color: var(--dn);
+}
+.ab-direction
+  button[aria-pressed="true"]:is(
+    [data-direction="up"],
+    [data-direction="down"]
+  ) {
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, currentColor 32%, transparent);
+}
+:root
+  :is(.ui-abnormal, .abnormal-monitor)
+  :is(.ab-direction, .ab-markers)
+  button:hover {
+  color: var(--ink);
+  box-shadow: inset 0 0 0 1px var(--line);
+}
+:root
+  :is(.ui-abnormal, .abnormal-monitor)
+  :is(.ab-direction, .ab-markers)
+  button[aria-pressed="true"] {
+  background: var(--pop);
+  color: var(--onpop);
+}
+:root
+  :is(.ui-abnormal, .abnormal-monitor)
+  .ab-direction
+  button[aria-pressed="true"][data-direction="up"],
+.ab-rule[data-direction="up"] {
+  background: var(--upBg);
+  color: var(--up);
+}
+:root
+  :is(.ui-abnormal, .abnormal-monitor)
+  .ab-direction
+  button[aria-pressed="true"][data-direction="down"],
+.ab-rule[data-direction="down"] {
+  background: var(--dnBg);
+  color: var(--dn);
+}
+.ab-rule,
+.ab-supplier > span {
+  display: inline-flex;
+  align-items: center;
+  width: fit-content;
+  padding: 3px 7px;
+  border-radius: 5px;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.5;
+  white-space: nowrap;
+}
+.ab-rule[data-direction="unknown"],
+.ab-supplier > span {
+  color: var(--accentInk);
+  background: var(--soft);
+}
+.ab-supplier {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  white-space: nowrap;
+}
+.ab-trigger {
+  display: inline-flex;
+  align-items: flex-start;
+  flex-direction: column;
+  gap: 4px;
+  padding-block: 4px;
+}
+:root :is(.ui-abnormal, .abnormal-monitor) :is(.ab-review, .ab-trigger) small,
+:root :is(.ui-abnormal, .abnormal-monitor) .ab-muted {
+  font-size: 12px;
+  font-weight: 400;
+  color: var(--dim);
+  line-height: 1.45;
+}
+:root :is(.ui-abnormal, .abnormal-monitor) .ab-review .ab-warning {
+  color: var(--accentInk);
+  font-size: 12px;
+}
+.ab-events,
+.ab-measures {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 12px 16px;
+}
+.ab-event {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 5px;
+  border-inline-start: 2px solid var(--line);
+  padding-left: 12px;
+  min-width: 0;
+}
+:root :is(.ui-abnormal, .abnormal-monitor) .ab-event .ab-rule {
+  white-space: normal;
+}
+:root :is(.ui-abnormal, .abnormal-monitor) .ab-review button.ab-stock {
+  color: var(--ink);
+  font-size: 14px;
+  font-weight: 620;
+}
+:root :is(.ui-abnormal, .abnormal-monitor) .ab-review button.ab-trigger-day {
+  color: var(--blue);
+  font: inherit;
+  text-decoration: underline dotted;
+  text-underline-offset: 3px;
+}
+:root
+  :is(.ui-abnormal, .abnormal-monitor)
+  .ab-review
+  :is(button.ab-stock, button.ab-trigger-day, button.ab-more):hover {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.ab-window {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 3px 7px;
+  font-size: 12px;
+  color: var(--type);
+}
+.ab-event[data-state="ended"] .ab-window {
+  color: var(--dim);
+}
+.ab-window b {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--dim);
+  font-weight: 550;
+  white-space: nowrap;
+}
+.ab-window b::before {
+  content: "";
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+}
+.ab-window[data-state="ended"] b::before {
+  background: none;
+  box-shadow: inset 0 0 0 1px currentColor;
+}
+.ab-window[data-state="active"] b {
+  color: var(--blue);
+}
+.ab-window[data-state="pending"] b {
+  color: var(--accent-secondary);
+}
+.ab-window[data-state="last_day"] b {
+  color: var(--accentInk);
+  font-weight: 650;
+}
+.ab-measure {
+  border-top: 1px solid var(--thin);
+  padding-top: 10px;
+}
+.ab-measures {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  margin: 9px 0 7px;
+  align-items: start;
+}
+.ab-reference {
+  container: ab-ref / inline-size;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  background: var(--sub);
+  padding: 12px 16px 10px;
+  border: 1px solid var(--thin);
+  border-radius: 10px;
+}
+.ab-ref-head,
+.ab-deviation {
+  justify-content: space-between;
+}
+:root :is(.ui-abnormal, .abnormal-monitor) .ab-ref-head button.ab-stock {
+  font-size: 15px;
+}
+:is(.ab-review, .ab-trigger) [data-tone="up"] {
+  color: var(--up);
+}
+:is(.ab-review, .ab-trigger) [data-tone="down"] {
+  color: var(--dn);
+}
+.ab-deviation {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px 12px;
+  margin-top: 5px;
+  color: var(--type);
+  font-size: 12px;
+}
+.ab-deviation strong {
+  font-size: 20px;
+  margin-left: 3px;
+  font-weight: 650;
+  letter-spacing: -0.02em;
+}
+.ab-remaining strong {
+  color: var(--accentInk);
+  font-size: 17px;
+}
+.ab-scale {
+  height: 4px;
+  background: var(--line);
+  border-radius: 4px;
+  margin: 5px 0 10px;
+}
+.ab-scale span {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: var(--upMark, var(--up));
+}
+.ab-quotes {
+  display: flex;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px 12px;
+  margin: 0;
+  padding-bottom: 8px;
+}
+.ab-quotes > div {
+  display: flex;
+  align-items: baseline;
+  gap: 2px 6px;
+}
+.ab-quotes dt {
+  color: var(--dim);
+  font-size: 12px;
+}
+.ab-quotes dd {
+  margin: 0;
+  font-weight: 550;
+  color: var(--ink);
+}
+.ab-quotes dd span {
+  font-size: 12px;
+}
+.ab-reference .ab-result {
+  white-space: nowrap;
+}
+.ab-reference details {
+  border-top: 1px solid var(--line);
+  padding-top: 8px;
+}
+.ab-review .ab-reference summary {
+  width: 100%;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 5px 12px;
+  list-style: none;
+}
+.ab-reference summary::-webkit-details-marker {
+  display: none;
+}
+.ab-expand {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  color: var(--blue);
+}
+.ab-expand::before {
+  content: "";
+  width: 6px;
+  height: 6px;
+  border: solid currentColor;
+  border-width: 0 1.5px 1.5px 0;
+  transform: rotate(-45deg);
+}
+.ab-reference details[open] .ab-expand::before {
+  transform: translateY(-2px) rotate(45deg);
+}
+.ab-reference summary:hover .ab-expand {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+@container ab-ref (width < 500px) {
+  .ab-quotes > div {
+    flex-direction: column;
+  }
+}
+@container ab-ref (width < 380px) {
+  .ab-deviation > span {
+    display: flex;
+    flex-direction: column;
+  }
+  .ab-remaining {
+    align-items: end;
+  }
+  .ab-deviation strong {
+    margin-left: 0;
+    line-height: 1.5;
+    font-size: 17px;
+  }
+  .ab-quotes {
+    gap: 5px 7px;
+  }
+  .ab-quotes dd span {
+    display: block;
+  }
+}
+@container ab-ref (width < 290px) {
+  .ab-quotes > div:last-child {
+    width: 100%;
+    flex-direction: row;
+  }
+}
+.ab-review details {
+  color: var(--dim);
+  font-size: 12px;
+}
+.ab-review summary {
+  cursor: pointer;
+  width: fit-content;
+  max-width: 100%;
+}
+:root
+  :is(.ui-abnormal, .abnormal-monitor)
+  .ab-review
+  :is(button, summary, a):focus-visible {
+  outline: 2px solid var(--blue);
+  outline-offset: 2px;
+  border-radius: 4px;
+}
+.ab-review summary:hover {
+  color: var(--ink);
+}
+.ab-help {
+  border-top: 1px solid var(--thin);
+  padding-top: 9px;
+}
+@container ab-review (width < 850px) {
+  .ab-events {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .ab-measures {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .ab-collect {
+    margin-left: 0;
+    max-width: 100%;
+    justify-content: flex-start;
+  }
+}
+@container ab-review (width < 465px) {
+  .ab-events {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .ab-event {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: center;
+    padding-left: 7px;
+  }
+  .ab-event > small,
+  .ab-event > .ab-window {
+    grid-column: 1/-1;
+  }
+  .ab-reference {
+    padding-inline: 11px;
+  }
+  .ab-event button.ab-stock {
+    flex-wrap: wrap;
+    justify-content: flex-start;
+  }
+  :root :is(.ui-abnormal, .abnormal-monitor) .ab-event .ab-rule {
+    max-width: 148px;
+  }
+}
+@media (max-width: 600px) {
+  :root
+    :is(.ui-abnormal, .abnormal-monitor)
+    :is(.ab-direction, .ab-markers)
+    button {
+    padding: 6px;
+    font-size: 12px;
+    min-height: 31px;
+  }
+}
+
+:root :is(.ui-abnormal, .abnormal-monitor) a.ab-source {
+  color: var(--blue);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  text-decoration-color: color-mix(in srgb, currentColor 40%, transparent);
+}
+:root :is(.ui-abnormal, .abnormal-monitor) a.ab-source:hover {
+  color: var(--ink);
+}
+.ab-dates {
+  padding: 10px var(--inset);
+  color: var(--dim);
+  font-size: 13px;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.ab-dates strong {
+  font-size: 14px;
+  color: var(--ink);
+}
+:root
+  :is(.ui-abnormal, .abnormal-monitor)
+  .ab-review
+  .ab-event
+  button.ab-stock {
+  justify-content: flex-start;
+}

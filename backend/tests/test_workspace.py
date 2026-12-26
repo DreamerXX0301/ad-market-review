@@ -252,6 +252,32 @@ def test_policy_replay_uses_old_effective_duration(ws):
     event=next(e for e in detail['events'] if e['event_type']=='expire')
     assert event['evidence']['policy_version']==1
 
+def test_tracking_confirmation_requires_the_displayed_day_and_keeps_the_saved_receipt(ws):
+    market, client = ws
+    strategy = make_strategy(client)
+    _, row = add_one(client, strategy)
+    path = '/api/v1/tracking-rounds'
+    current = lambda: client.get(path + '/' + row['round_id']).json()
+    day = current()['valuation_date']
+    assert current()['review_pending_reason'] == 'no_record' and current()['last_review_date'] is None
+    payload = {'strategy_id': strategy['strategy_id'], 'expected_business_date': day, 'request_key': 'pinned'}
+    receipt = client.post(path + '/review', json=payload).json()
+    assert receipt['business_date'] == day
+    assert current()['last_review_date'] == day and not current()['review_pending_reason']
+    advance(market, 71)
+    for v in ('full', 'summary', 'browse'):
+        item = client.get(path + '?view=' + v).json()['items'][0]
+        assert item['review_pending_reason'] == 'date_behind' and item['last_review_date'] == day
+    assert client.post(path + '/review', json=payload).json() == receipt
+    assert client.post(path + '/review', json={**payload, 'expected_business_date':market.days[71]}).status_code == 409
+    for value, code in [(day,409), ('bad',422), (False,422)]:
+        r = client.post(path + '/review', json={**payload, 'expected_business_date':value, 'request_key':'pinned-2'})
+        assert r.status_code == code
+    with core.connect() as c:
+        assert not c.execute("SELECT 1 FROM job WHERE request_key='pinned-2'").fetchone()
+    assert current()['last_review_date'] == day
+
+
 def test_review_request_idempotency_saved_result(ws):
     m,c=ws;s=make_strategy(c);run,t=add_one(c,s);advance(m,71)
     first=c.post('/api/v1/tracking-rounds/review',json={'request_key':'same-review'}).json()

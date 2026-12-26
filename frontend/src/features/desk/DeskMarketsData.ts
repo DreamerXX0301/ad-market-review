@@ -21,6 +21,7 @@ export async function completeMarketRows(
     "monitor_observed_date",
     "monitor_fetched_at",
     "quote_as_of",
+    "review_revision",
   ];
   const memberSnapshot = first.membership_coverage?.source_snapshot_id;
   const memberDate = first.membership_coverage?.source_snapshot_day;

@@ -1,5 +1,5 @@
 import { providerModelChoices } from "./aiState";
-import type { AIProvider } from "./aiTypes";
+import type { AIModel, AIProvider } from "./aiTypes";
 
 export default function AIModelPicker({
   provider,
@@ -13,6 +13,14 @@ export default function AIModelPicker({
   const choices = providerModelChoices(provider);
   const fixed = provider.provider_id === "openai";
   const listed = choices.some((choice) => choice.id === value);
+  const selected =
+    fixed && listed
+      ? provider.models?.find(
+          (item): item is AIModel =>
+            typeof item !== "string" && item.id === value,
+        )
+      : undefined;
+  const rates = selected?.standard_text_usd_per_million;
   return (
     <>
       <label>
@@ -36,6 +44,16 @@ export default function AIModelPicker({
           {!fixed && <option value="custom">填写其他模型 ID</option>}
         </select>
       </label>
+      {fixed && rates?.input && rates.output && (
+        <p className="muted">
+          每百万文本 token 输入 ${rates.input}，输出 ${rates.output}。
+          {selected?.native_search === true
+            ? "支持应用内联网搜索。"
+            : selected?.native_search === false
+              ? "应用内联网搜索未接通。"
+              : null}
+        </p>
+      )}
       {fixed ? (
         <p className="muted">
           {listed

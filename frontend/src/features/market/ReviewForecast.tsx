@@ -7,6 +7,7 @@ import {
   TriangleAlert,
 } from "lucide-react";
 import AIEntry from "../ai/AIEntry";
+import { closeOrigin } from "../ai/aiNavigation";
 import "./ReviewForecast.css";
 
 type ForecastCase = {
@@ -222,9 +223,11 @@ function Guide() {
       <ol>
         <li>当天正式收盘榜留档后，从盘面总览打开「AI 完整复盘」。</li>
         <li>
-          在新对话首次发送前勾选「预测并记录下一交易日的主线延续概率」，再手动发送。
+          在新对话写好首问，勾选正式收盘榜和匿名汇总两项授权，再手动发送。两项都勾选才会申请预测并记录下一交易日的主线延续概率。
         </li>
-        <li>下一交易日收盘后，回到这里核对同一轮主线是否延续。</li>
+        <li>
+          在回答回执确认「已登记」后，下一交易日收盘再切至核验日，查看同一轮主线是否延续。
+        </li>
       </ol>
       <p>同一服务、同一模型以当日首次有效判断为准。历史回放不补录。</p>
     </section>
@@ -267,13 +270,18 @@ export default function ReviewForecast({
   const verified = mismatch ? null : response;
   const models = verified?.models ?? [];
   const scored = models.some((model) => model.scored > 0);
+  const pending = models.reduce((sum, model) => sum + model.pending, 0);
   const reason = mismatch
     ? "复核日期与所选收盘不一致，请重新读取。"
     : data?.reason;
   return (
     <div className="review-forecast">
       {!scored ? (
-        <div className="review-forecast-intro">
+        <div
+          className={
+            models.length ? "review-forecast-wait" : "review-forecast-intro"
+          }
+        >
           <section className="review-panel-card review-forecast-empty">
             <div className="review-forecast-row">
               <ListChecks size={18} aria-hidden />
@@ -283,7 +291,16 @@ export default function ReviewForecast({
               )}
             </div>
             <div role="status">
-              <h4>暂无可评价的 AI 预测</h4>
+              <h4>
+                {pending > 0
+                  ? `${pending} 条 AI 判断待核`
+                  : models.length
+                    ? "已有预测，暂无可计分的判断"
+                    : "暂无可评价的 AI 预测"}
+              </h4>
+              {pending > 0 && (
+                <p>请在下一交易日正式收盘后，切换到核验日查看结果。</p>
+              )}
               {verified?.state !== "empty" && reason && (
                 <p className="review-forecast-alert">{reason}</p>
               )}
@@ -291,12 +308,17 @@ export default function ReviewForecast({
             <Scope report={verified} />
             {verified && (
               <div className="review-forecast-action">
-                <AIEntry kind="market" asOf={date} marketScope="full_review" />
+                <AIEntry
+                  kind="market"
+                  asOf={date}
+                  marketScope="full_review"
+                  origin={closeOrigin("forecast", date)}
+                />
                 <small>仅打开预填问题，历史日期只供回看。</small>
               </div>
             )}
           </section>
-          <Guide />
+          {!models.length && <Guide />}
         </div>
       ) : (
         <>
@@ -330,7 +352,7 @@ export default function ReviewForecast({
           </p>
         </details>
       )}
-      {scored && (
+      {models.length > 0 && (
         <details>
           <summary>查看预测留存步骤</summary>
           <Guide />

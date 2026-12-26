@@ -1,3 +1,5 @@
+import TaskTimeline from "./TaskTimeline";
+import { SectorBatchNote } from "./SectorBatchNote";
 import { hosted } from "../../lib/deployment";
 import { inDesk } from "../desk/navigation";
 import DeskData from "../desk/DeskDataCenter";
@@ -59,6 +61,7 @@ import {
 } from "./dataPresentation";
 import "./DataCenter.css";
 import AutomaticReviewSettings from "./AutomaticReviewSettings";
+import { StockPreparation } from "./StockPreparation";
 import IntradayPageNavigation from "../market/IntradayPageNavigation";
 import { intradayReadingProps } from "../market/intradayReadingNavigation";
 import type { AutomaticPlan } from "./automaticReviewPresentation";
@@ -339,36 +342,12 @@ function TaskProgress({
         </div>
       )}
       {logs.length > 0 && (
-        <details
-          className="data-task-log-details"
-          open={activeStatuses.includes(task.status)}
-        >
-          <summary>
-            <ChevronRight size={13} />
-            阶段日志{" "}
-            <span>
-              最近 {Math.min(logs.length, 100)} 条 / 共{" "}
-              {task.log_count ?? logs.length} 条
-            </span>
-          </summary>
-          <div className="task-logs">
-            {logs.slice(-100).map((log: any, i: number) => (
-              <div key={log.seq || i}>
-                <time>
-                  {dateTime(log.time || log.created_at || log.recorded_at)}
-                </time>
-                <span className="log-stage">
-                  {log.stage ? "[" + log.stage + "]" : ""}
-                </span>
-                <span>
-                  {typeof log === "string"
-                    ? log
-                    : log.message || log.content || textValue(log)}
-                </span>
-              </div>
-            ))}
-          </div>
-        </details>
+        <TaskTimeline
+          key={task.job_id}
+          active={activeStatuses.includes(task.status)}
+          logs={logs}
+          total={task.log_count}
+        />
       )}
       {(task.error || task.error_summary) && (
         <ErrorBox message={textValue(task.error || task.error_summary)} />
@@ -630,7 +609,7 @@ export function useDataCenter({
     if (submission.current.active) return;
     const scope = JSON.stringify([mode, storageSnapshot, data?.business_date]);
     const key =
-      mode !== "increment" && submission.current.scope === scope
+      (mode !== "increment" || !hosted) && submission.current.scope === scope
         ? submission.current.key || requestKey()
         : requestKey();
     submission.current = { active: true, scope, key };
@@ -639,7 +618,8 @@ export function useDataCenter({
     let incrementSession: ReturnType<typeof beginIncrementSession> | null =
       null;
     try {
-      if (mode === "increment") incrementSession = beginIncrementSession(key);
+      if (mode === "increment" && hosted)
+        incrementSession = beginIncrementSession(key);
       const initialWindow = initializationWindowView(
         data?.initialization_window,
       );
@@ -662,6 +642,9 @@ export function useDataCenter({
               })
             : await post("/sync/tasks", {
                 mode,
+                ...(mode === "increment" && !hosted
+                  ? { interaction: "background-v1" }
+                  : {}),
                 ...(mode === "initialise"
                   ? { window: initialWindow.window }
                   : {}),
@@ -678,7 +661,11 @@ export function useDataCenter({
       setFollowChain(true);
       history.reload();
       result.reload();
-      toast("同步任务已创建，可查看实际阶段与批次进度");
+      toast(
+        mode === "increment" && !hosted
+          ? "盘后更新已在后台开始，可继续看盘"
+          : "同步任务已创建，可查看实际阶段与批次进度",
+      );
       return r.task_id || r.job_id;
     } catch (e: any) {
       setError(e.message);
@@ -1201,6 +1188,7 @@ export default function DataCenter(props: Parameters<typeof useDataCenter>[0]) {
                 ? "历史已留存，之后随盘后增量追加尾部，不重复整库下载。"
                 : "首次独立补齐，不重新初始化主行情。"}
             </p>
+            <SectorBatchNote report={data?.sector_charts} />
             <div className="data-sector-counts" aria-live="polite">
               <span>
                 已接受{" "}
@@ -1276,6 +1264,14 @@ export default function DataCenter(props: Parameters<typeof useDataCenter>[0]) {
           </div>
         </section>
       </div>
+      {!hosted && (
+        <StockPreparation
+          selectJob={(id) => {
+            setSelectedId(id);
+            setFollowChain(false);
+          }}
+        />
+      )}
       <div className="data-supplement-summary">
         <span>
           <i className="data-summary-dot" />

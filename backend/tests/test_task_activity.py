@@ -77,7 +77,8 @@ def test_activity_revisions_follow_saved_snapshots_for_exact_days(isolated):
     assert initial['today'] == today
     assert set(initial['dates']) == {today, historical}
     assert initial['dates'][historical] == dict(auction=None, intraday=None, noon=None, news=None,
-                                               node_topics=None, prior_node_topics=None)
+                                               node_topics=None, prior_node_topics=None, close_frame=None,
+                                               close_notices=None, supplier_list=None)
 
     stamp = core.now_ms()
     for slot in ('0935', '0945'):

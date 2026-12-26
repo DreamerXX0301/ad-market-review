@@ -12,6 +12,7 @@ import stat
 
 from app.core import connect, dumps, now_ms, raw_dir
 from app.services.selection_candidate_storage import reference_scan_rows
+from app.services.retention_references import ReferenceAudit, protection_snapshot
 from app.services.supplement_access import supplement_access
 
 LEGACY_VERSION = 'noon-retention-28d-v1'
@@ -151,7 +152,7 @@ def _anchor(connection, job_id, result, policy):
     return target, None
 
 
-def _protected(connection, snapshots):
+def _protected(connection, snapshots, audit=None):
     if not snapshots:
         return set(), None
     if connection.execute("SELECT 1 FROM retention_pin WHERE owner_kind='backup' LIMIT 1").fetchone():
@@ -181,6 +182,9 @@ def _protected(connection, snapshots):
             if owned:
                 targets.setdefault(source['path'], set()).add(row['snapshot_id'])
     pattern = _reference_pattern(targets)
+    # The prefilter is exact only for the standard namespace. Custom and
+    # legacy identifiers still take the general-purpose matcher.
+    standard = all('noon' in identifier for identifier in targets)
     for (table,) in connection.execute("SELECT name FROM sqlite_master WHERE type='table' ORDER BY name"):
         if table.startswith('sqlite_') or table in _INTERNAL:
             continue
@@ -191,6 +195,8 @@ def _protected(connection, snapshots):
             continue
         where = " WHERE status IN ('queued','running','paused')" if table == 'job' else ''
         for values in reference_scan_rows(connection, table, columns, where=where):
+            if audit is not None:
+                audit.observe('午评')
             if table == 'market_noon_snapshot':
                 values = _provenance_only_fragment(values, columns)
             owner = values[columns.index('snapshot_id')] if table in ('market_noon_snapshot', 'market_noon_note') else None
@@ -203,7 +209,7 @@ def _protected(connection, snapshots):
                     protected.update(targets)
                     protected.update(row['snapshot_id'] for row in snapshots)
                     continue
-                if pattern is not None:
+                if pattern is not None and (not standard or 'noon' in value):
                     for match in pattern.findall(value):
                         protected.update(targets[match] - {owner})
     return protected, None
@@ -234,20 +240,8 @@ def _provenance_only_fragment(values, columns):
         return values
 
 
-def _protection_snapshot(connection, snapshots):
-    """同一SQLite读快照内核验全部引用；外部提交变化则保守暂停本轮。"""
-    before = connection.execute('PRAGMA data_version').fetchone()[0]
-    connection.execute('BEGIN')
-    try:
-        protected, reason = _protected(connection, snapshots)
-        connection.commit()
-    except BaseException:
-        connection.rollback()
-        raise
-    after = connection.execute('PRAGMA data_version').fetchone()[0]
-    if before != after:
-        raise ValueError('午评业务引用核验期间有外部写入，留待下一次增量重验')
-    return protected, reason, after
+def _protection_snapshot(connection, snapshots, audit=None):
+    return protection_snapshot(connection, snapshots, _protected, '午评', audit)
 
 
 def _read_manifest(job_id):
@@ -340,7 +334,9 @@ def _emit(job_id, report):
         with connect() as connection:
             connection.execute('BEGIN IMMEDIATE')
             append_event(connection, job_id, 'noon_retention',
-                         '午评到期清理已完成' if report['status'] == 'completed' else '午评到期清理保留待处理项；盘后行情不受影响',
+                         '午评到期清理已完成' if report['status'] == 'completed' else
+                         (report.get('reason') if report.get('reference_check', {}).get('reason_code')
+                          else '午评到期清理保留待处理项，已发布行情不受影响'),
                          'warning' if report['status'] in ('warning', 'partial') else 'info', report)
     except Exception:
         pass
@@ -361,7 +357,7 @@ def _save_receipt(connection, snapshot, job_id, anchor, cutoff, status, manifest
     connection.commit()
 
 
-def _collect(job_id, result, policy):
+def _collect(job_id, result, policy, audit=None):
     report = {'version': policy, 'status': 'skipped', 'purged_snapshots': 0, 'protected_snapshots': 0,
               'purged_failed_captures': 0, 'removed_files': 0, 'removed_bytes': 0, 'warnings': []}
     with supplement_access(exclusive=True), connect() as ledger:
@@ -381,7 +377,7 @@ def _collect(job_id, result, policy):
             _CHECK_SEQUENCE_SQL + ',s.trade_date LIMIT ?', (cutoff, MAX_SNAPSHOTS))]
         snapshots += _orphan_candidates(ledger, cutoff, report, job_id=job_id, anchor=anchor,
                                         check_sequence=check_sequence)
-        protected, reason, guard_version = _protection_snapshot(ledger, snapshots)
+        protected, reason, guard_version = _protection_snapshot(ledger, snapshots, audit)
         if reason:
             report.update(reason=reason, protected_snapshots=len(snapshots))
             return report
@@ -444,7 +440,7 @@ def _collect(job_id, result, policy):
                     current_anchor, stopped = _anchor(ledger, job_id, result, policy)
                     version = ledger.execute('PRAGMA data_version').fetchone()[0]
                     if version != guard_version:
-                        protected, backup, guard_version = _protection_snapshot(ledger, snapshots)
+                        protected, backup, guard_version = _protection_snapshot(ledger, snapshots, audit)
                         if backup:
                             raise ValueError('午评删除边界的业务引用无法稳定核验')
                     if stopped or current_anchor != anchor or identifier in protected:
@@ -460,7 +456,7 @@ def _collect(job_id, result, policy):
                 # reservation. API mutations remain excluded by the EX lease.
                 version = ledger.execute('PRAGMA data_version').fetchone()[0]
                 if version != guard_version:
-                    protected, backup, guard_version = _protection_snapshot(ledger, snapshots)
+                    protected, backup, guard_version = _protection_snapshot(ledger, snapshots, audit)
                     if backup or identifier in protected:
                         raise ValueError('午评正文清理前出现业务引用')
                 ledger.execute('BEGIN IMMEDIATE')
@@ -505,10 +501,14 @@ def after_increment(job, result=None):
     if job.get('kind') != 'increment' or not isinstance(policy, str) or policy not in SUPPORTED_POLICIES:
         return {'version': VERSION, 'status': 'skipped', 'reason': '任务未冻结午评清理策略'}
     identifier = job.get('job_id') or job.get('task_id')
+    audit = ReferenceAudit()
     try:
-        report = _collect(identifier, result, policy)
+        report = _collect(identifier, result, policy, audit)
     except Exception as error:
         report = {'version': policy, 'status': 'warning', 'reason': '午评清理未完成：' + type(error).__name__,
                   'purged_snapshots': 0, 'removed_files': 0, 'removed_bytes': 0}
+    report['reference_check'] = audit.report()
+    if audit.reason_code:
+        report['reason'] = audit.message('午评')
     _emit(identifier, report)
     return report

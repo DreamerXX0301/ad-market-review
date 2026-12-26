@@ -3128,3 +3128,35 @@ label:not(.checkbox-label) {
     margin-right: 15px;
   }
 }
+
+/* Compact single-stock trend shortcut. The plot is loaded only on click. */
+button.stock-trend-open,
+.studio .studio-ohlc button.stock-trend-open,
+.desk-stock-entry button.stock-trend-open {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  min-height: 24px;
+  padding: 2px 6px;
+  border-radius: 5px;
+  font: inherit;
+  font-size: 11px;
+  line-height: 1.2;
+  font-weight: 550;
+  white-space: nowrap;
+  cursor: pointer;
+  color: var(--desk-sky, var(--link, #4878e2));
+  border: 1px solid color-mix(in srgb, currentColor 20%, transparent);
+  background: color-mix(in srgb, currentColor 6%, transparent);
+}
+button.stock-trend-open:hover {
+  background: color-mix(in srgb, currentColor 14%, transparent);
+}
+.stock-trend-name {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 6px;
+  min-width: 0;
+}

@@ -11,6 +11,7 @@ import {
   ChevronRight,
   Database,
   FlaskConical,
+  Flame,
   Layers3,
   Menu,
   MessageSquare,
@@ -33,12 +34,20 @@ import type { Row } from "../lib/api";
 import InstrumentSearch from "./InstrumentSearch";
 import MarketDatePicker from "./MarketDatePicker";
 import MarketDateNotice from "./MarketDateNotice";
+import PostCloseStatus from "./PostCloseStatus";
 import ActiveTaskBanner from "./ActiveTaskBanner";
 import AuthorContact from "./AuthorContact";
+import BackgroundMusic from "../features/music/BackgroundMusic";
 import { hosted } from "../lib/deployment";
 import "./Brand.css";
 import "./AppShell.css";
 import LineAlertNotice from "../features/watchlist/LineAlertNotice";
+import {
+  sectorTabs,
+  rotationTab,
+  SectorScope,
+  useMarketNavigation,
+} from "../features/core-observation/pulse/SectorNavigation";
 export const navigation = [
   {
     label: "盘面研究",
@@ -58,6 +67,9 @@ export const navigation = [
       { id: "ladder", name: "涨停梯队", icon: Boxes },
       { id: "dragon-tiger", name: "龙虎榜", icon: ArrowLeftRight },
       { id: "gainers", name: "30日涨幅榜", icon: TrendingUp },
+      ...(hosted
+        ? []
+        : [{ id: "stock-popularity", name: "个股热榜", icon: Flame }]),
       { id: "abnormal", name: "异动与监管", icon: ShieldAlert },
     ],
   },
@@ -96,6 +108,7 @@ export type AppShellProps = {
   onDate: (date: string) => void;
   onResetDate: () => void;
   today: string;
+  reviewDay?: string;
   dateFixed: boolean;
   datePublished: boolean;
   dates: string[];
@@ -132,6 +145,12 @@ export default function AppShell(props: AppShellProps) {
     children,
   } = props;
 
+  const { page, scope, navigate } = useMarketNavigation(
+    route,
+    date,
+    dateFixed,
+    onNavigate,
+  );
   const mainRef = useRef<HTMLElement>(null);
   const sidebar = useRef<HTMLElement>(null);
   const menuButton = useRef<HTMLButtonElement>(null);
@@ -149,13 +168,13 @@ export default function AppShell(props: AppShellProps) {
   }, []);
   useLayoutEffect(() => {
     const main = mainRef.current;
-    const [left, top, mainLeft, mainTop] = routeScroll.current.get(route) ?? [
+    const [left, top, mainLeft, mainTop] = routeScroll.current.get(page) ?? [
       0, 0, 0, 0,
     ];
     window.scrollTo({ left, top, behavior: "instant" });
     main?.scrollTo({ left: mainLeft, top: mainTop, behavior: "instant" });
     function rememberScroll() {
-      routeScroll.current.set(route, [
+      routeScroll.current.set(page, [
         window.scrollX,
         window.scrollY,
         main?.scrollLeft ?? 0,
@@ -168,7 +187,7 @@ export default function AppShell(props: AppShellProps) {
       window.removeEventListener("scroll", rememberScroll);
       main?.removeEventListener("scroll", rememberScroll);
     };
-  }, [route]);
+  }, [page]);
   const [mobileOpen, setMobileOpen] = useState(false),
     [mobileSearchOpen, setMobileSearchOpen] = useState(false);
   useLayoutEffect(() => {
@@ -202,11 +221,15 @@ export default function AppShell(props: AppShellProps) {
   }
   if (inDesk())
     return (
-      <DeskShell
-        {...props}
-        mainRef={mainRef}
-        entries={navigation.flatMap((group) => group.items)}
-      />
+      <SectorScope.Provider value={scope}>
+        <DeskShell
+          {...props}
+          selectedPage={page}
+          onNavigate={navigate}
+          mainRef={mainRef}
+          entries={navigation.flatMap((group) => group.items)}
+        />
+      </SectorScope.Provider>
     );
   const isMarket = marketRoutes.has(route);
   const workspace = isMarket
@@ -219,7 +242,10 @@ export default function AppShell(props: AppShellProps) {
   const currentNavigation = navigation
     .flatMap((group) => group.items)
     .find((item) => item.id === route);
-  const PageIcon = currentNavigation?.icon || BarChart3;
+  const PageIcon =
+    page === "rotation"
+      ? rotationTab.icon
+      : currentNavigation?.icon || BarChart3;
   const displayedDataDate =
     dataDate || (dataLoading ? "读取中…" : dataError ? "读取失败" : "未初始化");
   return (
@@ -314,23 +340,27 @@ export default function AppShell(props: AppShellProps) {
               }
             >
               <div className="nav-group-title">{group.label}</div>
-              {group.items.map((item) => (
-                <button
-                  className={route === item.id ? "nav-item active" : "nav-item"}
-                  key={item.id}
-                  aria-current={route === item.id ? "page" : undefined}
-                  onClick={() => {
-                    onNavigate(item.id);
-                    setMobileOpen(false);
-                  }}
-                >
-                  <item.icon size={16} />
-                  <span>{item.name}</span>
-                  {item.id === "backtest" && (
-                    <span className="nav-new">研究</span>
-                  )}
-                </button>
-              ))}
+              {sectorTabs(group.items, (item) => item.id, rotationTab).map(
+                (item) => (
+                  <button
+                    className={
+                      page === item.id ? "nav-item active" : "nav-item"
+                    }
+                    key={item.id}
+                    aria-current={page === item.id ? "page" : undefined}
+                    onClick={() => {
+                      navigate(item.id);
+                      setMobileOpen(false);
+                    }}
+                  >
+                    <item.icon size={16} />
+                    <span>{item.name}</span>
+                    {item.id === "backtest" && (
+                      <span className="nav-new">研究</span>
+                    )}
+                  </button>
+                ),
+              )}
             </div>
           ))}
         </nav>
@@ -376,7 +406,11 @@ export default function AppShell(props: AppShellProps) {
                     ? "数据管理"
                     : "自定义研究"}
               </div>
-              <h1>{routeTitles[route] || "盘面总览"}</h1>
+              <h1>
+                {page === "rotation"
+                  ? rotationTab.name
+                  : routeTitles[route] || "盘面总览"}
+              </h1>
             </div>
           </div>
           <div className="topbar-controls">
@@ -407,6 +441,7 @@ export default function AppShell(props: AppShellProps) {
                 dates={dates}
                 onChange={onDate}
                 onLatest={onResetDate}
+                scope={route === "stock-popularity" ? "popularity" : "market"}
                 fixed={dateFixed}
               />
             ) : route === "ai" ? (
@@ -432,6 +467,7 @@ export default function AppShell(props: AppShellProps) {
               today={today}
               onNavigate={onNavigate}
             />
+            <BackgroundMusic route={route} />
             <AuthorContact iconClass="icon-btn author-contact-trigger" />
           </div>
         </header>
@@ -476,19 +512,30 @@ export default function AppShell(props: AppShellProps) {
           </div>
         )}
         <div className="page-container">
+          <PostCloseStatus
+            date={dateFixed ? date : undefined}
+            onLatest={onResetDate}
+            onTask={(id) => {
+              location.hash = "#data?task=" + encodeURIComponent(id);
+            }}
+          />
           <ActiveTaskBanner onNavigate={onNavigate} />
-          {isMarket && route !== "intraday" && route !== "news-events" && (
-            <MarketDateNotice
-              date={date}
-              today={today}
-              latest={dataDate || ""}
-              intraday={route === "noon" || route === "auction"}
-              fixed={dateFixed}
-              published={datePublished}
-              onReset={onResetDate}
-            />
-          )}
-          {children}
+          {isMarket &&
+            route !== "intraday" &&
+            route !== "news-events" &&
+            route !== "stock-popularity" && (
+              <MarketDateNotice
+                date={date}
+                today={today}
+                reviewDay={props.reviewDay}
+                latest={dataDate || ""}
+                intraday={route === "noon" || route === "auction"}
+                fixed={dateFixed}
+                published={datePublished}
+                onReset={onResetDate}
+              />
+            )}
+          <SectorScope.Provider value={scope}>{children}</SectorScope.Provider>
           {route !== "ai" && (
             <footer className="workspace-footer dreamer-footer">
               <span>

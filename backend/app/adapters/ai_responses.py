@@ -18,10 +18,26 @@ class ProviderError(Exception):
         super().__init__(reason_code)
 
 
+def limit_reason(error):
+    # A 429 can be a billing limit even when only error.type identifies it.
+    # Only classify documented fields, never expose or match the provider message.
+    if not isinstance(error, dict):
+        return None
+    signals = (error.get('code'), error.get('type'))
+    if any(value in ('insufficient_quota', 'organization_spend_limit_exceeded',
+                     'project_spend_limit_exceeded', 'api_key_spend_limit_exceeded',
+                     'organization_usage_limit_exceeded') for value in signals):
+        return 'quota_exhausted'
+    if any(value in ('rate_limit_exceeded', 'rate_limit_error', 'slow_down') for value in signals):
+        return 'rate_limited'
+    return None
+
+
 def error_code(status, body):
-    code = (body.get('error') or {}).get('code') if isinstance(body, dict) and isinstance(body.get('error'), dict) else None
     if status == 401: return 'authentication_failed'
-    if status == 402 or code == 'insufficient_quota': return 'quota_exhausted'
+    if status == 402: return 'quota_exhausted'
+    reason = limit_reason(body.get('error')) if isinstance(body, dict) else None
+    if reason: return reason
     if status == 429: return 'rate_limited'
     if status == 404: return 'model_unavailable'
     if status in (400, 422): return 'unsupported_parameters'
@@ -88,7 +104,8 @@ async def _call(request, api_key, cancel):
                           and isinstance(item.get('id'), str) and len(item['id']) <= 100]
             body = await _read(client, 'POST', '/responses' if request['provider_id'] == 'deepseek' else '/v1/responses', json=payload_for(request))
             usage = usage_of(body)
-            if body.get('status') != 'completed': raise ProviderError('incomplete_response', usage=usage)
+            if body.get('status') != 'completed':
+                raise ProviderError(limit_reason(body.get('error')) or 'incomplete_response', usage=usage)
             if request.get('allow_web'):
                 for item in body.get('output', []):
                     if isinstance(item, dict):

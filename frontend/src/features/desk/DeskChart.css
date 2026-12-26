@@ -1065,3 +1065,26 @@
     height: 66px;
   }
 }
+
+.desk-chart-hint {
+  position: fixed;
+  z-index: 10010;
+  display: grid;
+  gap: 3px;
+  max-width: min(248px, calc(100vw - 16px));
+  padding: 8px 11px;
+  color: var(--subtle);
+  background: var(--surface2);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  box-shadow: var(--shadow);
+  pointer-events: none;
+  font-size: 12px;
+  text-align: left;
+  line-height: 1.55;
+}
+.desk-chart-hint b {
+  color: var(--text);
+  font-size: 13px;
+  font-weight: 600;
+}

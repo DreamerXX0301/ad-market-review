@@ -52,13 +52,17 @@ def market_distribution(rows, day):
     coverage = count/total*100 if total else None
     average = mean(values) if values else None
     middle = median(values) if values else None
-    up = sum(value > 0 for value in values)/count*100 if count else None
+    up_count = sum(value > 0 for value in values)
+    down_count = sum(value < 0 for value in values)
+    up = up_count/count*100 if count else None
     state = 'insufficient' if not count or coverage < 80 else 'profit' if middle > 0 and up >= 60 else 'loss' if middle < 0 and up <= 40 else 'mixed'
     names = {'insufficient': '可比样本不足', 'profit': '样本普遍上涨', 'loss': '样本普遍回落', 'mixed': '涨跌分化'}
     reason = None if values else '缺少当日有成交、前收可比且公司行动来源可核验的报价'
     return {'label': '市场赚钱效应', 'state': state, 'state_label': names[state],
             'scope': '沪深京已留存可比A股价格样本，非投资者账户盈亏',
             'sample_count': count, 'observed_count': total, 'unknown_count': unknown, 'coverage_pct': coverage,
+            'up_count': up_count if count else None, 'down_count': down_count if count else None,
+            'flat_count': count - up_count - down_count if count else None,
             'metrics': [metric('equal_weight_return_pct', '样本等权涨幅', average, '%', '有效个股当日收盘涨幅之和 ÷ 有效样本数；每只股票同权', reason),
                         metric('median_return_pct', '涨幅中位数', middle, '%', '有效个股当日收盘涨幅排序后的中位数', reason),
                         metric('up_ratio_pct', '上涨占比', up, '%', '收盘涨幅>0的有效样本数 ÷ 全部有效样本数 ×100', reason),

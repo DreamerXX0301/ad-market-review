@@ -32,6 +32,10 @@ import type { SectorMemberStockCallback } from "./SectorMembersDialog";
 import SectorPolicyEditor from "./SectorPolicyEditor";
 import { sectorKindLabel } from "./sectorPresentation";
 import TrackingTabs from "../tracking/TrackingTabs";
+import {
+  passesRoundFilters,
+  type RoundFilters,
+} from "../tracking/roundFilters";
 import { trackingProgressSortValue } from "../tracking/trackingFilterLogic";
 import "./SectorWorkspace.css";
 
@@ -47,6 +51,7 @@ function useSectorTracking({
   const [strategyId, setStrategyId] = useState(initialStrategyId || ""),
     [tab, setTab] = useState("tracking"),
     [triggered, setTriggered] = useState(false),
+    [roundFilters, setRoundFilters] = useState<RoundFilters>({}),
     [kind, setKind] = useState("all"),
     [query, setQuery] = useState(""),
     [members, setMembers] = useState<Row | null>(null),
@@ -65,7 +70,8 @@ function useSectorTracking({
   const eventPages = useTrackingEventsQuery(strategyId, "sector");
   const params = new URLSearchParams({
     status: tab === "ended" ? "ended" : tab === "alerts" ? "all" : "tracking",
-    triggered_only: String(tab === "tracking" && triggered),
+    // The desk review summary needs all active rounds, including unreviewed ones.
+    triggered_only: String(!inDesk() && tab === "tracking" && triggered),
   });
   if (strategyId) params.set("strategy_id", strategyId);
   if (inDesk()) params.set("compact", "true");
@@ -104,11 +110,19 @@ function useSectorTracking({
       : rounds
   ).filter(
     (row) =>
+      (tab !== "tracking" ||
+        !inDesk() ||
+        ((!triggered || row.alerts?.length > 0) &&
+          passesRoundFilters(row, roundFilters))) &&
       (kind === "all" || row.sector_kind === kind) &&
       matches(row.name, row.topic_code, row.strategy_name),
   );
   const hasFilters = Boolean(
-    strategyId || kind !== "all" || query || (tab === "tracking" && triggered),
+    strategyId ||
+    kind !== "all" ||
+    query ||
+    (tab === "tracking" &&
+      (triggered || roundFilters.change || roundFilters.pending)),
   );
   const toast = useToast();
   function chartDay(row: Row) {
@@ -127,19 +141,34 @@ function useSectorTracking({
     events.reload();
     strategies.reload();
   }
+  const reviewing = useRef(false);
   async function review() {
+    if (reviewing.current || busy) return;
+    if (
+      !date ||
+      result.loading ||
+      result.error ||
+      date !== result.data?.business_date
+    ) {
+      setError("请先刷新跟踪列表，确认当前行情日。");
+      return;
+    }
+    reviewing.current = true;
     setBusy("review");
     setError("");
     try {
-      const data = await post("/sector-tracking-rounds/review", {
+      const data = await post<Row>("/sector-tracking-rounds/review", {
+        expected_business_date: date,
         request_key: requestKey(),
         ...(strategyId ? { strategy_id: strategyId } : {}),
       });
-      toast(data.message || "板块跟踪已复核");
+      toast(data.message || "板块核对完成 · " + data.business_date);
       refresh();
+      return data;
     } catch (e: any) {
       setError(e.message);
     } finally {
+      reviewing.current = false;
       setBusy("");
     }
   }
@@ -181,6 +210,8 @@ function useSectorTracking({
     setTab,
     triggered,
     setTriggered,
+    roundFilters,
+    setRoundFilters,
     kind,
     setKind,
     query,

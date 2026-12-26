@@ -88,6 +88,7 @@ export function provisionalNoonBar(
     noon_provisional: true,
     intraday_provisional: Boolean(preview.slot_label),
     snapshot_id: preview.snapshot_id,
+    snapshot_clock: noonCollectionTime(preview),
     raw_close: latest_price,
     pattern_events: Array.isArray(quote.pattern_events)
       ? quote.pattern_events.map((event) => ({

@@ -188,6 +188,35 @@ def add_stock(payload):
     return update_pool(payload['revision'], add)
 
 
+def collect_stocks(payload):
+    """Only explicit user selections enter the current pool. Never replace a prior membership."""
+    _require_revision(payload, ('instrument_ids', 'group_id', 'new_group'))
+    symbols = payload['instrument_ids']
+    group_id, new_group = payload['group_id'], payload['new_group']
+    if (not isinstance(symbols, list) or not 1 <= len(symbols) <= CAPACITY
+            or any(not isinstance(x, str) or not STOCK_CODE.fullmatch(x) for x in symbols)
+            or len(set(symbols)) != len(symbols)):
+        raise HTTPException(422, '请选择有效且不重复的股票')
+    if ((group_id is not None and not isinstance(group_id, str))
+            or (new_group is not None and not isinstance(new_group, str))
+            or (group_id is not None and new_group is not None)):
+        raise HTTPException(422, '请选择已有分组或新建分组')
+    # Resolve identities from the local catalog before taking the SQLite writer lock.
+    names = {symbol: _stock_name(symbol) for symbol in symbols}
+
+    def collect(items, groups):
+        target = _new_group(new_group, groups)['id'] if new_group is not None else group_id
+        membership = _group_ids([target] if target is not None else [], groups)
+        existing = {item['instrument_id']: item for item in items}
+        for symbol, name in names.items():
+            if symbol not in existing:
+                items.append({'instrument_id': symbol, 'name': name, 'group_ids': membership.copy()})
+            elif target and target not in existing[symbol]['group_ids']:
+                existing[symbol]['group_ids'].append(target)
+
+    return update_pool(payload['revision'], collect)
+
+
 def update_stock(symbol, revision, group_ids=None, *, delete=False):
     def mutate(items, groups):
         item = next((item for item in items if item['instrument_id'] == symbol), None)

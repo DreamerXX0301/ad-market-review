@@ -5,19 +5,41 @@ import {
   refreshTaskActivity,
   setTaskActivityReviewDate,
 } from "./components/taskActivity";
-import { memo, useCallback, useEffect, useMemo, useState } from "react";
+import {
+  drawerListLocation,
+  readDrawerReturn,
+  restoreAIScroll,
+  withoutReturnParams,
+} from "./features/ai/aiNavigation";
+import {
+  memo,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import type { ReactNode } from "react";
 import { createPortal } from "react-dom";
-import { ApiPageActivity, useApi } from "./lib/api";
+import { ApiPageActivity, prepareDeskHome, useApi } from "./lib/api";
 import type { Row } from "./lib/api";
 import { lazyView } from "./components/LazyView";
+import MarketToolHost from "./features/core-observation/MarketToolHost";
+import { ChartBridge } from "./features/core-observation/pulse/ChartBridge";
+import {
+  legacyTool,
+  manualDateLink,
+  toolDateLink,
+} from "./features/core-observation/pulse/routes";
 import AppShell, { marketRoutes, routeTitles } from "./components/AppShell";
 import { migrateMonitorUrl } from "./features/monitor/monitorRoute";
+import { monitorEventFilter } from "./features/monitor/monitorTypes";
 const IntradayMonitor = lazyView(
   () => import("./features/monitor/IntradayMonitor"),
 );
 const CoreObservation = lazyView(
-  () => import("./features/core-observation/ManualCoreObservation"),
+  () => import("./features/core-observation/CoreWorkbench"),
 );
 import {
   coreStockSelection,
@@ -25,6 +47,7 @@ import {
   coreWorkspaceDate,
 } from "./features/core-observation/coreObservationNavigation";
 import { isCalendarDate } from "./components/marketDate";
+import { plainReviewStage } from "./features/market/reviewNavigation";
 import { manualPoolPath } from "./features/core-observation/coreManualApi";
 import type { ManualPool } from "./features/core-observation/coreManualApi";
 import { ChartMarketDatesContext } from "./components/MarketDatePicker";
@@ -34,8 +57,10 @@ import {
 } from "./components/intradayChartNavigation";
 import {
   completedReviewDate,
+  defaultReviewDate,
   isIntradayReview,
   marketViewDate,
+  newsCalendarDates,
   linkedLadderView,
   linkedMarketDate,
   marketPageLink,
@@ -54,6 +79,7 @@ const StockDrawer = lazyView(() =>
 );
 import type { ChartEventBaseline, StockDrawerView } from "./components/Charts";
 import {
+  createStockNavigation,
   stockSelectionForOpen,
   stepStockSelection,
   selectStockNavigationItem,
@@ -71,6 +97,9 @@ const MarketOverview = lazyView(() =>
 );
 const MarketPage = lazyView(() =>
   import("./features/market/Market").then((m) => ({ default: m.MarketPage })),
+);
+const StockPopularity = lazyView(
+  () => import("./features/market/popularity/StockPopularity"),
 );
 const DeskDragon = lazyView(() => import("./features/desk/DeskDragon"));
 const DragonTiger = lazyView(() => import("./features/market/DragonTiger"));
@@ -134,7 +163,47 @@ type StockDetailSelection = StockSelection & {
   replayPoint?: IntradayReplayPoint;
   eventBaseline?: ChartEventBaseline;
   initialView?: StockDrawerView;
+  withoutOriginalList?: boolean;
 };
+
+// The date manually selected on the chart is a starting point, not the
+// monitoring replay boundary. Rebuild the latter even after a page reload.
+function monitorReturnSelection(
+  id: string,
+  observed: string,
+  published: string[],
+  latest: string,
+  cached?: StockDetailSelection,
+): StockDetailSelection | null {
+  const nav = cached?.navigation;
+  const through = published
+    .filter(
+      (day) =>
+        day <= observed &&
+        day <= latest &&
+        (!nav?.maxChartDate || day <= nav.maxChartDate),
+    )
+    .at(-1);
+  if (!through) return null;
+  if (nav && cached) {
+    const asOf = nav.asOf && nav.asOf <= through ? nav.asOf : through;
+    if (nav.maxChartDate === through && cached.asOf === asOf) return cached;
+    return {
+      ...cached,
+      asOf,
+      navigation: { ...nav, asOf, maxChartDate: through },
+    };
+  }
+  const single = createStockNavigation([{ instrument_id: id }], {
+    source: "market",
+    scopeKey: `monitor:return:${observed}:${id}`,
+    label: "盘中监控 · 原提醒标的",
+    observationDate: observed,
+    asOf: through,
+    maxChartDate: through,
+  });
+  return { ...stockSelectionForOpen(id, single), withoutOriginalList: true };
+}
 
 type ResearchEntry = ResearchOrigin & {
   visit: number;
@@ -244,32 +313,135 @@ export default function App() {
   const coreToday = coreServerDay(coreClock.data?.today, null);
   const coreWorkspace = coreWorkspaceDate(coreDate, coreClock);
   const reviewDates = route === "auction" ? auctionDates : noonDates;
-  const [knownToday, setKnownToday] = useState("");
-  const responseToday =
-    typeof reviewDates.data?.today === "string" &&
-    isCalendarDate(reviewDates.data.today)
-      ? reviewDates.data.today
-      : "";
-  const today = responseToday > knownToday ? responseToday : knownToday;
+  const responseToday = reviewDates.data?.today;
+  const session = reviewDates.data?.today_session;
+  const retainedDate = reviewDates.data?.latest_review_date;
+  const directoryClock = useMemo(
+    () =>
+      typeof responseToday === "string" && isCalendarDate(responseToday)
+        ? {
+            today: responseToday,
+            today_session: session,
+            latest_review_date: retainedDate,
+          }
+        : null,
+    [responseToday, session, retainedDate],
+  );
+  const [knownClock, setKnownClock] = useState(directoryClock);
+  // A shared Beijing clock survives a route change while the other directory loads.
+  const clock =
+    directoryClock && directoryClock.today >= (knownClock?.today || "")
+      ? directoryClock
+      : knownClock;
+  const today = clock?.today || "";
   useEffect(() => {
-    if (responseToday)
-      setKnownToday((previous) =>
-        responseToday > previous ? responseToday : previous,
-      );
-    if (responseToday)
-      setDateChoice((choice) =>
-        choice?.mode === "result" && choice.date === responseToday
-          ? null
-          : choice,
-      );
-  }, [responseToday]);
+    if (!today) return;
+    setKnownClock(clock);
+    setDateChoice((choice) =>
+      choice?.mode === "result" && choice.date === today ? null : choice,
+    );
+  }, [today, clock]);
   const dates = useMemo(
     () => [...(bootstrap.data?.market_dates || [])].sort(),
     [bootstrap.data?.market_dates],
   );
+  useEffect(() => {
+    if (hosted || !bootstrap.loading || bootstrap.data) return;
+    if (route === "market" || route === "indices")
+      void MarketOverview.preload();
+    else if (
+      ["sectors", "emotion", "ladder", "gainers", "abnormal"].includes(route)
+    )
+      void MarketPage.preload();
+  }, [route, bootstrap.loading, bootstrap.data]);
   const latestDate = bootstrap.data?.data_date || dates.at(-1) || "";
-  const date = marketViewDate(route, dateChoice, latestDate, today);
+  const reviewDay = defaultReviewDate(latestDate, today, clock);
+  const stageLink =
+    dateChoice?.mode === "manual" && dateChoice.date > latestDate
+      ? plainReviewStage(route, location.hash, dateChoice.date)
+      : null;
+  const correctStage =
+    !!stageLink &&
+    dateChoice?.date === today &&
+    !!reviewDay &&
+    reviewDay < today &&
+    !!latestDate;
+  const waitForCalendar =
+    !!stageLink && !today && !reviewDates.error && !reviewDates.data;
+  const date =
+    waitForCalendar || correctStage
+      ? ""
+      : marketViewDate(route, dateChoice, latestDate, today, reviewDay);
+  // Normalize before mounting the page, so a slot link and its first read agree on the day.
+  const correctedSlot = stageLink?.slot;
+  useLayoutEffect(() => {
+    if (!correctStage) return;
+    const hash = correctedSlot
+      ? marketPageLink(route, reviewDay) + "&slot=" + correctedSlot
+      : marketPageLink(route);
+    window.history.replaceState(window.history.state, "", hash);
+    setDateChoice(correctedSlot ? { date: reviewDay, mode: "manual" } : null);
+  }, [correctStage, correctedSlot, route, reviewDay]);
   const marketSnapshotId = bootstrap.data?.market_snapshot_id;
+  const homeVisited = visited.includes("market");
+  const closeArchive = bootstrap.data?.review_snapshot_id ?? null;
+  useEffect(() => {
+    if (
+      hosted ||
+      !inDesk() ||
+      !visible ||
+      incrementBlocked ||
+      homeVisited ||
+      !latestDate ||
+      !marketSnapshotId ||
+      latestDate !== bootstrap.data?.data_date
+    )
+      return;
+    const controller = new AbortController();
+    // A date or slot switch has priority over speculative home reads.
+    const interactive = ["core-observation", "intraday", "sectors"].includes(
+      route,
+    );
+    let timer: number;
+    // A native selector may commit well after it opened, or without a pointer.
+    const events = ["pointerdown", "keydown", "change", "hashchange"];
+    const postpone = () => {
+      window.clearTimeout(timer);
+      timer = window.setTimeout(prepare, interactive ? 2500 : 650);
+    };
+    const detach = () => {
+      for (const event of events) window.removeEventListener(event, postpone);
+    };
+    function prepare() {
+      detach();
+      void prepareDeskHome(
+        latestDate,
+        marketSnapshotId,
+        closeArchive,
+        controller.signal,
+      ).catch(() => {
+        /* Home remains available through its ordinary readers. */
+      });
+    }
+    if (interactive) {
+      for (const event of events) window.addEventListener(event, postpone);
+    }
+    postpone();
+    return () => {
+      detach();
+      window.clearTimeout(timer);
+      controller.abort();
+    };
+  }, [
+    route,
+    visible,
+    incrementBlocked,
+    homeVisited,
+    latestDate,
+    marketSnapshotId,
+    closeArchive,
+    bootstrap.data?.data_date,
+  ]);
   const marketPrefetch = useMemo(() => {
     if (
       !today ||
@@ -286,17 +458,19 @@ export default function App() {
       route,
       date,
       (target) => {
+        // The desk loads the full overview only when its details are opened.
+        if (target === "market" && inDesk()) return "";
         if (
           date !== latestDate &&
           !isIntradayReview(target) &&
           target !== "news-events"
         )
           return "";
-        return marketViewDate(target, dateChoice, latestDate, today);
+        return marketViewDate(target, dateChoice, latestDate, today, reviewDay);
       },
     );
     return { date, sourcePath, currentPaths, marketSnapshotId };
-  }, [route, date, dateChoice, latestDate, today, marketSnapshotId]);
+  }, [route, date, dateChoice, latestDate, today, reviewDay, marketSnapshotId]);
   const noonPublishedClose = noonCloseChartDate(dates, date, date);
   const noonSectorDay = sector?.topic.noon_snapshot_date ?? "";
   const noonSectorPublishedClose = noonCloseChartDate(
@@ -309,19 +483,21 @@ export default function App() {
     if (!isCalendarDate(day)) return;
     setDateChoice({ date: day, mode: "manual" });
     if (linkedMarketDate(location.hash, marketRoutes) === day) return;
-    const hash = marketPageLink(
-      currentRoute(),
-      day,
-      linkedLadderView(location.hash),
+    const hash = toolDateLink(
+      marketPageLink(currentRoute(), day, linkedLadderView(location.hash)),
+      location.hash,
     );
     if (hash !== location.hash) location.hash = hash;
   }, []);
   const resetDate = useCallback(() => {
     setDateChoice(null);
-    const hash = marketPageLink(
-      currentRoute(),
-      undefined,
-      linkedLadderView(location.hash),
+    const hash = toolDateLink(
+      marketPageLink(
+        currentRoute(),
+        undefined,
+        linkedLadderView(location.hash),
+      ),
+      location.hash,
     );
     if (hash !== location.hash) location.hash = hash;
   }, []);
@@ -337,11 +513,18 @@ export default function App() {
     if (marketRoutes.has(route)) setTaskActivityReviewDate(date);
   }, [route, date]);
   // The calendar's current day can advance before a new snapshot is saved.
+  const calendarInactive = useRef(false);
   useEffect(() => {
-    if (!visible || !marketRoutes.has(route)) return;
+    if (!visible || !marketRoutes.has(route)) {
+      calendarInactive.current = true;
+      return;
+    }
+    if (calendarInactive.current && (reviewDates.data || reviewDates.error))
+      reviewDates.reload();
+    calendarInactive.current = false;
     const timer = window.setInterval(reviewDates.reload, 60000);
     return () => window.clearInterval(timer);
-  }, [visible, route, reviewDates.reload]);
+  }, [visible, route, reviewDates.reload, reviewDates.data, reviewDates.error]);
   const notify = useCallback(
     (message: string, kind = "success") => setToast({ message, kind }),
     [],
@@ -373,6 +556,9 @@ export default function App() {
   useEffect(() => {
     const f = () => {
       window.dispatchEvent(new Event("workbench-before-route"));
+      // Convert old saved links before a retained core view can consume a different day.
+      const redirected = legacyTool(location.hash);
+      if (redirected) history.replaceState(history.state, "", redirected);
       const next = currentRoute();
       if (next === "core-observation") {
         const coreDay = new URLSearchParams(location.hash.split("?")[1]).get(
@@ -394,9 +580,129 @@ export default function App() {
       setRoute(next);
       setVisited((v) => (v.includes(next) ? v : [...v, next]));
     };
-    window.addEventListener("hashchange", f);
-    return () => window.removeEventListener("hashchange", f);
+    window.addEventListener("hashchange", f, true);
+    return () => window.removeEventListener("hashchange", f, true);
   }, []);
+  // Keep the browsing order in memory only. A reload can still restore a
+  // dated profile, but must never reconstruct a group from unrelated symbols.
+  // The calendar of the source list can be newer than the latest published
+  // close. Stepping the chart must not silently change that list's date.
+  const stockSourceDate =
+    route === "core-observation"
+      ? coreWorkspace.date
+      : marketRoutes.has(route)
+        ? date
+        : stock?.navigation?.observationDate ||
+          (route === "monitor"
+            ? new URLSearchParams(location.hash.split("?")[1]).get("date") ||
+              undefined
+            : undefined);
+  const aiPositions = useRef(
+    new Map<
+      string,
+      {
+        selection: StockDetailSelection;
+        list?: string;
+      }
+    >(),
+  );
+  useEffect(() => {
+    if (!stock || route === "ai") return;
+    const key = [route, stock.id, stockSourceDate || ""].join("|");
+    const entries = aiPositions.current;
+    entries.delete(key);
+    if (!stock.navigation || stock.withoutOriginalList) return;
+    entries.set(key, {
+      selection: stock,
+      list: drawerListLocation(
+        location.hash,
+        route,
+        stock.id,
+        stockSourceDate,
+        monitorEventFilter,
+      ),
+    });
+    if (entries.size > 12) entries.delete(entries.keys().next().value!);
+  }, [stock, route, stockSourceDate]);
+  // Restore the list hash before the returning page reads filters in its
+  // passive effect. A regular menu visit still follows that page's defaults.
+  useLayoutEffect(() => {
+    if (route === "ai" || location.hash.slice(1).split("?")[0] !== route)
+      return;
+    const hash = location.hash;
+    const target = readDrawerReturn(hash, route);
+    // News and research can wait for their own records before restoring the
+    // scroll position. Leave the hash intact until that page consumes it.
+    if (
+      !target &&
+      (route === "research" ||
+        (route === "news-events" && hash.includes("ai_news=")))
+    )
+      return;
+    if (target && !bootstrap.data && !bootstrap.error) return;
+    if (target) {
+      const { id, quote, period, profile, date: observed } = target;
+      const cached = aiPositions.current.get(
+        [route, id, observed || ""].join("|"),
+      );
+      const selection =
+        route === "core-observation"
+          ? coreStockSelection(
+              id,
+              observed || "",
+              coreToday,
+              dates,
+              cached?.selection.navigation,
+            )
+          : route === "monitor" && observed
+            ? monitorReturnSelection(
+                id,
+                observed,
+                dates,
+                latestDate,
+                cached?.selection,
+              )
+            : cached?.selection || stockSelectionForOpen(id, undefined, quote);
+      const ceiling = selection?.navigation?.maxChartDate;
+      if (
+        !selection ||
+        !dates.includes(quote) ||
+        (ceiling && quote > ceiling)
+      ) {
+        notify(
+          "原行情日已不可用或超出观察范围，已返回来源页，未替换为其他日期。",
+          "error",
+        );
+      } else {
+        setStock({
+          ...selection,
+          initialView: { date: quote, period, profile },
+        });
+        if (!cached)
+          notify(
+            "已按原日期打开标的。列表顺序未保留，可关闭资料卡回到来源页。",
+          );
+      }
+      const list = cached?.list || withoutReturnParams(hash);
+      if (route === "ladder") setLadderView(linkedLadderView(list));
+      window.history.replaceState(window.history.state, "", list);
+    } else if (hash.includes("ai_scroll=")) {
+      window.history.replaceState(
+        window.history.state,
+        "",
+        withoutReturnParams(hash),
+      );
+    }
+    return restoreAIScroll(hash);
+  }, [
+    route,
+    dates,
+    latestDate,
+    coreToday,
+    bootstrap.data,
+    bootstrap.error,
+    notify,
+  ]);
   useEffect(() => {
     document.documentElement.dataset.theme = theme;
     persistTheme(theme);
@@ -418,11 +724,16 @@ export default function App() {
     );
   }, [route]);
   const shellDates =
-    route === "noon" || route === "intraday" || route === "news-events"
-      ? noonCalendarDates(dates, { ...noonDates.data, today })
-      : route === "auction"
-        ? noonCalendarDates(dates, { ...auctionDates.data, today })
-        : dates;
+    (route === "news-events" && inDesk()) || route === "stock-popularity"
+      ? newsCalendarDates(dates, today)
+      : isIntradayReview(route)
+        ? noonCalendarDates(dates, {
+            ...reviewDates.data,
+            today: reviewDay,
+          }).filter((day) => day !== today || reviewDay === today)
+        : route === "news-events"
+          ? noonCalendarDates(dates, { ...noonDates.data, today })
+          : dates;
   const noonChartAsOf = noonChartDate(dates, date);
   const openStock = useCallback(
     (
@@ -541,7 +852,11 @@ export default function App() {
   function page(key: string) {
     // During a cold hosted visit there is no published page to retain yet.
     if (publicUpdate && !bootstrap.data) return null;
-    if (marketRoutes.has(key) && key !== "news-events") {
+    if (
+      marketRoutes.has(key) &&
+      key !== "news-events" &&
+      key !== "stock-popularity"
+    ) {
       const state = marketInstallationState(
         bootstrap.data,
         bootstrap.loading,
@@ -599,6 +914,7 @@ export default function App() {
             />
           </Panel>
         );
+      if (correctStage || waitForCalendar) return <Loading />;
       if (isIntradayReview(key) && !date)
         return (
           <Panel title="正在核验今天的日期">
@@ -641,6 +957,7 @@ export default function App() {
         );
     }
     switch (key) {
+      case "stock-popularity":
       case "news-events":
         if (!date)
           return (
@@ -657,6 +974,15 @@ export default function App() {
               )}
             </Panel>
           );
+        if (key === "stock-popularity")
+          return (
+            <StockPopularity
+              key={date}
+              date={date}
+              onDate={setDate}
+              onStock={openStock}
+            />
+          );
         return (
           <NewsEvents
             key={date}
@@ -664,12 +990,14 @@ export default function App() {
             latestDate={latestDate}
             prefetchDates={bootstrap.data?.market_dates}
             onStock={dates.includes(date) ? openStock : undefined}
+            onSectorStock={openSectorMemberStock}
           />
         );
       case "auction":
         return (
           <AuctionReview
             date={date}
+            reviewDay={reviewDay}
             latestDate={latestDate}
             prefetchDates={bootstrap.data?.market_dates}
             onDate={resetDate}
@@ -683,6 +1011,7 @@ export default function App() {
           <IntradayObservation
             key={date}
             date={date}
+            reviewDay={reviewDay}
             latestDate={latestDate}
             prefetchDates={bootstrap.data?.market_dates}
             today={today}
@@ -719,6 +1048,7 @@ export default function App() {
         return (
           <NoonReview
             date={date}
+            reviewDay={reviewDay}
             latestDate={latestDate}
             prefetchDates={bootstrap.data?.market_dates}
             onDate={resetDate}
@@ -871,11 +1201,14 @@ export default function App() {
             onDate={(day) => {
               if (day !== null && !isCalendarDate(day)) return;
               setCoreDate(day || "");
-              if (currentRoute() === "core-observation")
+              if (
+                currentRoute() === "core-observation" &&
+                !new URLSearchParams(location.hash.split("?")[1]).has("pulse")
+              )
                 window.history.replaceState(
                   window.history.state,
                   "",
-                  coreWorkspaceHash(day || ""),
+                  manualDateLink(location.hash, day),
                 );
             }}
           />
@@ -975,6 +1308,7 @@ export default function App() {
               onDate={setDate}
               onResetDate={resetDate}
               today={today}
+              reviewDay={reviewDay}
               dateFixed={
                 dateChoice?.mode === "manual" ||
                 ((isIntradayReview(route) || route === "news-events") &&
@@ -1051,7 +1385,36 @@ export default function App() {
                     >
                       <WorkspacePageVisibility.Provider value={key === route}>
                         <RetainedPage active={key === route}>
-                          {page(key)}
+                          <ChartBridge.Provider
+                            value={{
+                              dates,
+                              stockOpen: !!stock,
+                              open: (id, target) =>
+                                setStock({
+                                  ...stockSelectionForOpen(
+                                    id,
+                                    undefined,
+                                    target.asOf,
+                                  ),
+                                  ...target,
+                                }),
+                            }}
+                          >
+                            {key === "market" || key === "sectors" ? (
+                              <MarketToolHost
+                                route={key}
+                                date={date}
+                                fixed={!!pinnedDay}
+                                onDate={(day) =>
+                                  day ? setDate(day) : resetDate()
+                                }
+                              >
+                                {page(key)}
+                              </MarketToolHost>
+                            ) : (
+                              page(key)
+                            )}
+                          </ChartBridge.Provider>
                         </RetainedPage>
                       </WorkspacePageVisibility.Provider>
                     </MarketPrefetchContext.Provider>
@@ -1151,6 +1514,7 @@ export default function App() {
               <StockDrawer
                 id={stock.id}
                 asOf={stock.asOf}
+                sourceDate={stockSourceDate}
                 latestMarketDate={latestDate}
                 noonSnapshotId={stock.noonSnapshotId}
                 intradaySnapshotId={stock.intradaySnapshotId}
@@ -1177,10 +1541,9 @@ export default function App() {
                     instrumentId: id,
                     name,
                     label: stock.navigation?.label || routeTitles[route],
-                    observationDate:
-                      stock.navigation?.observationDate ||
-                      (marketRoutes.has(route) ? date : stock.navigation?.asOf),
+                    observationDate: stockSourceDate || stock.navigation?.asOf,
                     chartDate: view.date,
+                    chartPeriod: view.period,
                     route,
                     hash: originHash,
                     dateChoice,

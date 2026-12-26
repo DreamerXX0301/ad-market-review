@@ -104,6 +104,60 @@ try {
     ),
   );
   const date = boot.data_date;
+  const rolling = await get("/settings/automatic-tasks/news");
+  check(
+    "rolling news preference and worker authorization remain separate",
+    typeof rolling.enabled === "boolean" &&
+      Number.isSafeInteger(rolling.revision) &&
+      rolling.revision >= 0 &&
+      typeof rolling.worker_online === "boolean" &&
+      typeof rolling.worker_busy === "boolean" &&
+      [null, true, false].includes(rolling.source_authorized) &&
+      (rolling.worker_online || rolling.source_authorized === null),
+  );
+  const status = await get("/market/news-events/status?date=" + date);
+  check(
+    "news status separates checks, proof and recovery gaps",
+    status.date === date &&
+      isDate(status.today) &&
+      [5, 15, 60].includes(status.interval_minutes) &&
+      (status.recent_brief === null || isDate(status.recent_brief)) &&
+      typeof status.content_revision === "string" &&
+      ["verified", "pending", "expired", "exhausted"].every(
+        (key) => Array.isArray(status[key]) &&
+          status[key].every((r) => Date.parse(r.start) < Date.parse(r.end)),
+      ) &&
+      !Object.hasOwn(status, "items"),
+  );
+  const stream = await get("/market/news-events/timeline?scope=day&limit=50&date=" + date);
+  check(
+    "news timeline uses a versioned page and a verifiable coverage boundary",
+    stream.date === date && stream.scope === "day" &&
+      typeof stream.revision === "string" && !!stream.revision &&
+      stream.offset === 0 && Array.isArray(stream.items) &&
+      stream.items.length === Math.min(stream.total, 50) &&
+      stream.next_offset === (stream.total > 50 ? 50 : null) &&
+      typeof stream.coverage_complete === "boolean" &&
+      (!stream.coverage_complete || (!stream.gaps.length && stream.verified.length > 0)),
+  );
+  check(
+    "timeline rows respect publication date, archive cutoff and source identity",
+    stream.items.every((row) =>
+      row.item.published_at.slice(0, 10) === date &&
+      Date.parse(row.item.published_at) <= Date.parse(row.archived_at) &&
+      Date.parse(row.archived_at) <= Date.parse(stream.as_of) &&
+      typeof row.recovered === "boolean" && typeof row.late === "boolean" &&
+      ["before", "during", "noon", "after", "closed", "unknown"].includes(row.phase),
+    ) &&
+      new Set(stream.items.map(({item}) => JSON.stringify([item.source,item.id]))).size === stream.items.length,
+  );
+  const cut = date + "T09:30:00+08:00";
+  const opening = await get("/market/news-events/timeline?date=" + date + "&limit=50&as_of=" + encodeURIComponent(cut));
+  check(
+    "opening review cannot disclose later arrivals or even count future corrections",
+    opening.late_count === 0 && Date.parse(opening.as_of) <= Date.parse(cut) &&
+      opening.items.every((row) => Date.parse(row.archived_at) <= Date.parse(opening.as_of)),
+  );
   const auctionAutomation = await get("/market/auction/automation");
   check("auction service automation has explicit authorization and revision", auctionAutomation.version === "auction-automation-v1" && Number.isSafeInteger(auctionAutomation.revision) && auctionAutomation.revision >= 0 && ["off", "once", "daily"].includes(auctionAutomation.mode) && typeof auctionAutomation.enabled === "boolean");
   check("auction service automation is independent of historical view", isDate(auctionAutomation.today) && auctionAutomation.timezone === "Asia/Shanghai" && auctionAutomation.start_time === "09:26:00" && auctionAutomation.end_time === "09:30:00" && typeof auctionAutomation.worker?.alive === "boolean");
@@ -410,6 +464,33 @@ try {
     check(
       "chart " + period + " cutoff",
       d.bars.length > 0 && d.bars.every((b) => b.date <= date),
+    );
+    const zones = d.ma_zones;
+    check(
+      "chart " + period + " moving average zone identity and cutoff",
+      zones?.algorithm === "ma-cross-zones-v1" &&
+        zones.instrument_id === d.instrument.instrument_id &&
+        zones.snapshot_id === d.snapshot_id &&
+        zones.period === period &&
+        zones.as_of === date &&
+        zones.price_basis === d.price_basis &&
+        ["ready", "unknown"].includes(zones.state) &&
+        (zones.state === "ready"
+          ? isDate(zones.reference_date) && zones.reference_date <= date
+          : Boolean(zones.reason)) &&
+        [zones.zones, zones.spiders, zones.pending].every(Array.isArray) &&
+        [...zones.zones, ...zones.spiders].every((record) =>
+          isDate(record.confirmed_on) &&
+          record.confirmed_on <= date &&
+          record.crosses.length === 3 &&
+          record.crosses.every((point) =>
+            point.date <= record.confirmed_on && numeric(point.price) &&
+            numeric(point.fraction) && point.fraction >= 0 && point.fraction <= 1,
+          ) &&
+          (!record.end_date || record.end_date <= date) &&
+          (!record.first_touch || record.first_touch.date > record.confirmed_on) &&
+          (!record.follow_up || record.follow_up.through <= date),
+        ),
     );
     check(
       "chart " + period + " OHLC and nullable indicators",
@@ -1194,7 +1275,7 @@ const report = {
   scope:
     "frontend local GET API contract audit for an isolated data copy; research report reads renew cache TTL and retention pins; no source authentication/configuration, no trade or sync creation",
   checked_at: new Date().toISOString(),
-  pages: 15,
+  pages: 16,
   passed: checks.filter((c) => c.passed).length,
   total: checks.length,
   checks,

@@ -11,6 +11,7 @@ import {
   Search,
 } from "lucide-react";
 import { ErrorBox, Loading } from "../../components/UI";
+import StockSignals from "../fuyao/StockSignals";
 import DatePicker from "../../components/DatePicker";
 import CopyStockCode from "../../components/CopyStockCode";
 import {
@@ -46,6 +47,7 @@ import {
 } from "./researchData";
 import { indexNames, type Period } from "./deskData";
 import IndexChart from "./IndexChart";
+import { useResearchArrival } from "../research/useResearchArrival";
 import { studyObservation } from "./DeskResearchObservation";
 import DeskResearchOutlook from "./DeskResearchOutlook";
 import { Material, ResearchReader } from "./DeskResearchReader";
@@ -54,6 +56,7 @@ import "./DeskResearch.css";
 
 export type StudyScope = {
   model: ResearchModel;
+  period: Period;
   day: string;
   current: string;
   index: boolean;
@@ -76,42 +79,37 @@ export default function DeskResearch({ model: m }: { model: ResearchModel }) {
   const day = dates.includes(picked) ? picked : current;
   const [text, type] = useState(""),
     query = useSearchTerm(text);
-  const [period, change] = useState<Period>("D"),
+  const [period, change] = useState<Period>(m.origin?.chartPeriod || "D"),
     [panel, view] = useState("");
   const area = useRef<HTMLDivElement>(null);
   const [originWarning, warn] = useState("");
-  // An AI draft may be reopened after another symbol was selected. Consume
-  // the anchor once so a later, independent research visit keeps its own day.
-  useEffect(() => {
-    if (!active || !dates.length || !location.hash.startsWith("#research?"))
-      return;
-    const p = new URLSearchParams(location.hash.split("?")[1]),
-      symbol = p.get("instrument_id"),
-      date = p.get("as_of"),
-      report = p.get("report_id");
-    if (!symbol || !/^\d{6}\.(SH|SZ|BJ)$/.test(symbol)) return;
-    if (!date || !dates.includes(date)) {
-      warn("问题出处缺少可核验的交易日，未切换研究对象。");
-      return;
+  useResearchArrival(active && !!dates.length, (target) => {
+    if (!target || !dates.includes(target.day)) {
+      warn("问题出处缺少可核验的标的或交易日，未切换研究对象。");
+      return false;
     }
-    window.history.replaceState(window.history.state, "", "#research");
+    const { id: symbol, day: date, index, period, report } = target;
     warn("");
     setDay(date);
-    change("D");
-    if (m.selected?.instrument_id !== symbol) {
-      type(symbol);
-      m.selectInstrument({ instrument_id: symbol, name: symbol });
+    change(period);
+    type(symbol);
+    if (
+      !report ||
+      m.report?.report_id !== report ||
+      m.report?.data_cutoff !== date ||
+      m.report?.instrument?.instrument_id !== symbol ||
+      m.selected?.instrument_id !== symbol
+    ) {
+      m.selectInstrument({
+        instrument_id: symbol,
+        name: symbol,
+        kind: index ? "index" : "stock",
+      });
+      if (report) void m.load(report, { id: symbol, day: date });
     }
-    if (report && /^[a-zA-Z0-9_-]{1,200}$/.test(report)) {
-      if (
-        m.report?.report_id !== report ||
-        m.report?.data_cutoff !== date ||
-        m.report?.instrument?.instrument_id !== symbol
-      )
-        void m.load(report, { id: symbol, day: date });
-      view("overview");
-    }
-  }, [active, dates]);
+    view(report ? "overview" : "");
+    return true;
+  });
   const close = () => view("");
   useEffect(() => {
     if (!active) {
@@ -181,6 +179,7 @@ export default function DeskResearch({ model: m }: { model: ResearchModel }) {
   };
   const scope: StudyScope = {
     model: m,
+    period,
     day,
     current,
     index,
@@ -485,7 +484,13 @@ export default function DeskResearch({ model: m }: { model: ResearchModel }) {
                     <button type="button" className="link" onClick={openChart}>
                       完整 K 线<ChevronRight size={14} />
                     </button>
-                    <StudyAsk name={name} id={id} day={day} index={index} />
+                    <StudyAsk
+                      name={name}
+                      id={id}
+                      day={day}
+                      index={index}
+                      period={period}
+                    />
                   </div>
                 </Head>
                 <Metrics
@@ -532,6 +537,11 @@ export default function DeskResearch({ model: m }: { model: ResearchModel }) {
                     <span title={meta.recent.reason}>
                       最近确认 <b>{meta.recent.value}</b>
                     </span>
+                  </div>
+                )}
+                {!index && id && day && (
+                  <div className="padx">
+                    <StockSignals symbol={id} date={day} quiet />
                   </div>
                 )}
                 <div className="footnote">

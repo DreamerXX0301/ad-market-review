@@ -10,14 +10,14 @@ import { stageLabel, stages } from "./navigation";
 
 export const tools = [
   ["init", "首次初始化"],
-  ["delta", "盘后增量"],
+  ["delta", "盘后更新"],
   ["extra", "独立补齐"],
   ["gaps", "缺口诊断"],
   ["identity", "上市身份"],
   ["history", "任务与历史"],
 ] as const;
 export type DataTool = (typeof tools)[number][0];
-export type DeskTab = "coverage" | "jobs" | "plans";
+export type DeskTab = "coverage" | "jobs" | "plans" | "stock-tape";
 export type DataPanel =
   | DataTool
   | "plan"

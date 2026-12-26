@@ -41,6 +41,20 @@ def client(db, monkeypatch):
         yield client
 
 
+def test_home_projection_uses_same_point_and_skips_detail_panels(client, monkeypatch):
+    full = client.get(PATH, params=PARAMS).json()
+    def forbidden(*args, **kwargs):
+        pytest.fail('detail-only panel computed on home')
+    for module in (review.review_learning, review.review_rotation, review.review_forecast):
+        monkeypatch.setattr(module, 'build', forbidden)
+    desk = client.get(PATH, params={**PARAMS, 'view': 'desk'}).json()
+    assert desk['view'] == 'desk'
+    assert all(desk[key] == full[key] for key in ('date', 'snapshot_id', 'focus', 'ledger', 'point',
+                                                  'frame_sha256', 'themes'))
+    assert not set(desk).intersection({'forecast', 'rotation', 'learning', 'close_stocks'})
+    assert client.get(PATH, params={**PARAMS, 'view': 'other'}).status_code == 422
+
+
 def test_public_review_follows_the_same_round_even_after_leaving_the_ranking(client):
     response = client.get(PATH, params=PARAMS)
     assert response.status_code == 200

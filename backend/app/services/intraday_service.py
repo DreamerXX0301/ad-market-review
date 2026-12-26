@@ -1,14 +1,20 @@
 """Worker-owned snapshots for scheduled intraday observations."""
+from collections import Counter
 from datetime import date, datetime, time, timedelta
 from hashlib import sha256
 import json
 import re
 from sqlite3 import OperationalError
+from time import monotonic_ns
 
+import httpx
 from fastapi import HTTPException
 
+from app.services.queue_admission import foreground_pending
+from app.services.chart_read_cache import ChartReadCache
+from app.infrastructure import worker_timing
 from app.adapters.providers import ProviderError
-from app.core import connect, data_dir, digest, dumps, get_market, new_id, published_dir
+from app.core import connect, digest, dumps, get_market, new_id, published_dir
 from app.services import task_service as tasks
 from app.services.increment_access import require_business_unlocked
 from app.services.intraday_discovery import SECTOR_LISTS, build_intraday_discovery
@@ -32,6 +38,7 @@ SEVEN_SLOT_VERSION = 'intraday-snapshot-v6'
 VERSION = 'intraday-snapshot-v7'
 MODERN_VERSIONS = (SIX_SLOT_VERSION, SEVEN_SLOT_VERSION, VERSION)
 MAX_BOARDS = 800
+BOARD_BATCH_SIZE = 50
 REQUEST_BUDGETS = {LEGACY_VERSION: 25, STRENGTH_VERSION: 27, FEEDBACK_VERSION: 28, POOL_VERSION: 30, SIX_SLOT_VERSION: 30, SEVEN_SLOT_VERSION: 30, VERSION: 30}
 MAX_PAYLOAD = 2 * 1024 * 1024
 LEGACY_RETENTION_DAYS = 28
@@ -171,6 +178,22 @@ def configure_automation(payload):
     return {**current, 'slots': SLOTS, 'calendar_receipt': receipt}
 
 
+# A previously verified body may skip parsing only for an unrelated slot.
+# The exact bytes and the identity columns are still checked on every GET.
+_checked_captures = ChartReadCache(entries=128, bytes_limit=4096)
+
+
+def _capture_key(row):
+    return row['snapshot_id'], row['trade_date'], row['slot'], row['content_sha256']
+
+
+def _checked_other_slot(row):
+    if not row['snapshot_id'] or not _checked_captures.read(_capture_key(row)):
+        return False
+    raw = row['payload_json'].encode()
+    return len(raw) <= MAX_PAYLOAD and sha256(raw).hexdigest() == row['content_sha256']
+
+
 def decode_snapshot(row, *, read_context=None):
     if not row['snapshot_id']:
         return None
@@ -187,6 +210,8 @@ def decode_snapshot(row, *, read_context=None):
             or (value.get('id'), value.get('date'), value.get('slot')) != (
                 row['snapshot_id'], row['trade_date'], row['slot'])):
         raise HTTPException(409, '盘中快照身份校验失败')
+    if read_context is not None:
+        _checked_captures.remember(_capture_key(row), True)
     return value
 
 
@@ -241,7 +266,16 @@ def planned_slots_for_day(connection, day, *, today=None, now=None, rows=None):
     return SLOTS if scheduled else V6_SLOTS
 
 
-def read_view(day=None, *, read_context=None):
+def _brief_slots(rows, requested_slot):
+    """A selected cumulative brief can refer to any earlier slot, never a later one."""
+    from app.services.intraday_brief import ORDER
+
+    if requested_slot not in ORDER or any(row['slot'] not in ORDER for row in rows):
+        return None  # Keep the full read for legacy or mixed schedules.
+    return frozenset(key for key, rank in ORDER.items() if rank <= ORDER[requested_slot])
+
+
+def read_view(day=None, *, read_context=None, requested_slot=None):
     from app.services.review_sessions import retained_session_state
 
     now = now_china()
@@ -256,10 +290,24 @@ def read_view(day=None, *, read_context=None):
             AS capture_version FROM market_intraday_capture c
             JOIN job j USING(job_id) WHERE c.trade_date=? ORDER BY j.created_at_ms''', (day,)).fetchall()
         configured = bool(slot and _configured(conn) and tasks.initialization_state(conn)['main_published'])
-        busy = configured and conn.execute("SELECT 1 FROM job WHERE status IN ('queued','running') LIMIT 1").fetchone()
+        busy = configured and foreground_pending(conn)
         automation = _automation_config(conn)
         noon_scheduled_at, noon_schedule_source = _noon_schedule(conn, day, today)
-        noon_row = read_noon_row(conn, day)
+        # A cumulative brief can use the entire preceding day prefix. Only
+        # plain slot reads with no briefs may project the two relevant rows.
+        selected = next((r for r in rows if r['slot'] == requested_slot and r['snapshot_id']), None)
+        limited = (selected is not None and read_context is not None and
+                   not conn.execute('SELECT 1 FROM market_intraday_brief WHERE trade_date=? LIMIT 1',
+                                    (day,)).fetchone())
+        brief_slots = None
+        if limited:
+            current = decode_snapshot(selected, read_context=read_context)
+            baseline = baseline_for_slot(requested_slot, current['version'])
+            read_context['limited_slot'] = requested_slot
+        elif selected is not None and read_context is not None:
+            brief_slots = _brief_slots(rows, requested_slot)
+        needs_noon = baseline == 'noon' if limited else brief_slots is None or 'noon' in brief_slots
+        noon_row = read_noon_row(conn, day) if needs_noon else None
         scheduled_slots = planned_slots_for_day(conn, day, now=now, rows=rows)
         session_state = retained_session_state(conn, day, captured=any(row['snapshot_id'] for row in rows))
         recent = conn.execute("""SELECT trade_date FROM market_intraday_capture WHERE trade_date<=?
@@ -271,7 +319,18 @@ def read_view(day=None, *, read_context=None):
               '本时段已提交采集' if occupied else
               '请先初始化行情并配置扶摇数据源' if not configured else
               '已有任务运行或排队，请等工作进程空闲' if busy else None)
-    saved = [value for row in rows if (value := decode_snapshot(row, read_context=read_context))]
+    saved = []
+    verified = {}
+    for row in rows:
+        required = (row['slot'] in (requested_slot, baseline) if limited
+                    else brief_slots is None or row['slot'] in brief_slots)
+        if not required and _checked_other_slot(row):
+            continue
+        value = current if limited and row is selected else decode_snapshot(row, read_context=read_context)
+        if value and required:
+            saved.append(value)
+            # Bind only the exact object just decoded and SHA/identity checked.
+            verified[id(value)] = row['content_sha256']
     # The response enriches current pool samples in place. Narrative sources
     # retain the original small ladder arrays while sharing immutable quote inputs.
     if read_context is not None:
@@ -280,17 +339,25 @@ def read_view(day=None, *, read_context=None):
                              for value in saved}
     _restore_legacy_turnover(saved)
     cache_market = None
-    if saved and read_context is not None:
+    if saved and read_context is not None and not limited:
         try:
             cache_market = get_market()
         except (OSError, ValueError, OperationalError):
             pass
     attach_changes(saved, rows, noon_row, read_cache=read_context, cache_market=cache_market)
+    if limited:
+        saved = [current]
     for value in saved:
         attach_current_states(value)
-    references = _attach_saved_stock_references(saved, read_context=read_context)
+    references = _attach_saved_stock_references(saved, read_context=read_context, verified=verified)
     if read_context is not None:
-        read_context.update(date=day, rows=rows, snapshots=narrative_sources,
+        # Keep the original full row set for identity checks, changes and job
+        # status above. The narrative loader must not restore omitted frames.
+        narrative_rows = rows
+        if brief_slots is not None:
+            read_context['brief_slots'] = brief_slots
+            narrative_rows = [row for row in rows if row['slot'] in brief_slots]
+        read_context.update(date=day, rows=narrative_rows, snapshots=narrative_sources,
                             noon_row=noon_row, noon_clock=noon_scheduled_at if noon_schedule_source == 'recorded' else None,
                             references=references or {})
     snapshots = [{k: v for k, v in value.items()
@@ -369,7 +436,7 @@ def create_capture(payload):
                 raise HTTPException(409, '本时段已提交过盘中快照')
             if not tasks.initialization_state(conn)['main_published'] or not _configured(conn):
                 raise HTTPException(409, '请先初始化行情并配置扶摇数据源')
-            if conn.execute("SELECT 1 FROM job WHERE status IN ('queued','running') LIMIT 1").fetchone():
+            if foreground_pending(conn):
                 raise HTTPException(409, '已有任务运行或排队，请等工作进程空闲')
             identifier = _enqueue(conn, key, day, slot, now)
     return tasks.task_view(identifier)
@@ -379,7 +446,7 @@ def _eligible_for_automatic(connection, day, slot):
     from .sync_progress import lock_record
 
     return (not lock_record(connection)
-            and not connection.execute("SELECT 1 FROM job WHERE status IN ('queued','running') LIMIT 1").fetchone()
+            and not foreground_pending(connection)
             and not connection.execute('SELECT 1 FROM market_intraday_capture WHERE trade_date=? AND slot=?',
                                        (day, slot['key'])).fetchone()
             and _configured(connection) and tasks.initialization_state(connection)['main_published'])
@@ -425,6 +492,10 @@ class Capture:
         self.checks, self.gaps = [], []
         self.start = self.end = now_china()
         self.attempts = 0
+        self.stop_reason = None
+        self.transport_failures = 0
+        self.timings = []
+        self.board_batches = []
         self.max_requests = max_requests
         self.version = json.loads(job.get('parameters_json', '{}')).get('version')
         self.board_change_evidence = json.loads(job.get('parameters_json', '{}')).get('board_change_evidence') == BOARD_CHANGE_EVIDENCE
@@ -454,6 +525,9 @@ class Capture:
 
     def request(self, name, endpoint, params=None, *, dated=False):
         self.guard_window()
+        if self.stop_reason:
+            self.gap(name, self.stop_reason)
+            return None
         prefix, _, page = name.rpartition('_')
         if (len(self.checks) >= self.max_requests
                 or prefix == 'stocks_page' and int(page) > 8
@@ -463,19 +537,59 @@ class Capture:
             return None
         check = dict(domain=name, state='unknown')
         self.checks.append(check)
+        deadline = datetime.combine(date.fromisoformat(self.day), time.fromisoformat(self.slot['end']), CHINA)
+        bounded = self.version == VERSION
+        timeout = httpx.Timeout(8.) if bounded and prefix != 'limit_down_page' else None
+        started, transport = monotonic_ns(), None
 
         def before_attempt():
+            nonlocal transport
             self.guard_window()
             if self.attempts >= self.max_requests + 5:
                 raise WindowExpired('超过盘中实际请求预算')
+            # The adapter sleeps for pacing before this hook. Recompute the
+            # remaining allowance at the actual start, then recheck on receipt.
+            if timeout is not None:
+                allowance = min(8., (deadline - now_china()).total_seconds())
+                if allowance <= 0:
+                    raise WindowExpired('原盘中观察窗口已结束')
+                for part in ('connect', 'read', 'write', 'pool'):
+                    setattr(timeout, part, allowance)
+            transport = monotonic_ns()
             self.attempts += 1
 
         try:
             options = {}
             if prefix == 'limit_down_page':
-                deadline = datetime.combine(date.fromisoformat(self.day), time.fromisoformat(self.slot['end']), CHINA)
                 options = {'max_attempts': 1, 'timeout': min(8., max(.1, (deadline - now_china()).total_seconds()))}
-            body = self.adapter.request(endpoint, params or {}, before_attempt=before_attempt, **options)
+            elif bounded:
+                options = {'max_attempts': 1, 'timeout': timeout}
+            # Retry at most one transient interruption on a critical page.
+            # Each physical attempt still goes through the adapter's rate limit.
+            for turn in range(2):
+                try:
+                    body = self.adapter.request(endpoint, params or {}, before_attempt=before_attempt, **options)
+                    self.transport_failures = 0
+                    break
+                except ProviderError as error:
+                    denied = error.status in (401, 403, 429) or str(error.code) in ('2001', '2003', '4001')
+                    transient = error.failure_kind in ('connect_timeout', 'read_timeout', 'write_timeout',
+                        'pool_timeout', 'network', 'transport') or error.status in (502, 503, 504)
+                    self.transport_failures = self.transport_failures + 1 if transient else 0
+                    if denied:
+                        self.stop_reason = '认证、权限或限流拒绝，本轮剩余请求已停止'
+                    elif bounded and self.transport_failures >= 2:
+                        self.stop_reason = '连续两次传输或网关异常，本轮剩余请求已停止'
+                    if (not bounded or turn or self.stop_reason or not transient
+                            or not (prefix == 'stocks_page' or name == 'calendar')
+                            or (deadline - now_china()).total_seconds() < 10):
+                        raise
+                finally:
+                    ended = monotonic_ns()
+                    if bounded and transport is not None:
+                        self.timings.append({'domain': name, 'prepare_ms': round((transport-started)/1e6),
+                                             'response_ms': round((ended-transport)/1e6)})
+                    started, transport = ended, None
             self.guard_window()
             received = now_china()
             if not isinstance(body, dict) or not isinstance(body.get('data'), dict):
@@ -505,7 +619,7 @@ class Capture:
         except (ProviderError, ValueError) as error:
             if isinstance(error, WindowExpired):
                 raise
-            self.gap(name, '来源请求或响应核验失败')
+            self.gap(name, self.stop_reason or '来源请求或响应核验失败')
             return None
 
 
@@ -539,6 +653,37 @@ def _memberships(reference, catalog, day):
 
 def _planned_board_codes(catalog):
     return sorted(catalog, key=lambda code: (catalog[code]['kind'] != 'industry', code))[:MAX_BOARDS]
+
+
+def _collect_board_quotes(capture, codes, output):
+    """Keep earlier verified batches if the remaining capture window expires."""
+    if len(codes) > MAX_BOARDS or len(set(codes)) != len(codes):
+        raise ValueError('盘中板块目录超过预算或存在重复代码')
+    for offset in range(0, len(codes), BOARD_BATCH_SIZE):
+        if capture.stop_reason:
+            capture.gap('boards', '本轮已停取，剩余板块保留未知')
+            break
+        batch = codes[offset:offset + BOARD_BATCH_SIZE]
+        domain = f'boards_{offset // BOARD_BATCH_SIZE + 1}'
+        response = capture.request(domain, '/api/a-share-index/prices/snapshot',
+                                   {'thscodes': ','.join(batch)}, dated=True)
+        rows = items(response)
+        expected = set(batch)
+        counts = Counter(row['thscode'] for row in rows or ()
+                         if isinstance(row, dict) and isinstance(row.get('thscode'), str)
+                         and row['thscode'] in expected)
+        unexpected = len(rows or ()) - sum(counts.values())
+        duplicated = sum(n > 1 for n in counts.values())
+        missing = len(batch) - len(counts)
+        # The adapter may return an arbitrary order. Never pair by position,
+        # count an unrequested identity or silently use the first duplicate.
+        output.extend(row for row in rows or ()
+                      if isinstance(row, dict) and isinstance(row.get('thscode'), str)
+                      and counts[row['thscode']] == 1)
+        capture.board_batches.append({'requested': len(batch), 'unique': len(counts) - duplicated,
+                                      'missing': missing, 'duplicate': duplicated, 'unexpected': unexpected})
+        if response is not None and (missing or duplicated or unexpected):
+            capture.gap(domain, '板块响应有缺项、重复或非本批代码，只采用本批唯一对应的记录')
 
 
 def _prior_closing_cohort(market, calendar, day, *, include_broken=False):
@@ -697,14 +842,36 @@ def _reconcile_board_pools(*pools):
     return conflicts
 
 
-def _attach_saved_stock_references(snapshots, *, read_context=None):
-    from app.analytics.market import MarketData
+# Only the expensive per-frame sector projection is reusable. The current
+# session, job, anchors, comparison bindings and narrative are always read anew.
+_sector_projections = ChartReadCache(entries=24, bytes_limit=12 * 1024 * 1024)
+_board_catalogs = ChartReadCache(entries=2, bytes_limit=4 * 1024 * 1024)
+
+
+def _saved_classification(reference, day, proof=None):
+    key = (day, proof)
+    if proof is not None:
+        cached = _board_catalogs.read(key)
+        if cached is not None:
+            return cached
+    catalog, _, _, _ = _catalog(reference)
+    codes = _planned_board_codes(catalog)
+    members = _memberships(reference, {code: catalog[code] for code in codes}, day)
+    sectors = [{'instrument_id': code, **catalog[code]} for code in members]
+    if proof is not None and members:
+        _board_catalogs.remember(key, (sectors, members))
+    return sectors, members
+
+
+def _attach_saved_stock_references(snapshots, *, read_context=None, verified=None):
+    from app.services.intraday_saved_reference import reference_for, catalog_proof, prepared_sectors
     from app.services.intraday_brief import sector_membership_fingerprint
     from app.services.noon_membership_context import GENERATION, _day
     from app.services.intraday_rotation import live_rotation_sectors, attach_sector_metrics
     from app.services.intraday_board_changes import frame_quotes
 
     references, classifications, member_fingerprints, rotation_members, inputs = {}, {}, {}, {}, {}
+    catalog_digests = {}
     for snapshot in snapshots:
         identity = snapshot.get('member_reference') or {}
         generation, end = identity.get('generation'), identity.get('date')
@@ -714,18 +881,30 @@ def _attach_saved_stock_references(snapshots, *, read_context=None):
         source = (generation, end)
         if source not in references:
             try:
-                market = get_market()
-                if market.status().get('snapshot_id') != generation:
-                    market = MarketData(data_dir(), snapshot_id=generation)
-                status = market.status()
-                references[source] = (market.reference()
-                                      if (status.get('snapshot_id'), status.get('data_end')) == source else {})
+                references[source] = reference_for(source, get_market())
             except (OSError, ValueError, KeyError, TypeError):
                 references[source] = {}
         reference = references[source]
-        snapshot['rotation_sectors'] = live_rotation_sectors(snapshot, reference=reference, identity=source,
-                                                           member_cache=rotation_members, input_cache=inputs,
-                                                           quote_index=frame_quotes(snapshot, read_context))
+        frame_sha = verified.get(id(snapshot)) if verified else None
+        key = None
+        if frame_sha and reference.get('topics'):
+            # Include the actual roster (including order, dates and coverage),
+            # not just the generation name. Hash it once per source per read.
+            if source not in catalog_digests:
+                catalog_digests[source] = catalog_proof(reference)
+            key = source, catalog_digests[source], frame_sha
+        projection = _sector_projections.read(key) if key is not None else None
+        if projection is None and key is not None:
+            projection = prepared_sectors(snapshot, key)
+            if projection:
+                _sector_projections.remember(key, projection)
+        if projection is None:
+            projection = live_rotation_sectors(snapshot, reference=reference, identity=source,
+                                               member_cache=rotation_members, input_cache=inputs,
+                                               quote_index=frame_quotes(snapshot, read_context))
+            if key is not None and projection:
+                _sector_projections.remember(key, projection)
+        snapshot['rotation_sectors'] = projection
         attach_sector_metrics(snapshot)
         displayed = [*snapshot.get('stocks', ()), *snapshot.get('candidates', ())]
         displayed.extend(row for key in SECTOR_LISTS for board in snapshot.get(key, ())
@@ -744,13 +923,9 @@ def _attach_saved_stock_references(snapshots, *, read_context=None):
         pending.extend(changes)
         boards = [row for key in SECTOR_LISTS for row in snapshot.get(key, ())]
         if (pending or boards) and reference:
-            key = (generation, snapshot['date'])
+            key = (source, snapshot['date'])
             if key not in classifications:
-                catalog, _, _, _ = _catalog(reference)
-                codes = _planned_board_codes(catalog)
-                members = _memberships(reference, {code: catalog[code] for code in codes}, snapshot['date'])
-                sectors = [{'instrument_id': code, **catalog[code]} for code in members]
-                classifications[key] = (sectors, members)
+                classifications[key] = _saved_classification(reference, snapshot['date'], catalog_digests.get(source))
             attach_feedback_themes(pending, *classifications[key])
             sectors, members = classifications[key]
             kinds = {row['instrument_id']: row['kind'] for row in sectors}
@@ -771,6 +946,7 @@ def _attach_saved_stock_references(snapshots, *, read_context=None):
                 board['member_reference_sha256'] = member_fingerprints[fingerprint_key]
     if read_context is not None:
         read_context['frame_inputs'] = inputs
+        read_context['classifications'] = classifications
     return references
 
 
@@ -888,8 +1064,14 @@ def execute_capture(job, progress=None):
     else:
         calendar = trading_days(capture.request('calendar', '/api/a-share/calendar/trading-days'))
     if day not in calendar:
-        raise ValueError('未核验为交易日，未采集盘中报价')
+        raise ValueError(capture.stop_reason or '未核验为交易日，未采集盘中报价')
+    worker_timing.mark('before_capture')
     raw_stocks, declared, complete = paged(capture, 'stocks', '/api/a-share/prices/snapshot', market=True)
+    all_stocks = normalize_quotes(raw_stocks)
+    if version == VERSION and complete and declared == len(all_stocks):
+        from .intraday_preview import record
+        worker_timing.mark('stock_pages_ready')
+        record(capture, all_stocks, now_china())
     pool_inputs = None
     break_inputs = ([], None, False) if has_break_pool else None
     down_inputs = ([], None, False) if extended_pools else None
@@ -904,23 +1086,22 @@ def execute_capture(job, progress=None):
                            and isinstance(row.get('thscode'), str) and row['thscode'] in INDEX_NAMES]
         if has_break_pool:
             break_inputs = capture.pool('limit_break', '/api/a-share/special-data/limit-break-pool')
-        for offset in range(0, len(codes), 50):
-            batch = codes[offset:offset + 50]
-            response = capture.request(f'boards_{offset // 50 + 1}', '/api/a-share-index/prices/snapshot',
-                                       {'thscodes': ','.join(batch)}, dated=True)
-            raw_boards.extend(row for row in (items(response) or []) if isinstance(row, dict) and row.get('thscode') in batch)
-        # Preserve priority and timeout behavior of every pre-existing request.
+        _collect_board_quotes(capture, codes, raw_boards)
+        # The optional down pool remains last in the frozen request budget.
         if extended_pools:
             down_inputs = capture.pool('limit_down', '/api/a-share/special-data/limit-down-pool')
     except WindowExpired:
         capture.gap('boards', '原观察窗口结束，剩余板块未采集')
+    worker_timing.mark('quotes_ready')
     _guard_job(job)
     names = {row['instrument_id']: row['name'] for row in market.instruments(limit=10000) if row.get('name')}
-    all_stocks = normalize_quotes(raw_stocks, names)
+    for row in all_stocks:
+        if name := names.get(row['instrument_id']):
+            row['name'] = str(name)
     stocks = all_stocks
     sectors = normalize_quotes(raw_boards, sectors={code: catalog[code] for code in codes})
     if not any(row['latest_price'] is not None for row in stocks + sectors):
-        raise ValueError('本时段未取得可核验报价')
+        raise ValueError(capture.stop_reason or '本时段未取得可核验报价')
     if previous and previous['collected_end_at'] >= capture.start.isoformat():
         previous = None
     stocks, recent_listings = split_recent_listings(stocks, reference.get('master', {}), calendar, day)
@@ -1049,15 +1230,23 @@ def execute_capture(job, progress=None):
     raw = canonical(snapshot)
     if len(raw) > MAX_PAYLOAD:
         raise ValueError('盘中快照超过2MiB容量上限')
+    worker_timing.mark('before_save')
     with connect() as conn:
         conn.execute('BEGIN IMMEDIATE')
+        worker_timing.mark('write_locked')
         current = conn.execute('SELECT status,lease_owner FROM job WHERE job_id=?', (job['job_id'],)).fetchone()
         if not current or current['status'] != 'running' or current['lease_owner'] != job.get('lease_owner'):
             raise tasks.TaskCancelled()
         conn.execute('''UPDATE market_intraday_capture SET snapshot_id=?,payload_json=?,content_sha256=?
             WHERE job_id=? AND snapshot_id IS NULL''', (snapshot_id, raw.decode(), sha256(raw).hexdigest(), job['job_id']))
+        if capture.timings:
+            tasks.append_event(conn, job['job_id'], 'intraday_receipt', '已核对采集窗口及本轮行情覆盖',
+                details={'date': day, 'slot': slot['key'], 'snapshot_id': snapshot_id, 'quality': quality,
+                         'stopped': capture.stop_reason, 'attempts': capture.timings,
+                         'board_batches': capture.board_batches})
         window_days = expected.get('retention_calendar_days', LEGACY_RETENTION_DAYS)
         cutoff = (date.fromisoformat(day) - timedelta(days=window_days - 1)).isoformat()
         conn.execute('DELETE FROM market_intraday_capture WHERE trade_date<? AND job_id IN '
                      "(SELECT job_id FROM job WHERE status NOT IN ('queued','running'))", (cutoff,))
+    worker_timing.mark('committed')
     return {'snapshot_id': snapshot_id, 'quality': quality, 'message': '盘中快照已留存'}

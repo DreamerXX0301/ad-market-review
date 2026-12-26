@@ -1,0 +1,97 @@
+.post-close {
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  font-size: var(--workbench-type-label, 12px);
+  color: var(--text);
+  background: var(--surface);
+  margin-bottom: var(--desk-gap, 12px);
+  line-height: 1.55;
+  font-variant-numeric: tabular-nums;
+  container: close-progress / inline-size;
+}
+.post-close-line,
+.post-close-label,
+.post-close-actions,
+.post-close-foot {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+}
+.post-close-line {
+  min-height: 38px;
+  justify-content: space-between;
+  padding: 4px 10px 4px 13px;
+}
+.post-close-label {
+  gap: 4px 8px;
+}
+.post-close-label > svg {
+  color: var(--blue);
+}
+.post-close-label > .post-close-ok {
+  color: var(--green);
+}
+.post-close-label span,
+.post-close-foot span,
+.post-close dt {
+  color: var(--muted);
+}
+.post-close-actions {
+  margin-left: auto;
+  gap: 3px;
+}
+.post-close button {
+  background: none;
+  font: inherit;
+  color: var(--blue);
+  border-radius: 5px;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  border: 0;
+  padding: 5px 6px;
+  min-height: 30px;
+  cursor: pointer;
+}
+.post-close button:hover {
+  background: var(--surface2);
+}
+.close-details-toggle[aria-expanded="true"] svg {
+  transform: rotate(180deg);
+}
+.post-close-detail {
+  padding: 10px 14px 7px;
+  border-top: 1px solid var(--border);
+}
+.post-close dl {
+  margin: 0;
+  display: grid;
+  gap: 7px;
+}
+.post-close dl div {
+  display: grid;
+  grid-template-columns: 5.6em 1fr;
+}
+.post-close dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.post-close-foot {
+  padding-top: 6px;
+}
+.post-close-foot span {
+  margin-right: auto;
+}
+@container close-progress (max-width: 440px) {
+  .post-close-line {
+    gap: 1px;
+    padding-block: 6px;
+  }
+  .post-close button {
+    min-height: 34px;
+  }
+  .post-close-actions {
+    gap: 2px;
+  }
+}

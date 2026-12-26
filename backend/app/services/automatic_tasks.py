@@ -15,9 +15,10 @@ import time
 
 from fastapi import HTTPException
 
+from app.services.queue_admission import foreground_pending
 from app.core import connect, digest, dumps, new_id, now_ms
-from app.services import task_service as tasks
-from app.services.sync_clock import CHINA, local_now
+from app.services import close_plan, task_service as tasks
+from app.services.sync_clock import CHINA, aligned_check_delay, local_now
 
 VERSION = 'automatic-review-v1'
 CONFIG_KEY = 'automatic-review-config-v1'
@@ -29,13 +30,15 @@ MAX_CALENDAR_DAYS = 4096
 KINDS = ('noon', 'after_close')
 _creation_guard = ContextVar('automatic_review_creation_guard', default=None)
 DEFAULTS = {'noon': {'enabled': False, 'time': '12:05'},
-            'after_close': {'enabled': False, 'time': '17:00'}}
+            'after_close': {'enabled': False, 'time': '15:30', 'plan': close_plan.PLAN}}
 POLICY = {'check_interval_seconds': CHECK_SECONDS, 'noon_window_start': '11:31',
-          'noon_window_end': '13:00', 'after_close_not_before': '17:00',
+          'noon_window_end': '13:00', 'after_close_not_before': '15:30',
+          'split_close': {'version': close_plan.PLAN, 'checks': close_plan.SLOTS,
+                          'settlement_check': close_plan.FORMAL, 'notice_limit': close_plan.NOTICE_LIMIT},
           'catchup': '仅当天有效窗口补跑；跨零点不追历史，午评13:00后不补',
           'calendar_requests_per_day': 1, 'initialization': 'manual',
           'stopped_tasks': '失败、暂停或取消交由用户处理，不自动重试或继续',
-          'result_confirmation': '盘后沿用完整增量锁，结果须用户确认；未确认会阻塞下一轮'}
+          'result_confirmation': '分批计划后台收尾，收盘行情验证通过即看。原定时计划仍须确认'}
 
 
 def _json(connection, key, default):
@@ -67,14 +70,18 @@ def _validate(payload):
     result = {}
     for kind in KINDS:
         value = payload[kind]
-        if not isinstance(value, dict) or set(value) != {'enabled', 'time'} or type(value['enabled']) is not bool:
+        split = kind == 'after_close' and isinstance(value, dict) and value.get('plan') == close_plan.PLAN
+        fields = {'enabled', 'time', 'plan'} if split else {'enabled', 'time'}
+        if not isinstance(value, dict) or set(value) != fields or type(value['enabled']) is not bool:
             raise HTTPException(422, '启用状态须为布尔，时间须为HH:mm')
         clock = value['time']
         if not isinstance(clock, str) or not re.fullmatch(r'(?:[01]\d|2[0-3]):[0-5]\d', clock):
             raise HTTPException(422, '时间须为北京时间HH:mm')
         if kind == 'noon' and not '11:31' <= clock < '13:00':
             raise HTTPException(422, '午评时间须在北京时间11:31至13:00前')
-        if kind == 'after_close' and clock < '17:00':
+        if split and not close_plan.selected(value):
+            raise HTTPException(422, '分批更新首次核验时间为北京时间15:30')
+        if kind == 'after_close' and not split and clock < '17:00':
             raise HTTPException(422, '盘后增量时间不能早于北京时间17:00')
         result[kind] = dict(value)
     expected = payload.get('expected_revision')
@@ -163,6 +170,8 @@ def due_state(kind, config, observed):
     clock = now.strftime('%H:%M')
     if kind == 'noon' and clock >= '13:00':
         return 'missed'
+    if kind == 'after_close' and close_plan.selected(config) and clock > close_plan.EVENING[-1]:
+        return 'missed'
     if clock < config['time']:
         return 'waiting_time'
     return 'due'
@@ -217,7 +226,7 @@ def _preflight(connection, kind, day, now):
     if locked:
         _state(connection, kind, day, 'blocked', '等待上次盘后增量完整结果确认；自动计划不会替你确认解锁', now, task_id=locked['root_task_id'])
         return False
-    if connection.execute("SELECT 1 FROM job WHERE status IN ('queued','running') LIMIT 1").fetchone():
+    if foreground_pending(connection):
         _state(connection, kind, day, 'waiting', '已有任务排队或运行，空闲后在当天窗口内再检查', now)
         return False
     return True
@@ -281,6 +290,16 @@ def _claim(kind, day, observed, revision):
         return token
 
 
+def fixed_close_submission():
+    guard = _creation_guard.get()
+    return bool(guard and guard['kind'] == 'after_close' and not guard.get('split'))
+
+
+def split_submission():
+    guard = _creation_guard.get()
+    return bool(guard and guard.get('split') and guard['kind'] == 'after_close')
+
+
 def guard_creation(connection):
     """Recheck opt-in and time in the real task's SQLite write transaction."""
     guard = _creation_guard.get()
@@ -290,6 +309,11 @@ def guard_creation(connection):
     if (current['revision'] != guard['revision'] or now.date().isoformat() != guard['date']
             or due_state(guard['kind'], current[guard['kind']], now) != 'due'):
         raise HTTPException(409, {'code': 'automatic_schedule_changed', 'message': '自动计划已关闭、调整或错过当天窗口，未提交迟到任务'})
+    if split_submission():
+        calendar = _json(connection, CALENDAR_KEY, {})
+        if (not close_plan.enabled(current['after_close']) or now.strftime('%H:%M') < close_plan.FORMAL
+                or not close_plan._calendar_ok(calendar, guard['date'])):
+            raise HTTPException(409, {'code': 'automatic_schedule_changed', 'message': '分批计划或正式日历已变化'})
     existing = _existing(connection, guard['kind'], guard['date'])
     if existing:
         saved = connection.execute('SELECT request_key FROM job WHERE job_id=?', (existing['job_id'],)).fetchone()
@@ -298,7 +322,7 @@ def guard_creation(connection):
         return  # Replaying this exact request cannot enqueue additional work.
     if not tasks.initialization_state(connection)['main_published']:
         raise HTTPException(409, {'code': 'automatic_state_changed', 'message': '主行情状态已变化，请先手动完成初始化'})
-    if connection.execute("SELECT 1 FROM job WHERE status IN ('queued','running') LIMIT 1").fetchone():
+    if foreground_pending(connection):
         raise HTTPException(409, {'code': 'automatic_worker_busy', 'message': '已有其他任务提交，空闲后在当天窗口内再检查'})
 
 
@@ -307,7 +331,9 @@ def _create(kind, day, revision):
     # worker-owned: races with manual submission/completion must not bypass it.
     from .increment_access import business_http_request
     token = business_http_request.set(True)
-    guard_token = _creation_guard.set({'kind': kind, 'date': day, 'revision': revision})
+    with connect() as connection:
+        split = kind == 'after_close' and close_plan.enabled(_settings(connection)['after_close'])
+    guard_token = _creation_guard.set({'kind': kind, 'date': day, 'revision': revision, 'split': split})
     try:
         if kind == 'noon':
             from .noon_service import create_capture
@@ -334,8 +360,17 @@ class AutomaticReviewScheduler:
             observed = local_now(at); day = observed.date().isoformat(); created = []
             with connect() as connection:
                 config = _settings(connection)
+            slots = [config[k]['time'] for k in KINDS if config[k]['enabled']]
+            if close_plan.enabled(config['after_close']):
+                slots.extend(close_plan.BOUNDARIES)
+            self.next_check = clock + aligned_check_delay(observed, CHECK_SECONDS, sorted(set(slots)))
             for kind in KINDS:
                 state = due_state(kind, config[kind], observed)
+                if kind == 'after_close' and close_plan.selected(config[kind]):
+                    checks, due = close_plan.schedule(config, observed)
+                    created.extend(checks)
+                    if not due:
+                        continue
                 if state in ('disabled', 'waiting_time'):
                     continue
                 with connect() as connection:
@@ -369,10 +404,11 @@ class AutomaticReviewScheduler:
                         connection.execute('BEGIN IMMEDIATE')
                         current = _json(connection, STATE_KEY, {}).get(kind, {})
                         if current.get('token') == claim:
-                            _state(connection, kind, day, 'submitted', '自动计划已关联当天任务，沿用原进度和结果确认', observed, task_id=task['job_id'], claim_token=claim)
+                            _state(connection, kind, day, 'submitted', '分批更新已开始，行情核验通过即可查看' if close_plan.selected(config[kind]) else '自动计划已关联当天任务，沿用原进度和结果确认', observed, task_id=task['job_id'], claim_token=claim)
                         tasks.append_event(connection, task['job_id'], 'automatic_schedule', '已启用的每日自动计划关联本任务；原冻结数据链和策略设置保持不变',
                                            details={'version': VERSION, 'schedule': kind, 'date': day,
                                                     'configuration_revision': config['revision'], 'timezone': 'Asia/Shanghai', 'scheduled_time': config[kind]['time'],
+                                                    'checked_at_ms': int(observed.timestamp() * 1000),
                                                     'calendar_source_id': calendar['source_id'], 'calendar_source_sha256': calendar['source_sha256']})
                     created.append(task['job_id'])
                 except Exception as error:

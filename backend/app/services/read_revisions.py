@@ -10,6 +10,11 @@ from .sync_progress import lock_record
 
 
 _ARCHIVES = {
+    'close_frame': """SELECT version,source_id,content_sha256,recorded_at_ms
+        FROM intraday_mainline_frame WHERE trade_date=:day AND slot='close'
+        UNION ALL SELECT version,archive_version,content_sha256,0 FROM review_ledger_day WHERE trade_date=:day
+        UNION ALL SELECT version,archive_version,content_sha256,1 FROM review_ledger_check WHERE next_date=:day
+        ORDER BY 1,2,3,4""",
     'auction': '''SELECT s.snapshot_id,s.content_sha256,d.content_sha256 FROM market_auction_snapshot s
         LEFT JOIN market_auction_discovery d USING(trade_date) WHERE s.trade_date=:day''',
     'intraday': '''SELECT slot,snapshot_id,content_sha256,NULL,NULL FROM market_intraday_capture
@@ -112,8 +117,20 @@ def _archive_controls(connection, day):
                    noon_background, tasks))
 
 
-def _current_windows(connection, day, now):
-    from . import auction_service, intraday_service, news_events, noon_service
+def _news_status(connection, now, archives):
+    from . import news_events, news_scheduler
+
+    # Keep the archive receipt null until a snapshot exists. Heartbeat times,
+    # worker identifiers and task changes must not refresh the page every tick.
+    state = news_events.current_status(connection, now)
+    calendar = _receipt(connection, '''SELECT key,updated_at_ms FROM platform_setting
+        WHERE key IN (?,?,?) ORDER BY key''', news_scheduler.TRADE_CALENDAR_KEYS)
+    captured = any(archives[kind] for kind in ('auction', 'intraday', 'noon'))
+    return digest((state, news_scheduler.capture_slot(now), calendar, captured))
+
+
+def _current_windows(connection, day, now, news_status):
+    from . import auction_service, intraday_service, noon_service
 
     def capture_receipt(capture_window):
         window = capture_window(day, now)
@@ -128,7 +145,7 @@ def _current_windows(connection, day, now):
         'noon': capture_receipt(noon_service.capture_window),
         'intraday': digest((started_slots, intraday_service.slot_for(day, now, creation=True),
                             intraday_service.planned_slots_for_day(connection, day, now=now))),
-        'news': digest([news_events._missing_stage(stage, now.date(), now) for stage in news_events.STAGES]),
+        'news': news_status,
     }
 
 
@@ -137,7 +154,8 @@ def read_revisions(connection, observation_date, *, historical=False):
     # the same SQLite snapshot, even when a worker is publishing concurrently.
     now = sync_clock.now_china()
     today = now.date().isoformat()
-    if lock_record(connection):
+    lock = lock_record(connection)
+    if lock and not lock.get('background'):
         return {'today': today, 'market': None, 'market_locked': True, 'dates': {}, 'domains': {}}
 
     published = connection.execute('SELECT business_date FROM business_clock WHERE singleton=1').fetchone()
@@ -150,6 +168,21 @@ def read_revisions(connection, observation_date, *, historical=False):
               for kind, query in _ARCHIVES.items()}
         for day in days
     }
+    dates[today]['news_status'] = _news_status(connection, now, dates[today])
+    from .close_plan import EVENING, key
+    from .close_sources import MONITOR, NOTICES
+    from .notice_fallback import VERSION as FALLBACK
+    for day, values in dates.items():
+        keys = [key(day, 'evening', slot) for slot in EVENING]
+        values['supplier_list'] = _receipt(connection, """SELECT j.job_id,e.seq,e.occurred_at_ms
+            FROM job j JOIN job_event e USING(job_id) WHERE j.request_key IN (?,?,?)
+            AND e.stage=? ORDER BY j.request_key DESC LIMIT 1""", (*keys, MONITOR))
+        # A fully unavailable CNInfo batch may only have a fallback receipt.
+        # Publish its revision once it becomes readable, not once per ticker.
+        values['close_notices'] = _receipt(connection, """SELECT j.job_id,e.seq,e.occurred_at_ms
+            FROM job j JOIN job_event e USING(job_id) WHERE j.request_key IN (?,?,?)
+            AND (e.stage=? OR (e.stage=? AND j.status IN ('succeeded','partial')))
+            ORDER BY j.request_key DESC,e.seq DESC LIMIT 1""", (*keys, NOTICES, FALLBACK))
 
     # The recent receipt list is capped at five across all kinds. Aggregate
     # compact job metadata independently, so a result cannot age out of its
@@ -158,10 +191,12 @@ def read_revisions(connection, observation_date, *, historical=False):
         CASE WHEN kind='source_check' THEN CASE json_extract(parameters_json,'$.operation')
             WHEN 'sector_chart' THEN 'sector_charts' WHEN 'sector_charts' THEN 'sector_charts'
             WHEN 'strategy_batch' THEN 'selection' WHEN 'strategy_batch_tracking' THEN 'tracking_review'
+            WHEN 'abnormal_review' THEN 'abnormal_review'
             ELSE 'source_check' END
             ELSE kind END AS domain_kind,status,count(*),max(finished_at_ms)
         FROM job GROUP BY domain_kind,status ORDER BY domain_kind,status''')]
-    domains = {'tasks': digest(job_rows)}
+    domains = {'tasks': digest(job_rows),
+               'abnormal_review': digest([r for r in job_rows if r[0] == 'abnormal_review'])}
     for domain, kind in (('strategy', 'selection'), ('tracking', 'tracking_review'),
                          ('research', 'research'), ('backtest', 'backtest'),
                          ('sector_charts', 'sector_charts')):
@@ -188,5 +223,5 @@ def read_revisions(connection, observation_date, *, historical=False):
         domains['historical_reference'] = _historical_reference(connection, root.resolve())
         domains['archive_controls'] = _archive_controls(connection, observation_date)
         if observation_date == today:
-            result['current_windows'] = _current_windows(connection, observation_date, now)
+            result['current_windows'] = _current_windows(connection, observation_date, now, dates[today]['news_status'])
     return result

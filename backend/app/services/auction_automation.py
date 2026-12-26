@@ -12,6 +12,7 @@ import json
 
 from fastapi import HTTPException
 
+from app.services.queue_admission import foreground_pending
 from app.core import connect, digest, dumps
 from app.services import task_service as tasks
 from app.services.auction_collection import CHINA, VERSION as SOURCE_VERSION
@@ -276,7 +277,7 @@ def creation_authorization(connection, context, day):
         raise HTTPException(409, '自动竞价授权已关闭、改变或不在本日采集窗口')
     from app.services.sync_progress import require_unlocked
     require_unlocked(connection)
-    if connection.execute("SELECT 1 FROM job WHERE status IN ('running','queued') LIMIT 1").fetchone():
+    if foreground_pending(connection):
         raise HTTPException(409, '唯一worker已有其他任务，自动竞价只在空闲时登记')
     if connection.execute('SELECT 1 FROM market_auction_automation_run WHERE trade_date=?', (day,)).fetchone():
         raise HTTPException(409, '当天自动竞价已登记，沿用原任务或回执')
@@ -361,7 +362,7 @@ def tick(*, manual_core=False):
             _receipt(connection, day, config['revision'], state if state in ('queued','running','paused','cancelled','available') else 'failed',
                      '当天已有手动竞价原任务，仅观察其结果，不取得自动重试授权', job_id=existing['job_id'])
             return None
-        if connection.execute("SELECT 1 FROM job WHERE status IN ('running','queued') LIMIT 1").fetchone():
+        if foreground_pending(connection):
             return None
         allowed, reason = _eligibility(connection)
         if not allowed:

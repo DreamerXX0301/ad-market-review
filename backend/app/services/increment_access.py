@@ -20,8 +20,9 @@ def require_business_unlocked(connection):
     from .automatic_tasks import guard_creation
     guard_creation(connection)
     if business_http_request.get():
-        from .sync_progress import require_unlocked
-        require_unlocked(connection)
+        from .sync_progress import lock_record, require_unlocked
+        if not (lock_record(connection) or {}).get('background'):
+            require_unlocked(connection)
 
 
 def _access(method, path):
@@ -31,6 +32,13 @@ def _access(method, path):
         saved = lock_record(connection)
         if saved is None:
             return None
+        if saved.get('background'):
+            # Existing data always remains readable. Keep exclusive destructive
+            # operations and source rewrites behind the execution reservation.
+            if method in ('GET', 'HEAD', 'OPTIONS') or not re.match(
+                    r'^/api/v1/(?:sources|sync|storage|cleanup|workspace/purge)(?:/|$)', path):
+                return None
+            return saved
         matched = re.fullmatch(r'/api/v1/tasks/([^/]+)(?:/(pause|cancel))?', path)
         if matched and (method in ('GET', 'HEAD') and matched[2] is None or method == 'POST' and matched[2]):
             root = connection.execute('SELECT * FROM job WHERE job_id=?', (saved['root_task_id'],)).fetchone()
@@ -51,11 +59,16 @@ class IncrementWorkbenchMiddleware:
         # /sync/tasks still performs its transaction-local guard and may only
         # replay the same accepted request while locked; a new key is rejected.
         exempt = (method == 'OPTIONS' or method in ('GET', 'HEAD') and path in ('/api/v1/health', '/api/v1/sync/session') or
+                  method == 'GET' and path == '/api/v1/sync/session/daily-preview' or
                   method == 'POST' and path in ('/api/v1/sync/tasks', '/api/v1/sync/session/acknowledge', '/api/v1/sync/session/control'))
         token = business_http_request.set(True)
         try:
             if not exempt:
                 saved = await run_in_threadpool(_access, method, path)
+                if saved and saved.get('background'):
+                    response = JSONResponse({'detail': {'message': '盘后正在更新，请稍后修改数据源或清理数据',
+                                                        'code': 'post_close_busy'}}, status_code=409)
+                    return await response(scope, receive, send)
                 if saved:
                     response = JSONResponse({'detail': {'message': '盘后增量期间工作台已锁定，请先查看进度并确认完整结果',
                                                          'code': 'increment_workbench_locked', 'increment_session': saved}}, status_code=409)

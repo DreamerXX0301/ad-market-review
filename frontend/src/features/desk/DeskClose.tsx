@@ -5,7 +5,8 @@ import { ArrowRight, ArrowUpRight, RefreshCw, Sparkles } from "lucide-react";
 import { Modal } from "../../components/UI";
 import { integer } from "../../lib/format";
 import { marketPageLink } from "../../components/marketViewDate";
-import { aiLaunchLocation } from "../ai/aiNavigation";
+import { aiEntryLocation, closeOrigin } from "../ai/aiNavigation";
+import { useAIIdentifier } from "../ai/useAIIdentifier";
 import type { Review } from "../market/MainlineReview";
 import DeskRound from "./DeskRound";
 import CloseProof from "./DeskCloseProof";
@@ -196,21 +197,41 @@ function BoundClose({
     ) : (
       name
     );
-  const ask = (
-    <a
-      className="btn"
-      href={aiLaunchLocation({
-        kind: "market",
-        asOf: date,
-        marketStage: "close",
-      })}
-      onClick={close}
-      title="只带入交易日和时点，不自动发送"
-    >
-      <Sparkles size={15} />
-      准备问题
-    </a>
-  );
+  const createId = useAIIdentifier();
+  const ask = (panel: Panel) => {
+    const target = {
+      kind: "market" as const,
+      asOf: date,
+      marketStage: "close" as const,
+      origin: closeOrigin(panel, date),
+    };
+    return (
+      <a
+        className="btn"
+        href={aiEntryLocation(target)}
+        onClick={(event) => {
+          if (
+            event.metaKey ||
+            event.ctrlKey ||
+            event.shiftKey ||
+            event.altKey ||
+            event.button !== 0
+          )
+            return;
+          event.preventDefault();
+          const id = createId();
+          if (!id) return;
+          const href = aiEntryLocation(target, id);
+          close?.();
+          window.location.hash = href;
+        }}
+        title="只带入交易日和时点，不自动发送"
+      >
+        <Sparkles size={15} />
+        准备问题
+      </a>
+    );
+  };
   const source = (
     <div className="ml-source">
       <div>
@@ -395,7 +416,7 @@ function BoundClose({
               <div className="elastic">
                 {action("branches")}
                 {action("themes")}
-                {ask}
+                {ask(k)}
               </div>
             </>
           ) : (
@@ -450,7 +471,7 @@ function BoundClose({
                 {action("branches")}
                 {action("themes")}
                 {action("forecast")}
-                {ask}
+                {ask(k)}
               </div>
               <div className="spread">
                 <small className="meta">

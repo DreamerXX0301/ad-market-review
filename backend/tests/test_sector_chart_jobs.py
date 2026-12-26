@@ -135,6 +135,10 @@ def test_cached_get_and_post_are_offline_and_do_not_enqueue(http, local, code):
         assert (lines['instrument_id'], lines['period'], lines['price_basis']) == (code, period, 'none')
         assert lines['snapshot_id'] == result['snapshot_id'] == local.market.status()['snapshot_id']
         assert lines['as_of'] == DAY
+        zones = result['ma_zones']
+        assert zones['algorithm'] == 'ma-cross-zones-v1'
+        assert (zones['instrument_id'], zones['period'], zones['price_basis']) == (code, period, 'none')
+        assert zones['snapshot_id'] == result['snapshot_id'] and zones['as_of'] == DAY
         if period == 'D':
             assert lines['items']
         if period == 'M':

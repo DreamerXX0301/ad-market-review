@@ -53,6 +53,7 @@ export type BuilderContext = {
   viewResults?: () => void;
   copy?: (r: Row) => void;
   archived: boolean;
+  stale: boolean;
 };
 const icons = {
   saved: Files,
@@ -162,6 +163,7 @@ export default function DeskStrategy({
       item?: Row;
       label: string;
       forward?: boolean;
+      currentCopy?: boolean;
     } | null>(null);
   const [dirty, setDirty] = useState(false),
     [saving, setSaving] = useState(false);
@@ -239,18 +241,28 @@ export default function DeskStrategy({
     request(null);
     navigate("editor");
   };
-  const replace = (label: string, item?: Row, forward = false) => {
+  const replace = (
+    label: string,
+    item?: Row,
+    forward = false,
+    currentCopy = false,
+  ) => {
     if (locked) return;
-    if (dirty) request({ item, label, forward });
+    if (dirty) request({ item, label, forward, currentCopy });
     else apply(item, forward);
   };
-  const copy = (r: Row) =>
-    replace("复制为新策略", {
-      ...strategyCopyDraft(r),
-      ...(stock
-        ? { page_editor: r.page_editor }
-        : { sector_kind: r.sector_kind }),
-    });
+  const copy = (r: Row, currentCopy = false) =>
+    replace(
+      "复制为新策略",
+      {
+        ...strategyCopyDraft(r),
+        ...(stock
+          ? { page_editor: r.page_editor }
+          : { sector_kind: r.sector_kind }),
+      },
+      false,
+      currentCopy,
+    );
   const latest = versions.find((v) => !v.removed);
   const toggleDraft = (index: number) =>
     keep((prev) =>
@@ -269,7 +281,8 @@ export default function DeskStrategy({
     draft?.strategy_id &&
     savedDraft &&
     !writing &&
-    savedDraft.version !== draft.version
+    (savedDraft.version !== draft.version ||
+      savedDraft.edit_token !== draft.edit_token)
   );
   const context: BuilderContext = {
     draft,
@@ -303,7 +316,8 @@ export default function DeskStrategy({
     dirty: setDirty,
     saving: setSaving,
     archived,
-    copy: archived || stale ? copy : undefined,
+    stale,
+    copy: draft?.strategy_id ? (item) => copy(item, true) : undefined,
     viewResults: savedDraft
       ? () => navigate("results", savedDraft.strategy_id)
       : undefined,
@@ -360,8 +374,14 @@ export default function DeskStrategy({
       )}
       {editor && stale && savedDraft && draft && (
         <Note warm>
-          正在编辑 V{draft.version}，已保存策略现为 V{savedDraft.version}
-          。请核对修改，或复制为新策略。
+          {draft.version === savedDraft.version
+            ? "已保存的策略名称或跟踪政策有更新。"
+            : "正在编辑 V" +
+              draft.version +
+              "，已保存策略现为 V" +
+              savedDraft.version +
+              "。"}
+          请重新打开最新版本，或将修改复制为新策略。
         </Note>
       )}
       <div key={key} hidden={!editor} className="strategy-composer">
@@ -396,12 +416,14 @@ export default function DeskStrategy({
               className="btn gold"
               onClick={() => apply(pending.item, pending.forward)}
             >
-              确认替换
+              {pending.currentCopy ? "继续编辑副本" : "确认替换"}
             </button>
           }
         >
-          <Note warm>
-            将替换当前正在编辑的内容。未保存的修改会丢失，已保存策略和草稿会保留。
+          <Note warm={!pending.currentCopy}>
+            {pending.currentCopy
+              ? "当前编辑器中的范围、条件和跟踪设置会带入副本。原策略和跟踪记录保持不变，副本需另行保存。"
+              : "将替换当前正在编辑的内容。未保存的修改会丢失，已保存策略和草稿会保留。"}
           </Note>
         </Sheet>
       )}

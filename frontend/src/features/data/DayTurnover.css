@@ -1,0 +1,59 @@
+.daily-turnover .stock-prepare-link[aria-expanded="true"] svg {
+  transform: rotate(180deg);
+}
+.daily-turnover-confirm {
+  flex: 1 1 320px;
+  min-width: 0;
+}
+.daily-turnover-confirm small {
+  margin-top: 4px;
+  max-width: 75ch;
+}
+.daily-turnover-track {
+  display: flex;
+  height: 6px;
+  border-radius: 6px;
+  overflow: hidden;
+  background: var(--line);
+}
+.daily-turnover-track span:first-child {
+  background: var(--repair-ok);
+}
+.daily-turnover-track span:last-child {
+  background: var(--accent);
+}
+.daily-turnover-numbers {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 22px;
+  font-size: 12.5px;
+  color: var(--muted);
+}
+.daily-turnover-numbers b {
+  color: var(--text);
+  font-weight: 600;
+}
+.daily-turnover-numbers span:nth-child(2) b {
+  color: var(--repair-ok);
+}
+.daily-turnover-numbers span:last-child b {
+  color: var(--repair-ink);
+}
+.daily-turnover small.daily-turnover-error {
+  margin-top: 10px;
+  color: var(--repair-ink);
+}
+@container repair (max-width:450px) {
+  .daily-turnover-numbers {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 6px;
+  }
+  .daily-turnover-numbers b {
+    display: block;
+    font-size: 15px;
+  }
+  .daily-turnover .market-repair-buttons {
+    gap: 6px 10px;
+  }
+}

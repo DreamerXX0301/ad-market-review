@@ -85,7 +85,7 @@ class Store:
         value=self.object(pointer)
         if value.get('version')!=VERSION or value.get('date')!=day or value.get('accepted') is not True:raise ValueError('龙虎榜逐日对象版本或日期不一致')
         return value
-    def part(self,capability,day,fetch,validate):
+    def part(self,capability,day,fetch,validate,*,reuse=None):
         if capability not in _CAPABILITIES:raise ValueError('龙虎榜采集能力不受支持')
         pointer_path=self.root/'parts'/capability/(day+'.json')
         if pointer_path.is_file():
@@ -93,8 +93,11 @@ class Store:
             pointer=json.loads(pointer_path.read_text());saved=self.object(pointer)
             if saved.get('version')!=VERSION or saved.get('date')!=day or saved.get('capability')!=capability:raise ValueError('龙虎榜缓存日期或能力不一致')
             validate(saved['payload'])
-            return saved['payload'],{'record_ref':pointer['record_ref'],'sha256':pointer['sha256']},True
+            if reuse is None or reuse(saved['payload']):
+                return saved['payload'],{'record_ref':pointer['record_ref'],'sha256':pointer['sha256']},True
         payload=fetch();validate(payload)
+        if reuse is not None and not reuse(payload):
+            raise ValueError('全部榜尚无可核验的披露，暂不封存空批次')
         value=_part_record(capability,day,payload)
         pointer=self.save(value);atomic_json(pointer_path,pointer)
         return payload,pointer,False
@@ -318,7 +321,7 @@ def create_job(payload):
         'dates':dates,'market_snapshot_id':status['snapshot_id'],'window_trading_days':WINDOW},target_date=target,request_key=key)
 
 
-def collect_for_market(market,target,*,dates=None,backfill=False,progress=None,guard=None,job_id=None,adapter=None,public=None):
+def collect_for_market(market,target,*,dates=None,backfill=False,progress=None,guard=None,job_id=None,adapter=None,public=None,scheduled=False):
     status=market.status();calendar=market.calendar();allowed=window(calendar,target)
     dates=list(dates if dates is not None else allowed if backfill else [target])
     if target!=status['data_end'] or not dates or len(dates)>WINDOW or dates!=sorted(set(dates)) or any(day not in allowed for day in dates):raise ValueError('龙虎榜冻结日期必须属于最新行情30个市场交易日窗口')
@@ -338,7 +341,12 @@ def collect_for_market(market,target,*,dates=None,backfill=False,progress=None,g
         return _sanitize(safe_payload(fetch()),getattr(adapter,'key',None))
     def component(capability,day,fetch,validate):
         check()
-        result,pointer,cached=store.part(capability,day,lambda:request(fetch),validate)
+        # An early empty all-stock response is not an accepted zero. Leave it
+        # out of the part cache so a later slot will actually ask the source.
+        options = {}
+        if scheduled and capability == 'fuyao-all':
+            options['reuse'] = lambda value: bool(validate(value)['items'])
+        result,pointer,cached=store.part(capability,day,lambda:request(fetch),validate,**options)
         if cached:statistics['cached_components']+=1
         return result,pointer,cached
     blocked=None;consecutive_failures=0
@@ -385,7 +393,8 @@ def collect_for_market(market,target,*,dates=None,backfill=False,progress=None,g
                 check();store.accept(record,calendar,guard=guard);statistics['accepted_days']+=1;consecutive_failures=0
             except TaskError:raise
             except (ValueError,ProviderError) as error:
-                reason=str(error);statistics['failures'].append({'date':day,'reason':reason});store.failure(day,reason,guard=guard);consecutive_failures+=1
+                reason='龙虎榜分项尚未通过核验' if scheduled else str(error)
+                statistics['failures'].append({'date':day,'reason':reason});store.failure(day,reason,guard=guard);consecutive_failures+=1
                 if isinstance(error,ProviderError) and (error.status in (401,403,429) or error.code in (2001,2003,4001)):
                     blocked='来源认证、权限或限流未通过；本任务后续日期停发，请修复后手动重试'
                 elif consecutive_failures>=5:blocked='连续5个日期采集未完成，本任务已停止新增来源请求；缺口可手动重试'
@@ -395,6 +404,8 @@ def collect_for_market(market,target,*,dates=None,backfill=False,progress=None,g
             except (OSError,ValueError) as error:statistics['retention']={'status':'warning','reason':'龙虎榜已发布，清理未完成；后续手动任务可重试','error_type':type(error).__name__}
     finally:
         if owned:public.__exit__(None,None,None)
+    if scheduled:
+        statistics['blocked'] = bool(blocked)
     statistics['quality']='partial' if statistics['failures'] else 'complete'
     statistics['message']='龙虎榜 '+str(statistics['accepted_days'])+'/'+str(len(dates))+' 个交易日响应已留存；仅保留30个市场交易日，来源统计与未披露字段可保持未知'
     return statistics

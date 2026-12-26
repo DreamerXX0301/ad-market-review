@@ -1,6 +1,6 @@
 [project]
 name = "ad-market-review-backend"
-version = "0.2.0"
+version = "0.2.1"
 description = "冒险的梦想家 A股盘面与策略研究工作台"
 requires-python = ">=3.13,<3.15"
 dependencies = [
@@ -16,6 +16,10 @@ dependencies = [
   "pypinyin==0.55.0",
   "pillow>=11,<13",
   "pypdf>=6.21.4,<7",
+  "baostock==0.9.4",
+  "akshare==1.20.95",
+  "beautifulsoup4>=4.12,<5",
+  "openpyxl==3.1.5",
 ]
 
 [dependency-groups]

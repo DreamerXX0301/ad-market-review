@@ -3,6 +3,7 @@ import { RefreshCw } from "lucide-react";
 import { integer } from "../../lib/format";
 import { ErrorBox, Status } from "../../components/UI";
 import type { DataCenterModel } from "../data/DataCenter";
+import { SectorBatchNote } from "../data/SectorBatchNote";
 import { previewData, type DataPanel } from "./centerData";
 import { SupplementDetails } from "./SupplementDetails";
 import { Destination } from "./DeskControls";
@@ -153,6 +154,7 @@ export function DeskSync({ model: m, tool, open, selectJob }: Props) {
               </p>
             )}
             <p className="sub">{range.notice}</p>
+            <SectorBatchNote report={m.data?.sector_charts} />
             <div className="two">
               {phase(
                 "1",
@@ -177,7 +179,7 @@ export function DeskSync({ model: m, tool, open, selectJob }: Props) {
             </div>
           </div>
           <Destination
-            title="日常更新 · 盘后增量"
+            title="日常更新 · 盘后更新"
             action={() => open("delta")}
           />
           {init.mainPublished && (
@@ -212,16 +214,19 @@ export function DeskSync({ model: m, tool, open, selectJob }: Props) {
             <p className="sub">
               {m.afterClose
                 ? m.afterClose.enabled
-                  ? "自动执行 " + m.afterClose.time
+                  ? m.afterClose.plan
+                    ? "15:30 起分批核验，21:00 最后一查"
+                    : "自动执行 " + m.afterClose.time
                   : "自动盘后已关闭"
                 : "自动计划待读取"}{" "}
               ·
               已授权的旧任务沿用原范围，新的板块增量只请求已验收尾部之后缺少的交易日。
             </p>
+            <SectorBatchNote report={m.data?.sector_charts} />
             <div className="two">
               {phase(
                 "1",
-                "核对范围和锁",
+                "核对更新范围",
                 "不确定是否接收时先重读请求状态，不能重复提交。",
               )}
               {phase(
@@ -236,8 +241,8 @@ export function DeskSync({ model: m, tool, open, selectJob }: Props) {
               )}
               {phase(
                 "4",
-                "本人确认结果",
-                "核对变化摘要后确认继续使用，待确认时保留任务锁。",
+                "继续看盘",
+                "本机更新在后台运行，行情可用时自动更新相关内容。历史日期和编辑位置保留。",
               )}
             </div>
           </div>
@@ -346,6 +351,7 @@ export function DeskSync({ model: m, tool, open, selectJob }: Props) {
               {integer(scope.catalog)} 个。近五年日 K 按获取日滚动，周月 K
               本地生成。历史首日边界缺口不计作失败。
             </p>
+            <SectorBatchNote report={m.data?.sector_charts} />
             <Metrics
               inset
               rows={[

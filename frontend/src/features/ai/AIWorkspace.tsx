@@ -1,6 +1,12 @@
 import DeskAI from "../desk/DeskAI";
-import type { AILaunchContext } from "./aiNavigation";
-import type { Questions } from "../desk/aiQuestions";
+import AIMaterials from "./AIMaterials";
+import { aiLaunchLocation, type AILaunchContext } from "./aiNavigation";
+import {
+  questionAnchor,
+  questionSource,
+  questionTitle,
+  type Questions,
+} from "../desk/aiQuestions";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import {
   History,
@@ -21,7 +27,13 @@ import {
 import { requestKey, useApi, usePageActive } from "../../lib/api";
 import { dateTime } from "../../lib/format";
 import { ErrorBox, Loading, Modal } from "../../components/UI";
-import { AIComposerNotice, AIMessageView } from "./AIContent";
+import {
+  AIToolProgress,
+  AIComposerNotice,
+  AIComposerError,
+  AIMessageView,
+  AIHistorySelection,
+} from "./AIContent";
 import { aiWrite, useAITask } from "./aiApi";
 import { useAIStream } from "./useAIStream";
 import { publishAIChange, subscribeAIChanges } from "./aiTabSync";
@@ -38,7 +50,21 @@ import type { AIDraftAttachment } from "./aiAttachments";
 import {
   aiModelSetupGuide,
   aiReason,
+  pendingSubmission,
+  rememberSubmission,
+  clearSubmission,
+  validSubmission,
+  type SubmissionResult,
+  taskLabel,
+  activeTask,
+  advanceTask,
+  shortHistoryTime,
+  historyMatch,
+  historyProjection,
+  type AIHistoryStatus,
+  type HistoryView,
   canGenerate,
+  composerModelLabel,
   chatSessionTitle,
   failedTask,
   sessionMatches,
@@ -49,10 +75,14 @@ import type {
   AIMarketScope,
   AIMessage,
   AINewsContext,
+  MaterialOptions,
+  MaterialPreview,
+  HistoryFileRef,
   AIProvider,
   AISession,
 } from "./aiTypes";
 import "./AI.css";
+import "./AIFeedback.css";
 
 const newsDraftLabels = {
   day: "已留存消息",
@@ -63,8 +93,9 @@ const newsDraftLabels = {
 const continuationDraft =
   "请从上次未写完的地方接着回答。先补全断句，再完成余下内容，注明资料日期和缺口。";
 
-export interface AIWorkspaceProps {
+export interface AIWorkspaceProps extends AILaunchContext {
   desk?: Questions;
+  questions?: Questions;
   kind: AIKind;
   reportId?: string;
   instrumentId?: string;
@@ -81,11 +112,16 @@ export interface AIWorkspaceProps {
 
 function useAIWorkspace({
   desk,
+  questions,
   kind: launchKind,
   reportId: launchReportId,
   instrumentId: launchInstrumentId,
   asOf: launchAsOf,
   marketScope: launchScope,
+  marketStage: launchStage,
+  origin: launchOrigin,
+  indexId: launchIndex,
+  indexPeriod: launchPeriod,
   newsContext: launchNews,
   initialQuestion,
   onConfigure,
@@ -98,15 +134,29 @@ function useAIWorkspace({
   // A model switch in an older conversation must not regain unrelated page
   // anchors from the launch that originally opened the chat hub.
   const [rebased, rebase] = useState<AILaunchContext>();
-  const { kind, reportId, instrumentId, asOf, marketScope, newsContext } =
-    rebased ?? {
-      kind: launchKind,
-      reportId: launchReportId,
-      instrumentId: launchInstrumentId,
-      asOf: launchAsOf,
-      marketScope: launchScope,
-      newsContext: launchNews,
-    };
+  const {
+    kind,
+    reportId,
+    instrumentId,
+    asOf,
+    marketScope,
+    newsContext,
+    marketStage,
+    origin,
+    indexId,
+    indexPeriod,
+  } = rebased ?? {
+    kind: launchKind,
+    reportId: launchReportId,
+    instrumentId: launchInstrumentId,
+    asOf: launchAsOf,
+    marketScope: launchScope,
+    marketStage: launchStage,
+    origin: launchOrigin,
+    indexId: launchIndex,
+    indexPeriod: launchPeriod,
+    newsContext: launchNews,
+  };
   const providers = useApi<{ items: AIProvider[]; usage?: { day: string } }>(
     "/ai/providers",
   );
@@ -131,6 +181,11 @@ function useAIWorkspace({
     sessionId ? "" : initialQuestion || "",
   );
   const text = draft ?? (continuationId ? continuationDraft : "");
+  const characterCount = Array.from(text).length;
+  const overLimit = characterCount > 2000;
+  const lengthIssue = overLimit
+    ? `超过 2,000 字上限 ${characterCount - 2000} 字，原文已保留。请缩短后发送。`
+    : "";
   const [newsDraft, setNewsDraft] = useState(() =>
     sessionId ? undefined : newsContext,
   );
@@ -139,7 +194,29 @@ function useAIWorkspace({
       ? undefined
       : marketScope,
   );
-  const [reviewForecast, setReviewForecast] = useState(false);
+  const [forecastTargets, setForecastTargets] = useState(false);
+  const [forecastStats, setForecastStats] = useState(false);
+  const reviewForecast = forecastTargets && forecastStats;
+  const forecastInputs = [
+    {
+      key: "targets",
+      title: "带入正式收盘榜中最多 3 条符合条件的判断",
+      checked: forecastTargets,
+      set: setForecastTargets,
+    },
+    {
+      key: "stats",
+      title: "带入同一服务和模型近 60 个收盘日的已核匿名汇总",
+      checked: forecastStats,
+      set: setForecastStats,
+    },
+  ];
+  function clearForecast() {
+    setForecastTargets(false);
+    setForecastStats(false);
+  }
+  const partialForecast =
+    !reviewForecast && forecastInputs.some((item) => item.checked);
   const reviewOpening =
     !sessionId &&
     kind === "market" &&
@@ -158,15 +235,49 @@ function useAIWorkspace({
   const [attachments, setAttachments] = useState<AIDraftAttachment[]>([]);
   const [readingFiles, setReadingFiles] = useState(false);
   const [attachmentError, setAttachmentError] = useState("");
+  const [onlyCurrent, setOnlyCurrent] = useState(false);
+  const [historyFiles, setHistoryFiles] = useState<HistoryFileRef[]>([]);
+  const [localOnly, setLocalOnly] = useState(false);
+  const [preview, setPreview] = useState<MaterialPreview>();
+  const [previewError, setPreviewError] = useState("");
+  const [checking, setChecking] = useState(false);
+  const previewSerial = useRef(0);
   const [busyDraft, setBusyDraft] = useState(false);
   const [cursor, setCursor] = useState("");
-  const [historyRows, setHistoryRows] = useState<AISession[]>([]);
+  const [historyCache, setHistoryRows] = useState<AISession[]>([]);
+  const [historyView, setHistoryView] = useState<HistoryView>("all");
+  const [historyQuery, setHistoryQuery] = useState("");
   const [historyKind, setHistoryKind] = useState<AIKind | "">("");
   const [deleting, setDeleting] = useState<AISession | null>(null);
   const [deleteError, setDeleteError] = useState("");
   const deletePending = useRef(false);
   const [historyBusy, setHistoryBusy] = useState(false);
   const [historyOpen, setHistoryOpen] = useState(false);
+  const [reading, setReading] = useState(false);
+  const historyToggle = useRef<HTMLButtonElement>(null);
+  const historySearch = useRef<HTMLInputElement>(null);
+  function focusHistory() {
+    setReading(false);
+    setHistoryOpen(true);
+    requestAnimationFrame(() => historySearch.current?.focus());
+  }
+  function closeHistoryOnEscape(event: React.KeyboardEvent<HTMLElement>) {
+    if (
+      !historyOpen ||
+      event.key !== "Escape" ||
+      event.defaultPrevented ||
+      event.nativeEvent.isComposing ||
+      event.nativeEvent.keyCode === 229 ||
+      (event.target as HTMLElement).closest('[role="dialog"]')
+    )
+      return;
+    event.preventDefault();
+    event.stopPropagation();
+    setHistoryOpen(false);
+    requestAnimationFrame(() =>
+      historyToggle.current?.focus({ preventScroll: true }),
+    );
+  }
   const [optimistic, setOptimistic] = useState<AIMessage | null>(null);
   const [scrollRequest, setScrollRequest] = useState(0);
   const detail = useApi<{
@@ -175,9 +286,10 @@ function useAIWorkspace({
     active_task_id: string | null;
     config_matches: boolean;
     message_limit?: number;
+    material_options?: MaterialOptions;
   }>(sessionId ? `/ai/sessions/${encodeURIComponent(sessionId)}` : null);
   const historyParams = new URLSearchParams({
-    limit: "20",
+    limit: "50",
     ...(!allHistory ? { kind } : historyKind ? { kind: historyKind } : {}),
     ...(!allHistory && kind === "stock" && instrumentId
       ? { instrument_id: instrumentId }
@@ -187,6 +299,9 @@ function useAIWorkspace({
   });
   const history = useApi<{ items: AISession[]; next_cursor?: string }>(
     `/ai/sessions?${historyParams}`,
+  );
+  const statuses = useApi<{ items: AIHistoryStatus[] }>(
+    active ? "/ai/sessions/status" : null,
   );
   const sessionMissing = detail.errorStatus === 404;
   const stored = sessionMissing ? [] : detail.data?.messages || [];
@@ -212,10 +327,91 @@ function useAIWorkspace({
     submitting ||
     (!!taskId && !archived) ||
     (!!serverTask && serverTask !== taskId);
+  const serverRows = statuses.data?.items || [];
+  const confirmedState = serverRows.find(
+    (r) => r.session_id === sessionId && r.latest_task_id === taskId,
+  )?.latest_state;
+  const currentState =
+    terminal ||
+    advanceTask(
+      advanceTask(
+        task.data?.task_id === taskId ? task.data?.state : undefined,
+        confirmedState,
+      ),
+      live.phase,
+    );
+  const phaseLabel = waitingForArchive
+    ? "核对归档"
+    : currentState === "queued"
+      ? "排队等待"
+      : currentState === "running"
+        ? live.text
+          ? "正在写回答"
+          : live.tools?.some((t) => t.state === "running")
+            ? "正在查资料"
+            : live.tools?.length
+              ? "正在整理资料"
+              : "正在规划"
+        : "";
+  const progressText =
+    currentState === "queued"
+      ? "排队等待，尚未发送到模型"
+      : terminalTask(currentState) && !archived
+        ? "正在核对已保存回答…"
+        : phaseLabel || live.status;
+  const historyRows = historyProjection(historyCache, serverRows, {
+    sessionId,
+    taskId,
+    state: currentState,
+    stage: phaseLabel,
+  });
+  const filteredHistory = historyRows.filter(
+    (item) =>
+      historyMatch(item, historyView, historyQuery) ||
+      !!(
+        desk &&
+        historyQuery.trim() &&
+        historyMatch(
+          { ...item, title: desk.title(item) },
+          historyView,
+          historyQuery,
+        )
+      ),
+  );
+  const anyActive =
+    pending ||
+    historyRows.some((r) => activeTask(r.latest_state)) ||
+    serverRows.some((r) => activeTask(r.latest_state));
+  const searchingHistory = !!(historyView !== "all" || historyQuery.trim());
+  const scanningHistory =
+    searchingHistory && !!history.data?.next_cursor && !history.error;
   const provider = providers.data?.items.find(
     (item) => item.provider_id === providerId,
   );
   const session = sessionMissing ? undefined : detail.data?.session;
+  const originContext: AILaunchContext =
+    questions && session
+      ? questionAnchor(questions.launch, session)
+      : {
+          kind,
+          instrumentId,
+          asOf,
+          reportId,
+          marketStage,
+          marketScope: marketScopeDraft,
+          newsContext: newsDraft,
+          indexId,
+          indexPeriod,
+          origin,
+        };
+  if (session?.context?.use_latest) {
+    const executed = stored.find(
+      (m) =>
+        m.role === "assistant" && m.source_context?.page_anchor?.use_latest,
+    );
+    originContext.asOf =
+      executed?.source_context?.page_anchor?.as_of || originContext.asOf;
+  }
   const messageLimit = detail.data?.message_limit ?? 40;
   const atCapacity = !!session && !pending && stored.length + 2 > messageLimit;
   // Another tab can use the last two slots after a continuation was prepared.
@@ -226,6 +422,26 @@ function useAIWorkspace({
   const last = stored.at(-1);
   const continuation =
     last?.can_continue && last.message_id === continuationId ? last : undefined;
+  const materials = detail.data?.material_options;
+  const lastMessageId = materials?.last_message_id || last?.message_id;
+  const stageBound = !!(sessionId
+    ? session?.context?.market_stage
+    : marketStage);
+  const canSearch =
+    provider?.capabilities?.native_search === true &&
+    !stageBound &&
+    !continuationId;
+  const sourceLabel = !provider
+    ? "尚未选择服务"
+    : !provider.capabilities?.native_search
+      ? "当前模型不支持网络检索"
+      : stageBound
+        ? "时点回放仅查站内"
+        : continuationId
+          ? "续答仅查站内"
+          : localOnly
+            ? "本轮仅查站内"
+            : "可按授权检索受限网站";
   const completedTask = useRef("");
   const submitGuard = useRef(false);
   const mounted = useRef(true);
@@ -235,7 +451,111 @@ function useAIWorkspace({
   const isCurrentView = (generation: number) =>
     mounted.current && generation === viewGeneration.current;
   const attempt = useRef<{ signature: string; key: string } | null>(null);
+  const [unconfirmed, setUnconfirmed] = useState(() => pendingSubmission());
+  const [recovered, setRecovered] = useState<SubmissionResult>();
+  const [lookupState, setLookupState] = useState<
+    "idle" | "checking" | "absent" | "error" | "found"
+  >("idle");
+  const [storageNeeded, setStorageNeeded] = useState(false);
+  const retryKey = useRef("");
+  const lookupSerial = useRef(0);
+  const lastDraft = useRef<
+    { text: string; files: AIDraftAttachment[] } | undefined
+  >(undefined);
+  async function lookup(key = unconfirmed) {
+    if (!key) return;
+    const serial = ++lookupSerial.current;
+    setLookupState("checking");
+    try {
+      const result = await aiWrite<{ found: boolean }>("/submissions/lookup", {
+        request_key: key,
+      });
+      if (!mounted.current || serial !== lookupSerial.current) return;
+      if (result?.found === false) {
+        setLookupState("absent");
+        return;
+      }
+      if (!result?.found || !validSubmission(result)) throw new Error();
+      setRecovered(result);
+      setLookupState("found");
+      reloadHistory();
+    } catch {
+      if (mounted.current && serial === lookupSerial.current)
+        setLookupState("error");
+    }
+  }
+  useEffect(() => {
+    if (!active || !unconfirmed) return;
+    void lookup(unconfirmed);
+    return () => {
+      lookupSerial.current++;
+    };
+  }, [active, unconfirmed]);
+  function releaseLookup(reuse = false) {
+    lookupSerial.current++;
+    clearSubmission(unconfirmed);
+    if (reuse) retryKey.current = unconfirmed;
+    setUnconfirmed("");
+    setRecovered(undefined);
+    setLookupState("idle");
+    setStorageNeeded(false);
+  }
+  function resumeTask() {
+    if (!recovered) return;
+    const proceed = () => {
+      releaseLookup();
+      viewGeneration.current++;
+      resetReading();
+      setTaskId(recovered.task_id);
+      setSessionId(recovered.session_id);
+      setText("");
+      clearAttachments();
+      setNewsDraft(undefined);
+      setMarketScopeDraft(undefined);
+      setContinuationId("");
+      clearForecast();
+      setError("");
+      setStopping(false);
+      setBusyDraft(false);
+      setOptimistic(null);
+      setHistoryOpen(false);
+      attempt.current = null;
+      lastDraft.current = undefined;
+      detail.reload();
+      reloadHistory();
+      providers.reload();
+    };
+    const unchanged =
+      lastDraft.current &&
+      lastDraft.current.text === text &&
+      lastDraft.current.files === attachments;
+    if (!unchanged && questions && (text.trim() || attachments.length))
+      questions.guard(proceed);
+    else proceed();
+  }
   const inputRef = useRef<HTMLTextAreaElement>(null);
+  function startReading() {
+    setReading(true);
+    requestAnimationFrame(() =>
+      messagesRef.current?.focus({ preventScroll: true }),
+    );
+  }
+  function restoreEditor() {
+    setReading(false);
+    setHistoryOpen(false);
+    requestAnimationFrame(() =>
+      inputRef.current?.focus({ preventScroll: true }),
+    );
+  }
+  useEffect(() => {
+    if (questions?.initial == null) return;
+    const frame = requestAnimationFrame(() => {
+      const editor = inputRef.current;
+      if (editor?.getClientRects().length && !editor.disabled)
+        editor.focus({ preventScroll: true });
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [questions?.initial]);
   const fileRef = useRef<HTMLInputElement>(null);
   const fileGeneration = useRef(0);
   const fileReadGuard = useRef(false);
@@ -300,21 +620,34 @@ function useAIWorkspace({
   useEffect(() => {
     attempt.current = null;
   }, [binding]);
-  // Consent belongs to exactly this draft, model revision and observation date.
   useLayoutEffect(() => {
-    setReviewForecast(false);
+    setHistoryFiles([]);
+  }, [binding, onlyCurrent, continuationId, lastMessageId]);
+  useLayoutEffect(() => {
+    setOnlyCurrent(false);
+  }, [sessionId, continuationId]);
+  useLayoutEffect(() => {
+    previewSerial.current++;
+    setChecking(false);
+    setPreview(undefined);
+    setPreviewError("");
   }, [
-    offerForecast,
     binding,
-    asOf,
-    pageLaunchId,
-    initialQuestion,
     text,
+    historyFiles,
+    onlyCurrent,
+    localOnly,
+    continuationId,
     attachments,
+    lastMessageId,
+    reviewForecast,
+    newsDraft,
+    marketScopeDraft,
+    asOf,
   ]);
   useEffect(() => {
     if (!active) return;
-    const next = chatLocation(
+    const location = chatLocation(
       window.location.hash,
       {
         kind: session?.kind || kind,
@@ -329,8 +662,30 @@ function useAIWorkspace({
       },
       sessionId,
     );
-    if (next !== window.location.hash)
+    const hash = window.location.hash;
+    const launchInUrl = new URLSearchParams(hash.split("?")[1]).get(
+      "ai_launch",
+    );
+    if (
+      pageRoute === "ai" &&
+      (hash.split("?")[0] !== "#ai" ||
+        (launchInUrl && launchInUrl !== pageLaunchId))
+    )
+      return;
+    const next =
+      rebased && !sessionId && pageRoute === "ai"
+        ? aiLaunchLocation(
+            {
+              ...rebased,
+              marketScope: marketScopeDraft,
+              newsContext: newsDraft,
+            },
+            pageLaunchId,
+          )
+        : location;
+    if (next !== hash)
       window.history.replaceState(window.history.state, "", next);
+    if (questions?.current.current) questions.current.current.hash = next;
   }, [
     active,
     sessionId,
@@ -342,6 +697,7 @@ function useAIWorkspace({
     newsDraft,
     pageRoute,
     pageLaunchId,
+    rebased,
     session?.instrument_id,
     session?.kind,
     session?.report_id,
@@ -379,6 +735,73 @@ function useAIWorkspace({
     setCursor("");
     history.reload();
   }
+  useEffect(() => {
+    if (
+      !active ||
+      history.loading ||
+      !scanningHistory ||
+      cursor === history.data?.next_cursor
+    )
+      return;
+    setCursor(history.data!.next_cursor!);
+  }, [
+    active,
+    history.loading,
+    scanningHistory,
+    cursor,
+    history.data?.next_cursor,
+  ]);
+  useEffect(() => {
+    if (!active || statuses.loading) return;
+    const timer = setTimeout(
+      statuses.reload,
+      statuses.error ? 6000 : anyActive ? 1200 : 20000,
+    );
+    return () => clearTimeout(timer);
+  }, [
+    active,
+    anyActive,
+    statuses.data,
+    statuses.loading,
+    statuses.error,
+    statuses.reload,
+  ]);
+  useEffect(() => {
+    if (!active || !statuses.data || statuses.error) return;
+    const snapshot = new Map(serverRows.map((r) => [r.session_id, r]));
+    if (
+      historyCache.some((row) => {
+        const r = snapshot.get(row.session_id);
+        return (
+          !r ||
+          (r.updated_at_ms >= row.updated_at_ms &&
+            (r.latest_task_id !== row.latest_task_id ||
+              r.keep !== row.keep ||
+              (r.updated_at_ms > row.updated_at_ms &&
+                terminalTask(r.latest_state))))
+        );
+      }) ||
+      (!historyKind &&
+        allHistory &&
+        serverRows.some(
+          (r) =>
+            activeTask(r.latest_state) &&
+            !historyCache.some((row) => row.session_id === r.session_id),
+        ))
+    )
+      reloadHistory();
+    const current = snapshot.get(sessionId);
+    if (
+      sessionId &&
+      !submitting &&
+      !detail.loading &&
+      (!current ||
+        current.latest_task_id !== session?.latest_task_id ||
+        (terminalTask(current.latest_state) &&
+          activeTask(session?.latest_state)))
+    )
+      detail.reload();
+  }, [statuses.data]);
   const onTabChange = useRef<(change: AIChange) => void>(null!);
   onTabChange.current = (change) => {
     if (change.scope === "providers") {
@@ -420,7 +843,10 @@ function useAIWorkspace({
     // Retained pages normally reuse their data briefly. A different tab or
     // the worker can finish this conversation while it is hidden.
     const refresh = () => {
-      if (document.visibilityState !== "hidden") detail.reload();
+      if (document.visibilityState !== "hidden") {
+        detail.reload();
+        statuses.reload();
+      }
     };
     if (returned) refresh();
     window.addEventListener("focus", refresh);
@@ -470,6 +896,7 @@ function useAIWorkspace({
       setOptimistic(null);
   }, [detail.data, optimistic]);
   function resetReading() {
+    setReading(false);
     follow.reset();
     followingTask.current = "";
     completedTask.current = "";
@@ -483,6 +910,26 @@ function useAIWorkspace({
     setAttachments([]);
     setAttachmentError("");
   }
+  function removeAttachment(id: string, trigger: HTMLButtonElement) {
+    if (pending || readingFiles || submitting) return;
+    // Removing another file must not acknowledge a failed or partial selection.
+    setAttachments((items) => items.filter((item) => item.id !== id));
+    const dialog = trigger.closest('[role="dialog"]');
+    if (!dialog) {
+      restoreEditor();
+      return;
+    }
+    // Keep keyboard focus inside the open dialog when its current button goes away.
+    const buttons = Array.from(
+      dialog.querySelectorAll<HTMLButtonElement>("button[data-remove-file]"),
+    );
+    const index = buttons.indexOf(trigger);
+    (
+      buttons[index + 1] ??
+      buttons[index - 1] ??
+      dialog.querySelector<HTMLButtonElement>("[data-return-to-editor]")
+    )?.focus();
+  }
   async function addFiles(files: File[]) {
     if (!files.length || pending || fileReadGuard.current) return;
     fileReadGuard.current = true;
@@ -490,32 +937,46 @@ function useAIWorkspace({
     setReadingFiles(true);
     setAttachmentError("");
     try {
-      const added = await readAttachmentFiles(files, attachments, provider);
-      if (mounted.current && generation === fileGeneration.current)
-        setAttachments((old) => [...old, ...added]);
+      const { added, duplicates } = await readAttachmentFiles(
+        files,
+        attachments,
+        provider,
+      );
+      if (mounted.current && generation === fileGeneration.current) {
+        if (added.length) setAttachments((old) => [...old, ...added]);
+        setAttachmentError(duplicates.join(" "));
+      }
     } catch (e: any) {
       if (mounted.current && generation === fileGeneration.current)
-        setAttachmentError(e.message);
+        setAttachmentError(
+          (e.message || "未能读取附件。") + " 本次选择的文件未加入。",
+        );
     } finally {
       fileReadGuard.current = false;
       if (mounted.current) setReadingFiles(false);
     }
   }
   function newSession(keepDraft = false) {
-    if (session && keepDraft && (desk || atCapacity))
-      rebase({
-        kind: session.kind,
-        instrumentId: session.instrument_id,
-        asOf: session.as_of,
-        reportId: session.report_id,
-      });
+    if (session && keepDraft) {
+      const context: AILaunchContext = questions
+        ? originContext
+        : {
+            kind: session.kind,
+            instrumentId: session.instrument_id,
+            asOf: session.as_of,
+            reportId: session.report_id,
+          };
+      rebase(context);
+      setNewsDraft(context.newsContext);
+      setMarketScopeDraft(context.marketScope);
+    } else if (!keepDraft && allHistory) rebase({ kind: "market" });
     viewGeneration.current += 1;
     resetReading();
     setHistoryOpen(false);
     setSessionId("");
     setTaskId("");
     setContinuationId("");
-    setReviewForecast(false);
+    clearForecast();
     if (!keepDraft) {
       setText("");
       setMarketScopeDraft(undefined);
@@ -532,6 +993,7 @@ function useAIWorkspace({
   const matches =
     !session || sessionMatches(session, provider, detail.data?.config_matches);
   const allowed =
+    !unconfirmed &&
     canGenerate(provider) &&
     matches &&
     !atCapacity &&
@@ -539,6 +1001,20 @@ function useAIWorkspace({
     !providers.loading &&
     !providers.error &&
     !detail.error;
+  // Consent belongs to exactly this draft, model revision and observation date.
+  useLayoutEffect(() => {
+    clearForecast();
+  }, [
+    offerForecast,
+    allowed,
+    binding,
+    asOf,
+    pageLaunchId,
+    initialQuestion,
+    text,
+    attachments,
+    localOnly,
+  ]);
   const modelGuide =
     !pending && !providers.error && providers.data
       ? aiModelSetupGuide(providers.data.items, provider)
@@ -550,7 +1026,27 @@ function useAIWorkspace({
       : providers.data.items.some((item) => item.configured)
         ? "请选择模型"
         : "暂无已配置模型";
-  const attachmentProblem = attachmentIssue(attachments, provider);
+  const chosenFiles = (materials?.files || []).filter((f) =>
+    historyFiles.some(
+      (h) =>
+        h.message_id === f.message_id && h.attachment_id === f.attachment_id,
+    ),
+  );
+  const attachmentProblem = attachmentIssue(
+    [
+      ...attachments,
+      ...chosenFiles.map((f) => ({
+        size: f.size,
+        input: { media_type: f.media_type },
+      })),
+    ],
+    provider,
+  );
+  const feedbackRef = useRef<HTMLDivElement>(null);
+  // File feedback may arrive when a long options panel was scrolled to its end.
+  useLayoutEffect(() => {
+    if (feedbackRef.current) feedbackRef.current.scrollTop = 0;
+  }, [attachments, attachmentError, attachmentProblem, overLimit]);
   function prepareContinuation(message: AIMessage) {
     if (
       pending ||
@@ -564,64 +1060,107 @@ function useAIWorkspace({
     setContinuationId(message.message_id);
     if (!text.trim()) setText(null);
     setError("");
-    inputRef.current?.focus();
+    restoreEditor();
   }
   function cancelContinuation() {
     if (submitting) return;
     setContinuationId("");
-    inputRef.current?.focus();
+    restoreEditor();
+  }
+  const canSubmit = !!(
+    allowed &&
+    !pending &&
+    !readingFiles &&
+    !attachmentError &&
+    !attachmentProblem &&
+    !overLimit &&
+    !checking &&
+    (text.trim() || attachments.length || historyFiles.length) &&
+    (!sessionId || session)
+  );
+  function preparedPayload() {
+    const common = {
+      text: text.trim() || "请结合附件分析相关股票或盘面。",
+      expected_config_revision: provider!.config_revision,
+      expected_model: provider!.model,
+      ...(canSearch && localOnly ? { local_sources_only: true } : {}),
+      ...(attachments.length
+        ? { attachments: attachments.map((item) => item.input) }
+        : {}),
+    };
+    if (sessionId)
+      return {
+        ...common,
+        ...(lastMessageId ? { expected_last_message_id: lastMessageId } : {}),
+        ...(continuation
+          ? { continue_from_message_id: continuation.message_id }
+          : onlyCurrent
+            ? { only_current: true }
+            : historyFiles.length
+              ? { history_files: historyFiles }
+              : {}),
+      };
+    return {
+      ...common,
+      kind,
+      provider_id: providerId,
+      ...(reportId ? { report_id: reportId } : {}),
+      ...(instrumentId ? { instrument_id: instrumentId } : {}),
+      ...(asOf ? { as_of: asOf } : {}),
+      ...(marketScopeDraft ? { market_scope: marketScopeDraft } : {}),
+      ...(marketStage ? { market_stage: marketStage } : {}),
+      ...(indexId && indexPeriod
+        ? { index_id: indexId, index_period: indexPeriod }
+        : {}),
+      ...(origin ? { origin } : {}),
+      ...(offerForecast && reviewForecast ? { review_forecast: true } : {}),
+      ...(newsDraft ? { news_context: newsDraft } : {}),
+    };
+  }
+  async function previewMaterials() {
+    if (!canSubmit || submitGuard.current) return;
+    const serial = ++previewSerial.current;
+    setPreview(undefined);
+    setPreviewError("");
+    setChecking(true);
+    try {
+      const result = await aiWrite<MaterialPreview>(
+        sessionId ? `/sessions/${sessionId}/materials` : "/materials",
+        preparedPayload(),
+      );
+      if (mounted.current && serial === previewSerial.current)
+        setPreview(result);
+    } catch (error: any) {
+      if (mounted.current && serial === previewSerial.current) {
+        setPreviewError(error.message);
+        if (error.reason === "history_changed") detail.reload();
+        if (error.reason === "configuration_changed") providers.reload();
+      }
+    } finally {
+      if (mounted.current && serial === previewSerial.current)
+        setChecking(false);
+    }
   }
   async function send() {
-    if (
-      submitGuard.current ||
-      !allowed ||
-      pending ||
-      readingFiles ||
-      !!attachmentProblem ||
-      (!text.trim() && !attachments.length) ||
-      (sessionId && !session)
-    )
-      return;
-    const question = text.trim() || "请结合附件分析相关股票或盘面。";
-    const attachmentPayload = attachments.length
-      ? { attachments: attachments.map((item) => item.input) }
-      : {};
-    const payload = sessionId
-      ? {
-          text: question,
-          consent: true,
-          ...attachmentPayload,
-          ...(continuation
-            ? { continue_from_message_id: continuation.message_id }
-            : {}),
-        }
-      : {
-          kind,
-          ...(reportId ? { report_id: reportId } : {}),
-          ...(instrumentId ? { instrument_id: instrumentId } : {}),
-          ...(asOf ? { as_of: asOf } : {}),
-          ...(marketScopeDraft ? { market_scope: marketScopeDraft } : {}),
-          ...(offerForecast && reviewForecast ? { review_forecast: true } : {}),
-          ...(newsDraft ? { news_context: newsDraft } : {}),
-          provider_id: providerId,
-          expected_config_revision: provider!.config_revision,
-          expected_model: provider!.model,
-          text: question,
-          consent: true,
-          ...attachmentPayload,
-        };
+    if (submitGuard.current || !canSubmit) return;
+    const payload = { ...preparedPayload(), consent: true };
+    const question = payload.text;
     const signature = JSON.stringify({ path: sessionId, ...payload });
     // Generate the idempotency key before locking the editor or showing a
     // pending question. Failure here must not trigger a request or a reload.
     try {
       if (attempt.current?.signature !== signature)
-        attempt.current = { signature, key: requestKey() };
+        attempt.current = { signature, key: retryKey.current || requestKey() };
+      retryKey.current = "";
     } catch (error) {
       setError((error as Error).message);
       return;
     }
     const generation = viewGeneration.current;
     submitGuard.current = true;
+    const key = attempt.current.key;
+    const storedKey = rememberSubmission(key);
+    lastDraft.current = { text, files: attachments };
     setSubmitting(true);
     setError("");
     setBusyDraft(false);
@@ -645,14 +1184,20 @@ function useAIWorkspace({
     try {
       const response = await aiWrite<{ session_id: string; task_id: string }>(
         sessionId ? `/sessions/${sessionId}/messages` : "/sessions",
-        { ...payload, request_key: attempt.current.key },
+        { ...payload, request_key: key },
       );
+      if (!validSubmission(response)) throw new Error("受理回执不完整");
       if (!isCurrentView(generation)) return;
+      clearSubmission(key);
+      lastDraft.current = undefined;
       setOptimistic({
         ...local,
         task_id: response.task_id,
         state: "completed",
       });
+      setHistoryFiles([]);
+      setOnlyCurrent(false);
+      setLocalOnly(false);
       setSessionId(response.session_id || sessionId);
       setTaskId(response.task_id);
       setContinuationId("");
@@ -666,9 +1211,26 @@ function useAIWorkspace({
     } catch (e: any) {
       if (isCurrentView(generation)) {
         setOptimistic(null);
+        if (
+          !e.status ||
+          e.status >= 500 ||
+          e.status === 408 ||
+          e.reason === "request_key_conflict"
+        ) {
+          setUnconfirmed(key);
+          setStorageNeeded(!storedKey);
+          return;
+        }
+        clearSubmission(key);
+        lastDraft.current = undefined;
         if (e.reason === "session_busy") {
           setBusyDraft(true);
           detail.reload();
+        } else if (e.reason === "forecast_unavailable") {
+          clearForecast();
+          setError(
+            `${e.message}本次未入队，预测授权已关闭。可直接发送普通复盘。`,
+          );
         } else {
           setError(e.message);
           if (sessionId) detail.reload();
@@ -717,8 +1279,8 @@ function useAIWorkspace({
   }
   function suggest(question: string) {
     if (!pending) {
-      setText(question.slice(0, 2000));
-      inputRef.current?.focus();
+      setText(text.trim() ? text + "\n" + question : question);
+      restoreEditor();
     }
   }
   const displayed = [...stored];
@@ -830,6 +1392,19 @@ function useAIWorkspace({
     scrolledSession.current = sessionId;
     const box = messagesRef.current;
     if (!box) return;
+    // On the desk the opening question is compact. Show the first exchange as a pair.
+    if (
+      desk &&
+      opening &&
+      displayed.length <= 2 &&
+      !follow.following.current &&
+      box
+    ) {
+      box.scrollTop = 0;
+      scrolledAnswerTask.current =
+        latest.role === "assistant" ? latest.task_id || "" : "";
+      return;
+    }
     const target = opening
       ? [...displayed]
           .reverse()
@@ -884,20 +1459,48 @@ function useAIWorkspace({
       cancelAnimationFrame(frame);
     };
   }, [text, active]);
-  const suggestions =
-    allHistory && !instrumentId
-      ? ["今天市场表现怎么样？", "帮我研究一下贵州茅台", "市盈率高就一定贵吗？"]
-      : kind === "stock"
-        ? [
-            "全面研究这家公司，看看主营、业绩、现金流、估值和风险。",
-            "这家公司的营收和利润变化，经营现金流跟得上吗？",
-            "近期走势怎么样？结合量价、涨停和板块看看。",
-          ]
-        : [
-            "今天盘前竞价表现怎么样？",
-            "从竞价到午间，市场发生了什么变化？",
-            "当前哪些方向值得继续观察？",
-          ];
+  const suggestions = indexId
+    ? [
+        "对照最近的指数成交额和关键点位。",
+        "哪些指标还没完成预热？",
+        "当前周期是否完整？",
+      ]
+    : marketStage
+      ? [
+          "只用截至本档的证据，哪些方向出现变化？",
+          "列出目标档和上一个已留存时段的差值与缺口。",
+        ]
+      : newsDraft
+        ? ["按来源和时间梳理已知事实，区分推断。", "有什么重要信息尚待核实？"]
+        : instrumentId && !reportId
+          ? [
+              "结合已有价量核对最近走势和风险。",
+              "对照同日已核实的板块指数，缺档请说明。",
+              "最近的日、周线信号有没有背离？",
+            ]
+          : asOf && kind === "market"
+            ? [
+                `请概括 ${asOf} 的已核实盘面数据。`,
+                "主线判断有哪些反证？",
+                "哪些结论受样本范围影响？",
+              ]
+            : allHistory && !instrumentId
+              ? [
+                  "今天市场表现怎么样？",
+                  "帮我研究一下贵州茅台",
+                  "市盈率高就一定贵吗？",
+                ]
+              : kind === "stock"
+                ? [
+                    "全面研究这家公司，看看主营、业绩、现金流、估值和风险。",
+                    "这家公司的营收和利润变化，经营现金流跟得上吗？",
+                    "近期走势怎么样？结合量价、涨停和板块看看。",
+                  ]
+                : [
+                    "今天盘前竞价表现怎么样？",
+                    "从竞价到午间，市场发生了什么变化？",
+                    "当前哪些方向值得继续观察？",
+                  ];
   function openHistory(item: AISession) {
     if (item.session_id === sessionId) {
       setHistoryOpen(false);
@@ -932,6 +1535,7 @@ function useAIWorkspace({
     setHistoryBusy(true);
     try {
       await aiWrite(`/sessions/${deleting.session_id}`, undefined, "DELETE");
+      questions?.forget?.(deleting.session_id);
       if (isCurrentView(generation)) {
         if (deleting.session_id === sessionId) newSession(true);
         setDeleting(null);
@@ -949,6 +1553,44 @@ function useAIWorkspace({
   }
   return {
     rebased,
+    marketStage,
+    origin,
+    indexId,
+    indexPeriod,
+    originContext,
+    characterCount,
+    overLimit,
+    lengthIssue,
+    canSubmit,
+    materials,
+    chosenFiles,
+    onlyCurrent,
+    setOnlyCurrent,
+    historyFiles,
+    setHistoryFiles,
+    localOnly,
+    setLocalOnly,
+    canSearch,
+    sourceLabel,
+    checking,
+    preview,
+    previewError,
+    previewMaterials,
+    unconfirmed: !!unconfirmed,
+    lookupState,
+    recovered,
+    lookup,
+    resumeTask,
+    storageNeeded,
+    reuseSubmission: () => {
+      attempt.current = null;
+      releaseLookup(true);
+    },
+    skipSubmission: () => {
+      attempt.current = null;
+      lastDraft.current = undefined;
+      releaseLookup();
+    },
     kind,
     asOf,
     reportId,
@@ -969,6 +1611,21 @@ function useAIWorkspace({
     setHistoryKind,
     history,
     historyRows,
+    historySearch,
+    historyToggle,
+    closeHistoryOnEscape,
+    focusHistory,
+    filteredHistory,
+    searchingHistory,
+    scanningHistory,
+    historyView,
+    setHistoryView,
+    historyQuery,
+    setHistoryQuery,
+    progressText,
+    phaseLabel,
+    currentState,
+    statusError: statuses.error,
     setHistoryRows,
     reloadHistory,
     setCursor,
@@ -1016,8 +1673,12 @@ function useAIWorkspace({
     text,
     setText,
     inputRef,
+    reading,
+    startReading,
+    restoreEditor,
+    feedbackRef,
     attachments,
-    setAttachments,
+    removeAttachment,
     attachmentProblem,
     attachmentError,
     setAttachmentError,
@@ -1028,7 +1689,8 @@ function useAIWorkspace({
     reviewOpening,
     offerForecast,
     reviewForecast,
-    setReviewForecast,
+    forecastInputs,
+    partialForecast,
     newsDraft,
     marketScopeDraft,
   };
@@ -1036,6 +1698,21 @@ function useAIWorkspace({
 export type AIWorkspaceModel = ReturnType<typeof useAIWorkspace>;
 export default function AIWorkspace(props: AIWorkspaceProps) {
   const model = useAIWorkspace(props);
+  const q = props.questions;
+  useLayoutEffect(() => {
+    if (!q || !model.active || props.desk || q.pending) return;
+    const hash = window.location.hash;
+    const saved = new URLSearchParams(hash.split("?")[1]).get("ai_launch");
+    if (!hash.startsWith("#ai") || (saved && saved !== q.launch.launchId))
+      return;
+    q.current.current = {
+      draft: { context: model.originContext, text: model.text },
+      files: model.attachments.length,
+      restoreEditor: model.restoreEditor,
+      hash,
+      busy: model.submitting || model.readingFiles,
+    };
+  });
   if (props.desk) return <DeskAI model={model} questions={props.desk} />;
   const {
     kind,
@@ -1055,7 +1732,7 @@ export default function AIWorkspace(props: AIWorkspaceProps) {
     historyKind,
     setHistoryKind,
     history,
-    historyRows,
+    filteredHistory: historyRows,
     setHistoryRows,
     reloadHistory,
     setCursor,
@@ -1095,7 +1772,7 @@ export default function AIWorkspace(props: AIWorkspaceProps) {
     setText,
     inputRef,
     attachments,
-    setAttachments,
+    removeAttachment,
     attachmentProblem,
     attachmentError,
     setAttachmentError,
@@ -1106,40 +1783,86 @@ export default function AIWorkspace(props: AIWorkspaceProps) {
     reviewOpening,
     offerForecast,
     reviewForecast,
-    setReviewForecast,
+    forecastInputs,
     newsDraft,
     marketScopeDraft,
   } = model;
+  const canRead =
+    !!sessionId &&
+    !pending &&
+    !submitting &&
+    displayed.some((item) => item.role === "assistant");
+  const reading = canRead && model.reading;
+  const hasOrigin =
+    !!q &&
+    (model.originContext.asOf || model.originContext.instrumentId) &&
+    (!sessionId || model.session);
   return (
-    <div className="ai-workspace ai-chat-workspace">
+    <div
+      className="ai-workspace ai-chat-workspace"
+      data-reading={reading ? "" : undefined}
+    >
       <aside
         className={`ai-chat-sidebar ${historyOpen ? "is-open" : ""}`}
         aria-label="历史对话"
+        onKeyDown={model.closeHistoryOnEscape}
       >
         <div className="ai-sidebar-heading">
-          <h3 title="对话保存在本机，默认30天；保留后不自动清理。">历史对话</h3>
+          <h3 title="对话在当前实例默认保存 30 天。标记保留后不自动清理。">
+            历史对话
+          </h3>
           <button
             className="ai-history-toggle"
+            ref={model.historyToggle}
             type="button"
             aria-expanded={historyOpen}
             aria-controls="ai-history-list"
-            onClick={() => setHistoryOpen((value) => !value)}
+            title={q?.saved.length ? "历史对话与本页草稿" : "历史对话"}
+            onClick={
+              historyOpen ? () => setHistoryOpen(false) : model.focusHistory
+            }
           >
             <History size={15} />
-            历史对话
+            {q?.saved.length ? "历史与草稿" : "历史对话"}
           </button>
           <button
             className="btn small ai-new-chat"
             type="button"
             disabled={submitting || (model.atCapacity && readingFiles)}
             title={model.atCapacity ? "保留输入并新建对话" : undefined}
-            onClick={() => newSession(model.atCapacity)}
+            onClick={() =>
+              model.atCapacity || !q ? newSession(model.atCapacity) : q.open()
+            }
           >
             <PenSquare size={14} />
             新对话
           </button>
         </div>
         <div className="ai-history-panel" id="ai-history-list">
+          {q && q.saved.length > 0 && (
+            <details className="ai-classic-drafts">
+              <summary>本页草稿 · {q.saved.length}</summary>
+              {q.saved.map((d) => (
+                <div key={d.id}>
+                  <button
+                    type="button"
+                    className="link"
+                    onClick={() => q.open(d)}
+                  >
+                    {questionTitle(d.context)} ·{" "}
+                    {Array.from(d.text).slice(0, 36).join("")}
+                  </button>
+                  <button
+                    type="button"
+                    className="link"
+                    onClick={() => q.remove(d.id)}
+                  >
+                    移除
+                  </button>
+                </div>
+              ))}
+            </details>
+          )}
           <div className="ai-history-controls">
             {allHistory && (
               <div
@@ -1179,13 +1902,55 @@ export default function AIWorkspace(props: AIWorkspaceProps) {
               <RefreshCw size={13} />
             </button>
           </div>
+          <div className="ai-history-search-row">
+            <input
+              className="input"
+              type="search"
+              aria-label="搜索全部历史"
+              ref={model.historySearch}
+              placeholder="标题、日期、代码或模型"
+              value={model.historyQuery}
+              onChange={(e) => model.setHistoryQuery(e.target.value)}
+            />
+            <select
+              className="select"
+              aria-label="历史状态"
+              value={model.historyView}
+              onChange={(e) =>
+                model.setHistoryView(e.target.value as HistoryView)
+              }
+            >
+              <option value="all">全部状态</option>
+              <option value="active">进行中</option>
+              <option value="failed">未成功</option>
+              <option value="kept">保留</option>
+            </select>
+          </div>
+          <AIHistorySelection
+            model={model}
+            onReturn={() => {
+              setHistoryOpen(false);
+              requestAnimationFrame(() =>
+                messagesRef.current?.focus({ preventScroll: true }),
+              );
+            }}
+          />
+          {model.statusError && <p role="status">状态同步中断，将自动重试。</p>}
+          {model.scanningHistory && <p role="status">正在检索更早的对话…</p>}
           {history.error && (
             <ErrorBox message={history.error} retry={reloadHistory} />
           )}
           {history.loading && !historyRows.length && <Loading />}
-          {!history.error && !history.loading && !historyRows.length && (
-            <p className="ai-history-empty">还没有历史对话</p>
-          )}
+          {!history.error &&
+            !history.loading &&
+            !model.scanningHistory &&
+            !historyRows.length && (
+              <p className="ai-history-empty">
+                {model.searchingHistory
+                  ? "没有匹配的历史对话"
+                  : "还没有历史对话"}
+              </p>
+            )}
           <ul className="ai-history-list">
             {historyRows.map((item) => (
               <li
@@ -1194,11 +1959,32 @@ export default function AIWorkspace(props: AIWorkspaceProps) {
               >
                 <button
                   className="ai-history-open"
-                  disabled={submitting}
-                  onClick={() => openHistory(item)}
+                  aria-current={item.session_id === sessionId || undefined}
+                  disabled={submitting || readingFiles}
+                  onClick={() => {
+                    const open = () => {
+                      openHistory(item);
+                      requestAnimationFrame(() =>
+                        messagesRef.current?.focus({ preventScroll: true }),
+                      );
+                    };
+                    if (q && item.session_id !== sessionId) q.guard(open);
+                    else open();
+                  }}
                 >
                   <strong>{chatSessionTitle(item)}</strong>
-                  <time>{dateTime(item.updated_at_ms)}</time>
+                  <time title={dateTime(item.updated_at_ms)}>
+                    {shortHistoryTime(item)} · 第{" "}
+                    {item.round_count ||
+                      Math.max(
+                        1,
+                        Math.ceil((item.message_count || 1) / 2),
+                      )}{" "}
+                    轮
+                  </time>
+                  <small>
+                    {item.stageLabel || taskLabel(item.latest_state)}
+                  </small>
                 </button>
                 <div className="ai-history-actions">
                   <button
@@ -1214,7 +2000,7 @@ export default function AIWorkspace(props: AIWorkspaceProps) {
                   <button
                     className="ai-icon-button"
                     type="button"
-                    aria-label={`删除 ${item.session_id} 会话`}
+                    aria-label={`删除 ${chatSessionTitle(item)} 会话`}
                     title="删除对话"
                     disabled={
                       historyBusy || (pending && item.session_id === sessionId)
@@ -1230,7 +2016,7 @@ export default function AIWorkspace(props: AIWorkspaceProps) {
               </li>
             ))}
           </ul>
-          {history.data?.next_cursor && (
+          {history.data?.next_cursor && !model.scanningHistory && (
             <button
               className="link ai-more-history"
               disabled={history.loading}
@@ -1245,6 +2031,31 @@ export default function AIWorkspace(props: AIWorkspaceProps) {
         className="ai-conversation"
         aria-label={kind === "stock" ? "个股研究 AI 对话" : "盘面 AI 对话"}
       >
+        {(hasOrigin || canRead) && (
+          <div className="ai-classic-origin">
+            {hasOrigin && (
+              <span title={questionTitle(model.originContext)}>
+                {questionTitle(model.originContext)} ·{" "}
+                {model.originContext.asOf || "最近已发布"}
+              </span>
+            )}
+            {canRead && (
+              <button
+                type="button"
+                className="link"
+                aria-pressed={reading}
+                onClick={reading ? model.restoreEditor : model.startReading}
+              >
+                {reading ? "退出专注阅读" : "专注阅读"}
+              </button>
+            )}
+            {hasOrigin && (
+              <a className="link" href={questionSource(model.originContext)}>
+                返回原位置
+              </a>
+            )}
+          </div>
+        )}
         {providers.error && (
           <ErrorBox message={providers.error} retry={providers.reload} />
         )}
@@ -1306,11 +2117,14 @@ export default function AIWorkspace(props: AIWorkspaceProps) {
               </div>
             )}
           </div>
-          {follow.showLatest && (
+          {/* Keep the scroll viewport stable while a pointer reaches the last message. */}
+          {displayed.length > 0 && (
             <button
               type="button"
               className="ai-scroll-latest"
               aria-label="回到最新"
+              aria-hidden={!follow.showLatest}
+              disabled={!follow.showLatest}
               onClick={follow.resume}
             >
               <ArrowDown size={14} aria-hidden="true" />
@@ -1321,16 +2135,16 @@ export default function AIWorkspace(props: AIWorkspaceProps) {
         <div className="ai-chat-status" role="status">
           {model.waitingForArchive
             ? detail.error
-              ? "读取本机记录失败，暂未确认全文。"
+              ? "读取对话记录失败，暂未确认全文。"
               : "正在核对已保存回答，暂未确认全文。"
             : stopping
               ? "正在停止…"
               : pending
-                ? live.error ||
-                  (live.text && live.status === "正在回答…" ? "" : live.status)
+                ? live.error || model.progressText
                 : terminal === "cancelled"
                   ? "已停止，回答尚未完成"
                   : ""}
+          {pending && !!live.tools?.length && <AIToolProgress model={model} />}
           {pending && (model.waitingForArchive || live.error || task.error) && (
             <button className="link" type="button" onClick={model.reloadAnswer}>
               重新读取
@@ -1354,69 +2168,85 @@ export default function AIWorkspace(props: AIWorkspaceProps) {
             void send();
           }}
         >
-          <AIComposerNotice model={model} />
-          {modelGuide && (
-            <div className="ai-model-setup">
-              <SlidersHorizontal size={19} aria-hidden="true" />
-              <div className="ai-model-setup-copy" role="status">
-                <strong>{modelGuide.title}</strong>
-                <p>{modelGuide.description}</p>
-              </div>
-              {onConfigure && (
+          <div className="ai-composer-top">
+            <AIComposerNotice model={model} />
+            <div className="ai-classic-scope">
+              <AIMaterials model={model} />
+              {attachments.length === 1 && (
                 <button
                   type="button"
-                  className="btn primary small"
-                  onClick={onConfigure}
+                  className="ai-quick-remove"
+                  aria-label={`移除 ${attachments[0].input.name}`}
+                  title={`移除 ${attachments[0].input.name}`}
+                  disabled={pending || readingFiles || submitting}
+                  onClick={(event) =>
+                    removeAttachment(attachments[0].id, event.currentTarget)
+                  }
                 >
-                  前往模型设置
+                  <X size={17} aria-hidden="true" />
                 </button>
               )}
             </div>
-          )}
-          {!!attachments.length && (
-            <div className="ai-draft-attachments" aria-label="待发送附件">
-              {attachments.map((item) => (
-                <div className="ai-attachment-card" key={item.id}>
-                  {item.input.media_type.startsWith("image/") ? (
-                    <img
-                      src={`data:${item.input.media_type};base64,${item.input.data_base64}`}
-                      alt={item.input.name}
-                    />
-                  ) : (
-                    <span className="ai-attachment-icon">
-                      <FileText size={21} aria-hidden="true" />
-                    </span>
-                  )}
-                  <span className="ai-attachment-caption">
-                    <strong title={item.input.name}>{item.input.name}</strong>
-                    <small>
-                      {attachmentSize(item.size)}
-                      {[
-                        "application/pdf",
-                        "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-                      ].includes(item.input.media_type)
-                        ? " · 读取正文"
-                        : ""}
-                    </small>
-                  </span>
+            {modelGuide && (
+              <div className="ai-model-setup">
+                <SlidersHorizontal size={19} aria-hidden="true" />
+                <div className="ai-model-setup-copy" role="status">
+                  <strong>{modelGuide.title}</strong>
+                  <p>{modelGuide.description}</p>
+                </div>
+                {onConfigure && (
                   <button
                     type="button"
-                    className="ai-attachment-remove"
-                    aria-label={`移除 ${item.input.name}`}
-                    disabled={pending || readingFiles}
-                    onClick={() => {
-                      setAttachments((old) =>
-                        old.filter((entry) => entry.id !== item.id),
-                      );
-                      setAttachmentError("");
-                    }}
+                    className="btn primary small"
+                    onClick={onConfigure}
                   >
-                    <X size={14} />
+                    前往模型设置
                   </button>
-                </div>
-              ))}
-            </div>
-          )}
+                )}
+              </div>
+            )}
+            {!!attachments.length && (
+              <div className="ai-draft-attachments" aria-label="待发送附件">
+                {attachments.map((item) => (
+                  <div className="ai-attachment-card" key={item.id}>
+                    {item.input.media_type.startsWith("image/") ? (
+                      <img
+                        src={`data:${item.input.media_type};base64,${item.input.data_base64}`}
+                        alt={item.input.name}
+                      />
+                    ) : (
+                      <span className="ai-attachment-icon">
+                        <FileText size={21} aria-hidden="true" />
+                      </span>
+                    )}
+                    <span className="ai-attachment-caption">
+                      <strong title={item.input.name}>{item.input.name}</strong>
+                      <small>
+                        {attachmentSize(item.size)}
+                        {[
+                          "application/pdf",
+                          "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                        ].includes(item.input.media_type)
+                          ? " · 读取正文"
+                          : ""}
+                      </small>
+                    </span>
+                    <button
+                      type="button"
+                      className="ai-attachment-remove"
+                      aria-label={`移除 ${item.input.name}`}
+                      disabled={pending || readingFiles || submitting}
+                      onClick={(event) =>
+                        removeAttachment(item.id, event.currentTarget)
+                      }
+                    >
+                      <X size={14} />
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
           <div className="ai-composer-box">
             <input
               ref={fileRef}
@@ -1469,16 +2299,21 @@ export default function AIWorkspace(props: AIWorkspaceProps) {
                     : "你的问题"
               }
               ref={inputRef}
-              maxLength={2000}
+              aria-invalid={model.overLimit || undefined}
+              aria-describedby={
+                model.overLimit ? "ai-classic-length" : undefined
+              }
               rows={1}
               value={text}
               disabled={submitting}
               placeholder={
-                allHistory && !instrumentId
-                  ? "输入股票、公司名称，或想了解的行情问题"
-                  : kind === "stock"
-                    ? "输入你想了解的公司问题"
-                    : "输入你想了解的行情问题"
+                sessionId && !model.atCapacity
+                  ? "继续提问"
+                  : allHistory && !instrumentId
+                    ? "问个股或盘面"
+                    : kind === "stock"
+                      ? "输入公司问题"
+                      : "输入行情问题"
               }
               onChange={(event) => setText(event.target.value)}
               onPaste={(event) => {
@@ -1494,7 +2329,9 @@ export default function AIWorkspace(props: AIWorkspaceProps) {
                 if (
                   event.key === "Enter" &&
                   (event.metaKey || event.ctrlKey) &&
-                  !event.nativeEvent.isComposing
+                  !event.nativeEvent.isComposing &&
+                  event.nativeEvent.keyCode !== 229 &&
+                  !event.repeat
                 ) {
                   event.preventDefault();
                   void send();
@@ -1519,136 +2356,211 @@ export default function AIWorkspace(props: AIWorkspaceProps) {
                 className="btn primary ai-send-button"
                 type="submit"
                 aria-label={model.continuationId ? "发送续答" : "发送"}
-                disabled={
-                  !allowed ||
-                  readingFiles ||
-                  !!attachmentProblem ||
-                  (!text.trim() && !attachments.length) ||
-                  (!!sessionId && !session)
-                }
+                disabled={!model.canSubmit}
                 title={modelGuide?.title}
               >
                 <ArrowUp size={20} aria-hidden="true" />
               </button>
             )}
           </div>
-          {(readingFiles || attachmentError || attachmentProblem) && (
-            <p
-              className="ai-attachment-feedback"
-              role={attachmentError || attachmentProblem ? "alert" : "status"}
-            >
-              {readingFiles
-                ? "正在读取附件…"
-                : attachmentError || attachmentProblem}
-            </p>
-          )}
-          {!!attachments.length && !attachmentProblem && (
-            <p className="ai-attachment-help">
-              发送后随对话保存在本机。PDF、DOCX 仅读正文。
-              {provider?.capabilities?.images
-                ? "扫描件和图表请上传图片。"
-                : "当前模型未开放图片输入。"}
-            </p>
-          )}
-          <div className="ai-composer-footer">
-            <div className="ai-model-control">
-              <span className="ai-model-select">
-                <select
-                  aria-label="对话模型"
-                  title="切换模型会开始新对话，当前对话保留在历史"
-                  id={`ai-provider-${kind}`}
-                  value={providerId}
-                  disabled={
-                    pending ||
-                    !!model.continuationId ||
-                    providers.loading ||
-                    !!providers.error ||
-                    !providers.data?.items.length
-                  }
-                  onChange={(event) => {
-                    setProviderId(event.target.value);
-                    newSession(true);
-                  }}
-                >
-                  {!providerId && (
-                    <option value="" disabled>
-                      {modelPlaceholder}
-                    </option>
-                  )}
-                  {(providers.data?.items || []).map((item) => (
-                    <option key={item.provider_id} value={item.provider_id}>
-                      {item.name} · {item.model}
-                    </option>
-                  ))}
-                </select>
-                <ChevronDown size={13} aria-hidden="true" />
+          <div className="ai-composer-options" ref={model.feedbackRef}>
+            <AIComposerError message={error || taskError} />
+            {model.lengthIssue && (
+              <p
+                role="alert"
+                className="ai-attachment-feedback"
+                id="ai-classic-length"
+              >
+                {model.lengthIssue}
+              </p>
+            )}
+            {(readingFiles || attachmentError || attachmentProblem) && (
+              <p
+                className="ai-attachment-feedback"
+                role={attachmentError || attachmentProblem ? "alert" : "status"}
+              >
+                <span>
+                  {readingFiles
+                    ? "正在读取附件…"
+                    : attachmentError || attachmentProblem}
+                </span>
+                {!readingFiles && attachmentError && (
+                  <button
+                    className="link ai-confirm-attachment"
+                    type="button"
+                    onClick={() => {
+                      setAttachmentError("");
+                      model.restoreEditor();
+                    }}
+                  >
+                    {attachments.length || model.chosenFiles.length
+                      ? "只用已添加的文件"
+                      : "不带附件继续"}
+                  </button>
+                )}
+              </p>
+            )}
+            <div className="ai-composer-footer">
+              <div className="ai-model-control">
+                <span className="ai-model-select">
+                  <select
+                    aria-label="对话模型"
+                    title={
+                      provider
+                        ? `${provider.name} · ${provider.model}。切换模型会开始新对话，当前对话保留在历史`
+                        : modelPlaceholder
+                    }
+                    id={`ai-provider-${kind}`}
+                    value={providerId}
+                    disabled={
+                      pending ||
+                      readingFiles ||
+                      !!model.continuationId ||
+                      providers.loading ||
+                      !!providers.error ||
+                      !providers.data?.items.length
+                    }
+                    onChange={(event) => {
+                      setProviderId(event.target.value);
+                      newSession(true);
+                    }}
+                  >
+                    {!providerId && (
+                      <option value="" disabled>
+                        {modelPlaceholder}
+                      </option>
+                    )}
+                    {(providers.data?.items || []).map((item) => (
+                      <option
+                        key={item.provider_id}
+                        value={item.provider_id}
+                        title={`${item.name} · ${item.model}`}
+                      >
+                        {composerModelLabel(item)}
+                      </option>
+                    ))}
+                  </select>
+                  <ChevronDown size={13} aria-hidden="true" />
+                </span>
+                {onConfigure && (
+                  <button
+                    className="link ai-model-settings"
+                    type="button"
+                    title="模型设置"
+                    aria-label="模型设置"
+                    onClick={onConfigure}
+                  >
+                    <SlidersHorizontal size={16} aria-hidden="true" />
+                    <span>模型设置</span>
+                  </button>
+                )}
+                <span className="ai-model-fee">可能计费</span>
+              </div>
+              <span className="ai-input-hint">
+                {model.characterCount ? `${model.characterCount}/2000 · ` : ""}
+                {model.atCapacity ? "新对话草稿" : "Ctrl / ⌘ + Enter"}
               </span>
-              {onConfigure && (
-                <button
-                  className="link ai-model-settings"
-                  type="button"
-                  onClick={onConfigure}
-                >
-                  <SlidersHorizontal size={13} aria-hidden="true" />
-                  模型设置
-                </button>
-              )}
             </div>
-            <span className="ai-input-hint">
-              {text.length ? `${text.length}/2000 · ` : ""}
-              {model.atCapacity ? "新对话草稿" : "Ctrl / ⌘ + Enter"}
-            </span>
-          </div>
-          {reviewOpening && budgetDay && !offerForecast && (
+            {reviewOpening && budgetDay && !offerForecast && (
+              <p className="ai-egress-note">
+                所选日期仅供回看。只有当天正式收盘榜留档后，才能记录次日预测。
+              </p>
+            )}
+            {offerForecast && (
+              <details className="ai-forecast-options">
+                <summary>
+                  {reviewForecast
+                    ? "次日预测 · 发送后申请登记"
+                    : model.partialForecast
+                      ? "仅复盘 · 还需确认一项"
+                      : "次日预测 · 默认关闭"}
+                </summary>
+                <p>
+                  两项同时勾选后，本次发送才会申请预测并记录下一交易日的主线延续概率。
+                </p>
+                {forecastInputs.map(({ key, title, checked, set }) => (
+                  <label key={key} className="ai-review-forecast">
+                    <input
+                      type="checkbox"
+                      autoComplete="off"
+                      checked={checked}
+                      disabled={!allowed || pending || readingFiles}
+                      onChange={(event) => set(event.target.checked)}
+                    />
+                    <span>{title}</span>
+                  </label>
+                ))}
+                <p>
+                  不含旧对话或预测原文。以当日首次有效判断为准，记录随对话删除或到期。不会自动发送。
+                </p>
+              </details>
+            )}
             <p className="ai-egress-note">
-              所选日期仅供回看。只有当天正式收盘榜留档后，才能记录次日预测。
+              {model.continuationId
+                ? "续答仅查询站内资料。"
+                : newsDraft
+                  ? `随问题引用 ${asOf} 的${newsDraftLabels[newsDraft.kind]}。`
+                  : marketScopeDraft
+                    ? `随问题引用 ${asOf} 各盘面栏目的已留存资料。`
+                    : `${model.sourceLabel}。发送后由所选服务处理。`}
             </p>
-          )}
-          {offerForecast && (
-            <label className="ai-review-forecast">
-              <input
-                type="checkbox"
-                autoComplete="off"
-                checked={reviewForecast}
-                disabled={!allowed || pending || readingFiles}
-                onChange={(event) => setReviewForecast(event.target.checked)}
-              />
-              <span>
-                <strong>预测并记录下一交易日的主线延续概率</strong>
-                勾选后随本次提问发送本地 {asOf} 正式收盘榜（最多 3
-                条）及同一服务、同一模型近 60
-                个收盘日的已核验匿名汇总，不含旧对话或预测原文。以当日首次有效判断为准，记录随对话删除或到期。不会自动发送。
-              </span>
-            </label>
-          )}
-          <p className="ai-egress-note">
-            {model.continuationId
-              ? "续答仅查询站内资料，可能计费。"
-              : newsDraft
-                ? `随问题引用 ${asOf} 的${newsDraftLabels[newsDraft.kind]}。AI 回答可能计费。`
-                : marketScopeDraft
-                  ? `随问题引用 ${asOf} 各盘面栏目的已留存资料。AI 回答可能计费。`
-                  : "AI 可查询站内及网络资料，可能计费。"}
-          </p>
-          {!matches && !providers.loading && provider && (
-            <p className="ai-chat-unavailable">
-              模型设置已更改，请开始新对话。
-            </p>
-          )}
-          {busyDraft && !model.atCapacity && (
-            <p className="ai-chat-unavailable" role="status">
-              {pending || detail.loading || detail.error
-                ? "这段对话正在处理另一条提问。草稿已保留，回答结束后可继续发送。"
-                : "草稿已保留，可以继续发送。"}
-            </p>
-          )}
-          {(error || taskError) && (
-            <p className="ai-chat-unavailable" role="alert">
-              {error || taskError}
-            </p>
-          )}
+            {!!attachments.length && !attachmentProblem && (
+              <p className="ai-attachment-help">
+                核对材料会传给当前实例，发送受理后随对话保存。PDF、DOCX
+                仅读正文。
+                {provider?.capabilities?.images
+                  ? "扫描件和图表请上传图片。"
+                  : "当前模型未开放图片输入。"}
+              </p>
+            )}
+            {!matches && !providers.loading && provider && (
+              <p className="ai-chat-unavailable">
+                模型设置已更改，请开始新对话。
+              </p>
+            )}
+            {busyDraft && !model.atCapacity && (
+              <p className="ai-chat-unavailable" role="status">
+                {pending || detail.loading || detail.error
+                  ? "这段对话正在处理另一条提问。草稿已保留，回答结束后可继续发送。"
+                  : "草稿已保留，可以继续发送。"}
+              </p>
+            )}
+          </div>
         </form>
       </section>
+      {q?.pending && (
+        <Modal title="保留上次问题" onClose={() => q.resolve("cancel")}>
+          <p>有未发送的内容。草稿只在本页保留文字和出处，刷新后清空。</p>
+          {!!q.pending.files && (
+            <p>草稿不保存附件，继续后需重新选择这 {q.pending.files} 个文件。</p>
+          )}
+          <div className="actions">
+            <button
+              type="button"
+              className="btn"
+              onClick={() => q.resolve("cancel")}
+            >
+              取消
+            </button>
+            <button
+              type="button"
+              className="btn"
+              onClick={() => q.resolve("discard")}
+            >
+              不保存并继续
+            </button>
+            {!!q.pending.draft.text.trim() && (
+              <button
+                type="button"
+                className="btn primary"
+                onClick={() => q.resolve("store")}
+              >
+                保存后继续
+              </button>
+            )}
+          </div>
+        </Modal>
+      )}
       {deleting && (
         <Modal
           title="删除本地对话"
@@ -1658,7 +2570,7 @@ export default function AIWorkspace(props: AIWorkspaceProps) {
           }}
         >
           <div className="modal-body">
-            <p>删除后将无法在本机继续阅读这段对话。</p>
+            <p>删除后将无法再打开这段对话。</p>
             {deleteError && <ErrorBox message={deleteError} />}
           </div>
           <div className="modal-footer">

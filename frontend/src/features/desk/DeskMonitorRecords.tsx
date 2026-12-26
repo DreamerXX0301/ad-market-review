@@ -1,6 +1,8 @@
 import { relationshipKey } from "./relatedTopics";
 import RelatedTags from "./RelatedTags";
 import { monitorReadings } from "../monitor/monitorReadings";
+import { alertCutoff } from "./stockTrendTarget";
+import { StockTrendButton } from "./StockTrendButton";
 import { orderRows, type TableOrder } from "./tableOrder";
 import OrderHead from "./OrderHead";
 import { useEffect, useMemo, useRef, useState } from "react";
@@ -34,6 +36,10 @@ export function MonName({
   row: Row;
   rows: readonly Row[];
 }) {
+  const stocks = m.view === "stocks";
+  const day = stocks ? m.stockDay : m.eventsDay;
+  const event = stocks ? null : monitorReadings(r, day);
+  const cutoff = event ? alertCutoff(day, event.first) : undefined;
   return (
     <div className="ui-kv left">
       <button
@@ -47,6 +53,25 @@ export function MonName({
           {r.code || r.instrument_id?.split(".")[0]}
         </small>
       </button>
+      {day && cutoff !== null && (
+        <StockTrendButton
+          symbol={r.instrument_id}
+          name={r.name}
+          date={day}
+          through={cutoff}
+          alert={!stocks}
+          trigger={
+            event?.first && event.trigger != null
+              ? {
+                  at: event.first,
+                  price: event.trigger,
+                  title: r.title,
+                  change: Number.isFinite(r.change_pct) ? r.change_pct : null,
+                }
+              : undefined
+          }
+        />
+      )}
     </div>
   );
 }

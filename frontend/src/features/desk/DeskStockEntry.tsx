@@ -4,22 +4,25 @@ import { ReplayChartButton } from "./DeskReplay";
 import { stageLabel } from "./navigation";
 import type { ReplayAnchor } from "./replayData";
 import { ownFrame } from "./timeEvidence";
+import { slotCutoff } from "./stockTrendTarget";
+import { StockTrendButton } from "./StockTrendButton";
 import "./DeskStockEntry.css";
 
-/** 股名核对所选档，K 线则绑定这条记录自身的时点。 */
+/** 收盘复盘分开正式图表和原档回放，其他档位只看原始证据。 */
 export function EvidenceStock({
   stock,
   at,
-  selectedSlot,
+  selected,
   inspect,
 }: {
   stock: { instrument_id: string; name: string };
   at: ReplayAnchor;
-  selectedSlot: string;
+  selected: ReplayAnchor;
   inspect?: (id: string) => void;
 }) {
   const id = stock.instrument_id;
   const name = stock.name || id;
+  const through = slotCutoff(at.date, at.slot, at.observed_at);
   return (
     <span className="desk-stock-entry">
       {inspect ? (
@@ -27,9 +30,9 @@ export function EvidenceStock({
           type="button"
           className="link ink"
           title={
-            selectedSlot === "close"
+            selected.slot === "close"
               ? id + " · 查看收盘资料"
-              : id + " · 查看 " + stageLabel(selectedSlot) + " 的个股留档"
+              : id + " · 查看 " + stageLabel(selected.slot) + " 的个股留档"
           }
           onClick={() => inspect(id)}
         >
@@ -39,7 +42,21 @@ export function EvidenceStock({
       ) : (
         name
       )}
-      <ReplayChartButton point={at} id={id} name={name} compact />
+      <ReplayChartButton
+        point={at}
+        selected={selected}
+        id={id}
+        name={name}
+        compact
+      />
+      {through && at.snapshot_id && (
+        <StockTrendButton
+          symbol={id}
+          name={name}
+          date={at.date}
+          through={through}
+        />
+      )}
     </span>
   );
 }
@@ -73,13 +90,25 @@ type StockAtSlot = { snapshot: Row; row: Row };
 
 export function SlotChartButton({ snapshot, row }: StockAtSlot) {
   const point = slotStockPoint(snapshot, row);
+  const through =
+    point && slotCutoff(point.date, point.slot, point.observed_at);
   return point ? (
-    <ReplayChartButton
-      point={point}
-      id={row.instrument_id}
-      name={row.name || row.instrument_id}
-      compact
-    />
+    <>
+      <ReplayChartButton
+        point={point}
+        id={row.instrument_id}
+        name={row.name || row.instrument_id}
+        compact
+      />
+      {through && (
+        <StockTrendButton
+          symbol={row.instrument_id}
+          name={row.name}
+          date={point.date}
+          through={through}
+        />
+      )}
+    </>
   ) : (
     <small className="meta">原档待核</small>
   );

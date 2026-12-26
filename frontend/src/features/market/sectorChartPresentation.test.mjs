@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { loadStudio } from "../desk/studioTestUtils.mjs";
 const {
+  membershipChartTarget: memberChart,
   sectorChartTarget: target,
   sectorChartRequest: request,
   sectorChartIssue: issue,
@@ -12,6 +13,12 @@ const {
 const date = "2026-10-20",
   code = "881101.TI";
 const industry = { topic_code: code, name: "半导体", kind: "industry" };
+const membership = { ...industry, source: "fuyao", source_code: code };
+assert.equal(memberChart(membership).topicCode, code);
+assert.equal(memberChart({ ...membership, source: "local-manual" }), null);
+assert.equal(memberChart({ ...membership, source_code: undefined }), null);
+assert.equal(memberChart({ ...membership, source_code: "bad" }), null);
+assert.equal(memberChart({ ...membership, kind: "stock" }), null);
 const direct = target({
   ...industry,
   members_available: false,

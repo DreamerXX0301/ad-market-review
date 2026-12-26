@@ -4,6 +4,22 @@ import { chartProvisionalIndicators } from "./chartProvisionalIndicators";
 export const BOLL_PERIOD = 20;
 export const BOLL_STD_MULTIPLIER = 2;
 
+/** The caller owns continuity. Center the prices first to avoid cancellation. */
+export function bollBands(closes: readonly number[]) {
+  if (closes.length !== BOLL_PERIOD) return null;
+  const origin = closes[0];
+  let total = 0;
+  for (const close of closes) total += close - origin;
+  const meanOffset = total / BOLL_PERIOD;
+  const middle = origin + meanOffset;
+  let squares = 0;
+  for (const close of closes) squares += (close - origin - meanOffset) ** 2;
+  const width = BOLL_STD_MULTIPLIER * Math.sqrt(squares / BOLL_PERIOD);
+  const upper = middle + width;
+  const lower = middle - width;
+  return [middle, upper, lower].every(finite) ? { middle, upper, lower } : null;
+}
+
 export type BollPoint = {
   date: string;
   middle: number | null;
@@ -176,21 +192,9 @@ export function chartBoll(
       return result;
     }
 
-    // Center before summing to avoid subtracting two nearly equal squared
-    // prices; population variance divides by N, not the sample's N - 1.
-    const origin = closes[0];
-    const offsets = closes.map((close) => close - origin);
-    const meanOffset =
-      offsets.reduce((sum, value) => sum + value, 0) / BOLL_PERIOD;
-    const middle = origin + meanOffset;
-    const variance =
-      offsets.reduce((sum, value) => sum + (value - meanOffset) ** 2, 0) /
-      BOLL_PERIOD;
-    const width = BOLL_STD_MULTIPLIER * Math.sqrt(variance);
-    const upper = middle + width;
-    const lower = middle - width;
-    if (![middle, upper, lower].every(finite))
+    const bands = bollBands(closes);
+    if (!bands)
       return { ...result, reason: "BOLL数值超出可计算范围，保持未知" };
-    return { ...result, middle, upper, lower };
+    return { ...result, ...bands };
   });
 }

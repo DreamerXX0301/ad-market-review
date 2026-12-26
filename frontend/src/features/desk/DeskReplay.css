@@ -33,6 +33,19 @@
     font-size: 12px;
     min-height: 26px;
   }
+  :is(.ui-view, .desk-layout) button.rp-open.rp-proof {
+    color: var(--muted);
+    font-variant-numeric: tabular-nums;
+    font-weight: 500;
+    border-color: transparent;
+    background: transparent;
+  }
+  :is(.ui-view, .desk-layout)
+    button.rp-open.rp-proof:is(:hover, :focus-visible) {
+    color: var(--blue);
+    background: var(--surface2);
+    border-color: var(--line);
+  }
   :is(.ui-view, .modal-title, .desk-layout)
     button.rp-open:is(:hover, :focus-visible) {
     border-color: currentColor;

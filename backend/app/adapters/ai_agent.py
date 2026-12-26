@@ -8,11 +8,11 @@ import queue
 import time
 import uuid
 import httpx
-from app.adapters.ai_responses import BASE_URLS, ProviderError, error_code, usage_of
+from app.adapters.ai_responses import BASE_URLS, ProviderError, error_code, limit_reason, usage_of
 from app.services.ai_catalog import (MAX_RESPONSE_BYTES, MAX_AGENT_OUTPUT_TOKENS,
                                     DETAILED_MARKET_REVIEW_SECONDS, detailed_market_review,
                                     request_max_output)
-from app.services import ai_web, ai_scope, ai_attachments as files
+from app.services import ai_web, ai_scope, ai_attachments as files, ai_input_budget, ai_facts
 from app.services.ai_tool_budget import assess_tool, classify_tool, tool_budget
 from app.services.ai_agent_protocol import FINALIZE_SYSTEM_PROMPT, planner_messages
 from app.services.ai_scope_semantic import classify_frozen_read
@@ -93,10 +93,15 @@ def payload_for(request,items,tools,*,planning=False):
              'reasoning':{'effort':'low' if request['provider_id']=='openai' else 'none'},
              'max_output_tokens':request_max_output(request['provider_id'],request,planning=planning),
              'tools':tools,'parallel_tool_calls':request['provider_id']=='openai' and bool(tools) and not any(tool.get('type')=='web_search' for tool in tools)}
-    if request['provider_id']=='openai':payload['include']=['reasoning.encrypted_content']
+    if request['provider_id']=='openai':
+        payload['include']=['reasoning.encrypted_content']
+        if not planning and (request.get('round_protocol') or {}).get('text_verbosity') == 'low':
+            payload['text'] = {'verbosity': 'low'}
     if any(tool.get('type')=='web_search' for tool in tools):
         payload.update(max_tool_calls=1,tool_choice='required')
         payload.setdefault('include',[]).append('web_search_call.action.sources')
+    if planning:
+        payload.update(tool_choice='required',parallel_tool_calls=False)
     return payload
 
 
@@ -221,8 +226,7 @@ async def stream_response(client,path,payload,cancel,bridge,*,emit_text=True,tex
                         if not isinstance(body,dict):raise ProviderError('invalid_response')
                         break
                     elif kind=='error':
-                        code=event.get('code')
-                        raise ProviderError('quota_exhausted' if code=='insufficient_quota' else 'provider_error')
+                        raise ProviderError(limit_reason(event.get('error')) or limit_reason(event) or 'provider_error')
                 if body is not None:break
     finally:
         flusher.cancel()
@@ -230,6 +234,10 @@ async def stream_response(client,path,payload,cancel,bridge,*,emit_text=True,tex
         except (asyncio.CancelledError,Exception):pass
         flush()
     if body is None:raise ProviderError('incomplete_response')
+    if kind == 'response.failed':
+        reason = limit_reason(body.get('error'))
+        if reason:
+            raise ProviderError(reason, usage=usage_of(body))
     final,reason=_terminal_output(kind,body)
     # The completed response is authoritative, including ordering and statuses.
     # A prior output_item.done must not replace it by index. Supplement only a
@@ -309,7 +317,9 @@ async def _run(request,key,cancel,bridge):
                             'search_context_size':'low','return_token_budget':'default'}]
                 elif not force_summary and not last and scope['resources_allowed'] and not scope_denied:
                     if len(local_calls)<local_limits['max_reads']:tools=list(request['tool_schemas'])
-                    if ai_web.supported(request['provider_id'],request['model']) and not web_planned and not request.get('continue_from_message_id'):
+                    if (ai_web.supported(request['provider_id'],request['model']) and not web_planned
+                            and not request.get('continue_from_message_id') and not request.get('local_sources_only')
+                            and not request['page_anchor'].get('market_stage')):
                         tools.append(request['web_plan_schema'])
                 if force_summary and not summary_prompt_added:
                     items.append({'role':'system','content':frozen.get('finalize_system_prompt') or FINALIZE_SYSTEM_PROMPT})
@@ -320,12 +330,24 @@ async def _run(request,key,cancel,bridge):
                     # metadata, not previous assistant prose or local reports.
                     outbound=request.get('planner_messages') or planner_messages(request)
                 payload=payload_for(request,outbound,tools,planning=planning)
-                if planning:
-                    payload['tool_choice']='required';payload['parallel_tool_calls']=False
                 if restricted:payload['max_output_tokens']=min(payload['max_output_tokens'],256)
-                if len(json.dumps(payload,ensure_ascii=False,separators=(',',':')).encode())>files.MAX_MEDIA_WIRE_BYTES:raise ProviderError('input_too_large')
-                size=files.text_payload_bytes(payload)
-                if size>frozen['max_input_bytes']:raise ProviderError('input_too_large')
+                stage = 'planning' if planning else 'search' if hosted else 'intermediate' if tools else 'final'
+                can_compact = not planning and frozen.get('input_policy') == ai_input_budget.POLICY
+                payload, measurement = ai_input_budget.measure(
+                    payload, frozen['max_input_bytes'], compact=can_compact, allow_omission=not tools or hosted)
+                if not measurement['fits'] and can_compact and tools and not hosted:
+                    # Reserve the answer before optional further exploration.
+                    # The original evidence and each tool-call pair remain intact.
+                    final = [*items, {'role':'system','content':frozen.get('finalize_system_prompt') or FINALIZE_SYSTEM_PROMPT}]
+                    candidate = payload_for(request,final,[])
+                    candidate, reduced = ai_input_budget.measure(candidate, frozen['max_input_bytes'], compact=True)
+                    if reduced['fits']:
+                        force_summary=summary_only=True
+                        payload,measurement=candidate,{**reduced,'closed_reads':True,'original_bytes':measurement['original_bytes']}
+                        stage='final'
+                bridge.emit('input_measurement', {**measurement, 'ordinal':ordinal, 'stage':stage})
+                if not measurement['fits']:raise ProviderError('input_too_large')
+                size=measurement['input_bytes']
                 await bridge.exchange('authorize',{'ordinal':ordinal,'input_bytes':size,'hosted_web':hosted,'attachment_input_tokens':request.get('attachment_input_tokens',0)},cancel)
                 bridge.emit('status',{'state':'running','message':'正在准备回答' if restricted else '正在查询并组织回答'})
                 try:
@@ -396,9 +418,15 @@ async def _run(request,key,cancel,bridge):
                     # routing, then provide the paired data/plan output.
                     items.extend(item for item in body.get('output',[])
                                  if item.get('type') in ('function_call','reasoning'))
+                    if frozen.get('fact_policy') == ai_facts.VERSION and (facts := ai_facts.model_rows(results, include_stocks=frozen.get('stock_policy') == ai_facts.STOCK_POLICY)):
+                        result = {**result, 'local_facts': facts}
+                    model_scope = scope
+                    if frozen.get('scope_projection') == 'control-flags-v1':
+                        model_scope = {k: scope[k] for k in ('state','resources_allowed','local_only','purposes') if k in scope}
+                        result = {**result, 'scope':model_scope}
                     items.append({'type':'function_call_output','call_id':call_id,
                                   'output':json.dumps(result,ensure_ascii=False,separators=(',',':'))})
-                    items.append({'role':'system','content':'领域计划已经由控制层接受，当前状态：'+json.dumps(scope,ensure_ascii=False)+'。请按工具的真实结果继续回答；资料缺口不是领域拒绝。概念和招呼直接自然回答，仍不读取资料。'})
+                    items.append({'role':'system','content':'领域计划已经由控制层接受，当前状态：'+json.dumps(model_scope,ensure_ascii=False)+'。请按工具的真实结果继续回答；资料缺口不是领域拒绝。概念和招呼直接自然回答，仍不读取资料。'})
                     continue
                 all_text+=text
                 if not function_calls:
@@ -432,7 +460,9 @@ async def _run(request,key,cancel,bridge):
                             raise ProviderError('invalid_tool_arguments') from None
                         result=await bridge.exchange('read_tool',{'name':name,'args':args,'call_id':call_id},cancel)
                         if result.get('state')=='scope_denied':scope_denied=True
-                        elif result.get('state')=='not_read' and result.get('reason_code')=='tool_budget_exhausted':
+                        elif result.get('state') == 'reused':
+                            force_summary = True
+                        elif result.get('state')=='not_read' and result.get('reason_code') in ('tool_budget_exhausted','observation_cutoff'):
                             # Finish every call in this response, then request only
                             # the answer. A skipped read is not missing source data.
                             force_summary=True
@@ -447,6 +477,8 @@ async def _run(request,key,cancel,bridge):
                         if name in ('read_market_data','check_data_availability') and isinstance(result.get('date'),str):query_target=result['date']
                     trace={'name':name,'call_id':call_id,'state':result.get('state'),'date':result.get('date'),'summary':result.get('summary')}
                     traces.append(trace)
+                    if frozen.get('fact_policy') == ai_facts.VERSION and (facts := ai_facts.model_rows(results, include_stocks=frozen.get('stock_policy') == ai_facts.STOCK_POLICY)):
+                        result = {**result, 'local_facts': facts}
                     items.append({'type':'function_call_output','call_id':call_id,'output':json.dumps(result,ensure_ascii=False,separators=(',',':'))})
     raise ProviderError('incomplete_response')
 

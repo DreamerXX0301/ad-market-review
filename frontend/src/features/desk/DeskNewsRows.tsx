@@ -10,6 +10,8 @@ import {
 import { ChevronDown } from "lucide-react";
 import { calendarImportance } from "../market/newsPresentation";
 import { newsEvidence, type dailySchedule, type NewsRow } from "./DeskNewsData";
+import { NewsSectorLinks, type LinkProps } from "./NewsSectorLinks";
+import { archiveMatch } from "./ArchiveMatch";
 import {
   EventDetails,
   EventState,
@@ -79,11 +81,13 @@ function InlineItem({
   select,
   tabStop,
   title,
+  beside,
   children,
   kind,
 }: RowControl & {
   itemKey: string;
   title: ReactNode;
+  beside?: ReactNode;
   children: ReactNode;
   kind: "news" | "event";
 }) {
@@ -103,6 +107,27 @@ function InlineItem({
       event.shiftKey
     )
       return;
+    if (
+      beside &&
+      event.key === "ArrowRight" &&
+      event.target === button.current
+    ) {
+      event.preventDefault();
+      event.currentTarget
+        .querySelector<HTMLButtonElement>("[data-news-sector]")
+        ?.focus();
+      return;
+    }
+    if (
+      beside &&
+      event.key === "ArrowLeft" &&
+      event.target instanceof Element &&
+      event.target.closest("[data-news-sector]")
+    ) {
+      event.preventDefault();
+      button.current?.focus();
+      return;
+    }
     if (event.key === "Escape" && expanded) {
       event.preventDefault();
       select(null);
@@ -134,7 +159,10 @@ function InlineItem({
   }
 
   return (
-    <article className="news-entry" onKeyDown={navigate}>
+    <article
+      className={beside ? "news-entry has-sector" : "news-entry"}
+      onKeyDown={navigate}
+    >
       <button
         type="button"
         ref={button}
@@ -148,6 +176,7 @@ function InlineItem({
         {title}
         <ChevronDown size={15} aria-hidden="true" />
       </button>
+      {beside}
       {expanded && <div id={id}>{children}</div>}
     </article>
   );
@@ -196,8 +225,35 @@ function Headline({
         ) : (
           row.featured && <span className="tag blue">精选</span>
         )}
+        {row.capture && (row.capture.late || row.capture.recovered) && (
+          <span
+            className="tag news-received"
+            title={
+              "实际留存 " +
+              row.capture.archived_at.slice(0, 19).replace("T", " ")
+            }
+          >
+            {row.capture.late &&
+              row.capture.archived_at.slice(5, 10).replace("-", "/") + " "}
+            {row.capture.archived_at.slice(11, 16)}{" "}
+            {row.capture.recovered ? "补收" : "事后收录"}
+          </span>
+        )}
         {category.move && <MoveTag move={category.move} />}
-        <span>{marked(item.title, terms)}</span>
+        <span>
+          {row.searchHit
+            ? archiveMatch(item.title, row.searchHit.term)
+            : marked(item.title, terms)}
+        </span>
+        {row.searchHit &&
+          (row.searchHit.link ? (
+            <small>
+              仅关联标签命中 ·{" "}
+              {archiveMatch(row.searchHit.link, row.searchHit.term)}
+            </small>
+          ) : (
+            <span className="archive-count">{row.searchHit.count} 次</span>
+          ))}
         {(showSource || extra.length > 0) && (
           <small>
             {marked(
@@ -218,18 +274,33 @@ export const NewsListItem = memo(function NewsListItem({
   terms,
   showSource,
   reading,
+  sectorLinks,
+  quoteDate,
+  chooseSector,
   ...control
-}: RowControl & {
-  row: NewsRow;
-  terms: string[];
-  showSource: boolean;
-  reading: NewsReading;
-}) {
+}: RowControl &
+  LinkProps & {
+    row: NewsRow;
+    terms: string[];
+    showSource: boolean;
+    reading: NewsReading;
+  }) {
   return (
     <InlineItem
       kind="news"
       itemKey={row.key}
       {...control}
+      beside={
+        sectorLinks?.length ? (
+          <NewsSectorLinks
+            rowKey={row.key}
+            active={control.expanded || control.tabStop}
+            sectorLinks={sectorLinks}
+            quoteDate={quoteDate}
+            chooseSector={chooseSector}
+          />
+        ) : undefined
+      }
       title={<Headline row={row} terms={terms} showSource={showSource} />}
     >
       <NewsDetails row={row} reading={reading} />
@@ -244,7 +315,9 @@ export function Agenda({
   reading: NewsReading;
   result: ReturnType<typeof dailySchedule>;
 }) {
-  const [open, select] = useState<string | null>(null);
+  const [open, select] = useState<string | null>(() =>
+    reading.returnKey?.startsWith("event:") ? reading.returnKey.slice(6) : null,
+  );
   const { labels } = reading;
   return (
     <div
@@ -271,13 +344,14 @@ export function Agenda({
           </summary>
           {group.items.map((item) => {
             const mark = calendarImportance(item);
+            const itemKey = JSON.stringify([item.source, item.id]);
             return (
               <InlineItem
-                key={item.id}
+                key={itemKey}
                 kind="event"
-                itemKey={item.id}
+                itemKey={itemKey}
                 tabStop
-                expanded={open === item.id}
+                expanded={open === itemKey}
                 select={select}
                 title={
                   <>

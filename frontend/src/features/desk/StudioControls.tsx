@@ -1,3 +1,4 @@
+import ChartAction from "./ChartAction";
 import type { ReactNode } from "react";
 import {
   Activity,
@@ -35,34 +36,36 @@ import {
 } from "./studioGeometry";
 
 export function StudioLabelMode({
+  clean,
   detailed,
   setDetailed,
 }: {
+  clean?: boolean;
   detailed: boolean;
   setDetailed: (on: boolean) => void;
 }) {
   return (
     <div className="studio-label-mode" role="group" aria-label="主图标注">
-      <span>标注</span>
+      <span>{clean ? "净图中" : "标注"}</span>
       <div className="studio-seg">
-        <button
+        <ChartAction
           type="button"
           aria-label="自动标注"
           aria-pressed={!detailed}
-          title="按空间精简标注，保留所有已选图层。聚焦绘图区后按 L 切换"
+          hint="用短名标明涨停、跌停、回封、炸板。标注密集时优先保留这些事件。按 L 切换"
           onClick={() => setDetailed(false)}
         >
           自动
-        </button>
-        <button
+        </ChartAction>
+        <ChartAction
           type="button"
           aria-label="详细标注"
           aria-pressed={detailed}
-          title="展开更多标注，放大或按 I 查看本根详情"
+          hint="空间允许时显示事件全名和更多转折价格，事件数量不变。按 I 查看本根行情"
           onClick={() => setDetailed(true)}
         >
           详细
-        </button>
+        </ChartAction>
       </div>
     </div>
   );
@@ -142,12 +145,18 @@ export function StudioZoom({
   more?: boolean;
 }) {
   const controls = {
-    out: [Minus, "缩小"],
-    in: [Plus, "放大"],
-    recent: [Focus, "聚焦近期"],
-    default: [RotateCcw, "恢复默认"],
-    all: [MoveHorizontal, "显示全部"],
-    fit: [fit ? Maximize2 : Minimize2, fit ? "恢复大图" : "适配一屏"],
+    out: [Minus, "缩小", "显示更多 K 线，查看更长的走势。"],
+    in: [Plus, "放大", "拉宽每根 K 线，查看价格细节。"],
+    recent: [Focus, "聚焦近期", "回到最新一段 K 线并放大。"],
+    default: [RotateCcw, "恢复默认", "恢复默认显示范围，保留图表偏好。"],
+    all: [MoveHorizontal, "显示全部", "显示当前已加载的全部 K 线。"],
+    fit: [
+      fit ? Maximize2 : Minimize2,
+      fit ? "恢复大图" : "适配一屏",
+      fit
+        ? "恢复图表高度，可上下滚动看副图。"
+        : "在一屏内看主图和已开启的副图。",
+    ],
   } as const;
   const keys = more
     ? (["recent", "all", "default", "in", "out", "fit"] as const)
@@ -159,19 +168,19 @@ export function StudioZoom({
       aria-label="查看范围"
     >
       {keys.map((key) => {
-        const [Icon, title] = controls[key];
+        const [Icon, title, hint] = controls[key];
         return (
-          <button
+          <ChartAction
             key={key}
             type="button"
             className={more ? "btn small" : "icon-btn"}
-            title={title}
+            hint={hint}
             aria-label={title}
             disabled={disabled}
             onClick={() => (key === "fit" ? setFit(!fit) : zoom(key))}
           >
             {more ? title : <Icon size={16} />}
-          </button>
+          </ChartAction>
         );
       })}
     </div>
@@ -184,6 +193,7 @@ export type StudioGroup = {
 };
 export type StockActions = {
   profile?: () => void;
+  closeForSettings?: () => void;
   alerts?: () => void;
   research?: () => void;
 };
@@ -299,7 +309,7 @@ export function StudioMore({
       )}
       <p>
         悬停看读数，点击固定，再点解除。触屏长按后滑动读数，直接横滑平移。拖动底部选框平移，拉动两端缩放。方向键逐根查看，Home
-        和 End 跳到窗口两端，I 查看本根行情，L 切换自动或详细标注。
+        和 End 跳到窗口两端，I 查看本根行情，C 切换净图，L 切换自动或详细标注。
       </p>
     </div>
   );

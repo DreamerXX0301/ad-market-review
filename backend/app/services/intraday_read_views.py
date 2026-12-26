@@ -71,12 +71,17 @@ def _slot_detail(value, snapshot, read_context):
             'snapshot': snapshot, 'brief': source}
 
 
-def _read_components(day, *, include_sections):
+def _read_components(day, *, include_sections, requested_slot=None):
     read_context = {}
-    result = intraday_service.read_view(day, read_context=read_context)
+    request = {'requested_slot': requested_slot} if requested_slot else {}
+    result = intraday_service.read_view(day, read_context=read_context, **request)
     options = {} if include_sections else {'include_sections': False}
     result.update(intraday_brief.read_brief_view(
         result['date'], snapshots=result['snapshots'], read_context=read_context, **options))
+    if read_context.get('limited_slot') and (result['briefs'] or result['anchors']):
+        # The worker published a brief between the two reads. Rebuild with
+        # the full prefix and anchors before attaching its narrative.
+        return _read_components(day, include_sections=include_sections)
     return result, read_context
 
 
@@ -123,7 +128,7 @@ def read_timeline(day):
 
 
 def read_slot(day, slot, snapshot_id):
-    value, read_context = _read_components(day, include_sections=False)
+    value, read_context = _read_components(day, include_sections=False, requested_slot=slot)
     snapshot = _sample_map(value).get(slot)
     if not snapshot or snapshot['id'] != snapshot_id or (snapshot.get('date') or snapshot.get('trade_date')) != day:
         raise HTTPException(409, '所选时段快照已失效或来源已变化，请刷新盘中时间线')

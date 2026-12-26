@@ -61,7 +61,7 @@ async function buildCenter(preview) {
         [
           "自动计划",
           "首次初始化",
-          "盘后增量",
+          "盘后更新",
           "独立补齐",
           "缺口诊断",
           "上市身份",

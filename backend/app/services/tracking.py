@@ -14,7 +14,7 @@ from app.domain.conditions import validate,evaluate,metrics_for,names,specs,topi
 from app.services.strategy_limits import LIMIT_FIELDS, DAILY_LIMIT_FIELDS, COUNT_FIELD, LimitConditionEvidence, quote_index
 from app.services.workspace_common import *
 from app.services.topics import topic_map,complete_topic_ids
-from app.domain.tracking import trading_age,condition_decisions,terminal_status
+from app.domain.tracking import trading_age,condition_decisions,terminal_status,review_evidence
 from app.domain import tracking_level_prune as level_prune
 from app.services.strategies import policy_view, strategy_view, save_policy, policy_normalized, apply_tracking_policy
 from app.services.entry_high import FIELD as ENTRY_HIGH_FIELD, load_entry_highs, entry_high_for, condition_metrics as entry_high_metrics, load_action_evidence
@@ -45,15 +45,26 @@ _BROWSE_EVENT_ENTRY_COLUMNS = _entry_basis_columns(('price_basis', 'signal_price
 
 
 def _counts(connection, strategy_id, *, alerts=False):
-    where = ' WHERE strategy_id=?' if strategy_id else ''
-    params = [strategy_id] if strategy_id else []
-    grouped = rows(connection, 'SELECT status,count(*) AS count FROM tracking_round'+where+' GROUP BY status', params)
+    # Keep the global browse counts on the round ID, active-round and
+    # event indexes. The schema binds every alert to one round and strategy.
+    # One statement gives active and total the same SQLite read snapshot.
+    if not strategy_id:
+        fields = """(SELECT count(*) FROM tracking_round),
+                    (SELECT count(*) FROM tracking_round WHERE status='tracking')"""
+        if alerts:
+            fields += ", (SELECT count(*) FROM tracking_event WHERE event_type='alert')"
+        counts = connection.execute('SELECT ' + fields).fetchone()
+        result = {'active': counts[1], 'history': counts[0] - counts[1]}
+        if alerts:
+            result['alerts'] = counts[2]
+        return result
+    grouped = rows(connection, 'SELECT status,count(*) AS count FROM tracking_round WHERE strategy_id=? GROUP BY status', [strategy_id])
     result = {'active': sum(row['count'] for row in grouped if row['status']=='tracking'),
               'history': sum(row['count'] for row in grouped if row['status']!='tracking')}
     if alerts:
         result['alerts'] = connection.execute("""SELECT count(*) FROM tracking_event e
           JOIN tracking_round r USING(round_id) JOIN strategy s USING(strategy_id)
-          WHERE e.event_type='alert'"""+(' AND r.strategy_id=?' if strategy_id else ''), params).fetchone()[0]
+          WHERE e.event_type='alert' AND r.strategy_id=?""", [strategy_id]).fetchone()[0]
     return result
 
 
@@ -390,6 +401,7 @@ def _round_view(c,r,master,calendar,bars,day,with_events=False,current_membershi
     item.update(topics_snapshot=basis.get('entry_topics',[]),topics_snapshot_date=r['entry_business_date'],reviewed_topics_snapshot_date=latest_review['business_date'] if latest_review else r['entry_business_date'])
     reviewed_policy=review_payload.get('policy_version') if latest_review and latest_review['business_date']==valuation_date else None
     item['policy_review_pending']=r['status']=='tracking' and reviewed_policy!=p['policy_version']
+    item.update(review_evidence(saved_review or latest_review,valuation_date,item['policy_review_pending']))
     item['duration_reached']=r['status']=='tracking' and age is not None and age>0 and age>=p['duration_sessions']
     level_state=obj(r.get('level_prune_state_json'),{})
     watch=level_state.get('watch') if r['status']=='tracking' else None
@@ -642,9 +654,13 @@ def _record_level_replay(c, round_, policy, date_, age, primary, replay, *, ende
 
 def _review_tracking_impl(payload=None,job_id=None,expected_inputs=None,*,reuse_round_connection=False):
     payload=payload or {};stats={'reviewed':0,'alerts':0,'ended':0,'expired':0,'unknown':0,'skipped':0}
+    from app.services import tracking_replay_cache as replay_cache
     market=get_market();calendar=market.calendar()
     with connect() as c:
         day=current(c);deps,primary=freeze_inputs(c);topics=topic_map(c,day)
+        published=c.execute("""SELECT data_end,json_extract(lineage_json,'$.market_snapshot_id') AS generation
+            FROM dataset_snapshot WHERE snapshot_id=? AND state='published' AND json_valid(lineage_json)""",
+            (primary,)).fetchone() if reuse_round_connection else None
         if expected_inputs is not None and (day,deps,primary)!=expected_inputs:
             fail('行情或补充数据代际已更新，请重新核对跟踪池。',409)
         sql="SELECT * FROM tracking_round WHERE status='tracking'";args=[]
@@ -659,11 +675,12 @@ def _review_tracking_impl(payload=None,job_id=None,expected_inputs=None,*,reuse_
     status_method=getattr(market,'status',None)
     generation=status_method().get('snapshot_id') if callable(status_method) else None
     forward_rounds=[round_ for round_ in active if _signal_price_basis(round_)=='forward']
-    forward_actions={};forward_source=None
+    forward_actions={};forward_source=None;verified=None
     if forward_rounds:
         from app.domain.strategy_prices import compact_source_token
         verify=getattr(market,'verify_condition_sources',None)
-        forward_source=compact_source_token(verify()) if callable(verify) else None
+        verified=verify() if callable(verify) else None
+        forward_source=compact_source_token(verified)
         action_reader=getattr(market,'actions_for_instruments',None)
         symbols=sorted({round_['instrument_id'] for round_ in forward_rounds})
         if callable(action_reader):
@@ -672,7 +689,33 @@ def _review_tracking_impl(payload=None,job_id=None,expected_inputs=None,*,reuse_
                 if isinstance(batch,dict):forward_actions.update(batch)
     action_inputs=load_action_evidence(deps.get('corporate_actions'),sorted({round_['instrument_id'] for round_ in active}),min((round_['entry_business_date'] for round_ in active),default=day),day,generation) if active else {}
 
+    proofs=None
+    matched=shortcuts=0
+    if reuse_round_connection and active:
+        if not forward_rounds:
+            # Raw-only legacy adapters never required this optional optimization.
+            verify=getattr(market,'verify_condition_sources',None)
+            if callable(verify):
+                try:verified=verify()
+                except (OSError,ValueError,RuntimeError):verified=None
+        proofs=replay_cache.start(day,calendar,published,generation,verified)
+
+    def checked_target(c,original,prepared_round,prepared_policy,date_):
+        c.execute("BEGIN IMMEDIATE")
+        if job_id:check_api_task(job_id,c)
+        if current(c)!=day or freeze_inputs(c)!=(deps,primary):
+            fail('业务日、行情或补充数据代际已更新，本次未继续写入混合来源核对，请重新核对。',409)
+        r=one(c,'SELECT * FROM tracking_round WHERE round_id=?',(original['round_id'],))
+        if r['status']!='tracking':return None
+        p=_policy_at(c,r,date_);age=_age(calendar,r['entry_business_date'],date_)
+        if p['policy_version']!=prepared_policy['policy_version']:
+            fail('跟踪政策在指标核验期间已变化，请重新核对；未使用旧参数保存结果。',409)
+        if r['level_prune_state_json']!=prepared_round['level_prune_state_json']:
+            fail('跟踪静默状态在核对期间已变化，请重新核对。',409)
+        return r,p,age
+
     def review_round(original,phase):
+        nonlocal matched,shortcuts
         bars=market.bars(original['instrument_id'],as_of=day)
         signal_basis=_signal_price_basis(original)
         action_reader=getattr(market,'corporate_actions_between',None)
@@ -693,16 +736,45 @@ def _review_tracking_impl(payload=None,job_id=None,expected_inputs=None,*,reuse_
         comparisons={observed:_entry_comparison(original,observed,finite(limit_quotes[observed].get('close')) if limit_quotes.get(observed) else None,market) for observed in dates} if signal_basis=='none' else {}
         count_values=limit_evidence.count_series(original['instrument_id'],dates,calendar,limit_quotes) if original['strategy_id'] in count_strategies else {}
         boll_series={}
-        for date_ in dates:
+        cutoff=proofs.match(original,bars,forward_actions.get(original['instrument_id'])
+                            if signal_basis=='forward' else raw_actions) if proofs is not None else None
+        if cutoff:matched+=1
+        def unconfirmed_days():
+            """Share phase setup across read-only days, never a write lock."""
+            nonlocal shortcuts
+            index=0
+            while index<len(dates):
+                pending=None
+                with phase() as checked:
+                    for observed in replay_cache.window(dates,index):
+                        index+=1
+                        prepared=one(checked,'SELECT * FROM tracking_round WHERE round_id=?',(original['round_id'],))
+                        if prepared['status']!='tracking':return
+                        policy=_policy_at(checked,prepared,observed)
+                        if (cutoff and observed<day and observed<=cutoff and observed in limit_quotes
+                                and replay_cache.inert(prepared,observed,proofs.sessions)):
+                            target=checked_target(checked,original,prepared,policy,observed)
+                            if target is None:return
+                            live,effective,age=target
+                            if replay_cache.confirmed(checked,live,observed,effective['policy_version'],age):
+                                # Release BEGIN IMMEDIATE before the next policy read.
+                                checked.commit()
+                                shortcuts+=1
+                                stats['skipped']+=1
+                                continue
+                        pending=(observed,prepared,policy)
+                        break
+                # A slow path must not hold either the file lease or a SQL
+                # transaction while preparing indicators outside a phase.
+                if pending is not None:
+                    yield pending
+
+        for date_,prepared_round,prepared_policy in unconfirmed_days():
             # Precompute a BOLL series once per policy/configuration outside
             # the SQLite write lock. A concurrent policy edit is checked again
             # below, so it cannot borrow a previous policy's indicator state.
             from app.analytics.boll_conditions import configs_for, config_key, states_for_bars
             from app.analytics.period_dates import latest_closed_date
-            with phase() as checked:
-                prepared_round=one(checked,'SELECT * FROM tracking_round WHERE round_id=?',(original['round_id'],))
-                if prepared_round['status']!='tracking':break
-                prepared_policy=_policy_at(checked,prepared_round,date_)
             price_context=None
             prior_price_context=None
             prepared_history=history_context
@@ -749,18 +821,10 @@ def _review_tracking_impl(payload=None,job_id=None,expected_inputs=None,*,reuse_
                     instrument_id=original['instrument_id'],generation=generation,price_context=price_context,
                     **({'boll_states_by_period':prepared_boll} if any(boll_by_period.values()) else {}))
             with phase() as c:
-                c.execute("BEGIN IMMEDIATE")
-                if job_id:check_api_task(job_id,c)
-                if current(c)!=day or freeze_inputs(c)!=(deps,primary):
-                    fail('业务日、行情或补充数据代际已更新，本次未继续写入混合来源核对，请重新核对。',409)
-                r=one(c,'SELECT * FROM tracking_round WHERE round_id=?',(original['round_id'],))
-                if r['status']!='tracking':break
-                p=_policy_at(c,r,date_);age=_age(calendar,r['entry_business_date'],date_)
-                if p['policy_version']!=prepared_policy['policy_version']:
-                    fail('跟踪政策在指标核验期间已变化，请重新核对；未使用旧参数保存结果。',409)
+                target=checked_target(c,original,prepared_round,prepared_policy,date_)
+                if target is None:break
+                r,p,age=target
                 previous_reviews=rows(c,"SELECT evidence_json FROM tracking_event WHERE round_id=? AND event_type='review' AND business_date=?",(r['round_id'],date_))
-                if r['level_prune_state_json']!=prepared_round['level_prune_state_json']:
-                    fail('跟踪静默状态在核对期间已变化，请重新核对。',409)
                 saved_level_state=obj(r['level_prune_state_json'],{})
                 old_watch=saved_level_state.get('watch')
                 if any(obj(event['evidence_json'],{}).get('policy_version')==p['policy_version'] for event in previous_reviews):
@@ -840,6 +904,8 @@ def _review_tracking_impl(payload=None,job_id=None,expected_inputs=None,*,reuse_
     for original in active:
         with (round_connections() if reuse_round_connection else nullcontext(connect)) as phase:
             review_round(original,phase)
+    if reuse_round_connection:
+        replay_cache.record(len(active),matched,shortcuts,proofs is not None and proofs.save())
     return {'business_date':day,**stats}
 
 
@@ -878,15 +944,17 @@ def _run_tracking_review(payload,review):
     job_id=new_id('job');owner=api_lease_owner();key=str(payload.get('request_key') or new_id('review-request'))
     with connect() as c:
         c.execute('BEGIN IMMEDIATE')
-        previous=c.execute('SELECT job_id,status,kind,parameters_json FROM job WHERE request_key=?',(key,)).fetchone()
+        previous=c.execute('SELECT job_id,status,kind,parameters_json,target_date FROM job WHERE request_key=?',(key,)).fetchone()
         if previous:
             if previous['status']=='succeeded':
+                require_review_day(payload, previous['target_date'])
                 if not _same_review_scope(previous, payload):
                     fail('该请求标识已用于其他任务或不同的核对范围。请重新点击「核对至当前行情日」或使用新的请求标识。',409)
                 saved=c.execute("SELECT details_json FROM job_event WHERE job_id=? AND stage='completed' ORDER BY seq DESC LIMIT 1",(previous['job_id'],)).fetchone()
                 return obj(saved[0],{}) if saved else {}
             fail('这次核对请求已经提交，请等待完成或使用新请求重试。',409)
-        day=current(c);deps,primary=freeze_inputs(c)
+        day=current(c);require_review_day(payload,day)
+        deps,primary=freeze_inputs(c)
         try:insert(c,'job',dict(job_id=job_id,request_key=key,logical_key=new_id('review'),kind='tracking_review',target_date=day,parameters_json=js(payload),parameters_hash=digest([payload,day,deps]),status='running',phase='reviewing',lease_owner=owner,lease_expires_at_ms=now_ms()+120000,created_at_ms=now_ms()))
         except sqlite3.IntegrityError:fail('已有任务运行中，请稍后核对。',409)
         for snap in set(deps.values()):pin(c,snap,'request',job_id)

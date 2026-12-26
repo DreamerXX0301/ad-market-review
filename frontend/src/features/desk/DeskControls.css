@@ -150,6 +150,17 @@
   flex-wrap: nowrap;
   min-width: 0;
 }
+:root[data-layout="desk"] .ui-view .ui-pool-table .cardhead > .watch-toolbar {
+  flex-wrap: wrap;
+}
+:root[data-layout="desk"] .ui-view .ui-pool-table .watch-toolbar > .elastic {
+  flex: none;
+  flex-wrap: nowrap;
+}
+:root[data-layout="desk"] .ui-view .ui-pool-table .watch-toolbar .searchline {
+  flex: 1 1 140px;
+  max-width: 220px;
+}
 :root[data-layout="desk"] .ui-view .ui-pool-table .searchline {
   width: min(220px, 100%);
 }
